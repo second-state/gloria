@@ -756,7 +756,7 @@ impl Vm {
             return !(n == 0.0 || n.is_nan());
         }
         if let Some(s) = v.as_str() {
-            return !self.heap.str_data(s).is_empty();
+            return self.heap.str_len(s) != 0;
         }
         if let Some(b) = v.as_big() {
             return !self.heap.bigint(b).is_zero();
@@ -1179,6 +1179,68 @@ impl Vm {
             Instanceof => Value::bool(self.instance_of(a, b)?),
         })
     }
+}
+
+/// A binary operator on two numbers. `None` if a side is not a number or the operator is not for numbers.
+/// The function needs no heap, thus the fast loop of the interpreter can call it.
+#[inline(always)]
+pub(crate) fn num_binary(op: BinaryOp, a: Value, b: Value) -> Option<Value> {
+    use BinaryOp::*;
+    if let (Some(i), Some(j)) = (a.as_int(), b.as_int()) {
+        return Some(match op {
+            Add => match i.checked_add(j) {
+                Some(r) => Value::int(r),
+                None => Value::num(i as f64 + j as f64),
+            },
+            Sub => match i.checked_sub(j) {
+                Some(r) => Value::int(r),
+                None => Value::num(i as f64 - j as f64),
+            },
+            Mul => match i.checked_mul(j) {
+                Some(r) if r != 0 || (i >= 0 && j >= 0) => Value::int(r),
+                _ => Value::num(i as f64 * j as f64),
+            },
+            Div => Value::num(i as f64 / j as f64),
+            Mod if i >= 0 && j > 0 => Value::int(i % j),
+            Mod => Value::num(js_rem(i as f64, j as f64)),
+            Exp => Value::num(js_pow(i as f64, j as f64)),
+            Shl => Value::int(i.wrapping_shl(j as u32 & 31)),
+            Shr => Value::int(i >> (j as u32 & 31)),
+            UShr => Value::num(((i as u32) >> (j as u32 & 31)) as f64),
+            BitAnd => Value::int(i & j),
+            BitOr => Value::int(i | j),
+            BitXor => Value::int(i ^ j),
+            Eq | StrictEq => Value::bool(i == j),
+            Ne | StrictNe => Value::bool(i != j),
+            Lt => Value::bool(i < j),
+            Le => Value::bool(i <= j),
+            Gt => Value::bool(i > j),
+            Ge => Value::bool(i >= j),
+            In | Instanceof => return None,
+        });
+    }
+    let (x, y) = (a.as_num()?, b.as_num()?);
+    Some(match op {
+        Add => Value::num(x + y),
+        Sub => Value::num(x - y),
+        Mul => Value::num(x * y),
+        Div => Value::num(x / y),
+        Mod => Value::num(js_rem(x, y)),
+        Exp => Value::num(js_pow(x, y)),
+        Shl => Value::int(numconv::to_int32(x).wrapping_shl(numconv::to_int32(y) as u32 & 31)),
+        Shr => Value::int(numconv::to_int32(x) >> (numconv::to_int32(y) as u32 & 31)),
+        UShr => Value::num(((numconv::to_int32(x) as u32) >> (numconv::to_int32(y) as u32 & 31)) as f64),
+        BitAnd => Value::int(numconv::to_int32(x) & numconv::to_int32(y)),
+        BitOr => Value::int(numconv::to_int32(x) | numconv::to_int32(y)),
+        BitXor => Value::int(numconv::to_int32(x) ^ numconv::to_int32(y)),
+        Eq | StrictEq => Value::bool(x == y),
+        Ne | StrictNe => Value::bool(x != y),
+        Lt => Value::bool(x < y),
+        Le => Value::bool(x <= y),
+        Gt => Value::bool(x > y),
+        Ge => Value::bool(x >= y),
+        In | Instanceof => return None,
+    })
 }
 
 pub fn js_rem(x: f64, y: f64) -> f64 {

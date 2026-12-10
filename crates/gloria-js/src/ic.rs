@@ -28,7 +28,7 @@
 
 use std::cell::Cell;
 
-use crate::heap::{Atom, ObjectKind, PropKey, ShapeId, ACCESSOR, DICT_MIN, IC_EPOCH_END, WEC, WRITABLE};
+use crate::heap::{Atom, Heap, ObjectKind, PropKey, ShapeId, ACCESSOR, DICT_MIN, IC_EPOCH_END, WEC, WRITABLE};
 use crate::interp::{JsResult, Vm};
 use crate::value::{ObjId, Value};
 
@@ -81,29 +81,83 @@ fn store(cell: &[Cell<IcEntry>], e: IcEntry) {
     }
 }
 
-impl Vm {
-    /// The epoch for a new entry that must record one. `None` after the last epoch.
-    fn ic_epoch(&self) -> Option<u32> {
-        (self.heap.epoch != IC_EPOCH_END).then_some(self.heap.epoch)
-    }
-
+/// The hits. They need only the heap, thus the fast loop of the interpreter can call them while it holds the registers.
+impl Heap {
     /// Read a property through the cache cell `ic`. The lookup starts at the object `id`.
     #[inline(always)]
     pub(crate) fn ic_get(&self, caches: &[Cell<IcEntry>], ic: u16, id: ObjId) -> Option<Value> {
         let base = ic as usize * IC_WAYS;
         let cell = caches.get(base..base + IC_WAYS)?;
-        let ob = self.heap.obj(id);
+        let ob = self.obj(id);
         for c in cell {
             let e = c.get();
             if e.shape == ob.shape.0 {
-                if (e.epoch != 0 && e.epoch != self.heap.epoch) || is_exotic(&ob.kind) {
+                if (e.epoch != 0 && e.epoch != self.epoch) || is_exotic(&ob.kind) {
                     return None;
                 }
-                let holder = if e.aux == NONE { ob } else { self.heap.obj(ObjId(e.aux)) };
+                let holder = if e.aux == NONE { ob } else { self.obj(ObjId(e.aux)) };
                 return Some(holder.slots[e.slot as usize]);
             }
         }
         None
+    }
+
+    /// Write a property through the cache cell `ic`. Return false if the cache has no valid entry.
+    #[inline(always)]
+    pub(crate) fn ic_set(&mut self, caches: &[Cell<IcEntry>], ic: u16, id: ObjId, v: Value) -> bool {
+        let base = ic as usize * IC_WAYS;
+        let Some(cell) = caches.get(base..base + IC_WAYS) else { return false };
+        let epoch = self.epoch;
+        let ob = self.obj_mut(id);
+        for c in cell {
+            let e = c.get();
+            if e.shape == ob.shape.0 {
+                if (e.epoch != 0 && e.epoch != epoch) || is_exotic(&ob.kind) {
+                    return false;
+                }
+                if e.aux == NONE {
+                    ob.slots[e.slot as usize] = v;
+                    return true;
+                }
+                // The write adds the property. A new property of a prototype must start a new epoch: use the slow path.
+                if !ob.extensible || ob.is_proto {
+                    return false;
+                }
+                ob.shape = ShapeId(e.aux);
+                ob.slots.push(v);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Read a property of the global object through the cache cell `ic`.
+    #[inline(always)]
+    pub(crate) fn ic_get_global(&self, caches: &[Cell<IcEntry>], ic: u16, global: ObjId) -> Option<Value> {
+        let e = caches.get(ic as usize * IC_WAYS)?.get();
+        let g = self.obj(global);
+        (e.shape == g.shape.0 && e.epoch == self.epoch).then(|| g.slots[e.slot as usize])
+    }
+
+    /// Write a property of the global object through the cache cell `ic`. Return false if the cache has no valid entry.
+    #[inline(always)]
+    pub(crate) fn ic_set_global(&mut self, caches: &[Cell<IcEntry>], ic: u16, global: ObjId, v: Value) -> bool {
+        let Some(c) = caches.get(ic as usize * IC_WAYS) else { return false };
+        let e = c.get();
+        let epoch = self.epoch;
+        let g = self.obj_mut(global);
+        if e.shape == g.shape.0 && e.epoch == epoch {
+            g.slots[e.slot as usize] = v;
+            return true;
+        }
+        false
+    }
+}
+
+impl Vm {
+    /// The epoch for a new entry that must record one. `None` after the last epoch.
+    fn ic_epoch(&self) -> Option<u32> {
+        (self.heap.epoch != IC_EPOCH_END).then_some(self.heap.epoch)
     }
 
     /// `GetNamed` when the cache has no entry for the object. Read the property and fill the cache.
@@ -123,7 +177,7 @@ impl Vm {
                     None
                 };
                 if let Some(p) = p {
-                    if let Some(r) = self.ic_get(caches, ic, p) {
+                    if let Some(r) = self.heap.ic_get(caches, ic, p) {
                         return Ok(r);
                     }
                 }
@@ -180,35 +234,6 @@ impl Vm {
         None
     }
 
-    /// Write a property through the cache cell `ic`. Return false if the cache has no valid entry.
-    #[inline(always)]
-    pub(crate) fn ic_set(&mut self, caches: &[Cell<IcEntry>], ic: u16, id: ObjId, v: Value) -> bool {
-        let base = ic as usize * IC_WAYS;
-        let Some(cell) = caches.get(base..base + IC_WAYS) else { return false };
-        let epoch = self.heap.epoch;
-        let ob = self.heap.obj_mut(id);
-        for c in cell {
-            let e = c.get();
-            if e.shape == ob.shape.0 {
-                if (e.epoch != 0 && e.epoch != epoch) || is_exotic(&ob.kind) {
-                    return false;
-                }
-                if e.aux == NONE {
-                    ob.slots[e.slot as usize] = v;
-                    return true;
-                }
-                // The write adds the property. A new property of a prototype must start a new epoch: use the slow path.
-                if !ob.extensible || ob.is_proto {
-                    return false;
-                }
-                ob.shape = ShapeId(e.aux);
-                ob.slots.push(v);
-                return true;
-            }
-        }
-        false
-    }
-
     /// `SetNamed` when the cache has no entry for the object. Write the property and fill the cache.
     #[inline(never)]
     pub(crate) fn set_named_miss(&mut self, caches: &[Cell<IcEntry>], ic: u16, target: Value, name: Atom, v: Value, strict: bool) -> JsResult<()> {
@@ -216,7 +241,7 @@ impl Vm {
         if let (Some(o), Some(cell)) = (target.as_obj(), caches.get(base..base + IC_WAYS)) {
             if let Some(e) = self.ic_find_set(o, name) {
                 store(cell, e);
-                if self.ic_set(caches, ic, o, v) {
+                if self.heap.ic_set(caches, ic, o, v) {
                     return Ok(());
                 }
             }
@@ -275,28 +300,6 @@ impl Vm {
             self.heap.obj_mut(p).is_proto = true;
         }
         None
-    }
-
-    /// Read a property of the global object through the cache cell `ic`.
-    #[inline(always)]
-    pub(crate) fn ic_get_global(&self, caches: &[Cell<IcEntry>], ic: u16) -> Option<Value> {
-        let e = caches.get(ic as usize * IC_WAYS)?.get();
-        let g = self.heap.obj(self.realm.global);
-        (e.shape == g.shape.0 && e.epoch == self.heap.epoch).then(|| g.slots[e.slot as usize])
-    }
-
-    /// Write a property of the global object through the cache cell `ic`. Return false if the cache has no valid entry.
-    #[inline(always)]
-    pub(crate) fn ic_set_global(&mut self, caches: &[Cell<IcEntry>], ic: u16, v: Value) -> bool {
-        let Some(c) = caches.get(ic as usize * IC_WAYS) else { return false };
-        let e = c.get();
-        let epoch = self.heap.epoch;
-        let g = self.heap.obj_mut(self.realm.global);
-        if e.shape == g.shape.0 && e.epoch == epoch {
-            g.slots[e.slot as usize] = v;
-            return true;
-        }
-        false
     }
 
     /// After a slow read or write of the global `name`: fill the cache if `name` is an own data property of the
