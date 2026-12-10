@@ -9,7 +9,7 @@ mod dataview;
 mod date;
 pub(crate) mod disposable;
 pub(crate) mod iterator;
-mod json;
+pub(crate) mod json;
 mod number;
 pub mod promise;
 pub(crate) mod proxy;
@@ -419,6 +419,7 @@ fn object_define_properties(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResu
 fn object_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
     let k = vm.to_key(arg(args, 1))?;
+    vm.check_own(o, k)?;
     Ok(match vm.get_own_property(o, k)? {
         Some(p) => vm.from_prop(p),
         None => Value::UNDEFINED,
@@ -429,6 +430,7 @@ fn object_get_own_property_descriptors(vm: &mut Vm, _this: Value, args: &[Value]
     let o = vm.to_object(arg(args, 0))?;
     let out = vm.new_object();
     for k in vm.own_property_keys(o)? {
+        vm.check_own(o, k)?;
         if let Some(p) = vm.get_own_property(o, k)? {
             let d = vm.from_prop(p);
             vm.define_data(out, k, d, WEC)?;
@@ -465,6 +467,7 @@ fn enumerable_own(vm: &mut Vm, v: Value, kind: u8) -> JsResult<Value> {
         if matches!(k, PropKey::Symbol(_)) {
             continue;
         }
+        vm.check_own(o, k)?;
         let Some(p) = vm.get_own_property(o, k)? else { continue };
         if p.flags() & ENUMERABLE == 0 {
             continue;
@@ -602,12 +605,14 @@ fn object_from_entries(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 fn object_has_own(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
     let k = vm.to_key(arg(args, 1))?;
+    vm.check_own(o, k)?;
     Ok(Value::bool(vm.get_own_property(o, k)?.is_some()))
 }
 
 fn object_proto_has_own_property(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let k = vm.to_key(arg(args, 0))?;
     let o = vm.to_object(this)?;
+    vm.check_own(o, k)?;
     Ok(Value::bool(vm.get_own_property(o, k)?.is_some()))
 }
 
@@ -627,6 +632,7 @@ fn object_proto_is_prototype_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsR
 fn object_proto_property_is_enumerable(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let k = vm.to_key(arg(args, 0))?;
     let o = vm.to_object(this)?;
+    vm.check_own(o, k)?;
     Ok(Value::bool(vm.get_own_property(o, k)?.is_some_and(|p| p.flags() & ENUMERABLE != 0)))
 }
 
@@ -957,6 +963,7 @@ fn reflect_set(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 fn reflect_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = reflect_target(vm, arg(args, 0))?;
     let k = vm.to_key(arg(args, 1))?;
+    vm.check_own(o, k)?;
     Ok(match vm.get_own_property(o, k)? {
         Some(p) => vm.from_prop(p),
         None => Value::UNDEFINED,

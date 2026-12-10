@@ -92,6 +92,11 @@ impl Vm {
                 }
                 _ => {}
             },
+            // A binding that is not initialized gives the "empty" value. `check_own` and `get` report it.
+            ObjectKind::Namespace(exports) if !matches!(key, PropKey::Symbol(_)) => {
+                let (_, c) = exports.iter().find(|(k, _)| *k == key)?;
+                return Some(Prop::Data { value: self.heap.cell(*c), flags: WRITABLE | ENUMERABLE });
+            }
             _ => {}
         }
         let obj = self.heap.obj(o);
@@ -101,6 +106,20 @@ impl Vm {
         } else {
             Prop::Data { value: obj.slots[slot as usize], flags }
         })
+    }
+
+    /// The part of [[GetOwnProperty]] of a module namespace object that can throw:
+    /// a ReferenceError if the binding is not initialized.
+    pub fn check_own(&mut self, o: ObjId, key: PropKey) -> JsResult<()> {
+        if let ObjectKind::Namespace(exports) = &self.heap.obj(o).kind {
+            if let Some((_, c)) = exports.iter().find(|(k, _)| *k == key) {
+                if self.heap.cell(*c).is_empty() {
+                    let k = self.key_display(key);
+                    return self.throw(crate::interp::ErrorType::Reference, &format!("Cannot access '{k}' before initialization"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Where an own property is stored: in the contiguous part of the array, or in the shape.
@@ -134,6 +153,16 @@ impl Vm {
                         }
                     }
                     return Ok(true);
+                }
+            }
+            ObjectKind::Namespace(_) => {
+                if !matches!(key, PropKey::Symbol(_)) {
+                    self.check_own(o, key)?;
+                    let Some(Prop::Data { value, .. }) = self.get_own_prop(o, key) else { return Ok(false) };
+                    if desc.configurable == Some(true) || desc.enumerable == Some(false) || desc.is_accessor() || desc.writable == Some(false) {
+                        return Ok(false);
+                    }
+                    return Ok(desc.value.is_none_or(|v| self.same_value(v, value)));
                 }
             }
             ObjectKind::String(_) => {
@@ -351,7 +380,12 @@ impl Vm {
             if self.is_proxy(cur) { return proxy::get(self, cur, key, receiver); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::get(self, cur, key, receiver)? { return Ok(r); } }
             match self.get_own_prop(cur, key) {
-                Some(Prop::Data { value, .. }) => return Ok(value),
+                Some(Prop::Data { value, .. }) => {
+                    if value.is_empty() {
+                        self.check_own(cur, key)?;
+                    }
+                    return Ok(value);
+                }
                 Some(Prop::Accessor { get, .. }) => {
                     if get.is_undefined() {
                         return Ok(Value::UNDEFINED);
@@ -430,6 +464,9 @@ impl Vm {
         loop {
             if self.is_proxy(cur) { return proxy::set(self, cur, key, value, receiver); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::set(self, cur, key, value, receiver)? { return Ok(r); } }
+            if matches!(self.heap.obj(cur).kind, ObjectKind::Namespace(_)) {
+                return Ok(false);
+            }
             match self.get_own_prop(cur, key) {
                 Some(Prop::Data { flags, .. }) => {
                     if flags & WRITABLE == 0 {
@@ -582,6 +619,11 @@ impl Vm {
         let mut idx: Vec<u32> = Vec::new();
         let mut strs: Vec<PropKey> = Vec::new();
         let mut syms: Vec<PropKey> = Vec::new();
+        if let ObjectKind::Namespace(exports) = &obj.kind {
+            let mut out: Vec<PropKey> = exports.iter().map(|(k, _)| *k).collect();
+            out.extend(self.heap.shape_keys(obj.shape).into_iter().map(|(k, _)| k));
+            return out;
+        }
         match &obj.kind {
             ObjectKind::Array(a) => {
                 idx.extend(a.elems.iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, _)| i as u32));

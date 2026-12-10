@@ -143,6 +143,8 @@ pub struct Vm {
     templates: HashMap<(u32, u32), Value>,
     /// The values of the legacy static properties of RegExp (`RegExp.$1`, `RegExp.lastMatch`, ...).
     pub(crate) regexp_legacy: crate::builtins::regexp::LegacyStatics,
+    /// The module records and the module loader of the host.
+    pub modules: crate::module::Modules,
 }
 
 impl Vm {
@@ -190,6 +192,7 @@ impl Vm {
             global_lex: HashMap::new(),
             templates: HashMap::new(),
             regexp_legacy: Default::default(),
+            modules: Default::default(),
         };
         crate::builtins::install(&mut vm);
         vm
@@ -248,7 +251,7 @@ impl Vm {
         }
     }
 
-    fn make_closure(&mut self, p: Rc<FunctionProto>, upvalues: Rc<[CellId]>, home: Value) -> ObjId {
+    pub(crate) fn make_closure(&mut self, p: Rc<FunctionProto>, upvalues: Rc<[CellId]>, home: Value) -> ObjId {
         let (length, name, is_ctor, class, is_gen) = (p.length, p.name, p.is_ctor, p.is_class_ctor, p.is_generator);
         let is_agen = is_gen && p.is_async;
         let fp = if is_agen {
@@ -358,6 +361,18 @@ impl Vm {
             }
             ObjectKind::Proxy { .. } => crate::builtins::proxy::call(self, o, this, args),
             _ => self.type_err("not a function"),
+        }
+    }
+
+    /// Call a bytecode function without arguments. If no native function runs, the GC can run during the call.
+    /// Thus the caller must not hold a value that is not a root.
+    pub(crate) fn call_top(&mut self, f: ObjId) -> JsResult<Value> {
+        let base = self.stack_top();
+        self.push_frame(f, Value::UNDEFINED, Value::UNDEFINED, base, 0, 0, true, false)?;
+        if self.native_depth > 0 {
+            self.run_nested()
+        } else {
+            self.run()
         }
     }
 
@@ -499,6 +514,7 @@ impl Vm {
         roots.extend([r.array_iter_next, r.array_values, r.thrower]);
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
         roots.extend(self.templates.values().copied());
+        self.modules.trace(&mut roots);
         for j in &self.jobs {
             j.trace(&mut roots);
         }
@@ -1270,6 +1286,13 @@ impl Vm {
                         reg!(val + 1) = Value::int(r);
                     }
 
+                    Instr::ImportCall { dst, spec, has_options, referrer } => {
+                        let s = reg!(spec);
+                        let o = if has_options { Some(reg!(spec + 1)) } else { None };
+                        reg!(dst) = tri!(crate::module::import_call(self, referrer, s, o));
+                    }
+                    Instr::ImportMeta { dst, module } => reg!(dst) = tri!(crate::module::import_meta(self, module)),
+
                     Instr::PushHandler { target, dst } => self.handlers.push(Handler { frame: fi, pc: target, dst }),
                     Instr::PopHandler => {
                         self.handlers.pop();
@@ -1833,6 +1856,7 @@ impl Vm {
                     if matches!(k, PropKey::Symbol(_)) || !seen.insert(k) {
                         continue;
                     }
+                    self.check_own(o, k)?;
                     if let Some(p) = self.get_own_property(o, k)? {
                         if p.flags() & ENUMERABLE != 0 {
                             keys.push(k);

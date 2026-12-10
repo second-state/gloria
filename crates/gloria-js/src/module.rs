@@ -1,0 +1,814 @@
+//! Modules: module records, Link, Evaluate, namespace objects, `import()` and `import.meta`.
+//!
+//! The algorithms follow section 16.2.1 of the specification (cyclic module records).
+//! - The host loads module source through the module loader. The engine does not read files.
+//! - All top-level bindings of a module are in boxes. A module function gets the boxes as upvalues.
+//!   An import of a name is an upvalue that points at the box of the module that declares the name.
+//!   Thus an import is a live binding without a new mechanism.
+//! - The engine loads the full module graph before it links. The load step is synchronous.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::ast::{ExportEntry, ImportEntry, Module, ModuleRequest, Name};
+use crate::builtins::promise::{new_promise, perform_then, resolve_promise, settle};
+use crate::bytecode::FunctionProto;
+use crate::compiler::{compile_module, ModuleBinding};
+use crate::heap::*;
+use crate::interp::{ErrorType, JsResult, Vm};
+use crate::parser::{parse_module, ParseError};
+use crate::value::*;
+
+/// The host loads a module with this function. The arguments are the module specifier and the name of
+/// the script or module that contains the import. The result is the resolved name of the module and its
+/// source text. Two imports that give the same resolved name give the same module.
+pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, String), String>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Status {
+    Unlinked,
+    Linking,
+    Linked,
+    Evaluating,
+    EvaluatingAsync,
+    Evaluated,
+}
+
+/// [[AsyncEvaluationOrder]] of the specification.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsyncOrder {
+    Unset,
+    Order(u64),
+    Done,
+}
+
+struct Record {
+    name: Rc<str>,
+    status: Status,
+    requests: Vec<ModuleRequest>,
+    /// The record of each request. The load step fills it.
+    loaded: Vec<Option<usize>>,
+    /// The load step visited this record.
+    load_done: bool,
+    imports: Vec<ImportEntry>,
+    exports: Vec<ExportEntry>,
+    bindings: Vec<(Name, ModuleBinding)>,
+    /// The boxes of the bindings that this module owns: all bindings but the imports of names.
+    cells: HashMap<Name, CellId>,
+    init: Option<Rc<FunctionProto>>,
+    body: Option<Rc<FunctionProto>>,
+    /// The closure of `body`. The link step creates it.
+    body_fn: Option<ObjId>,
+    has_tla: bool,
+    namespace: Option<ObjId>,
+    /// A box that holds the namespace object. `export * as ns from` exports it.
+    ns_cell: Option<CellId>,
+    meta: Option<ObjId>,
+    dfs_index: u32,
+    dfs_ancestor: u32,
+    cycle_root: Option<usize>,
+    async_order: AsyncOrder,
+    /// The promise of `Evaluate` for this module.
+    top_promise: Option<ObjId>,
+    async_parents: Vec<usize>,
+    pending_async: u32,
+    error: Option<Value>,
+}
+
+/// All module records of one engine.
+#[derive(Default)]
+pub struct Modules {
+    pub loader: Option<ModuleLoader>,
+    records: Vec<Record>,
+    /// The key is the resolved name and "it is a JSON module".
+    by_name: HashMap<(Rc<str>, bool), usize>,
+    async_count: u64,
+}
+
+/// The result of ResolveExport.
+#[derive(Clone, PartialEq, Eq)]
+enum Resolution {
+    NotFound,
+    Ambiguous,
+    /// A binding of the module with this index. `None` means the namespace object of the module.
+    Binding(usize, Option<Name>),
+}
+
+impl Modules {
+    /// Report the values that the records hold to the GC.
+    pub fn trace(&self, roots: &mut Vec<Value>) {
+        for r in &self.records {
+            roots.extend(r.cells.values().map(|c| Value::cell(*c)));
+            roots.extend(r.ns_cell.map(Value::cell));
+            for o in [r.body_fn, r.namespace, r.meta, r.top_promise].into_iter().flatten() {
+                roots.push(Value::obj(o));
+            }
+            roots.extend(r.error);
+        }
+    }
+
+    fn target(&self, m: usize, request: u32) -> usize {
+        self.records[m].loaded[request as usize].expect("the load step did not load this request")
+    }
+
+    /// GetExportedNames.
+    fn exported_names(&self, m: usize, star_set: &mut Vec<usize>) -> Vec<Name> {
+        if star_set.contains(&m) {
+            return Vec::new();
+        }
+        star_set.push(m);
+        let mut names: Vec<Name> = Vec::new();
+        for e in &self.records[m].exports {
+            match e {
+                ExportEntry::Local { export, .. } | ExportEntry::Indirect { export, .. } => names.push(export.clone()),
+                ExportEntry::Star { .. } => {}
+            }
+        }
+        for e in &self.records[m].exports {
+            if let ExportEntry::Star { request } = e {
+                for n in self.exported_names(self.target(m, *request), star_set) {
+                    if &*n != "default" && !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// ResolveExport.
+    fn resolve_export(&self, m: usize, name: &str, resolve_set: &mut Vec<(usize, Name)>) -> Resolution {
+        if resolve_set.iter().any(|(rm, rn)| *rm == m && &**rn == name) {
+            // A circular import request.
+            return Resolution::NotFound;
+        }
+        resolve_set.push((m, name.into()));
+        let rec = &self.records[m];
+        for e in &rec.exports {
+            match e {
+                ExportEntry::Local { export, local } if &**export == name => return Resolution::Binding(m, Some(local.clone())),
+                ExportEntry::Indirect { export, request, name: import } if &**export == name => {
+                    let target = self.target(m, *request);
+                    return match import {
+                        None => Resolution::Binding(target, None),
+                        Some(n) => self.resolve_export(target, n, resolve_set),
+                    };
+                }
+                _ => {}
+            }
+        }
+        if name == "default" {
+            return Resolution::NotFound;
+        }
+        let mut star = Resolution::NotFound;
+        for e in &rec.exports {
+            if let ExportEntry::Star { request } = e {
+                match self.resolve_export(self.target(m, *request), name, resolve_set) {
+                    Resolution::Ambiguous => return Resolution::Ambiguous,
+                    Resolution::NotFound => {}
+                    found => {
+                        if star == Resolution::NotFound {
+                            star = found;
+                        } else if star != found {
+                            return Resolution::Ambiguous;
+                        }
+                    }
+                }
+            }
+        }
+        star
+    }
+}
+
+fn rec(vm: &mut Vm, m: usize) -> &mut Record {
+    &mut vm.modules.records[m]
+}
+
+fn new_record(name: Rc<str>) -> Record {
+    Record {
+        name,
+        status: Status::Unlinked,
+        requests: Vec::new(),
+        loaded: Vec::new(),
+        load_done: false,
+        imports: Vec::new(),
+        exports: Vec::new(),
+        bindings: Vec::new(),
+        cells: HashMap::new(),
+        init: None,
+        body: None,
+        body_fn: None,
+        has_tla: false,
+        namespace: None,
+        ns_cell: None,
+        meta: None,
+        dfs_index: 0,
+        dfs_ancestor: 0,
+        cycle_root: None,
+        async_order: AsyncOrder::Unset,
+        top_promise: None,
+        async_parents: Vec::new(),
+        pending_async: 0,
+        error: None,
+    }
+}
+
+// ---- Load ----
+
+/// Compile a parsed module and add its record. An error means "not implemented".
+pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str) -> JsResult<usize> {
+    let old = vm.heap.referrer;
+    vm.heap.referrer = vm.heap.atom(name);
+    let compiled = compile_module(&mut vm.heap, module, Rc::from(source));
+    vm.heap.referrer = old;
+    let compiled = match compiled {
+        Ok(c) => c,
+        Err(what) => return vm.unsupported(&what),
+    };
+    let name: Rc<str> = Rc::from(name);
+    let mut r = new_record(name.clone());
+    for (n, kind) in &compiled.bindings {
+        let start = match kind {
+            ModuleBinding::Import => continue,
+            ModuleBinding::Var => Value::UNDEFINED,
+            ModuleBinding::Lexical => Value::EMPTY,
+        };
+        r.cells.insert(n.clone(), vm.heap.alloc_cell(start));
+    }
+    r.requests = module.requests.clone();
+    r.loaded = vec![None; r.requests.len()];
+    r.imports = module.imports.clone();
+    r.exports = module.exports.clone();
+    r.bindings = compiled.bindings;
+    r.init = Some(compiled.init);
+    r.body = Some(compiled.body);
+    r.has_tla = module.has_tla;
+    vm.modules.records.push(r);
+    let m = vm.modules.records.len() - 1;
+    vm.modules.by_name.insert((name, false), m);
+    Ok(m)
+}
+
+/// Add the record of a JSON module. Its only export is `default`.
+fn add_json_record(vm: &mut Vm, name: &str, source: &str) -> JsResult<usize> {
+    let text: Vec<u16> = source.encode_utf16().collect();
+    let value = crate::builtins::json::parse_text(vm, &text)?;
+    let name: Rc<str> = Rc::from(name);
+    let mut r = new_record(name.clone());
+    let default: Name = "default".into();
+    r.cells.insert(default.clone(), vm.heap.alloc_cell(value));
+    r.exports.push(ExportEntry::Local { export: default.clone(), local: default });
+    r.load_done = true;
+    vm.modules.records.push(r);
+    let m = vm.modules.records.len() - 1;
+    vm.modules.by_name.insert((name, true), m);
+    Ok(m)
+}
+
+/// Ask the host for one module and return its record. The record is new if the host did not give this module before.
+fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referrer: &str) -> JsResult<usize> {
+    // The engine knows only the attribute `type`. It ignores other attributes.
+    let ty = attributes.iter().find(|(k, _)| &**k == "type").map(|(_, v)| v.clone());
+    let is_json = match ty.as_deref() {
+        None => false,
+        Some("json") => true,
+        Some("text") | Some("bytes") => return vm.unsupported("import attribute type text or bytes"),
+        Some(other) => return vm.type_err(&format!("The module type '{other}' is not supported")),
+    };
+    let Some(mut loader) = vm.modules.loader.take() else {
+        return vm.type_err(&format!("Cannot load the module '{specifier}': the host has no module loader"));
+    };
+    let result = loader(specifier, referrer);
+    vm.modules.loader = Some(loader);
+    let (name, source) = match result {
+        Ok(r) => r,
+        Err(message) => return vm.type_err(&format!("Cannot load the module '{specifier}': {message}")),
+    };
+    if let Some(m) = vm.modules.by_name.get(&(Rc::from(name.as_str()), is_json)) {
+        return Ok(*m);
+    }
+    if is_json {
+        return add_json_record(vm, &name, &source);
+    }
+    let module = match parse_module(&source) {
+        Ok(m) => m,
+        Err(ParseError::Syntax { message, .. }) => return vm.throw(ErrorType::Syntax, &format!("{name}: {message}")),
+        Err(ParseError::Unsupported(what)) => return vm.unsupported(&what),
+    };
+    add_source_record(vm, &name, &module, &source)
+}
+
+/// Load all modules that the module `m` requests, directly or not.
+pub fn load_graph(vm: &mut Vm, m: usize) -> JsResult<()> {
+    if rec(vm, m).load_done {
+        return Ok(());
+    }
+    rec(vm, m).load_done = true;
+    for i in 0..rec(vm, m).requests.len() {
+        let r = rec(vm, m);
+        let (request, referrer) = (r.requests[i].clone(), r.name.clone());
+        let result = match load_module(vm, &request.specifier, &request.attributes, &referrer) {
+            Ok(target) => {
+                rec(vm, m).loaded[i] = Some(target);
+                load_graph(vm, target)
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            // The next load of this module must try again.
+            rec(vm, m).load_done = false;
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+// ---- Link ----
+
+/// Link the module `m` and the modules that it requests. The graph must be loaded.
+pub fn link(vm: &mut Vm, m: usize) -> JsResult<()> {
+    let mut stack = Vec::new();
+    if let Err(e) = inner_link(vm, m, &mut stack, 0) {
+        for s in stack {
+            rec(vm, s).status = Status::Unlinked;
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn inner_link(vm: &mut Vm, m: usize, stack: &mut Vec<usize>, mut index: u32) -> JsResult<u32> {
+    if rec(vm, m).status != Status::Unlinked {
+        return Ok(index);
+    }
+    let r = rec(vm, m);
+    r.status = Status::Linking;
+    r.dfs_index = index;
+    r.dfs_ancestor = index;
+    index += 1;
+    stack.push(m);
+    for i in 0..rec(vm, m).requests.len() {
+        let target = vm.modules.target(m, i as u32);
+        index = inner_link(vm, target, stack, index)?;
+        if rec(vm, target).status == Status::Linking {
+            let a = rec(vm, target).dfs_ancestor;
+            let r = rec(vm, m);
+            r.dfs_ancestor = r.dfs_ancestor.min(a);
+        }
+    }
+    initialize_environment(vm, m)?;
+    if rec(vm, m).dfs_ancestor == rec(vm, m).dfs_index {
+        while let Some(s) = stack.pop() {
+            rec(vm, s).status = Status::Linked;
+            if s == m {
+                break;
+            }
+        }
+    }
+    Ok(index)
+}
+
+fn resolution_error<T>(vm: &mut Vm, res: &Resolution, module: &str, name: &str) -> JsResult<T> {
+    let what = if *res == Resolution::Ambiguous { "has more than one export with the name" } else { "does not export" };
+    vm.throw(ErrorType::Syntax, &format!("The module '{module}' {what} '{name}'"))
+}
+
+/// The box of a resolved binding.
+fn binding_cell(vm: &mut Vm, m: usize, name: &Option<Name>) -> CellId {
+    match name {
+        Some(n) => *rec(vm, m).cells.get(n).expect("an exported binding has no box"),
+        None => namespace_cell(vm, m),
+    }
+}
+
+/// InitializeEnvironment: resolve the imports, create the module functions, create the function declarations.
+fn initialize_environment(vm: &mut Vm, m: usize) -> JsResult<()> {
+    let name = rec(vm, m).name.clone();
+    for e in rec(vm, m).exports.clone() {
+        if let ExportEntry::Indirect { export, .. } = e {
+            let res = vm.modules.resolve_export(m, &export, &mut Vec::new());
+            if !matches!(res, Resolution::Binding(..)) {
+                return resolution_error(vm, &res, &name, &export);
+            }
+        }
+    }
+    let (Some(init), Some(body)) = (rec(vm, m).init.clone(), rec(vm, m).body.clone()) else {
+        // A JSON module has no code.
+        return Ok(());
+    };
+    let imports = rec(vm, m).imports.clone();
+    let mut upvalues: Vec<CellId> = Vec::new();
+    for (n, kind) in rec(vm, m).bindings.clone() {
+        let import = imports.iter().find(|i| i.local == n);
+        let cell = match (kind, import) {
+            (ModuleBinding::Import, Some(ImportEntry { request, name: Some(import_name), .. })) => {
+                let target = vm.modules.target(m, *request);
+                match vm.modules.resolve_export(target, import_name, &mut Vec::new()) {
+                    Resolution::Binding(tm, tn) => binding_cell(vm, tm, &tn),
+                    res => {
+                        let target_name = rec(vm, target).name.clone();
+                        return resolution_error(vm, &res, &target_name, import_name);
+                    }
+                }
+            }
+            _ => {
+                let cell = *rec(vm, m).cells.get(&n).expect("a module binding has no box");
+                if let Some(ImportEntry { request, name: None, .. }) = import {
+                    let target = vm.modules.target(m, *request);
+                    let ns = namespace(vm, target);
+                    vm.heap.set_cell(cell, Value::obj(ns));
+                }
+                cell
+            }
+        };
+        upvalues.push(cell);
+    }
+    let upvalues: Rc<[CellId]> = Rc::from(upvalues);
+    let init_fn = vm.make_closure(init, upvalues.clone(), Value::UNDEFINED);
+    let body_fn = vm.make_closure(body, upvalues, Value::UNDEFINED);
+    rec(vm, m).body_fn = Some(body_fn);
+    vm.call(Value::obj(init_fn), Value::UNDEFINED, &[])?;
+    Ok(())
+}
+
+// ---- Namespace objects ----
+
+/// GetModuleNamespace. The graph of the module must be loaded.
+pub fn namespace(vm: &mut Vm, m: usize) -> ObjId {
+    if let Some(ns) = rec(vm, m).namespace {
+        return ns;
+    }
+    // Record the object first: a module can export its own namespace object.
+    let ns = vm.heap.alloc_object(Value::NULL, ObjectKind::Namespace(Vec::new()));
+    rec(vm, m).namespace = Some(ns);
+    let tag = vm.str("Module");
+    vm.heap.add_prop(ns, PropKey::Symbol(vm.realm.sym_to_string_tag), 0, tag, Value::UNDEFINED);
+    vm.heap.obj_mut(ns).extensible = false;
+
+    let mut names: Vec<(Vec<u16>, Name)> = vm.modules.exported_names(m, &mut Vec::new()).into_iter().map(|n| (n.encode_utf16().collect(), n)).collect();
+    names.sort();
+    let mut exports = Vec::new();
+    for (units, n) in names {
+        if let Resolution::Binding(tm, tn) = vm.modules.resolve_export(m, &n, &mut Vec::new()) {
+            let cell = binding_cell(vm, tm, &tn);
+            exports.push((vm.heap.key_from_u16(&units), cell));
+        }
+    }
+    vm.heap.obj_mut(ns).kind = ObjectKind::Namespace(exports);
+    ns
+}
+
+/// The box that holds the namespace object of the module.
+fn namespace_cell(vm: &mut Vm, m: usize) -> CellId {
+    if let Some(c) = rec(vm, m).ns_cell {
+        return c;
+    }
+    let c = vm.heap.alloc_cell(Value::EMPTY);
+    rec(vm, m).ns_cell = Some(c);
+    let ns = namespace(vm, m);
+    vm.heap.set_cell(c, Value::obj(ns));
+    c
+}
+
+// ---- Evaluate ----
+
+/// Evaluate the module `m`. The module must be linked. Return the promise of the evaluation.
+/// An error result means that the engine must stop (step limit, or a feature that is not implemented).
+pub fn evaluate(vm: &mut Vm, mut m: usize) -> JsResult<ObjId> {
+    if matches!(rec(vm, m).status, Status::EvaluatingAsync | Status::Evaluated) {
+        if let Some(root) = rec(vm, m).cycle_root {
+            m = root;
+        }
+    }
+    if let Some(p) = rec(vm, m).top_promise {
+        return Ok(p);
+    }
+    let p = new_promise(vm);
+    rec(vm, m).top_promise = Some(p);
+    let mut stack = Vec::new();
+    match inner_evaluate(vm, m, &mut stack, 0) {
+        Err(e) => {
+            if vm.fatal.is_some() {
+                return Err(e);
+            }
+            stack.push(m);
+            for s in stack {
+                let r = rec(vm, s);
+                r.status = Status::Evaluated;
+                r.error = Some(e);
+            }
+            settle(vm, p, 2, e);
+        }
+        Ok(_) => {
+            // If the status is "evaluating async", the end of the async evaluation settles the promise.
+            if rec(vm, m).status == Status::Evaluated {
+                settle(vm, p, 1, Value::UNDEFINED);
+            }
+        }
+    }
+    Ok(p)
+}
+
+fn inner_evaluate(vm: &mut Vm, m: usize, stack: &mut Vec<usize>, mut index: u32) -> JsResult<u32> {
+    let r = rec(vm, m);
+    match r.status {
+        Status::EvaluatingAsync | Status::Evaluated => {
+            return match r.error {
+                Some(e) => Err(e),
+                None => Ok(index),
+            };
+        }
+        Status::Evaluating => return Ok(index),
+        _ => {}
+    }
+    r.status = Status::Evaluating;
+    r.dfs_index = index;
+    r.dfs_ancestor = index;
+    r.pending_async = 0;
+    index += 1;
+    stack.push(m);
+    for i in 0..rec(vm, m).requests.len() {
+        let mut target = vm.modules.target(m, i as u32);
+        index = inner_evaluate(vm, target, stack, index)?;
+        if rec(vm, target).status == Status::Evaluating {
+            let a = rec(vm, target).dfs_ancestor;
+            let r = rec(vm, m);
+            r.dfs_ancestor = r.dfs_ancestor.min(a);
+        } else {
+            target = rec(vm, target).cycle_root.unwrap_or(target);
+            if let Some(e) = rec(vm, target).error {
+                return Err(e);
+            }
+        }
+        if matches!(rec(vm, target).async_order, AsyncOrder::Order(_)) {
+            rec(vm, m).pending_async += 1;
+            rec(vm, target).async_parents.push(m);
+        }
+    }
+    if rec(vm, m).pending_async > 0 || rec(vm, m).has_tla {
+        vm.modules.async_count += 1;
+        rec(vm, m).async_order = AsyncOrder::Order(vm.modules.async_count);
+        if rec(vm, m).pending_async == 0 {
+            execute_async(vm, m)?;
+        }
+    } else {
+        execute_sync(vm, m)?;
+    }
+    if rec(vm, m).dfs_ancestor == rec(vm, m).dfs_index {
+        while let Some(s) = stack.pop() {
+            let r = rec(vm, s);
+            r.status = if r.async_order == AsyncOrder::Unset { Status::Evaluated } else { Status::EvaluatingAsync };
+            r.cycle_root = Some(m);
+            if s == m {
+                break;
+            }
+        }
+    }
+    Ok(index)
+}
+
+/// Run the body of a module that has no top-level `await`.
+fn execute_sync(vm: &mut Vm, m: usize) -> JsResult<()> {
+    match rec(vm, m).body_fn {
+        // The GC can run during this call. The module records hold all values that must stay.
+        Some(f) => vm.call_top(f).map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// ExecuteAsyncModule: start the body. The body is an async function. Its promise settles when the body ends.
+fn execute_async(vm: &mut Vm, m: usize) -> JsResult<()> {
+    let Some(f) = rec(vm, m).body_fn else { return Ok(()) };
+    let p = vm.call(Value::obj(f), Value::UNDEFINED, &[])?;
+    let data = vec![Value::int(m as i32)];
+    let on_fulfilled = vm.make_native_closure("", 1, on_async_fulfilled, data.clone());
+    let on_rejected = vm.make_native_closure("", 1, on_async_rejected, data);
+    let p = p.as_obj().expect("an async module body did not return a promise");
+    perform_then(vm, p, on_fulfilled, on_rejected, None);
+    Ok(())
+}
+
+fn callee_module(vm: &Vm) -> usize {
+    vm.callee_data()[0].as_int().unwrap_or(0) as usize
+}
+
+fn on_async_fulfilled(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    let m = callee_module(vm);
+    async_fulfilled(vm, m)?;
+    Ok(Value::UNDEFINED)
+}
+
+fn on_async_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let m = callee_module(vm);
+    async_rejected(vm, m, args.first().copied().unwrap_or(Value::UNDEFINED));
+    Ok(Value::UNDEFINED)
+}
+
+/// GatherAvailableAncestors.
+fn gather_ancestors(vm: &mut Vm, m: usize, list: &mut Vec<usize>) {
+    for p in rec(vm, m).async_parents.clone() {
+        let root = rec(vm, p).cycle_root.unwrap_or(p);
+        if list.contains(&p) || rec(vm, root).error.is_some() {
+            continue;
+        }
+        let r = rec(vm, p);
+        r.pending_async -= 1;
+        if r.pending_async == 0 {
+            list.push(p);
+            if !rec(vm, p).has_tla {
+                gather_ancestors(vm, p, list);
+            }
+        }
+    }
+}
+
+/// AsyncModuleExecutionFulfilled.
+fn async_fulfilled(vm: &mut Vm, m: usize) -> JsResult<()> {
+    if rec(vm, m).status == Status::Evaluated {
+        return Ok(());
+    }
+    let r = rec(vm, m);
+    r.async_order = AsyncOrder::Done;
+    r.status = Status::Evaluated;
+    if let Some(p) = r.top_promise {
+        settle(vm, p, 1, Value::UNDEFINED);
+    }
+    let mut list = Vec::new();
+    gather_ancestors(vm, m, &mut list);
+    list.sort_by_key(|a| match rec(vm, *a).async_order {
+        AsyncOrder::Order(n) => n,
+        _ => u64::MAX,
+    });
+    for a in list {
+        if rec(vm, a).status == Status::Evaluated {
+            continue;
+        }
+        if rec(vm, a).has_tla {
+            execute_async(vm, a)?;
+            continue;
+        }
+        match execute_sync(vm, a) {
+            Err(e) => {
+                if vm.fatal.is_some() {
+                    return Err(e);
+                }
+                async_rejected(vm, a, e);
+            }
+            Ok(()) => {
+                let r = rec(vm, a);
+                r.async_order = AsyncOrder::Done;
+                r.status = Status::Evaluated;
+                if let Some(p) = r.top_promise {
+                    settle(vm, p, 1, Value::UNDEFINED);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// AsyncModuleExecutionRejected.
+fn async_rejected(vm: &mut Vm, m: usize, error: Value) {
+    if rec(vm, m).status == Status::Evaluated {
+        return;
+    }
+    let r = rec(vm, m);
+    r.error = Some(error);
+    r.status = Status::Evaluated;
+    r.async_order = AsyncOrder::Done;
+    if let Some(p) = r.top_promise {
+        settle(vm, p, 2, error);
+    }
+    for p in rec(vm, m).async_parents.clone() {
+        async_rejected(vm, p, error);
+    }
+}
+
+// ---- import() and import.meta ----
+
+/// Settle the promise with the error, or pass a fatal error on.
+macro_rules! reject_on_error {
+    ($vm:expr, $p:expr, $e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(e) => {
+                if $vm.fatal.is_some() {
+                    return Err(e);
+                }
+                settle($vm, $p, 2, e);
+                return Ok(Value::obj($p));
+            }
+        }
+    };
+}
+
+/// `import(specifier, options)`. `referrer` is the name of the script or module that contains the call.
+pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Option<Value>) -> JsResult<Value> {
+    let p = new_promise(vm);
+    let spec = reject_on_error!(vm, p, vm.to_rust_string(specifier));
+    let mut attributes: Vec<(Name, Name)> = Vec::new();
+    if let Some(options) = options.filter(|o| !o.is_undefined()) {
+        let Some(o) = options.as_obj() else {
+            let e = vm.make_error(ErrorType::Type, "The second argument of import() must be an object");
+            settle(vm, p, 2, e);
+            return Ok(Value::obj(p));
+        };
+        let key = vm.key("with");
+        let with = reject_on_error!(vm, p, vm.get(o, key, options));
+        if !with.is_undefined() {
+            let Some(w) = with.as_obj() else {
+                let e = vm.make_error(ErrorType::Type, "The 'with' option of import() must be an object");
+                settle(vm, p, 2, e);
+                return Ok(Value::obj(p));
+            };
+            let mut entries = Vec::new();
+            for k in vm.own_keys(w) {
+                if matches!(k, PropKey::Symbol(_)) {
+                    continue;
+                }
+                reject_on_error!(vm, p, vm.check_own(w, k));
+                if vm.get_own_prop(w, k).is_some_and(|d| d.flags() & ENUMERABLE != 0) {
+                    let v = reject_on_error!(vm, p, vm.get(w, k, with));
+                    entries.push((k, v));
+                }
+            }
+            for (k, v) in entries {
+                let Some(s) = v.as_str() else {
+                    let e = vm.make_error(ErrorType::Type, "The value of an import attribute must be a string");
+                    settle(vm, p, 2, e);
+                    return Ok(Value::obj(p));
+                };
+                let key: Name = vm.key_display(k).into();
+                attributes.push((key, vm.heap.str_to_rust(s).into()));
+            }
+            attributes.sort();
+        }
+    }
+    let referrer = vm.heap.atom_to_rust(referrer);
+    let m = reject_on_error!(vm, p, load_module(vm, &spec, &attributes, &referrer));
+    // The specification loads the graph, then links and evaluates in a later job.
+    let start = new_promise(vm);
+    match load_graph(vm, m) {
+        Ok(()) => settle(vm, start, 1, Value::UNDEFINED),
+        Err(e) => {
+            if vm.fatal.is_some() {
+                return Err(e);
+            }
+            settle(vm, start, 2, e);
+        }
+    }
+    let data = vec![Value::int(m as i32), Value::obj(p)];
+    let on_loaded = vm.make_native_closure("", 0, on_dynamic_loaded, data.clone());
+    let on_failed = vm.make_native_closure("", 1, on_dynamic_rejected, data);
+    perform_then(vm, start, on_loaded, on_failed, None);
+    Ok(Value::obj(p))
+}
+
+/// The graph of a dynamic import is loaded: link it and evaluate it.
+fn on_dynamic_loaded(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    let data = vm.callee_data();
+    let m = callee_module(vm);
+    let p = data[1].as_obj().expect("no promise");
+    if let Err(e) = link(vm, m) {
+        if vm.fatal.is_some() {
+            return Err(e);
+        }
+        settle(vm, p, 2, e);
+        return Ok(Value::UNDEFINED);
+    }
+    let done = evaluate(vm, m)?;
+    let on_fulfilled = vm.make_native_closure("", 0, on_dynamic_fulfilled, data.clone());
+    let on_rejected = vm.make_native_closure("", 1, on_dynamic_rejected, data);
+    perform_then(vm, done, on_fulfilled, on_rejected, None);
+    Ok(Value::UNDEFINED)
+}
+
+fn on_dynamic_fulfilled(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    let data = vm.callee_data();
+    let m = callee_module(vm);
+    let p = data[1].as_obj().expect("no promise");
+    let ns = namespace(vm, m);
+    // The resolve function reads `then` of the namespace object.
+    resolve_promise(vm, p, Value::obj(ns))?;
+    Ok(Value::UNDEFINED)
+}
+
+fn on_dynamic_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let p = vm.callee_data()[1].as_obj().expect("no promise");
+    settle(vm, p, 2, args.first().copied().unwrap_or(Value::UNDEFINED));
+    Ok(Value::UNDEFINED)
+}
+
+/// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties.
+pub fn import_meta(vm: &mut Vm, module: Atom) -> JsResult<Value> {
+    let name: Rc<str> = vm.heap.atom_to_rust(module).into();
+    let Some(&m) = vm.modules.by_name.get(&(name, false)) else {
+        return vm.unsupported("import.meta outside a module record");
+    };
+    if let Some(o) = rec(vm, m).meta {
+        return Ok(Value::obj(o));
+    }
+    let o = vm.heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
+    rec(vm, m).meta = Some(o);
+    Ok(Value::obj(o))
+}

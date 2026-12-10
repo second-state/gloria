@@ -1747,10 +1747,8 @@ fn statements() {
 
 #[test]
 fn not_done_yet() {
-    assert!(matches!(
-        parse_module("var a"),
-        Err(ParseError::Unsupported(_))
-    ));
+    assert!(matches!(parse_module("import defer * as a from 'm'"), Err(ParseError::Unsupported(_))));
+    assert!(matches!(parse_module("import source a from 'm'"), Err(ParseError::Unsupported(_))));
     unsupported("using a = b");
     unsupported("{ using a = b, c = d }");
     unsupported("async function f() { await using a = b }");
@@ -1758,4 +1756,89 @@ fn not_done_yet() {
     unsupported("async function f() { for (await using a of b) ; }");
     ok("using; using = 1; using\na; using.a; using(a); for (using of a) ; for (using in a) ; for (using;;) ; using in a; using instanceof a");
     ok("async function f() { await using; await using\na; }");
+}
+
+// ---- Modules ----
+
+#[track_caller]
+fn module(src: &str) -> Module {
+    match parse_module(src) {
+        Ok(m) => m,
+        Err(e) => panic!("failed to parse the module `{src}`: {e:?}"),
+    }
+}
+
+#[track_caller]
+fn bad_module(src: &str) {
+    match parse_module(src) {
+        Err(ParseError::Syntax { name, .. }) => assert_eq!(name, "SyntaxError"),
+        other => panic!("the module `{src}` must be a syntax error, but the result is {:?}", other.map(|m| stmts(&m.program.body))),
+    }
+}
+
+#[test]
+fn module_imports() {
+    let m = module("import a, { b, c as d, 'e f' as g, default as h } from 'm'; import * as ns from 'n'; import 'm'; import x from 'm' with { type: 'json' };");
+    let specifiers: Vec<&str> = m.requests.iter().map(|r| &*r.specifier).collect();
+    assert_eq!(specifiers, ["m", "n", "m"]);
+    assert_eq!(m.requests[2].attributes.len(), 1);
+    let imports: Vec<String> = m.imports.iter().map(|i| format!("{}:{}={}", i.request, i.name.as_deref().unwrap_or("*"), i.local)).collect();
+    assert_eq!(imports, ["0:default=a", "0:b=b", "0:c=d", "0:e f=g", "0:default=h", "1:*=ns", "2:default=x"]);
+    // These words are identifiers in other positions.
+    module("import from from 'm'; import { as as as } from 'm'; import defer from 'm'; import source from 'm';");
+}
+
+#[test]
+fn module_exports() {
+    let m = module(
+        "import { a } from 'm'; import * as ns from 'm'; var v; export { a, ns, v as w }; export * from 'm'; export * as all from 'm'; \
+         export { x as 'y z' } from 'm'; export let l = 1; export function f() {} export class C {} export default 1;",
+    );
+    let exports: Vec<String> = m
+        .exports
+        .iter()
+        .map(|e| match e {
+            ExportEntry::Local { export, local } => format!("{export}={local}"),
+            ExportEntry::Indirect { export, name, .. } => format!("{export}<-{}", name.as_deref().unwrap_or("*")),
+            ExportEntry::Star { .. } => "*".into(),
+        })
+        .collect();
+    assert_eq!(exports, ["a<-a", "ns<-*", "w=v", "*", "all<-*", "y z<-x", "l=l", "f=f", "C=C", "default=default"]);
+    assert!(!m.has_tla);
+    assert!(module("export default function () {}").exports.len() == 1);
+    assert!(module("await 1;").has_tla);
+    assert!(module("for await (const x of y) ;").has_tla);
+    assert!(!module("async function f() { await 1; }").has_tla);
+}
+
+#[test]
+fn module_early_errors() {
+    for src in [
+        "export { a };",
+        "var a; export { a, a };",
+        "var a; export { a as b }; export var b;",
+        "export default 1; export default 2;",
+        "import { a } from 'm'; let a;",
+        "import { a, a } from 'm';",
+        "import { 'a' } from 'm';",
+        "var a; export { a as '\\uD800' };",
+        "export { 'a' };",
+        "var await;",
+        "function f() { await; }",
+        "<!-- comment",
+        "with (a) ;",
+        "{ import 'm'; }",
+        "{ export var a; }",
+        "function f() {} var f;",
+        "import 'm' with { a: '1', a: '2' };",
+        "import.meta = 1;",
+        "return;",
+        "new.target;",
+    ] {
+        bad_module(src);
+    }
+    bad("import.meta");
+    bad("import 'm'");
+    bad("export var a");
+    module("import.meta; import('m'); export { a }; var a;");
 }

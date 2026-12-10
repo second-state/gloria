@@ -476,6 +476,7 @@ impl<'a> Parser<'a> {
                 return self.err(pos, "a keyword must not contain an escape");
             }
             self.track.await_expr.get_or_insert(pos);
+            self.note_top_level_await();
             self.enter()?;
             self.next()?;
             let (arg, _) = self.parse_unary(None)?;
@@ -1032,7 +1033,11 @@ impl<'a> Parser<'a> {
         self.next()?;
         if self.eat(Tk::Dot)? {
             if self.is_kw(Kw::Meta) {
-                return self.err(pos, "`import.meta` is permitted only in a module");
+                if self.module.is_none() {
+                    return self.err(pos, "`import.meta` is permitted only in a module");
+                }
+                self.next()?;
+                return Ok(Expr::ImportMeta);
             }
             if self.tok.kind == Tk::Ident && matches!(&*self.tok.name(), "source" | "defer") {
                 return self.unsupported("import.source and import.defer");

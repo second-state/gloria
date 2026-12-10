@@ -94,16 +94,22 @@ fn pdata(vm: &mut Vm, p: ObjId) -> &mut PromiseData {
     }
 }
 
+/// The state of a promise (0 is pending, 1 is fulfilled, 2 is rejected) and its result.
+pub(crate) fn promise_state(vm: &mut Vm, p: ObjId) -> (u8, Value) {
+    let d = pdata(vm, p);
+    (d.state, d.result)
+}
+
 fn new_promise_data() -> ObjectKind {
     ObjectKind::Promise(Box::new(PromiseData { state: 0, result: Value::UNDEFINED, fulfill: Vec::new(), reject: Vec::new(), handled: false }))
 }
 
-fn new_promise(vm: &mut Vm) -> ObjId {
+pub(crate) fn new_promise(vm: &mut Vm) -> ObjId {
     let proto = vm.realm.intrinsics["PromisePrototype"];
     vm.heap.alloc_object(Value::obj(proto), new_promise_data())
 }
 
-fn settle(vm: &mut Vm, p: ObjId, state: u8, value: Value) {
+pub(crate) fn settle(vm: &mut Vm, p: ObjId, state: u8, value: Value) {
     let d = pdata(vm, p);
     if d.state != 0 {
         return;
@@ -118,7 +124,7 @@ fn settle(vm: &mut Vm, p: ObjId, state: u8, value: Value) {
 }
 
 /// The body of a resolve function, after the "already resolved" check.
-fn resolve_promise(vm: &mut Vm, p: ObjId, resolution: Value) -> JsResult<()> {
+pub(crate) fn resolve_promise(vm: &mut Vm, p: ObjId, resolution: Value) -> JsResult<()> {
     if resolution == Value::obj(p) {
         let e = vm.make_error(crate::interp::ErrorType::Type, "A promise cannot be resolved with itself");
         settle(vm, p, 2, e);

@@ -303,6 +303,17 @@ fn internalize(vm: &mut Vm, src: &[u16], holder: ObjId, key: PropKey, reviver: V
     vm.call(reviver, Value::obj(holder), &[name, val, Value::obj(context)])
 }
 
+/// Parse a JSON text. A JSON module uses this.
+pub(crate) fn parse_text(vm: &mut Vm, src: &[u16]) -> JsResult<Value> {
+    let mut p = Parser { src, pos: 0, depth: 0 };
+    let rec = p.value(vm)?;
+    p.skip_ws();
+    if p.pos != src.len() {
+        return p.fail(vm);
+    }
+    Ok(rec.value)
+}
+
 fn json_parse(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let src = vm.to_u16(arg(args, 0))?;
     let mut p = Parser { src: &src, pos: 0, depth: 0 };

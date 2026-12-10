@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:46 UTC
+- Date: 2026-12-10 13:48 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -41,7 +41,7 @@
 | built-ins/Number | 309 | 340 | 90.9% |
 | built-ins/Object | 3323 | 3411 | 97.4% |
 | built-ins/Promise | 642 | 732 | 87.7% |
-| built-ins/Proxy | 264 | 311 | 84.9% |
+| built-ins/Proxy | 265 | 311 | 85.2% |
 | built-ins/Reflect | 153 | 153 | 100.0% |
 | built-ins/RegExp | 1867 | 1879 | 99.4% |
 | built-ins/RegExpStringIteratorPrototype | 17 | 17 | 100.0% |
@@ -76,29 +76,29 @@
 | language/arguments-object | 238 | 263 | 90.5% |
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
-| language/comments | 50 | 52 | 96.2% |
+| language/comments | 51 | 52 | 98.1% |
 | language/computed-property-names | 44 | 48 | 91.7% |
 | language/destructuring | 17 | 19 | 89.5% |
 | language/directive-prologue | 58 | 62 | 93.5% |
-| language/eval-code | 153 | 347 | 44.1% |
-| language/export | 0 | 3 | 0.0% |
-| language/expressions | 10059 | 11240 | 89.5% |
+| language/eval-code | 157 | 347 | 45.2% |
+| language/export | 3 | 3 | 100.0% |
+| language/expressions | 10549 | 11240 | 93.9% |
 | language/function-code | 216 | 217 | 99.5% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
 | language/global-code | 36 | 42 | 85.7% |
 | language/identifier-resolution | 8 | 14 | 57.1% |
 | language/identifiers | 268 | 268 | 100.0% |
-| language/import | 6 | 129 | 4.7% |
+| language/import | 23 | 129 | 17.8% |
 | language/keywords | 25 | 25 | 100.0% |
 | language/line-terminators | 41 | 41 | 100.0% |
 | language/literals | 531 | 536 | 99.1% |
-| language/module-code | 1 | 599 | 0.2% |
+| language/module-code | 595 | 599 | 99.3% |
 | language/punctuators | 11 | 11 | 100.0% |
-| language/reserved-words | 26 | 27 | 96.3% |
+| language/reserved-words | 27 | 27 | 100.0% |
 | language/rest-parameters | 20 | 21 | 95.2% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 80 | 80 | 100.0% |
-| language/statements | 8849 | 9452 | 93.6% |
+| language/statements | 8857 | 9452 | 93.7% |
 | language/types | 110 | 113 | 97.3% |
 | language/white-space | 67 | 67 | 100.0% |
-| **Total** | **38583** | **49083** | **78.6%** |
+| **Total** | **39702** | **49083** | **80.9%** |

@@ -121,6 +121,35 @@ pub fn compile_program(heap: &mut Heap, program: &Program, source: Rc<str>, is_e
     c.program(program, is_eval)
 }
 
+/// How a top-level binding of a module starts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModuleBinding {
+    /// An import of a name. The linker gives the box of the other module.
+    Import,
+    /// `var` and function declarations. The box starts with `undefined`.
+    Var,
+    /// `let`, `const`, classes, and `import * as ns`. The box starts as "not initialized".
+    Lexical,
+}
+
+/// The compiled form of a module.
+///
+/// All top-level bindings of a module are in boxes. The two functions get the boxes as upvalues,
+/// in the order of `bindings`. Thus an import is an upvalue that points at the box of the exporter.
+pub struct CompiledModule {
+    pub bindings: Vec<(Name, ModuleBinding)>,
+    /// Creates the top-level function declarations. The linker calls it before any module runs.
+    pub init: Rc<FunctionProto>,
+    /// The body. It is an async function if the module has a top-level `await`.
+    pub body: Rc<FunctionProto>,
+}
+
+/// Compile a module. `heap.referrer` must hold the name of the module.
+pub fn compile_module(heap: &mut Heap, module: &Module, source: Rc<str>) -> R<CompiledModule> {
+    let mut c = Compiler { heap, funcs: Vec::new(), source };
+    c.module(module)
+}
+
 fn is_simple(e: &Expr) -> bool {
     matches!(e, Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::Ident(_) | Expr::This)
 }
@@ -441,6 +470,11 @@ impl<'h> Compiler<'h> {
                 self.mark_ready(name);
             }
             None => {
+                // A top-level binding of a module is an upvalue of the module function.
+                if let Some(idx) = self.funcs[top].upval_names.iter().position(|(n, _)| &**n == name) {
+                    self.emit(Instr::SetUpval { idx: idx as u16, src });
+                    return Ok(());
+                }
                 let name = self.atom(name);
                 self.emit(Instr::InitGlobalLex { name, src });
             }
@@ -489,6 +523,89 @@ impl<'h> Compiler<'h> {
         self.emit(Instr::Return { src: c });
         let fs = self.funcs.pop().unwrap();
         Ok(Rc::new(self.finish(fs, None, 0, 0, FunctionKind::Normal, (0, 0), false)))
+    }
+
+    fn module(&mut self, m: &Module) -> R<CompiledModule> {
+        let body = &m.program.body;
+        let mut bindings: Vec<(Name, ModuleBinding)> = Vec::new();
+        let mut kinds: Vec<(Name, LKind)> = Vec::new();
+        let mut add = |name: &Name, b: ModuleBinding, k: LKind| {
+            if !bindings.iter().any(|(n, _)| n == name) {
+                bindings.push((name.clone(), b));
+                kinds.push((name.clone(), k));
+            }
+        };
+        for i in &m.imports {
+            add(&i.local, if i.name.is_some() { ModuleBinding::Import } else { ModuleBinding::Lexical }, LKind::Const);
+        }
+        let (vars, _) = scope::var_names(body);
+        for v in &vars {
+            add(v, ModuleBinding::Var, LKind::Var);
+        }
+        let mut funcs: Vec<&Rc<Function>> = Vec::new();
+        for s in body {
+            match s {
+                Stmt::VarDecl(d) if d.kind != VarKind::Var => {
+                    let mut names = Vec::new();
+                    d.decls.iter().for_each(|d| pattern_names(&d.target, &mut names));
+                    let k = if d.kind == VarKind::Const { LKind::Const } else { LKind::Let };
+                    names.iter().for_each(|n| add(n, ModuleBinding::Lexical, k));
+                }
+                Stmt::Class(c) => add(c.name.as_ref().unwrap(), ModuleBinding::Lexical, LKind::Let),
+                Stmt::Function(f) => {
+                    add(f.name.as_ref().unwrap(), ModuleBinding::Var, LKind::Var);
+                    funcs.push(f);
+                }
+                _ => {}
+            }
+        }
+        if kinds.len() >= u16::MAX as usize {
+            return Err("a module has more than 65000 top-level bindings".into());
+        }
+        let upvals: Vec<UpvalDesc> = (0..kinds.len()).map(|i| UpvalDesc { from_local: false, index: i as u16 }).collect();
+
+        // The function that creates the function declarations.
+        let mut fs = self.new_fs(HashSet::new(), true);
+        fs.upvals = upvals.clone();
+        fs.upval_names = kinds.clone();
+        self.funcs.push(fs);
+        let t = self.alloc()?;
+        for f in &funcs {
+            let n = f.name.as_ref().unwrap();
+            let idx = self.function(f, None, true)?;
+            self.emit(Instr::Closure { dst: t, idx });
+            let slot = kinds.iter().position(|(k, _)| k == n).unwrap();
+            self.emit(Instr::SetUpval { idx: slot as u16, src: t });
+        }
+        self.emit(Instr::LoadUndef { dst: t });
+        self.emit(Instr::Return { src: t });
+        let fs = self.funcs.pop().unwrap();
+        let init = Rc::new(self.finish(fs, None, 0, 0, FunctionKind::Normal, (0, 0), false));
+
+        // The body.
+        let mut fs = self.new_fs(scope::captured_names_in(body), true);
+        fs.upvals = upvals;
+        fs.upval_names = kinds;
+        fs.is_async = m.has_tla;
+        self.funcs.push(fs);
+        let this: Name = THIS.into();
+        let (r, boxed) = self.declare(&this, LKind::Var)?;
+        self.emit(Instr::LoadUndef { dst: r });
+        if boxed {
+            self.emit(Instr::MakeBox { reg: r });
+        }
+        if m.has_tla {
+            self.emit(Instr::GenStart);
+        }
+        self.stmts(body)?;
+        let mk = self.mark();
+        let t = self.alloc()?;
+        self.emit(Instr::LoadUndef { dst: t });
+        self.emit(Instr::Return { src: t });
+        self.release(mk);
+        let fs = self.funcs.pop().unwrap();
+        let body = Rc::new(self.finish(fs, None, 0, 0, FunctionKind::Normal, (0, 0), false));
+        Ok(CompiledModule { bindings, init, body })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1720,8 +1837,29 @@ impl<'h> Compiler<'h> {
                     self.load_var(NEW_TARGET, dst)?;
                 }
             }
-            Expr::ImportMeta => return Err("import.meta".into()),
-            Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. } => return Err("import()".into()),
+            Expr::ImportMeta => {
+                let module = self.heap.referrer;
+                self.emit(Instr::ImportMeta { dst, module });
+            }
+            Expr::ImportCall(spec) => {
+                let m = self.mark();
+                let t = self.alloc()?;
+                self.alloc()?;
+                self.expr(spec, t)?;
+                let referrer = self.heap.referrer;
+                self.emit(Instr::ImportCall { dst, spec: t, has_options: false, referrer });
+                self.release(m);
+            }
+            Expr::ImportCallWithOptions { specifier, options } => {
+                let m = self.mark();
+                let t = self.alloc()?;
+                let o = self.alloc()?;
+                self.expr(specifier, t)?;
+                self.expr(options, o)?;
+                let referrer = self.heap.referrer;
+                self.emit(Instr::ImportCall { dst, spec: t, has_options: true, referrer });
+                self.release(m);
+            }
             Expr::Array(elems) => {
                 let arr = self.alloc()?;
                 let t = self.alloc()?;

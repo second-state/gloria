@@ -274,6 +274,8 @@ pub enum ObjectKind {
     RegExp(Box<crate::builtins::regexp::RegExpData>),
     /// %RegExpStringIterator%: the RegExp object, the string, and the flags of the iteration.
     RegExpStringIter { regexp: Value, string: Value, global: bool, unicode: bool, done: bool },
+    /// A module namespace object: the export names in code unit order, and the box of each binding.
+    Namespace(Vec<(PropKey, CellId)>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -335,6 +337,8 @@ pub struct Heap {
     pub allocated: usize,
     pub gc_threshold: usize,
     pub gc_count: usize,
+    /// The name of the script or module that the compiler compiles now. `import()` and `import.meta` record it.
+    pub referrer: Atom,
 }
 
 impl Default for Heap {
@@ -345,7 +349,7 @@ impl Default for Heap {
 
 impl Heap {
     pub fn new() -> Heap {
-        Heap {
+        let mut heap = Heap {
             objects: Arena::new(),
             strings: Arena::new(),
             cells: Arena::new(),
@@ -359,7 +363,10 @@ impl Heap {
             allocated: 0,
             gc_threshold: 200_000,
             gc_count: 0,
-        }
+            referrer: Atom(0),
+        };
+        heap.referrer = heap.atom("");
+        heap
     }
 
     // ---- Strings and property names ----
@@ -865,6 +872,11 @@ impl Heap {
             ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
             ObjectKind::RegExp(_) => {}
+            ObjectKind::Namespace(exports) => {
+                for (_, c) in exports {
+                    t.work.push(Value::cell(*c));
+                }
+            }
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error

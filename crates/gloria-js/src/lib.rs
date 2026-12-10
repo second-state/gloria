@@ -10,6 +10,7 @@ pub mod compiler;
 pub mod heap;
 pub mod interp;
 pub mod lexer;
+pub mod module;
 pub mod numconv;
 pub mod ops;
 pub mod parser;
@@ -96,9 +97,52 @@ impl Engine {
         }
     }
 
-    /// Run the source as a module.
-    pub fn eval_module(&mut self, _source: &str) -> Result<String, EngineError> {
-        Err(EngineError::Unsupported("modules".into()))
+    /// Set the function that loads modules. The engine calls it for each `import` declaration and each `import()`.
+    /// The arguments are the module specifier and the name of the script or module that contains the import.
+    /// The result is the resolved name of the module and its source text. The engine does not read files.
+    pub fn set_module_loader(&mut self, loader: module::ModuleLoader) {
+        self.vm.modules.loader = Some(loader);
+    }
+
+    /// Set the name of the scripts that `eval_script` runs after this call.
+    /// The module loader gets this name as the referrer of an `import()` in a script.
+    pub fn set_script_name(&mut self, name: &str) {
+        self.vm.heap.referrer = self.vm.heap.atom(name);
+    }
+
+    /// Run the source as a module. `name` is the resolved name of the module: the module loader gets it
+    /// as the referrer of the imports. This function loads, links and evaluates the module graph.
+    /// Then it runs the queued jobs, because a module with a top-level `await` ends in a job.
+    pub fn eval_module(&mut self, source: &str, name: &str) -> Result<String, EngineError> {
+        use parser::ParseError;
+        let parsed = match parser::parse_module(source) {
+            Ok(m) => m,
+            Err(ParseError::Syntax { name, message, .. }) => return Err(EngineError::Parse { name: name.to_string(), message }),
+            Err(ParseError::Unsupported(what)) => return Err(EngineError::Unsupported(what)),
+        };
+        self.vm.steps = 0;
+        self.vm.fatal = None;
+        let vm = &mut self.vm;
+        let result = module::add_source_record(vm, name, &parsed, source).and_then(|m| {
+            module::load_graph(vm, m)?;
+            module::link(vm, m)?;
+            module::evaluate(vm, m)
+        });
+        let error = match result {
+            Ok(promise) => {
+                self.run_jobs()?;
+                match builtins::promise::promise_state(&mut self.vm, promise) {
+                    (2, e) => e,
+                    _ => return Ok("undefined".into()),
+                }
+            }
+            Err(e) => e,
+        };
+        if let Some(f) = self.vm.fatal.take() {
+            return Err(f);
+        }
+        let (name, message) = self.vm.error_info(error);
+        Err(EngineError::Thrown { name, message })
     }
 
     /// Run all queued jobs (Promise callbacks).

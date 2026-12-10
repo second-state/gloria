@@ -129,6 +129,12 @@ Cost: the compiler must allocate registers, and the instructions are wider.
   - The matcher gets the steps that remain before the step limit. The steps that it uses count as engine steps.
 - Generators: on a yield, the engine copies the registers of the frame into the heap. On a resume, it copies them back. `async` will use the same method. **`async` is not implemented.**
 - `with` and direct `eval`: the compiler cannot find the location of a variable. A function that contains them must use a slow path that looks up names. **Not implemented.**
+- Modules: all top-level bindings of a module are in boxes. The body of a module is a function. It gets the boxes as upvalues.
+  An import of a name is an upvalue that points at the box of the module that declares the name. Thus an import is a live binding.
+  A module namespace object holds the box of each export.
+  If the module has a top-level `await`, the body is an async function.
+  The host loads module source through a callback (`Engine::set_module_loader`). The engine does not read files.
+  The engine loads the full module graph before it links. `import.defer` and `import.source` are **not implemented.**
 
 ## 6. How the baseline JIT will connect to Cranelift
 
@@ -151,7 +157,7 @@ Not now. This section says what the design keeps ready for it.
 
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
-- `with`, direct `eval`, modules, and Temporal.
+- `with`, direct `eval`, and Temporal.
 - ArrayBuffer, typed arrays, DataView, and Atomics are implemented. The parts that need BigInt or more than one agent report "not implemented".
 
 ### Differences from this design on 2026-12-10
