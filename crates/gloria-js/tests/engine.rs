@@ -132,3 +132,11 @@ fn bigint_typed_arrays() {
     assert_eq!(eval("var v = new DataView(new ArrayBuffer(8)); v.setBigInt64(0, -2n); v.getBigUint64(0) + ',' + v.getBigInt64(0, true) + ',' + v.getUint8(7)"), "18446744073709551614,-72057594037927937,254");
     assert_eq!(eval("var a = new BigInt64Array(1); Atomics.add(a, 0, 2n ** 63n - 1n); Atomics.add(a, 0, 2n) + ',' + Atomics.load(a, 0) + ',' + Atomics.compareExchange(a, 0, -(2n ** 63n) + 1n, 4n) + ',' + a[0]"), "9223372036854775807,-9223372036854775807,-9223372036854775807,4");
 }
+
+#[test]
+fn array_species() {
+    assert_eq!(eval("class A extends Array {} var a = A.of ? new A(1, 2, 3) : 0; [a.map(x => x) instanceof A, a.filter(x => x) instanceof A, a.slice(1) instanceof A, a.splice(0, 1) instanceof A, a.concat([1]) instanceof A, a.flat() instanceof A].join()"), "true,true,true,true,true,true");
+    assert_eq!(eval("var a = [1, 2]; a.constructor = { [Symbol.species]: function (n) { return { length: 0, made: n } } }; a.slice(1).made + ',' + Array.isArray(a.map(x => x))"), "1,false");
+    assert_eq!(eval("Array[Symbol.species] === Array"), "true");
+    assert_eq!(eval("try { Array.prototype.slice.call({ length: 2 ** 32 }, 0) } catch (e) { e instanceof RangeError }"), "true");
+}

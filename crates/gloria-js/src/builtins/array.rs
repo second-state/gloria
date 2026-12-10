@@ -1,5 +1,4 @@
 //! Array and the array iterator. The methods work on any array-like object, as the specification says.
-//! Not implemented: `Symbol.species` is ignored. A new array is always a plain Array.
 
 use super::arg;
 use crate::heap::*;
@@ -54,6 +53,47 @@ fn callback(vm: &mut Vm, v: Value) -> JsResult<Value> {
         return vm.type_err(&format!("{what} is not a function"));
     }
     Ok(v)
+}
+
+/// ArrayCreate with the default prototype. A length above 2^32 - 1 throws a RangeError.
+fn array_create(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
+    if len > 4294967295.0 {
+        return vm.range_err("Invalid array length");
+    }
+    let a = vm.new_array(Vec::new());
+    if let ObjectKind::Array(d) = &mut vm.heap.obj_mut(a).kind {
+        d.length = len as u32;
+    }
+    Ok(a)
+}
+
+/// ArraySpeciesCreate. The result is a plain array when `original` is not an array or has no species constructor.
+fn species_create(vm: &mut Vm, original: ObjId, len: f64) -> JsResult<ObjId> {
+    if !is_array(vm, Value::obj(original))? {
+        return array_create(vm, len);
+    }
+    let mut c = vm.get(original, PropKey::Atom(vm.names.constructor), Value::obj(original))?;
+    if let Some(co) = c.as_obj() {
+        c = vm.get(co, PropKey::Symbol(vm.realm.sym_species), c)?;
+        if c.is_null() {
+            c = Value::UNDEFINED;
+        }
+    }
+    if c.is_undefined() {
+        return array_create(vm, len);
+    }
+    if !vm.is_constructor(c) {
+        return vm.type_err("object.constructor[Symbol.species] is not a constructor");
+    }
+    let new = vm.construct(c, &[Value::num(len)], c)?;
+    match new.as_obj() {
+        Some(o) => Ok(o),
+        None => vm.type_err("The species constructor did not return an object"),
+    }
+}
+
+fn species_get(_vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(this)
 }
 
 fn array_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -218,7 +258,7 @@ fn array_slice(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let len = len_of(vm, o)?;
     let start = rel_index(vm, arg(args, 0), len, 0.0)?;
     let end = rel_index(vm, arg(args, 1), len, len)?;
-    let out = vm.new_array(Vec::new());
+    let out = species_create(vm, o, (end - start).max(0.0))?;
     let mut k = start;
     let mut n = 0.0;
     while k < end {
@@ -251,7 +291,7 @@ fn array_splice(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if len + n - del > 9007199254740991.0 {
         return vm.type_err("Splice result too long");
     }
-    let removed = vm.new_array(Vec::new());
+    let removed = species_create(vm, o, del)?;
     let mut k = 0.0;
     while k < del {
         vm.tick(4)?;
@@ -303,7 +343,7 @@ fn array_splice(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn array_concat(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
-    let out = vm.new_array(Vec::new());
+    let out = species_create(vm, o, 0.0)?;
     let mut n = 0.0;
     let mut items = vec![Value::obj(o)];
     items.extend_from_slice(args);
@@ -490,14 +530,9 @@ fn each(vm: &mut Vm, this: Value, args: &[Value], mode: Each) -> JsResult<Value>
     let t = arg(args, 1);
     let out = match mode {
         Each::Map => {
-            if len > 4294967295.0 {
-                return vm.range_err("Invalid array length");
-            }
-            let a = vm.new_array(Vec::new());
-            set_len(vm, a, len)?;
-            Some(a)
+            Some(species_create(vm, o, len)?)
         }
-        Each::Filter => Some(vm.new_array(Vec::new())),
+        Each::Filter => Some(species_create(vm, o, 0.0)?),
         _ => None,
     };
     let mut k = 0.0;
@@ -738,15 +773,16 @@ fn array_sort(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::obj(o))
 }
 
-fn flatten(vm: &mut Vm, out: ObjId, src: ObjId, depth: f64, n: &mut f64) -> JsResult<()> {
-    let len = len_of(vm, src)?;
+fn flatten(vm: &mut Vm, out: ObjId, src: ObjId, len: f64, depth: f64, n: &mut f64) -> JsResult<()> {
     let mut k = 0.0;
     while k < len {
         vm.tick(2)?;
         if has_i(vm, src, k)? {
             let v = get_i(vm, src, k)?;
             if depth > 0.0 && is_array(vm, v)? {
-                flatten(vm, out, v.as_obj().unwrap(), depth - 1.0, n)?;
+                let inner = v.as_obj().unwrap();
+                let inner_len = len_of(vm, inner)?;
+                flatten(vm, out, inner, inner_len, depth - 1.0, n)?;
             } else {
                 let key = vm.key_from_f64(*n);
                 vm.define_data(out, key, v, WEC)?;
@@ -760,10 +796,11 @@ fn flatten(vm: &mut Vm, out: ObjId, src: ObjId, depth: f64, n: &mut f64) -> JsRe
 
 fn array_flat(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
     let depth = if arg(args, 0).is_undefined() { 1.0 } else { vm.to_integer(arg(args, 0))? };
-    let out = vm.new_array(Vec::new());
+    let out = species_create(vm, o, 0.0)?;
     let mut n = 0.0;
-    flatten(vm, out, o, depth, &mut n)?;
+    flatten(vm, out, o, len, depth, &mut n)?;
     Ok(Value::obj(out))
 }
 
@@ -830,6 +867,8 @@ pub fn install(vm: &mut Vm) {
     vm.method(c, "isArray", 1, array_is_array);
     vm.method(c, "of", 0, array_of);
     vm.method(c, "from", 1, array_from);
+    let f = Value::obj(vm.make_native("get [Symbol.species]", 0, species_get, false));
+    vm.heap.add_prop(c, PropKey::Symbol(vm.realm.sym_species), CONFIGURABLE | ACCESSOR, f, Value::UNDEFINED);
     for (name, len, f) in [
         ("push", 1, array_push as NativeFn),
         ("pop", 0, array_pop),
