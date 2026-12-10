@@ -1,0 +1,56 @@
+//! The pages in `pages/` go through the full pipeline: parse, style, layout, display list, picture.
+//! The fonts are the fonts of the machine, so the tests read only pixels that do not depend on text.
+
+use gloria::host::StdClock;
+use gloria::page::{Hosts, Page, Viewport};
+use gloria_ref::{load_page, render_page, CosmicText, FileNetwork, SharedText};
+use std::path::PathBuf;
+
+fn render(name: &str) -> (Page, tiny_skia::Pixmap) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join(name);
+    let html = std::fs::read_to_string(&path).expect("the page");
+    let text = SharedText::new(CosmicText::new());
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(StdClock::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
+    let pixmap = render_page(&page, &text);
+    (page, pixmap)
+}
+
+fn pixel(pixmap: &tiny_skia::Pixmap, x: u32, y: u32) -> (u8, u8, u8) {
+    let c = pixmap.pixel(x, y).expect("a pixel in the picture");
+    (c.red(), c.green(), c.blue())
+}
+
+#[test]
+fn login_page() {
+    let (page, pixmap) = render("login.html");
+    assert_eq!(page.title(), "Sign in to the network");
+    assert!(!page.is_loading());
+    // The logo: a square with the accent color in the header.
+    assert_eq!(pixel(&pixmap, 34, 28), (0x24, 0x63, 0xeb));
+    // The header is white and the card is white.
+    assert_eq!(pixel(&pixmap, 300, 10), (255, 255, 255));
+    assert_eq!(pixel(&pixmap, 240, 100), (255, 255, 255));
+    assert!(page.dump_layout().contains("control <button"));
+}
+
+#[test]
+fn article_page_loads_its_style_sheets_and_its_image() {
+    let (page, pixmap) = render("article.html");
+    // `article.css` gives the color of the navigation bar. It imports `base.css`.
+    assert_eq!(pixel(&pixmap, 470, 5), (0x14, 0x32, 0x4a));
+    let dump = page.dump_layout();
+    // The image has the size of its attributes and floats to the right.
+    assert!(dump.contains("replaced <img> 338,"), "{dump}");
+    assert!(page.image(gloria::paint::ImageId(0)).is_some());
+    assert!(dump.contains("table <table>"));
+}
+
+#[test]
+fn chinese_page() {
+    let (page, pixmap) = render("chinese.html");
+    assert_eq!(page.title(), "潮汐表的原理");
+    assert_eq!(pixel(&pixmap, 240, 4), (0xb7, 0x28, 0x2e));
+    assert!(page.content_size().height > 800.0);
+}

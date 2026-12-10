@@ -1,0 +1,21 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x71
+    block <body> 0,0 400x71
+      block <div#w> 0,0 200x71
+        block <anon> 0,0 200x48
+          block <div#l1> 0,0 50x30
+          block <div#r1> 160,0 40x20
+          line 0,0 200x12
+            text "aaaa bbbb cccc dddd" 50,1 95x10
+          line 0,12 200x12
+            text "eeee ffff gggg hhhh" 50,13 95x10
+          line 0,24 200x12
+            text "iiii jjjj kkkk llll mmmm nnnn" 50,25 145x10
+          block <div#l2> 0,36 50x30
+          line 0,36 200x12
+            text "oooo pppp" 50,37 45x10
+        block <div#bfc> 50,48 150x10
+        block <div#c> 0,66 200x5
+      block <div#p> 0,71 100x0
+        block <div#l3> 0,71 60x30
+        block <div#l4> 0,101 60x30

@@ -1,0 +1,116 @@
+//! The user-agent style sheet for HTML. It follows the "Rendering" section of the HTML standard.
+
+pub const UA_CSS: &str = r#"
+html, body, address, blockquote, center, dialog, div, figure, figcaption, footer, form, header, hr, legend, listing,
+main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt,
+menu, ol, ul, fieldset, details, summary, optgroup, option { display: block; }
+
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
+[hidden], dialog:not([open]), input[type=hidden i] { display: none; }
+
+body { margin: 8px; }
+p, dl { margin: 1em 0; }
+blockquote, figure { margin: 1em 40px; }
+address, cite, dfn, em, i, var { font-style: italic; }
+b, strong, th { font-weight: bolder; }
+center { text-align: -webkit-center; }
+pre, listing, plaintext, xmp { white-space: pre; margin: 1em 0; }
+code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace; }
+big { font-size: larger; }
+small { font-size: smaller; }
+sub { vertical-align: sub; font-size: smaller; }
+sup { vertical-align: super; font-size: smaller; }
+u, ins { text-decoration: underline; }
+s, strike, del { text-decoration: line-through; }
+mark { background-color: yellow; color: black; }
+abbr[title], acronym[title] { text-decoration: underline; }
+nobr { white-space: nowrap; }
+q::before { content: "\201C"; }
+q::after { content: "\201D"; }
+br { display: inline; }
+wbr { display: inline; }
+ruby, rt { display: inline; }
+
+a:link { color: #0000ee; text-decoration: underline; cursor: pointer; }
+a:link:active { color: #ff0000; }
+
+h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold; }
+h2 { font-size: 1.5em; margin: 0.83em 0; font-weight: bold; }
+h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold; }
+h4 { font-size: 1em; margin: 1.33em 0; font-weight: bold; }
+h5 { font-size: 0.83em; margin: 1.67em 0; font-weight: bold; }
+h6 { font-size: 0.67em; margin: 2.33em 0; font-weight: bold; }
+:is(article, aside, nav, section) h1 { font-size: 1.5em; margin: 0.83em 0; }
+:is(article, aside, nav, section) :is(article, aside, nav, section) h1 { font-size: 1.17em; margin: 1em 0; }
+
+dir, menu, ul { list-style-type: disc; margin: 1em 0; padding-left: 40px; }
+ol { list-style-type: decimal; margin: 1em 0; padding-left: 40px; }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) { margin-top: 0; margin-bottom: 0; }
+:is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }
+li { display: list-item; }
+dd { margin-left: 40px; }
+summary { cursor: pointer; }
+details:not([open]) > :not(summary) { display: none; }
+
+hr { color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden; }
+fieldset { margin: 0 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75em 0.625em; min-width: min-content; }
+legend { padding: 0 2px; }
+iframe { border: 2px inset; }
+img, video, canvas, iframe, embed, object, svg { display: inline-block; }
+
+table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial;
+  border-color: gray; }
+caption { display: table-caption; text-align: -webkit-center; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; vertical-align: middle; }
+tbody { display: table-row-group; vertical-align: middle; }
+tfoot { display: table-footer-group; vertical-align: middle; }
+tr { display: table-row; vertical-align: inherit; }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
+th { font-weight: bold; text-align: -webkit-center; }
+table[border]:not([border="0"]) > :is(thead, tbody, tfoot) > tr > :is(td, th),
+table[border]:not([border="0"]) > tr > :is(td, th) { border: 1px inset gray; }
+table[rules] { border-collapse: collapse; }
+
+input, select, textarea, button {
+  display: inline-block; font-family: system-ui, sans-serif; font-size: 13.3333px; font-weight: normal; font-style: normal;
+  line-height: normal; color: #000000; text-align: start; text-transform: none; text-indent: 0; letter-spacing: normal;
+  word-spacing: normal; white-space: nowrap; margin: 0; cursor: default; box-sizing: border-box;
+}
+input, textarea, select { background-color: #ffffff; border: 1px solid #767676; border-radius: 2px; }
+input { padding: 1px 2px; cursor: text; box-sizing: content-box; overflow: hidden; }
+input[type=hidden i] { display: none; }
+textarea { padding: 2px; white-space: pre-wrap; overflow-wrap: break-word; font-family: monospace; cursor: text;
+  overflow: auto; vertical-align: text-bottom; box-sizing: content-box; }
+select { padding: 1px 20px 1px 4px; border-radius: 4px; overflow: hidden; }
+select[multiple], select[size] { padding: 0; }
+button, input:is([type=button i], [type=submit i], [type=reset i]) {
+  padding: 1px 6px; background-color: #efefef; border: 1px solid #767676; border-radius: 3px; text-align: center;
+  cursor: default; box-sizing: border-box; overflow: visible;
+}
+button:hover, input:is([type=button i], [type=submit i], [type=reset i]):hover { background-color: #e5e5e5; }
+button:active, input:is([type=button i], [type=submit i], [type=reset i]):active { background-color: #d6d6d6; }
+input:is([type=checkbox i], [type=radio i]) {
+  width: 13px; height: 13px; padding: 0; margin: 3px 3px 3px 4px; border: 1px solid #767676; background-color: #ffffff;
+  cursor: default; box-sizing: border-box; vertical-align: -2px;
+}
+input[type=radio i] { border-radius: 50%; }
+input:is([type=checkbox i], [type=radio i]):checked { background-color: #0075ff; border-color: #0075ff; }
+input[type=range i], input[type=color i], input[type=file i], input[type=image i] { border: none; padding: 0; }
+input:disabled, select:disabled, textarea:disabled, button:disabled { color: #808080; background-color: #f4f4f4;
+  border-color: #c4c4c4; }
+input:is([type=checkbox i], [type=radio i]):disabled { background-color: #e6e6e6; }
+:is(input, textarea, select, button):focus { outline: 2px solid #1a73e8; outline-offset: 0; }
+a:focus { outline: 2px solid #1a73e8; }
+label { cursor: default; }
+option { white-space: nowrap; padding: 0 2px; }
+optgroup { font-weight: bold; }
+"#;
+
+/// The rules of the user agent that apply only to a document in quirks mode.
+pub const QUIRKS_CSS: &str = "
+table { white-space: normal; line-height: normal; font-weight: normal; font-size: medium; font-style: normal;
+  text-align: start; }
+";

@@ -1,0 +1,662 @@
+//! Layout: from the box tree to the fragment tree.
+
+pub mod block;
+pub mod flex;
+pub mod float;
+pub mod fragment;
+pub mod inline;
+pub mod linebreak;
+pub mod table;
+pub mod tree;
+
+use crate::geom::{Edges, Point, Rect, Size as GSize};
+use crate::host::{FontId, FontMetrics, FontQuery, TextHost};
+use crate::style::*;
+use float::FloatCtx;
+use fragment::{BoxContent, BoxFrag, FragKind, Fragment};
+use std::collections::HashMap;
+use std::rc::Rc;
+use tree::{BoxKind, Control, LayoutBox, Replaced};
+
+/// The containing block: the width, and the height if it is definite.
+#[derive(Clone, Copy, Debug)]
+pub struct Cb {
+    pub width: f32,
+    pub height: Option<f32>,
+}
+
+/// The used border, padding, and margin of a box. An `auto` margin is zero here.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Dims {
+    pub border: Edges,
+    pub padding: Edges,
+    pub margin: Edges,
+}
+
+impl Dims {
+    /// The sum of border and padding on the left and the right.
+    pub fn bp_h(&self) -> f32 {
+        self.border.horizontal() + self.padding.horizontal()
+    }
+    pub fn bp_v(&self) -> f32 {
+        self.border.vertical() + self.padding.vertical()
+    }
+    pub fn content_x(&self) -> f32 {
+        self.border.left + self.padding.left
+    }
+    pub fn content_y(&self) -> f32 {
+        self.border.top + self.padding.top
+    }
+}
+
+/// A box with `position: absolute` or `fixed` that waits for the layout of its containing block.
+pub struct AbsPending<'a> {
+    pub b: &'a LayoutBox,
+    /// The static position, relative to the border box of the fragment that is in work.
+    pub pos: Point,
+}
+
+pub struct LayoutCx<'a> {
+    pub text: &'a mut dyn TextHost,
+    pub viewport: GSize,
+    fonts: HashMap<(usize, u16, bool), FontId>,
+    metrics: HashMap<(FontId, u32), FontMetrics>,
+    widths: HashMap<(FontId, u32), HashMap<String, f32>>,
+    intrinsic: HashMap<*const LayoutBox, (f32, f32)>,
+    pub abs: Vec<AbsPending<'a>>,
+    /// More than zero while a layout only measures: then boxes out of flow are not recorded.
+    measuring: u32,
+}
+
+/// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
+/// the positioned boxes whose containing block is the viewport.
+pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSize) -> Fragment {
+    let mut cx = LayoutCx {
+        text,
+        viewport,
+        fonts: HashMap::new(),
+        metrics: HashMap::new(),
+        widths: HashMap::new(),
+        intrinsic: HashMap::new(),
+        abs: Vec::new(),
+        measuring: 0,
+    };
+    let cb = Cb { width: viewport.width, height: Some(viewport.height) };
+    let mut floats = FloatCtx::new();
+    // The top margin of the root box collapses with the margins of its first children, as for other boxes.
+    let top = cx.top_margin_chain(root, cb.width).value();
+    let placed = cx.layout_block_level(root, cb, &mut floats, Point::new(0.0, 0.0), 0.0, None);
+    let mut frag = placed.fragment;
+    frag.rect.y = top;
+    cx.shift_abs(0, 0.0, top);
+    let height = (frag.rect.bottom() + placed.bottom_margin.value()).max(floats.bottom() + top).max(viewport.height);
+    let style = Rc::new(ComputedStyle::initial());
+    let mut view = Fragment::new_box(
+        Rect::new(0.0, 0.0, viewport.width, height),
+        BoxFrag {
+            style,
+            node: None,
+            border: Edges::default(),
+            padding: Edges::default(),
+            content: BoxContent::None,
+            inline: false,
+            first_baseline: None,
+            last_baseline: None,
+            overflow: Rect::default(),
+            role: "viewport",
+        },
+    );
+    view.children.push(frag);
+    // The initial containing block has the size of the viewport.
+    let icb = Rect::new(0.0, 0.0, viewport.width, viewport.height);
+    cx.resolve_abs(0, &mut view, icb, true);
+    view.compute_overflow();
+    view
+}
+
+impl<'a> LayoutCx<'a> {
+    pub fn font(&mut self, style: &ComputedStyle) -> FontId {
+        let italic = style.font_style == FontStyle::Italic;
+        let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic);
+        if let Some(f) = self.fonts.get(&key) {
+            return *f;
+        }
+        let id = self.text.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic });
+        self.fonts.insert(key, id);
+        id
+    }
+
+    pub fn metrics(&mut self, style: &ComputedStyle) -> FontMetrics {
+        let font = self.font(style);
+        let key = (font, style.font_size.to_bits());
+        if let Some(m) = self.metrics.get(&key) {
+            return *m;
+        }
+        let m = self.text.metrics(font, style.font_size);
+        self.metrics.insert(key, m);
+        m
+    }
+
+    /// The used line height of a box with this style.
+    pub fn line_height(&mut self, style: &ComputedStyle) -> f32 {
+        match style.line_height {
+            LineHeight::Normal => {
+                let m = self.metrics(style);
+                m.ascent + m.descent + m.line_gap
+            }
+            _ => style.line_height_px(0.0),
+        }
+    }
+
+    /// The width of text on one line, with `letter-spacing` and `word-spacing`.
+    pub fn measure(&mut self, style: &ComputedStyle, text: &str) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let font = self.font(style);
+        let cache = self.widths.entry((font, style.font_size.to_bits())).or_default();
+        let base = match cache.get(text) {
+            Some(w) => *w,
+            None => {
+                let w = self.text.measure(font, style.font_size, text);
+                cache.insert(text.to_string(), w);
+                w
+            }
+        };
+        let mut extra = 0.0;
+        if style.letter_spacing != 0.0 {
+            extra += style.letter_spacing * text.chars().count() as f32;
+        }
+        if style.word_spacing != 0.0 {
+            extra += style.word_spacing * text.chars().filter(|c| *c == ' ' || *c == '\u{00A0}').count() as f32;
+        }
+        base + extra
+    }
+
+    pub fn dims(&self, style: &ComputedStyle, cb_width: f32) -> Dims {
+        Dims { border: style.border_widths(), padding: style.padding(cb_width), margin: style.margin(cb_width) }
+    }
+
+    /// Makes an empty box fragment at (0, 0) with the size of the content box plus padding and border.
+    pub fn make_box(&self, b: &LayoutBox, content: GSize, dims: &Dims, role: &'static str) -> Fragment {
+        Fragment::new_box(
+            Rect::new(0.0, 0.0, content.width + dims.bp_h(), content.height + dims.bp_v()),
+            BoxFrag {
+                style: b.style.clone(),
+                node: b.node,
+                border: dims.border,
+                padding: dims.padding,
+                content: BoxContent::None,
+                inline: false,
+                first_baseline: None,
+                last_baseline: None,
+                overflow: Rect::default(),
+                role,
+            },
+        )
+    }
+
+    /// Changes a width or a height of the style to a content-box length.
+    fn content_size(style: &ComputedStyle, v: f32, bp: f32) -> f32 {
+        match style.box_sizing {
+            BoxSizing::ContentBox => v,
+            BoxSizing::BorderBox => (v - bp).max(0.0),
+        }
+    }
+
+    /// The specified content-box width, if it is a length or a percentage.
+    pub fn definite_width(&self, style: &ComputedStyle, cb_width: f32, dims: &Dims) -> Option<f32> {
+        style.width.resolve(Some(cb_width)).map(|v| Self::content_size(style, v.max(0.0), dims.bp_h()))
+    }
+
+    /// The specified content-box height, if it is definite.
+    pub fn definite_height(&self, style: &ComputedStyle, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
+        style.height.resolve(cb_height).map(|v| Self::content_size(style, v.max(0.0), dims.bp_v()))
+    }
+
+    /// Applies `min-width` and `max-width` to a content-box width.
+    pub fn clamp_width(&mut self, b: &'a LayoutBox, w: f32, cb_width: f32, dims: &Dims) -> f32 {
+        let style = &b.style;
+        let mut w = w;
+        match style.max_width {
+            Size::Lp(lp) => w = w.min(Self::content_size(style, lp.resolve(cb_width), dims.bp_h())),
+            Size::MinContent => w = w.min(self.intrinsic(b).0),
+            Size::MaxContent | Size::FitContent => w = w.min(self.intrinsic(b).1),
+            Size::Auto => {}
+        }
+        match style.min_width {
+            Size::Lp(lp) => w = w.max(Self::content_size(style, lp.resolve(cb_width), dims.bp_h())),
+            Size::MinContent => w = w.max(self.intrinsic(b).0),
+            Size::MaxContent | Size::FitContent => w = w.max(self.intrinsic(b).1),
+            Size::Auto => {}
+        }
+        w.max(0.0)
+    }
+
+    /// Applies `min-height` and `max-height` to a content-box height.
+    pub fn clamp_height(&self, style: &ComputedStyle, h: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
+        let mut h = h;
+        if let Some(max) = style.max_height.resolve(cb_height) {
+            h = h.min(Self::content_size(style, max, dims.bp_v()));
+        }
+        if let Some(min) = style.min_height.resolve(cb_height) {
+            h = h.max(Self::content_size(style, min, dims.bp_v()));
+        }
+        h.max(0.0)
+    }
+
+    /// The intrinsic size of a replaced element: width, height.
+    fn replaced_intrinsic(&self, r: &Replaced) -> (f32, f32) {
+        match r {
+            Replaced::Image(Some(info)) => (info.width as f32, info.height as f32),
+            Replaced::Image(None) => (24.0, 24.0),
+            Replaced::Check { .. } => (13.0, 13.0),
+            Replaced::Empty(w, h) => (*w, *h),
+        }
+    }
+
+    /// The used content-box size of a replaced element (CSS 2.2 sections 10.3.2, 10.6.2, and 10.4).
+    pub fn replaced_size(&self, b: &LayoutBox, r: &Replaced, cb: Cb, dims: &Dims) -> GSize {
+        let style = &b.style;
+        let (iw, ih) = self.replaced_intrinsic(r);
+        // The box of an image that is not loaded has a default size, but no ratio.
+        let missing = matches!(r, Replaced::Image(None));
+        let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
+        let w_spec = self.definite_width(style, cb.width, dims);
+        let h_spec = self.definite_height(style, cb.height, dims);
+        let min_w = style.min_width.resolve(Some(cb.width)).map(|v| Self::content_size(style, v, dims.bp_h())).unwrap_or(0.0);
+        let max_w = style
+            .max_width
+            .resolve(Some(cb.width))
+            .map(|v| Self::content_size(style, v, dims.bp_h()))
+            .unwrap_or(f32::INFINITY)
+            .max(min_w);
+        let min_h = style.min_height.resolve(cb.height).map(|v| Self::content_size(style, v, dims.bp_v())).unwrap_or(0.0);
+        let max_h = style
+            .max_height
+            .resolve(cb.height)
+            .map(|v| Self::content_size(style, v, dims.bp_v()))
+            .unwrap_or(f32::INFINITY)
+            .max(min_h);
+        let (mut w, mut h) = match (w_spec, h_spec, ratio) {
+            (Some(w), Some(h), _) => return GSize::new(w.clamp(min_w, max_w), h.clamp(min_h, max_h)),
+            (Some(w), None, Some(r)) => {
+                let w = w.clamp(min_w, max_w);
+                return GSize::new(w, (w / r).clamp(min_h, max_h));
+            }
+            (None, Some(h), Some(r)) => {
+                let h = h.clamp(min_h, max_h);
+                return GSize::new((h * r).clamp(min_w, max_w), h);
+            }
+            (Some(w), None, None) => (w, ih),
+            (None, Some(h), None) => (iw, h),
+            (None, None, _) => (iw, ih),
+        };
+        // Both sizes are `auto`: the limits keep the ratio where they can.
+        if let Some(r) = ratio {
+            if w > max_w {
+                w = max_w;
+                h = w / r;
+            }
+            if h > max_h {
+                h = max_h;
+                w = h * r;
+            }
+            if w < min_w {
+                w = min_w;
+                h = w / r;
+            }
+            if h < min_h {
+                h = min_h;
+                w = h * r;
+            }
+        }
+        GSize::new(w.clamp(min_w, max_w), h.clamp(min_h, max_h))
+    }
+
+    /// The size that a form control has when its width or height is `auto`: content-box width and height.
+    pub fn control_size(&mut self, b: &LayoutBox) -> (Option<f32>, Option<f32>) {
+        let style = &b.style;
+        let line = self.line_height(style);
+        match &b.control {
+            Some(Control::TextInput { cols }) => (Some(*cols as f32 * self.measure(style, "0")), Some(line)),
+            Some(Control::TextArea { cols, rows }) => {
+                (Some(*cols as f32 * self.measure(style, "0")), Some(*rows as f32 * line))
+            }
+            Some(Control::Select { options }) => {
+                let mut w = 0.0f32;
+                for o in options {
+                    w = w.max(self.measure(style, o));
+                }
+                (Some(w.ceil()), Some(line))
+            }
+            Some(Control::Button) => (None, None),
+            None => (None, None),
+        }
+    }
+
+    /// The min-content and max-content widths of the content box of a box. The `width` property is not read.
+    pub fn intrinsic(&mut self, b: &'a LayoutBox) -> (f32, f32) {
+        let key = b as *const LayoutBox;
+        if let Some(v) = self.intrinsic.get(&key) {
+            return *v;
+        }
+        let v = self.compute_intrinsic(b);
+        self.intrinsic.insert(key, v);
+        v
+    }
+
+    fn compute_intrinsic(&mut self, b: &'a LayoutBox) -> (f32, f32) {
+        if let (Some(w), _) = self.control_size(b) {
+            return (w, w);
+        }
+        match &b.kind {
+            BoxKind::Replaced(r) => {
+                // A replaced element with a percentage width can shrink to zero.
+                let has_percent = matches!(b.style.width, Size::Lp(lp) if lp.has_percent())
+                    || matches!(b.style.max_width, Size::Lp(lp) if lp.has_percent());
+                if has_percent {
+                    return (0.0, self.replaced_intrinsic(r).0);
+                }
+                let dims = self.dims(&b.style, 0.0);
+                let size = self.replaced_size(b, r, Cb { width: 0.0, height: None }, &dims);
+                (size.width, size.width)
+            }
+            BoxKind::Flex => flex::intrinsic(self, b),
+            BoxKind::Table => table::intrinsic(self, b),
+            BoxKind::Text(_) | BoxKind::Br | BoxKind::Marker(_) => (0.0, 0.0),
+            _ => {
+                if b.has_inline_children() {
+                    self.measuring += 1;
+                    let mark = self.abs.len();
+                    let mut floats = FloatCtx::new();
+                    let min = inline::layout_inline(self, b, 0.0, None, &mut floats, Point::default()).max_line_width;
+                    let mut floats = FloatCtx::new();
+                    let max = inline::layout_inline(self, b, f32::INFINITY, None, &mut floats, Point::default()).max_line_width;
+                    self.abs.truncate(mark);
+                    self.measuring -= 1;
+                    (min, max.max(min))
+                } else {
+                    let (mut min, mut max) = (0.0f32, 0.0f32);
+                    // The floats in a row add their widths for the max-content width.
+                    let mut float_run = 0.0f32;
+                    for c in &b.children {
+                        if c.is_out_of_flow() || matches!(c.kind, BoxKind::Marker(_)) {
+                            continue;
+                        }
+                        let (cmin, cmax) = self.outer_intrinsic(c);
+                        min = min.max(cmin);
+                        if c.is_floating() {
+                            float_run += cmax;
+                            max = max.max(float_run);
+                        } else {
+                            float_run = 0.0;
+                            max = max.max(cmax);
+                        }
+                    }
+                    (min, max)
+                }
+            }
+        }
+    }
+
+    /// The min-content and max-content contributions of a box: the margin box widths.
+    pub fn outer_intrinsic(&mut self, b: &'a LayoutBox) -> (f32, f32) {
+        let style = &b.style;
+        let dims = self.dims(style, 0.0);
+        let extra = dims.bp_h() + dims.margin.horizontal();
+        let (mut min, mut max) = match style.width {
+            Size::Lp(lp) if !lp.has_percent() => {
+                let w = Self::content_size(style, lp.px.max(0.0), dims.bp_h());
+                (w, w)
+            }
+            _ => self.intrinsic(b),
+        };
+        if let Size::Lp(lp) = style.max_width {
+            if !lp.has_percent() {
+                let m = Self::content_size(style, lp.px, dims.bp_h());
+                min = min.min(m);
+                max = max.min(m);
+            }
+        }
+        if let Size::Lp(lp) = style.min_width {
+            if !lp.has_percent() {
+                let m = Self::content_size(style, lp.px, dims.bp_h());
+                min = min.max(m);
+                max = max.max(m);
+            }
+        }
+        (min + extra, max + extra)
+    }
+
+    /// The shrink-to-fit content-box width for the available margin-box width (CSS 2.2 section 10.3.5).
+    pub fn shrink_to_fit(&mut self, b: &'a LayoutBox, available: f32, dims: &Dims) -> f32 {
+        let (min, max) = self.intrinsic(b);
+        let avail = available - dims.bp_h() - dims.margin.horizontal();
+        min.max(avail).min(max).max(0.0)
+    }
+
+    /// The used content-box width of a box that is not in normal block flow: a float, an inline-block,
+    /// a positioned box, a table cell content. `available` is the width that the margin box can have.
+    pub fn auto_or_specified_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
+        let style = &b.style;
+        let w = match style.width {
+            Size::Lp(_) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
+            Size::MinContent => self.intrinsic(b).0,
+            Size::MaxContent => self.intrinsic(b).1,
+            Size::Auto | Size::FitContent => match self.control_size(b).0 {
+                Some(w) => w,
+                None => self.shrink_to_fit(b, available, dims),
+            },
+        };
+        self.clamp_width(b, w, cb.width, dims)
+    }
+
+    /// Lays out a box that makes its own formatting context, with a known content-box width.
+    /// The fragment is at (0, 0). `forced_height` is a content-box height that the caller decided (stretch).
+    pub fn layout_box(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+        let mark = self.abs.len();
+        let dims = self.dims(&b.style, cb.width);
+        let mut frag = match &b.kind {
+            BoxKind::Replaced(r) => {
+                let size = self.replaced_size(b, r, cb, &dims);
+                let h = forced_height.unwrap_or(if (size.width - content_w).abs() > 0.01 && size.width > 0.0 {
+                    // The caller changed the width: the height keeps the ratio, unless the style gives it.
+                    match self.definite_height(&b.style, cb.height, &dims) {
+                        Some(h) => h,
+                        None => size.height * content_w / size.width,
+                    }
+                } else {
+                    size.height
+                });
+                let mut frag = self.make_box(b, GSize::new(content_w, h), &dims, "replaced");
+                if let Some(bf) = frag.as_box_mut() {
+                    bf.content = match r {
+                        Replaced::Image(Some(info)) => BoxContent::Image(info.id),
+                        Replaced::Check { radio, checked } => BoxContent::Check { radio: *radio, checked: *checked },
+                        _ => BoxContent::None,
+                    };
+                }
+                frag
+            }
+            BoxKind::Flex => flex::layout(self, b, content_w, cb, forced_height),
+            BoxKind::Table => table::layout(self, b, content_w, cb),
+            _ => self.layout_block_root(b, content_w, cb, forced_height),
+        };
+        if b.style.is_positioned() {
+            let pb = frag.padding_box();
+            self.resolve_abs(mark, &mut frag, pb, false);
+        }
+        frag
+    }
+
+    /// Lays out a float, an inline-block, or another box whose width shrinks to fit. Returns the fragment at (0, 0).
+    pub fn layout_shrink(&mut self, b: &'a LayoutBox, cb: Cb, available: f32) -> Fragment {
+        let dims = self.dims(&b.style, cb.width);
+        let w = match &b.kind {
+            BoxKind::Replaced(r) => self.replaced_size(b, r, cb, &dims).width,
+            _ => self.auto_or_specified_width(b, cb, available, &dims),
+        };
+        self.layout_box(b, w, cb, None)
+    }
+
+    /// Starts a layout that only measures: boxes out of flow are not recorded.
+    pub fn begin_measure(&mut self) {
+        self.measuring += 1;
+    }
+
+    pub fn end_measure(&mut self) {
+        self.measuring -= 1;
+    }
+
+    pub fn is_measuring(&self) -> bool {
+        self.measuring > 0
+    }
+
+    /// Moves the static positions of the pending positioned boxes from `mark` on.
+    pub fn shift_abs(&mut self, mark: usize, dx: f32, dy: f32) {
+        for e in &mut self.abs[mark..] {
+            e.pos.x += dx;
+            e.pos.y += dy;
+        }
+    }
+
+    /// Records a box with `position: absolute` or `fixed`. `pos` is its static position.
+    pub fn push_abs(&mut self, b: &'a LayoutBox, pos: Point) {
+        if self.measuring == 0 {
+            self.abs.push(AbsPending { b, pos });
+        }
+    }
+
+    /// Lays out the pending positioned boxes from `mark` on and adds them to `frag`.
+    /// `cb_rect` is the containing block, relative to the border box of `frag`.
+    /// A box with `position: fixed` waits for the viewport (`all` is true there).
+    pub fn resolve_abs(&mut self, mark: usize, frag: &mut Fragment, cb_rect: Rect, all: bool) {
+        let pending: Vec<AbsPending<'a>> = self.abs.drain(mark..).collect();
+        let mut keep = Vec::new();
+        for entry in pending {
+            if !all && entry.b.style.position == Position::Fixed {
+                keep.push(entry);
+                continue;
+            }
+            let inner_mark = self.abs.len();
+            let mut child = self.layout_absolute(entry.b, cb_rect, entry.pos);
+            // A fixed box inside `child` stays in the list for the viewport. Its position was relative to `child`.
+            let (dx, dy) = (child.rect.x, child.rect.y);
+            self.shift_abs(inner_mark, dx, dy);
+            child.compute_overflow();
+            frag.children.push(child);
+        }
+        self.abs.extend(keep);
+    }
+
+    /// Lays out one absolutely positioned box (CSS 2.2 sections 10.3.7 and 10.6.4).
+    fn layout_absolute(&mut self, b: &'a LayoutBox, cb_rect: Rect, static_pos: Point) -> Fragment {
+        let style = &b.style;
+        let cb = Cb { width: cb_rect.width, height: Some(cb_rect.height) };
+        let dims = self.dims(style, cb.width);
+        let left = style.left.resolve(Some(cb.width));
+        let right = style.right.resolve(Some(cb.width));
+        let top = style.top.resolve(cb.height);
+        let bottom = style.bottom.resolve(cb.height);
+        let margin_h = dims.margin.horizontal();
+
+        // The width.
+        let width = match &b.kind {
+            BoxKind::Replaced(r) => self.replaced_size(b, r, cb, &dims).width,
+            _ => match (style.width, left, right) {
+                (Size::Auto, Some(l), Some(r)) if self.control_size(b).0.is_none() && b.kind != BoxKind::Table => {
+                    let w = cb.width - l - r - margin_h - dims.bp_h();
+                    self.clamp_width(b, w.max(0.0), cb.width, &dims)
+                }
+                _ => {
+                    let available = cb.width - left.unwrap_or(0.0) - right.unwrap_or(0.0);
+                    self.auto_or_specified_width(b, cb, available, &dims)
+                }
+            },
+        };
+        // The height, if the offsets give it.
+        let forced_h = match (style.height, top, bottom) {
+            (Size::Auto, Some(t), Some(bt)) if !matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Table) => {
+                let h = cb_rect.height - t - bt - dims.margin.vertical() - dims.bp_v();
+                Some(self.clamp_height(style, h.max(0.0), cb.height, &dims))
+            }
+            _ => None,
+        };
+        let mut frag = self.layout_box(b, width, cb, forced_h);
+        let (bw, bh) = (frag.rect.width, frag.rect.height);
+
+        // The horizontal position.
+        let x = match (left, right) {
+            (Some(l), Some(r)) => {
+                let free = cb.width - l - r - bw;
+                let (ml, mr) = (style.margin_left.is_auto(), style.margin_right.is_auto());
+                match (ml, mr) {
+                    (true, true) if free >= 0.0 => l + free / 2.0,
+                    (true, false) => l + free - dims.margin.right,
+                    _ => l + dims.margin.left,
+                }
+            }
+            (Some(l), None) => l + dims.margin.left,
+            (None, Some(r)) => cb.width - r - dims.margin.right - bw,
+            (None, None) => static_pos.x - cb_rect.x + dims.margin.left,
+        };
+        let y = match (top, bottom) {
+            (Some(t), Some(bt)) => {
+                let free = cb_rect.height - t - bt - bh;
+                let (mt, mb) = (style.margin_top.is_auto(), style.margin_bottom.is_auto());
+                match (mt, mb) {
+                    (true, true) => t + free / 2.0,
+                    (true, false) => t + free - dims.margin.bottom,
+                    _ => t + dims.margin.top,
+                }
+            }
+            (Some(t), None) => t + dims.margin.top,
+            (None, Some(bt)) => cb_rect.height - bt - dims.margin.bottom - bh,
+            (None, None) => static_pos.y - cb_rect.y + dims.margin.top,
+        };
+        frag.rect.x = cb_rect.x + x;
+        frag.rect.y = cb_rect.y + y;
+        frag
+    }
+
+    /// The offset of a box with `position: relative`.
+    pub fn relative_offset(&self, style: &ComputedStyle, cb: Cb) -> (f32, f32) {
+        if style.position != Position::Relative {
+            return (0.0, 0.0);
+        }
+        let dx = match (style.left.resolve(Some(cb.width)), style.right.resolve(Some(cb.width))) {
+            (Some(l), _) => l,
+            (None, Some(r)) => -r,
+            _ => 0.0,
+        };
+        let dy = match (style.top.resolve(cb.height), style.bottom.resolve(cb.height)) {
+            (Some(t), _) => t,
+            (None, Some(b)) => -b,
+            _ => 0.0,
+        };
+        (dx, dy)
+    }
+}
+
+/// Sets the layout slot of each node from the fragment tree.
+pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
+    for n in dom.descendants(dom.document()) {
+        dom.set_layout_rect(n, None);
+    }
+    fn walk(dom: &mut crate::dom::Dom, f: &Fragment, ox: f32, oy: f32) {
+        let x = ox + f.rect.x;
+        let y = oy + f.rect.y;
+        if let FragKind::Box(b) = &f.kind {
+            if let Some(n) = b.node {
+                if dom.layout_rect(n).is_none() {
+                    dom.set_layout_rect(n, Some(Rect::new(x, y, f.rect.width, f.rect.height)));
+                }
+            }
+        }
+        for c in &f.children {
+            walk(dom, c, x, y);
+        }
+    }
+    walk(dom, root, 0.0, 0.0);
+}

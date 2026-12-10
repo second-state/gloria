@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<title>flex-row</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.f{display:flex;width:300px;margin-bottom:5px} .f>div{height:10px}
+</style>
+<div class=f id=grow><div id=g1 style="flex:1"></div><div id=g2 style="flex:2"></div><div id=g3 style="width:60px"></div></div>
+<div class=f id=shrink><div id=s1 style="width:200px"></div><div id=s2 style="width:200px;flex-shrink:3"></div></div>
+<div class=f id=just style="justify-content:space-between;gap:10px"><div id=j1 style="width:50px"></div><div id=j2 style="width:50px"></div><div id=j3 style="width:50px"></div></div>
+<div class=f id=align style="align-items:center;height:40px"><div id=a1 style="width:20px"></div><div id=a2 style="width:20px;align-self:flex-end"></div><div id=a3 style="width:20px;align-self:stretch;height:auto"></div><div id=a4 style="margin-left:auto;width:20px"></div></div>
+<div class=f id=wrap style="flex-wrap:wrap;gap:4px 10px"><div id=w1 style="width:140px"></div><div id=w2 style="width:140px"></div><div id=w3 style="width:140px;flex-grow:1"></div></div>
+<div class=f id=text><div id=t1>aaaa bbbb</div><div id=t2 style="flex:1">cc</div></div>
+<div class=f id=minmax><div id=m1 style="flex:1;max-width:50px"></div><div id=m2 style="flex:1"></div><div id=m3 style="flex:1;min-width:150px"></div></div>
+<div class=f id=rev style="flex-direction:row-reverse"><div id=v1 style="width:50px"></div><div id=v2 style="width:70px;order:-1"></div></div>

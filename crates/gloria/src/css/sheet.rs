@@ -1,0 +1,689 @@
+//! Style sheets: rules, at-rules, and media queries.
+
+use super::properties::{has_var, parse_property, Decl, Declaration};
+use super::select::{parse_selectors, Impl};
+use super::values::{dimension, parse_ident, Ctx, Len};
+use cssparser::{
+    AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserInput, ParserState,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
+};
+use selectors::SelectorList;
+use std::rc::Rc;
+
+/// The numbers that media queries read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Device {
+    /// The width of the viewport in CSS pixels.
+    pub width: f32,
+    pub height: f32,
+    pub device_pixel_ratio: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Feature {
+    Width(Cmp, f32),
+    Height(Cmp, f32),
+    AspectRatio(Cmp, f32),
+    Resolution(Cmp, f32),
+    Orientation(bool),
+    /// A feature with a fixed answer.
+    Const(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cmp {
+    Min,
+    Max,
+    Eq,
+    Lt,
+    Gt,
+}
+
+impl Cmp {
+    fn eval(self, actual: f32, wanted: f32) -> bool {
+        match self {
+            Cmp::Min => actual >= wanted,
+            Cmp::Max => actual <= wanted,
+            Cmp::Eq => (actual - wanted).abs() < 0.01,
+            Cmp::Lt => actual < wanted,
+            Cmp::Gt => actual > wanted,
+        }
+    }
+    fn flip(self) -> Cmp {
+        match self {
+            Cmp::Min => Cmp::Max,
+            Cmp::Max => Cmp::Min,
+            Cmp::Lt => Cmp::Gt,
+            Cmp::Gt => Cmp::Lt,
+            Cmp::Eq => Cmp::Eq,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct MediaQuery {
+    negated: bool,
+    /// False for a media type that is not `all` or `screen`.
+    type_matches: bool,
+    features: Vec<Feature>,
+}
+
+/// A list of media queries. An empty list matches.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MediaList {
+    queries: Vec<MediaQuery>,
+}
+
+impl MediaList {
+    pub fn parse_str(text: &str) -> MediaList {
+        let mut input = ParserInput::new(text);
+        let mut parser = Parser::new(&mut input);
+        MediaList::parse(&mut parser)
+    }
+
+    pub fn parse(input: &mut Parser) -> MediaList {
+        let mut queries = Vec::new();
+        if input.is_exhausted() {
+            return MediaList { queries };
+        }
+        loop {
+            let query = input
+                .parse_until_before(cssparser::Delimiter::Comma, |i| {
+                    parse_query(i).map_err(|_| i.new_custom_error::<(), ()>(()))
+                })
+                // A query that does not parse never matches.
+                .unwrap_or(MediaQuery {
+                    negated: false,
+                    type_matches: false,
+                    features: Vec::new(),
+                });
+            queries.push(query);
+            if input.next().is_err() {
+                break;
+            }
+        }
+        MediaList { queries }
+    }
+
+    pub fn matches(&self, device: &Device) -> bool {
+        self.queries.is_empty()
+            || self.queries.iter().any(|q| {
+                let m = q.type_matches && q.features.iter().all(|f| f.eval(device));
+                m != q.negated
+            })
+    }
+}
+
+impl Feature {
+    fn eval(&self, d: &Device) -> bool {
+        match self {
+            Feature::Width(c, v) => c.eval(d.width, *v),
+            Feature::Height(c, v) => c.eval(d.height, *v),
+            Feature::AspectRatio(c, v) => c.eval(d.width / d.height.max(1.0), *v),
+            Feature::Resolution(c, v) => c.eval(d.device_pixel_ratio, *v),
+            Feature::Orientation(portrait) => (d.height >= d.width) == *portrait,
+            Feature::Const(b) => *b,
+        }
+    }
+}
+
+fn parse_query(input: &mut Parser) -> Result<MediaQuery, ()> {
+    let mut q = MediaQuery {
+        negated: false,
+        type_matches: true,
+        features: Vec::new(),
+    };
+    let mut need_and = false;
+    if let Ok(word) = input.try_parse(parse_ident) {
+        let mut word = word;
+        if word == "not" || word == "only" {
+            q.negated = word == "not";
+            // Without a media type, the form is `not (feature)`.
+            word = input.try_parse(parse_ident).unwrap_or_default();
+        }
+        if !word.is_empty() {
+            q.type_matches = matches!(word.as_str(), "all" | "screen");
+            need_and = true;
+        }
+    }
+    while !input.is_exhausted() {
+        if need_and {
+            input.expect_ident_matching("and").map_err(|_| ())?;
+        }
+        input.expect_parenthesis_block().map_err(|_| ())?;
+        let feature = input
+            .parse_nested_block(|i| parse_feature(i).map_err(|_| i.new_custom_error::<(), ()>(())))
+            .map_err(|_| ())?;
+        q.features.push(feature);
+        need_and = true;
+    }
+    Ok(q)
+}
+
+/// The value of a media feature in pixels, as a ratio, or as a resolution in `dppx`.
+fn feature_value(input: &mut Parser) -> Result<f32, ()> {
+    let ctx = Ctx {
+        em: 16.0,
+        rem: 16.0,
+        vw: 0.0,
+        vh: 0.0,
+    };
+    match input.next().map_err(|_| ())?.clone() {
+        Token::Number { value, .. } => {
+            if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                let d = input.expect_number().map_err(|_| ())?;
+                return Ok(value / d.max(0.0001));
+            }
+            Ok(value)
+        }
+        Token::Dimension {
+            value, ref unit, ..
+        } => match unit.to_ascii_lowercase().as_str() {
+            "dppx" | "x" => Ok(value),
+            "dpi" => Ok(value / 96.0),
+            "dpcm" => Ok(value * 2.54 / 96.0),
+            u => dimension(value, u)
+                .map(|l: Len| l.to_px(&ctx, 0.0))
+                .ok_or(()),
+        },
+        _ => Err(()),
+    }
+}
+
+fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
+    let make = |name: &str, cmp: Cmp, v: f32| -> Result<Feature, ()> {
+        Ok(match name {
+            "width" | "device-width" => Feature::Width(cmp, v),
+            "height" | "device-height" => Feature::Height(cmp, v),
+            "aspect-ratio" | "device-aspect-ratio" => Feature::AspectRatio(cmp, v),
+            "resolution" | "-webkit-device-pixel-ratio" | "device-pixel-ratio" => {
+                Feature::Resolution(cmp, v)
+            }
+            _ => return Err(()),
+        })
+    };
+    // The range form with the value first: `600px <= width`.
+    if let Ok(v) = input.try_parse(feature_value) {
+        let cmp = parse_cmp(input)?;
+        let name = parse_ident(input)?;
+        let first = make(&name, cmp.flip(), v)?;
+        if input.is_exhausted() {
+            return Ok(first);
+        }
+        // `a < width < b` has two limits. Only the first limit is kept; the second is read.
+        let _ = parse_cmp(input)?;
+        let _ = feature_value(input)?;
+        return Ok(first);
+    }
+    let name = parse_ident(input)?;
+    if input.is_exhausted() {
+        // A feature without a value is true if its value is not zero or `none`.
+        return Ok(Feature::Const(
+            matches!(
+                name.as_str(),
+                "width"
+                    | "height"
+                    | "color"
+                    | "hover"
+                    | "pointer"
+                    | "any-hover"
+                    | "any-pointer"
+                    | "grid"
+                    | "resolution"
+            ) && name != "grid",
+        ));
+    }
+    if input.try_parse(|i| i.expect_colon()).is_ok() {
+        let (cmp, base) = if let Some(rest) = name.strip_prefix("min-") {
+            (Cmp::Min, rest)
+        } else if let Some(rest) = name.strip_prefix("max-") {
+            (Cmp::Max, rest)
+        } else if let Some(rest) = name.strip_prefix("-webkit-min-") {
+            (Cmp::Min, rest)
+        } else if let Some(rest) = name.strip_prefix("-webkit-max-") {
+            (Cmp::Max, rest)
+        } else {
+            (Cmp::Eq, name.as_str())
+        };
+        if let Ok(word) = input.try_parse(parse_ident) {
+            return Ok(match (base, word.as_str()) {
+                ("orientation", "portrait") => Feature::Orientation(true),
+                ("orientation", "landscape") => Feature::Orientation(false),
+                ("prefers-color-scheme", w) => Feature::Const(w == "light"),
+                ("prefers-reduced-motion", w) => Feature::Const(w == "no-preference"),
+                ("prefers-contrast", w) => Feature::Const(w == "no-preference"),
+                ("hover" | "any-hover", w) => Feature::Const(w == "hover"),
+                ("pointer" | "any-pointer", w) => Feature::Const(w == "fine"),
+                ("display-mode", w) => Feature::Const(w == "browser"),
+                ("scripting", w) => Feature::Const(w == "none"),
+                _ => Feature::Const(false),
+            });
+        }
+        let v = feature_value(input)?;
+        let base = if base == "device-pixel-ratio" {
+            "resolution"
+        } else {
+            base
+        };
+        return match base {
+            "color" | "monochrome" | "color-index" => Ok(Feature::Const(
+                cmp.eval(if base == "color" { 8.0 } else { 0.0 }, v),
+            )),
+            _ => make(base, cmp, v),
+        };
+    }
+    // The range form with the name first: `width >= 600px`.
+    let cmp = parse_cmp(input)?;
+    let v = feature_value(input)?;
+    make(&name, cmp, v)
+}
+
+fn parse_cmp(input: &mut Parser) -> Result<Cmp, ()> {
+    let first = match input.next().map_err(|_| ())? {
+        Token::Delim(c) => *c,
+        _ => return Err(()),
+    };
+    let eq = input.try_parse(|i| i.expect_delim('=')).is_ok();
+    Ok(match (first, eq) {
+        ('<', true) => Cmp::Max,
+        ('>', true) => Cmp::Min,
+        ('<', false) => Cmp::Lt,
+        ('>', false) => Cmp::Gt,
+        ('=', _) => Cmp::Eq,
+        _ => return Err(()),
+    })
+}
+
+pub struct StyleRule {
+    pub selectors: SelectorList<Impl>,
+    pub declarations: Rc<Vec<Declaration>>,
+    /// The media lists of the `@media` rules around this rule. All of them must match.
+    pub media: Vec<Rc<MediaList>>,
+}
+
+pub struct Import {
+    pub url: String,
+    pub media: Rc<MediaList>,
+}
+
+/// An `@font-face` rule. It is recorded. Web fonts are not loaded in this round.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontFace {
+    pub family: String,
+    pub src: String,
+}
+
+#[derive(Default)]
+pub struct Stylesheet {
+    pub rules: Vec<StyleRule>,
+    pub imports: Vec<Import>,
+    pub font_faces: Vec<FontFace>,
+}
+
+impl Stylesheet {
+    /// Makes the URLs of the sheet absolute: the `@import` rules and the `background-image` values.
+    /// A URL in a declaration with `var()` stays as written.
+    pub fn resolve_urls(&mut self, base: &str) {
+        use crate::css::properties::{Decl, PValue, Sv};
+        use crate::style::BgImage;
+        for import in &mut self.imports {
+            import.url = crate::url::resolve(base, &import.url);
+        }
+        for rule in &mut self.rules {
+            let Some(decls) = Rc::get_mut(&mut rule.declarations) else { continue };
+            for d in decls {
+                if let Decl::Longhand(_, PValue::Value(Sv::Image(BgImage::Url(u)))) = &mut d.decl {
+                    *u = crate::url::resolve(base, u);
+                }
+            }
+        }
+    }
+}
+
+struct DeclParser {
+    quirk: bool,
+}
+
+impl<'i> DeclarationParser<'i> for DeclParser {
+    type Declaration = Vec<Declaration>;
+    type Error = ();
+
+    fn parse_value<'t>(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i, 't>,
+        _start: &ParserState,
+    ) -> Result<Vec<Declaration>, ParseError<'i, ()>> {
+        let start = input.position();
+        while input.next().is_ok() {}
+        let raw = input.slice_from(start);
+        parse_declaration(&name, raw, self.quirk).ok_or_else(|| input.new_custom_error(()))
+    }
+}
+
+impl<'i> AtRuleParser<'i> for DeclParser {
+    type Prelude = ();
+    type AtRule = Vec<Declaration>;
+    type Error = ();
+}
+
+impl<'i> QualifiedRuleParser<'i> for DeclParser {
+    type Prelude = ();
+    type QualifiedRule = Vec<Declaration>;
+    type Error = ();
+}
+
+impl<'i> RuleBodyItemParser<'i, Vec<Declaration>, ()> for DeclParser {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+    fn parse_qualified(&self) -> bool {
+        false
+    }
+}
+
+/// Parses one declaration from the name and the text of the value. Returns `None` if the declaration is not valid.
+pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Declaration>> {
+    let mut value = raw.trim();
+    let mut important = false;
+    if let Some(bang) = value.rfind('!') {
+        if value[bang + 1..].trim().eq_ignore_ascii_case("important") {
+            important = true;
+            value = value[..bang].trim_end();
+        }
+    }
+    if name.starts_with("--") {
+        return Some(vec![Declaration {
+            decl: Decl::Custom(name.to_string(), value.to_string()),
+            important,
+        }]);
+    }
+    let name = name.to_ascii_lowercase();
+    let mut input = ParserInput::new(value);
+    let mut parser = Parser::new(&mut input);
+    if has_var(&mut parser) {
+        let canonical = super::properties::canonical_name(&name);
+        if super::properties::Prop::from_name(canonical).is_none()
+            && super::properties::shorthand(canonical).is_none()
+        {
+            return None;
+        }
+        return Some(vec![Declaration {
+            decl: Decl::WithVar(canonical.to_string(), value.to_string()),
+            important,
+        }]);
+    }
+    let mut input = ParserInput::new(value);
+    let mut parser = Parser::new(&mut input);
+    let mut out = Vec::new();
+    parse_property(&name, &mut parser, quirk, &mut out).ok()?;
+    Some(
+        out.into_iter()
+            .map(|(p, v)| Declaration {
+                decl: Decl::Longhand(p, v),
+                important,
+            })
+            .collect(),
+    )
+}
+
+fn parse_declaration_block(input: &mut Parser, quirk: bool) -> Vec<Declaration> {
+    let mut parser = DeclParser { quirk };
+    let mut out = Vec::new();
+    for decls in RuleBodyParser::new(input, &mut parser).flatten() {
+        out.extend(decls);
+    }
+    out
+}
+
+/// Parses the text of a `style` attribute.
+pub fn parse_style_attribute(text: &str, quirk: bool) -> Vec<Declaration> {
+    let mut input = ParserInput::new(text);
+    let mut parser = Parser::new(&mut input);
+    parse_declaration_block(&mut parser, quirk)
+}
+
+enum AtPrelude {
+    Media(MediaList),
+    Import(String, MediaList),
+    FontFace,
+    Supports(bool),
+    /// A rule with a block of rules that always applies (`@layer`, `@document`).
+    Group,
+    /// A rule that is read and dropped.
+    Skip,
+}
+
+struct RuleParser<'a> {
+    sheet: &'a mut Stylesheet,
+    media: Vec<Rc<MediaList>>,
+    quirk: bool,
+}
+
+impl RuleParser<'_> {
+    fn nested(&mut self, input: &mut Parser) {
+        let mut iter = StyleSheetParser::new(input, self);
+        while iter.next().is_some() {}
+    }
+}
+
+/// Evaluates the condition of `@supports`.
+fn supports_condition(input: &mut Parser) -> bool {
+    let mut result: Option<bool> = None;
+    let mut negate_next = false;
+    let mut op_and = true;
+    while let Ok(token) = input.next().cloned() {
+        match token {
+            Token::Ident(ref word) => match word.to_ascii_lowercase().as_str() {
+                "not" => negate_next = true,
+                "and" => op_and = true,
+                "or" => op_and = false,
+                _ => return false,
+            },
+            Token::ParenthesisBlock => {
+                let inner: Result<bool, ParseError<()>> = input.parse_nested_block(|i| {
+                    let state = i.state();
+                    if let Ok(name) = i.expect_ident_cloned() {
+                        if i.expect_colon().is_ok() {
+                            let start = i.position();
+                            while i.next().is_ok() {}
+                            return Ok(
+                                parse_declaration(&name, i.slice_from(start), false).is_some()
+                            );
+                        }
+                    }
+                    i.reset(&state);
+                    Ok(supports_condition(i))
+                });
+                let mut v = inner.unwrap_or(false);
+                if negate_next {
+                    v = !v;
+                    negate_next = false;
+                }
+                result = Some(match result {
+                    None => v,
+                    Some(r) if op_and => r && v,
+                    Some(r) => r || v,
+                });
+            }
+            Token::Function(_) => {
+                // `selector()` and `font-tech()` are not evaluated: the answer is false.
+                let _: Result<(), ParseError<()>> = input.parse_nested_block(|i| {
+                    while i.next().is_ok() {}
+                    Ok(())
+                });
+                negate_next = false;
+                result = Some(match result {
+                    None => false,
+                    Some(r) if op_and => false && r,
+                    Some(r) => r,
+                });
+            }
+            _ => return false,
+        }
+    }
+    result.unwrap_or(false)
+}
+
+impl<'i> AtRuleParser<'i> for RuleParser<'_> {
+    type Prelude = AtPrelude;
+    type AtRule = ();
+    type Error = ();
+
+    fn parse_prelude<'t>(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<AtPrelude, ParseError<'i, ()>> {
+        Ok(match name.to_ascii_lowercase().as_str() {
+            "media" => AtPrelude::Media(MediaList::parse(input)),
+            "import" => {
+                let url = input.expect_url_or_string()?.to_string();
+                // `layer()` and `supports()` after the URL are not implemented: the media list then fails to parse
+                // and the import does not apply.
+                AtPrelude::Import(url, MediaList::parse(input))
+            }
+            "font-face" => AtPrelude::FontFace,
+            "supports" => AtPrelude::Supports(supports_condition(input)),
+            "layer" | "document" | "-moz-document" => {
+                while input.next().is_ok() {}
+                AtPrelude::Group
+            }
+            _ => {
+                while input.next().is_ok() {}
+                AtPrelude::Skip
+            }
+        })
+    }
+
+    fn rule_without_block(&mut self, prelude: AtPrelude, _start: &ParserState) -> Result<(), ()> {
+        if let AtPrelude::Import(url, media) = prelude {
+            self.sheet.imports.push(Import {
+                url,
+                media: Rc::new(media),
+            });
+        }
+        Ok(())
+    }
+
+    fn parse_block<'t>(
+        &mut self,
+        prelude: AtPrelude,
+        _start: &ParserState,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<(), ParseError<'i, ()>> {
+        match prelude {
+            AtPrelude::Media(list) => {
+                self.media.push(Rc::new(list));
+                self.nested(input);
+                self.media.pop();
+            }
+            AtPrelude::Supports(true) | AtPrelude::Group => self.nested(input),
+            AtPrelude::FontFace => {
+                let mut face = FontFace {
+                    family: String::new(),
+                    src: String::new(),
+                };
+                let mut parser = FontFaceParser;
+                for (name, value) in RuleBodyParser::new(input, &mut parser).flatten() {
+                    match name.as_str() {
+                        "font-family" => {
+                            face.family = value.trim_matches(|c| c == '"' || c == '\'').to_string()
+                        }
+                        "src" => face.src = value,
+                        _ => {}
+                    }
+                }
+                self.sheet.font_faces.push(face);
+            }
+            AtPrelude::Supports(false) | AtPrelude::Skip | AtPrelude::Import(..) => {
+                while input.next().is_ok() {}
+            }
+        }
+        Ok(())
+    }
+}
+
+struct FontFaceParser;
+
+impl<'i> DeclarationParser<'i> for FontFaceParser {
+    type Declaration = (String, String);
+    type Error = ();
+    fn parse_value<'t>(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i, 't>,
+        _start: &ParserState,
+    ) -> Result<(String, String), ParseError<'i, ()>> {
+        let start = input.position();
+        while input.next().is_ok() {}
+        Ok((
+            name.to_ascii_lowercase(),
+            input.slice_from(start).trim().to_string(),
+        ))
+    }
+}
+
+impl<'i> AtRuleParser<'i> for FontFaceParser {
+    type Prelude = ();
+    type AtRule = (String, String);
+    type Error = ();
+}
+
+impl<'i> QualifiedRuleParser<'i> for FontFaceParser {
+    type Prelude = ();
+    type QualifiedRule = (String, String);
+    type Error = ();
+}
+
+impl<'i> RuleBodyItemParser<'i, (String, String), ()> for FontFaceParser {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+    fn parse_qualified(&self) -> bool {
+        false
+    }
+}
+
+impl<'i> QualifiedRuleParser<'i> for RuleParser<'_> {
+    type Prelude = SelectorList<Impl>;
+    type QualifiedRule = ();
+    type Error = ();
+
+    fn parse_prelude<'t>(
+        &mut self,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<SelectorList<Impl>, ParseError<'i, ()>> {
+        parse_selectors(input).map_err(|_| input.new_custom_error(()))
+    }
+
+    fn parse_block<'t>(
+        &mut self,
+        selectors: SelectorList<Impl>,
+        _start: &ParserState,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<(), ParseError<'i, ()>> {
+        let declarations = parse_declaration_block(input, self.quirk);
+        self.sheet.rules.push(StyleRule {
+            selectors,
+            declarations: Rc::new(declarations),
+            media: self.media.clone(),
+        });
+        Ok(())
+    }
+}
+
+/// Parses a style sheet. Rules and declarations that are not valid are dropped.
+/// `quirk` permits lengths without a unit (quirks mode).
+pub fn parse_stylesheet(css: &str, quirk: bool) -> Stylesheet {
+    let mut sheet = Stylesheet::default();
+    let mut input = ParserInput::new(css);
+    let mut parser = Parser::new(&mut input);
+    let mut rules = RuleParser {
+        sheet: &mut sheet,
+        media: Vec::new(),
+        quirk,
+    };
+    rules.nested(&mut parser);
+    sheet
+}

@@ -1,0 +1,29 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x231
+    block <body> 0,0 400x231
+      flex <div#c1> 0,0 100x44
+        block <div#a> 0,0 100x12
+          line 0,0 100x12
+            text "aaaa" 0,1 20x10
+        block <div#b> 45,12 10x12
+          line 45,12 10x12
+            text "bb" 45,13 10x10
+        block <div#c> 0,24 40x20
+      flex <div#c2> 0,49 100x100
+        block <div#d> 0,49 100x22.5
+        block <div#e> 0,71.5 100x10
+        block <div#g> 0,81.5 100x67.5
+      flex <div#c3> 0,154 100x60
+        block <div#h> 90,174 10x10
+        block <div#i> 80,184 20x10
+      block <div#inl> 0,219 400x12
+        line 0,219 400x12
+          text "x " 0,220 10x10
+          flex <span#if> 10,219 25x12
+            block <div#k> 10,219 10x12
+              line 10,219 10x12
+                text "aa" 10,220 10x10
+            block <div#l> 20,219 15x12
+              line 20,219 15x12
+                text "bbb" 20,220 15x10
+          text " y" 35,220 10x10

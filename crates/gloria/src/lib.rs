@@ -1,3 +1,16 @@
-//! The Gloria browser library. Today it has only the network data handling.
+//! Gloria: a web browser engine. This crate is the library. The host supplies text, paint, network, and clock.
+//!
+//! The design is in docs/browser-design.md.
 
+pub mod css;
+pub mod dom;
+pub mod geom;
+pub mod host;
+pub mod html;
+pub mod image;
+pub mod layout;
 pub mod net;
+pub mod paint;
+pub mod page;
+pub mod style;
+pub mod url;

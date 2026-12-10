@@ -1,0 +1,38 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x103.67
+    block <body> 0,0 400x103.67
+      block <ul#ul> 0,0 400x24
+        block <li#l1> 30,0 370x12
+          marker <anon> 20.5,4.5 4x4
+          line 30,0 370x12
+            text "one" 30,1 15x10
+        block <li#l2> 30,12 370x12
+          marker <anon> 20.5,16.5 4x4
+          line 30,12 370x12
+            text "two" 30,13 15x10
+      block <ol#ol> 0,24 400x24
+        block <li#l3> 30,24 370x12
+          text "9." 17,25 10x10
+          line 30,24 370x12
+            text "nine" 30,25 20x10
+        block <li#l4> 30,36 370x12
+          text "10." 12,37 15x10
+          line 30,36 370x12
+            text "ten" 30,37 15x10
+      block <form> 0,48 400x55.67
+        line 0,48 400x22
+          control <input#t> 0,48 139.33x17.33
+            line 3,50 133.33x13.33
+              text "abc" 3,50 20x13.33
+          replaced <input#cb> 143.33,51.33 13x13
+          replaced <input#rd> 163.33,51.33 13x13
+          control <button#bt> 179.33,52.67 27.33x17.33
+            line 186.33,54.67 13.33x13.33
+              text "OK" 186.33,54.67 13.33x13.33
+        line 0,70 400x33.67
+          control <select#sel> 0,83.33 93x17.33
+            line 5,85.33 67x13.33
+              text "short" 5,85.33 33.33x13.33
+          control <textarea#ta> 93,70 72.67x32.67
+            line 96,73 66.67x13.33
+              text "hi" 96,73 13.33x13.33

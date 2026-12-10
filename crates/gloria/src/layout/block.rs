@@ -1,0 +1,438 @@
+//! Block layout: block formatting contexts, margin collapsing, and the place of floats.
+
+use super::float::FloatCtx;
+use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
+use super::tree::{BoxKind, Control, LayoutBox, Marker};
+use super::{inline, Cb, Dims, LayoutCx};
+use crate::geom::{Edges, Point, Rect, Size as GSize};
+use crate::style::*;
+
+/// A set of margins that collapse: the largest positive one and the most negative one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Margin {
+    pos: f32,
+    neg: f32,
+}
+
+impl Margin {
+    pub fn of(v: f32) -> Margin {
+        if v >= 0.0 {
+            Margin { pos: v, neg: 0.0 }
+        } else {
+            Margin { pos: 0.0, neg: v }
+        }
+    }
+    pub fn merge(&mut self, o: Margin) {
+        self.pos = self.pos.max(o.pos);
+        self.neg = self.neg.min(o.neg);
+    }
+    pub fn value(&self) -> f32 {
+        self.pos + self.neg
+    }
+}
+
+/// The result of the layout of the content of a block container.
+#[derive(Default)]
+pub struct Flow {
+    /// The fragments. The positions are relative to the content box.
+    pub fragments: Vec<Fragment>,
+    pub height: f32,
+    /// The margin at the bottom that collapses with the bottom margin of the container.
+    pub bottom_margin: Margin,
+    /// The baselines, relative to the top of the content box.
+    pub first_baseline: Option<f32>,
+    pub last_baseline: Option<f32>,
+    /// The width of the widest line (inline content only).
+    pub max_line_width: f32,
+}
+
+/// A block-level box after layout, at its position in the content box of its container.
+pub struct Placed {
+    pub fragment: Fragment,
+    pub bottom_margin: Margin,
+    /// True if the top and bottom margins of the box collapse through it.
+    pub through: bool,
+}
+
+/// True if a block box makes a new block formatting context.
+pub fn establishes_bfc(b: &LayoutBox) -> bool {
+    let s = &b.style;
+    b.kind != BoxKind::Block
+        || s.clips_overflow()
+        || b.control.is_some()
+        || matches!(s.display, Display::FlowRoot | Display::InlineBlock | Display::TableCell | Display::TableCaption)
+        || s.is_floating()
+        || s.is_out_of_flow()
+}
+
+impl<'a> LayoutCx<'a> {
+    /// The content-box width of an in-flow block box whose `width` is `auto` or a length.
+    fn flow_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
+        let style = &b.style;
+        let w = match (&b.kind, style.width) {
+            (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
+            (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
+            (_, Size::Auto) => available - dims.margin.horizontal() - dims.bp_h(),
+            (_, Size::Lp(_)) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
+            _ => return self.auto_or_specified_width(b, cb, available, dims),
+        };
+        self.clamp_width(b, w.max(0.0), cb.width, dims)
+    }
+
+    /// True if the box has no content and no size, so that its margins collapse through it.
+    fn collapses_through(&self, b: &LayoutBox, cb_width: f32) -> bool {
+        if b.kind != BoxKind::Block || establishes_bfc(b) {
+            return false;
+        }
+        let s = &b.style;
+        let dims = self.dims(s, cb_width);
+        if dims.border.vertical() != 0.0 || dims.padding.vertical() != 0.0 {
+            return false;
+        }
+        let zero = |v: Size| match v {
+            Size::Auto => true,
+            Size::Lp(lp) => lp.px == 0.0 && lp.percent == 0.0,
+            _ => false,
+        };
+        if !zero(s.height) || !zero(s.min_height) {
+            return false;
+        }
+        b.children.iter().all(|c| match &c.kind {
+            BoxKind::Text(t) => {
+                !matches!(c.style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap)
+                    && t.chars().all(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0C'))
+            }
+            BoxKind::Marker(_) => false,
+            _ if c.is_out_of_flow() || c.is_floating() => true,
+            _ => !c.is_inline_level() && self.collapses_through(c, cb_width),
+        })
+    }
+
+    /// The margins that collapse with the top margin of the box: its own, the ones of its first children,
+    /// and its bottom margin if the margins collapse through the box.
+    pub fn top_margin_chain(&self, b: &LayoutBox, cb_width: f32) -> Margin {
+        let dims = self.dims(&b.style, cb_width);
+        let mut m = Margin::of(dims.margin.top);
+        if b.kind != BoxKind::Block || establishes_bfc(b) {
+            return m;
+        }
+        if self.collapses_through(b, cb_width) {
+            for c in &b.children {
+                if !c.is_inline_level() && !c.is_out_of_flow() && !c.is_floating() {
+                    m.merge(self.top_margin_chain(c, cb_width));
+                }
+            }
+            m.merge(Margin::of(dims.margin.bottom));
+            return m;
+        }
+        if dims.border.top != 0.0 || dims.padding.top != 0.0 || b.has_inline_children() {
+            return m;
+        }
+        for c in &b.children {
+            if c.is_out_of_flow() || c.is_floating() || matches!(c.kind, BoxKind::Marker(_)) {
+                continue;
+            }
+            if c.style.clear != Clear::None {
+                break;
+            }
+            m.merge(self.top_margin_chain(c, cb_width));
+            if !self.collapses_through(c, cb_width) {
+                break;
+            }
+        }
+        m
+    }
+
+    /// Lays out the content of a block container: lines, or block-level boxes.
+    /// `origin` is the position of the content box in the coordinates of the float context.
+    #[allow(clippy::too_many_arguments)]
+    pub fn layout_contents(
+        &mut self,
+        b: &'a LayoutBox,
+        content_w: f32,
+        cb_height: Option<f32>,
+        floats: &mut FloatCtx,
+        origin: Point,
+        collapse_top: bool,
+        collapse_bottom: bool,
+    ) -> Flow {
+        if b.has_inline_children() {
+            return inline::layout_inline(self, b, content_w, cb_height, floats, origin);
+        }
+        let cb = Cb { width: content_w, height: cb_height };
+        let mut flow = Flow::default();
+        let mut y = 0.0f32;
+        let mut pending = Margin::default();
+        let mut at_top = collapse_top;
+        for c in &b.children {
+            if matches!(c.kind, BoxKind::Marker(_)) {
+                continue;
+            }
+            if c.is_out_of_flow() {
+                self.push_abs(c, Point::new(0.0, y + pending.value()));
+                continue;
+            }
+            if c.is_floating() {
+                let fy = if at_top { y } else { y + pending.value() };
+                let frag = self.layout_float(c, cb, floats, origin, fy);
+                flow.fragments.push(frag);
+                continue;
+            }
+            let top = self.top_margin_chain(c, content_w);
+            let mut total = pending;
+            total.merge(top);
+            let mut cy = if at_top { 0.0 } else { y + total.value() };
+            if c.style.clear != Clear::None {
+                let clear_y = floats.clear_y(c.style.clear) - origin.y;
+                if clear_y > cy {
+                    cy = clear_y;
+                    at_top = false;
+                }
+            }
+            let placed = self.layout_block_level(c, cb, floats, origin, cy, Some(&b.style));
+            let frag = placed.fragment;
+            if placed.through {
+                pending = total;
+                flow.fragments.push(frag);
+                continue;
+            }
+            at_top = false;
+            if let Some(bf) = frag.as_box() {
+                // A box that clips its content has no baseline for its parent.
+                if !bf.style.clips_overflow() {
+                    if flow.first_baseline.is_none() {
+                        flow.first_baseline = bf.first_baseline.map(|v| v + frag.rect.y);
+                    }
+                    if let Some(l) = bf.last_baseline {
+                        flow.last_baseline = Some(l + frag.rect.y);
+                    }
+                }
+            }
+            // The relative offset moves the fragment. It does not move the flow.
+            let (_, ry) = self.relative_offset(&c.style, cb);
+            y = frag.rect.y - ry + frag.rect.height;
+            pending = placed.bottom_margin;
+            flow.fragments.push(frag);
+        }
+        if at_top && collapse_top {
+            // No child has a size: the margins of the children are part of the top margin of the container.
+            pending = Margin::default();
+        }
+        if collapse_bottom {
+            flow.bottom_margin = pending;
+            flow.height = y;
+        } else {
+            flow.height = y + pending.value();
+        }
+        flow
+    }
+
+    /// Lays out a float and puts it into the float context. `y` is the highest position, in the content box of the container.
+    pub fn layout_float(&mut self, c: &'a LayoutBox, cb: Cb, floats: &mut FloatCtx, origin: Point, y: f32) -> Fragment {
+        let mark = self.abs.len();
+        let dims = self.dims(&c.style, cb.width);
+        let mut frag = self.layout_shrink(c, cb, cb.width);
+        let mut fy = y;
+        if c.style.clear != Clear::None {
+            fy = fy.max(floats.clear_y(c.style.clear) - origin.y);
+        }
+        let mw = frag.rect.width + dims.margin.horizontal();
+        let mh = frag.rect.height + dims.margin.vertical();
+        let p = floats.place(c.style.float, mw, mh.max(0.0), origin.y + fy, origin.x, origin.x + cb.width);
+        let (rx, ry) = self.relative_offset(&c.style, cb);
+        frag.rect.x = p.x - origin.x + dims.margin.left + rx;
+        frag.rect.y = p.y - origin.y + dims.margin.top + ry;
+        self.shift_abs(mark, frag.rect.x, frag.rect.y);
+        frag
+    }
+
+    /// Lays out one block-level box in normal flow. `cy` is the position of its top border edge in the content box
+    /// of its container. `origin` is the position of that content box in the float context.
+    pub fn layout_block_level(
+        &mut self,
+        c: &'a LayoutBox,
+        cb: Cb,
+        floats: &mut FloatCtx,
+        origin: Point,
+        cy: f32,
+        parent: Option<&ComputedStyle>,
+    ) -> Placed {
+        let style = &c.style;
+        let dims = self.dims(style, cb.width);
+        let mark = self.abs.len();
+        let independent = establishes_bfc(c);
+        let mut cy = cy;
+
+        // The band between the floats. A box that shares the float context of its container ignores the floats:
+        // its lines go around them.
+        let mut band = (0.0f32, cb.width);
+        let mut content_w = self.flow_width(c, cb, cb.width, &dims);
+        if independent && !floats.is_empty() {
+            let fills = style.width.is_auto() && matches!(c.kind, BoxKind::Block | BoxKind::Flex) && c.control.is_none();
+            let needed = if fills {
+                let (min, _) = self.intrinsic(c);
+                min.min(content_w) + dims.bp_h() + dims.margin.horizontal()
+            } else {
+                content_w + dims.bp_h() + dims.margin.horizontal()
+            };
+            let (l, r, ny) = floats.fit(origin.y + cy, needed, 1.0, origin.x, origin.x + cb.width);
+            cy = ny - origin.y;
+            band = (l - origin.x, r - origin.x);
+            if fills || matches!(c.kind, BoxKind::Table) {
+                content_w = self.flow_width(c, cb, band.1 - band.0, &dims);
+            }
+        }
+
+        // The horizontal margins (CSS 2.2 section 10.3.3).
+        let band_w = band.1 - band.0;
+        let border_w = content_w + dims.bp_h();
+        let (auto_l, auto_r) = (style.margin_left.is_auto(), style.margin_right.is_auto());
+        let free = band_w - border_w - dims.margin.horizontal();
+        let ml = match (auto_l, auto_r) {
+            (true, true) => (free / 2.0).max(0.0),
+            (true, false) => free.max(0.0),
+            _ => {
+                // `text-align: -webkit-center` (the `center` element) also centers block boxes.
+                let centered = parent.is_some_and(|p| p.text_align == TextAlign::WebkitCenter);
+                if centered && free > 0.0 {
+                    dims.margin.left + free / 2.0
+                } else {
+                    dims.margin.left
+                }
+            }
+        };
+        let x = band.0 + ml;
+
+        let mut bottom_margin = Margin::of(dims.margin.bottom);
+        let mut through = false;
+        let mut frag = if independent {
+            self.layout_box(c, content_w, cb, None)
+        } else {
+            let inner_h = self.definite_height(style, cb.height, &dims);
+            let collapse_top = dims.border.top == 0.0 && dims.padding.top == 0.0;
+            let collapse_bottom = dims.border.bottom == 0.0 && dims.padding.bottom == 0.0 && inner_h.is_none();
+            let content_origin = Point::new(origin.x + x + dims.content_x(), origin.y + cy + dims.content_y());
+            let flow = self.layout_contents(c, content_w, inner_h, floats, content_origin, collapse_top, collapse_bottom);
+            let content_h = self.clamp_height(style, inner_h.unwrap_or(flow.height), cb.height, &dims);
+            if collapse_bottom && content_h <= flow.height {
+                bottom_margin.merge(flow.bottom_margin);
+            }
+            through = self.collapses_through(c, cb.width);
+            let mut frag = self.finish_block(c, flow, GSize::new(content_w, content_h), &dims, mark);
+            if style.is_positioned() {
+                let pb = frag.padding_box();
+                self.resolve_abs(mark, &mut frag, pb, false);
+            }
+            frag
+        };
+        let (rx, ry) = self.relative_offset(style, cb);
+        frag.rect.x = x + rx;
+        frag.rect.y = cy + ry;
+        self.shift_abs(mark, frag.rect.x, frag.rect.y);
+        Placed { fragment: frag, bottom_margin, through }
+    }
+
+    /// Makes the fragment of a block container from the layout of its content.
+    /// The entries of the list of positioned boxes from `mark` on move to the coordinates of the new fragment.
+    fn finish_block(&mut self, b: &'a LayoutBox, flow: Flow, content: GSize, dims: &Dims, mark: usize) -> Fragment {
+        let role = match b.kind {
+            BoxKind::Cell => "cell",
+            BoxKind::Caption => "caption",
+            _ if b.control.is_some() => "control",
+            _ => "block",
+        };
+        let mut frag = self.make_box(b, content, dims, role);
+        let (ox, mut oy) = (dims.content_x(), dims.content_y());
+        // The content of a button and of a one-line text field is in the middle of the box.
+        if matches!(b.control, Some(Control::Button | Control::TextInput { .. } | Control::Select { .. })) && content.height > flow.height {
+            oy += (content.height - flow.height) / 2.0;
+        }
+        let first = flow.first_baseline.map(|v| v + oy);
+        let last = flow.last_baseline.map(|v| v + oy);
+        for mut f in flow.fragments {
+            f.rect.x += ox;
+            f.rect.y += oy;
+            frag.children.push(f);
+        }
+        self.shift_abs(mark, ox, oy);
+        if let Some(bf) = frag.as_box_mut() {
+            bf.first_baseline = first;
+            bf.last_baseline = last;
+            if matches!(b.control, Some(Control::Select { .. })) {
+                bf.content = BoxContent::SelectArrow;
+            }
+        }
+        if let Some(LayoutBox { kind: BoxKind::Marker(marker), style, .. }) = b.children.first() {
+            let m = self.metrics(style);
+            let baseline = match first {
+                Some(v) => v,
+                None => {
+                    let lh = self.line_height(style);
+                    oy + (lh - m.ascent - m.descent) / 2.0 + m.ascent
+                }
+            };
+            let marker_frag = match marker {
+                Marker::Text(text) => {
+                    let w = self.measure(style, text);
+                    let gap = style.font_size * 0.3;
+                    Fragment {
+                        rect: Rect::new(ox - w - gap, baseline - m.ascent, w, m.ascent + m.descent),
+                        kind: FragKind::Text(Box::new(TextFrag {
+                            text: text.clone(),
+                            style: style.clone(),
+                            node: None,
+                            font: self.font(style),
+                            ascent: m.ascent,
+                            justify: 0.0,
+                        })),
+                        children: Vec::new(),
+                    }
+                }
+                Marker::Bullet(ty) => {
+                    let size = (style.font_size * 0.35).round();
+                    let gap = style.font_size * 0.55;
+                    let center = baseline - m.x_height * 0.5;
+                    Fragment::new_box(
+                        Rect::new(ox - size - gap, center - size / 2.0, size, size),
+                        BoxFrag {
+                            style: style.clone(),
+                            node: None,
+                            border: Edges::default(),
+                            padding: Edges::default(),
+                            content: BoxContent::Bullet(*ty),
+                            inline: false,
+                            first_baseline: None,
+                            last_baseline: None,
+                            overflow: Rect::default(),
+                            role: "marker",
+                        },
+                    )
+                }
+            };
+            frag.children.insert(0, marker_frag);
+        }
+        frag
+    }
+
+    /// Lays out a block container that makes its own block formatting context. The fragment is at (0, 0).
+    pub fn layout_block_root(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+        let style = &b.style;
+        let dims = self.dims(style, cb.width);
+        let mark = self.abs.len();
+        let inner_h = forced_height.or_else(|| self.definite_height(style, cb.height, &dims));
+        let mut floats = FloatCtx::new();
+        let flow = self.layout_contents(b, content_w, inner_h, &mut floats, Point::default(), false, false);
+        let content_h = match inner_h {
+            Some(h) if forced_height.is_some() => h,
+            Some(h) => self.clamp_height(style, h, cb.height, &dims),
+            None => {
+                let mut h = flow.height.max(floats.bottom());
+                if let (_, Some(ch)) = self.control_size(b) {
+                    h = h.max(ch);
+                }
+                self.clamp_height(style, h, cb.height, &dims)
+            }
+        };
+        self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark)
+    }
+}

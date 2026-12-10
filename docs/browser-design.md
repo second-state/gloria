@@ -1,0 +1,541 @@
+# The design of the browser half of Gloria
+
+Status: written on 2026-12-11. This page describes the static pipeline: HTML to DOM tree to style to layout to
+display list to picture. The static pipeline does not run JavaScript. Section 12 says what is implemented.
+Section 13 lists the choices that are open.
+
+The decisions in [design.md](design.md) apply. The terms are in [CONTEXT.md](../CONTEXT.md).
+
+## 1. Crates
+
+| Crate | Contents | Third-party crates |
+|---|---|---|
+| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, precomputed-hash, zune-core, zune-png, zune-jpeg |
+| `gloria-ref` | The reference backend: the Text interface with cosmic-text, a rasterizer for the display list with tiny-skia, PNG output, a file loader, a development command | cosmic-text, tiny-skia |
+| `gloria-js` | The engine. It does not depend on `gloria`. | none |
+
+`precomputed-hash` has one trait. The `selectors` crate needs it for the names in selectors, and it is in the tree of `selectors` in any case.
+
+`gloria` depends on `gloria-js`. The static pipeline does not call the engine in this round.
+
+The modules of `gloria`:
+
+| Module | Contents |
+|---|---|
+| `geom` | `Rect`, `Size`, `Point`, `Edges`, `Color` |
+| `host` | The host interfaces: `TextHost`, `Network`, `Clock` |
+| `dom` | The DOM tree API and its storage |
+| `html` | The `TreeSink` that html5ever fills |
+| `css` | `values` (lengths, colors, `calc()`), `properties` (declarations, shorthands), `sheet` (style sheets, at-rules, media queries), `select` (the `selectors` glue), `cascade`, `ua` (the user-agent style sheet) |
+| `style` | `ComputedStyle` |
+| `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `table`, `float`, `fragment` (the result and its dump); positioned boxes and replaced sizes are in `layout/mod.rs` |
+| `paint` | The display list and the function that builds it from the fragment tree |
+| `image` | Image decoding with zune-png and zune-jpeg |
+| `page` | The embedding API: `Page` |
+| `url` | A resolver for relative URLs and the decoder of `data:` URLs |
+
+## 2. The pipeline
+
+1. **Parse.** html5ever calls the `TreeSink`. The sink makes nodes through the DOM tree API.
+2. **Collect style sheets.** The page reads each `<style>` element and each `<link rel=stylesheet>` in tree order.
+   A linked sheet and an `@import` come through the Network interface.
+3. **Style.** The cascade gives each element a `ComputedStyle`. The style is in the style slot of the node.
+4. **Box tree.** Each element with `display` other than `none` makes boxes. Anonymous boxes fill the gaps.
+5. **Layout.** Layout reads the box tree and makes the fragment tree. A fragment has a position and a size.
+6. **Display list.** A walk of the fragment tree in paint order makes the display list.
+7. **Picture.** The host draws the display list.
+
+Each step is a pure function of the step before it and of the host interfaces. A change to the DOM tree marks the
+page dirty. The next `pump` runs steps 3 to 6 again for the full page. Incremental style and layout are not implemented.
+
+All layout numbers are `f32` CSS pixels. The device pixel ratio is applied only by the host when it draws.
+
+## 3. The DOM tree API
+
+`dom::Dom` owns the nodes of one document. A node handle is `NodeId` (a `u32` index, `Copy`).
+Style, layout, selector matching, and paint use only these functions:
+
+```rust
+impl Dom {
+    pub fn document(&self) -> NodeId;
+    pub fn kind(&self, n: NodeId) -> NodeKind;              // Document, Doctype, Element, Text, Comment, Fragment
+    pub fn parent(&self, n: NodeId) -> Option<NodeId>;
+    pub fn first_child(&self, n: NodeId) -> Option<NodeId>;
+    pub fn last_child(&self, n: NodeId) -> Option<NodeId>;
+    pub fn prev_sibling(&self, n: NodeId) -> Option<NodeId>;
+    pub fn next_sibling(&self, n: NodeId) -> Option<NodeId>;
+    pub fn children(&self, n: NodeId) -> Children<'_>;      // an iterator
+    pub fn element(&self, n: NodeId) -> Option<&ElementData>;  // name: QualName, id, classes, attrs
+    pub fn local_name(&self, n: NodeId) -> Option<&LocalName>;
+    pub fn attr(&self, n: NodeId, name: &str) -> Option<&str>;
+    pub fn text(&self, n: NodeId) -> Option<&str>;
+    pub fn text_content(&self, n: NodeId) -> String;
+    pub fn state(&self, n: NodeId) -> ElementState;         // hover, active, focus, checked, disabled
+    pub fn style(&self, n: NodeId) -> Option<&Rc<ComputedStyle>>;   // the style slot
+    pub fn layout_rect(&self, n: NodeId) -> Option<Rect>;           // the layout slot: the border box in page coordinates
+
+    // Changes.
+    pub fn create_element(&mut self, name: QualName, attrs: Vec<Attr>) -> NodeId;
+    pub fn create_text(&mut self, text: &str) -> NodeId;
+    pub fn create_comment(&mut self, text: &str) -> NodeId;
+    pub fn append_child(&mut self, parent: NodeId, child: NodeId);
+    pub fn insert_before(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>);
+    pub fn remove(&mut self, n: NodeId);
+    pub fn set_attr(&mut self, n: NodeId, name: &str, value: &str);
+    pub fn set_state(&mut self, n: NodeId, state: ElementState, on: bool);
+    pub fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>);
+    pub fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>);
+}
+```
+
+Rules:
+
+- No code outside `dom` reads the fields of a node. The fields are private.
+- A `NodeId` stays valid while the document lives. In this round a removed node is not freed.
+- The box tree and the fragment tree hold `NodeId` values, not references to nodes.
+
+### The move into the JavaScript heap
+
+In this round the storage is a `Vec<Node>` in `Dom`. In the next round a node is a host object in the heap of the engine.
+The plan:
+
+1. `NodeId` becomes the index of the object in the heap. It stays a `Copy` 32-bit value.
+2. `Dom` stops owning a `Vec<Node>`. Each function of the API gets the node data from the heap
+   (`heap.host::<Node>(id)`). The signatures above stay the same, apart from the access to the heap that `Dom` holds.
+3. The node data implements `HostObject::trace`. It reports the parent, the first child, the last child, the two siblings,
+   and the event listeners. Thus the GC keeps a tree alive when a script holds one node of it,
+   and collects a removed tree that no script holds.
+4. The document is a GC root while the page shows it.
+5. The style slot and the layout slot stay as fields of the node data. They hold no values of the engine, so `trace` skips them.
+6. The box tree and the fragment tree are made again after each change. They hold a `NodeId` only between a style pass and the
+   paint that follows. A GC between these two points cannot free a node that the tree holds, because the document is a root
+   and the box tree only holds nodes that are in the document.
+
+Style and layout call only the API. Thus they do not change in this move.
+
+## 4. HTML parsing
+
+- `html::parse_document(text, &mut Dom)` runs html5ever with a `TreeSink` that calls the DOM tree API.
+- html5ever decodes character references and reports the quirks mode. `Dom::quirks_mode()` returns it.
+- The content of a `<template>` is a separate `Fragment` node. Style and layout do not read it.
+- A `<script>` element is parsed and stored. It does not run in this round.
+- The page finds the `<title>` element, the `<style>` elements, the `<link rel=stylesheet>` elements, and `<base href>` after the parse.
+- The input is a `&str`. The decoding of bytes (the `charset`) is not implemented: the page reads bytes as UTF-8.
+
+## 5. The style system
+
+### Parsing
+
+- cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
+  (recorded, not used), `@supports` (the condition is evaluated with the property parser). Other at-rules are skipped.
+- The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
+- A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
+- A shorthand is expanded to longhands at parse time.
+- A declaration that contains `var()` is kept as text. It is substituted and parsed at cascade time.
+
+### The cascade
+
+The order, from low to high:
+
+1. user-agent declarations
+2. author declarations (in order of specificity, then source order)
+3. the `style` attribute
+4. author `!important` declarations, then the `style` attribute `!important`
+5. user-agent `!important` declarations
+
+Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cellpadding`, `cellspacing`, `color`, `hidden`)
+are author declarations with specificity 0.
+There is no user style sheet. There are no cascade layers (`@layer` is not implemented).
+
+For each element the cascade:
+
+1. collects the matching rules of all sheets whose media query matches;
+2. sorts the declarations;
+3. computes the custom properties (inherited from the parent, then the declared ones, with `var()` substitution and cycle detection);
+4. starts from the inherited properties of the parent and the initial values of the others;
+5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here. `font-size` is applied first,
+   because `em` lengths of other properties need it.
+
+### Computed values
+
+- A length is absolute (`px`) after the cascade. `em`, `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `pc`, `in`, `cm`, `mm`, `Q`
+  are resolved. `ex` is 0.5 em and `ch` is 0.5 em: the cascade does not ask the Text interface.
+- A value that can hold a percentage is `LengthPercentage { px, percent }`. `calc()` with lengths and percentages reduces to this pair.
+- `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows.
+- `line-height` keeps a number as a number, so that it inherits as a factor.
+- `display` is changed for floats, for absolutely positioned boxes, for flex items, and for the root element (CSS 2.2 section 9.7).
+
+### Properties
+
+Round 1 (this round):
+
+`display`, `position`, `top`, `right`, `bottom`, `left`, `float`, `clear`, `box-sizing`, `width`, `height`, `min-width`,
+`min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
+`border-*-radius`, `background-color`, `background-image` (`url()`, `linear-gradient()`), `background-position`, `background-size`,
+`background-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
+`font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
+`white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`, `flex-direction`,
+`flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
+`row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `transform` (2D), `content`, `word-break`,
+`overflow-wrap`, `text-overflow`, `pointer-events`, `object-fit`, and the custom properties.
+
+The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
+`border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
+`outline`, `text-decoration`, `inset`.
+
+Later rounds: grid, multi-column, transitions and animations, `position: sticky` (it is `relative` now), filters, 3D transforms,
+writing modes, `@layer`, `@container`, logical properties other than the `-inline`/`-block` margin and padding pairs,
+`::first-line`, `::first-letter`, counters.
+
+## 6. The layout model
+
+### The box tree
+
+`layout::tree` makes one box for each element that has a `display` other than `none`, and one text box for each text node.
+It makes anonymous boxes:
+
+- A block container that has block-level children and inline-level children wraps each run of inline-level children in an anonymous block box.
+- A table gets the anonymous row groups, rows, and cells that CSS 2.2 section 17.2.1 requires.
+- The text of a flex container becomes an anonymous flex item.
+- `::before` and `::after` with a `content` string make a box.
+- A list item with a marker gets a marker box.
+
+A box has a `ComputedStyle`, an optional `NodeId`, a kind, and children.
+
+### The fragment tree
+
+Layout returns fragments. A fragment has a border box rectangle. The position is relative to the border box of the parent fragment.
+One inline box can make more than one fragment (one for each line).
+A fragment is one of: box, line, text, replaced content (image, form control), list marker.
+A layout tree dump prints the fragment tree. The tests compare this text.
+
+### Block layout
+
+- A block formatting context (BFC) places block-level boxes from top to bottom.
+- Margins collapse as in CSS 2.2 section 8.3.1: siblings, parent with first child, parent with last child, and an empty block with itself.
+  The top margin of a box is known before the layout of its content: a function reads the styles of the first-child chain.
+- These boxes make a new BFC: the root, floats, absolutely positioned boxes, inline-blocks, table cells, table captions,
+  flex items, and boxes with `overflow` other than `visible`.
+- Widths follow CSS 2.2 section 10.3. Heights follow section 10.6. `box-sizing`, `min-*`, and `max-*` apply.
+
+### Floats
+
+- Each BFC has a float context: the list of the margin boxes of its floats.
+- A float goes as high and as far to its side as the rules of section 9.5.1 permit.
+- A line box becomes shorter next to a float. A box that makes a new BFC goes next to the floats or below them.
+- `clear` moves a box below the floats. The height of a BFC root includes its floats.
+
+### Inline layout
+
+- An inline formatting context has a list of items: text, the start and the end of an inline box, atomic inlines
+  (inline-block, replaced element, form control), forced breaks, floats, and the places of absolutely positioned boxes.
+- White space is collapsed or kept as `white-space` says (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`).
+- Break opportunities come from a small implementation of UAX 14: after a space, after a hyphen, before and after an ideograph
+  (CJK ideographs, kana, full-width forms), not before closing punctuation, not after opening punctuation.
+  The full line breaking tables of UAX 14 are not implemented.
+- `overflow-wrap: anywhere`/`break-word` and `word-break: break-all` permit a break between two characters when a word is longer than the line.
+- The Text interface measures each word. The measurements are cached for one layout.
+- The height of a line box comes from `line-height` and `vertical-align` (CSS 2.2 section 10.8).
+- `text-align`: `left`, `right`, `center`, `justify`, `start`, `end`.
+- Bidirectional text is not implemented. All text goes from left to right.
+
+### Flex layout
+
+The algorithm of CSS Flexible Box Layout Level 1 section 9, in full: `order`, flex base sizes, hypothetical main sizes,
+line collection, the resolution of flexible lengths with the freeze loop, cross sizes, `align-content`, `justify-content`,
+`align-items` and `align-self` (also `baseline`, as `flex-start` for column containers), `auto` margins, `gap`, the reverse directions,
+and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the content size suggestion, clamped by the specified size.
+
+### Table layout
+
+- The table makes a grid from row groups, rows, and cells with `colspan` and `rowspan`.
+- `table-layout: auto`: each column gets a minimum and a maximum content width. The table width is distributed in proportion.
+- `table-layout: fixed`: the widths come from the columns and the cells of the first row.
+- `border-spacing` applies. `border-collapse: collapse` is an approximation: the spacing is zero and one of two borders that touch is not drawn.
+  The conflict resolution of section 17.6.2 is not implemented.
+- Captions go above or below the grid. `vertical-align` in a cell is `top`, `middle`, `bottom`, or `baseline` (as `top`).
+
+### Positioned layout
+
+- `relative`: the box moves after layout. `sticky` behaves as `relative` in this round.
+- `absolute`: the containing block is the padding box of the nearest positioned ancestor, or the initial containing block.
+  Widths and heights follow sections 10.3.7 and 10.6.4. The static position is used when both offsets are `auto`.
+- `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
+
+### Overflow and scrolling
+
+- Each box fragment records its scrollable overflow rectangle.
+- `overflow: hidden`, `scroll`, `auto`, `clip` clip the content to the padding box.
+- The page keeps a scroll offset for the viewport and for each scroll container (by `NodeId`). The display list applies the offsets.
+- Scroll bars are not drawn and take no space in this round.
+
+### Replaced elements
+
+- `<img>`: the intrinsic size comes from the decoded image (PNG and JPEG through zune). Without an image, the box shows the `alt` text.
+- The sizes follow CSS 2.2 sections 10.3.2 and 10.6.2 with the intrinsic ratio. `object-fit` is `fill`, `contain`, `cover`, `none`, or `scale-down`.
+- `<canvas>`, `<video>`, `<iframe>`, `<svg>`, and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
+
+### Form controls
+
+Form controls are drawn by Gloria, not by the host. The user-agent style sheet gives the default look, so author CSS can change it.
+
+| Control | Layout | Paint |
+|---|---|---|
+| `input` text types, `password` | inline-block, the width comes from `size` (default 20 characters) | value or placeholder; a password shows bullets |
+| `input` `submit`, `button`, `reset`; `<button>` | inline-block, the size comes from the label | the label, centered |
+| `checkbox`, `radio` | a box of 13 by 13 pixels | a box or a circle, with a mark when `checked` |
+| `select` | inline-block, the width comes from the widest option | the selected option and an arrow |
+| `textarea` | inline-block, the size comes from `cols` and `rows` | the text, with `white-space: pre-wrap` |
+| `label` | an inline box | none |
+
+Editing (the caret, selection, the input method), the list of a `select`, and form submission are not in this round.
+
+## 7. The display list
+
+The display list is a `Vec<DisplayItem>` in paint order. All coordinates are CSS pixels in the coordinate space of the page,
+after scroll offsets. The items:
+
+```rust
+pub enum DisplayItem {
+    Rect { rect: Rect, color: Color, radii: Radii },
+    Border { rect: Rect, widths: Edges, colors: [Color; 4], styles: [BorderStyle; 4], radii: Radii },
+    Gradient { rect: Rect, radii: Radii, gradient: LinearGradient },
+    Shadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
+    Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32 },
+    Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },   // text decorations
+    Image { rect: Rect, image: ImageId, source: Rect, radii: Radii },                // one tile; repeat makes more items
+    PushClip { rect: Rect, radii: Radii },
+    PopClip,
+    PushTransform { matrix: [f32; 6] },
+    PopTransform,
+    PushOpacity { opacity: f32, bounds: Rect },
+    PopOpacity,
+}
+```
+
+- `origin` of a text item is the left end of the baseline. The text is one run with one font selection and one direction.
+  The item carries the string, not glyphs: the host shapes the string at paint time with the same font selection that measured it.
+  The item also carries the width that layout used.
+- An image item refers to a decoded image by `ImageId`. `Page::image(id)` returns the RGBA pixels. The host can cache its own form of the image.
+- The push and pop items are balanced.
+
+Paint order follows CSS 2.2 appendix E: for each stacking context, the background and borders of the root, the children with
+negative `z-index`, the block backgrounds in flow, the floats, the inline content, the positioned descendants with `z-index: auto` or 0, and the children with positive `z-index`.
+`opacity` less than 1, `transform`, and a `z-index` on a positioned box make a stacking context.
+
+## 8. The host interfaces
+
+There are five host interfaces. Locale data is an interface of the engine (`gloria_js::LocaleData`); the page passes it on.
+
+### Text
+
+```rust
+pub struct FontId(pub u32);
+
+pub struct FontQuery<'a> {
+    pub families: &'a [String],   // in order; generic names are "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui"
+    pub weight: u16,              // 100 to 900
+    pub italic: bool,
+}
+
+pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, pub x_height: f32 }
+
+pub struct Glyph { pub id: u32, pub x: f32, pub y: f32, pub advance: f32, pub cluster: u32, pub face: u32 }
+
+pub trait TextHost {
+    /// Selects a font. The same query must return the same id. The host does the fallback for characters that the first family does not have.
+    fn font(&mut self, query: &FontQuery) -> FontId;
+    /// The metrics of the first font of the selection at this size, in CSS pixels.
+    fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
+    /// The advance width of the text on one line, in CSS pixels. The text has no line breaks.
+    fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
+    /// The positions of the glyphs. The default returns an empty list: then the host shapes the string again at paint time.
+    fn shape(&mut self, font: FontId, size: f32, text: &str) -> Vec<Glyph> { Vec::new() }
+}
+```
+
+### Paint
+
+**Decision: the host walks the display list. There is no painter trait in `gloria`.** Reasons:
+
+- The display list is data. The host can draw it on another thread, keep it for a scroll, compare two lists, or change it to the commands of a GPU.
+- Gloria does not call the host during paint. Thus the host cannot observe a half-made state, and a host error cannot stop a layout.
+- A painter trait would fix one drawing model (immediate mode). A list fits both immediate drawing and retained scenes.
+- The cost is one `match` in the host. `gloria-ref` shows it: `gloria_ref::render(&DisplayList, &ImageSource, &mut FontSystem, viewport) -> Pixmap`.
+
+### Network
+
+```rust
+pub struct RequestId(pub u32);
+pub struct Request { pub url: String, pub method: String, pub headers: Vec<(String, String)>, pub body: Vec<u8>, pub kind: ResourceKind }
+pub enum ResourceKind { Document, StyleSheet, Image, Script, Font, Other }
+pub enum NetworkEvent {
+    Response { status: u16, headers: Vec<(String, String)>, url: String },   // the URL after redirects
+    Data(Vec<u8>),
+    Done,
+    Error(String),
+}
+
+pub trait Network {
+    /// Starts a request. The function returns immediately.
+    fn start(&mut self, id: RequestId, request: Request);
+    fn cancel(&mut self, id: RequestId);
+    /// Returns the next event that is ready, or `None`. The function does not block.
+    fn poll(&mut self) -> Option<(RequestId, NetworkEvent)>;
+}
+```
+
+There is no async runtime. The page calls `poll` in `pump`. The host tells the program when to call `pump` again
+(for example, its socket loop calls `pump` after it queues an event). A host that reads local files answers in the first `poll`.
+
+URLs: `gloria` resolves a relative URL against the base URL with a small resolver for hierarchical URLs. It also decodes `data:` URLs itself.
+
+### Clock
+
+```rust
+pub trait Clock {
+    /// Monotonic time in milliseconds.
+    fn now(&self) -> f64;
+}
+```
+
+The page owns the timer queue. `Page::pump` runs the timers that are due and returns the time of the next timer. The host sleeps until
+that time or until an input or network event comes. In this round nothing makes a timer, because scripts do not run.
+The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the page will pass one host object to both.
+
+## 9. The embedding API
+
+```rust
+pub struct Viewport { pub width: f32, pub height: f32, pub device_pixel_ratio: f32 }   // CSS pixels
+
+pub struct Hosts { pub text: Box<dyn TextHost>, pub network: Box<dyn Network>, pub clock: Box<dyn Clock> }
+
+impl Page {
+    pub fn new(hosts: Hosts, viewport: Viewport) -> Page;
+    pub fn navigate(&mut self, url: &str);                       // starts a document request
+    pub fn load_html(&mut self, html: &str, base_url: &str);     // parses now; sub-resources load in `pump`
+    pub fn pump(&mut self) -> Pump;                              // network events, timers, style, layout, display list
+    pub fn is_loading(&self) -> bool;
+    pub fn handle_event(&mut self, event: InputEvent);
+    pub fn display_list(&self) -> &DisplayList;
+    pub fn take_dirty(&mut self) -> Option<Rect>;                // the region that changed since the last call
+    pub fn image(&self, id: ImageId) -> Option<&Image>;
+    pub fn set_viewport(&mut self, viewport: Viewport);
+    pub fn viewport(&self) -> Viewport;
+    pub fn scroll_offset(&self) -> Point;
+    pub fn scroll_to(&mut self, x: f32, y: f32);
+    pub fn scroll_by(&mut self, dx: f32, dy: f32);
+    pub fn content_size(&self) -> Size;
+    pub fn title(&self) -> &str;
+    pub fn url(&self) -> &str;
+    pub fn dom(&self) -> &Dom;
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId>;
+    pub fn cursor_at(&self, x: f32, y: f32) -> Cursor;           // `style::Cursor`; never `Auto`
+    pub fn dump_layout(&self) -> String;
+}
+
+pub struct Pump { pub needs_paint: bool, pub next_timer: Option<f64>, pub loading: bool }
+
+pub enum InputEvent {
+    PointerMove { x: f32, y: f32 },
+    PointerDown { x: f32, y: f32, button: PointerButton },
+    PointerUp { x: f32, y: f32, button: PointerButton },
+    PointerLeave,
+    Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    KeyDown { key: Key, modifiers: Modifiers },
+    KeyUp { key: Key, modifiers: Modifiers },
+    Text(String),                                                // committed text from the keyboard or the input method
+}
+```
+
+- Touch is a pointer: a touch down is `PointerDown` with `PointerButton::Primary`. Multi-touch is not in this round.
+- In this round `handle_event` does these things: hover and active state, focus on pointer down, the toggle of a checkbox or a radio button,
+  and scrolling by wheel and by the keys Page Up, Page Down, Home, End, and the arrows. Text input into a control and DOM events come with the engine.
+- The dirty region is the full viewport after each change in this round.
+
+## 10. The reference backend
+
+- `gloria_ref::CosmicText` implements `TextHost` with a cosmic-text `FontSystem` and the fonts of the system.
+- `gloria_ref::render` draws a display list into a tiny-skia `Pixmap` at a device pixel ratio.
+- `gloria_ref::FileNetwork` implements `Network` for local files and answers in the first `poll`.
+- `gloria_ref::SharedText` is a `CosmicText` that the page and the rasterizer share. The font ids in the display list come from the
+  instance that measured the text, so the two must be the same instance.
+- `gloria_ref::load_page` loads a document and pumps the page until no request is open. `gloria_ref::render_page` draws the viewport.
+- The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
+  `--dump` prints the layout tree. `--full` makes the picture as high as the page.
+
+## 11. Stable and not stable
+
+Nothing is stable before the first host uses it. The order of expected change, from low to high:
+
+| Part | State |
+|---|---|
+| The `TextHost`, `Network`, `Clock` traits | Expected to stay. `shape` and the `Glyph` type can change when the display list carries glyphs. |
+| `DisplayItem` | New variants will come (filters, glyph runs). A host must ignore the variants that it does not know. The enum is `#[non_exhaustive]`. |
+| `Page` | Functions will be added (the engine, events, history). `Hosts` will get the locale data. |
+| The DOM tree API | The signatures stay. The storage moves into the heap. |
+| The modules `css`, `style`, `layout` | Internal. They are public only for tests and tools. |
+| The layout tree dump | It changes when layout changes. Only the tests of this repository read it. |
+
+## 12. What is implemented
+
+The tests: `crates/gloria/tests/style.rs` (the parser and the cascade), `crates/gloria/tests/layout.rs` with the pages and the layout
+tree dumps in `crates/gloria/tests/pages/`, and `crates/gloria-ref/tests/` (the rasterizer and three full pages).
+
+Implemented:
+
+- HTML: the html5ever tree builder with scripting off, quirks mode, `template`, `<style>`, `<link rel=stylesheet>` with `media`,
+  `<base href>`, `<title>`. A document is decoded as UTF-8.
+- CSS: all of section 5. `@import` loads through the Network interface, to a depth of 8. `data:` URLs do not use the Network interface.
+- Layout: block layout with margin collapsing; floats and `clear`; inline layout with the `white-space` modes, `text-align`
+  (with `justify`), `text-indent`, `vertical-align`, `letter-spacing`, `word-spacing`, `overflow-wrap`, `word-break`, inline-block;
+  flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`); tables with automatic and fixed layout,
+  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, and `fixed` boxes; `overflow`; `img` with PNG and JPEG;
+  list markers; the form controls `input`, `button`, `select`, `textarea`.
+- Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
+  borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit`, clips, `opacity`, 2D transforms.
+- The page: loading, `pump`, the viewport scroll offset, scroll containers, hit test, cursor, hover, active, focus, the toggle of check boxes and radio buttons.
+
+Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
+
+- Scripts, DOM events, text input into a control, form submission, the selection, navigation by a click on a link, history.
+- Character encodings other than UTF-8.
+- Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
+- Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
+- A generic `monospace` family does not make the default font size 13px.
+- `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
+- `text-overflow: ellipsis` is parsed and not drawn. Tab characters in `white-space: pre` are spaces. `text-shadow` is not drawn.
+- Grid, multi-column, `position: sticky` (it is `relative`), transitions, animations, filters, 3D transforms, `clip-path`, masks, blend modes.
+- More than one background layer: the first layer is used. Radial and conic gradients. `background-attachment`. `border-image`.
+- `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
+- Scroll bars are not drawn. A scroll container scrolls by the wheel only.
+- An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
+  A block-level box out of flow in the middle of a line has its static position at the top of that line, not below it.
+- `::first-line`, `::first-letter`, `::marker`, `::placeholder` (a placeholder is drawn with a fixed gray), `counter()` and counters other than list items.
+- `content` supports strings and `attr()` only. `quotes` is not implemented.
+- Images: PNG and JPEG only. `srcset`, `picture`, SVG, GIF, WebP, and animated images are not implemented. `image-rendering` is not read.
+- A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
+- The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
+- Selector matching tests each rule against each element. There is no rule hash and no style sharing.
+- A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
+- The hit test uses the tree order, not `z-index`.
+- `Pump::next_timer` is always `None`: the page has no timers before the engine is connected.
+
+## 13. Open choices
+
+Each choice has two good answers. The recommended answer is used now.
+
+1. **Text items carry strings (now) or glyphs.** Strings keep the display list small and let the host cache shaped runs.
+   Glyphs make sure that layout and paint agree and let the host skip shaping. Recommended: strings now; add a glyph run item when
+   the first host shows that shaping at paint time is too slow or disagrees with layout.
+2. **Who decodes images: Gloria with zune (now) or the host.** Gloria needs the intrinsic size in any case. Decoding in Gloria gives
+   one behavior on all hosts. A host with a hardware decoder would prefer to decode itself. Recommended: Gloria decodes; add an
+   optional host decoder later.
+3. **Form controls: drawn by Gloria (now) or by the host.** Gloria's drawing gives the same look on all hosts and lets author CSS style the controls.
+   Host drawing gives the look of the platform and the keyboard of the platform. Recommended: Gloria draws; the host supplies only the
+   on-screen keyboard through a focus notification (to be designed with text input).
+4. **Scroll offsets in the display list (now) or scroll layers.** With offsets in the list, each scroll needs a new list (cheap: only step 6 runs).
+   With layers, the host scrolls without Gloria, which is smoother on a slow device, but the host must compose layers. Recommended: offsets now.
+5. **One `f32` unit (CSS pixels, now) or fixed-point layout units.** `f32` is simple and fast on the target machines. Fixed point (1/64 pixel) gives
+   the same result on all machines and no rounding drift. Recommended: `f32`, with positions snapped to device pixels by the host.

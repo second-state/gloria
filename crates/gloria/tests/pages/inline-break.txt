@@ -1,0 +1,40 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x184
+    block <body> 0,0 400x184
+      block <p#a> 0,0 100x24
+        line 0,0 100x12
+          text "aaaa bbbb cccc dddd" 0,1 95x10
+        line 0,12 100x12
+          text "eeee ffff" 0,13 45x10
+      block <p#r> 0,28 100x12
+        line 0,28 100x12
+          text "aaaa bbbb cccc dddd" 5,29 95x10
+      block <p#c> 0,44 100x12
+        line 0,44 100x12
+          text "aa " 30,45 15x10
+          inline <b> 45,45 10x10
+            text "bb" 45,45 10x10
+          text " cc" 55,45 15x10
+      block <p#j> 0,60 100x24
+        line 0,60 100x12
+          text "aaaa bbbb cccc dddd" 0,61 100x10
+        line 0,72 100x12
+          text "eeee" 0,73 20x10
+      block <p#pre> 0,88 100x24
+        line 0,88 100x12
+          text "a  b" 0,89 20x10
+        line 0,100 100x12
+          text " c" 0,101 10x10
+      block <p#nw> 0,116 100x12
+        line 0,116 100x12
+          text "aaaa bbbb cccc dddd eeee ffff" 0,117 145x10
+      block <p#bw> 0,132 100x24
+        line 0,132 100x12
+          text "aaaaaaaaaaaaaaaaaaaa" 0,133 100x10
+        line 0,144 100x12
+          text "aaaaa" 0,145 25x10
+      block <p#br> 0,160 100x24
+        line 0,160 100x12
+          text "one" 0,161 15x10
+        line 0,172 100x12
+          text "two" 0,173 15x10

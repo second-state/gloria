@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How a tide table works</title>
+<link rel="stylesheet" href="article.css">
+</head>
+<body>
+<nav><a href="#">Home</a> <a href="#">Articles</a> <a href="#" class="here">Sea</a></nav>
+<article>
+  <h1>How a tide table works</h1>
+  <p class="byline">Written for the test pages of Gloria &middot; 6 minute read</p>
+  <img class="figure" src="wave.png" alt="A wave" width="120" height="80">
+  <p>A tide table gives the times and the heights of high water and low water for one place.
+     The numbers come from <em>harmonic constants</em>: each constant is the size and the phase of one
+     periodic force. The <strong>moon</strong> gives the largest one, and the sun gives the second.</p>
+  <p>The height at a time is the sum of many cosine terms. A port with a long record has more than
+     <a href="#">sixty constants</a>, but eight are sufficient for most uses.</p>
+  <blockquote>The sea does not keep a calendar, but it keeps very good time.</blockquote>
+  <h2>The main constants</h2>
+  <table>
+    <caption>Table 1. Four constants and their periods</caption>
+    <thead><tr><th>Name</th><th>Source</th><th>Period (hours)</th></tr></thead>
+    <tbody>
+      <tr><td>M2</td><td>Moon, twice each day</td><td class="num">12.42</td></tr>
+      <tr><td>S2</td><td>Sun, twice each day</td><td class="num">12.00</td></tr>
+      <tr><td>K1</td><td>Moon and sun, daily</td><td class="num">23.93</td></tr>
+      <tr><td>O1</td><td>Moon, daily</td><td class="num">25.82</td></tr>
+    </tbody>
+  </table>
+  <h2>How to read the table</h2>
+  <ol>
+    <li>Find the date in the first column.</li>
+    <li>Read the times of high water. There are usually two each day.</li>
+    <li>Add the correction for your harbor, if the table has one.
+      <ul><li>Summer time adds one hour.</li><li>Wind can change the height by <code>0.3 m</code>.</li></ul>
+    </li>
+  </ol>
+  <pre>height(t) = mean + sum( A[i] * cos(w[i] * t - p[i]) )</pre>
+  <div class="note"><span class="tag">Note</span> The word <del>ebb</del> <ins>falling tide</ins> is used in this article. See also<sup>1</sup> the glossary.</div>
+</article>
+<footer>The test pages of Gloria</footer>
+</body>
+</html>

@@ -1,0 +1,18 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x82
+    block <body> 0,0 400x82
+      block <p#a> 0,0 65x24
+        line 0,0 65x12
+          text "潮汐表给出某" 0,1 60x10
+        line 0,12 65x12
+          text "个港口。高潮" 0,13 60x10
+      block <p#b> 0,29 65x24
+        line 0,29 65x12
+          text "中文English混" 0,30 65x10
+        line 0,41 65x12
+          text "排test文字" 0,42 50x10
+      block <p#c> 0,58 65x24
+        line 0,58 65x12
+          text "他说：“好。”" 0,59 60x10
+        line 0,70 65x12
+          text "然后走了" 0,71 40x10

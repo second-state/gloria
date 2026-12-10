@@ -1,0 +1,70 @@
+//! The reference backend of Gloria.
+//!
+//! It implements the host interfaces of `gloria` with cosmic-text and tiny-skia:
+//! `CosmicText` is the Text interface, `render` draws a display list, and `FileNetwork` is the Network interface
+//! for local files.
+
+mod net;
+mod raster;
+mod text;
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+use gloria::host::{FontId, FontMetrics, FontQuery, Glyph, TextHost};
+use gloria::page::Page;
+
+pub use net::FileNetwork;
+pub use raster::render;
+pub use text::{CosmicText, TextRun};
+
+/// Writes a picture to a PNG file.
+pub fn save_png(pixmap: &tiny_skia::Pixmap, path: &Path) -> std::io::Result<()> {
+    let bytes = pixmap.encode_png().map_err(|error| std::io::Error::other(error.to_string()))?;
+    std::fs::write(path, bytes)
+}
+
+/// A `CosmicText` that the page and the rasterizer share. The font ids of the display list come from this instance.
+#[derive(Clone)]
+pub struct SharedText(Rc<RefCell<CosmicText>>);
+
+impl SharedText {
+    pub fn new(text: CosmicText) -> SharedText {
+        SharedText(Rc::new(RefCell::new(text)))
+    }
+}
+
+impl TextHost for SharedText {
+    fn font(&mut self, query: &FontQuery) -> FontId {
+        self.0.borrow_mut().font(query)
+    }
+    fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics {
+        self.0.borrow_mut().metrics(font, size)
+    }
+    fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
+        self.0.borrow_mut().measure(font, size, text)
+    }
+    fn shape(&mut self, font: FontId, size: f32, text: &str) -> Vec<Glyph> {
+        self.0.borrow_mut().shape(font, size, text)
+    }
+}
+
+/// Loads a document into a page and pumps the page until no request is open.
+pub fn load_page(page: &mut Page, html: &str, base_url: &str) {
+    page.load_html(html, base_url);
+    // A sheet can import a sheet, and a style can name an image: each pump can start new requests.
+    for _ in 0..64 {
+        let pump = page.pump();
+        if !pump.loading && !pump.needs_paint {
+            break;
+        }
+    }
+}
+
+/// Draws the viewport of a page. `text` is the Text interface that the page uses.
+pub fn render_page(page: &Page, text: &SharedText) -> tiny_skia::Pixmap {
+    let viewport = page.viewport();
+    let images = |id| page.image(id);
+    render(page.display_list(), &images, &mut text.0.borrow_mut(), viewport.width, viewport.height, viewport.device_pixel_ratio)
+}

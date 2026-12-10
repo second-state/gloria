@@ -1,0 +1,24 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x44
+    block <body> 0,0 400x44
+      block <div#a> 0,0 120x24
+        line 0,0 120x12
+          text "xx " 0,1 15x10
+          inline <span#s> 17,0 99x12
+            text "aaaa bbbb cccc dddd" 21,1 95x10
+        line 0,12 120x12
+          inline <span#s> 0,12 24x12
+            text "eeee" 0,13 20x10
+          text " yy" 26,13 15x10
+      block <div#b> 0,24 400x20
+        line 0,24 400x20
+          text "ab " 0,28.5 15x10
+          block <i#i> 15,24 30x20
+          text " cd " 45,28.5 20x10
+          inline <big#g> 65,20.5 20x20
+            text "EF" 65,20.5 20x20
+          text " x" 85,28.5 10x10
+          inline <sub#sub> 95,34.5 2.5x5
+            text "1" 95,34.5 2.5x5
+          inline <sup#sup> 97.5,29.1 2.5x5
+            text "2" 97.5,29.1 2.5x5

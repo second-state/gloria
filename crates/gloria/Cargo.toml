@@ -1,6 +1,6 @@
 [package]
 name = "gloria"
-description = "The Gloria browser. Today it is an empty shell."
+description = "The Gloria browser engine: HTML, CSS, layout, and the display list. The host supplies text, paint, network, and clock."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,5 +8,15 @@ publish.workspace = true
 
 [dependencies]
 gloria-js = { path = "../gloria-js" }
+html5ever = "0.40"
+cssparser = "0.37"
+selectors = "0.38"
+# The `selectors` crate needs this trait for the types of its `SelectorImpl`. It has no code of its own.
+precomputed-hash = "0.1"
+zune-core = "0.5"
+zune-png = "0.5"
+zune-jpeg = "0.5"
+
+[dev-dependencies]
 gloria-locale-data = { path = "../gloria-locale-data" }
 gloria-tzif = { path = "../gloria-tzif" }
