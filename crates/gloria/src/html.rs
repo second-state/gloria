@@ -25,7 +25,13 @@ impl ElemName for Name {
 }
 
 fn convert(attrs: Vec<Attribute>) -> Vec<Attr> {
-    attrs.into_iter().map(|a| Attr { name: a.name, value: a.value.to_string() }).collect()
+    attrs
+        .into_iter()
+        .map(|a| Attr {
+            name: a.name,
+            value: a.value.to_string(),
+        })
+        .collect()
 }
 
 impl Sink<'_> {
@@ -68,10 +74,22 @@ impl TreeSink for Sink<'_> {
     }
 
     fn elem_name<'b>(&'b self, target: &'b NodeId) -> Name {
-        Name(self.dom.borrow().element(*target).expect("html5ever asks only for the names of elements").name.clone())
+        Name(
+            self.dom
+                .borrow()
+                .element(*target)
+                .expect("html5ever asks only for the names of elements")
+                .name
+                .clone(),
+        )
     }
 
-    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, _flags: ElementFlags) -> NodeId {
+    fn create_element(
+        &self,
+        name: QualName,
+        attrs: Vec<Attribute>,
+        _flags: ElementFlags,
+    ) -> NodeId {
         self.dom.borrow_mut().create_element(name, convert(attrs))
     }
 
@@ -87,7 +105,12 @@ impl TreeSink for Sink<'_> {
         self.insert(*parent, child, None);
     }
 
-    fn append_based_on_parent_node(&self, element: &NodeId, prev_element: &NodeId, child: NodeOrText<NodeId>) {
+    fn append_based_on_parent_node(
+        &self,
+        element: &NodeId,
+        prev_element: &NodeId,
+        child: NodeOrText<NodeId>,
+    ) {
         let has_parent = self.dom.borrow().parent(*element).is_some();
         if has_parent {
             self.append_before_sibling(element, child);
@@ -96,7 +119,12 @@ impl TreeSink for Sink<'_> {
         }
     }
 
-    fn append_doctype_to_document(&self, name: StrTendril, public_id: StrTendril, system_id: StrTendril) {
+    fn append_doctype_to_document(
+        &self,
+        name: StrTendril,
+        public_id: StrTendril,
+        system_id: StrTendril,
+    ) {
         let mut dom = self.dom.borrow_mut();
         let n = dom.create_doctype(&name, &public_id, &system_id);
         let doc = dom.document();
@@ -104,7 +132,10 @@ impl TreeSink for Sink<'_> {
     }
 
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
-        self.dom.borrow().template_contents(*target).expect("the element is a template")
+        self.dom
+            .borrow()
+            .template_contents(*target)
+            .expect("the element is a template")
     }
 
     fn same_node(&self, x: &NodeId, y: &NodeId) -> bool {
@@ -128,7 +159,9 @@ impl TreeSink for Sink<'_> {
     }
 
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<Attribute>) {
-        self.dom.borrow_mut().add_attrs_if_missing(*target, convert(attrs));
+        self.dom
+            .borrow_mut()
+            .add_attrs_if_missing(*target, convert(attrs));
     }
 
     fn remove_from_parent(&self, target: &NodeId) {
@@ -149,7 +182,13 @@ impl TreeSink for Sink<'_> {
 pub fn parse_document(text: &str, dom: &mut Dom) {
     let mut opts = ParseOpts::default();
     opts.tree_builder.scripting_enabled = false;
-    html5ever::parse_document(Sink { dom: RefCell::new(dom) }, opts).one(text);
+    html5ever::parse_document(
+        Sink {
+            dom: RefCell::new(dom),
+        },
+        opts,
+    )
+    .one(text);
 }
 
 /// Parses HTML text into a new `Dom`.

@@ -34,7 +34,12 @@ pub struct Rect {
 
 impl Rect {
     pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Rect {
-        Rect { x, y, width, height }
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
     }
     pub fn right(&self) -> f32 {
         self.x + self.width
@@ -55,12 +60,22 @@ impl Rect {
     pub fn union(&self, other: &Rect) -> Rect {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
-        Rect::new(x, y, self.right().max(other.right()) - x, self.bottom().max(other.bottom()) - y)
+        Rect::new(
+            x,
+            y,
+            self.right().max(other.right()) - x,
+            self.bottom().max(other.bottom()) - y,
+        )
     }
     pub fn intersect(&self, other: &Rect) -> Rect {
         let x = self.x.max(other.x);
         let y = self.y.max(other.y);
-        Rect::new(x, y, (self.right().min(other.right()) - x).max(0.0), (self.bottom().min(other.bottom()) - y).max(0.0))
+        Rect::new(
+            x,
+            y,
+            (self.right().min(other.right()) - x).max(0.0),
+            (self.bottom().min(other.bottom()) - y).max(0.0),
+        )
     }
     /// Makes the rectangle smaller by the edges. Negative edges make it larger.
     pub fn inset(&self, e: &Edges) -> Rect {
@@ -84,7 +99,12 @@ pub struct Edges {
 
 impl Edges {
     pub const fn new(top: f32, right: f32, bottom: f32, left: f32) -> Edges {
-        Edges { top, right, bottom, left }
+        Edges {
+            top,
+            right,
+            bottom,
+            left,
+        }
     }
     pub fn horizontal(&self) -> f32 {
         self.left + self.right
@@ -93,7 +113,12 @@ impl Edges {
         self.top + self.bottom
     }
     pub fn add(&self, o: &Edges) -> Edges {
-        Edges::new(self.top + o.top, self.right + o.right, self.bottom + o.bottom, self.left + o.left)
+        Edges::new(
+            self.top + o.top,
+            self.right + o.right,
+            self.bottom + o.bottom,
+            self.left + o.left,
+        )
     }
     pub fn is_zero(&self) -> bool {
         self.top == 0.0 && self.right == 0.0 && self.bottom == 0.0 && self.left == 0.0
@@ -131,9 +156,24 @@ pub struct Color {
 }
 
 impl Color {
-    pub const TRANSPARENT: Color = Color { r: 0, g: 0, b: 0, a: 0 };
-    pub const BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 };
-    pub const WHITE: Color = Color { r: 255, g: 255, b: 255, a: 255 };
+    pub const TRANSPARENT: Color = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
+    pub const BLACK: Color = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    pub const WHITE: Color = Color {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: 255,
+    };
     pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
         Color { r, g, b, a: 255 }
     }

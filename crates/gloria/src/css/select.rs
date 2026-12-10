@@ -1,0 +1,524 @@
+//! The glue between the `selectors` crate and the DOM tree API.
+
+use crate::dom::{Dom, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
+use cssparser::{CowRcStr, ParseError, SourceLocation, ToCss};
+use html5ever::{LocalName, Namespace};
+use precomputed_hash::PrecomputedHash;
+use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
+use selectors::bloom::BloomFilter;
+use selectors::context::{
+    MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
+};
+use selectors::matching::ElementSelectorFlags;
+use selectors::parser::{ParseRelative, SelectorParseErrorKind};
+use selectors::{OpaqueElement, SelectorImpl, SelectorList};
+use std::fmt;
+
+/// An identifier in a selector: a class, an id, an element name, or an attribute name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Ident(pub LocalName);
+
+impl From<&str> for Ident {
+    fn from(s: &str) -> Ident {
+        Ident(LocalName::from(s))
+    }
+}
+
+impl ToCss for Ident {
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        cssparser::serialize_identifier(&self.0, dest)
+    }
+}
+
+impl PrecomputedHash for Ident {
+    fn precomputed_hash(&self) -> u32 {
+        self.0.precomputed_hash()
+    }
+}
+
+/// A namespace URL in a selector.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Ns(pub Namespace);
+
+impl PrecomputedHash for Ns {
+    fn precomputed_hash(&self) -> u32 {
+        self.0.precomputed_hash()
+    }
+}
+
+/// The value of an attribute selector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttrValue(pub String);
+
+impl From<&str> for AttrValue {
+    fn from(s: &str) -> AttrValue {
+        AttrValue(s.to_string())
+    }
+}
+
+impl AsRef<str> for AttrValue {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl ToCss for AttrValue {
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        cssparser::serialize_string(&self.0, dest)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PseudoClass {
+    Hover,
+    Active,
+    Focus,
+    FocusVisible,
+    FocusWithin,
+    Checked,
+    Disabled,
+    Enabled,
+    Link,
+    AnyLink,
+    Visited,
+    Target,
+    Required,
+    Optional,
+    ReadOnly,
+    ReadWrite,
+    PlaceholderShown,
+    Indeterminate,
+    Default,
+}
+
+impl ToCss for PseudoClass {
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        write!(dest, ":{self:?}")
+    }
+}
+
+impl selectors::parser::NonTSPseudoClass for PseudoClass {
+    type Impl = Impl;
+    fn is_active_or_hover(&self) -> bool {
+        matches!(self, PseudoClass::Hover | PseudoClass::Active)
+    }
+    fn is_user_action_state(&self) -> bool {
+        matches!(
+            self,
+            PseudoClass::Hover | PseudoClass::Active | PseudoClass::Focus
+        )
+    }
+}
+
+/// A pseudo-element in a selector. Only `::before` and `::after` make boxes. The others parse and match nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PseudoElement {
+    Before,
+    After,
+    Other,
+}
+
+impl ToCss for PseudoElement {
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        write!(dest, "::{self:?}")
+    }
+}
+
+impl selectors::parser::PseudoElement for PseudoElement {
+    type Impl = Impl;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Impl;
+
+impl SelectorImpl for Impl {
+    type ExtraMatchingData<'a> = ();
+    type AttrValue = AttrValue;
+    type Identifier = Ident;
+    type LocalName = Ident;
+    type NamespaceUrl = Ns;
+    type NamespacePrefix = Ident;
+    type BorrowedNamespaceUrl = Ns;
+    type BorrowedLocalName = Ident;
+    type NonTSPseudoClass = PseudoClass;
+    type PseudoElement = PseudoElement;
+}
+
+pub struct SelectorParser;
+
+impl<'i> selectors::parser::Parser<'i> for SelectorParser {
+    type Impl = Impl;
+    type Error = SelectorParseErrorKind<'i>;
+
+    fn parse_is_and_where(&self) -> bool {
+        true
+    }
+    fn parse_has(&self) -> bool {
+        true
+    }
+    fn parse_nth_child_of(&self) -> bool {
+        true
+    }
+
+    fn parse_non_ts_pseudo_class(
+        &self,
+        location: SourceLocation,
+        name: CowRcStr<'i>,
+    ) -> Result<PseudoClass, ParseError<'i, Self::Error>> {
+        Ok(match name.to_ascii_lowercase().as_str() {
+            "hover" => PseudoClass::Hover,
+            "active" => PseudoClass::Active,
+            "focus" => PseudoClass::Focus,
+            "focus-visible" => PseudoClass::FocusVisible,
+            "focus-within" => PseudoClass::FocusWithin,
+            "checked" => PseudoClass::Checked,
+            "disabled" => PseudoClass::Disabled,
+            "enabled" => PseudoClass::Enabled,
+            "link" => PseudoClass::Link,
+            "any-link" | "-webkit-any-link" => PseudoClass::AnyLink,
+            "visited" => PseudoClass::Visited,
+            "target" => PseudoClass::Target,
+            "required" => PseudoClass::Required,
+            "optional" => PseudoClass::Optional,
+            "read-only" => PseudoClass::ReadOnly,
+            "read-write" => PseudoClass::ReadWrite,
+            "placeholder-shown" => PseudoClass::PlaceholderShown,
+            "indeterminate" => PseudoClass::Indeterminate,
+            "default" => PseudoClass::Default,
+            _ => {
+                return Err(location.new_custom_error(
+                    SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name),
+                ))
+            }
+        })
+    }
+
+    fn parse_pseudo_element(
+        &self,
+        location: SourceLocation,
+        name: CowRcStr<'i>,
+    ) -> Result<PseudoElement, ParseError<'i, Self::Error>> {
+        Ok(match name.to_ascii_lowercase().as_str() {
+            "before" => PseudoElement::Before,
+            "after" => PseudoElement::After,
+            "first-line"
+            | "first-letter"
+            | "placeholder"
+            | "selection"
+            | "marker"
+            | "backdrop"
+            | "file-selector-button" => PseudoElement::Other,
+            n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
+                PseudoElement::Other
+            }
+            _ => {
+                return Err(location.new_custom_error(
+                    SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name),
+                ))
+            }
+        })
+    }
+}
+
+/// Parses a list of selectors.
+pub fn parse_selectors<'i>(
+    input: &mut cssparser::Parser<'i, '_>,
+) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
+    SelectorList::parse(&SelectorParser, input, ParseRelative::No)
+}
+
+/// One element of the DOM tree, for selector matching.
+#[derive(Clone, Copy)]
+pub struct El<'a> {
+    pub dom: &'a Dom,
+    pub id: NodeId,
+}
+
+impl fmt::Debug for El<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "El({})", self.id.0)
+    }
+}
+
+impl<'a> El<'a> {
+    fn el(&self, id: NodeId) -> El<'a> {
+        El { dom: self.dom, id }
+    }
+    fn is_html(&self) -> bool {
+        self.dom
+            .element(self.id)
+            .is_some_and(|e| e.name.ns == html5ever::ns!(html))
+    }
+    fn name_is(&self, names: &[&str]) -> bool {
+        self.is_html()
+            && self
+                .dom
+                .local_name(self.id)
+                .is_some_and(|n| names.contains(&&**n))
+    }
+    fn is_form_control(&self) -> bool {
+        self.name_is(&[
+            "input", "button", "select", "textarea", "option", "optgroup", "fieldset",
+        ])
+    }
+    fn disabled(&self) -> bool {
+        if !self.is_form_control() {
+            return false;
+        }
+        if self.dom.state(self.id).contains(ElementState::DISABLED) {
+            return true;
+        }
+        // A control in a disabled `fieldset` is disabled.
+        let mut p = self.dom.parent_element(self.id);
+        while let Some(n) = p {
+            if self.dom.is_html(n, "fieldset") && self.dom.has_attr(n, "disabled") {
+                return true;
+            }
+            p = self.dom.parent_element(n);
+        }
+        false
+    }
+}
+
+impl<'a> selectors::Element for El<'a> {
+    type Impl = Impl;
+
+    fn opaque(&self) -> OpaqueElement {
+        OpaqueElement::new(self.dom.element(self.id).expect("the node is an element"))
+    }
+    fn parent_element(&self) -> Option<Self> {
+        self.dom.parent_element(self.id).map(|n| self.el(n))
+    }
+    fn parent_node_is_shadow_root(&self) -> bool {
+        false
+    }
+    fn containing_shadow_host(&self) -> Option<Self> {
+        None
+    }
+    fn is_pseudo_element(&self) -> bool {
+        false
+    }
+    fn prev_sibling_element(&self) -> Option<Self> {
+        let mut n = self.dom.prev_sibling(self.id);
+        while let Some(x) = n {
+            if self.dom.is_element(x) {
+                return Some(self.el(x));
+            }
+            n = self.dom.prev_sibling(x);
+        }
+        None
+    }
+    fn next_sibling_element(&self) -> Option<Self> {
+        let mut n = self.dom.next_sibling(self.id);
+        while let Some(x) = n {
+            if self.dom.is_element(x) {
+                return Some(self.el(x));
+            }
+            n = self.dom.next_sibling(x);
+        }
+        None
+    }
+    fn first_element_child(&self) -> Option<Self> {
+        self.dom
+            .children(self.id)
+            .find(|c| self.dom.is_element(*c))
+            .map(|n| self.el(n))
+    }
+    fn is_html_element_in_html_document(&self) -> bool {
+        self.is_html()
+    }
+    fn has_local_name(&self, local_name: &Ident) -> bool {
+        self.dom.local_name(self.id) == Some(&local_name.0)
+    }
+    fn has_namespace(&self, ns: &Ns) -> bool {
+        self.dom.element(self.id).is_some_and(|e| e.name.ns == ns.0)
+    }
+    fn is_same_type(&self, other: &Self) -> bool {
+        match (self.dom.element(self.id), self.dom.element(other.id)) {
+            (Some(a), Some(b)) => a.name == b.name,
+            _ => false,
+        }
+    }
+    fn attr_matches(
+        &self,
+        ns: &NamespaceConstraint<&Ns>,
+        local_name: &Ident,
+        operation: &AttrSelectorOperation<&AttrValue>,
+    ) -> bool {
+        let Some(e) = self.dom.element(self.id) else {
+            return false;
+        };
+        e.attrs.iter().any(|a| {
+            a.name.local == local_name.0
+                && match ns {
+                    NamespaceConstraint::Any => true,
+                    NamespaceConstraint::Specific(ns) => a.name.ns == ns.0,
+                }
+                && operation.eval_str(&a.value)
+        })
+    }
+    fn match_non_ts_pseudo_class(
+        &self,
+        pc: &PseudoClass,
+        _context: &mut MatchingContext<Impl>,
+    ) -> bool {
+        let state = self.dom.state(self.id);
+        let attr = |name: &str| self.dom.has_attr(self.id, name);
+        match pc {
+            PseudoClass::Hover => state.contains(ElementState::HOVER),
+            PseudoClass::Active => state.contains(ElementState::ACTIVE),
+            PseudoClass::Focus | PseudoClass::FocusVisible => state.contains(ElementState::FOCUS),
+            PseudoClass::FocusWithin => {
+                state.contains(ElementState::FOCUS)
+                    || self
+                        .dom
+                        .descendants(self.id)
+                        .iter()
+                        .any(|n| self.dom.state(*n).contains(ElementState::FOCUS))
+            }
+            PseudoClass::Checked => {
+                (self.name_is(&["input"]) && state.contains(ElementState::CHECKED))
+                    || (self.name_is(&["option"]) && attr("selected"))
+            }
+            PseudoClass::Disabled => self.disabled(),
+            PseudoClass::Enabled => self.is_form_control() && !self.disabled(),
+            PseudoClass::Link | PseudoClass::AnyLink => self.is_link(),
+            PseudoClass::Visited | PseudoClass::Target | PseudoClass::Indeterminate => false,
+            PseudoClass::Required => {
+                self.name_is(&["input", "select", "textarea"]) && attr("required")
+            }
+            PseudoClass::Optional => {
+                self.name_is(&["input", "select", "textarea"]) && !attr("required")
+            }
+            PseudoClass::ReadWrite => {
+                self.name_is(&["input", "textarea"]) && !attr("readonly") && !self.disabled()
+            }
+            PseudoClass::ReadOnly => {
+                !(self.name_is(&["input", "textarea"]) && !attr("readonly") && !self.disabled())
+            }
+            PseudoClass::PlaceholderShown => {
+                self.name_is(&["input", "textarea"])
+                    && attr("placeholder")
+                    && self.dom.attr(self.id, "value").is_none_or(str::is_empty)
+            }
+            PseudoClass::Default => {
+                (self.name_is(&["input"]) && attr("checked"))
+                    || (self.name_is(&["option"]) && attr("selected"))
+            }
+        }
+    }
+    fn match_pseudo_element(
+        &self,
+        _pe: &PseudoElement,
+        _context: &mut MatchingContext<Impl>,
+    ) -> bool {
+        // The cascade asks for the rules of a pseudo-element separately (see `matches`).
+        true
+    }
+    fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {}
+    fn is_link(&self) -> bool {
+        self.name_is(&["a", "area", "link"]) && self.dom.has_attr(self.id, "href")
+    }
+    fn is_html_slot_element(&self) -> bool {
+        false
+    }
+    fn has_id(&self, id: &Ident, case_sensitivity: CaseSensitivity) -> bool {
+        self.dom
+            .element(self.id)
+            .and_then(|e| e.id())
+            .is_some_and(|v| case_sensitivity.eq(v.as_bytes(), id.0.as_bytes()))
+    }
+    fn has_class(&self, name: &Ident, case_sensitivity: CaseSensitivity) -> bool {
+        self.dom.element(self.id).is_some_and(|e| {
+            e.classes()
+                .iter()
+                .any(|c| case_sensitivity.eq(c.as_bytes(), name.0.as_bytes()))
+        })
+    }
+    fn has_custom_state(&self, _name: &Ident) -> bool {
+        false
+    }
+    fn imported_part(&self, _name: &Ident) -> Option<Ident> {
+        None
+    }
+    fn is_part(&self, _name: &Ident) -> bool {
+        false
+    }
+    fn is_empty(&self) -> bool {
+        !self.dom.children(self.id).any(|c| match self.dom.kind(c) {
+            NodeKind::Element => true,
+            NodeKind::Text => !self.dom.text(c).unwrap_or("").is_empty(),
+            _ => false,
+        })
+    }
+    fn is_root(&self) -> bool {
+        self.dom.parent(self.id) == Some(self.dom.document())
+    }
+    fn add_element_unique_hashes(&self, _filter: &mut BloomFilter) -> bool {
+        false
+    }
+}
+
+/// The state that one matching run keeps.
+pub struct Matcher {
+    caches: SelectorCaches,
+}
+
+impl Default for Matcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Matcher {
+    pub fn new() -> Matcher {
+        Matcher {
+            caches: SelectorCaches::default(),
+        }
+    }
+
+    /// True if the selector matches the element. A selector with a pseudo-element matches only when `pseudo`
+    /// is that pseudo-element.
+    pub fn matches(
+        &mut self,
+        selector: &selectors::parser::Selector<Impl>,
+        dom: &Dom,
+        node: NodeId,
+        pseudo: Option<Pseudo>,
+    ) -> bool {
+        let wanted = match selector.pseudo_element() {
+            None => None,
+            Some(PseudoElement::Before) => Some(Pseudo::Before),
+            Some(PseudoElement::After) => Some(Pseudo::After),
+            Some(PseudoElement::Other) => return false,
+        };
+        if wanted != pseudo {
+            return false;
+        }
+        let quirks = match dom.quirks_mode() {
+            QuirksMode::Quirks => selectors::context::QuirksMode::Quirks,
+            QuirksMode::LimitedQuirks => selectors::context::QuirksMode::LimitedQuirks,
+            QuirksMode::NoQuirks => selectors::context::QuirksMode::NoQuirks,
+        };
+        let mode = if pseudo.is_some() {
+            MatchingMode::ForStatelessPseudoElement
+        } else {
+            MatchingMode::Normal
+        };
+        let mut context = MatchingContext::new(
+            mode,
+            None,
+            &mut self.caches,
+            quirks,
+            NeedsSelectorFlags::No,
+            MatchingForInvalidation::No,
+        );
+        selectors::matching::matches_selector(
+            selector,
+            0,
+            None,
+            &El { dom, id: node },
+            &mut context,
+        )
+    }
+}

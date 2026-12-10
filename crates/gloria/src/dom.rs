@@ -77,18 +77,27 @@ impl ElementData {
         &self.classes
     }
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == name).map(|a| a.value.as_str())
+        self.attrs
+            .iter()
+            .find(|a| a.name.ns.is_empty() && &*a.name.local == name)
+            .map(|a| a.value.as_str())
     }
     fn refresh(&mut self) {
         self.id = self.attr("id").map(str::to_string);
-        self.classes =
-            self.attr("class").map(|c| c.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default();
+        self.classes = self
+            .attr("class")
+            .map(|c| c.split_ascii_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
     }
 }
 
 enum NodeData {
     Document,
-    Doctype { name: String, public_id: String, system_id: String },
+    Doctype {
+        name: String,
+        public_id: String,
+        system_id: String,
+    },
     Element(Box<ElementData>),
     Text(String),
     Comment(String),
@@ -137,7 +146,11 @@ impl Iterator for Children<'_> {
 
 impl Dom {
     pub fn new() -> Dom {
-        let mut dom = Dom { nodes: Vec::new(), quirks: QuirksMode::NoQuirks, version: 0 };
+        let mut dom = Dom {
+            nodes: Vec::new(),
+            quirks: QuirksMode::NoQuirks,
+            version: 0,
+        };
         dom.alloc(NodeData::Document);
         dom
     }
@@ -208,12 +221,16 @@ impl Dom {
         self.node(n).next
     }
     pub fn children(&self, n: NodeId) -> Children<'_> {
-        Children { dom: self, next: self.first_child(n) }
+        Children {
+            dom: self,
+            next: self.first_child(n),
+        }
     }
 
     /// The parent, if the parent is an element.
     pub fn parent_element(&self, n: NodeId) -> Option<NodeId> {
-        self.parent(n).filter(|p| self.kind(*p) == NodeKind::Element)
+        self.parent(n)
+            .filter(|p| self.kind(*p) == NodeKind::Element)
     }
 
     pub fn element(&self, n: NodeId) -> Option<&ElementData> {
@@ -233,7 +250,8 @@ impl Dom {
 
     /// True if the node is an HTML element with this name.
     pub fn is_html(&self, n: NodeId, name: &str) -> bool {
-        self.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html) && &*e.name.local == name)
+        self.element(n)
+            .is_some_and(|e| e.name.ns == html5ever::ns!(html) && &*e.name.local == name)
     }
 
     pub fn attr(&self, n: NodeId, name: &str) -> Option<&str> {
@@ -270,7 +288,11 @@ impl Dom {
 
     pub fn doctype(&self, n: NodeId) -> Option<(&str, &str, &str)> {
         match &self.node(n).data {
-            NodeData::Doctype { name, public_id, system_id } => Some((name, public_id, system_id)),
+            NodeData::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => Some((name, public_id, system_id)),
             _ => None,
         }
     }
@@ -313,7 +335,12 @@ impl Dom {
     pub fn pseudo_style(&self, n: NodeId, pseudo: Pseudo) -> Option<&Rc<ComputedStyle>> {
         self.node(n).pseudo_styles[pseudo as usize].as_ref()
     }
-    pub fn set_pseudo_style(&mut self, n: NodeId, pseudo: Pseudo, style: Option<Rc<ComputedStyle>>) {
+    pub fn set_pseudo_style(
+        &mut self,
+        n: NodeId,
+        pseudo: Pseudo,
+        style: Option<Rc<ComputedStyle>>,
+    ) {
         self.node_mut(n).pseudo_styles[pseudo as usize] = style;
     }
     /// The border box of the first box of the node, in page coordinates without scroll offsets.
@@ -429,7 +456,11 @@ impl Dom {
 
     pub fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
         if let NodeData::Element(e) = &mut self.node_mut(n).data {
-            match e.attrs.iter_mut().find(|a| a.name.ns.is_empty() && &*a.name.local == name) {
+            match e
+                .attrs
+                .iter_mut()
+                .find(|a| a.name.ns.is_empty() && &*a.name.local == name)
+            {
                 Some(a) => a.value = value.to_string(),
                 None => e.attrs.push(Attr {
                     name: QualName::new(None, html5ever::ns!(), LocalName::from(name)),

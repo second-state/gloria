@@ -229,6 +229,7 @@ dependencies = [
  "gloria-locale-data",
  "gloria-tzif",
  "html5ever",
+ "precomputed-hash",
  "selectors",
  "zune-core",
  "zune-jpeg",

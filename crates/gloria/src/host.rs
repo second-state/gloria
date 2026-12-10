@@ -81,14 +81,24 @@ pub struct Request {
 
 impl Request {
     pub fn get(url: &str, kind: ResourceKind) -> Request {
-        Request { url: url.to_string(), method: "GET".to_string(), headers: Vec::new(), body: Vec::new(), kind }
+        Request {
+            url: url.to_string(),
+            method: "GET".to_string(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            kind,
+        }
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum NetworkEvent {
     /// The start of a response. `url` is the URL after redirects.
-    Response { status: u16, headers: Vec<(String, String)>, url: String },
+    Response {
+        status: u16,
+        headers: Vec<(String, String)>,
+        url: String,
+    },
     /// A part of the body.
     Data(Vec<u8>),
     /// The end of the body.
@@ -173,7 +183,9 @@ pub struct FixedText {
 
 impl FixedText {
     pub fn new() -> FixedText {
-        FixedText { queries: Vec::new() }
+        FixedText {
+            queries: Vec::new(),
+        }
     }
     pub fn char_width(c: char, size: f32) -> f32 {
         if crate::layout::linebreak::is_wide(c) {
@@ -202,7 +214,12 @@ impl TextHost for FixedText {
         FontId(self.queries.len() as u32 - 1)
     }
     fn metrics(&mut self, _font: FontId, size: f32) -> FontMetrics {
-        FontMetrics { ascent: size * 0.8, descent: size * 0.2, line_gap: 0.0, x_height: size * 0.5 }
+        FontMetrics {
+            ascent: size * 0.8,
+            descent: size * 0.2,
+            line_gap: 0.0,
+            x_height: size * 0.5,
+        }
     }
     fn measure(&mut self, _font: FontId, size: f32, text: &str) -> f32 {
         text.chars().map(|c| FixedText::char_width(c, size)).sum()

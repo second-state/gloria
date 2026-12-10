@@ -1,4 +1,820 @@
-//! Computed style.
+//! Computed style: the values of all properties of one box after the cascade.
 
-#[derive(Debug, Default)]
-pub struct ComputedStyle {}
+use crate::css::properties::Sv;
+use crate::css::values::{CssColor, Ctx, Len, LP};
+use crate::geom::{Color, Edges};
+pub use crate::paint::BorderStyle;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Changes a specified value to the computed value of one property type.
+pub trait FromSv: Sized {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Self>;
+}
+
+macro_rules! keywords {
+    ($name:ident { $($var:ident = $($css:literal)|+),* $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($var),* }
+        impl $name {
+            pub fn from_kw(s: &str) -> Option<$name> {
+                match s { $($($css)|+ => Some($name::$var),)* _ => None }
+            }
+        }
+        impl FromSv for $name {
+            fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<$name> {
+                match sv { Sv::Kw(s) => $name::from_kw(s), _ => None }
+            }
+        }
+    };
+}
+
+keywords!(Display {
+    None = "none", Block = "block" | "grid", Inline = "inline" | "ruby", InlineBlock = "inline-block",
+    Flex = "flex" | "-webkit-box" | "-webkit-flex", InlineFlex = "inline-flex" | "inline-grid",
+    ListItem = "list-item", FlowRoot = "flow-root", Contents = "contents",
+    Table = "table", InlineTable = "inline-table", TableRowGroup = "table-row-group",
+    TableHeaderGroup = "table-header-group", TableFooterGroup = "table-footer-group", TableRow = "table-row",
+    TableCell = "table-cell", TableColumn = "table-column", TableColumnGroup = "table-column-group",
+    TableCaption = "table-caption",
+});
+keywords!(Position { Static = "static", Relative = "relative" | "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
+keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
+keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
+keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
+keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
+keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
+keywords!(TextAlign {
+    Start = "start", Left = "left", Right = "right", Center = "center" | "-webkit-center" | "-moz-center",
+    Justify = "justify", End = "end",
+});
+keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
+keywords!(WhiteSpace {
+    Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap" | "break-spaces", PreLine = "pre-line",
+});
+keywords!(ListStyleType {
+    Disc = "disc", Circle = "circle", Square = "square", Decimal = "decimal",
+    DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha" | "lower-latin",
+    UpperAlpha = "upper-alpha" | "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
+    CjkDecimal = "cjk-decimal" | "cjk-ideographic" | "simp-chinese-informal" | "trad-chinese-informal", None = "none",
+});
+keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
+keywords!(FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" });
+keywords!(FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" });
+keywords!(JustifyContent {
+    FlexStart = "flex-start" | "start" | "left" | "normal" | "stretch", FlexEnd = "flex-end" | "end" | "right",
+    Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
+});
+keywords!(AlignItems {
+    Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
+    FlexEnd = "flex-end" | "end" | "self-end", Center = "center", Baseline = "baseline",
+});
+keywords!(AlignSelf {
+    Auto = "auto", Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
+    FlexEnd = "flex-end" | "end" | "self-end", Center = "center", Baseline = "baseline",
+});
+keywords!(AlignContent {
+    Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start", FlexEnd = "flex-end" | "end",
+    Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
+});
+keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
+keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
+keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
+keywords!(CaptionSide { Top = "top", Bottom = "bottom" });
+keywords!(WordBreak { Normal = "normal" | "keep-all", BreakAll = "break-all", BreakWord = "break-word" });
+keywords!(OverflowWrap { Normal = "normal", Anywhere = "anywhere" | "break-word" });
+keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
+keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
+keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
+keywords!(BgRepeat { Repeat = "repeat", RepeatX = "repeat-x", RepeatY = "repeat-y", NoRepeat = "no-repeat" | "space" | "round" });
+keywords!(Cursor {
+    Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Move = "move", NotAllowed = "not-allowed",
+    Wait = "wait", Progress = "progress", Crosshair = "crosshair", Help = "help", Grab = "grab", Grabbing = "grabbing",
+    None = "none", ColResize = "col-resize", RowResize = "row-resize", ZoomIn = "zoom-in", ZoomOut = "zoom-out",
+    Other = "context-menu" | "cell" | "vertical-text" | "alias" | "copy" | "no-drop" | "all-scroll" | "e-resize"
+        | "n-resize" | "ne-resize" | "nw-resize" | "s-resize" | "se-resize" | "sw-resize" | "w-resize" | "ew-resize"
+        | "ns-resize" | "nesw-resize" | "nwse-resize",
+});
+
+impl FromSv for BorderStyle {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BorderStyle> {
+        match sv {
+            // `outline-style: auto` is drawn as a solid line.
+            Sv::Kw(s) if s == "auto" => Some(BorderStyle::Solid),
+            Sv::Kw(s) => border_style_kw(s),
+            _ => None,
+        }
+    }
+}
+
+pub fn border_style_kw(s: &str) -> Option<BorderStyle> {
+    Some(match s {
+        "none" => BorderStyle::None,
+        "hidden" => BorderStyle::Hidden,
+        "solid" => BorderStyle::Solid,
+        "dashed" => BorderStyle::Dashed,
+        "dotted" => BorderStyle::Dotted,
+        "double" => BorderStyle::Double,
+        "groove" => BorderStyle::Groove,
+        "ridge" => BorderStyle::Ridge,
+        "inset" => BorderStyle::Inset,
+        "outset" => BorderStyle::Outset,
+        _ => return None,
+    })
+}
+
+/// A size: `auto` (or `none` for a maximum), a length with a percentage, or a content keyword.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Size {
+    Auto,
+    Lp(LP),
+    MinContent,
+    MaxContent,
+    FitContent,
+}
+
+impl Size {
+    pub const ZERO: Size = Size::Lp(LP::ZERO);
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Size::Auto)
+    }
+    /// The length in pixels, or `None` for `auto`, for a content keyword, and for a percentage of an unknown base.
+    pub fn resolve(&self, base: Option<f32>) -> Option<f32> {
+        match self {
+            Size::Lp(lp) => lp.resolve_opt(base),
+            _ => None,
+        }
+    }
+    /// The length in pixels. `auto` is zero.
+    pub fn or_zero(&self, base: f32) -> f32 {
+        self.resolve(Some(base)).unwrap_or(0.0)
+    }
+}
+
+impl FromSv for Size {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Size> {
+        match sv {
+            Sv::Kw(s) => match s.as_str() {
+                "auto" | "none" | "content" => Some(Size::Auto),
+                "min-content" | "-webkit-min-content" => Some(Size::MinContent),
+                "max-content" | "-webkit-max-content" => Some(Size::MaxContent),
+                "fit-content"
+                | "-webkit-fit-content"
+                | "-moz-fit-content"
+                | "-webkit-fill-available"
+                | "stretch" => Some(Size::FitContent),
+                _ => None,
+            },
+            Sv::Len(l) => Some(Size::Lp(l.to_lp(ctx))),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for LP {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<LP> {
+        match sv {
+            Sv::Len(l) => Some(l.to_lp(ctx)),
+            Sv::Kw(s) if s == "normal" => Some(LP::ZERO),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for f32 {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<f32> {
+        match sv {
+            Sv::Len(l) => Some(l.to_lp(ctx).px),
+            Sv::Num(n) => Some(*n),
+            Sv::Kw(s) => match s.as_str() {
+                "thin" => Some(1.0),
+                "medium" => Some(3.0),
+                "thick" => Some(5.0),
+                "normal" => Some(0.0),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for i32 {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<i32> {
+        match sv {
+            Sv::Num(n) => Some(*n as i32),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for Option<i32> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<i32>> {
+        match sv {
+            Sv::Num(n) => Some(Some(*n as i32)),
+            Sv::Kw(s) if s == "auto" => Some(None),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for u16 {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<u16> {
+        match sv {
+            Sv::Num(n) => Some(n.clamp(1.0, 1000.0) as u16),
+            Sv::Kw(s) => match s.as_str() {
+                "normal" => Some(400),
+                "bold" => Some(700),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for Color {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Color> {
+        match sv {
+            // `currentColor` for the `color` property is the inherited value: the field keeps it.
+            Sv::Color(CssColor::Rgba(c)) => Some(*c),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for CssColor {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CssColor> {
+        match sv {
+            Sv::Color(c) => Some(*c),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for Rc<[String]> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Rc<[String]>> {
+        match sv {
+            Sv::Families(f) => Some(f.clone().into()),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for [LP; 2] {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<[LP; 2]> {
+        match sv {
+            Sv::Pair(a, b) => Some([a.to_lp(ctx), b.to_lp(ctx)]),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for [f32; 2] {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<[f32; 2]> {
+        match sv {
+            Sv::Pair(a, b) => Some([a.to_lp(ctx).px, b.to_lp(ctx).px]),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeight {
+    Normal,
+    /// A factor of the font size.
+    Number(f32),
+    Px(f32),
+}
+
+impl FromSv for LineHeight {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<LineHeight> {
+        match sv {
+            Sv::Kw(s) if s == "normal" => Some(LineHeight::Normal),
+            Sv::Num(n) => Some(LineHeight::Number(*n)),
+            Sv::Len(l) => Some(LineHeight::Px(l.to_px(ctx, ctx.em))),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VerticalAlign {
+    Baseline,
+    Sub,
+    Super,
+    Top,
+    TextTop,
+    Middle,
+    Bottom,
+    TextBottom,
+    /// A distance above the baseline. The percentage is a fraction of the line height.
+    Length(LP),
+}
+
+impl FromSv for VerticalAlign {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<VerticalAlign> {
+        match sv {
+            Sv::Kw(s) => Some(match s.as_str() {
+                "baseline" => VerticalAlign::Baseline,
+                "sub" => VerticalAlign::Sub,
+                "super" => VerticalAlign::Super,
+                "top" => VerticalAlign::Top,
+                "text-top" => VerticalAlign::TextTop,
+                "middle" | "-webkit-baseline-middle" => VerticalAlign::Middle,
+                "bottom" => VerticalAlign::Bottom,
+                "text-bottom" => VerticalAlign::TextBottom,
+                _ => return None,
+            }),
+            Sv::Len(l) => Some(VerticalAlign::Length(l.to_lp(ctx))),
+            _ => None,
+        }
+    }
+}
+
+/// A gradient as the style sheet gives it. The angle is in degrees; 0 is up and 90 is right.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    pub angle: GradientAngle,
+    /// The color and the position of each stop. A stop without a position gets one at paint time.
+    pub stops: Vec<(CssColor, Option<Len>)>,
+    pub repeating: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientAngle {
+    Degrees(f32),
+    /// `to right top` and the other corners: the two numbers are -1, 0, or 1 for x and y.
+    Corner(f32, f32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum BgImage {
+    None,
+    Url(String),
+    Gradient(Rc<Gradient>),
+}
+
+impl FromSv for BgImage {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BgImage> {
+        match sv {
+            Sv::Image(i) => Some(i.clone()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BgSize {
+    Cover,
+    Contain,
+    Explicit(Size, Size),
+}
+
+impl FromSv for BgSize {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<BgSize> {
+        match sv {
+            Sv::Kw(s) if s == "cover" => Some(BgSize::Cover),
+            Sv::Kw(s) if s == "contain" => Some(BgSize::Contain),
+            Sv::SizePair(a, b) => Some(BgSize::Explicit(
+                Size::from_sv(a, ctx)?,
+                Size::from_sv(b, ctx)?,
+            )),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shadow {
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: CssColor,
+    pub inset: bool,
+}
+
+/// A shadow in a style sheet: the lengths are not resolved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowSv {
+    pub x: Len,
+    pub y: Len,
+    pub blur: Len,
+    pub spread: Len,
+    pub color: CssColor,
+    pub inset: bool,
+}
+
+impl FromSv for Rc<[Shadow]> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[Shadow]>> {
+        match sv {
+            Sv::Shadows(list) => Some(
+                list.iter()
+                    .map(|s| Shadow {
+                        x: s.x.to_lp(ctx).px,
+                        y: s.y.to_lp(ctx).px,
+                        blur: s.blur.to_lp(ctx).px.max(0.0),
+                        spread: s.spread.to_lp(ctx).px,
+                        color: s.color,
+                        inset: s.inset,
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// One function of a `transform` list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransformOp<L> {
+    Translate(L, L),
+    Scale(f32, f32),
+    /// Degrees.
+    Rotate(f32),
+    /// Degrees.
+    Skew(f32, f32),
+    Matrix([f32; 6]),
+}
+
+impl FromSv for Rc<[TransformOp<LP>]> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[TransformOp<LP>]>> {
+        match sv {
+            Sv::Transform(list) => Some(
+                list.iter()
+                    .map(|op| match op {
+                        TransformOp::Translate(x, y) => {
+                            TransformOp::Translate(x.to_lp(ctx), y.to_lp(ctx))
+                        }
+                        TransformOp::Scale(x, y) => TransformOp::Scale(*x, *y),
+                        TransformOp::Rotate(a) => TransformOp::Rotate(*a),
+                        TransformOp::Skew(x, y) => TransformOp::Skew(*x, *y),
+                        TransformOp::Matrix(m) => TransformOp::Matrix(*m),
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Normal,
+    None,
+    Text(String),
+}
+
+impl FromSv for Content {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Content> {
+        match sv {
+            Sv::Kw(s) if s == "normal" => Some(Content::Normal),
+            Sv::Kw(s) if s == "none" => Some(Content::None),
+            Sv::Str(s) => Some(Content::Text(s.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// The lines of `text-decoration-line`, as bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct DecorLines(pub u8);
+
+impl DecorLines {
+    pub const UNDERLINE: u8 = 1;
+    pub const OVERLINE: u8 = 2;
+    pub const LINE_THROUGH: u8 = 4;
+}
+
+impl FromSv for DecorLines {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<DecorLines> {
+        match sv {
+            Sv::DecorLines(bits) => Some(DecorLines(*bits)),
+            _ => None,
+        }
+    }
+}
+
+/// The computed values of all properties.
+#[derive(Clone, Debug)]
+pub struct ComputedStyle {
+    pub display: Display,
+    pub position: Position,
+    pub float: Float,
+    pub clear: Clear,
+    pub box_sizing: BoxSizing,
+    pub top: Size,
+    pub right: Size,
+    pub bottom: Size,
+    pub left: Size,
+    pub width: Size,
+    pub height: Size,
+    pub min_width: Size,
+    pub min_height: Size,
+    pub max_width: Size,
+    pub max_height: Size,
+    pub margin_top: Size,
+    pub margin_right: Size,
+    pub margin_bottom: Size,
+    pub margin_left: Size,
+    pub padding_top: LP,
+    pub padding_right: LP,
+    pub padding_bottom: LP,
+    pub padding_left: LP,
+    pub border_top_width: f32,
+    pub border_right_width: f32,
+    pub border_bottom_width: f32,
+    pub border_left_width: f32,
+    pub border_top_style: BorderStyle,
+    pub border_right_style: BorderStyle,
+    pub border_bottom_style: BorderStyle,
+    pub border_left_style: BorderStyle,
+    pub border_top_color: CssColor,
+    pub border_right_color: CssColor,
+    pub border_bottom_color: CssColor,
+    pub border_left_color: CssColor,
+    pub border_top_left_radius: [LP; 2],
+    pub border_top_right_radius: [LP; 2],
+    pub border_bottom_right_radius: [LP; 2],
+    pub border_bottom_left_radius: [LP; 2],
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    pub z_index: Option<i32>,
+    pub opacity: f32,
+    pub background_color: CssColor,
+    pub background_image: BgImage,
+    pub background_position: [LP; 2],
+    pub background_size: BgSize,
+    pub background_repeat: BgRepeat,
+    pub text_decoration_line: DecorLines,
+    pub text_decoration_color: CssColor,
+    pub vertical_align: VerticalAlign,
+    pub text_overflow: TextOverflow,
+    pub flex_direction: FlexDirection,
+    pub flex_wrap: FlexWrap,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_basis: Size,
+    pub justify_content: JustifyContent,
+    pub align_items: AlignItems,
+    pub align_self: AlignSelf,
+    pub align_content: AlignContent,
+    pub row_gap: LP,
+    pub column_gap: LP,
+    pub order: i32,
+    pub table_layout: TableLayout,
+    pub outline_width: f32,
+    pub outline_style: BorderStyle,
+    pub outline_color: CssColor,
+    pub outline_offset: f32,
+    pub box_shadow: Rc<[Shadow]>,
+    pub transform: Rc<[TransformOp<LP>]>,
+    pub transform_origin: [LP; 2],
+    pub content: Content,
+    pub object_fit: ObjectFit,
+
+    // Inherited properties.
+    pub color: Color,
+    pub font_family: Rc<[String]>,
+    pub font_size: f32,
+    pub font_weight: u16,
+    pub font_style: FontStyle,
+    pub line_height: LineHeight,
+    pub text_align: TextAlign,
+    pub text_transform: TextTransform,
+    pub white_space: WhiteSpace,
+    pub letter_spacing: f32,
+    pub word_spacing: f32,
+    pub text_indent: LP,
+    pub list_style_type: ListStyleType,
+    pub list_style_position: ListStylePosition,
+    pub cursor: Cursor,
+    pub visibility: Visibility,
+    pub border_collapse: BorderCollapse,
+    pub border_spacing: [f32; 2],
+    pub caption_side: CaptionSide,
+    pub word_break: WordBreak,
+    pub overflow_wrap: OverflowWrap,
+    pub pointer_events: PointerEvents,
+
+    /// The custom properties (`--name`), inherited.
+    pub custom: Rc<HashMap<String, String>>,
+    /// The text decoration lines that apply to the text of this box: its own lines and the lines of its ancestors.
+    pub decor_lines: DecorLines,
+    /// The color of the lines in `decor_lines`.
+    pub decor_color: Color,
+}
+
+impl ComputedStyle {
+    /// The initial value of each property.
+    pub fn initial() -> ComputedStyle {
+        ComputedStyle {
+            display: Display::Inline,
+            position: Position::Static,
+            float: Float::None,
+            clear: Clear::None,
+            box_sizing: BoxSizing::ContentBox,
+            top: Size::Auto,
+            right: Size::Auto,
+            bottom: Size::Auto,
+            left: Size::Auto,
+            width: Size::Auto,
+            height: Size::Auto,
+            min_width: Size::Auto,
+            min_height: Size::Auto,
+            max_width: Size::Auto,
+            max_height: Size::Auto,
+            margin_top: Size::ZERO,
+            margin_right: Size::ZERO,
+            margin_bottom: Size::ZERO,
+            margin_left: Size::ZERO,
+            padding_top: LP::ZERO,
+            padding_right: LP::ZERO,
+            padding_bottom: LP::ZERO,
+            padding_left: LP::ZERO,
+            border_top_width: 3.0,
+            border_right_width: 3.0,
+            border_bottom_width: 3.0,
+            border_left_width: 3.0,
+            border_top_style: BorderStyle::None,
+            border_right_style: BorderStyle::None,
+            border_bottom_style: BorderStyle::None,
+            border_left_style: BorderStyle::None,
+            border_top_color: CssColor::Current,
+            border_right_color: CssColor::Current,
+            border_bottom_color: CssColor::Current,
+            border_left_color: CssColor::Current,
+            border_top_left_radius: [LP::ZERO; 2],
+            border_top_right_radius: [LP::ZERO; 2],
+            border_bottom_right_radius: [LP::ZERO; 2],
+            border_bottom_left_radius: [LP::ZERO; 2],
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            z_index: None,
+            opacity: 1.0,
+            background_color: CssColor::Rgba(Color::TRANSPARENT),
+            background_image: BgImage::None,
+            background_position: [LP::ZERO; 2],
+            background_size: BgSize::Explicit(Size::Auto, Size::Auto),
+            background_repeat: BgRepeat::Repeat,
+            text_decoration_line: DecorLines(0),
+            text_decoration_color: CssColor::Current,
+            vertical_align: VerticalAlign::Baseline,
+            text_overflow: TextOverflow::Clip,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Nowrap,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Size::Auto,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_self: AlignSelf::Auto,
+            align_content: AlignContent::Stretch,
+            row_gap: LP::ZERO,
+            column_gap: LP::ZERO,
+            order: 0,
+            table_layout: TableLayout::Auto,
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_color: CssColor::Current,
+            outline_offset: 0.0,
+            box_shadow: Rc::from(Vec::new()),
+            transform: Rc::from(Vec::new()),
+            transform_origin: [LP::percent(0.5); 2],
+            content: Content::Normal,
+            object_fit: ObjectFit::Fill,
+            color: Color::BLACK,
+            font_family: Rc::from(vec!["serif".to_string()]),
+            font_size: 16.0,
+            font_weight: 400,
+            font_style: FontStyle::Normal,
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Start,
+            text_transform: TextTransform::None,
+            white_space: WhiteSpace::Normal,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            text_indent: LP::ZERO,
+            list_style_type: ListStyleType::Disc,
+            list_style_position: ListStylePosition::Outside,
+            cursor: Cursor::Auto,
+            visibility: Visibility::Visible,
+            border_collapse: BorderCollapse::Separate,
+            border_spacing: [0.0; 2],
+            caption_side: CaptionSide::Top,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
+            pointer_events: PointerEvents::Auto,
+            custom: Rc::new(HashMap::new()),
+            decor_lines: DecorLines(0),
+            decor_color: Color::BLACK,
+        }
+    }
+
+    /// The style of a box before the cascade applies declarations: the inherited properties of the parent
+    /// and the initial values of the other properties.
+    pub fn inherit(parent: &ComputedStyle) -> ComputedStyle {
+        ComputedStyle {
+            color: parent.color,
+            font_family: parent.font_family.clone(),
+            font_size: parent.font_size,
+            font_weight: parent.font_weight,
+            font_style: parent.font_style,
+            line_height: parent.line_height,
+            text_align: parent.text_align,
+            text_transform: parent.text_transform,
+            white_space: parent.white_space,
+            letter_spacing: parent.letter_spacing,
+            word_spacing: parent.word_spacing,
+            text_indent: parent.text_indent,
+            list_style_type: parent.list_style_type,
+            list_style_position: parent.list_style_position,
+            cursor: parent.cursor,
+            visibility: parent.visibility,
+            border_collapse: parent.border_collapse,
+            border_spacing: parent.border_spacing,
+            caption_side: parent.caption_side,
+            word_break: parent.word_break,
+            overflow_wrap: parent.overflow_wrap,
+            pointer_events: parent.pointer_events,
+            custom: parent.custom.clone(),
+            decor_lines: parent.decor_lines,
+            decor_color: parent.decor_color,
+            ..ComputedStyle::initial()
+        }
+    }
+
+    /// The style of an anonymous box that has `parent` as its parent.
+    pub fn anonymous(parent: &ComputedStyle, display: Display) -> ComputedStyle {
+        let mut s = ComputedStyle::inherit(parent);
+        s.display = display;
+        s
+    }
+
+    /// The used border widths. A border with style `none` or `hidden` has no width.
+    pub fn border_widths(&self) -> Edges {
+        let w = |style: BorderStyle, width: f32| if style.is_visible() { width } else { 0.0 };
+        Edges::new(
+            w(self.border_top_style, self.border_top_width),
+            w(self.border_right_style, self.border_right_width),
+            w(self.border_bottom_style, self.border_bottom_width),
+            w(self.border_left_style, self.border_left_width),
+        )
+    }
+
+    /// The paddings. A percentage is a fraction of the width of the containing block.
+    pub fn padding(&self, cb_width: f32) -> Edges {
+        Edges::new(
+            self.padding_top.resolve(cb_width).max(0.0),
+            self.padding_right.resolve(cb_width).max(0.0),
+            self.padding_bottom.resolve(cb_width).max(0.0),
+            self.padding_left.resolve(cb_width).max(0.0),
+        )
+    }
+
+    /// The margins. `auto` is zero. A percentage is a fraction of the width of the containing block.
+    pub fn margin(&self, cb_width: f32) -> Edges {
+        Edges::new(
+            self.margin_top.or_zero(cb_width),
+            self.margin_right.or_zero(cb_width),
+            self.margin_bottom.or_zero(cb_width),
+            self.margin_left.or_zero(cb_width),
+        )
+    }
+
+    /// The used line height in pixels. `normal` comes from the font metrics, so the caller gives it.
+    pub fn line_height_px(&self, normal: f32) -> f32 {
+        match self.line_height {
+            LineHeight::Normal => normal,
+            LineHeight::Number(n) => n * self.font_size,
+            LineHeight::Px(px) => px,
+        }
+    }
+
+    pub fn is_positioned(&self) -> bool {
+        self.position != Position::Static
+    }
+
+    pub fn is_out_of_flow(&self) -> bool {
+        matches!(self.position, Position::Absolute | Position::Fixed)
+    }
+
+    pub fn is_floating(&self) -> bool {
+        self.float != Float::None && !self.is_out_of_flow()
+    }
+
+    pub fn clips_overflow(&self) -> bool {
+        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
+    }
+
+    pub fn has_transform(&self) -> bool {
+        !self.transform.is_empty()
+    }
+
+    /// True if the box makes a stacking context.
+    pub fn is_stacking_context(&self) -> bool {
+        (self.is_positioned() && self.z_index.is_some())
+            || self.opacity < 1.0
+            || self.has_transform()
+            || self.position == Position::Fixed
+    }
+}

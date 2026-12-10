@@ -44,13 +44,35 @@ pub struct LinearGradient {
 #[non_exhaustive]
 pub enum DisplayItem {
     /// A filled rectangle.
-    Rect { rect: Rect, color: Color, radii: Radii },
+    Rect {
+        rect: Rect,
+        color: Color,
+        radii: Radii,
+    },
     /// The four borders of a box. `rect` is the border box. The order of the arrays is top, right, bottom, left.
-    Border { rect: Rect, widths: Edges, colors: [Color; 4], styles: [BorderStyle; 4], radii: Radii },
+    Border {
+        rect: Rect,
+        widths: Edges,
+        colors: [Color; 4],
+        styles: [BorderStyle; 4],
+        radii: Radii,
+    },
     /// A rectangle filled with a gradient.
-    Gradient { rect: Rect, radii: Radii, gradient: LinearGradient },
+    Gradient {
+        rect: Rect,
+        radii: Radii,
+        gradient: LinearGradient,
+    },
     /// A box shadow. `rect` is the border box (outer shadow) or the padding box (inset shadow).
-    Shadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
+    Shadow {
+        rect: Rect,
+        radii: Radii,
+        offset: Point,
+        blur: f32,
+        spread: f32,
+        color: Color,
+        inset: bool,
+    },
     /// One run of text on one line. `origin` is the left end of the baseline. `width` is the width that layout used.
     Text {
         origin: Point,
@@ -63,17 +85,36 @@ pub enum DisplayItem {
         width: f32,
     },
     /// A straight line, for text decorations.
-    Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },
+    Line {
+        from: Point,
+        to: Point,
+        width: f32,
+        color: Color,
+        style: BorderStyle,
+    },
     /// The part `source` of an image (in image pixels), drawn into `rect`.
-    Image { rect: Rect, image: ImageId, source: Rect, radii: Radii },
+    Image {
+        rect: Rect,
+        image: ImageId,
+        source: Rect,
+        radii: Radii,
+    },
     /// Starts a clip. The items up to the matching `PopClip` are drawn only inside the rounded rectangle.
-    PushClip { rect: Rect, radii: Radii },
+    PushClip {
+        rect: Rect,
+        radii: Radii,
+    },
     PopClip,
     /// Starts a transform. The matrix is `[a, b, c, d, e, f]` as in CSS `matrix()`. It applies in page coordinates.
-    PushTransform { matrix: [f32; 6] },
+    PushTransform {
+        matrix: [f32; 6],
+    },
     PopTransform,
     /// Starts a group. The host draws the items up to the matching `PopOpacity` together, then blends them with the opacity.
-    PushOpacity { opacity: f32, bounds: Rect },
+    PushOpacity {
+        opacity: f32,
+        bounds: Rect,
+    },
     PopOpacity,
 }
 

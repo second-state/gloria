@@ -2,6 +2,7 @@
 //!
 //! The design is in docs/browser-design.md.
 
+pub mod css;
 pub mod dom;
 pub mod geom;
 pub mod host;
