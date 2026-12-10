@@ -9,6 +9,7 @@ use gloria_js::locale_data::*;
 use crate::core::{self, chain};
 
 #[path = "tables/number.rs"]
+#[allow(clippy::type_complexity)]
 mod tables;
 
 use tables::*;

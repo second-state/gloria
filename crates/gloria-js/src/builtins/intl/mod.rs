@@ -41,8 +41,8 @@ pub struct IntlState {
     pub host: Option<Box<dyn LocaleData>>,
     /// The available locales of the host. The engine reads them one time.
     available: Option<Rc<HashSet<String>>>,
-    /// %IntlLegacyConstructedSymbol%. All realms share it.
-    pub(crate) fallback_symbol: Option<SymId>,
+    /// %IntlLegacyConstructedSymbol% of each realm, by the id of the realm.
+    fallback_symbols: std::collections::HashMap<u16, SymId>,
 }
 
 impl IntlState {
@@ -89,6 +89,18 @@ pub enum IntlData {
 
 pub(crate) fn arg(args: &[Value], i: usize) -> Value {
     args.get(i).copied().unwrap_or(Value::UNDEFINED)
+}
+
+/// %IntlLegacyConstructedSymbol% of the current realm. The engine makes it at the first use.
+pub(crate) fn fallback_symbol(vm: &mut Vm) -> SymId {
+    let realm = vm.heap.realm_id;
+    if let Some(sym) = vm.intl.fallback_symbols.get(&realm) {
+        return *sym;
+    }
+    let d: Rc<[u16]> = "IntlLegacyConstructedSymbol".encode_utf16().collect();
+    let sym = vm.heap.new_symbol(Some(d));
+    vm.intl.fallback_symbols.insert(realm, sym);
+    sym
 }
 
 /// The data source: the host, or the source with only `en`.
@@ -471,10 +483,6 @@ fn supported_values_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 pub fn install(vm: &mut Vm) {
     let intl = vm.new_object();
     string_tag(vm, intl, "Intl");
-    if vm.intl.fallback_symbol.is_none() {
-        let d: Rc<[u16]> = "IntlLegacyConstructedSymbol".encode_utf16().collect();
-        vm.intl.fallback_symbol = Some(vm.heap.new_symbol(Some(d)));
-    }
     vm.method(intl, "getCanonicalLocales", 1, get_canonical_locales);
     vm.method(intl, "supportedValuesOf", 1, supported_values_of);
     locale::install(vm, intl);

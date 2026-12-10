@@ -492,7 +492,7 @@ fn unwrap(vm: &mut Vm, this: Value, method: &str) -> JsResult<(Value, NumberForm
     if this.is_object() {
         let ctor = Value::obj(vm.realm.intrinsics[CTOR]);
         if vm.ordinary_has_instance(ctor, this)? {
-            if let Some(sym) = vm.intl.fallback_symbol {
+            if let Some(sym) = Some(fallback_symbol(vm)) {
                 let inner = vm.get_v(this, PropKey::Symbol(sym))?;
                 if let Some(nf) = slot(vm, inner) {
                     return Ok((inner, nf));
@@ -513,7 +513,7 @@ fn ctor(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     }
     // The legacy mode: a call without `new` on an object that inherits from the prototype stores the format in the object.
     if nt.is_undefined() && this.is_object() && vm.ordinary_has_instance(active, this)? {
-        if let (Some(sym), Some(target)) = (vm.intl.fallback_symbol, this.as_obj()) {
+        if let (sym, Some(target)) = (fallback_symbol(vm), this.as_obj()) {
             let desc = crate::ops::PropDesc { value: Some(obj), writable: Some(false), enumerable: Some(false), configurable: Some(false), ..Default::default() };
             vm.define_or_throw(target, PropKey::Symbol(sym), &desc)?;
             return Ok(this);

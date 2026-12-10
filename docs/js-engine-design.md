@@ -199,6 +199,34 @@ Not now. This section says what the design keeps ready for it.
 - **Safety**: machine code is in write-xor-execute memory. After the code is written, the memory becomes read-only and executable. The host isolates the browser process.
 - **armv7**: Cranelift does not support it. Only the interpreter runs. Thus the speed of the interpreter stays important.
 
+## 6a. Intl (ECMA-402)
+
+- The code is in `builtins/intl/`. Each service is one file. `mod.rs` has the operations that all services use:
+  the canonical locale list, the locale negotiation (`resolve_locale`), and the option readers.
+- **The engine has no locale data.** The host gives the data through the trait `LocaleData`
+  (`builtins/intl/data.rs`, `Engine::set_locale_data`). The records are plain structs. A method returns `None`
+  for "no data". Then the service uses its root data (`NumberData::root()`, for example): the language-neutral
+  minimum, with English words where a word is necessary. The engine never uses the data of a different locale.
+- Without a host, the only available locale is `en`, with the root data.
+- Tables in the engine. They are not locale data:
+  - the alias table for the canonical form of a language tag (`alias_tables.rs`, from CLDR);
+  - the digits of the numbering systems (`numberformat/digits.rs`, the table of ECMA-402);
+  - the segmentation properties of UAX 29 (`segment_tables.rs`, from the Unicode Character Database);
+  - the special case mappings of `tr`, `az`, and `lt` (`casing.rs`).
+- Some strings of the interface are patterns in a published syntax: LDML number patterns, and the conditions of
+  LDML plural rules. The engine has the parsers. Other patterns use `{0}` and `{1}`.
+- The crate `gloria-locale-data` implements `LocaleData` from generated tables. The test runner and the `gloria`
+  binary use it. The engine does not depend on it. `scripts/get-cldr.sh` fetches the pinned CLDR release.
+  `scripts/gen-locale-data.py` generates the tables. The list of locales is in `scripts/locale_data/common.py`.
+  A table has the data of a locale only where it is different from the data of its parent locale.
+- Limits:
+  - The `best fit` matcher is the `lookup` matcher.
+  - `Intl.Collator` compares with a root order that the engine calculates. It is not the CLDR root order
+    (no DUCET, no tailoring except expansions). The list of differences is at the top of `collator.rs`.
+  - `Intl.Segmenter` uses the default rules of UAX 29. It has no dictionary for Chinese, Japanese, and Thai.
+  - `Intl.DateTimeFormat` is a shell: it resolves the locale, and each format method reports "not implemented".
+- The test runner runs the Intl tests with `--intl-only`. The summary is `docs/test262-intl-summary.md`.
+
 ## 7. Not done
 
 - Symbols and interned property names are not collected.

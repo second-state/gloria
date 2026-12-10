@@ -55,7 +55,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
-- In work on branches (one agent each): `Intl` and the locale data interface; time zone data and calendars.
+- In work on a branch: time zone data and calendars.
+- `Intl` is done except `Intl.DateTimeFormat`, which is a shell (see `docs/js-engine-design.md`, section 6a).
+  The engine has no locale data: the host gives it through `LocaleData`. The crate `gloria-locale-data` has
+  generated CLDR tables for the test runner. The Intl numbers are in `docs/test262-intl-summary.md`
+  (`cargo run --release -p test262 -- --intl-only --summary docs/test262-intl-summary.md`).
 - Temporal has only the `iso8601` calendar, `UTC`, and fixed offsets. A named time zone gives `Unsupported`:
   the engine has no time zone database. `Temporal.Now` reads the system clock directly; it must become a host interface.
 - More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.

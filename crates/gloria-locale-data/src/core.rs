@@ -81,6 +81,15 @@ fn maximize(locale: &str) -> (String, Option<String>, Option<String>) {
     }
 }
 
+/// The collation types of a locale: `emoji` and `eor`, which each locale has, and the types of the collation table.
+fn collations(locale: &str) -> Vec<String> {
+    let (language, _, _) = split(locale);
+    let mut all = vec!["emoji".to_string(), "eor".to_string()];
+    let data = crate::collation::collation(locale).or_else(|| crate::collation::collation(language));
+    all.extend(data.map(|d| d.types).unwrap_or_default().into_iter().filter(|t| t != "eor" && t != "emoji"));
+    all
+}
+
 fn words(text: &str) -> Vec<String> {
     text.split(' ').filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
@@ -130,7 +139,7 @@ pub fn locale_info(locale: &str) -> LocaleInfo {
     LocaleInfo {
         numbering_systems: vec![numbering_system(locale)],
         calendars: words(by_region(CALENDARS)),
-        collations: vec!["emoji".to_string(), "eor".to_string()],
+        collations: collations(locale),
         hour_cycles: words(hours),
         time_zones: words(find(TIME_ZONES, &region).unwrap_or("")),
         right_to_left: script.and_then(|s| match s.as_str() {
@@ -149,7 +158,11 @@ pub fn supported_values(key: &str) -> Option<Vec<String>> {
         "calendar" => {
             Some(ALL_CALENDARS.iter().map(|s| s.to_string()).collect())
         }
-        "collation" => Some(crate::collation::types()),
+        "collation" => {
+            let mut all = crate::collation::types();
+            all.extend(["emoji".to_string(), "eor".to_string()]);
+            Some(all)
+        }
         "timeZone" => {
             let mut all: Vec<String> = TIME_ZONES.iter().flat_map(|(_, list)| words(list)).collect();
             all.extend(FIXED_ZONES.iter().map(|s| s.to_string()));

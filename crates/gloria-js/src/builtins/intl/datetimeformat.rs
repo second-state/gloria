@@ -62,11 +62,10 @@ fn key_data(h: &dyn data::LocaleData, locale: &str, key: &str) -> Vec<String> {
     list
 }
 
+const CTOR: &str = "IntlDateTimeFormat";
+
 fn ctor(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = vm.new_target;
-    if nt.is_undefined() && matches!(intl_data(vm, this), Some(IntlData::DateTimeFormat(_))) {
-        return vm.unsupported("Intl.DateTimeFormat called on an Intl.DateTimeFormat object");
-    }
     let obj = create(vm, nt, PROTO, IntlData::DateTimeFormat(Box::default()))?;
     let requested = canonicalize_locale_list(vm, arg(args, 0))?;
     let options = coerce_options(vm, arg(args, 1))?;
@@ -94,6 +93,18 @@ fn ctor(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let slots = DateTimeFormat { calendar: r.get("ca").to_string(), numbering_system: r.get("nu").to_string(), time_zone: "UTC".to_string(), locale: r.locale };
     if let Some(o) = intl_object_mut(vm, obj) {
         o.data = IntlData::DateTimeFormat(Box::new(slots));
+    }
+    // The legacy mode (ChainDateTimeFormat): a call without `new` on an object that inherits from the prototype
+    // stores the new object in that object, under %IntlLegacyConstructedSymbol%.
+    if nt.is_undefined() && this.is_object() {
+        let active = Value::obj(vm.realm.intrinsics[CTOR]);
+        if vm.ordinary_has_instance(active, this)? {
+            if let (sym, Some(target)) = (fallback_symbol(vm), this.as_obj()) {
+                let desc = crate::ops::PropDesc { value: Some(obj), writable: Some(false), enumerable: Some(false), configurable: Some(false), ..Default::default() };
+                vm.define_or_throw(target, PropKey::Symbol(sym), &desc)?;
+                return Ok(this);
+            }
+        }
     }
     Ok(obj)
 }
@@ -126,6 +137,7 @@ fn not_implemented<const I: usize>(vm: &mut Vm, this: Value, _args: &[Value]) ->
 
 pub fn install(vm: &mut Vm, intl: ObjId) {
     let (c, proto) = class(vm, intl, "DateTimeFormat", 0, ctor, PROTO);
+    vm.realm.intrinsics.insert(CTOR, c);
     vm.method(c, "supportedLocalesOf", 1, supported_locales_of);
     vm.method(proto, "resolvedOptions", 0, resolved_options);
     vm.getter(proto, "format", not_implemented::<0>);

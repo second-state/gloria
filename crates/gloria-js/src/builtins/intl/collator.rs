@@ -18,6 +18,8 @@
 //!   French accent order.
 //! - Tailoring: the host can give only expansions (`CollationTailoring`): a string that sorts as a second string.
 //!   This is sufficient for the German phonebook order. A locale without a tailoring has the root order.
+//! - The collation types `emoji` and `eor` (European ordering rules) are the types of the CLDR root. The engine accepts
+//!   them for each locale. They give the root order of the engine: emoji have no special order.
 //! - `ignorePunctuation` ignores white space and punctuation completely (UCA "shifted" has a fourth level).
 //! - `caseFirst: "lower"` is the same as `"false"`.
 
@@ -251,7 +253,8 @@ fn is_usage_name(v: &str) -> bool {
 fn key_data(host: &dyn LocaleData, locale: &str, key: &str) -> Vec<String> {
     let data = host.collation(locale).unwrap_or_default();
     let list: Vec<&str> = match key {
-        "co" => return std::iter::once("default".to_string()).chain(data.types).collect(),
+        // `emoji` and `eor` (European ordering rules) have no tailoring in the engine: they are the root order of the engine.
+        "co" => return ["default", "emoji", "eor"].into_iter().map(str::to_string).chain(data.types.into_iter().filter(|t| t != "eor" && t != "emoji")).collect(),
         "kn" if data.numeric => vec!["true", "false"],
         "kn" => vec!["false", "true"],
         _ => match data.case_first.as_deref() {
