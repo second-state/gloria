@@ -418,6 +418,17 @@ impl Page {
         self.common_ancestor(pressed?, to?)
     }
 
+    /// The default action of a pointer cancel: the press ends and nothing is clicked.
+    pub fn pointer_cancel_default(&mut self) {
+        self.input.drag = None;
+        let pressed = self.dom.document_data_mut().active.take();
+        self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
+        if let Some(popup) = &mut self.input.popup {
+            popup.pressed = false;
+        }
+        self.set_hover(None);
+    }
+
     /// The default action of a key press. Returns true if the page used the key.
     pub fn default_key_action(&mut self, key: &Key, modifiers: Modifiers) -> bool {
         if self.popup_key(key) {

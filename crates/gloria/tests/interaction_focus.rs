@@ -193,3 +193,17 @@ fn the_text_input_state_tells_the_host_about_the_keyboard() {
     assert_eq!(h.page.text_input_state().unwrap().selection, (2, 2));
     assert!(h.page.take_events().contains(&PageEvent::TextInputChanged));
 }
+
+/// The host makes the viewport smaller for its on-screen keyboard. The field that the user edits stays in view.
+#[test]
+fn a_smaller_viewport_keeps_the_text_control_in_view() {
+    let mut h = harness(&format!("{PLAIN}<div style='height:250px'></div><input id=a><div style='height:600px'></div>"));
+    h.click_id("a");
+    assert_eq!(h.page.scroll_offset().y, 0.0);
+    // The keyboard covers the lower half of a screen of 300 pixels.
+    h.page.set_viewport(gloria::page::Viewport { width: 400.0, height: 150.0, device_pixel_ratio: 1.0 });
+    h.settle();
+    let state = h.page.text_input_state().expect("the field has the focus");
+    assert!(state.rect.y >= 0.0 && state.rect.y + state.rect.height <= 150.0, "{:?}", state.rect);
+    assert!(h.page.scroll_offset().y > 0.0);
+}
