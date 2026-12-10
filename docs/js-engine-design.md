@@ -104,6 +104,8 @@ The bytecode is **register-based**, not stack-based.
   - A global `var` or function is a property of the global object. A top-level `let` or `const` is in the global declaration table.
 - Call: the callee, `this`, and the arguments are in consecutive registers. The frame of the callee starts at the arguments. The arguments are not copied.
 - A call does not recurse into the interpreter. The interpreter is one loop. A call from JavaScript to JavaScript only pushes a frame. Only a native function that calls JavaScript enters the loop again.
+- Tail calls: in strict code, a call of a closure whose result the next instruction returns replaces the frame of the caller.
+  The interpreter finds this at the call. The frame must have no handler, and must not be a generator or a `new` call.
 - Exceptions: `try` pushes a handler on entry and pops it on exit. A throw unwinds to the nearest handler.
 - `finally`: the compiler copies the finalizer to each exit of the `try` block.
 

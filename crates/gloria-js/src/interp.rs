@@ -342,6 +342,38 @@ impl Vm {
         Ok(())
     }
 
+    /// A call of the closure `callee` in strict code, at the instruction before `pc`. If the call is in tail position,
+    /// replace the frame `fi` (the top frame) with the frame of the callee, and return `Some`. If not, change nothing.
+    ///
+    /// The call is in tail position if the next instruction returns its result `dst`, and the frame has nothing to do
+    /// at the return: no handler, no generator, no result of `new`. On `Some(Err)`, the frame `fi` does not exist.
+    #[allow(clippy::too_many_arguments)]
+    fn tail_call(&mut self, fi: usize, pc: usize, dst: Reg, callee: ObjId, this: Value, abs: usize, argc: usize) -> Option<JsResult<()>> {
+        let f = &self.frames[fi];
+        // The result can go through forward jumps (the end of `a ? f() : g()`).
+        let mut at = pc;
+        for _ in 0..4 {
+            match f.proto.code[at] {
+                Instr::Return { src } if src == dst => break,
+                Instr::Jmp { target } if target as usize > at => at = target as usize,
+                _ => return None,
+            }
+        }
+        if !matches!(f.proto.code[at], Instr::Return { .. }) || f.is_construct || f.gen.is_some() || f.proto.is_generator || f.proto.is_async {
+            return None;
+        }
+        if self.handlers.last().is_some_and(|h| h.frame >= fi) {
+            return None;
+        }
+        // A class constructor throws. The error belongs to the frame of the caller.
+        if matches!(&self.heap.obj(callee).kind, ObjectKind::Closure(c) if c.proto.is_class_ctor) {
+            return None;
+        }
+        let f = self.frames.pop().unwrap();
+        self.stack.copy_within(abs..abs + argc, f.base);
+        Some(self.push_frame(callee, this, Value::UNDEFINED, f.base, argc, f.ret_dst, f.is_entry, false))
+    }
+
     fn call_native(&mut self, func: NativeFn, this: Value, args: &[Value], new_target: Value) -> JsResult<Value> {
         if self.native_depth >= MAX_NATIVE_DEPTH {
             return self.range_err("Maximum call stack size exceeded");
@@ -1304,6 +1336,14 @@ impl Vm {
                         self.maybe_gc();
                         match callee.as_obj().map(|o| (o, &self.heap.obj(o).kind)) {
                             Some((o, ObjectKind::Closure(_))) => {
+                                if proto.strict {
+                                    if let Some(r) = self.tail_call(fi, pc, dst, o, this, abs, argc) {
+                                        match r.or_else(|e| self.handle_throw(e, entry)) {
+                                            Ok(()) => continue 'outer,
+                                            Err(v) => return Err(v),
+                                        }
+                                    }
+                                }
                                 self.frames[fi].pc = pc;
                                 tri!(self.push_frame(o, this, Value::UNDEFINED, abs, argc, base + dst as usize, false, false));
                                 continue 'outer;
@@ -1375,6 +1415,15 @@ impl Vm {
                     Instr::DirectEval { dst, base: b, argc, idx } => {
                         let (callee, this) = (reg!(b), reg!(b + 1));
                         let abs = base + b as usize + 2;
+                        // A closure is not the built-in `eval`: this is an ordinary call.
+                        if let (true, Some((o, ObjectKind::Closure(_)))) = (proto.strict, callee.as_obj().map(|o| (o, &self.heap.obj(o).kind))) {
+                            if let Some(r) = self.tail_call(fi, pc, dst, o, this, abs, argc as usize) {
+                                match r.or_else(|e| self.handle_throw(e, entry)) {
+                                    Ok(()) => continue 'outer,
+                                    Err(v) => return Err(v),
+                                }
+                            }
+                        }
                         let args = self.stack[abs..abs + argc as usize].to_vec();
                         reg!(dst) = tri!(self.direct_eval_call(fi, idx, callee, this, &args));
                     }

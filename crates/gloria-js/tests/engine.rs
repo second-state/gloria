@@ -36,6 +36,29 @@ fn exceptions() {
 }
 
 #[test]
+fn using_declarations() {
+    let d = "function d(n) { return { [Symbol.dispose]() { s += n } } }";
+    assert_eq!(eval(&format!("var s = ''; {d} {{ using a = d('a'), b = d('b'); s += 'x' }} s")), "xba");
+    assert_eq!(eval(&format!("var s = ''; {d} function f() {{ using a = d('a'); return s + 'r' }} f() + s")), "ra");
+    assert_eq!(eval(&format!("var s = ''; {d} for (using a of [d(1), d(2)]) s += 'i'; s")), "i1i2");
+    assert_eq!(eval(&format!("var s = ''; {d} try {{ using a = d('a'); throw 1 }} catch (e) {{ s += e }} s")), "a1");
+    assert_eq!(
+        eval("try { { using a = { [Symbol.dispose]() { throw 2 } }; throw 1 } } catch (e) { e instanceof SuppressedError && e.error + ',' + e.suppressed }"),
+        "2,1"
+    );
+    assert_eq!(eval("try { { using a = 1 } } catch (e) { e instanceof TypeError }"), "true");
+}
+
+#[test]
+fn tail_calls_in_strict_code() {
+    // The depth is more than the frame limit. A call in tail position replaces the frame of the caller.
+    assert_eq!(eval("'use strict'; function f(n) { return n === 0 ? 'done' : f(n - 1) } f(100000)"), "done");
+    assert_eq!(eval("'use strict'; function f(n, a) { if (n === 0) return a; return f(n - 1, a + n) } f(100000, 0)"), "5000050000");
+    assert_eq!(eval("function f(n) { return n === 0 ? 0 : f(n - 1) } try { f(100000) } catch (e) { e instanceof RangeError }"), "true");
+    assert_eq!(eval("'use strict'; function f(n) { try { return n === 0 ? 0 : f(n - 1) } finally {} } try { f(100000) } catch (e) { e instanceof RangeError }"), "true");
+}
+
+#[test]
 fn generators() {
     assert_eq!(eval("function* g(){ var x = yield 1; yield x * 2 } var it = g(); it.next(); it.next(21).value"), "42");
     assert_eq!(eval("function* g(){ yield* [1, 2]; return 3 } [...g()].join()"), "1,2");
