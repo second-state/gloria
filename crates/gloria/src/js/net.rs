@@ -1,0 +1,652 @@
+//! The functions of the network for scripts: one HTTP exchange through the `Network` interface, URLs, the encodings
+//! of text, the encodings of form data, `blob:` URLs, and the cookies of the document.
+//!
+//! `net.js` makes the interfaces from these functions (`fetch`, `XMLHttpRequest`, `URL`, `Blob`, `FormData`, and the
+//! others). The algorithm of the Fetch Standard (CORS, redirects, the filter of a response) is in `net.js`. This file
+//! has no rules of its own: it moves bytes, and it calls `crate::net`.
+
+use super::{arg, core, string, R};
+use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
+use crate::navigate::{no_public_suffix, referrer_for, same_site};
+use crate::net::encoding::{self, Encoding, EncodingLookup};
+use crate::net::form::{self, Entry, EntryValue};
+use crate::net::http;
+use crate::net::mime::MimeType;
+use crate::net::url::{self, Url};
+use crate::page::Core;
+use gloria_js::{JsResult, ObjId, PropKey, Value, Vm};
+
+/// A request of a script that waits for its events.
+pub(crate) struct FetchLoad {
+    /// The URL of the request, for the cookies of the response.
+    url: String,
+    /// The request has the cookies of the page, and the page stores the cookies of the response.
+    credentials: bool,
+    data: Vec<u8>,
+}
+
+/// What a network event of a script request gives to the script.
+pub(crate) enum FetchOut {
+    Response { status: u16, headers: Vec<(String, String)>, url: String },
+    Done(Vec<u8>),
+    Error(String),
+}
+
+impl Core {
+    /// Handles a network event of a request of a script. The result is the event for the script, if there is one.
+    pub(crate) fn fetch_event(&mut self, id: RequestId, event: NetworkEvent) -> Option<FetchOut> {
+        match event {
+            NetworkEvent::Response { status, headers, url } => {
+                let load = self.fetches.get(&id)?;
+                let url = if url.is_empty() { load.url.clone() } else { url };
+                if load.credentials {
+                    self.store_cookies(&url, &headers, false);
+                }
+                Some(FetchOut::Response { status, headers, url })
+            }
+            NetworkEvent::Data(bytes) => {
+                self.fetches.get_mut(&id)?.data.extend_from_slice(&bytes);
+                None
+            }
+            NetworkEvent::Done => Some(FetchOut::Done(self.fetches.remove(&id)?.data)),
+            NetworkEvent::Error(message) => {
+                self.fetches.remove(&id)?;
+                Some(FetchOut::Error(message))
+            }
+        }
+    }
+
+    /// Stops all requests of scripts. The document goes away.
+    pub(crate) fn cancel_fetches(&mut self) {
+        for (id, _) in self.fetches.drain() {
+            self.hosts.network.cancel(id);
+        }
+        self.blobs.clear();
+    }
+
+    /// A number that is not a secret: for the boundary of a multipart body and for the name of a `blob:` URL.
+    pub(crate) fn random(&mut self) -> u32 {
+        if self.seed == 0 {
+            let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+            self.seed = time | 1;
+        }
+        // xorshift64.
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 16) as u32
+    }
+}
+
+// ---- Values ----
+
+/// The bytes of an ArrayBuffer. Each other value gives no bytes: `net.js` gives only ArrayBuffer objects.
+pub(crate) fn buffer_bytes(vm: &Vm, v: Value) -> Vec<u8> {
+    vm.array_buffer_bytes(v).unwrap_or_default()
+}
+
+pub(crate) fn new_buffer(vm: &mut Vm, bytes: &[u8]) -> R {
+    vm.new_array_buffer(bytes).map(Value::obj)
+}
+
+/// The elements of an array.
+fn list(vm: &mut Vm, v: Value) -> JsResult<Vec<Value>> {
+    let Some(o) = v.as_obj() else { return Ok(Vec::new()) };
+    let key = vm.key("length");
+    let length = vm.get(o, key, v)?;
+    let length = vm.to_number(length)?;
+    let length = if length.is_finite() && length > 0.0 { length.min(u32::MAX as f64) as u32 } else { 0 };
+    (0..length).map(|i| vm.get(o, PropKey::Index(i), v)).collect()
+}
+
+/// An array of pairs of strings.
+fn pairs(vm: &mut Vm, v: Value) -> JsResult<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for item in list(vm, v)? {
+        let pair = list(vm, item)?;
+        out.push((string(vm, arg(&pair, 0))?, string(vm, arg(&pair, 1))?));
+    }
+    Ok(out)
+}
+
+fn strings(vm: &mut Vm, items: &[&str]) -> Value {
+    let values = items.iter().map(|s| vm.str(s)).collect();
+    Value::obj(vm.new_array(values))
+}
+
+fn pair_values(vm: &mut Vm, items: &[(String, String)]) -> Value {
+    let values = items.iter().map(|(n, v)| strings(vm, &[n, v])).collect();
+    Value::obj(vm.new_array(values))
+}
+
+/// The values of an event for `hooks.netEvent` and for the result of `netWait`: the kind, then its data.
+pub(crate) fn out_values(vm: &mut Vm, out: FetchOut) -> JsResult<Vec<Value>> {
+    Ok(match out {
+        FetchOut::Response { status, headers, url } => vec![vm.str("response"), Value::num(status as f64), pair_values(vm, &headers), vm.str(&url)],
+        FetchOut::Done(bytes) => vec![vm.str("done"), new_buffer(vm, &bytes)?],
+        FetchOut::Error(message) => vec![vm.str("error"), vm.str(&message)],
+    })
+}
+
+// ---- One HTTP exchange ----
+
+/// `$.netStart(method, url, headers, body, credentials, referrer)`: starts a request and returns its id.
+/// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
+/// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL, or empty for none), and
+/// `Cookie` (if `credentials` is true). The script gets the events through `hooks.netEvent`.
+fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let method = string(vm, arg(args, 0))?;
+    let target = string(vm, arg(args, 1))?;
+    let mut headers = pairs(vm, arg(args, 2))?;
+    let body = buffer_bytes(vm, arg(args, 3));
+    let credentials = vm.to_boolean(arg(args, 4));
+    let referrer = string(vm, arg(args, 5))?;
+    let Some(c) = core(vm) else { return Ok(Value::int(0)) };
+    for (name, value) in c.common_headers("*/*") {
+        if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+            headers.push((name, value));
+        }
+    }
+    if let Ok(parsed) = Url::parse(&target, None) {
+        if !referrer.is_empty() {
+            let from = if referrer == "client" { c.url.clone() } else { referrer };
+            if let Some(value) = referrer_for(&from, &parsed) {
+                headers.push(("Referer".to_string(), value));
+            }
+        }
+        if credentials {
+            if let Some(cookie) = c.cookie_header_for(&parsed, &method) {
+                headers.push(("Cookie".to_string(), cookie));
+            }
+        }
+    }
+    let id = c.new_request_id();
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new() });
+    c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other });
+    Ok(Value::num(id.0 as f64))
+}
+
+fn net_cancel(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let id = RequestId(vm.to_number(arg(args, 0))? as u32);
+    if let Some(c) = core(vm) {
+        if c.fetches.remove(&id).is_some() {
+            c.hosts.network.cancel(id);
+        }
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.netWait(id, limit)`: waits for the end of a request, for a synchronous `XMLHttpRequest`. The function polls
+/// the network until the request is complete or `limit` milliseconds passed (0: the limit of the settings).
+/// The result is the list of the events. After the time limit the last event is `["timeout"]`.
+///
+/// The events of other requests stay in the page: `pump` handles them later.
+fn net_wait(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let id = RequestId(vm.to_number(arg(args, 0))? as u32);
+    let limit = vm.to_number(arg(args, 1))?;
+    let start = std::time::Instant::now();
+    let mut out = Vec::new();
+    let mut timed_out = false;
+    while let Some(c) = core(vm) {
+        if!c.fetches.contains_key(&id) {
+            break;
+        }
+        let limit = if limit > 0.0 { limit } else { c.settings.sync_request_limit_ms as f64 };
+        match c.hosts.network.poll_fresh() {
+            Some((got, event)) if got == id => {
+                if let Some(event) = c.fetch_event(id, event) {
+                    out.push(event);
+                }
+            }
+            Some((got, event)) => c.hosts.network.keep(got, event),
+            None if start.elapsed().as_secs_f64() * 1000.0 >= limit => {
+                c.fetches.remove(&id);
+                c.hosts.network.cancel(id);
+                timed_out = true;
+                break;
+            }
+            // The host reads its sockets in `poll`, or on another thread.
+            None => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+    let mut events = Vec::new();
+    for event in out {
+        let values = out_values(vm, event)?;
+        events.push(Value::obj(vm.new_array(values)));
+    }
+    if timed_out {
+        events.push(strings(vm, &["timeout"]));
+    }
+    Ok(Value::obj(vm.new_array(events)))
+}
+
+// ---- URLs ----
+
+fn url_parts(vm: &mut Vm, u: &Url) -> Value {
+    let parts = [u.href(), u.protocol(), u.username().to_string(), u.password().to_string(), u.host(), u.hostname(), u.port(), u.pathname(), u.search(), u.hash(), u.origin().serialize()];
+    let values = parts.iter().map(|p| vm.str(p)).collect();
+    Value::obj(vm.new_array(values))
+}
+
+/// `$.urlParse(input, base)`: the parts of a URL, or `null`. The parts are `href`, `protocol`, `username`,
+/// `password`, `host`, `hostname`, `port`, `pathname`, `search`, `hash`, and `origin`.
+fn url_parse(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let input = string(vm, arg(args, 0))?;
+    let parsed = if arg(args, 1).is_undefined() {
+        Url::parse(&input, None)
+    } else {
+        let base = string(vm, arg(args, 1))?;
+        match Url::parse(&base, None) {
+            Ok(base) => Url::parse(&input, Some(&base)),
+            Err(e) => Err(e),
+        }
+    };
+    Ok(match parsed {
+        Ok(u) => url_parts(vm, &u),
+        Err(_) => Value::NULL,
+    })
+}
+
+/// `$.urlSet(href, part, value)`: the parts of a URL after the setter of one part.
+fn url_set(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let href = string(vm, arg(args, 0))?;
+    let part = string(vm, arg(args, 1))?;
+    let value = string(vm, arg(args, 2))?;
+    let Ok(mut u) = Url::parse(&href, None) else { return Ok(Value::NULL) };
+    match part.as_str() {
+        "protocol" => u.set_protocol(&value),
+        "username" => u.set_username(&value),
+        "password" => u.set_password(&value),
+        "host" => u.set_host(&value),
+        "hostname" => u.set_hostname(&value),
+        "port" => u.set_port(&value),
+        "pathname" => u.set_pathname(&value),
+        "search" => u.set_search(&value),
+        "hash" => u.set_hash(&value),
+        _ => {}
+    }
+    Ok(url_parts(vm, &u))
+}
+
+/// `$.formDecode(text)`: the pairs of an `application/x-www-form-urlencoded` text.
+fn form_decode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let list = url::parse_urlencoded(text.as_bytes());
+    Ok(pair_values(vm, &list))
+}
+
+fn form_encode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let list = pairs(vm, arg(args, 0))?;
+    Ok(vm.str(&url::serialize_urlencoded(&list)))
+}
+
+/// `$.dataUrl(url)`: the MIME type and the bytes of a `data:` URL, or `null`.
+fn data_url(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let Some(data) = Url::parse(&text, None).ok().and_then(|u| http::process_data_url(&u)) else { return Ok(Value::NULL) };
+    let mime = vm.str(&data.mime_type.serialize());
+    let bytes = new_buffer(vm, &data.body)?;
+    Ok(Value::obj(vm.new_array(vec![mime, bytes])))
+}
+
+// ---- Text ----
+
+fn utf8_encode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    new_buffer(vm, text.as_bytes())
+}
+
+/// `$.encodingName(label)`: the name of the encoding of a label in lower case, or `null` if the page has no
+/// decoder for it.
+fn encoding_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let label = string(vm, arg(args, 0))?;
+    Ok(match encoding::encoding_for_label(&label) {
+        Some(EncodingLookup::Supported(e)) => vm.str(&e.name().to_ascii_lowercase()),
+        _ => Value::NULL,
+    })
+}
+
+/// `$.textDecode(bytes, label, fatal, ignoreBOM)`: the text of bytes. With `fatal`, bytes that are not valid UTF-8
+/// give `null`.
+fn text_decode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let bytes = buffer_bytes(vm, arg(args, 0));
+    let label = string(vm, arg(args, 1))?;
+    let (fatal, keep_bom) = (vm.to_boolean(arg(args, 2)), vm.to_boolean(arg(args, 3)));
+    let found = match encoding::encoding_for_label(&label) {
+        Some(EncodingLookup::Supported(e)) => e,
+        _ => Encoding::Utf8,
+    };
+    let bom: &[u8] = match found {
+        Encoding::Utf8 => &[0xEF, 0xBB, 0xBF],
+        Encoding::Utf16Be => &[0xFE, 0xFF],
+        Encoding::Utf16Le => &[0xFF, 0xFE],
+        Encoding::Windows1252 => &[],
+    };
+    let body = if !keep_bom && !bom.is_empty() && bytes.starts_with(bom) { &bytes[bom.len()..] } else { &bytes[..] };
+    let text = if fatal && found == Encoding::Utf8 {
+        match encoding::utf8_decode_without_bom_or_fail(body) {
+            Some(text) => text,
+            None => return Ok(Value::NULL),
+        }
+    } else {
+        encoding::decode_without_bom_handling(body, found)
+    };
+    Ok(vm.str(&text))
+}
+
+// ---- The rules of HTTP ----
+
+/// `$.http(what, a, b)`: the predicates of `crate::net::http`.
+fn http_rule(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let what = string(vm, arg(args, 0))?;
+    if matches!(what.as_str(), "nullBody" | "redirect") {
+        let status = vm.to_number(arg(args, 1))? as u16;
+        return Ok(Value::bool(if what == "nullBody" { http::is_null_body_status(status) } else { http::is_redirect_status(status) }));
+    }
+    let a = string(vm, arg(args, 1))?;
+    // A header value is a byte string: one character is one byte.
+    let bytes = |s: &str| http::isomorphic_encode(s);
+    Ok(match what.as_str() {
+        // The method in its normal form, `null` for a text that is not a method, and `false` for a forbidden method.
+        "method" => {
+            if !http::is_method(&a) {
+                Value::NULL
+            } else if http::is_forbidden_method(&a) {
+                Value::FALSE
+            } else {
+                vm.str(&http::normalize_method(&a))
+            }
+        }
+        "safelistedMethod" => Value::bool(http::is_cors_safelisted_method(&a)),
+        "headerName" => Value::bool(http::is_header_name(&a)),
+        // The value without the white space at its two ends, or `null` for a text that is not a header value.
+        "headerValue" => match bytes(&a) {
+            Some(b) => {
+                let normal = http::normalize_header_value(&b);
+                if http::is_header_value(normal) {
+                    vm.str(&http::isomorphic_decode(normal))
+                } else {
+                    Value::NULL
+                }
+            }
+            None => Value::NULL,
+        },
+        "forbiddenRequest" => {
+            let b = string(vm, arg(args, 2))?;
+            Value::bool(http::is_forbidden_request_header(&a, &b))
+        }
+        "forbiddenResponse" => Value::bool(http::is_forbidden_response_header_name(&a)),
+        "bodyHeader" => Value::bool(http::is_request_body_header_name(&a)),
+        "safelistedRequest" => {
+            let b = string(vm, arg(args, 2))?;
+            Value::bool(bytes(&b).is_some_and(|b| http::is_cors_safelisted_request_header(&a, &b)))
+        }
+        // True if a script can read this response header of a CORS response. `b` is the list of the names
+        // that the response exposes.
+        "exposed" => {
+            let exposed = pairs_or_strings(vm, arg(args, 2))?;
+            let exposed: Vec<&str> = exposed.iter().map(String::as_str).collect();
+            Value::bool(http::is_cors_safelisted_response_header_name(&a, &exposed))
+        }
+        "split" => {
+            let parts = http::split_header_value(&a);
+            let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+            strings(vm, &parts)
+        }
+        _ => Value::UNDEFINED,
+    })
+}
+
+fn pairs_or_strings(vm: &mut Vm, v: Value) -> JsResult<Vec<String>> {
+    let mut out = Vec::new();
+    for item in list(vm, v)? {
+        out.push(string(vm, item)?);
+    }
+    Ok(out)
+}
+
+/// `$.mime(text)`: `[essence, charset, serialized, kind]` of a MIME type, or `null`. `kind` is `json`, `html`,
+/// `xml`, `text`, or an empty string.
+fn mime(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let Some(m) = MimeType::parse(&text) else { return Ok(Value::NULL) };
+    let kind = if m.is_json() {
+        "json"
+    } else if m.is_html() {
+        "html"
+    } else if m.is_xml() {
+        "xml"
+    } else if m.type_() == "text" {
+        "text"
+    } else {
+        ""
+    };
+    let charset = match m.charset() {
+        Some(c) => vm.str(c),
+        None => Value::NULL,
+    };
+    let values = vec![vm.str(&m.essence()), charset, vm.str(&m.serialize()), vm.str(kind)];
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+// ---- Form data ----
+
+/// The entries of a script: `[name, text]` or `[name, fileName, type, bytes]`.
+fn entries_of(vm: &mut Vm, v: Value) -> JsResult<Vec<Entry>> {
+    let mut out = Vec::new();
+    for item in list(vm, v)? {
+        let parts = list(vm, item)?;
+        let name = string(vm, arg(&parts, 0))?;
+        if parts.len() >= 4 {
+            let (file_name, content_type) = (string(vm, parts[1])?, string(vm, parts[2])?);
+            out.push(Entry::file(&name, &file_name, &content_type, &buffer_bytes(vm, parts[3])));
+        } else {
+            out.push(Entry::text(&name, &string(vm, arg(&parts, 1))?));
+        }
+    }
+    Ok(out)
+}
+
+fn entry_values(vm: &mut Vm, entries: &[Entry]) -> R {
+    let mut out = Vec::new();
+    for entry in entries {
+        let name = vm.str(&entry.name);
+        let parts = match &entry.value {
+            EntryValue::Text(text) => vec![name, vm.str(text)],
+            EntryValue::File(file) => vec![name, vm.str(&file.name), vm.str(&file.content_type), new_buffer(vm, &file.bytes)?],
+        };
+        out.push(Value::obj(vm.new_array(parts)));
+    }
+    Ok(Value::obj(vm.new_array(out)))
+}
+
+/// `$.multipartEncode(entries)`: `[boundary, bytes]` of a `multipart/form-data` body.
+fn multipart_encode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let entries = entries_of(vm, arg(args, 0))?;
+    let boundary = match core(vm) {
+        Some(c) => form::generate_boundary(&mut || c.random()),
+        None => form::generate_boundary(&mut || 0),
+    };
+    let bytes = form::encode_multipart(&entries, &boundary);
+    let values = vec![vm.str(&boundary), new_buffer(vm, &bytes)?];
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    (from..=haystack.len() - needle.len()).find(|i| &haystack[*i..*i + needle.len()] == needle)
+}
+
+/// The value of a parameter of a `Content-Disposition` header.
+fn disposition_parameter(header: &str, name: &str) -> Option<String> {
+    for part in header.split(';').skip(1) {
+        let (key, value) = part.trim().split_once('=')?;
+        if key.trim().eq_ignore_ascii_case(name) {
+            let value = value.trim();
+            let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+            // The escapes of `crate::net::form::escape_multipart_name`.
+            return Some(value.replace("%0A", "\n").replace("%0D", "\r").replace("%22", "\""));
+        }
+    }
+    None
+}
+
+/// Reads a `multipart/form-data` body (RFC 7578). The result is `None` for a body that has no end mark.
+pub(crate) fn decode_multipart(body: &[u8], boundary: &str) -> Option<Vec<Entry>> {
+    let mark = format!("--{boundary}").into_bytes();
+    let mut entries = Vec::new();
+    let mut at = find(body, &mark, 0)? + mark.len();
+    loop {
+        if body[at..].starts_with(b"--") {
+            return Some(entries);
+        }
+        at += body[at..].iter().take_while(|b| **b == b' ' || **b == b'\t').count();
+        at += if body[at..].starts_with(b"\r\n") { 2 } else { return None };
+        let head_end = find(body, b"\r\n\r\n", at)?;
+        let head = String::from_utf8_lossy(&body[at..head_end]).into_owned();
+        let start = head_end + 4;
+        let mut end_mark = b"\r\n".to_vec();
+        end_mark.extend_from_slice(&mark);
+        let end = find(body, &end_mark, start)?;
+        let (mut name, mut file_name, mut content_type) = (None, None, String::new());
+        for line in head.split("\r\n") {
+            let Some((key, value)) = line.split_once(':') else { continue };
+            if key.trim().eq_ignore_ascii_case("content-disposition") {
+                name = disposition_parameter(value, "name");
+                file_name = disposition_parameter(value, "filename");
+            } else if key.trim().eq_ignore_ascii_case("content-type") {
+                content_type = value.trim().to_string();
+            }
+        }
+        let content = &body[start..end];
+        match (name, file_name) {
+            (Some(name), Some(file_name)) => entries.push(Entry::file(&name, &file_name, &content_type, content)),
+            (Some(name), None) => entries.push(Entry::text(&name, &String::from_utf8_lossy(content))),
+            (None, _) => return None,
+        }
+        at = end + end_mark.len();
+    }
+}
+
+/// `$.multipartDecode(bytes, boundary)`: the entries of a `multipart/form-data` body, or `null`.
+fn multipart_decode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let body = buffer_bytes(vm, arg(args, 0));
+    let boundary = string(vm, arg(args, 1))?;
+    match decode_multipart(&body, &boundary) {
+        Some(entries) => entry_values(vm, &entries),
+        None => Ok(Value::NULL),
+    }
+}
+
+/// `$.formEntries(form, submitter)`: the entry list of a form, for `new FormData(form)`.
+fn form_entries(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let form = super::this_el(vm, arg(args, 0))?;
+    let submitter = super::opt_node_arg(vm, arg(args, 1))?;
+    let entries = crate::forms::entry_list(vm, form, submitter, (0, 0));
+    entry_values(vm, &entries)
+}
+
+// ---- `blob:` URLs ----
+
+/// `$.blob(what, ...)`: `create(bytes, type)` gives a new `blob:` URL, `revoke(url)` removes it, and `get(url)`
+/// gives `[type, bytes]` or `null`.
+fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let what = string(vm, arg(args, 0))?;
+    match what.as_str() {
+        "create" => {
+            let bytes = buffer_bytes(vm, arg(args, 1));
+            let content_type = string(vm, arg(args, 2))?;
+            let Some(c) = core(vm) else { return Ok(Value::NULL) };
+            let origin = Url::parse(&c.url, None).map(|u| u.origin().serialize()).unwrap_or_else(|_| "null".to_string());
+            let id: Vec<String> = (0..4).map(|_| format!("{:08x}", c.random())).collect();
+            let target = format!("blob:{origin}/{}", id.join("-"));
+            c.blobs.insert(target.clone(), (bytes, content_type));
+            Ok(vm.str(&target))
+        }
+        "revoke" => {
+            let target = string(vm, arg(args, 1))?;
+            if let Some(c) = core(vm) {
+                c.blobs.remove(&target);
+            }
+            Ok(Value::UNDEFINED)
+        }
+        "get" => {
+            let target = string(vm, arg(args, 1))?;
+            let target = target.split('#').next().unwrap_or("").to_string();
+            let Some((bytes, content_type)) = core(vm).and_then(|c| c.blobs.get(&target).cloned()) else { return Ok(Value::NULL) };
+            let values = vec![vm.str(&content_type), new_buffer(vm, &bytes)?];
+            Ok(Value::obj(vm.new_array(values)))
+        }
+        _ => Ok(Value::UNDEFINED),
+    }
+}
+
+// ---- The document ----
+
+/// `$.env()`: `[userAgent, acceptLanguage, online]`.
+fn env(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let (agent, language, online) = core(vm).map(|c| (c.settings.user_agent.clone(), c.settings.accept_language.clone(), c.online)).unwrap_or_default();
+    let values = vec![vm.str(&agent), vm.str(&language), Value::bool(online)];
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+/// `$.cookie()`: the value of `document.cookie`. A document that is not an HTTP document has no cookies.
+fn cookie(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let text = core(vm)
+        .and_then(|c| {
+            let target = Url::parse(&c.url, None).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+            let now = c.hosts.clock.unix_time();
+            Some(c.cookies.document_cookie(&target, true, now))
+        })
+        .unwrap_or_default();
+    Ok(vm.str(&text))
+}
+
+fn set_cookie(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let value = string(vm, arg(args, 0))?;
+    if let Some(c) = core(vm) {
+        if let Some(target) = Url::parse(&c.url, None).ok().filter(|u| matches!(u.scheme(), "http" | "https")) {
+            let now = c.hosts.clock.unix_time();
+            c.cookies.set_document_cookie(&value, &target, true, now, &no_public_suffix);
+        }
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.sameSite(a, b)`: true if two URLs are of the same site.
+fn same_site_urls(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let (a, b) = (string(vm, arg(args, 0))?, string(vm, arg(args, 1))?);
+    let same = matches!((Url::parse(&a, None), Url::parse(&b, None)), (Ok(a), Ok(b)) if same_site(&a, &b));
+    Ok(Value::bool(same))
+}
+
+pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[
+        ("netStart", 6, net_start),
+        ("netCancel", 1, net_cancel),
+        ("netWait", 2, net_wait),
+        ("urlParse", 2, url_parse),
+        ("urlSet", 3, url_set),
+        ("formDecode", 1, form_decode),
+        ("formEncode", 1, form_encode),
+        ("dataUrl", 1, data_url),
+        ("utf8Encode", 1, utf8_encode),
+        ("encodingName", 1, encoding_name),
+        ("textDecode", 4, text_decode),
+        ("http", 3, http_rule),
+        ("mime", 1, mime),
+        ("multipartEncode", 1, multipart_encode),
+        ("multipartDecode", 2, multipart_decode),
+        ("formEntries", 2, form_entries),
+        ("blob", 3, blob),
+        ("env", 0, env),
+        ("cookie", 0, cookie),
+        ("setCookie", 1, set_cookie),
+        ("sameSite", 2, same_site_urls),
+    ];
+    for (name, length, func) in list {
+        vm.method(internal, name, *length, *func);
+    }
+}

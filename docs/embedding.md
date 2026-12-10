@@ -314,6 +314,8 @@ The page does not send `data:`, `about:`, and `javascript:` URLs to the host. `m
 | `Cookie` | The page, from its cookie jar. **The host must not add cookies of its own.** |
 | `Referer`, `Origin` | The page. |
 | `Content-Type` | The page, for a request with a body. |
+| `Access-Control-Request-Method`, `Access-Control-Request-Headers` | The page, on the `OPTIONS` request of a CORS preflight. |
+| Each other header | A script (`fetch`, `XMLHttpRequest`). The page removes the names that a script must not set. |
 | `Host`, `Content-Length`, `Connection`, `Accept-Encoding`, `Transfer-Encoding` | The host. |
 
 The host sends the headers of the request as they are. If the host sends `Accept-Encoding`, it decodes the body
@@ -345,6 +347,21 @@ The host has the time limits of connections. The page has no time limit of its o
 
 **TLS.** The host checks certificates. A certificate that is not valid is an `Error`. A network login page often
 has such a certificate; whether the user can continue is a decision of the host.
+
+**Requests of scripts.** `fetch`, `XMLHttpRequest`, and `navigator.sendBeacon` use the same `Network`. Such a
+request has `ResourceKind::Other`, and its method can be each HTTP method. **The page does the CORS protocol**: it
+sends the `Origin` header and the preflight, it reads the `Access-Control-*` headers of the response, and it hides
+a response that the other origin did not permit. The host does none of this: it gives each response as it is.
+The page follows the redirects of these requests also. `Page::is_loading` is true while such a request is open.
+`data:` and `blob:` URLs do not go to the host.
+
+A synchronous `XMLHttpRequest` blocks the page: the page calls `Network::poll` in a loop until the request ends.
+For this, `poll` must make progress without a return to the loop of the host (a host that fills a channel from an
+I/O thread does). The loop ends after `NavSettings::sync_request_limit_ms` (default 10000) or after the `timeout`
+of the request; the script then gets an exception. The page keeps the events of other requests for the next `pump`.
+
+`Page::set_online(bool)` sets `navigator.onLine` and sends the `online` or `offline` event to the scripts. The
+page does not stop requests while the value is false.
 
 `gloria::host::ScriptedNetwork` is a network in memory for tests and for the example. `gloria::host::NoNetwork`
 fails each request. `gloria_ref::FileNetwork` reads local files.

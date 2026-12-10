@@ -7,6 +7,7 @@
 
 pub(crate) mod collections;
 pub(crate) mod events;
+pub(crate) mod net;
 pub(crate) mod node;
 pub(crate) mod window;
 
@@ -20,6 +21,9 @@ use std::collections::HashMap;
 pub(crate) type R = JsResult<Value>;
 
 const PRELUDE: &str = include_str!("prelude.js");
+/// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
+/// that Rust calls, and the values that the prelude shares.
+const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js"))];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
 const INTERFACES: &[(&str, &str)] = &[
@@ -352,6 +356,7 @@ pub fn install(vm: &mut Vm) {
     events::install_internal(vm, internal);
     collections::install_internal(vm, internal);
     window::install_internal(vm, internal);
+    net::install_internal(vm, internal);
     // The native functions that the prelude calls at its start need the state of the bindings.
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, observing: false, names: (u64::MAX, Vec::new()) }));
     let hooks = match vm.eval_source(PRELUDE, false).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
@@ -363,4 +368,13 @@ pub fn install(vm: &mut Vm) {
     };
     vm.root(Value::obj(hooks));
     js_mut(vm).hooks = hooks;
+    let key = vm.key("shared");
+    let shared = vm.get(hooks, key, Value::obj(hooks)).unwrap_or(Value::UNDEFINED);
+    for (name, source) in PARTS {
+        let result = vm.eval_source(source, false).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
+        if let Err(e) = result {
+            let (error, message) = vm.error_info(e);
+            panic!("{name} failed: {error:?}: {message}");
+        }
+    }
 }
