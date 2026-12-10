@@ -770,11 +770,31 @@ Implemented:
 - `window`: timers, `requestAnimationFrame`, `queueMicrotask`, `console`, `alert`, `confirm`, `prompt`, `location`,
   `history` (`length`, `go`, `back`, `forward`), `navigator`, `performance.now`, `atob`, `btoa`, `structuredClone`.
 - `document.write` while the parser runs a script, `document.currentScript`, `document.readyState`, `activeElement`.
+- The network interfaces (`js/net.js`, `js/net.rs`; the tests are `tests/dom_url.rs`, `tests/net_fetch.rs`,
+  `tests/net_fetch_rules.rs`, `tests/net_xhr.rs`):
+  - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`,
+    `URL.createObjectURL`.
+  - `fetch`, `Request`, `Response`, `Headers`, the body functions (`text`, `json`, `arrayBuffer`, `bytes`, `blob`,
+    `formData`), an `AbortSignal`, the redirect modes, the credentials modes with the cookie jar of the page,
+    `Referer` and `Origin`, `data:` and `blob:` URLs.
+  - The CORS protocol of the Fetch Standard: the CORS check, the preflight, the exposed response headers, the
+    opaque response of the mode `no-cors`, and the `null` origin after a redirect across two origins.
+  - `XMLHttpRequest`: asynchronous and synchronous, the events, `timeout`, `withCredentials`, `upload` (the
+    events only), and the response types `text`, `json`, `arraybuffer`, `blob`.
+  - `navigator.sendBeacon`, `onLine`, `language`, `languages`, `cookieEnabled`; `document.cookie`.
+  A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
 
 Not implemented:
 
-- `fetch`, `XMLHttpRequest`, `WebSocket`, `URL`, `URLSearchParams`, `FormData`, `Blob`, `localStorage`, `sessionStorage`,
-  `document.cookie`, `history.pushState`, `postMessage`, workers, Shadow DOM, custom elements, `Range`, `Selection`,
+- In the network interfaces: `ReadableStream` (`response.body` is `null`, and a body comes complete, not in
+  parts); the HTTP cache (`cache` is stored and not used); `integrity`; `keepalive` after the document goes away;
+  the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
+  policies other than the default and `no-referrer`; `XMLHttpRequest.responseXML` and the response type
+  `document` (the value is `null`); `statusText` of a network response (the host interface has no status text);
+  progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
+  (`gbk`, `shift_jis`, and the others give a RangeError).
+- `WebSocket`, `localStorage`, `sessionStorage`,
+  `history.pushState`, `postMessage`, workers, Shadow DOM, custom elements, `Range`, `Selection`,
   `TreeWalker`, `IntersectionObserver`, `ResizeObserver`, `CSSStyleSheet`, canvas, and `contenteditable`.
 - `document.write` adds its text after the current script: the script does not see the new nodes before it ends.
 - A script of a document that the page parses now reads `history.length` without the entry of that document.

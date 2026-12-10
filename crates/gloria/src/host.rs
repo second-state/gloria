@@ -311,6 +311,7 @@ impl ScriptedResponse {
 struct Scripted {
     responses: Vec<(String, String, ScriptedResponse)>,
     requests: Vec<Request>,
+    held: Vec<(String, String)>,
     events: std::collections::VecDeque<(RequestId, NetworkEvent)>,
 }
 
@@ -332,6 +333,11 @@ impl ScriptedNetwork {
         inner.responses.push((method.to_ascii_uppercase(), url.to_string(), response));
     }
 
+    /// Makes the network give no event for a method and a URL: the request stays open. A test of a time limit uses it.
+    pub fn hold(&self, method: &str, url: &str) {
+        self.0.borrow_mut().held.push((method.to_ascii_uppercase(), url.to_string()));
+    }
+
     /// The requests that the page started, in order.
     pub fn requests(&self) -> Vec<Request> {
         self.0.borrow().requests.clone()
@@ -348,7 +354,9 @@ impl Network for ScriptedNetwork {
         let mut inner = self.0.borrow_mut();
         let url = request.url.split('#').next().unwrap_or("").to_string();
         let found = inner.responses.iter().find(|(m, u, _)| *m == request.method && *u == url).map(|(_, _, r)| r.clone());
+        let held = inner.held.iter().any(|(m, u)| *m == request.method && *u == url);
         match found {
+            _ if held => {}
             Some(ScriptedResponse { error: Some(message), .. }) => inner.events.push_back((id, NetworkEvent::Error(message))),
             Some(response) => {
                 inner.events.push_back((id, NetworkEvent::Response { status: response.status, headers: response.headers, url: response.url.unwrap_or_else(|| request.url.clone()) }));
