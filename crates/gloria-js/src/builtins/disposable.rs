@@ -85,7 +85,7 @@ fn pending_this(vm: &mut Vm, this: Value, is_async: bool) -> JsResult<ObjId> {
 }
 
 /// GetMethod. `undefined` when the property is `undefined` or `null`.
-fn get_method(vm: &mut Vm, v: Value, key: PropKey) -> JsResult<Value> {
+pub(crate) fn get_method(vm: &mut Vm, v: Value, key: PropKey) -> JsResult<Value> {
     let m = vm.get_v(v, key)?;
     if m.is_nullish() {
         return Ok(Value::UNDEFINED);
@@ -121,7 +121,7 @@ fn suppressed_error_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<
 }
 
 /// Add the error `e` to the errors until now. A second error suppresses the first one.
-fn add_error(vm: &mut Vm, prev: Option<Value>, e: Value) -> Value {
+pub(crate) fn add_error(vm: &mut Vm, prev: Option<Value>, e: Value) -> Value {
     match prev {
         Some(p) => new_suppressed_error(vm, e, p),
         None => e,

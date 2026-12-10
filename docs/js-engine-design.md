@@ -104,6 +104,8 @@ The bytecode is **register-based**, not stack-based.
   - A global `var` or function is a property of the global object. A top-level `let` or `const` is in the global declaration table.
 - Call: the callee, `this`, and the arguments are in consecutive registers. The frame of the callee starts at the arguments. The arguments are not copied.
 - A call does not recurse into the interpreter. The interpreter is one loop. A call from JavaScript to JavaScript only pushes a frame. Only a native function that calls JavaScript enters the loop again.
+- Tail calls: in strict code, a call of a closure whose result the next instruction returns replaces the frame of the caller.
+  The interpreter finds this at the call. The frame must have no handler, and must not be a generator or a `new` call.
 - Exceptions: `try` pushes a handler on entry and pops it on exit. A throw unwinds to the nearest handler.
 - `finally`: the compiler copies the finalizer to each exit of the `try` block.
 
@@ -136,6 +138,10 @@ Cost: the compiler must allocate registers, and the instructions are wider.
     A hidden variable in a box holds each object. Thus closures and eval code get it as an upvalue.
   - A name that the compiler does not find before the lookup crosses a dynamic scope uses a slow path: `WithHas` or `DynHas` for each object, in order, then `DynGet` or `DynSet`, or the static location.
   - A sloppy function with simple parameters has a mapped arguments object. Its parameters are in boxes. The object refers to the boxes.
+- `using` and `await using`: a scope with such declarations has an array of resources in a register.
+  `UsingAdd` adds the value and its dispose method. The compiler treats the scope as a `try` with a finalizer:
+  each exit runs `DisposeStep`. `DisposeStep` calls the methods, last first, and makes a `SuppressedError` from a second error.
+  It stops when a method needs an await. The await is bytecode, then `DisposeStep` runs again.
 - Modules: all top-level bindings of a module are in boxes. The body of a module is a function. It gets the boxes as upvalues.
   An import of a name is an upvalue that points at the box of the module that declares the name. Thus an import is a live binding.
   A module namespace object holds the box of each export.

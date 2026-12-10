@@ -1,13 +1,13 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 14:26 UTC
+- Date: 2026-12-10 14:30 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
 |---|---:|---:|---:|
 | annexB/built-ins | 239 | 241 | 99.2% |
-| annexB/language | 836 | 845 | 98.9% |
+| annexB/language | 845 | 845 | 100.0% |
 | built-ins/AbstractModuleSource | 8 | 8 | 100.0% |
 | built-ins/AggregateError | 25 | 25 | 100.0% |
 | built-ins/Array | 3088 | 3089 | 100.0% |
@@ -77,28 +77,28 @@
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
 | language/comments | 52 | 52 | 100.0% |
-| language/computed-property-names | 44 | 48 | 91.7% |
+| language/computed-property-names | 48 | 48 | 100.0% |
 | language/destructuring | 18 | 19 | 94.7% |
 | language/directive-prologue | 62 | 62 | 100.0% |
 | language/eval-code | 347 | 347 | 100.0% |
 | language/export | 3 | 3 | 100.0% |
-| language/expressions | 11129 | 11240 | 99.0% |
+| language/expressions | 11229 | 11240 | 99.9% |
 | language/function-code | 217 | 217 | 100.0% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
 | language/global-code | 42 | 42 | 100.0% |
 | language/identifier-resolution | 13 | 14 | 92.9% |
 | language/identifiers | 268 | 268 | 100.0% |
-| language/import | 118 | 129 | 91.5% |
+| language/import | 124 | 129 | 96.1% |
 | language/keywords | 25 | 25 | 100.0% |
 | language/line-terminators | 41 | 41 | 100.0% |
 | language/literals | 532 | 536 | 99.3% |
 | language/module-code | 599 | 599 | 100.0% |
 | language/punctuators | 11 | 11 | 100.0% |
 | language/reserved-words | 27 | 27 | 100.0% |
-| language/rest-parameters | 20 | 21 | 95.2% |
+| language/rest-parameters | 21 | 21 | 100.0% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 80 | 80 | 100.0% |
-| language/statements | 9147 | 9452 | 96.8% |
+| language/statements | 9435 | 9452 | 99.8% |
 | language/types | 113 | 113 | 100.0% |
 | language/white-space | 67 | 67 | 100.0% |
-| **Total** | **48151** | **49083** | **98.1%** |
+| **Total** | **48559** | **49083** | **98.9%** |

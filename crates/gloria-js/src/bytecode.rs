@@ -72,8 +72,9 @@ pub enum Instr {
     DeclEvalVar { obj: Reg, name: Atom },
     /// Set the binding `name` in the scope object `obj` directly. Create it if it does not exist.
     SetEvalVar { obj: Reg, name: Atom, src: Reg },
-    /// The checks of EvalDeclarationInstantiation for the global scope. `kind`: 0 is "a global `let` has this name" (SyntaxError),
-    /// 1 is CanDeclareGlobalFunction and 2 is CanDeclareGlobalVar (TypeError).
+    /// The checks of EvalDeclarationInstantiation and GlobalDeclarationInstantiation for the global scope.
+    /// `kind`: 0 is "a global `let` has this name" (SyntaxError), 1 is CanDeclareGlobalFunction and 2 is CanDeclareGlobalVar
+    /// (TypeError), 3 is "a `let` of a script: a global `let` or a property that is not configurable has this name" (SyntaxError).
     EvalGlobalCheck { name: Atom, kind: u8 },
     /// Eval code declares a global `var`: the property is configurable.
     DeclEvalGlobalVar { name: Atom },
@@ -110,6 +111,9 @@ pub enum Instr {
     ToPropertyKey { dst: Reg, src: Reg },
     /// If `src` is `undefined` or `null`, throw TypeError.
     RequireCoercible { src: Reg },
+    /// Before `obj[key]` is read and then written: if `key` is an object, convert it to a property key.
+    /// If `obj` is `undefined` or `null`, throw TypeError before the conversion.
+    KeyOnce { obj: Reg, key: Reg },
 
     // Jumps.
     Jmp { target: u32 },
@@ -145,8 +149,11 @@ pub enum Instr {
     CopyRest { dst: Reg, src: Reg, excluded: Reg },
     DeleteNamed { dst: Reg, obj: Reg, name: Atom },
     DeleteIndexed { dst: Reg, obj: Reg, key: Reg },
-    GetSuper { dst: Reg, key: Reg, this: Reg },
-    SetSuper { key: Reg, this: Reg, src: Reg },
+    /// `dst` = the prototype of the home object of the function (the base of `super.x`).
+    SuperBase { dst: Reg },
+    /// `super[key]` with the base from `SuperBase`. The instruction converts `key` to a property key.
+    GetSuper { dst: Reg, base: Reg, key: Reg, this: Reg },
+    SetSuper { base: Reg, key: Reg, this: Reg, src: Reg },
 
     // Calls. `base` is the called function. `base+1` is `this`. `argc` arguments follow.
     Call { dst: Reg, base: Reg, argc: u16 },
@@ -242,6 +249,12 @@ pub enum Instr {
     ImportCall { dst: Reg, spec: Reg, has_options: bool, phase: crate::ast::ImportPhase, referrer: Atom },
     /// `import.meta` of the module with the name `module`.
     ImportMeta { dst: Reg, module: Atom },
+    /// A `using` declaration: add the value `src` to the array of resources `stack`. With `is_await`, the declaration is `await using`.
+    UsingAdd { stack: Reg, src: Reg, is_await: bool },
+    /// DisposeResources. `base` is the array of resources, `base+1` the error in flight (or a hole), `base+2` the flags,
+    /// `base+3` the error of the last await (or a hole). Dispose resources until one needs an await: then `val` gets the
+    /// value to await, and the next instruction runs. When no resource remains: throw the error, or jump to `done`.
+    DisposeStep { base: Reg, val: Reg, done: u32 },
     /// Template object: the two arrays `cooked` and `raw`. It is created only once for each site and stored in `templates[idx]` of the function.
     GetTemplate { dst: Reg, cooked: Reg, raw: Reg, idx: u32 },
 }

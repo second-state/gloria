@@ -202,6 +202,28 @@ pub struct Vm {
     cross_construct: (usize, u16),
 }
 
+/// The kinds of a resource of a `using` declaration: `using`, `await using` with an async method, and
+/// `await using` with only a sync method.
+const USING_SYNC: i32 = 0;
+const USING_ASYNC: i32 = 1;
+const USING_SYNC_AS_ASYNC: i32 = 2;
+/// The flags of `DisposeStep`: an await is necessary, and an await occurred.
+const DISPOSE_NEEDS_AWAIT: i32 = 1;
+const DISPOSE_HAS_AWAITED: i32 = 2;
+
+enum DisposeNext {
+    /// Await this value, then continue.
+    Await(Value),
+    Done,
+    Throw(Value),
+}
+
+struct DisposeResult {
+    err: Value,
+    flags: i32,
+    next: DisposeNext,
+}
+
 impl Vm {
     pub fn new() -> Vm {
         let mut heap = Heap::new();
@@ -497,6 +519,38 @@ impl Vm {
         self.stack[base + filled..base + nregs].fill(Value::UNDEFINED);
         self.frames.push(Frame { proto, func: Some(func), upvalues, base, pc: 0, ret_dst, this, new_target, args, is_entry, is_construct, gen: None });
         Ok(())
+    }
+
+    /// A call of the closure `callee` in strict code, at the instruction before `pc`. If the call is in tail position,
+    /// replace the frame `fi` (the top frame) with the frame of the callee, and return `Some`. If not, change nothing.
+    ///
+    /// The call is in tail position if the next instruction returns its result `dst`, and the frame has nothing to do
+    /// at the return: no handler, no generator, no result of `new`. On `Some(Err)`, the frame `fi` does not exist.
+    #[allow(clippy::too_many_arguments)]
+    fn tail_call(&mut self, fi: usize, pc: usize, dst: Reg, callee: ObjId, this: Value, abs: usize, argc: usize) -> Option<JsResult<()>> {
+        let f = &self.frames[fi];
+        // The result can go through forward jumps (the end of `a ? f() : g()`).
+        let mut at = pc;
+        for _ in 0..4 {
+            match f.proto.code[at] {
+                Instr::Return { src } if src == dst => break,
+                Instr::Jmp { target } if target as usize > at => at = target as usize,
+                _ => return None,
+            }
+        }
+        if !matches!(f.proto.code[at], Instr::Return { .. }) || f.is_construct || f.gen.is_some() || f.proto.is_generator || f.proto.is_async {
+            return None;
+        }
+        if self.handlers.last().is_some_and(|h| h.frame >= fi) {
+            return None;
+        }
+        // A class constructor throws. The error belongs to the frame of the caller.
+        if matches!(&self.heap.obj(callee).kind, ObjectKind::Closure(c) if c.proto.is_class_ctor) {
+            return None;
+        }
+        let f = self.frames.pop().unwrap();
+        self.stack.copy_within(abs..abs + argc, f.base);
+        Some(self.push_frame(callee, this, Value::UNDEFINED, f.base, argc, f.ret_dst, f.is_entry, false))
     }
 
     fn call_native(&mut self, func: NativeFn, this: Value, args: &[Value], new_target: Value) -> JsResult<Value> {
@@ -1278,6 +1332,15 @@ impl Vm {
                         let k = tri!(self.to_key(reg!(src)));
                         reg!(dst) = self.heap.key_to_value(k);
                     }
+                    Instr::KeyOnce { obj, key } => {
+                        if reg!(key).is_object() {
+                            if reg!(obj).is_nullish() {
+                                throw!(self.make_error(ErrorType::Type, "Cannot read properties of undefined or null"));
+                            }
+                            let k = tri!(self.to_key(reg!(key)));
+                            reg!(key) = self.heap.key_to_value(k);
+                        }
+                    }
                     Instr::RequireCoercible { src } => {
                         if reg!(src).is_nullish() {
                             throw!(self.make_error(ErrorType::Type, "Cannot destructure 'undefined' or 'null'"));
@@ -1424,7 +1487,10 @@ impl Vm {
                         } else {
                             d.set = Some(f);
                         }
-                        tri!(self.define_own(o, k, &d));
+                        // A static accessor of a class with the name `prototype` cannot replace the property.
+                        if !tri!(self.define_own(o, k, &d)) {
+                            throw!(self.make_error(ErrorType::Type, "Cannot define property"));
+                        }
                     }
                     Instr::SetFuncName { func, key } => {
                         let (f, k) = (reg!(func), reg!(key));
@@ -1468,23 +1534,20 @@ impl Vm {
                         let k = tri!(self.to_key(k));
                         reg!(dst) = Value::bool(tri!(self.delete_v(o, k, proto.strict)));
                     }
-                    Instr::GetSuper { dst, key, this } => {
-                        let (k, t) = (reg!(key), reg!(this));
-                        let k = tri!(self.to_key(k));
-                        let home = tri!(self.super_base(fi));
-                        reg!(dst) = match home.as_obj() {
-                            Some(h) => tri!(self.get(h, k, t)),
-                            None => throw!(self.make_error(ErrorType::Type, "Cannot read properties of null")),
-                        };
+                    Instr::SuperBase { dst } => {
+                        reg!(dst) = tri!(self.super_base(fi));
                     }
-                    Instr::SetSuper { key, this, src } => {
-                        let (k, t, v) = (reg!(key), reg!(this), reg!(src));
+                    Instr::GetSuper { dst, base: b, key, this } => {
+                        let (home, k, t) = (reg!(b), reg!(key), reg!(this));
+                        let Some(h) = home.as_obj() else { throw!(self.make_error(ErrorType::Type, "Cannot read properties of null")) };
                         let k = tri!(self.to_key(k));
-                        let home = tri!(self.super_base(fi));
-                        let ok = match home.as_obj() {
-                            Some(h) => tri!(self.set(h, k, v, t)),
-                            None => throw!(self.make_error(ErrorType::Type, "Cannot set properties of null")),
-                        };
+                        reg!(dst) = tri!(self.get(h, k, t));
+                    }
+                    Instr::SetSuper { base: b, key, this, src } => {
+                        let (home, k, t, v) = (reg!(b), reg!(key), reg!(this), reg!(src));
+                        let Some(h) = home.as_obj() else { throw!(self.make_error(ErrorType::Type, "Cannot set properties of null")) };
+                        let k = tri!(self.to_key(k));
+                        let ok = tri!(self.set(h, k, v, t));
                         if !ok && proto.strict {
                             throw!(self.make_error(ErrorType::Type, "Cannot assign to read only property"));
                         }
@@ -1503,6 +1566,14 @@ impl Vm {
                             (o, &ob.kind, ob.realm == realm_id)
                         }) {
                             Some((o, ObjectKind::Closure(_), true)) => {
+                                if proto.strict {
+                                    if let Some(r) = self.tail_call(fi, pc, dst, o, this, abs, argc) {
+                                        match r.or_else(|e| self.handle_throw(e, entry)) {
+                                            Ok(()) => continue 'outer,
+                                            Err(v) => return Err(v),
+                                        }
+                                    }
+                                }
                                 self.frames[fi].pc = pc;
                                 tri!(self.push_frame(o, this, Value::UNDEFINED, abs, argc, base + dst as usize, false, false));
                                 continue 'outer;
@@ -1575,6 +1646,15 @@ impl Vm {
                     Instr::DirectEval { dst, base: b, argc, idx } => {
                         let (callee, this) = (reg!(b), reg!(b + 1));
                         let abs = base + b as usize + 2;
+                        // A closure is not the built-in `eval`: this is an ordinary call.
+                        if let (true, Some((o, ObjectKind::Closure(_)))) = (proto.strict, callee.as_obj().map(|o| (o, &self.heap.obj(o).kind))) {
+                            if let Some(r) = self.tail_call(fi, pc, dst, o, this, abs, argc as usize) {
+                                match r.or_else(|e| self.handle_throw(e, entry)) {
+                                    Ok(()) => continue 'outer,
+                                    Err(v) => return Err(v),
+                                }
+                            }
+                        }
                         let args = self.stack[abs..abs + argc as usize].to_vec();
                         reg!(dst) = tri!(self.direct_eval_call(fi, idx, callee, this, &args));
                     }
@@ -1880,6 +1960,22 @@ impl Vm {
                             tri!(r);
                         }
                     }
+                    Instr::UsingAdd { stack, src, is_await } => {
+                        let (st, v) = (reg!(stack), reg!(src));
+                        tri!(self.using_add(st, v, is_await));
+                    }
+                    Instr::DisposeStep { base: b, val, done } => {
+                        let (st, err, flags, rej) = (reg!(b), reg!(b + 1), reg!(b + 2), reg!(b + 3));
+                        let r = self.dispose_step(st, err, flags.as_int().unwrap_or(0), rej);
+                        reg!(b + 1) = r.err;
+                        reg!(b + 2) = Value::int(r.flags);
+                        reg!(b + 3) = Value::EMPTY;
+                        match r.next {
+                            DisposeNext::Await(v) => reg!(val) = v,
+                            DisposeNext::Done => pc = done as usize,
+                            DisposeNext::Throw(e) => throw!(e),
+                        }
+                    }
                     Instr::GetTemplate { dst, cooked, raw, idx } => {
                         let key = (proto.id, idx);
                         reg!(dst) = match self.templates.get(&key) {
@@ -1900,6 +1996,100 @@ impl Vm {
     }
 
     // ---- Helpers for instructions ----
+
+    /// AddDisposableResource for a `using` declaration. `stack` is the array of resources.
+    /// One resource is three elements: the value, the dispose method, and the kind (a `USING_*` constant).
+    fn using_add(&mut self, stack: Value, v: Value, is_await: bool) -> JsResult<()> {
+        use crate::builtins::disposable::get_method;
+        let (method, kind) = if v.is_nullish() {
+            if !is_await {
+                return Ok(());
+            }
+            (Value::UNDEFINED, USING_ASYNC)
+        } else if !v.is_object() {
+            return self.type_err("The value of a using declaration must be an object, null, or undefined");
+        } else {
+            let dispose = PropKey::Symbol(self.realm.sym_dispose);
+            let mut found = (Value::UNDEFINED, USING_SYNC);
+            if is_await {
+                found = (get_method(self, v, PropKey::Symbol(self.realm.sym_async_dispose))?, USING_ASYNC);
+                if found.0.is_undefined() {
+                    found = (get_method(self, v, dispose)?, USING_SYNC_AS_ASYNC);
+                }
+            } else {
+                found.0 = get_method(self, v, dispose)?;
+            }
+            if found.0.is_undefined() {
+                return self.type_err("The value of a using declaration has no dispose method");
+            }
+            found
+        };
+        if let Some(ObjectKind::Array(d)) = stack.as_obj().map(|o| &mut self.heap.obj_mut(o).kind) {
+            d.elems.extend([v, method, Value::int(kind)]);
+            d.length = d.elems.len() as u32;
+        }
+        Ok(())
+    }
+
+    /// DisposeResources for the `using` declarations of a scope. Dispose resources, last first, until one needs an await.
+    /// `err` is the error in flight, or a hole. `rej` is the error of the last await, or a hole.
+    fn dispose_step(&mut self, stack: Value, err: Value, mut flags: i32, rej: Value) -> DisposeResult {
+        use crate::builtins::disposable::add_error;
+        let mut err = (!err.is_empty()).then_some(err);
+        if !rej.is_empty() {
+            err = Some(add_error(self, err, rej));
+        }
+        let hole = |e: Option<Value>| e.unwrap_or(Value::EMPTY);
+        loop {
+            let pending = flags & DISPOSE_NEEDS_AWAIT != 0 && flags & DISPOSE_HAS_AWAITED == 0;
+            let top = match stack.as_obj().map(|o| &self.heap.obj(o).kind) {
+                Some(ObjectKind::Array(d)) if d.elems.len() >= 3 => {
+                    let n = d.elems.len();
+                    Some((d.elems[n - 3], d.elems[n - 2], d.elems[n - 1].as_int().unwrap_or(USING_SYNC)))
+                }
+                _ => None,
+            };
+            // An `await using` of `null` or `undefined` needs one await, before the next sync resource or at the end.
+            if pending && top.is_none_or(|t| t.2 == USING_SYNC) {
+                flags &= !DISPOSE_NEEDS_AWAIT;
+                return DisposeResult { err: hole(err), flags, next: DisposeNext::Await(Value::UNDEFINED) };
+            }
+            let Some((value, method, kind)) = top else {
+                return match err {
+                    Some(e) => DisposeResult { err: e, flags, next: DisposeNext::Throw(e) },
+                    None => DisposeResult { err: Value::EMPTY, flags, next: DisposeNext::Done },
+                };
+            };
+            if let Some(ObjectKind::Array(d)) = stack.as_obj().map(|o| &mut self.heap.obj_mut(o).kind) {
+                d.elems.truncate(d.elems.len() - 3);
+                d.length = d.elems.len() as u32;
+            }
+            if method.is_undefined() {
+                flags |= DISPOSE_NEEDS_AWAIT;
+                continue;
+            }
+            match self.call(method, value, &[]) {
+                Ok(v) if kind == USING_SYNC => {
+                    let _ = v;
+                }
+                Ok(v) => {
+                    flags |= DISPOSE_HAS_AWAITED;
+                    // The result of a sync method is not awaited. Only the await occurs.
+                    let v = if kind == USING_ASYNC { v } else { Value::UNDEFINED };
+                    return DisposeResult { err: hole(err), flags, next: DisposeNext::Await(v) };
+                }
+                Err(e) if self.fatal.is_some() => return DisposeResult { err: hole(err), flags, next: DisposeNext::Throw(e) },
+                Err(e) => {
+                    err = Some(add_error(self, err, e));
+                    if kind == USING_SYNC_AS_ASYNC {
+                        // The error of a sync method becomes a rejected promise. Thus the await occurs.
+                        flags |= DISPOSE_HAS_AWAITED;
+                        return DisposeResult { err: hole(err), flags, next: DisposeNext::Await(Value::UNDEFINED) };
+                    }
+                }
+            }
+        }
+    }
 
     pub fn new_array(&mut self, elems: Vec<Value>) -> ObjId {
         let length = elems.len() as u32;
@@ -2000,6 +2190,8 @@ impl Vm {
         let Some(o) = this.as_obj() else { return Ok(()) };
         for pair in list.chunks(3) {
             let kind = pair[0].as_int().unwrap_or(0);
+            // The flag 8: the value is an anonymous function that gets the name of the key.
+            let (kind, late_name) = (kind & 7, kind & 8 != 0);
             if kind >= 2 {
                 self.define_private(this, pair[1], pair[2], (kind - 1) as u8)?;
                 continue;
@@ -2010,6 +2202,9 @@ impl Vm {
                 continue;
             }
             let key = self.to_key(pair[1])?;
+            if late_name {
+                self.set_function_name(v, key, "")?;
+            }
             let d = PropDesc { value: Some(v), writable: Some(true), enumerable: Some(true), configurable: Some(true), ..Default::default() };
             if !self.define_own(o, key, &d)? {
                 return self.type_err("Cannot define class field");
@@ -2255,8 +2450,9 @@ impl Vm {
     /// The checks of EvalDeclarationInstantiation for the global scope. See `Instr::EvalGlobalCheck`.
     fn eval_global_check(&mut self, name: Atom, kind: u8) -> JsResult<()> {
         let g = self.realm.global;
-        if kind == 0 {
-            if self.global_lex.contains_key(&name) {
+        if kind == 0 || kind == 3 {
+            let restricted = kind == 3 && matches!(self.get_own_prop(g, PropKey::Atom(name)), Some(p) if p.flags() & CONFIGURABLE == 0);
+            if self.global_lex.contains_key(&name) || restricted {
                 let n = self.heap.atom_to_rust(name);
                 return self.throw(ErrorType::Syntax, &format!("Identifier '{n}' has already been declared"));
             }
@@ -2273,7 +2469,7 @@ impl Vm {
         };
         if !ok {
             let n = self.heap.atom_to_rust(name);
-            return self.type_err(&format!("Cannot declare global '{n}' in eval code"));
+            return self.type_err(&format!("Cannot declare global '{n}'"));
         }
         Ok(())
     }

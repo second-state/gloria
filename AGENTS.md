@@ -49,13 +49,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 
 2026-12-10. The numbers are from `docs/test262-summary.md`.
 
-- Test262: 48151 of 49083 tests pass (98.1 %). `intl402` and `staging` are not included.
+- Test262: 48559 of 49083 tests pass (98.9 %). `intl402` and `staging` are not included.
 - Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
-  `with`, direct `eval`, mapped arguments objects, modules, `import()`.
+  `with`, direct `eval`, mapped arguments objects, modules, `import()`, `using`, `await using`. `using` and `await using` declarations.
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
-- In work on branches (one agent each): `using` declarations; built-in gaps; `$262.agent` and `Atomics.wait`.
+- In work on branches (one agent each): built-in gaps; `$262.agent` and `Atomics.wait`.
 - Temporal has only the `iso8601` calendar, `UTC`, and fixed offsets. A named time zone gives `Unsupported`:
   the engine has no time zone database. `Temporal.Now` reads the system clock directly; it must become a host interface.
 - More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.

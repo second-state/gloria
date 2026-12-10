@@ -854,7 +854,7 @@ fn assignment_targets() {
     ] {
         bad(src);
     }
-    // In sloppy mode, a call as an assignment target is a runtime error. The parser reports it as unsupported now.
+    // In sloppy mode, a call as an assignment target is a runtime error.
     for src in [
         "f() = 1",
         "f() += 1",
@@ -863,7 +863,7 @@ fn assignment_targets() {
         "for (f() in a) ;",
         "for (f() of a) ;",
     ] {
-        unsupported(src);
+        ok(src);
         bad(&format!("'use strict'; {src}"));
     }
     sloppy_only("eval = 1");
@@ -1620,7 +1620,6 @@ fn statements() {
         "try {} catch (a = 1) {}",
         "try {} catch (e) { let e }",
         "try {} catch ([e]) { var e }",
-        "try {} catch (e) { for (var e of a) ; }",
         "try {} catch ([a, a]) {}",
         "try {} catch (e) { function e() {} }",
         "try {} catch ({e}) { var e }",
@@ -1718,7 +1717,7 @@ fn statements() {
         "let a; { let a }",
         "try {} catch (e) { var e }",
         "try {} catch (e) { { let e } }",
-        "try {} catch (e) { for (var e in a) ; for (var e;;) ; }",
+        "try {} catch (e) { for (var e in a) ; for (var e;;) ; for (var e of a) ; }",
         "for (let a;;) { let a }",
         "for (let a of b) { let a }",
         "function f(a) { var a }",
@@ -1761,11 +1760,28 @@ fn not_done_yet() {
     assert!(parse_module("import source from 'm'").is_ok());
     assert!(parse_module("import source, { b } from 'm'").is_ok());
     assert!(matches!(parse_module("import source { a } from 'm'"), Err(ParseError::Syntax { .. })));
-    unsupported("using a = b");
-    unsupported("{ using a = b, c = d }");
-    unsupported("async function f() { await using a = b }");
-    unsupported("for (using a of b) ;");
-    unsupported("async function f() { for (await using a of b) ; }");
+    unsupported("@a class C {}");
+}
+
+#[test]
+fn using_declarations() {
+    ok("{ using a = b, c = d }");
+    ok("function f() { using a = b }");
+    ok("async function f() { await using a = b }");
+    ok("for (using a of b) ; for (using a = b;;) ; for (using of = b;;) ;");
+    ok("async function f() { for (await using a of b) ; for (await using of of b) ; }");
+    ok("class C { static { using a = b } }");
+    assert!(parse_module("using a = b; await using c = d").is_ok());
+    bad("using a = b");
+    bad("{ using a }");
+    bad("{ using {a} = b }");
+    bad("{ using a = b, {c} = d }");
+    bad("{ using let = b }");
+    bad("{ using a = b; var a }");
+    bad("for (using a in b) ;");
+    bad("switch (a) { case 0: using b = c }");
+    bad("if (a) using b = c");
+    bad("function f() { await using a = b }");
     ok("using; using = 1; using\na; using.a; using(a); for (using of a) ; for (using in a) ; for (using;;) ; using in a; using instanceof a");
     ok("async function f() { await using; await using\na; }");
 }

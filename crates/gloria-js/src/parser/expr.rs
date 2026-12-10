@@ -537,9 +537,8 @@ impl<'a> Parser<'a> {
                 Ok(())
             }
             Expr::Member { .. } | Expr::SuperMember(_) => Ok(()),
-            Expr::Call { .. } if allow_call && !self.f.strict => self.unsupported(
-                "a call expression as an assignment target in sloppy mode (a runtime error)",
-            ),
+            // Annex B: a call as an assignment target is a ReferenceError at run time, not an early error.
+            Expr::Call { .. } if allow_call && !self.f.strict => Ok(()),
             _ => self.err(pos, "invalid assignment target"),
         }
     }
