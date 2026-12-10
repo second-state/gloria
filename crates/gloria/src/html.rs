@@ -1,6 +1,6 @@
 //! HTML parsing. html5ever calls a `TreeSink`. The sink makes nodes through the DOM tree API.
 
-use crate::dom::{Attr, Dom, NodeId, NodeKind, QuirksMode};
+use crate::dom::{Attr, Dom, DomTree, NodeId, NodeKind, QuirksMode};
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName};
@@ -193,7 +193,7 @@ pub fn parse_document(text: &str, dom: &mut Dom) {
 
 /// Parses HTML text into a new `Dom`.
 pub fn parse(text: &str) -> Dom {
-    let mut dom = Dom::new();
+    let mut dom = crate::dom::new_dom();
     parse_document(text, &mut dom);
     dom
 }

@@ -1,6 +1,6 @@
 //! The box tree: the boxes that the elements and the text nodes of the DOM tree make.
 
-use crate::dom::{Dom, ElementState, NodeId, NodeKind, Pseudo};
+use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo};
 use crate::paint::ImageId;
 use crate::style::*;
 use std::rc::Rc;
@@ -453,7 +453,8 @@ impl Builder<'_> {
             }
             "input" => {
                 let ty = dom.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
-                let value = dom.attr(node, "value").unwrap_or("");
+                let value = dom.control_value(node);
+                let value = value.as_str();
                 match ty.as_str() {
                     "hidden" => None,
                     "checkbox" | "radio" => replaced(Replaced::Check {
@@ -492,7 +493,7 @@ impl Builder<'_> {
                 }
             }
             "textarea" => {
-                let text = dom.text_content(node);
+                let text = dom.control_value(node);
                 let text = text.strip_prefix('\n').unwrap_or(&text);
                 let control =
                     Control::TextArea { cols: self.attr_u32(node, "cols", 20), rows: self.attr_u32(node, "rows", 2) };
@@ -513,7 +514,7 @@ impl Builder<'_> {
                             Some(l) => l.to_string(),
                             None => dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" "),
                         };
-                        if selected.is_none() && dom.has_attr(n, "selected") {
+                        if selected.is_none() && dom.selected(n) {
                             selected = Some(options.len());
                         }
                         options.push(label);

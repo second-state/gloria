@@ -641,6 +641,7 @@ impl<'a> LayoutCx<'a> {
 
 /// Sets the layout slot of each node from the fragment tree.
 pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
+    use crate::dom::DomTree;
     for n in dom.descendants(dom.document()) {
         dom.set_layout_rect(n, None);
     }

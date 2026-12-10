@@ -1,6 +1,6 @@
 //! The glue between the `selectors` crate and the DOM tree API.
 
-use crate::dom::{Dom, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
+use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use cssparser::{CowRcStr, ParseError, SourceLocation, ToCss};
 use html5ever::{LocalName, Namespace};
 use precomputed_hash::PrecomputedHash;
@@ -378,7 +378,7 @@ impl<'a> selectors::Element for El<'a> {
             }
             PseudoClass::Checked => {
                 (self.name_is(&["input"]) && state.contains(ElementState::CHECKED))
-                    || (self.name_is(&["option"]) && attr("selected"))
+                    || (self.name_is(&["option"]) && self.dom.selected(self.id))
             }
             PseudoClass::Disabled => self.disabled(),
             PseudoClass::Enabled => self.is_form_control() && !self.disabled(),

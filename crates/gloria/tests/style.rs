@@ -4,7 +4,7 @@ use gloria::css::cascade::{Origin, Stylist};
 use gloria::css::sheet::{parse_stylesheet, Device};
 use gloria::css::ua::UA_CSS;
 use gloria::css::values::LP;
-use gloria::dom::{Dom, NodeId};
+use gloria::dom::{Dom, DomTree, NodeId};
 use gloria::geom::Color;
 use gloria::style::*;
 use std::rc::Rc;

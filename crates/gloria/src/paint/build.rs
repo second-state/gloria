@@ -2,7 +2,7 @@
 
 use super::{BorderStyle, DisplayItem, DisplayList, LinearGradient};
 use crate::css::values::CssColor;
-use crate::dom::{Dom, NodeId};
+use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
 use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use crate::layout::tree::ImageInfo;

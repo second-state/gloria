@@ -52,66 +52,123 @@ All layout numbers are `f32` CSS pixels. The device pixel ratio is applied only 
 
 ## 3. The DOM tree API
 
-`dom::Dom` owns the nodes of one document. A node handle is `NodeId` (a `u32` index, `Copy`).
-Style, layout, selector matching, and paint use only these functions:
+A node of the DOM tree is a host object in the heap of the engine (design.md, section 5: there is only one GC).
+The node is the JavaScript object: there is no wrapper and no table from nodes to objects.
+
+**The shape.** The engine owns the heap. Thus the DOM tree has no owner of its own:
+
+- `dom::Dom` is a name for `gloria_js::Vm`. The VM has the heap and one value of host state (`dom::DomState`:
+  the document, the version, the number of live nodes).
+- The DOM tree API is the trait `dom::DomTree`. Only `Vm` implements it. All functions are provided functions of the
+  trait. A caller imports the trait and writes `dom.parent(n)`.
+- `Page` owns the `Engine`. `Page::dom()` gives `&Dom`. A native function of the bindings gets `&mut Vm` from the
+  engine and calls the same functions. Style and layout get `&Dom` or `&mut Dom`, as before.
+- `dom::install(&mut Vm)` puts the state and an empty document into a VM. `dom::new_dom()` makes a VM for a test.
+- A new document gets a new engine. Thus the nodes and the global object of the old document go away together.
+
+Rejected: a view `Dom<'a>` that borrows the VM. A read-only user (`Page::dom(&self)`, the hit test) and a user that
+changes the tree need two view types, and each native function must make a view first.
+A limit of the trait: an inherent function of `Vm` with the same name as a function of the trait wins. The compiler
+reports this as an error at the call, because the types of the arguments are different.
+
+A node handle is `NodeId`: the index of the object in the heap (a `u32`, `Copy`). `NodeId::value()` gives the
+JavaScript value. `NodeId::from_value(vm, v)` gives the handle if the value is a node.
+
+Style, layout, selector matching, paint, and the bindings use only these functions:
 
 ```rust
-impl Dom {
-    pub fn document(&self) -> NodeId;
-    pub fn kind(&self, n: NodeId) -> NodeKind;              // Document, Doctype, Element, Text, Comment, Fragment
-    pub fn parent(&self, n: NodeId) -> Option<NodeId>;
-    pub fn first_child(&self, n: NodeId) -> Option<NodeId>;
-    pub fn last_child(&self, n: NodeId) -> Option<NodeId>;
-    pub fn prev_sibling(&self, n: NodeId) -> Option<NodeId>;
-    pub fn next_sibling(&self, n: NodeId) -> Option<NodeId>;
-    pub fn children(&self, n: NodeId) -> Children<'_>;      // an iterator
-    pub fn element(&self, n: NodeId) -> Option<&ElementData>;  // name: QualName, id, classes, attrs
-    pub fn local_name(&self, n: NodeId) -> Option<&LocalName>;
-    pub fn attr(&self, n: NodeId, name: &str) -> Option<&str>;
-    pub fn text(&self, n: NodeId) -> Option<&str>;
-    pub fn text_content(&self, n: NodeId) -> String;
-    pub fn state(&self, n: NodeId) -> ElementState;         // hover, active, focus, checked, disabled
-    pub fn style(&self, n: NodeId) -> Option<&Rc<ComputedStyle>>;   // the style slot
-    pub fn layout_rect(&self, n: NodeId) -> Option<Rect>;           // the layout slot: the border box in page coordinates
+pub trait DomTree {
+    fn document(&self) -> NodeId;
+    fn version(&self) -> u64;                               // grows with each change
+    fn live_nodes(&self) -> usize;                          // the nodes that the GC did not collect
+    fn kind(&self, n: NodeId) -> NodeKind;                  // Document, Doctype, Element, Text, Comment, Fragment
+    fn parent(&self, n: NodeId) -> Option<NodeId>;
+    fn first_child(&self, n: NodeId) -> Option<NodeId>;
+    fn last_child(&self, n: NodeId) -> Option<NodeId>;
+    fn prev_sibling(&self, n: NodeId) -> Option<NodeId>;
+    fn next_sibling(&self, n: NodeId) -> Option<NodeId>;
+    fn children(&self, n: NodeId) -> Children<'_>;          // an iterator
+    fn descendants(&self, n: NodeId) -> Vec<NodeId>;        // tree order
+    fn owner_document(&self, n: NodeId) -> Option<NodeId>;
+    fn is_connected(&self, n: NodeId) -> bool;
+    fn element(&self, n: NodeId) -> Option<&ElementData>;   // name: QualName, id, classes, attrs
+    fn local_name(&self, n: NodeId) -> Option<&LocalName>;
+    fn attr(&self, n: NodeId, name: &str) -> Option<&str>;
+    fn text(&self, n: NodeId) -> Option<&str>;
+    fn text_content(&self, n: NodeId) -> String;
+    fn state(&self, n: NodeId) -> ElementState;             // hover, active, focus, checked, disabled
+    fn style(&self, n: NodeId) -> Option<&Rc<ComputedStyle>>;   // the style slot
+    fn layout_rect(&self, n: NodeId) -> Option<Rect>;           // the layout slot: the border box in page coordinates
+    fn scroll_offset(&self, n: NodeId) -> Point;
+
+    // The state of form controls. Text editing and the `value` and `checked` properties of scripts use the same state.
+    fn control_value(&self, n: NodeId) -> String;           // the value that was set, or the default value
+    fn set_control_value(&mut self, n: NodeId, value: &str);
+    fn control_dirty(&self, n: NodeId) -> bool;
+    fn reset_control(&mut self, n: NodeId);
+    fn checked(&self, n: NodeId) -> bool;
+    fn set_checked(&mut self, n: NodeId, on: bool);         // a radio button takes the checkedness from its group
+    fn selected(&self, n: NodeId) -> bool;                  // an `option`
+    fn set_selected(&mut self, n: NodeId, on: bool);
+    fn form_owner(&self, n: NodeId) -> Option<NodeId>;
 
     // Changes.
-    pub fn create_element(&mut self, name: QualName, attrs: Vec<Attr>) -> NodeId;
-    pub fn create_text(&mut self, text: &str) -> NodeId;
-    pub fn create_comment(&mut self, text: &str) -> NodeId;
-    pub fn append_child(&mut self, parent: NodeId, child: NodeId);
-    pub fn insert_before(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>);
-    pub fn remove(&mut self, n: NodeId);
-    pub fn set_attr(&mut self, n: NodeId, name: &str, value: &str);
-    pub fn set_state(&mut self, n: NodeId, state: ElementState, on: bool);
-    pub fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>);
-    pub fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>);
+    fn create_element(&mut self, name: QualName, attrs: Vec<Attr>) -> NodeId;
+    fn create_text(&mut self, text: &str) -> NodeId;
+    fn create_comment(&mut self, text: &str) -> NodeId;
+    fn create_fragment(&mut self) -> NodeId;
+    fn clone_node(&mut self, n: NodeId, deep: bool) -> NodeId;
+    fn append_child(&mut self, parent: NodeId, child: NodeId);
+    fn insert_before(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>);
+    fn remove(&mut self, n: NodeId);
+    fn set_text(&mut self, n: NodeId, text: &str);
+    fn set_attr(&mut self, n: NodeId, name: &str, value: &str);
+    fn remove_attr(&mut self, n: NodeId, name: &str) -> bool;
+    fn set_state(&mut self, n: NodeId, state: ElementState, on: bool);
+    fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>);
+    fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>);
 }
 ```
 
-Rules:
+These functions do no checks of the DOM Standard (a cycle, a wrong kind of child). The bindings do the checks
+before they call a function.
 
-- No code outside `dom` reads the fields of a node. The fields are private.
-- A `NodeId` stays valid while the document lives. In this round a removed node is not freed.
-- The box tree and the fragment tree hold `NodeId` values, not references to nodes.
+### The node in the heap
 
-### The move into the JavaScript heap
+- The host data of a node is `dom::Node`. Its fields are private. No code outside `dom` reads them.
+- `Node::trace` reports the parent, the first child, the last child, the two siblings, the owner document, the content
+  of a `template`, the callbacks of the event listeners, and the objects that the bindings keep for the node
+  (`JsData::slots`: `classList`, `style`, `childNodes`). A document also reports the elements with the hover, the
+  active state, and the focus, the current script, and the nodes that the paused HTML parser holds.
+- Thus the GC keeps a full tree alive when a script holds one node of it. It collects a removed tree that no script
+  holds, also when a listener of a node refers back to the node.
+- The document is a root of the GC: `install` makes a handle for it. The handle lives as long as the VM.
+- The style slot and the layout slot are fields of the node data. They hold no values of the engine, so `trace` skips them.
+- `Node` has a `Drop` that decreases the number of live nodes. `DomTree::live_nodes` gives the number. The tests of
+  the GC read it.
+- An event target that is not a node (the window, an `AbortSignal`) has the host data `dom::Target`.
 
-In this round the storage is a `Vec<Node>` in `Dom`. In the next round a node is a host object in the heap of the engine.
-The plan:
+### Rules for a `NodeId` in Rust
 
-1. `NodeId` becomes the index of the object in the heap. It stays a `Copy` 32-bit value.
-2. `Dom` stops owning a `Vec<Node>`. Each function of the API gets the node data from the heap
-   (`heap.host::<Node>(id)`). The signatures above stay the same, apart from the access to the heap that `Dom` holds.
-3. The node data implements `HostObject::trace`. It reports the parent, the first child, the last child, the two siblings,
-   and the event listeners. Thus the GC keeps a tree alive when a script holds one node of it,
-   and collects a removed tree that no script holds.
-4. The document is a GC root while the page shows it.
-5. The style slot and the layout slot stay as fields of the node data. They hold no values of the engine, so `trace` skips them.
-6. The box tree and the fragment tree are made again after each change. They hold a `NodeId` only between a style pass and the
-   paint that follows. A GC between these two points cannot free a node that the tree holds, because the document is a root
-   and the box tree only holds nodes that are in the document.
+- A `NodeId` is valid while the GC can reach the node. A node in the document is reachable.
+- A collection can run only when the page calls the engine (a script, a listener, a job). Code that holds a `NodeId`
+  in a Rust variable during such a call must know that the node is reachable: it is in the document, or a field
+  that `trace` reports refers to it. A native function is the exception: the engine keeps all values that are
+  older than the call (js-engine-design.md, section 2).
+- The box tree and the fragment tree hold `NodeId` values. They are valid for the version of the tree that the layout
+  read. The page makes them again before it uses them after a change.
 
-Style and layout call only the API. Thus they do not change in this move.
+### The cost
+
+The read of a node is an index into the object area, a test of the object kind, and a checked downcast of the
+host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -p gloria-ref --example layout_time`
+(style, layout, and the display list of one full page, mean of 200 rounds, Apple M-series):
+
+| Page | `Vec<Node>` | Nodes in the heap |
+|---|---|---|
+| `article.html` | 462 us | 521 us |
+| `chinese.html` | 351 us | 394 us |
+| `login.html` | 396 us | 437 us |
 
 ## 4. HTML parsing
 

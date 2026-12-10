@@ -4,7 +4,7 @@ use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv
 use super::select::{Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, Device, Stylesheet};
 use super::values::Ctx;
-use crate::dom::{Dom, NodeId, NodeKind, Pseudo, QuirksMode};
+use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
 use selectors::parser::Selector;
 use std::collections::HashMap;

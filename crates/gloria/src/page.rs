@@ -3,7 +3,7 @@
 use crate::css::cascade::{Origin, Stylist};
 use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
-use crate::dom::{Dom, ElementState, NodeId, QuirksMode};
+use crate::dom::{Dom, DomTree, ElementState, NodeId, QuirksMode};
 use crate::geom::{Point, Rect, Size};
 use crate::host::{Clock, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
 use crate::layout::fragment::{self, Fragment};
@@ -129,7 +129,7 @@ const MAX_IMPORT_DEPTH: u32 = 8;
 pub struct Page {
     hosts: Hosts,
     viewport: Viewport,
-    dom: Dom,
+    engine: gloria_js::Engine,
     url: String,
     base_url: String,
     title: String,
@@ -169,12 +169,19 @@ impl Resources for PageResources<'_> {
     }
 }
 
+/// Makes an engine that has an empty document.
+fn new_engine() -> gloria_js::Engine {
+    let mut engine = gloria_js::Engine::new();
+    crate::dom::install(engine.vm());
+    engine
+}
+
 impl Page {
     pub fn new(hosts: Hosts, viewport: Viewport) -> Page {
         Page {
             hosts,
             viewport,
-            dom: Dom::new(),
+            engine: new_engine(),
             url: String::new(),
             base_url: String::new(),
             title: String::new(),
@@ -223,8 +230,8 @@ impl Page {
     /// Parses a document now. The style sheets and the images load in `pump`.
     pub fn load_html(&mut self, html: &str, base_url: &str) {
         self.cancel_loads();
-        self.dom = Dom::new();
-        crate::html::parse_document(html, &mut self.dom);
+        self.engine = new_engine();
+        crate::html::parse_document(html, self.engine.vm());
         self.url = base_url.to_string();
         self.base_url = base_url.to_string();
         self.title.clear();
@@ -239,48 +246,48 @@ impl Page {
         self.focus = None;
         self.fragment = None;
 
-        let nodes: Vec<NodeId> = self.dom.descendants(self.dom.document());
+        let nodes: Vec<NodeId> = self.engine.vm_ref().descendants(self.engine.vm_ref().document());
         // The first `base` element with an `href` gives the base URL.
         for &n in &nodes {
-            if self.dom.is_html(n, "base") {
-                if let Some(href) = self.dom.attr(n, "href") {
+            if self.engine.vm_ref().is_html(n, "base") {
+                if let Some(href) = self.engine.vm_ref().attr(n, "href") {
                     self.base_url = url::resolve(base_url, href);
                     break;
                 }
             }
         }
-        let quirk = self.dom.quirks_mode() == QuirksMode::Quirks;
+        let quirk = self.engine.vm_ref().quirks_mode() == QuirksMode::Quirks;
         for &n in &nodes {
-            if self.dom.is_html(n, "title") && self.title.is_empty() {
-                self.title = self.dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" ");
-            } else if self.dom.is_html(n, "style") {
+            if self.engine.vm_ref().is_html(n, "title") && self.title.is_empty() {
+                self.title = self.engine.vm_ref().text_content(n).split_whitespace().collect::<Vec<_>>().join(" ");
+            } else if self.engine.vm_ref().is_html(n, "style") {
                 let media = self.media_of(n);
                 let slot = self.new_slot(None);
-                let css = self.dom.text_content(n);
+                let css = self.engine.vm_ref().text_content(n);
                 let base = self.base_url.clone();
                 self.install_sheet(slot, &css, &base, media, 0, quirk);
-            } else if self.dom.is_html(n, "link") {
-                let rel = self.dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
+            } else if self.engine.vm_ref().is_html(n, "link") {
+                let rel = self.engine.vm_ref().attr(n, "rel").unwrap_or("").to_ascii_lowercase();
                 let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet")
                     && !rel.split_ascii_whitespace().any(|t| t == "alternate");
-                let Some(href) = self.dom.attr(n, "href").filter(|h| is_sheet && !h.is_empty()) else { continue };
+                let Some(href) = self.engine.vm_ref().attr(n, "href").filter(|h| is_sheet && !h.is_empty()) else { continue };
                 let target = url::resolve(&self.base_url, href);
                 let media = self.media_of(n);
                 let slot = self.new_slot(None);
                 self.load_sheet(slot, &target, media, 0);
-            } else if self.dom.is_html(n, "img") || (self.dom.is_html(n, "input") && self.dom.attr(n, "type") == Some("image")) {
-                if let Some(src) = self.dom.attr(n, "src").filter(|s| !s.is_empty()) {
+            } else if self.engine.vm_ref().is_html(n, "img") || (self.engine.vm_ref().is_html(n, "input") && self.engine.vm_ref().attr(n, "type") == Some("image")) {
+                if let Some(src) = self.engine.vm_ref().attr(n, "src").filter(|s| !s.is_empty()) {
                     let target = url::resolve(&self.base_url, src);
                     self.load_image(&target);
                 }
             }
         }
-        self.seen_version = self.dom.version();
+        self.seen_version = self.engine.vm_ref().version();
         self.style_dirty = true;
     }
 
     fn media_of(&self, n: NodeId) -> Vec<Rc<MediaList>> {
-        match self.dom.attr(n, "media") {
+        match self.engine.vm_ref().attr(n, "media") {
             Some(m) if !m.trim().is_empty() => vec![Rc::new(MediaList::parse_str(m))],
             _ => Vec::new(),
         }
@@ -299,7 +306,7 @@ impl Page {
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32) {
         if let Some((_, bytes)) = url::decode_data_url(target) {
             let css = String::from_utf8_lossy(&bytes).into_owned();
-            let quirk = self.dom.quirks_mode() == QuirksMode::Quirks;
+            let quirk = self.engine.vm_ref().quirks_mode() == QuirksMode::Quirks;
             self.install_sheet(slot, &css, "", media, depth, quirk);
         } else {
             self.request(target, ResourceKind::StyleSheet, Pending::Sheet { slot, media, depth });
@@ -362,7 +369,7 @@ impl Page {
             Pending::Sheet { slot, media, depth } => {
                 if ok {
                     let css = String::from_utf8_lossy(&load.data).into_owned();
-                    let quirk = self.dom.quirks_mode() == QuirksMode::Quirks;
+                    let quirk = self.engine.vm_ref().quirks_mode() == QuirksMode::Quirks;
                     self.install_sheet(slot, &css, &load.url, media, depth, quirk);
                 }
             }
@@ -430,8 +437,8 @@ impl Page {
 
     /// Runs the stages that are not current. Returns true if the display list changed.
     fn update(&mut self) -> bool {
-        if self.dom.version() != self.seen_version {
-            self.seen_version = self.dom.version();
+        if self.engine.vm_ref().version() != self.seen_version {
+            self.seen_version = self.engine.vm_ref().version();
             self.style_dirty = true;
         }
         if self.style_dirty {
@@ -443,7 +450,7 @@ impl Page {
             };
             let mut stylist = Stylist::new(device);
             stylist.add(Origin::UserAgent, self.ua_sheet.clone());
-            if self.dom.quirks_mode() == QuirksMode::Quirks {
+            if self.engine.vm_ref().quirks_mode() == QuirksMode::Quirks {
                 stylist.add(Origin::UserAgent, Rc::new(parse_stylesheet(QUIRKS_CSS, true)));
             }
             let mut sheets = Vec::new();
@@ -453,11 +460,11 @@ impl Page {
             for sheet in sheets {
                 stylist.add(Origin::Author, sheet);
             }
-            stylist.style_document(&mut self.dom);
+            stylist.style_document(self.engine.vm());
             // The background images of the computed styles.
             let mut wanted = Vec::new();
-            for n in self.dom.descendants(self.dom.document()) {
-                if let Some(BgImage::Url(u)) = self.dom.style(n).map(|s| &s.background_image) {
+            for n in self.engine.vm_ref().descendants(self.engine.vm_ref().document()) {
+                if let Some(BgImage::Url(u)) = self.engine.vm_ref().style(n).map(|s| &s.background_image) {
                     wanted.push(url::resolve(&self.base_url, u));
                 }
             }
@@ -470,10 +477,10 @@ impl Page {
             self.layout_dirty = false;
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls };
             let size = Size::new(self.viewport.width, self.viewport.height);
-            self.fragment = tree::build(&self.dom, &resources)
+            self.fragment = tree::build(self.engine.vm_ref(), &resources)
                 .map(|root| crate::layout::layout_document(&root, self.hosts.text.as_mut(), size));
             if let Some(f) = &self.fragment {
-                crate::layout::store_rects(&mut self.dom, f);
+                crate::layout::store_rects(self.engine.vm(), f);
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 let o = f.overflow();
                 self.content = Size::new(o.right().max(size.width), o.bottom().max(size.height));
@@ -496,7 +503,7 @@ impl Page {
                     };
                     let image_size = |id: ImageId| images.get(id.0 as usize).map(|i| (i.width, i.height));
                     let input = PaintInput {
-                        dom: &self.dom,
+                        dom: self.engine.vm_ref(),
                         background: &background,
                         image_size: &image_size,
                         scroll: self.scroll,
@@ -575,13 +582,13 @@ impl Page {
     }
 
     pub fn dom(&self) -> &Dom {
-        &self.dom
+        self.engine.vm_ref()
     }
 
     /// The layout tree as text, for tests.
     pub fn dump_layout(&self) -> String {
         match &self.fragment {
-            Some(f) => fragment::dump(f, &self.dom),
+            Some(f) => fragment::dump(f, self.engine.vm_ref()),
             None => String::new(),
         }
     }
@@ -644,27 +651,27 @@ impl Page {
     /// The cursor for a point of the viewport. `cursor: auto` gives the cursor of a link, of a text field, or the default.
     pub fn cursor_at(&self, x: f32, y: f32) -> Cursor {
         let Some(mut n) = self.hit_test(x, y) else { return Cursor::Default };
-        if !self.dom.is_element(n) {
-            match self.dom.parent_element(n) {
+        if !self.engine.vm_ref().is_element(n) {
+            match self.engine.vm_ref().parent_element(n) {
                 Some(p) => n = p,
                 None => return Cursor::Default,
             }
         }
-        match self.dom.style(n).map(|s| s.cursor) {
+        match self.engine.vm_ref().style(n).map(|s| s.cursor) {
             Some(Cursor::Auto) | None => {}
             Some(c) => return c,
         }
         let mut cur = Some(n);
         while let Some(e) = cur {
-            if self.dom.is_html(e, "a") && self.dom.has_attr(e, "href") {
+            if self.engine.vm_ref().is_html(e, "a") && self.engine.vm_ref().has_attr(e, "href") {
                 return Cursor::Pointer;
             }
-            cur = self.dom.parent_element(e);
+            cur = self.engine.vm_ref().parent_element(e);
         }
-        let text_field = self.dom.is_html(n, "textarea")
-            || (self.dom.is_html(n, "input")
+        let text_field = self.engine.vm_ref().is_html(n, "textarea")
+            || (self.engine.vm_ref().is_html(n, "input")
                 && !matches!(
-                    self.dom.attr(n, "type").unwrap_or("text"),
+                    self.engine.vm_ref().attr(n, "type").unwrap_or("text"),
                     "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file" | "range" | "color" | "hidden"
                 ));
         if text_field {
@@ -677,18 +684,18 @@ impl Page {
     /// The element at a point, or the parent element of the text at the point.
     fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
         let n = self.hit_test(x, y)?;
-        if self.dom.is_element(n) {
+        if self.engine.vm_ref().is_element(n) {
             Some(n)
         } else {
-            self.dom.parent_element(n)
+            self.engine.vm_ref().parent_element(n)
         }
     }
 
     fn set_chain(&mut self, from: Option<NodeId>, state: ElementState, on: bool) {
         let mut cur = from;
         while let Some(n) = cur {
-            self.dom.set_state(n, state, on);
-            cur = self.dom.parent_element(n);
+            self.engine.vm().set_state(n, state, on);
+            cur = self.engine.vm_ref().parent_element(n);
         }
     }
 
@@ -701,33 +708,16 @@ impl Page {
     }
 
     fn click(&mut self, target: NodeId) {
-        if !self.dom.is_html(target, "input") || self.dom.state(target).contains(ElementState::DISABLED) {
+        if !self.engine.vm_ref().is_html(target, "input") || self.engine.vm_ref().state(target).contains(ElementState::DISABLED) {
             return;
         }
-        match self.dom.attr(target, "type") {
+        let dom = self.engine.vm();
+        match dom.attr(target, "type") {
             Some("checkbox") => {
-                let on = self.dom.state(target).contains(ElementState::CHECKED);
-                self.dom.set_state(target, ElementState::CHECKED, !on);
+                let on = dom.checked(target);
+                dom.set_checked(target, !on);
             }
-            Some("radio") => {
-                // The other radio buttons with the same name in the document become unchecked.
-                if let Some(name) = self.dom.attr(target, "name").map(str::to_string) {
-                    let others: Vec<NodeId> = self
-                        .dom
-                        .descendants(self.dom.document())
-                        .into_iter()
-                        .filter(|n| {
-                            self.dom.is_html(*n, "input")
-                                && self.dom.attr(*n, "type") == Some("radio")
-                                && self.dom.attr(*n, "name") == Some(name.as_str())
-                        })
-                        .collect();
-                    for n in others {
-                        self.dom.set_state(n, ElementState::CHECKED, false);
-                    }
-                }
-                self.dom.set_state(target, ElementState::CHECKED, true);
-            }
+            Some("radio") => dom.set_checked(target, true),
             _ => {}
         }
     }
@@ -767,10 +757,10 @@ impl Page {
                 self.active = to;
                 if self.focus != to {
                     if let Some(old) = self.focus {
-                        self.dom.set_state(old, ElementState::FOCUS, false);
+                        self.engine.vm().set_state(old, ElementState::FOCUS, false);
                     }
                     if let Some(new) = to {
-                        self.dom.set_state(new, ElementState::FOCUS, true);
+                        self.engine.vm().set_state(new, ElementState::FOCUS, true);
                     }
                     self.focus = to;
                 }

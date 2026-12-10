@@ -1,17 +1,41 @@
 //! The DOM tree API and its storage.
 //!
-//! Style, layout, selector matching, and paint use only the functions of `Dom`. The fields of a node are private.
-//! Thus the storage can move into the heap of the engine and these users do not change
-//! (see docs/browser-design.md, section 3).
+//! A node is a host object in the heap of the engine (docs/browser-design.md, section 3). `Dom` is the VM of the
+//! engine: the engine owns the heap, so the DOM tree has no owner of its own. The functions of the DOM tree API are
+//! the trait `DomTree`. Style, layout, selector matching, paint, and the bindings use only these functions.
+//! The fields of a node are private.
 
-use crate::geom::Rect;
+use crate::geom::{Point, Rect};
 use crate::style::ComputedStyle;
+use gloria_js::{HostHooks, HostObject, ObjId, Tracer, Value, Vm};
 use html5ever::{LocalName, QualName};
+use std::cell::Cell;
 use std::rc::Rc;
 
-/// The handle of a node. It stays valid while the document lives.
+/// The heap that holds the nodes of one document. It is the VM of the engine with the state of `install`.
+pub type Dom = Vm;
+
+/// The handle of a node: the index of its object in the heap. A handle is valid while the GC can reach the node.
+/// A node in the document is reachable, because the document is a root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
+
+impl NodeId {
+    /// The JavaScript value of the node. The node is the object: there is no wrapper.
+    pub fn value(self) -> Value {
+        Value::obj(ObjId(self.0))
+    }
+
+    /// The node of a JavaScript value, if the value is a node.
+    pub fn from_value(vm: &Vm, v: Value) -> Option<NodeId> {
+        vm.host_data::<Node>(v)?;
+        Some(NodeId(v.as_obj()?.0))
+    }
+}
+
+fn opt_value(n: Option<NodeId>) -> Value {
+    n.map_or(Value::NULL, NodeId::value)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -20,7 +44,7 @@ pub enum NodeKind {
     Element,
     Text,
     Comment,
-    /// The content of a `<template>` element.
+    /// A `DocumentFragment`, or the content of a `<template>` element.
     Fragment,
 }
 
@@ -67,6 +91,14 @@ pub struct ElementData {
     classes: Vec<String>,
     state: ElementState,
     template_contents: Option<NodeId>,
+    /// The value of a text control after a change by the user or by a script. `None` means: the default value.
+    value: Option<String>,
+    /// The checkedness changed after the element was made. Then the `checked` attribute does not set it.
+    checked_dirty: bool,
+    /// The selectedness of an `option` after a change. `None` means: the `selected` attribute.
+    selected: Option<bool>,
+    /// The scroll offset of a scroll container.
+    scroll: Point,
 }
 
 impl ElementData {
@@ -77,61 +109,251 @@ impl ElementData {
         &self.classes
     }
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs
-            .iter()
-            .find(|a| a.name.ns.is_empty() && &*a.name.local == name)
-            .map(|a| a.value.as_str())
+        self.attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == name).map(|a| a.value.as_str())
+    }
+    pub fn is_html(&self, name: &str) -> bool {
+        self.name.ns == html5ever::ns!(html) && &*self.name.local == name
     }
     fn refresh(&mut self) {
         self.id = self.attr("id").map(str::to_string);
-        self.classes = self
-            .attr("class")
-            .map(|c| c.split_ascii_whitespace().map(str::to_string).collect())
-            .unwrap_or_default();
+        self.classes = self.attr("class").map(|c| c.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default();
+        let disabled = self.attr("disabled").is_some();
+        self.state.0 = (self.state.0 & !ElementState::DISABLED.0) | if disabled { ElementState::DISABLED.0 } else { 0 };
+        if !self.checked_dirty {
+            let checked = self.attr("checked").is_some();
+            self.state.0 = (self.state.0 & !ElementState::CHECKED.0) | if checked { ElementState::CHECKED.0 } else { 0 };
+        }
     }
 }
 
+/// The states of `document.readyState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadyState {
+    Loading,
+    Interactive,
+    Complete,
+}
+
+/// The data of a document node.
+pub struct DocumentData {
+    quirks: QuirksMode,
+    pub ready_state: ReadyState,
+    /// The elements that have the hover chain, the active chain, and the focus.
+    pub hover: Option<NodeId>,
+    pub active: Option<NodeId>,
+    pub focus: Option<NodeId>,
+    /// The `script` element that runs now.
+    pub current_script: Option<NodeId>,
+    /// The nodes that the HTML parser holds while it is paused for a script. They are roots until the parse ends.
+    pub parser_nodes: Vec<NodeId>,
+}
+
 enum NodeData {
-    Document,
-    Doctype {
-        name: String,
-        public_id: String,
-        system_id: String,
-    },
+    Document(Box<DocumentData>),
+    Doctype { name: String, public_id: String, system_id: String },
     Element(Box<ElementData>),
     Text(String),
     Comment(String),
     Fragment,
 }
 
-struct Node {
+/// One listener of an event target.
+#[derive(Clone)]
+pub struct Listener {
+    /// The type of the event.
+    pub kind: Rc<str>,
+    /// The callback: a function, or an object with `handleEvent`. For an event handler (`onclick`), it is the
+    /// function, or `undefined` while the source text of the attribute is not compiled.
+    pub callback: Value,
+    pub capture: bool,
+    pub once: bool,
+    pub passive: bool,
+    /// The listener is the event handler of the target (`onclick`), not a listener of `addEventListener`.
+    pub handler: bool,
+    /// The listener was removed. A dispatch that copied the list reads this flag before each call.
+    pub removed: Rc<Cell<bool>>,
+}
+
+/// The data of an event target that scripts use: its listeners, and the objects that the bindings keep for it
+/// (`classList`, `style`, `childNodes`: one object for each node).
+#[derive(Default)]
+pub struct JsData {
+    pub listeners: Vec<Listener>,
+    pub slots: Vec<Value>,
+}
+
+impl JsData {
+    fn trace(&self, tracer: &mut Tracer) {
+        for l in &self.listeners {
+            tracer.mark(l.callback);
+        }
+        for s in &self.slots {
+            tracer.mark(*s);
+        }
+    }
+}
+
+/// The host data of a node.
+pub struct Node {
     parent: Option<NodeId>,
     first_child: Option<NodeId>,
     last_child: Option<NodeId>,
     prev: Option<NodeId>,
     next: Option<NodeId>,
+    /// The owner document. It is `None` for the document.
+    document: Option<NodeId>,
     data: NodeData,
     style: Option<Rc<ComputedStyle>>,
     pseudo_styles: [Option<Rc<ComputedStyle>>; 2],
     layout_rect: Option<Rect>,
+    js: Option<Box<JsData>>,
+    live: Rc<Cell<usize>>,
 }
 
-/// One document.
-pub struct Dom {
-    nodes: Vec<Node>,
-    quirks: QuirksMode,
-    /// A number that grows with each change to the tree, to an attribute, or to a state.
-    version: u64,
-}
+impl HostObject for Node {
+    fn trace(&self, tracer: &mut Tracer) {
+        for link in [self.parent, self.first_child, self.last_child, self.prev, self.next, self.document].into_iter().flatten() {
+            tracer.mark(link.value());
+        }
+        match &self.data {
+            NodeData::Element(e) => tracer.mark(opt_value(e.template_contents)),
+            NodeData::Document(d) => {
+                for n in [d.hover, d.active, d.focus, d.current_script].into_iter().flatten() {
+                    tracer.mark(n.value());
+                }
+                for n in &d.parser_nodes {
+                    tracer.mark(n.value());
+                }
+            }
+            _ => {}
+        }
+        if let Some(js) = &self.js {
+            js.trace(tracer);
+        }
+    }
 
-impl Default for Dom {
-    fn default() -> Self {
-        Self::new()
+    fn hooks(&self) -> Option<&'static HostHooks> {
+        None
     }
 }
 
+impl Drop for Node {
+    fn drop(&mut self) {
+        self.live.set(self.live.get() - 1);
+    }
+}
+
+/// The host data of an event target that is not a node: the window, an `AbortSignal`.
+pub struct Target {
+    pub js: JsData,
+}
+
+impl HostObject for Target {
+    fn trace(&self, tracer: &mut Tracer) {
+        self.js.trace(tracer);
+    }
+}
+
+/// The state of the DOM tree in the host state of the VM.
+pub struct DomState {
+    document: NodeId,
+    /// A number that grows with each change to the tree, to an attribute, to a text, or to a state.
+    version: u64,
+    /// The number of nodes that exist.
+    live: Rc<Cell<usize>>,
+    /// The prototype of a node that has no interface of its own.
+    node_proto: ObjId,
+}
+
+/// Puts the state of the DOM tree and an empty document into a VM. The document is a root of the GC.
+pub fn install(vm: &mut Vm) {
+    let live = Rc::new(Cell::new(0));
+    let node_proto = vm.realm.object_proto;
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), version: 0, live, node_proto }));
+    let data = DocumentData {
+        quirks: QuirksMode::NoQuirks,
+        ready_state: ReadyState::Loading,
+        hover: None,
+        active: None,
+        focus: None,
+        current_script: None,
+        parser_nodes: Vec::new(),
+    };
+    let document = alloc(vm, NodeData::Document(Box::new(data)));
+    state_mut(vm).document = document;
+    // The handle is never released: the document lives as long as the VM.
+    vm.root(document.value());
+}
+
+/// Makes a VM that has an empty document and no bindings.
+pub fn new_dom() -> Dom {
+    let mut vm = Vm::new();
+    install(&mut vm);
+    vm
+}
+
+fn state(vm: &Vm) -> &DomState {
+    vm.host_state::<DomState>().expect("the VM has the state of the DOM tree")
+}
+
+fn state_mut(vm: &mut Vm) -> &mut DomState {
+    vm.host_state_mut::<DomState>().expect("the VM has the state of the DOM tree")
+}
+
+fn alloc(vm: &mut Vm, data: NodeData) -> NodeId {
+    let s = state(vm);
+    let (proto, live) = (s.node_proto, s.live.clone());
+    let document = if matches!(data, NodeData::Document(_)) { None } else { Some(s.document) };
+    live.set(live.get() + 1);
+    let node = Node {
+        parent: None,
+        first_child: None,
+        last_child: None,
+        prev: None,
+        next: None,
+        document,
+        data,
+        style: None,
+        pseudo_styles: [None, None],
+        layout_rect: None,
+        js: None,
+        live,
+    };
+    NodeId(vm.new_host_object(proto, Box::new(node)).0)
+}
+
+#[inline]
+fn node(vm: &Vm, n: NodeId) -> &Node {
+    vm.host_data::<Node>(n.value()).expect("the handle refers to a node")
+}
+
+#[inline]
+fn node_mut(vm: &mut Vm, n: NodeId) -> &mut Node {
+    vm.host_data_mut::<Node>(n.value()).expect("the handle refers to a node")
+}
+
+fn touch(vm: &mut Vm) {
+    state_mut(vm).version += 1;
+}
+
+/// The listeners and the slots of an event target: a node or a `Target`.
+pub fn js_data(vm: &Vm, target: Value) -> Option<&JsData> {
+    match vm.host_data::<Node>(target) {
+        Some(n) => n.js.as_deref(),
+        None => vm.host_data::<Target>(target).map(|t| &t.js),
+    }
+}
+
+/// The same, for a change. The function makes the data of a node when the node has none.
+pub fn js_data_mut(vm: &mut Vm, target: Value) -> Option<&mut JsData> {
+    if vm.host_data::<Node>(target).is_some() {
+        return vm.host_data_mut::<Node>(target).map(|n| &mut **n.js.get_or_insert_with(Default::default));
+    }
+    vm.host_data_mut::<Target>(target).map(|t| &mut t.js)
+}
+
 pub struct Children<'a> {
-    dom: &'a Dom,
+    dom: &'a Vm,
     next: Option<NodeId>,
 }
 
@@ -139,64 +361,62 @@ impl Iterator for Children<'_> {
     type Item = NodeId;
     fn next(&mut self) -> Option<NodeId> {
         let n = self.next?;
-        self.next = self.dom.next_sibling(n);
+        self.next = node(self.dom, n).next;
         Some(n)
     }
 }
 
-impl Dom {
-    pub fn new() -> Dom {
-        let mut dom = Dom {
-            nodes: Vec::new(),
-            quirks: QuirksMode::NoQuirks,
-            version: 0,
-        };
-        dom.alloc(NodeData::Document);
-        dom
+/// The DOM tree API. `Vm` implements it: call the functions on the VM (`dom.parent(n)`).
+pub trait DomTree {
+    #[doc(hidden)]
+    fn vm(&self) -> &Vm;
+    #[doc(hidden)]
+    fn vm_mut(&mut self) -> &mut Vm;
+
+    fn document(&self) -> NodeId {
+        state(self.vm()).document
     }
 
-    fn alloc(&mut self, data: NodeData) -> NodeId {
-        self.nodes.push(Node {
-            parent: None,
-            first_child: None,
-            last_child: None,
-            prev: None,
-            next: None,
-            data,
-            style: None,
-            pseudo_styles: [None, None],
-            layout_rect: None,
-        });
-        NodeId(self.nodes.len() as u32 - 1)
+    fn version(&self) -> u64 {
+        state(self.vm()).version
     }
 
-    fn node(&self, n: NodeId) -> &Node {
-        &self.nodes[n.0 as usize]
+    /// The number of nodes that exist in the heap: the nodes that the GC did not collect.
+    fn live_nodes(&self) -> usize {
+        state(self.vm()).live.get()
     }
 
-    fn node_mut(&mut self, n: NodeId) -> &mut Node {
-        &mut self.nodes[n.0 as usize]
+    /// Sets the prototype of the nodes that the next calls make.
+    fn set_node_proto(&mut self, proto: ObjId) {
+        state_mut(self.vm_mut()).node_proto = proto;
     }
 
-    pub fn document(&self) -> NodeId {
-        NodeId(0)
+    fn document_data(&self) -> &DocumentData {
+        match &node(self.vm(), self.document()).data {
+            NodeData::Document(d) => d,
+            _ => unreachable!("the document handle refers to a document"),
+        }
     }
 
-    pub fn version(&self) -> u64 {
-        self.version
+    fn document_data_mut(&mut self) -> &mut DocumentData {
+        let doc = self.document();
+        match &mut node_mut(self.vm_mut(), doc).data {
+            NodeData::Document(d) => d,
+            _ => unreachable!("the document handle refers to a document"),
+        }
     }
 
-    pub fn quirks_mode(&self) -> QuirksMode {
-        self.quirks
+    fn quirks_mode(&self) -> QuirksMode {
+        self.document_data().quirks
     }
 
-    pub fn set_quirks_mode(&mut self, mode: QuirksMode) {
-        self.quirks = mode;
+    fn set_quirks_mode(&mut self, mode: QuirksMode) {
+        self.document_data_mut().quirks = mode;
     }
 
-    pub fn kind(&self, n: NodeId) -> NodeKind {
-        match self.node(n).data {
-            NodeData::Document => NodeKind::Document,
+    fn kind(&self, n: NodeId) -> NodeKind {
+        match node(self.vm(), n).data {
+            NodeData::Document(_) => NodeKind::Document,
             NodeData::Doctype { .. } => NodeKind::Doctype,
             NodeData::Element(_) => NodeKind::Element,
             NodeData::Text(_) => NodeKind::Text,
@@ -205,113 +425,133 @@ impl Dom {
         }
     }
 
-    pub fn parent(&self, n: NodeId) -> Option<NodeId> {
-        self.node(n).parent
+    fn parent(&self, n: NodeId) -> Option<NodeId> {
+        node(self.vm(), n).parent
     }
-    pub fn first_child(&self, n: NodeId) -> Option<NodeId> {
-        self.node(n).first_child
+    fn first_child(&self, n: NodeId) -> Option<NodeId> {
+        node(self.vm(), n).first_child
     }
-    pub fn last_child(&self, n: NodeId) -> Option<NodeId> {
-        self.node(n).last_child
+    fn last_child(&self, n: NodeId) -> Option<NodeId> {
+        node(self.vm(), n).last_child
     }
-    pub fn prev_sibling(&self, n: NodeId) -> Option<NodeId> {
-        self.node(n).prev
+    fn prev_sibling(&self, n: NodeId) -> Option<NodeId> {
+        node(self.vm(), n).prev
     }
-    pub fn next_sibling(&self, n: NodeId) -> Option<NodeId> {
-        self.node(n).next
+    fn next_sibling(&self, n: NodeId) -> Option<NodeId> {
+        node(self.vm(), n).next
     }
-    pub fn children(&self, n: NodeId) -> Children<'_> {
-        Children {
-            dom: self,
-            next: self.first_child(n),
-        }
+    fn children(&self, n: NodeId) -> Children<'_> {
+        Children { dom: self.vm(), next: self.first_child(n) }
+    }
+
+    /// The owner document of a node. It is `None` for the document.
+    fn owner_document(&self, n: NodeId) -> Option<NodeId> {
+        node(self.vm(), n).document
     }
 
     /// The parent, if the parent is an element.
-    pub fn parent_element(&self, n: NodeId) -> Option<NodeId> {
-        self.parent(n)
-            .filter(|p| self.kind(*p) == NodeKind::Element)
+    fn parent_element(&self, n: NodeId) -> Option<NodeId> {
+        self.parent(n).filter(|p| self.is_element(*p))
     }
 
-    pub fn element(&self, n: NodeId) -> Option<&ElementData> {
-        match &self.node(n).data {
+    /// The node at the top of the tree that contains `n`.
+    fn root_of(&self, n: NodeId) -> NodeId {
+        let mut cur = n;
+        while let Some(p) = self.parent(cur) {
+            cur = p;
+        }
+        cur
+    }
+
+    /// True if the node is in the document.
+    fn is_connected(&self, n: NodeId) -> bool {
+        self.root_of(n) == self.document()
+    }
+
+    /// True if `other` is `n` or a descendant of `n`.
+    fn contains(&self, n: NodeId, other: NodeId) -> bool {
+        let mut cur = Some(other);
+        while let Some(c) = cur {
+            if c == n {
+                return true;
+            }
+            cur = self.parent(c);
+        }
+        false
+    }
+
+    fn element(&self, n: NodeId) -> Option<&ElementData> {
+        match &node(self.vm(), n).data {
             NodeData::Element(e) => Some(e),
             _ => None,
         }
     }
 
-    pub fn is_element(&self, n: NodeId) -> bool {
-        matches!(self.node(n).data, NodeData::Element(_))
+    fn is_element(&self, n: NodeId) -> bool {
+        matches!(node(self.vm(), n).data, NodeData::Element(_))
     }
 
-    pub fn local_name(&self, n: NodeId) -> Option<&LocalName> {
+    fn local_name(&self, n: NodeId) -> Option<&LocalName> {
         self.element(n).map(|e| &e.name.local)
     }
 
     /// True if the node is an HTML element with this name.
-    pub fn is_html(&self, n: NodeId, name: &str) -> bool {
-        self.element(n)
-            .is_some_and(|e| e.name.ns == html5ever::ns!(html) && &*e.name.local == name)
+    fn is_html(&self, n: NodeId, name: &str) -> bool {
+        self.element(n).is_some_and(|e| e.is_html(name))
     }
 
-    pub fn attr(&self, n: NodeId, name: &str) -> Option<&str> {
+    fn attr(&self, n: NodeId, name: &str) -> Option<&str> {
         self.element(n)?.attr(name)
     }
 
-    pub fn has_attr(&self, n: NodeId, name: &str) -> bool {
+    fn has_attr(&self, n: NodeId, name: &str) -> bool {
         self.attr(n, name).is_some()
     }
 
     /// The text of a text node or of a comment.
-    pub fn text(&self, n: NodeId) -> Option<&str> {
-        match &self.node(n).data {
+    fn text(&self, n: NodeId) -> Option<&str> {
+        match &node(self.vm(), n).data {
             NodeData::Text(t) | NodeData::Comment(t) => Some(t),
             _ => None,
         }
     }
 
     /// The text of all text nodes below the node, in tree order.
-    pub fn text_content(&self, n: NodeId) -> String {
+    fn text_content(&self, n: NodeId) -> String {
         let mut out = String::new();
-        self.collect_text(n, &mut out);
+        if let NodeData::Text(t) = &node(self.vm(), n).data {
+            out.push_str(t);
+        }
+        for d in self.descendants(n) {
+            if let NodeData::Text(t) = &node(self.vm(), d).data {
+                out.push_str(t);
+            }
+        }
         out
     }
 
-    fn collect_text(&self, n: NodeId, out: &mut String) {
-        if let NodeData::Text(t) = &self.node(n).data {
-            out.push_str(t);
-        }
-        for c in self.children(n) {
-            self.collect_text(c, out);
-        }
-    }
-
-    pub fn doctype(&self, n: NodeId) -> Option<(&str, &str, &str)> {
-        match &self.node(n).data {
-            NodeData::Doctype {
-                name,
-                public_id,
-                system_id,
-            } => Some((name, public_id, system_id)),
+    fn doctype(&self, n: NodeId) -> Option<(&str, &str, &str)> {
+        match &node(self.vm(), n).data {
+            NodeData::Doctype { name, public_id, system_id } => Some((name, public_id, system_id)),
             _ => None,
         }
     }
 
-    pub fn state(&self, n: NodeId) -> ElementState {
+    fn state(&self, n: NodeId) -> ElementState {
         self.element(n).map(|e| e.state).unwrap_or_default()
     }
 
-    pub fn template_contents(&self, n: NodeId) -> Option<NodeId> {
+    fn template_contents(&self, n: NodeId) -> Option<NodeId> {
         self.element(n)?.template_contents
     }
 
     /// The root element (`<html>`).
-    pub fn root_element(&self) -> Option<NodeId> {
+    fn root_element(&self) -> Option<NodeId> {
         self.children(self.document()).find(|c| self.is_element(*c))
     }
 
     /// All nodes below `n` in tree order. `n` is not included.
-    pub fn descendants(&self, n: NodeId) -> Vec<NodeId> {
+    fn descendants(&self, n: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();
         let mut stack: Vec<NodeId> = self.children(n).collect();
         stack.reverse();
@@ -324,36 +564,180 @@ impl Dom {
         out
     }
 
+    /// The node after `n` in tree order that is below `root`. With `skip_children`, the search does not go into `n`.
+    fn next_in_tree(&self, root: NodeId, n: NodeId, skip_children: bool) -> Option<NodeId> {
+        if !skip_children {
+            if let Some(c) = self.first_child(n) {
+                return Some(c);
+            }
+        }
+        let mut cur = n;
+        while cur != root {
+            if let Some(s) = self.next_sibling(cur) {
+                return Some(s);
+            }
+            cur = self.parent(cur)?;
+        }
+        None
+    }
+
     // The style slot and the layout slot.
 
-    pub fn style(&self, n: NodeId) -> Option<&Rc<ComputedStyle>> {
-        self.node(n).style.as_ref()
+    fn style(&self, n: NodeId) -> Option<&Rc<ComputedStyle>> {
+        node(self.vm(), n).style.as_ref()
     }
-    pub fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>) {
-        self.node_mut(n).style = style;
+    fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>) {
+        node_mut(self.vm_mut(), n).style = style;
     }
-    pub fn pseudo_style(&self, n: NodeId, pseudo: Pseudo) -> Option<&Rc<ComputedStyle>> {
-        self.node(n).pseudo_styles[pseudo as usize].as_ref()
+    fn pseudo_style(&self, n: NodeId, pseudo: Pseudo) -> Option<&Rc<ComputedStyle>> {
+        node(self.vm(), n).pseudo_styles[pseudo as usize].as_ref()
     }
-    pub fn set_pseudo_style(
-        &mut self,
-        n: NodeId,
-        pseudo: Pseudo,
-        style: Option<Rc<ComputedStyle>>,
-    ) {
-        self.node_mut(n).pseudo_styles[pseudo as usize] = style;
+    fn set_pseudo_style(&mut self, n: NodeId, pseudo: Pseudo, style: Option<Rc<ComputedStyle>>) {
+        node_mut(self.vm_mut(), n).pseudo_styles[pseudo as usize] = style;
     }
     /// The border box of the first box of the node, in page coordinates without scroll offsets.
-    pub fn layout_rect(&self, n: NodeId) -> Option<Rect> {
-        self.node(n).layout_rect
+    fn layout_rect(&self, n: NodeId) -> Option<Rect> {
+        node(self.vm(), n).layout_rect
     }
-    pub fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>) {
-        self.node_mut(n).layout_rect = rect;
+    fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>) {
+        node_mut(self.vm_mut(), n).layout_rect = rect;
+    }
+
+    /// The scroll offset of a scroll container.
+    fn scroll_offset(&self, n: NodeId) -> Point {
+        self.element(n).map(|e| e.scroll).unwrap_or_default()
+    }
+
+    /// Sets the scroll offset. This is not a change of the tree: the version stays.
+    fn set_scroll_offset(&mut self, n: NodeId, to: Point) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.scroll = to;
+        }
+    }
+
+    // The state of form controls.
+
+    /// The value of a form control: the value that the user or a script set, or the default value.
+    fn control_value(&self, n: NodeId) -> String {
+        let Some(e) = self.element(n) else { return String::new() };
+        if let Some(v) = &e.value {
+            return v.clone();
+        }
+        if e.is_html("textarea") {
+            // The parser drops one newline at the start of a `textarea`.
+            return self.text_content(n);
+        }
+        if e.is_html("select") {
+            let options: Vec<NodeId> = self.descendants(n).into_iter().filter(|o| self.is_html(*o, "option")).collect();
+            let chosen = options.iter().copied().find(|o| self.selected(*o)).or(options.first().copied());
+            return chosen.map(|o| self.control_value(o)).unwrap_or_default();
+        }
+        if e.is_html("option") {
+            return match e.attr("value") {
+                Some(v) => v.to_string(),
+                None => self.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+            };
+        }
+        e.attr("value").unwrap_or("").to_string()
+    }
+
+    /// Sets the value of a text control. The default value (the `value` attribute) stays.
+    fn set_control_value(&mut self, n: NodeId, value: &str) {
+        if self.is_html(n, "select") {
+            let options: Vec<NodeId> = self.descendants(n).into_iter().filter(|o| self.is_html(*o, "option")).collect();
+            let mut found = false;
+            for o in options {
+                let on = !found && self.control_value(o) == value;
+                found |= on;
+                self.set_selected(o, on);
+            }
+            return;
+        }
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.value = Some(value.to_string());
+            touch(self.vm_mut());
+        }
+    }
+
+    /// True if the user or a script changed the value of the control.
+    fn control_dirty(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.value.is_some())
+    }
+
+    /// Sets a control back to its default value and its default checkedness.
+    fn reset_control(&mut self, n: NodeId) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.value = None;
+            e.checked_dirty = false;
+            e.selected = None;
+            e.refresh();
+            touch(self.vm_mut());
+        }
+    }
+
+    /// The checkedness of a checkbox or of a radio button.
+    fn checked(&self, n: NodeId) -> bool {
+        self.state(n).contains(ElementState::CHECKED)
+    }
+
+    /// Sets the checkedness. A radio button that becomes checked takes the checkedness from the other buttons of its group.
+    fn set_checked(&mut self, n: NodeId, on: bool) {
+        if on && self.is_html(n, "input") && self.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("radio")) {
+            if let Some(name) = self.attr(n, "name").filter(|v| !v.is_empty()).map(str::to_string) {
+                let form = self.form_owner(n);
+                let group: Vec<NodeId> = self
+                    .descendants(self.root_of(n))
+                    .into_iter()
+                    .filter(|o| {
+                        *o != n
+                            && self.is_html(*o, "input")
+                            && self.attr(*o, "type").is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+                            && self.attr(*o, "name") == Some(name.as_str())
+                            && self.form_owner(*o) == form
+                    })
+                    .collect();
+                for o in group {
+                    self.set_checked(o, false);
+                }
+            }
+        }
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.checked_dirty = true;
+        }
+        self.set_state(n, ElementState::CHECKED, on);
+    }
+
+    /// The selectedness of an `option`.
+    fn selected(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.selected.unwrap_or_else(|| e.attr("selected").is_some()))
+    }
+
+    fn set_selected(&mut self, n: NodeId, on: bool) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.selected = Some(on);
+            touch(self.vm_mut());
+        }
+    }
+
+    /// The form of a control: the element that the `form` attribute names, or the nearest `form` ancestor.
+    fn form_owner(&self, n: NodeId) -> Option<NodeId> {
+        if let Some(id) = self.attr(n, "form") {
+            let root = self.root_of(n);
+            return self.descendants(root).into_iter().find(|f| self.is_html(*f, "form") && self.attr(*f, "id") == Some(id));
+        }
+        let mut cur = self.parent(n);
+        while let Some(p) = cur {
+            if self.is_html(p, "form") {
+                return Some(p);
+            }
+            cur = self.parent(p);
+        }
+        None
     }
 
     // Changes.
 
-    pub fn create_element(&mut self, name: QualName, attrs: Vec<Attr>) -> NodeId {
+    fn create_element(&mut self, name: QualName, attrs: Vec<Attr>) -> NodeId {
         let mut e = ElementData {
             name,
             attrs,
@@ -361,132 +745,211 @@ impl Dom {
             classes: Vec::new(),
             state: ElementState::default(),
             template_contents: None,
+            value: None,
+            checked_dirty: false,
+            selected: None,
+            scroll: Point::default(),
         };
         e.refresh();
-        if e.attr("checked").is_some() {
-            e.state.0 |= ElementState::CHECKED.0;
-        }
-        if e.attr("disabled").is_some() {
-            e.state.0 |= ElementState::DISABLED.0;
-        }
-        let is_template = e.name.ns == html5ever::ns!(html) && &*e.name.local == "template";
-        let id = self.alloc(NodeData::Element(Box::new(e)));
+        let is_template = e.is_html("template");
+        let id = alloc(self.vm_mut(), NodeData::Element(Box::new(e)));
         if is_template {
-            let contents = self.alloc(NodeData::Fragment);
-            if let NodeData::Element(e) = &mut self.node_mut(id).data {
+            let contents = alloc(self.vm_mut(), NodeData::Fragment);
+            if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), id).data {
                 e.template_contents = Some(contents);
             }
         }
         id
     }
 
-    pub fn create_text(&mut self, text: &str) -> NodeId {
-        self.alloc(NodeData::Text(text.to_string()))
+    /// Makes an HTML element without attributes.
+    fn create_html_element(&mut self, name: &str) -> NodeId {
+        self.create_element(QualName::new(None, html5ever::ns!(html), LocalName::from(name)), Vec::new())
     }
 
-    pub fn create_comment(&mut self, text: &str) -> NodeId {
-        self.alloc(NodeData::Comment(text.to_string()))
+    fn create_text(&mut self, text: &str) -> NodeId {
+        alloc(self.vm_mut(), NodeData::Text(text.to_string()))
     }
 
-    pub fn create_doctype(&mut self, name: &str, public_id: &str, system_id: &str) -> NodeId {
-        self.alloc(NodeData::Doctype {
-            name: name.to_string(),
-            public_id: public_id.to_string(),
-            system_id: system_id.to_string(),
-        })
+    fn create_comment(&mut self, text: &str) -> NodeId {
+        alloc(self.vm_mut(), NodeData::Comment(text.to_string()))
     }
 
-    /// Adds text to the end of a text node.
-    pub fn append_text(&mut self, n: NodeId, text: &str) {
-        if let NodeData::Text(t) = &mut self.node_mut(n).data {
+    fn create_fragment(&mut self) -> NodeId {
+        alloc(self.vm_mut(), NodeData::Fragment)
+    }
+
+    fn create_doctype(&mut self, name: &str, public_id: &str, system_id: &str) -> NodeId {
+        alloc(
+            self.vm_mut(),
+            NodeData::Doctype { name: name.to_string(), public_id: public_id.to_string(), system_id: system_id.to_string() },
+        )
+    }
+
+    /// Makes a copy of a node. With `deep`, the copy has copies of all descendants. The copy has no parent and no listeners.
+    fn clone_node(&mut self, n: NodeId, deep: bool) -> NodeId {
+        enum Source {
+            Element,
+            Text(String),
+            Comment(String),
+            Doctype(String, String, String),
+            Fragment,
+        }
+        let source = match &node(self.vm(), n).data {
+            NodeData::Element(_) => Source::Element,
+            NodeData::Text(t) => Source::Text(t.clone()),
+            NodeData::Comment(t) => Source::Comment(t.clone()),
+            NodeData::Doctype { name, public_id, system_id } => Source::Doctype(name.clone(), public_id.clone(), system_id.clone()),
+            NodeData::Fragment | NodeData::Document(_) => Source::Fragment,
+        };
+        let data = match source {
+            Source::Element => {
+                let (name, attrs, value, dirty, selected, state) = {
+                    let e = self.element(n).expect("an element");
+                    (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state)
+                };
+                let copy = self.create_element(name, attrs);
+                if let NodeData::Element(c) = &mut node_mut(self.vm_mut(), copy).data {
+                    c.value = value;
+                    c.checked_dirty = dirty;
+                    c.selected = selected;
+                    c.state.0 = (c.state.0 & !ElementState::CHECKED.0) | (state.0 & ElementState::CHECKED.0);
+                }
+                if deep {
+                    if let (Some(from), Some(to)) = (self.template_contents(n), self.template_contents(copy)) {
+                        let kids: Vec<NodeId> = self.children(from).collect();
+                        for k in kids {
+                            let c = self.clone_node(k, true);
+                            self.append_child(to, c);
+                        }
+                    }
+                }
+                copy
+            }
+            Source::Text(t) => self.create_text(&t),
+            Source::Comment(t) => self.create_comment(&t),
+            Source::Doctype(a, b, c) => self.create_doctype(&a, &b, &c),
+            Source::Fragment => self.create_fragment(),
+        };
+        if deep {
+            let kids: Vec<NodeId> = self.children(n).collect();
+            for k in kids {
+                let c = self.clone_node(k, true);
+                self.append_child(data, c);
+            }
+        }
+        data
+    }
+
+    /// Sets the text of a text node or of a comment.
+    fn set_text(&mut self, n: NodeId, text: &str) {
+        if let NodeData::Text(t) | NodeData::Comment(t) = &mut node_mut(self.vm_mut(), n).data {
+            t.clear();
             t.push_str(text);
-            self.version += 1;
+            touch(self.vm_mut());
         }
     }
 
-    pub fn append_child(&mut self, parent: NodeId, child: NodeId) {
+    /// Adds text to the end of a text node.
+    fn append_text(&mut self, n: NodeId, text: &str) {
+        if let NodeData::Text(t) = &mut node_mut(self.vm_mut(), n).data {
+            t.push_str(text);
+            touch(self.vm_mut());
+        }
+    }
+
+    fn append_child(&mut self, parent: NodeId, child: NodeId) {
         self.insert_before(parent, child, None);
     }
 
     /// Puts `child` into `parent` before the node `before`, or at the end. The function removes `child` from its old parent first.
-    pub fn insert_before(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
+    fn insert_before(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
         self.remove(child);
+        let vm = self.vm_mut();
         let prev = match before {
-            Some(b) => self.node(b).prev,
-            None => self.node(parent).last_child,
+            Some(b) => node(vm, b).prev,
+            None => node(vm, parent).last_child,
         };
         {
-            let c = self.node_mut(child);
+            let c = node_mut(vm, child);
             c.parent = Some(parent);
             c.prev = prev;
             c.next = before;
         }
         match prev {
-            Some(p) => self.node_mut(p).next = Some(child),
-            None => self.node_mut(parent).first_child = Some(child),
+            Some(p) => node_mut(vm, p).next = Some(child),
+            None => node_mut(vm, parent).first_child = Some(child),
         }
         match before {
-            Some(b) => self.node_mut(b).prev = Some(child),
-            None => self.node_mut(parent).last_child = Some(child),
+            Some(b) => node_mut(vm, b).prev = Some(child),
+            None => node_mut(vm, parent).last_child = Some(child),
         }
-        self.version += 1;
+        touch(vm);
     }
 
     /// Removes the node from its parent. The node keeps its children.
-    pub fn remove(&mut self, n: NodeId) {
+    fn remove(&mut self, n: NodeId) {
+        let vm = self.vm_mut();
         let (parent, prev, next) = {
-            let node = self.node(n);
+            let node = node(vm, n);
             (node.parent, node.prev, node.next)
         };
         let Some(parent) = parent else { return };
         match prev {
-            Some(p) => self.node_mut(p).next = next,
-            None => self.node_mut(parent).first_child = next,
+            Some(p) => node_mut(vm, p).next = next,
+            None => node_mut(vm, parent).first_child = next,
         }
         match next {
-            Some(x) => self.node_mut(x).prev = prev,
-            None => self.node_mut(parent).last_child = prev,
+            Some(x) => node_mut(vm, x).prev = prev,
+            None => node_mut(vm, parent).last_child = prev,
         }
-        let node = self.node_mut(n);
+        let node = node_mut(vm, n);
         node.parent = None;
         node.prev = None;
         node.next = None;
-        self.version += 1;
+        touch(vm);
     }
 
-    pub fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
-        if let NodeData::Element(e) = &mut self.node_mut(n).data {
-            match e
-                .attrs
-                .iter_mut()
-                .find(|a| a.name.ns.is_empty() && &*a.name.local == name)
-            {
+    fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            match e.attrs.iter_mut().find(|a| a.name.ns.is_empty() && &*a.name.local == name) {
                 Some(a) => a.value = value.to_string(),
-                None => e.attrs.push(Attr {
-                    name: QualName::new(None, html5ever::ns!(), LocalName::from(name)),
-                    value: value.to_string(),
-                }),
+                None => e.attrs.push(Attr { name: QualName::new(None, html5ever::ns!(), LocalName::from(name)), value: value.to_string() }),
             }
             e.refresh();
-            self.version += 1;
+            touch(self.vm_mut());
         }
     }
 
+    /// Removes an attribute. Returns true if the element had the attribute.
+    fn remove_attr(&mut self, n: NodeId, name: &str) -> bool {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            let before = e.attrs.len();
+            e.attrs.retain(|a| !(a.name.ns.is_empty() && &*a.name.local == name));
+            if e.attrs.len() != before {
+                e.refresh();
+                touch(self.vm_mut());
+                return true;
+            }
+        }
+        false
+    }
+
     /// Adds the attributes that the element does not have. The HTML parser uses this function.
-    pub fn add_attrs_if_missing(&mut self, n: NodeId, attrs: Vec<Attr>) {
-        if let NodeData::Element(e) = &mut self.node_mut(n).data {
+    fn add_attrs_if_missing(&mut self, n: NodeId, attrs: Vec<Attr>) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
             for a in attrs {
                 if !e.attrs.iter().any(|x| x.name == a.name) {
                     e.attrs.push(a);
                 }
             }
             e.refresh();
-            self.version += 1;
+            touch(self.vm_mut());
         }
     }
 
-    pub fn set_state(&mut self, n: NodeId, state: ElementState, on: bool) {
-        if let NodeData::Element(e) = &mut self.node_mut(n).data {
+    fn set_state(&mut self, n: NodeId, state: ElementState, on: bool) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
             let old = e.state;
             if on {
                 e.state.0 |= state.0;
@@ -494,8 +957,17 @@ impl Dom {
                 e.state.0 &= !state.0;
             }
             if old != e.state {
-                self.version += 1;
+                touch(self.vm_mut());
             }
         }
+    }
+}
+
+impl DomTree for Vm {
+    fn vm(&self) -> &Vm {
+        self
+    }
+    fn vm_mut(&mut self) -> &mut Vm {
+        self
     }
 }

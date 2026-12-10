@@ -84,6 +84,11 @@ impl Engine {
         &mut self.vm
     }
 
+    /// The VM, for a host that only reads its objects.
+    pub fn vm_ref(&self) -> &Vm {
+        &self.vm
+    }
+
     /// Make `v` a root. The host holds a JavaScript value between two calls into the engine only as a handle.
     pub fn root(&mut self, v: Value) -> Handle {
         self.vm.root(v)

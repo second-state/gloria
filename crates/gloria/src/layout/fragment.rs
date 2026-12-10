@@ -1,6 +1,6 @@
 //! The fragment tree: the result of layout.
 
-use crate::dom::{Dom, NodeId};
+use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::{Edges, Rect};
 use crate::host::FontId;
 use crate::paint::ImageId;

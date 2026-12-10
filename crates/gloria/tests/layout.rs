@@ -3,6 +3,7 @@
 //! The Text interface is `FixedText`: each character is 0.5 em wide (1 em for wide characters), so the dumps
 //! do not depend on the fonts of the machine. `GLORIA_BLESS=1 cargo test -p gloria --test layout` writes the dumps.
 
+use gloria::dom::DomTree;
 use gloria::host::{FixedText, NoNetwork, StdClock};
 use gloria::page::{Hosts, InputEvent, Page, PointerButton, Viewport};
 use std::path::PathBuf;
