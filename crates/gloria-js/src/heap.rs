@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::builtins::collections::{CollIter, FinRegData, MapData};
+use crate::builtins::disposable::DisposableData;
+use crate::builtins::iterator::IterHelperData;
 use crate::bytecode::FunctionProto;
 use crate::value::{CellId, ObjId, StrId, SymId, Value};
 
@@ -253,6 +255,10 @@ pub enum ObjectKind {
     WeakRef(Value),
     /// Known debt: the references are strong. The cleanup callback never runs.
     FinalizationRegistry(Box<FinRegData>),
+    /// An iterator helper, or the object that `Iterator.from` makes.
+    IterHelper(Box<IterHelperData>),
+    /// A DisposableStack or an AsyncDisposableStack.
+    DisposableStack(Box<DisposableData>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -817,6 +823,8 @@ impl Heap {
             ObjectKind::MapIter(i) | ObjectKind::SetIter(i) => t.work.push(i.target),
             ObjectKind::WeakRef(v) => t.work.push(*v),
             ObjectKind::FinalizationRegistry(r) => r.trace(t),
+            ObjectKind::IterHelper(d) => d.trace(&mut t.work),
+            ObjectKind::DisposableStack(d) => d.trace(&mut t.work),
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error
