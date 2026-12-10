@@ -326,6 +326,12 @@ pub(crate) enum Action {
     Reload,
     /// `history.go(delta)`.
     Traverse(i32),
+    /// `history.pushState` and `history.replaceState`. `state` is JSON text.
+    PushState { url: String, state: Option<String>, replace: bool },
+    /// `window.open(url)`.
+    Open(String),
+    /// `window.close()`.
+    Close,
     /// `reportValidity()` of a control that is not valid: the page shows the message.
     ReportValidity(NodeId, String),
 }
@@ -433,6 +439,17 @@ pub(crate) struct Core {
     /// `navigator.onLine`.
     pub(crate) online: bool,
     pub(crate) seed: u64,
+    /// `document.referrer`.
+    pub(crate) referrer: String,
+    /// The state of the history entry of the document (JSON text): `history.state` of a document that comes back.
+    pub(crate) nav_state: Option<String>,
+    /// False while the host does not show the page (`Page::set_visible`).
+    pub(crate) visible: bool,
+    /// The items of `localStorage` and of `sessionStorage`.
+    pub(crate) storage: crate::storage::WebStorage,
+    pub(crate) session_storage: crate::storage::WebStorage,
+    /// The origin whose `localStorage` a script changed in this task.
+    pub(crate) storage_changed: Option<String>,
 }
 
 struct PageResources<'a> {
@@ -802,6 +819,13 @@ impl DerefMut for Doc {
 /// A value that the page holds, and that it lends to the VM while a script runs.
 pub(crate) struct Lent<T>(Option<Box<T>>);
 
+impl<T> Lent<T> {
+    /// False while a task has the state.
+    pub(crate) fn is_here(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 impl<T> Deref for Lent<T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -929,6 +953,12 @@ impl Page {
             blobs: HashMap::new(),
             online: true,
             seed: 0,
+            referrer: String::new(),
+            nav_state: None,
+            visible: true,
+            storage: crate::storage::WebStorage::new(),
+            session_storage: crate::storage::WebStorage::new(),
+            storage_changed: None,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
@@ -990,7 +1020,7 @@ impl Page {
                     held.push(*form);
                     held.extend(*submitter);
                 }
-                Action::Navigate { .. } | Action::Reload | Action::Traverse(_) => {}
+                Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::PushState { .. } | Action::Open(_) | Action::Close => {}
             }
         }
         held.extend(self.c.dynamic_scripts.iter().copied());
@@ -1057,8 +1087,14 @@ impl Page {
                 self.start_script(node, false);
             }
         }
+        if let Some(origin) = self.c.storage_changed.take() {
+            self.events.push(PageEvent::StorageChanged { origin });
+        }
         while let Some(action) = self.c.actions.pop_front() {
             match action {
+                Action::PushState { url, state, replace } => self.push_state(url, state, replace),
+                Action::Open(url) => self.events.push(PageEvent::OpenUrlRequest { url }),
+                Action::Close => self.events.push(PageEvent::CloseRequest),
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
                 Action::Activate(n) => self.activate(n),
@@ -1066,7 +1102,7 @@ impl Page {
                 Action::Submit { form, submitter, request: false } => self.submit_now(form, submitter),
                 Action::Navigate { url, replace } => {
                     let url = resolve(&self.c.base_url, &url);
-                    self.navigate_with(NavRequest::get(&url), if replace { NavKind::Reload } else { NavKind::New });
+                    self.navigate_with(NavRequest::get(&url), if replace { NavKind::Replace } else { NavKind::New });
                 }
                 Action::Reload => self.reload(),
                 Action::Traverse(delta) => self.traverse_by(delta),
@@ -1588,6 +1624,26 @@ impl Page {
     /// True if a request is not complete: a request of the document, or a request of a script.
     pub fn is_loading(&self) -> bool {
         !self.c.loads.is_empty() || !self.c.fetches.is_empty()
+    }
+
+    /// Tells the page if the host shows it. A change dispatches `visibilitychange` at the document.
+    /// The value is `document.visibilityState` and `document.hidden`. The page starts visible.
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.c.visible != visible {
+            self.c.visible = visible;
+            let document = self.dom.document();
+            self.dispatch_event(document, DomEvent::new("visibilitychange", true, false));
+        }
+    }
+
+    /// The items of `localStorage` of all origins. The host saves them after `PageEvent::StorageChanged`.
+    pub fn storage(&self) -> &crate::storage::WebStorage {
+        &self.c.storage
+    }
+
+    /// Gives the page the items of `localStorage` that the host saved. Call it before the first navigation.
+    pub fn set_storage(&mut self, storage: crate::storage::WebStorage) {
+        self.c.storage = storage;
     }
 
     /// Tells the page if the device has a network. A change dispatches `online` or `offline` at the window.

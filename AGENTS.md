@@ -96,7 +96,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   The bindings are in `crates/gloria/src/js/` (native functions and `prelude.js`). The page runs scripts, timers, and
   DOM events as tasks (`Page::task` in `page.rs`); `page::Core` is the state that native functions reach.
   `gloria` has no locale data: the host gives it with `Page::set_engine_setup` (`gloria_ref::engine_setup`).
-  The tests are `crates/gloria/tests/dom_*.rs`. `fetch`, `XMLHttpRequest`, `URL`, and the classes around them are in `js/net.js` (tests: `tests/net_*.rs`, `tests/dom_url.rs`). Not implemented: storage, `history.pushState`.
+  The tests are `crates/gloria/tests/dom_*.rs`. `fetch`, `XMLHttpRequest`, `URL`, and the classes around them are in `js/net.js` (tests: `tests/net_*.rs`, `tests/dom_url.rs`). Storage, `history.pushState`, and the events of the life of a document are in `js/state.js` (tests: `tests/dom_state.rs`).
   `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
 - User interaction without scripts is done: the focus, text editing with composition, the other form controls, validation,
   form submission, navigation with cookies and redirects, and the session history (`crates/gloria/src/input/`, `forms.rs`,

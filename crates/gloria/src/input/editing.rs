@@ -71,8 +71,9 @@ impl Page {
         self.input.reveal_caret = true;
         self.input.blink_start = self.c.hosts.clock.now();
         self.c.paint_dirty = true;
+        let input_type = self.input.input_type.take().unwrap_or("insertText");
         if changed {
-            self.dispatch_event(n, crate::page::DomEvent::input("input", None, "insertText", false));
+            self.dispatch_event(n, crate::page::DomEvent::input("input", None, input_type, false));
         }
     }
 
@@ -160,6 +161,7 @@ impl Page {
         }
         let mut buffer = self.buffer(n);
         let changed = buffer.delete_selection();
+        self.input.input_type = Some("deleteByCut");
         self.store(n, &buffer, changed);
         true
     }
@@ -171,6 +173,7 @@ impl Page {
         }
         match self.read_clipboard() {
             Some(text) => {
+                self.input.input_type = Some("insertFromPaste");
                 self.insert_text(&text);
                 true
             }
@@ -280,12 +283,19 @@ impl Page {
                 };
                 buffer.move_to(if *key == Key::Home { start } else { end }, m.shift);
             }
-            Key::Backspace if editable => changed = buffer.delete_backward(word),
-            Key::Delete if editable => changed = buffer.delete_forward(word),
+            Key::Backspace if editable => {
+                changed = buffer.delete_backward(word);
+                self.input.input_type = Some(if word { "deleteWordBackward" } else { "deleteContentBackward" });
+            }
+            Key::Delete if editable => {
+                changed = buffer.delete_forward(word);
+                self.input.input_type = Some(if word { "deleteWordForward" } else { "deleteContentForward" });
+            }
             Key::Enter => {
                 if multiline {
                     if editable {
                         changed = buffer.insert("\n", true, self.max_length(n));
+                        self.input.input_type = Some("insertLineBreak");
                     }
                 } else {
                     self.implicit_submission(n);

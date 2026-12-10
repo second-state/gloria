@@ -783,6 +783,12 @@ Implemented:
     events only), and the response types `text`, `json`, `arraybuffer`, `blob`.
   - `navigator.sendBeacon`, `onLine`, `language`, `languages`, `cookieEnabled`; `document.cookie`.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
+- The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
+  `localStorage` and `sessionStorage` (for each origin, with a quota of 5 MiB of UTF-16 code units),
+  `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange`, the setters of `location`,
+  `location.replace` with its own navigation kind, `window.open`, `window.close`, `beforeunload`, `pagehide`,
+  `unload`, `pageshow`, `visibilitychange`, `document.referrer`, the `pattern` attribute in the validation of a
+  submission, and the `inputType` of deletions, of a paste, and of a cut.
 
 Not implemented:
 
@@ -793,17 +799,20 @@ Not implemented:
   `document` (the value is `null`); `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
   (`gbk`, `shift_jis`, and the others give a RangeError).
-- `WebSocket`, `localStorage`, `sessionStorage`,
-  `history.pushState`, `postMessage`, workers, Shadow DOM, custom elements, `Range`, `Selection`,
+- `WebSocket`, `postMessage`, workers, Shadow DOM, custom elements, `Range`, `Selection`,
   `TreeWalker`, `IntersectionObserver`, `ResizeObserver`, `CSSStyleSheet`, canvas, and `contenteditable`.
 - `document.write` adds its text after the current script: the script does not see the new nodes before it ends.
 - A script of a document that the page parses now reads `history.length` without the entry of that document.
-- The `pattern` attribute is checked only by `validity` of a script. The validation of a submission does not read it.
-- The `input` event of a deletion has the input type `insertText`.
-- A `beforeunload` event and an `unload` event do not fire. `hashchange` and `popstate` do not fire.
+- The state of `history.pushState` is kept as JSON text, so that a later document of the entry can read it. A
+  value that JSON cannot hold (a Map, a Date, a cycle) gives a `DataCloneError`.
+- The `storage` event does not fire: a page is one document, and the event is for the other documents of an origin.
+- A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
+- A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
+- The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
 - The loader of modules is synchronous. Import maps and `import.meta.url` of an inline module are not set up.
 - The message of an error has no line number.
-- One engine has one document: `iframe` has no document, and `window.open` does nothing.
+- One engine has one document: `iframe` has no document. `window.open` gives the URL to the host
+  (`PageEvent::OpenUrlRequest`) and returns `null`.
 
 ### Interaction, forms, and navigation
 

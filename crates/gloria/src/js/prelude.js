@@ -688,6 +688,7 @@
   });
 
   // Form controls.
+  hooks.patternMismatch = (form) => [...form.elements].find((el) => el.localName === 'input' && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
   const labels = (el) => [...doc.querySelectorAll('label')].filter((l) => l.control === el);
   // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.

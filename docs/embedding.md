@@ -610,12 +610,14 @@ impl Page {
 | `Redirected { from, to }` | A response sent the navigation to another URL. | Nothing, or show the URL. |
 | `NavigationCommitted { url, status }` | The page shows a new document. `status` is the HTTP status; 0 is an error page of the engine. | Drop the cached images. Check the URL (section 7). |
 | `NavigationAborted { url }` | The navigation ended and the page keeps its document: status 204 or 205, `Page::stop`, or content that is not a document. | End the progress. |
-| `UrlChanged { url }` | `Page::url` changed: a new document, or a new fragment in the same document. | Show the URL. |
+| `UrlChanged { url }` | `Page::url` changed: a new document, a new fragment in the same document, or `history.pushState`. | Show the URL. Check the URL (section 7): a page with scripts can change the URL without a load. |
 | `TitleChanged { title }` | `Page::title` changed. | Show the title. |
 | `LoadFinished { url }` | The document, its style sheets, its images, and its scripts are complete. | End the progress. Run the connectivity probe (section 7). |
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
-| `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`). | Open it in another program, or ignore it. |
+| `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
+| `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
+| `StorageChanged { origin }` | A script changed `localStorage` of this origin. | Save `Page::storage()` (section 8). |
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder. The page read it as windows-1252. | Nothing. |
 | `TextInputChanged` | `text_input_state` changed. | Section 4.4. |
 | `ValidationFailed { node, problem, message }` | A form submission stopped: a control is not valid. The page shows `message` near the control. | Nothing. |
@@ -710,6 +712,31 @@ impl CookieJar {
 - The text has the values of the cookies: store it as a secret of the user.
 - One jar belongs to one page. Two pages that must share cookies do not exist yet in the API.
 - `CookieJar::clear` and `remove_session_cookies` are for a "forget" function of the host.
+
+**`localStorage`.** The page keeps the items of `localStorage` and of `sessionStorage` in memory, for each origin.
+The items of `sessionStorage` end with the page. The host saves the items of `localStorage`:
+
+```rust
+impl Page {
+    pub fn storage(&self) -> &WebStorage;          // gloria::storage::WebStorage
+    pub fn set_storage(&mut self, storage: WebStorage);
+}
+impl WebStorage {
+    pub fn areas(&self) -> impl Iterator<Item = (&str, &[(String, String)])>;   // the origin, and its items
+    pub fn set_items(&mut self, origin: &str, items: Vec<(String, String)>);
+}
+```
+
+- After `PageEvent::StorageChanged`, write the areas to a file in a format of the host. The engine has no format.
+- At the start, make a `WebStorage`, call `set_items` for each origin, and call `set_storage` before the first
+  navigation.
+- One origin can hold 5 MiB (`STORAGE_QUOTA`, in UTF-16 code units). A larger item gives the script a
+  `QuotaExceededError`.
+
+**Visibility and the end of a document.** `Page::set_visible(false)` tells the scripts that the host does not show
+the page (`visibilitychange`). Before a navigation the page dispatches `beforeunload`. If a listener cancels it,
+the page asks `Dialogs::confirm` whether to leave; without `Dialogs` the page leaves. A page that the host drops
+gets no `unload` event: call `set_visible(false)` first if the scripts must know.
 
 <!-- minimal_host: cookies -->
 ```rust
