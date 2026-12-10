@@ -5,5 +5,7 @@
 //! `document.cookie`, `<a href>`, `<form>`) use this module.
 //!
 //! - [`url`]: the WHATWG URL Standard.
+//! - [`cookie`]: RFC 6265bis (cookies).
 
+pub mod cookie;
 pub mod url;
