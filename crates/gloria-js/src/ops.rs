@@ -106,6 +106,7 @@ impl Vm {
     /// A plain function in sloppy mode has `caller` and `arguments` as own properties with the value `undefined`.
     /// They hide the accessors of `Function.prototype`, which throw. Old scripts read these properties.
     /// The properties are not in the shape, thus a function pays nothing for them.
+    /// Known debt: the list of own keys does not have them.
     fn sloppy_function_prop(&self, o: ObjId, key: PropKey) -> Option<Prop> {
         let (ObjectKind::Closure(c), PropKey::Atom(a)) = (&self.heap.obj(o).kind, key) else { return None };
         if c.proto.strict || !c.proto.is_ctor || c.proto.is_class_ctor {
