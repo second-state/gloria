@@ -422,3 +422,13 @@ fn annex_b_strings() {
     assert_eq!(eval("escape('a b\\u00e9\\u4e2d@') + unescape('%41%u4E2D%zz%u12')"), "a%20b%E9%u4E2D@A\u{4e2d}%zz%u12");
     assert_eq!(eval("var G = Object.getPrototypeOf(async function(){}).constructor; typeof new G('await 1') + G.name"), "functionAsyncFunction");
 }
+
+#[test]
+fn lone_surrogate_in_evaluated_source() {
+    // The source text of `eval` and of the Function constructor is a JavaScript string. It can contain a lone surrogate.
+    let s = "var hi = String.fromCharCode(0xD800), fffd = String.fromCharCode(0xFFFD);";
+    assert_eq!(eval(&format!("{s} eval('\"a' + hi + fffd + '\"').charCodeAt(1).toString(16)")), "d800");
+    assert_eq!(eval(&format!("{s} (0, eval)('`' + hi + '\\\\' + hi + '`').length + eval('/' + fffd + hi + '/').source.charCodeAt(1).toString(16)")), "2d800");
+    assert_eq!(eval(&format!("{s} new Function('return \"' + fffd + hi + '\"')().charCodeAt(0).toString(16)")), "fffd");
+    assert_eq!(eval(&format!("{s} try {{ eval('var a' + hi) }} catch (e) {{ e.name }}")), "SyntaxError");
+}

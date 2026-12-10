@@ -777,7 +777,7 @@ impl Vm {
         }
         let x = args.first().copied().unwrap_or(Value::UNDEFINED);
         let Some(s) = x.as_str() else { return Ok(x) };
-        let src = self.heap.str_to_rust(s);
+        let src = self.heap.str_data(s).clone();
         let f = &self.frames[fi];
         let site = f.proto.eval_sites[idx as usize].clone();
         let mut cells = Vec::with_capacity(site.captures.len());

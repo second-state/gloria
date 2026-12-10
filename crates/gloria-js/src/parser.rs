@@ -13,7 +13,7 @@ mod stmt;
 use stmt::Ctx;
 
 use crate::ast::{Module, Name, Pattern, Program};
-use crate::lexer::{Kw, Lexer, Tk, Token};
+use crate::lexer::{Kw, Lexer, LoneSurrogates, Tk, Token};
 use std::collections::{HashMap, HashSet};
 
 /// The cause of a parse failure.
@@ -54,6 +54,8 @@ pub struct EvalOuter {
     pub no_arguments: bool,
     /// The private names of the enclosing classes, without `#`.
     pub private_names: Vec<String>,
+    /// The lone surrogates of the source. See `lexer::source_from_utf16`.
+    pub lone_surrogates: Vec<(u32, u16)>,
 }
 
 /// Parse the source of a direct `eval`. `outer` describes the code around the call.
@@ -73,7 +75,7 @@ fn parse_script_with(
     outer: &EvalOuter,
     stack_budget: usize,
 ) -> Result<Program, ParseError> {
-    let mut p = Parser::new(source, stack_budget)?;
+    let mut p = Parser::new(source, &outer.lone_surrogates, stack_budget, false)?;
     p.f.strict = outer.strict;
     p.f.new_target = outer.new_target;
     p.f.super_prop = outer.super_prop;
@@ -134,7 +136,7 @@ pub fn parse_module(source: &str) -> Result<Module, ParseError> {
 }
 
 fn parse_module_with(source: &str, stack_budget: usize) -> Result<Module, ParseError> {
-    let mut p = Parser::new_with(source, stack_budget, true)?;
+    let mut p = Parser::new(source, &[], stack_budget, true)?;
     p.f.strict = true;
     p.f.await_kw = true;
     p.scopes.push(Scope::new(true));
@@ -298,13 +300,9 @@ fn stack_pos() -> usize {
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str, stack_budget: usize) -> R<Parser<'a>> {
-        Parser::new_with(src, stack_budget, false)
-    }
-
     /// A module does not permit HTML comments.
-    fn new_with(src: &'a str, stack_budget: usize, is_module: bool) -> R<Parser<'a>> {
-        let mut lx = Lexer::new(src, !is_module);
+    fn new(src: &'a str, lone: &'a LoneSurrogates, stack_budget: usize, is_module: bool) -> R<Parser<'a>> {
+        let mut lx = Lexer::new(src, lone, !is_module);
         let tok = lx.next_token()?;
         Ok(Parser {
             lx,

@@ -281,9 +281,34 @@ impl Token {
     }
 }
 
+/// The lone surrogates of a source text: the byte position of each `U+FFFD` that replaces one, and the code unit.
+/// The positions are in increasing order.
+pub type LoneSurrogates = [(u32, u16)];
+
+/// Convert a JavaScript string to source text. A Rust string cannot hold a lone surrogate.
+/// Thus `U+FFFD` replaces each one, and the second result records the code unit.
+/// The lexer puts the code unit back in a string literal, a template, and a regular expression literal.
+/// At all other locations a lone surrogate and `U+FFFD` have the same effect.
+pub fn source_from_utf16(units: &[u16]) -> (String, Vec<(u32, u16)>) {
+    let mut out = String::with_capacity(units.len());
+    let mut lone = Vec::new();
+    for r in char::decode_utf16(units.iter().copied()) {
+        match r {
+            Ok(c) => out.push(c),
+            Err(e) => {
+                lone.push((out.len() as u32, e.unpaired_surrogate()));
+                out.push('\u{FFFD}');
+            }
+        }
+    }
+    (out, lone)
+}
+
 #[derive(Clone)]
 pub struct Lexer<'a> {
     src: &'a str,
+    /// See `source_from_utf16`. This is empty for source text that the host gives.
+    lone: &'a LoneSurrogates,
     pos: usize,
     /// Accept HTML comments (only in scripts).
     html: bool,
@@ -356,9 +381,10 @@ fn radix_to_decimal(digits: &str, radix: u32) -> String {
 }
 
 impl<'a> Lexer<'a> {
-    pub fn new(src: &'a str, html_comments: bool) -> Lexer<'a> {
+    pub fn new(src: &'a str, lone: &'a LoneSurrogates, html_comments: bool) -> Lexer<'a> {
         let mut lx = Lexer {
             src,
+            lone,
             pos: 0,
             html: html_comments,
             line_start: true,
@@ -373,6 +399,29 @@ impl<'a> Lexer<'a> {
     #[inline]
     fn b(&self, off: usize) -> u8 {
         *self.src.as_bytes().get(self.pos + off).unwrap_or(&0)
+    }
+
+    /// Add to `out` the character `c` that is at the byte position `at` of the source.
+    fn push_src(&self, out: &mut Vec<u16>, c: char, at: usize) {
+        if c == '\u{FFFD}' && !self.lone.is_empty() {
+            if let Ok(i) = self.lone.binary_search_by_key(&(at as u32), |l| l.0) {
+                out.push(self.lone[i].1);
+                return;
+            }
+        }
+        push_char(out, c);
+    }
+
+    /// The code units of the source from `start` to `end`.
+    fn src_utf16(&self, start: usize, end: usize) -> JsStr {
+        if self.lone.is_empty() {
+            return utf16(&self.src[start..end]);
+        }
+        let mut out = Vec::new();
+        for (i, c) in self.src[start..end].char_indices() {
+            self.push_src(&mut out, c, start + i);
+        }
+        out.into()
     }
 
     #[inline]
@@ -855,7 +904,7 @@ impl<'a> Lexer<'a> {
                 }
                 _ => {
                     let ch = self.ch().unwrap_or('\0');
-                    push_char(&mut out, ch);
+                    self.push_src(&mut out, ch, self.pos);
                     self.pos += ch.len_utf8();
                 }
             }
@@ -920,7 +969,7 @@ impl<'a> Lexer<'a> {
                 *octal = true;
                 out.push(ch as u16);
             }
-            _ => push_char(out, ch),
+            _ => self.push_src(out, ch, at),
         }
         Ok(())
     }
@@ -1004,8 +1053,9 @@ impl<'a> Lexer<'a> {
                             }
                         }
                         _ => {
+                            let at = self.pos;
                             self.pos += ch.len_utf8();
-                            push_char(&mut raw, ch);
+                            self.push_src(&mut raw, ch, at);
                             match ch {
                                 'n' => cooked.push(10),
                                 't' => cooked.push(9),
@@ -1013,7 +1063,7 @@ impl<'a> Lexer<'a> {
                                 'v' => cooked.push(11),
                                 'f' => cooked.push(12),
                                 'r' => cooked.push(13),
-                                _ => push_char(&mut cooked, ch),
+                                _ => self.push_src(&mut cooked, ch, at),
                             }
                         }
                     }
@@ -1034,8 +1084,8 @@ impl<'a> Lexer<'a> {
                 }
                 _ => {
                     let ch = self.ch().unwrap_or('\0');
-                    push_char(&mut raw, ch);
-                    push_char(&mut cooked, ch);
+                    self.push_src(&mut raw, ch, self.pos);
+                    self.push_src(&mut cooked, ch, self.pos);
                     self.pos += ch.len_utf8();
                 }
             }
@@ -1088,7 +1138,7 @@ impl<'a> Lexer<'a> {
                 _ => {}
             }
         }
-        let pattern = &self.src[start + 1..self.pos - 1];
+        let pattern = self.src_utf16(start + 1, self.pos - 1);
         let flags_start = self.pos;
         let mut seen = 0u32;
         while let Some(c) = self.ch() {
@@ -1131,7 +1181,7 @@ impl<'a> Lexer<'a> {
             start,
             nl,
             Val::Regex {
-                pattern: utf16(pattern),
+                pattern,
                 flags: utf16(flags),
             },
         ))

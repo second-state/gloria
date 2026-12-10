@@ -167,9 +167,11 @@ impl Vm {
 
     /// Run the source of a direct `eval`. `site` describes the scope chain at the call. `cells` are the boxes of its variables.
     /// `func`, `this` and `new_target` come from the frame of the caller.
-    pub(crate) fn direct_eval(&mut self, src: &str, site: &Rc<crate::compiler::EvalSite>, cells: Vec<CellId>, func: Option<ObjId>, this: Value, new_target: Value) -> JsResult<Value> {
+    pub(crate) fn direct_eval(&mut self, src: &[u16], site: &Rc<crate::compiler::EvalSite>, cells: Vec<CellId>, func: Option<ObjId>, this: Value, new_target: Value) -> JsResult<Value> {
         use crate::compiler::{EVAL_NEW_TARGET, EVAL_NO_ARGUMENTS, EVAL_SUPER_CALL, EVAL_SUPER_PROP};
         use crate::parser::{parse_eval, EvalOuter, ParseError};
+        let (src, lone_surrogates) = crate::lexer::source_from_utf16(src);
+        let src = src.as_str();
         let outer = EvalOuter {
             strict: site.strict,
             new_target: site.flags & EVAL_NEW_TARGET != 0,
@@ -177,6 +179,7 @@ impl Vm {
             super_call: site.flags & EVAL_SUPER_CALL != 0,
             no_arguments: site.flags & EVAL_NO_ARGUMENTS != 0,
             private_names: site.private_names.clone(),
+            lone_surrogates,
         };
         let program = match parse_eval(src, &outer) {
             Ok(p) => p,
@@ -195,8 +198,13 @@ impl Vm {
 
     /// Parse, compile, and run the source as a script. When `is_eval` is set, the outermost `let` and `const` are local.
     pub fn eval_source(&mut self, src: &str, is_eval: bool) -> JsResult<Value> {
-        use crate::parser::{parse_script, ParseError};
-        let program = match parse_script(src, false) {
+        self.eval_source_with(src, Vec::new(), is_eval)
+    }
+
+    /// `eval_source` for source text that comes from a JavaScript string. See `lexer::source_from_utf16`.
+    pub fn eval_source_with(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool) -> JsResult<Value> {
+        use crate::parser::{parse_eval, EvalOuter, ParseError};
+        let program = match parse_eval(src, &EvalOuter { lone_surrogates, ..EvalOuter::default() }) {
             Ok(p) => p,
             Err(ParseError::Syntax { message, .. }) => return self.throw(ErrorType::Syntax, &message),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
@@ -334,8 +342,8 @@ impl Vm {
 fn global_eval(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let x = arg(args, 0);
     let Some(s) = x.as_str() else { return Ok(x) };
-    let src = vm.heap.str_to_rust(s);
-    vm.eval_source(&src, true)
+    let (src, lone) = crate::lexer::source_from_utf16(&vm.heap.str_data(s).clone());
+    vm.eval_source_with(&src, lone, true)
 }
 
 fn global_parse_int(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -771,17 +779,23 @@ fn object_proto_set_proto(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<
 /// CreateDynamicFunction. `K`: 0 is a function, 1 is a generator, 2 is an async function, 3 is an async generator.
 fn function_ctor<const K: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = vm.new_target;
-    let mut params = Vec::new();
-    for a in args.iter().take(args.len().saturating_sub(1)) {
-        params.push(vm.to_rust_string(*a)?);
-    }
-    let body = match args.last() {
-        Some(b) => vm.to_rust_string(*b)?,
-        None => String::new(),
-    };
+    // The source stays in code units until the end. Thus a lone surrogate in a string literal is not lost.
     let prefix = ["function", "function*", "async function", "async function*"][K];
-    let src = format!("({prefix} anonymous({}\n) {{\n{}\n}})", params.join(","), body);
-    let f = vm.eval_source(&src, false)?;
+    let mut src: Vec<u16> = format!("({prefix} anonymous(").encode_utf16().collect();
+    let (params, body) = args.split_at(args.len().saturating_sub(1));
+    for (i, a) in params.iter().enumerate() {
+        if i > 0 {
+            src.push(b',' as u16);
+        }
+        src.extend_from_slice(&vm.to_u16(*a)?);
+    }
+    src.extend("\n) {\n".encode_utf16());
+    if let Some(b) = body.first() {
+        src.extend_from_slice(&vm.to_u16(*b)?);
+    }
+    src.extend("\n})".encode_utf16());
+    let (src, lone) = crate::lexer::source_from_utf16(&src);
+    let f = vm.eval_source_with(&src, lone, false)?;
     // The prototype comes from `new.target`. The function itself is in the current realm.
     if let (Some(fo), true) = (f.as_obj(), nt.is_object()) {
         let default = vm.heap.proto_of(fo);
