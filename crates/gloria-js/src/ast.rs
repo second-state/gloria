@@ -388,11 +388,15 @@ pub struct ModuleRequest {
     pub phase: ImportPhase,
 }
 
+/// The import name of `import source x from`. It is not an identifier, thus no export has this name.
+pub const SOURCE_BINDING: &str = "*source*";
+
 #[derive(Debug, Clone)]
 pub struct ImportEntry {
     /// The index in `Module::requests`.
     pub request: u32,
     /// The name that the other module exports. `None` for `import * as ns`.
+    /// `SOURCE_BINDING` for `import source x from`: the binding is the module source object of the other module.
     pub name: Option<Name>,
     pub local: Name,
 }
@@ -402,7 +406,8 @@ pub enum ExportEntry {
     /// The module exports its own binding `local` with the name `export`.
     Local { export: Name, local: Name },
     /// The module exports again a name of another module. If `name` is `None`, the value is the
-    /// namespace object of the other module (`export * as ns from`).
+    /// namespace object of the other module (`export * as ns from`). If `name` is `SOURCE_BINDING`,
+    /// the value is the module source object of the other module.
     Indirect { export: Name, request: u32, name: Option<Name> },
     /// `export * from`.
     Star { request: u32 },

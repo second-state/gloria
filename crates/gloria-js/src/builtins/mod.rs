@@ -11,6 +11,7 @@ pub(crate) mod disposable;
 pub(crate) mod iterator;
 pub(crate) mod json;
 mod legacy;
+pub(crate) mod module_source;
 mod number;
 pub mod promise;
 pub(crate) mod proxy;
@@ -1124,6 +1125,8 @@ pub fn install_test_host(vm: &mut Vm) {
     let agent = vm.new_object();
     atomics::install_test_agent(vm, agent);
     vm.data(h, "agent", Value::obj(agent), WC);
+    let source = module_source::constructor(vm);
+    vm.data(h, "AbstractModuleSource", Value::obj(source), WC);
     vm.data(g, "$262", Value::obj(h), WC);
 }
 

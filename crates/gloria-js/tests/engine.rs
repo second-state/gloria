@@ -1,6 +1,6 @@
 //! End-to-end engine tests: source goes in, the value of the last expression comes out.
 
-use gloria_js::{Engine, EngineError};
+use gloria_js::{Engine, EngineError, ModuleData};
 
 fn eval(src: &str) -> String {
     Engine::new().eval_script(src).unwrap_or_else(|e| panic!("{src}: {e:?}"))
@@ -191,7 +191,7 @@ fn module_engine(files: &[(&str, &str)]) -> Engine {
     let mut e = Engine::new();
     e.install_test_host();
     e.set_module_loader(Box::new(move |specifier, _referrer| match files.iter().find(|(n, _)| n == specifier) {
-        Some((n, s)) => Ok((n.clone(), s.clone())),
+        Some((n, s)) => Ok((n.clone(), s.clone().into())),
         None => Err("no such file".into()),
     }));
     e
@@ -227,6 +227,26 @@ fn module_link_errors() {
     assert!(matches!(r, Err(EngineError::Parse { .. })), "{r:?}");
     let r = e.eval_module("@d class C {}", "m5");
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+}
+
+#[test]
+fn source_phase_imports() {
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.set_module_loader(Box::new(|specifier, _referrer| match specifier {
+        "wasm" => Ok(("wasm".into(), ModuleData::HostSource { class_name: "Wasm".into() })),
+        "js" => Ok(("js".into(), String::from("export let a = 1;").into())),
+        "again" => Ok(("again".into(), String::from("import source s from 'wasm'; export { s };").into())),
+        _ => Err("no such file".into()),
+    }));
+    // A JavaScript module has no module source object. The link step fails.
+    let r = e.eval_module("import source s from 'js';", "m1");
+    assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "SyntaxError"), "{r:?}");
+    let main = "import source s from 'wasm'; import { s as t } from 'again'; \
+                print(Object.prototype.toString.call(s)); print((s === t) + ' ' + (s === await import.source('wasm'))); \
+                try { await import.source('js'); } catch (err) { print(err.name); }";
+    e.eval_module(main, "m2").unwrap();
+    assert_eq!(e.take_output(), ["[object Wasm]", "true true", "SyntaxError"]);
 }
 
 #[test]

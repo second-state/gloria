@@ -1757,7 +1757,10 @@ fn not_done_yet() {
     assert!(parse_module("import defer * as a from 'm'; import defer from 'm'; export { a }").is_ok());
     assert!(matches!(parse_module("import defer a from 'm'"), Err(ParseError::Syntax { .. })));
     assert!(matches!(parse_module("import defer { a } from 'm'"), Err(ParseError::Syntax { .. })));
-    assert!(matches!(parse_module("import source a from 'm'"), Err(ParseError::Unsupported(_))));
+    assert!(parse_module("import source a from 'm'; import source from from 'm'; import source source from 'm'").is_ok());
+    assert!(parse_module("import source from 'm'").is_ok());
+    assert!(parse_module("import source, { b } from 'm'").is_ok());
+    assert!(matches!(parse_module("import source { a } from 'm'"), Err(ParseError::Syntax { .. })));
     unsupported("using a = b");
     unsupported("{ using a = b, c = d }");
     unsupported("async function f() { await using a = b }");

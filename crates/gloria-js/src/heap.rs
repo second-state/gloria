@@ -281,6 +281,8 @@ pub enum ObjectKind {
     /// `deferred` is the index of the module record if this is a deferred namespace object (`import defer`).
     /// The exports of a deferred namespace object do not include `then`.
     Namespace { exports: Vec<(PropKey, CellId)>, deferred: Option<u32> },
+    /// A module source object (`import source`). It holds the class name that `Symbol.toStringTag` gives.
+    ModuleSource(Box<str>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -891,6 +893,7 @@ impl Heap {
             | ObjectKind::Date(_)
             | ObjectKind::Symbol(_)
             | ObjectKind::ArrayBuffer(_)
+            | ObjectKind::ModuleSource(_)
             | ObjectKind::Arguments => {}
         }
     }

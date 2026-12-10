@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::ast::{ExportEntry, ImportEntry, ImportPhase, Module, ModuleRequest, Name};
+use crate::ast::{ExportEntry, ImportEntry, ImportPhase, Module, ModuleRequest, Name, SOURCE_BINDING};
 use crate::builtins::promise::{new_promise, perform_then, resolve_promise, settle};
 use crate::bytecode::FunctionProto;
 use crate::compiler::{compile_module, ModuleBinding};
@@ -21,8 +21,30 @@ use crate::value::*;
 
 /// The host loads a module with this function. The arguments are the module specifier and the name of
 /// the script or module that contains the import. The result is the resolved name of the module and its
-/// source text. Two imports that give the same resolved name give the same module.
-pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, String), String>>;
+/// data. Two imports that give the same resolved name give the same module.
+pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, ModuleData), String>>;
+
+/// The data that the module loader gives for one module.
+pub enum ModuleData {
+    /// The bytes of the module file. The engine decodes them as UTF-8.
+    Bytes(Vec<u8>),
+    /// A module that the host compiled from a format that is not JavaScript, for example WebAssembly.
+    /// The engine gives it a module source object for `import source` and `import.source()`.
+    /// `class_name` is the value of `Symbol.toStringTag` of that object. The module has no exports.
+    HostSource { class_name: String },
+}
+
+impl From<String> for ModuleData {
+    fn from(text: String) -> ModuleData {
+        ModuleData::Bytes(text.into_bytes())
+    }
+}
+
+/// Decode UTF-8 without a byte order mark. An incorrect sequence becomes U+FFFD.
+fn decode_utf8(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Status {
@@ -153,6 +175,7 @@ impl Modules {
                     let target = self.target(m, *request);
                     return match import {
                         None => Resolution::Binding(target, None),
+                        Some(n) if &**n == SOURCE_BINDING => Resolution::Binding(target, import.clone()),
                         Some(n) => self.resolve_export(target, n, resolve_set),
                     };
                 }
@@ -268,6 +291,19 @@ fn add_json_record(vm: &mut Vm, name: &str, source: &str) -> JsResult<usize> {
     Ok(m)
 }
 
+/// Add the record of a module that the host compiled. It has a module source object and no exports.
+fn add_host_source_record(vm: &mut Vm, name: &str, class_name: &str) -> usize {
+    let source = crate::builtins::module_source::new_source_object(vm, class_name);
+    let name: Rc<str> = Rc::from(name);
+    let mut r = new_record(name.clone());
+    r.cells.insert(SOURCE_BINDING.into(), vm.heap.alloc_cell(Value::obj(source)));
+    r.load_done = true;
+    vm.modules.records.push(r);
+    let m = vm.modules.records.len() - 1;
+    vm.modules.by_name.insert((name, false), m);
+    m
+}
+
 /// Ask the host for one module and return its record. The record is new if the host did not give this module before.
 fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referrer: &str) -> JsResult<usize> {
     // The engine knows only the attribute `type`. It ignores other attributes.
@@ -283,13 +319,18 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
     };
     let result = loader(specifier, referrer);
     vm.modules.loader = Some(loader);
-    let (name, source) = match result {
+    let (name, data) = match result {
         Ok(r) => r,
         Err(message) => return vm.type_err(&format!("Cannot load the module '{specifier}': {message}")),
     };
     if let Some(m) = vm.modules.by_name.get(&(Rc::from(name.as_str()), is_json)) {
         return Ok(*m);
     }
+    let source = match data {
+        ModuleData::Bytes(bytes) => decode_utf8(&bytes),
+        ModuleData::HostSource { .. } if is_json => return vm.type_err(&format!("The module '{name}' is not a JSON module")),
+        ModuleData::HostSource { class_name } => return Ok(add_host_source_record(vm, &name, &class_name)),
+    };
     if is_json {
         return add_json_record(vm, &name, &source);
     }
@@ -313,7 +354,12 @@ pub fn load_graph(vm: &mut Vm, m: usize) -> JsResult<()> {
         let result = match load_module(vm, &request.specifier, &request.attributes, &referrer) {
             Ok(target) => {
                 rec(vm, m).loaded[i] = Some(target);
-                load_graph(vm, target)
+                // A source phase import uses only the module itself.
+                if request.phase == ImportPhase::Source {
+                    Ok(())
+                } else {
+                    load_graph(vm, target)
+                }
             }
             Err(e) => Err(e),
         };
@@ -351,6 +397,9 @@ fn inner_link(vm: &mut Vm, m: usize, stack: &mut Vec<usize>, mut index: u32) -> 
     index += 1;
     stack.push(m);
     for i in 0..rec(vm, m).requests.len() {
+        if rec(vm, m).requests[i].phase == ImportPhase::Source {
+            continue;
+        }
         let target = vm.modules.target(m, i as u32);
         index = inner_link(vm, target, stack, index)?;
         if rec(vm, target).status == Status::Linking {
@@ -406,7 +455,17 @@ fn initialize_environment(vm: &mut Vm, m: usize) -> JsResult<()> {
         let cell = match (kind, import) {
             (ModuleBinding::Import, Some(ImportEntry { request, name: Some(import_name), .. })) => {
                 let target = vm.modules.target(m, *request);
-                match vm.modules.resolve_export(target, import_name, &mut Vec::new()) {
+                let res = if &**import_name == SOURCE_BINDING {
+                    Resolution::Binding(target, Some(import_name.clone()))
+                } else {
+                    vm.modules.resolve_export(target, import_name, &mut Vec::new())
+                };
+                match res {
+                    Resolution::Binding(tm, Some(tn)) if &*tn == SOURCE_BINDING && !rec(vm, tm).cells.contains_key(&tn) => {
+                        // GetModuleSource of a JavaScript module or a JSON module.
+                        let target_name = rec(vm, tm).name.clone();
+                        return vm.throw(ErrorType::Syntax, &format!("The module '{target_name}' has no module source object"));
+                    }
                     Resolution::Binding(tm, tn) => binding_cell(vm, tm, &tn),
                     res => {
                         let target_name = rec(vm, target).name.clone();
@@ -463,6 +522,10 @@ pub fn namespace(vm: &mut Vm, m: usize, deferred: bool) -> ObjId {
             continue;
         }
         if let Resolution::Binding(tm, tn) = vm.modules.resolve_export(m, &n, &mut Vec::new()) {
+            // A module that exports a module source object that does not exist fails in its link step.
+            if tn.as_deref() == Some(SOURCE_BINDING) && !rec(vm, tm).cells.contains_key(SOURCE_BINDING) {
+                continue;
+            }
             let cell = binding_cell(vm, tm, &tn);
             exports.push((vm.heap.key_from_u16(&units), cell));
         }
@@ -853,7 +916,19 @@ pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Optio
     let referrer = vm.heap.atom_to_rust(referrer);
     let m = reject_on_error!(vm, p, load_module(vm, &spec, &attributes, &referrer));
     if phase == ImportPhase::Source {
-        return vm.unsupported("import.source");
+        // GetModuleSource. The engine does not load the modules that the module requests.
+        match rec(vm, m).cells.get(SOURCE_BINDING).copied() {
+            Some(c) => {
+                let source = vm.heap.cell(c);
+                resolve_promise(vm, p, source)?;
+            }
+            None => {
+                let name = rec(vm, m).name.clone();
+                let e = vm.make_error(ErrorType::Syntax, &format!("The module '{name}' has no module source object"));
+                settle(vm, p, 2, e);
+            }
+        }
+        return Ok(Value::obj(p));
     }
     // The specification loads the graph, then links and evaluates in a later job.
     let start = new_promise(vm);

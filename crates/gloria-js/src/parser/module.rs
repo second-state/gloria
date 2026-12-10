@@ -199,10 +199,16 @@ impl<'a> Parser<'a> {
             self.mstate().imports.push(ImportEntry { request, name: None, local });
             return Ok(());
         }
+        // `import source from "m"` imports the default export with the name `source`.
         if self.is_word("source") {
             let pk = self.peek();
             if pk.kind == Tk::Ident && (&*pk.name() != "from" || self.peek2().kind == Tk::Ident) {
-                return self.unsupported("import source");
+                self.next()?;
+                let local = self.import_binding()?;
+                self.expect_word("from")?;
+                let request = self.parse_module_request(ImportPhase::Source)?;
+                self.mstate().imports.push(ImportEntry { request, name: Some(SOURCE_BINDING.into()), local });
+                return Ok(());
             }
         }
         // (the name in the other module, the local name)

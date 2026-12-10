@@ -21,6 +21,8 @@ pub mod value;
 
 use std::fmt;
 
+pub use module::{ModuleData, ModuleLoader};
+
 /// The reason an execution failed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineError {
@@ -99,7 +101,7 @@ impl Engine {
 
     /// Set the function that loads modules. The engine calls it for each `import` declaration and each `import()`.
     /// The arguments are the module specifier and the name of the script or module that contains the import.
-    /// The result is the resolved name of the module and its source text. The engine does not read files.
+    /// The result is the resolved name of the module and its data. The engine does not read files.
     pub fn set_module_loader(&mut self, loader: module::ModuleLoader) {
         self.vm.modules.loader = Some(loader);
     }

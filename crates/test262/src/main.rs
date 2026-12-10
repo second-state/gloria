@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use gloria_js::Engine;
+use gloria_js::{Engine, ModuleData};
 
 use report::Record;
 
@@ -150,11 +150,15 @@ fn test262_commit(dir: &Path) -> String {
 }
 
 /// The module loader of the test runner: resolve the specifier against the directory of the referrer and read the file.
-fn load_module(specifier: &str, referrer: &str) -> Result<(String, String), String> {
+fn load_module(specifier: &str, referrer: &str) -> Result<(String, ModuleData), String> {
+    // INTERPRETING.md: this specifier gives a module that has a module source object.
+    if specifier == "<module source>" {
+        return Ok((specifier.into(), ModuleData::HostSource { class_name: "TestModuleSource".into() }));
+    }
     let dir = Path::new(referrer).parent().unwrap_or(Path::new(""));
     let path = fs::canonicalize(dir.join(specifier)).map_err(|e| e.to_string())?;
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-    Ok((path.to_string_lossy().into_owned(), String::from_utf8_lossy(&bytes).into_owned()))
+    Ok((path.to_string_lossy().into_owned(), ModuleData::Bytes(bytes)))
 }
 
 /// The result of one finished test.
