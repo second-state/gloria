@@ -16,6 +16,7 @@ precomputed-hash = "0.1"
 zune-core = "0.5"
 zune-png = "0.5"
 zune-jpeg = "0.5"
+zune-bmp = "0.5"
 
 [dev-dependencies]
 gloria-locale-data = { path = "../gloria-locale-data" }

@@ -1,0 +1,84 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x192
+    block <body> 0,0 400x192
+      block <h2> 0,0 400x16
+        line 0,0 400x16
+          inline <anon> 0,0 24x16
+            text "1. " 0,0 24x16
+          text "A" 24,0 8x16
+      block <h3> 0,16 400x16
+        line 0,16 400x16
+          inline <anon> 0,16 40x16
+            text "1-II " 0,16 40x16
+          text "b" 40,16 8x16
+      block <h3> 0,32 400x16
+        line 0,32 400x16
+          inline <anon> 0,32 40x16
+            text "1-IV " 0,32 40x16
+          text "c" 40,32 8x16
+      block <h2> 0,48 400x16
+        line 0,48 400x16
+          inline <anon> 0,48 24x16
+            text "2. " 0,48 24x16
+          text "D" 24,48 8x16
+      block <h3> 0,64 400x16
+        line 0,64 400x16
+          inline <anon> 0,64 40x16
+            text "2-II " 0,64 40x16
+          text "e" 40,64 8x16
+      block <p> 0,80 400x16
+        line 0,80 400x16
+          inline <a> 0,80 48x16
+            text "l" 0,80 8x16
+            inline <anon> 8,80 40x16
+              text " (u)?" 8,80 40x16
+          text " " 48,80 8x16
+          inline <q> 56,80 72x16
+            inline <anon> 56,80 16x16
+              text "<<" 56,80 16x16
+            text "o " 72,80 16x16
+            inline <q> 88,80 24x16
+              inline <anon> 88,80 8x16
+                text "<" 88,80 8x16
+              text "i" 96,80 8x16
+              inline <anon> 104,80 8x16
+                text ">" 104,80 8x16
+            inline <anon> 112,80 16x16
+              text ">>" 112,80 16x16
+      block <div> 0,96 400x48
+        block <p> 0,96 400x16
+          line 0,96 400x16
+            inline <anon> 0,96 16x16
+              text "1 " 0,96 16x16
+            text "x" 16,96 8x16
+        block <p> 0,112 400x16
+          line 0,112 400x16
+            inline <anon> 0,112 16x16
+              text "2 " 0,112 16x16
+            text "y" 16,112 8x16
+            inline <span> 24,112 80x16
+              inline <b> 24,112 40x16
+                inline <anon> 24,112 32x16
+                  text "2.1 " 24,112 32x16
+                text "u" 56,112 8x16
+              inline <b> 64,112 40x16
+                inline <anon> 64,112 32x16
+                  text "2.2 " 64,112 32x16
+                text "v" 96,112 8x16
+        block <p> 0,128 400x16
+          line 0,128 400x16
+            inline <anon> 0,128 16x16
+              text "3 " 0,128 16x16
+            text "w" 16,128 8x16
+      block <div#set> 0,144 400x16
+        line 0,144 400x16
+          inline <anon> 0,144 32x16
+            text "10|0" 0,144 32x16
+      block <div#img> 0,160 400x16
+        line 0,160 400x16
+          inline <anon> 0,160 10x16
+            replaced <anon> 0,171.8 2x1
+            text "x" 2,160 8x16
+      block <div#none> 0,176 400x16
+        line 0,176 400x16
+          text "e" 0,176 8x16

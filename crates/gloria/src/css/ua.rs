@@ -25,8 +25,8 @@ s, strike, del { text-decoration: line-through; }
 mark { background-color: yellow; color: black; }
 abbr[title], acronym[title] { text-decoration: underline; }
 nobr { white-space: nowrap; }
-q::before { content: "\201C"; }
-q::after { content: "\201D"; }
+q::before { content: open-quote; }
+q::after { content: close-quote; }
 br { display: inline; }
 wbr { display: inline; }
 ruby, rt { display: inline; }
@@ -110,6 +110,7 @@ input:is([type=checkbox i], [type=radio i]):disabled { background-color: #e6e6e6
 :focus-visible { outline: 2px solid #1a73e8; outline-offset: 0; }
 input:is([type=checkbox i], [type=radio i]):focus-visible { outline-offset: 2px; }
 a:focus-visible, summary:focus-visible { outline-offset: 1px; }
+input::placeholder, textarea::placeholder { color: #757575; }
 label { cursor: default; }
 option { white-space: nowrap; padding: 0 2px; }
 optgroup { font-weight: bold; }

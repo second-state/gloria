@@ -4,8 +4,10 @@ pub mod block;
 pub mod flex;
 pub mod float;
 pub mod fragment;
+pub mod grid;
 pub mod inline;
 pub mod linebreak;
+pub mod sticky;
 pub mod table;
 pub mod tree;
 
@@ -103,6 +105,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
             first_baseline: None,
             last_baseline: None,
             overflow: Rect::default(),
+            sticky: Default::default(),
             role: "viewport",
         },
     );
@@ -191,6 +194,7 @@ impl<'a> LayoutCx<'a> {
                 first_baseline: None,
                 last_baseline: None,
                 overflow: Rect::default(),
+                sticky: Default::default(),
                 role,
             },
         )
@@ -212,6 +216,32 @@ impl<'a> LayoutCx<'a> {
     /// The specified content-box height, if it is definite.
     pub fn definite_height(&self, style: &ComputedStyle, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
         style.height.resolve(cb_height).map(|v| Self::content_size(style, v.max(0.0), dims.bp_v()))
+    }
+
+    /// The content-box height that `aspect-ratio` gives to a box with a known content-box width and without a
+    /// definite height. The ratio is the ratio of the box that `box-sizing` names.
+    pub fn ratio_height(&self, style: &ComputedStyle, content_w: f32, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
+        let r = style.aspect_ratio.ratio?;
+        if self.definite_height(style, cb_height, dims).is_some() {
+            return None;
+        }
+        Some(match style.box_sizing {
+            BoxSizing::ContentBox => content_w / r,
+            BoxSizing::BorderBox => ((content_w + dims.bp_h()) / r - dims.bp_v()).max(0.0),
+        })
+    }
+
+    /// The content-box width that `aspect-ratio` gives to a box with a definite height and with `width: auto`.
+    pub fn ratio_width(&self, style: &ComputedStyle, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
+        let r = style.aspect_ratio.ratio?;
+        if style.width != Size::Auto {
+            return None;
+        }
+        let h = self.definite_height(style, cb_height, dims)?;
+        Some(match style.box_sizing {
+            BoxSizing::ContentBox => h * r,
+            BoxSizing::BorderBox => ((h + dims.bp_v()) * r - dims.bp_h()).max(0.0),
+        })
     }
 
     /// Applies `min-width` and `max-width` to a content-box width.
@@ -248,8 +278,9 @@ impl<'a> LayoutCx<'a> {
     /// The intrinsic size of a replaced element: width, height.
     fn replaced_intrinsic(&self, r: &Replaced) -> (f32, f32) {
         match r {
-            Replaced::Image(Some(info)) => (info.width as f32, info.height as f32),
-            Replaced::Image(None) => (24.0, 24.0),
+            Replaced::Image { info: Some(info), density } => (info.width as f32 / density, info.height as f32 / density),
+            Replaced::Image { info: None, .. } => (24.0, 24.0),
+            Replaced::BrokenIcon => tree::BROKEN_ICON,
             Replaced::Check { .. } => (13.0, 13.0),
             Replaced::Empty(w, h) => (*w, *h),
         }
@@ -260,8 +291,14 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let (iw, ih) = self.replaced_intrinsic(r);
         // The box of an image that is not loaded has a default size, but no ratio.
-        let missing = matches!(r, Replaced::Image(None));
+        let missing = matches!(r, Replaced::Image { info: None, .. });
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
+        // `aspect-ratio` replaces the ratio of the content, unless it has `auto` and the content has a ratio.
+        let ratio = match style.aspect_ratio {
+            AspectRatio { auto: true, .. } if ratio.is_some() => ratio,
+            AspectRatio { ratio: Some(r), .. } => Some(r),
+            _ => ratio,
+        };
         let w_spec = self.definite_width(style, cb.width, dims);
         let h_spec = self.definite_height(style, cb.height, dims);
         let min_w = style.min_width.resolve(Some(cb.width)).map(|v| Self::content_size(style, v, dims.bp_h())).unwrap_or(0.0);
@@ -365,6 +402,7 @@ impl<'a> LayoutCx<'a> {
                 (size.width, size.width)
             }
             BoxKind::Flex => flex::intrinsic(self, b),
+            BoxKind::Grid => grid::intrinsic(self, b),
             BoxKind::Table => table::intrinsic(self, b),
             BoxKind::Text(_) | BoxKind::Br | BoxKind::Marker(_) => (0.0, 0.0),
             _ => {
@@ -412,7 +450,10 @@ impl<'a> LayoutCx<'a> {
                 let w = Self::content_size(style, lp.px.max(0.0), dims.bp_h());
                 (w, w)
             }
-            _ => self.intrinsic(b),
+            _ => match self.ratio_width(style, None, &dims) {
+                Some(w) if !matches!(b.kind, BoxKind::Replaced(_)) => (w, w),
+                _ => self.intrinsic(b),
+            },
         };
         if let Size::Lp(lp) = style.max_width {
             if !lp.has_percent() {
@@ -446,7 +487,7 @@ impl<'a> LayoutCx<'a> {
             Size::Lp(_) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             Size::MinContent => self.intrinsic(b).0,
             Size::MaxContent => self.intrinsic(b).1,
-            Size::Auto | Size::FitContent => match self.control_size(b).0 {
+            Size::Auto | Size::FitContent => match self.control_size(b).0.or_else(|| self.ratio_width(style, cb.height, dims)) {
                 Some(w) => w,
                 None => self.shrink_to_fit(b, available, dims),
             },
@@ -474,7 +515,8 @@ impl<'a> LayoutCx<'a> {
                 let mut frag = self.make_box(b, GSize::new(content_w, h), &dims, "replaced");
                 if let Some(bf) = frag.as_box_mut() {
                     bf.content = match r {
-                        Replaced::Image(Some(info)) => BoxContent::Image(info.id),
+                        Replaced::Image { info: Some(info), density } => BoxContent::Image(info.id, *density),
+                        Replaced::BrokenIcon => BoxContent::BrokenIcon,
                         Replaced::Check { radio, checked } => BoxContent::Check { radio: *radio, checked: *checked },
                         _ => BoxContent::None,
                     };
@@ -482,6 +524,7 @@ impl<'a> LayoutCx<'a> {
                 frag
             }
             BoxKind::Flex => flex::layout(self, b, content_w, cb, forced_height),
+            BoxKind::Grid => grid::layout(self, b, content_w, cb, forced_height),
             BoxKind::Table => table::layout(self, b, content_w, cb),
             _ => self.layout_block_root(b, content_w, cb, forced_height),
         };
@@ -550,6 +593,17 @@ impl<'a> LayoutCx<'a> {
             frag.children.push(child);
         }
         self.abs.extend(keep);
+    }
+
+    /// Lays out one absolutely positioned box in a containing block that its parent knows (a grid area).
+    /// `cb_rect` and the result are relative to the border box of the fragment of the parent.
+    pub fn layout_abs_in(&mut self, b: &'a LayoutBox, cb_rect: Rect, static_pos: Point) -> Fragment {
+        let inner_mark = self.abs.len();
+        let mut child = self.layout_absolute(b, cb_rect, static_pos);
+        let (dx, dy) = (child.rect.x, child.rect.y);
+        self.shift_abs(inner_mark, dx, dy);
+        child.compute_overflow();
+        child
     }
 
     /// Lays out one absolutely positioned box (CSS 2.2 sections 10.3.7 and 10.6.4).

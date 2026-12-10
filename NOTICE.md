@@ -19,6 +19,21 @@ These files are generated from data of the Unicode Consortium. The license of th
 
 Each generated file names its source and its version at the top.
 
+## Image decoders
+
+The `gloria` crate decodes images with these crates from crates.io. They are dependencies: their code is not in
+this repository. Each one has the license `MIT OR Apache-2.0 OR Zlib`.
+
+| Crate | Use |
+|---|---|
+| `zune-core` | Shared types of the zune decoders |
+| `zune-png` | PNG (with `zune-inflate`) |
+| `zune-jpeg` | JPEG |
+| `zune-bmp` | BMP |
+
+The image files in `crates/gloria/tests/images/`, `crates/gloria/tests/pages/`, and `crates/gloria-ref/pages/` were
+made for this repository. They have the license of the code.
+
 ## Test262
 
 The Test262 test suite is not in this repository. `scripts/get-test262.sh` gets it. It has its own license.

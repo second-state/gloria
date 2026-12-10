@@ -1,0 +1,358 @@
+//! Style invalidation: from the changes of the document to the elements that need new styles.
+//!
+//! `Features` says what the selectors of a rule set read. `invalidate` reads the changes that the DOM tree recorded
+//! (`crate::dom::Change`) and gives the roots for `RuleSet::restyle`. The analysis is conservative: when it does not
+//! know the effect of a change, the result asks for new styles for the full document.
+
+use super::select::{Impl, PseudoClass};
+use crate::dom::{Change, Dom, DomTree, ElementState, NodeId, Pseudo};
+use crate::style::{Content, ContentItem};
+use selectors::parser::{Combinator, Component, Selector};
+use std::collections::{HashMap, HashSet};
+
+/// The elements whose selector matching a change of one element can change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reach {
+    /// No element: no selector reads the thing that changed.
+    #[default]
+    None,
+    /// Only the element that changed: each selector reads the thing in the compound selector of its subject.
+    Element,
+    /// The element, its descendants, and (if a selector has a sibling combinator) its later siblings and their
+    /// descendants: a selector reads the thing at the left of a combinator.
+    Subtree,
+}
+
+/// What the selectors of a rule set read.
+#[derive(Default)]
+pub(crate) struct Features {
+    /// A selector has a part that the analysis does not know, for example `:has()`.
+    unknown: bool,
+    /// A selector has the combinator `+` or `~`.
+    sibling: bool,
+    /// A selector has `:focus-within`: the focus of an element changes the matching of its ancestors.
+    focus_within: bool,
+    /// The names of classes, ids, and attributes, without upper case letters.
+    classes: HashMap<String, Reach>,
+    ids: HashMap<String, Reach>,
+    attrs: HashMap<String, Reach>,
+    /// One entry for each bit of `ElementState`.
+    states: [Reach; 8],
+    /// The pseudo-classes that read the position of an element in its parent (`:first-child`, `:nth-of-type()`).
+    structural: Reach,
+    empty: Reach,
+    /// The pseudo-classes that read the value of a form control (`:placeholder-shown`, `:checked` of an `option`).
+    value: Reach,
+}
+
+fn key(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+fn raise(slot: &mut Reach, reach: Reach) {
+    *slot = (*slot).max(reach);
+}
+
+impl Features {
+    /// Adds the things that a selector of a rule reads.
+    pub(crate) fn add(&mut self, selector: &Selector<Impl>) {
+        self.scan(selector, Reach::Element);
+    }
+
+    /// `reach` is the reach of the rightmost compound selector: `Element` if it matches the subject of the rule.
+    fn scan(&mut self, selector: &Selector<Impl>, mut reach: Reach) {
+        let mut iter = selector.iter();
+        loop {
+            for component in &mut iter {
+                self.component(component, reach);
+            }
+            match iter.next_sequence() {
+                None => break,
+                // The compound selector at the left of a pseudo-element matches the same element.
+                Some(Combinator::PseudoElement) => {}
+                Some(combinator) => {
+                    match combinator {
+                        Combinator::Child | Combinator::Descendant => {}
+                        Combinator::NextSibling | Combinator::LaterSibling => self.sibling = true,
+                        _ => self.unknown = true,
+                    }
+                    reach = Reach::Subtree;
+                }
+            }
+        }
+    }
+
+    fn attr(&mut self, name: &str, reach: Reach) {
+        raise(self.attrs.entry(key(name)).or_default(), reach);
+    }
+
+    fn state(&mut self, state: ElementState, reach: Reach) {
+        raise(&mut self.states[state.0.trailing_zeros() as usize], reach);
+    }
+
+    fn component(&mut self, component: &Component<Impl>, reach: Reach) {
+        match component {
+            Component::ID(id) => raise(self.ids.entry(key(&id.0)).or_default(), reach),
+            Component::Class(class) => raise(self.classes.entry(key(&class.0)).or_default(), reach),
+            Component::AttributeInNoNamespaceExists { local_name, .. } => self.attr(&local_name.0, reach),
+            Component::AttributeInNoNamespace { local_name, .. } => self.attr(&local_name.0, reach),
+            Component::AttributeOther(a) => self.attr(&a.local_name.0, reach),
+            Component::Negation(list) | Component::Is(list) | Component::Where(list) => {
+                for s in list.slice() {
+                    self.scan(s, reach);
+                }
+            }
+            Component::Nth(_) => raise(&mut self.structural, reach),
+            Component::Empty => raise(&mut self.empty, reach),
+            Component::NonTSPseudoClass(pc) => self.pseudo_class(*pc, reach),
+            // These parts do not change while the document is the same document.
+            Component::LocalName(_)
+            | Component::ExplicitUniversalType
+            | Component::ExplicitAnyNamespace
+            | Component::ExplicitNoNamespace
+            | Component::DefaultNamespace(_)
+            | Component::Namespace(..)
+            | Component::Root
+            | Component::Scope
+            | Component::PseudoElement(_)
+            | Component::Combinator(_) => {}
+            // `:has()`, `:nth-child(... of S)`, and the parts for shadow trees and nesting.
+            _ => self.unknown = true,
+        }
+    }
+
+    /// The things that `El::match_non_ts_pseudo_class` reads for a pseudo-class.
+    fn pseudo_class(&mut self, pc: PseudoClass, reach: Reach) {
+        use PseudoClass as P;
+        match pc {
+            P::Hover => self.state(ElementState::HOVER, reach),
+            P::Active => self.state(ElementState::ACTIVE, reach),
+            P::Focus => self.state(ElementState::FOCUS, reach),
+            P::FocusVisible => self.state(ElementState::FOCUS_VISIBLE, reach),
+            P::FocusWithin => self.focus_within = true,
+            P::Target => self.state(ElementState::TARGET, reach),
+            P::Checked => {
+                self.state(ElementState::CHECKED, reach);
+                self.attr("checked", reach);
+                self.attr("selected", reach);
+                raise(&mut self.value, reach);
+            }
+            P::Default => {
+                self.attr("checked", reach);
+                self.attr("selected", reach);
+            }
+            // A `fieldset` or an `optgroup` with `disabled` disables its descendants.
+            P::Disabled | P::Enabled => self.attr("disabled", Reach::Subtree),
+            P::ReadOnly | P::ReadWrite => {
+                self.attr("readonly", reach);
+                self.attr("disabled", Reach::Subtree);
+            }
+            P::Link | P::AnyLink => self.attr("href", reach),
+            P::Required | P::Optional => self.attr("required", reach),
+            P::PlaceholderShown => {
+                self.attr("placeholder", reach);
+                self.attr("value", reach);
+                raise(&mut self.value, reach);
+            }
+            // These pseudo-classes match no element.
+            P::Visited | P::Indeterminate => {}
+        }
+    }
+
+    fn of(map: &HashMap<String, Reach>, name: &str) -> Reach {
+        map.get(&key(name)).copied().unwrap_or_default()
+    }
+}
+
+/// The attributes that give presentational hints (`presentational_hints` in the cascade), with their reach.
+fn hint_reach(name: &str) -> Reach {
+    match name {
+        // The `cellpadding` of a table sets the padding of its cells.
+        "cellpadding" => Reach::Subtree,
+        "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "cellspacing"
+        | "hspace" | "vspace" => Reach::Element,
+        _ => Reach::None,
+    }
+}
+
+/// The result of `invalidate`.
+#[derive(Default)]
+pub(crate) struct Invalidation {
+    /// All elements need new styles.
+    pub full: bool,
+    /// The elements that need new styles. With `true`, all descendants of the element need new styles too.
+    /// With `false`, a descendant needs a new style only if the style of its parent changed.
+    pub roots: Vec<(NodeId, bool)>,
+    /// The box tree can be different: layout must run.
+    pub layout: bool,
+    /// The display list can be different.
+    pub paint: bool,
+}
+
+impl Invalidation {
+    /// Adds the roots for a change of one element with a reach.
+    fn element(&mut self, dom: &Dom, features: &Features, node: NodeId, reach: Reach) {
+        match reach {
+            Reach::None => {}
+            Reach::Element => self.roots.push((node, false)),
+            Reach::Subtree => {
+                self.roots.push((node, true));
+                if features.sibling {
+                    let mut next = dom.next_sibling(node);
+                    while let Some(n) = next {
+                        if dom.is_element(n) {
+                            self.roots.push((n, true));
+                        }
+                        next = dom.next_sibling(n);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds the roots for a change of the children of `parent`. `element` is true if the child that came or went
+    /// is an element.
+    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool) {
+        self.layout = true;
+        if !dom.is_element(parent) {
+            // A child of the document: the root element can be a different element.
+            self.full = true;
+            return;
+        }
+        // The parent: `:empty`, and the value of a `textarea` is its text.
+        self.element(dom, features, parent, features.empty.max(features.value));
+        if !element {
+            return;
+        }
+        if features.focus_within {
+            // An element with the focus can have new ancestors.
+            self.full = true;
+            return;
+        }
+        // The other children: sibling combinators and `:nth-child()`. The first `legend` of a `fieldset` that is
+        // disabled is not disabled.
+        let reach = if features.sibling || dom.is_html(parent, "fieldset") { Reach::Subtree } else { features.structural };
+        if reach != Reach::None {
+            for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
+                self.roots.push((c, reach == Reach::Subtree));
+            }
+        }
+    }
+}
+
+/// True if the generated content of the element reads the attribute (`content: attr(name)`). The box tree reads the
+/// attribute, so layout must run after a change of it.
+fn content_reads(dom: &Dom, node: NodeId, name: &str) -> bool {
+    [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(node, p)).any(|s| match &s.content {
+        Content::Items(items) => items.iter().any(|i| matches!(i, ContentItem::Attr(n, _) if n.eq_ignore_ascii_case(name))),
+        _ => false,
+    })
+}
+
+/// True if a change can change the things that the page reads from the document outside of style and layout:
+/// the title, the base URL, the style sheets, and the URLs of the images (`Core::collect`).
+pub(crate) fn changes_resources(change: &Change) -> bool {
+    match change {
+        Change::Insert { .. } | Change::Remove { .. } | Change::Text(_) => true,
+        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes"),
+        Change::State { .. } | Change::Value(_) | Change::Restyle(_) => false,
+    }
+}
+
+/// Finds the elements that need new styles after the changes, and the stages that must run for the things that
+/// layout and paint read from the tree without a style.
+pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> Invalidation {
+    let mut out = Invalidation::default();
+    if features.unknown {
+        out.full = true;
+        return out;
+    }
+    // The first change of an attribute or of a state has the value at the time of the last styles.
+    let mut attrs_seen = HashSet::new();
+    let mut states_seen = HashSet::new();
+    for change in changes {
+        match change {
+            Change::Attr { node, name, old } => {
+                let new = dom.attr(*node, name);
+                if !attrs_seen.insert((*node, name)) || old.as_deref() == new || !dom.is_connected(*node) {
+                    continue;
+                }
+                let (old, new) = (old.as_deref().unwrap_or(""), new.unwrap_or(""));
+                let mut reach = Features::of(&features.attrs, name);
+                match &**name {
+                    "class" => {
+                        let (a, b): (Vec<&str>, Vec<&str>) = (old.split_ascii_whitespace().collect(), new.split_ascii_whitespace().collect());
+                        for class in a.iter().filter(|c| !b.contains(c)).chain(b.iter().filter(|c| !a.contains(c))) {
+                            reach = reach.max(Features::of(&features.classes, class));
+                        }
+                    }
+                    "id" => reach = reach.max(Features::of(&features.ids, old)).max(Features::of(&features.ids, new)),
+                    // The declarations of the element changed.
+                    "style" => reach = reach.max(Reach::Element),
+                    // Layout and paint read other attributes from the tree (`value`, `src`, `rows`, `colspan`).
+                    other => {
+                        out.layout = true;
+                        reach = reach.max(hint_reach(other));
+                    }
+                }
+                if content_reads(dom, *node, name) {
+                    out.layout = true;
+                }
+                out.element(dom, features, *node, reach);
+            }
+            Change::State { node, old } => {
+                if !states_seen.insert(*node) || !dom.is_connected(*node) {
+                    continue;
+                }
+                let bits = old.0 ^ dom.state(*node).0;
+                if bits == 0 {
+                    continue;
+                }
+                // The box of a check box has the checkedness. The paint of a control reads the focus.
+                out.layout |= bits & ElementState::CHECKED.0 != 0;
+                out.paint |= bits & !(ElementState::HOVER.0 | ElementState::ACTIVE.0) != 0;
+                if bits & ElementState::FOCUS.0 != 0 && features.focus_within {
+                    out.full = true;
+                }
+                let reach = (0..8).filter(|i| bits & (1 << i) != 0).map(|i| features.states[i]).max().unwrap_or_default();
+                out.element(dom, features, *node, reach);
+            }
+            Change::Insert { parent, child } => {
+                if !dom.is_connected(*parent) {
+                    continue;
+                }
+                let element = dom.is_element(*child);
+                // A child that moved again has a later change.
+                if element && dom.parent(*child) == Some(*parent) {
+                    out.roots.push((*child, true));
+                }
+                out.children(dom, features, *parent, element);
+            }
+            Change::Remove { parent, element } => {
+                if dom.is_connected(*parent) {
+                    out.children(dom, features, *parent, *element);
+                }
+            }
+            Change::Text(node) => {
+                if let Some(parent) = dom.parent(*node).filter(|p| dom.is_connected(*p)) {
+                    out.children(dom, features, parent, false);
+                }
+            }
+            Change::Value(node) => {
+                if dom.is_connected(*node) {
+                    out.layout = true;
+                    out.element(dom, features, *node, features.value);
+                }
+            }
+            Change::Restyle(node) => {
+                if dom.is_connected(*node) {
+                    out.roots.push((*node, true));
+                }
+            }
+        }
+        if out.full {
+            break;
+        }
+    }
+    out
+}

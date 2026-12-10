@@ -396,6 +396,7 @@ fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<S
         "white-space" => return kw(&s.white_space),
         "cursor" => return kw(&s.cursor),
         "pointer-events" => return kw(&s.pointer_events),
+        "image-rendering" => return kw(&s.image_rendering),
         "font-style" => return kw(&s.font_style),
         "flex-direction" => return kw(&s.flex_direction),
         "flex-wrap" => return kw(&s.flex_wrap),

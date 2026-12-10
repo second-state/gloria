@@ -10,7 +10,7 @@ The decisions in [design.md](design.md) apply. The terms are in [CONTEXT.md](../
 
 | Crate | Contents | Third-party crates |
 |---|---|---|
-| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, precomputed-hash, zune-core, zune-png, zune-jpeg |
+| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, precomputed-hash, zune-core, zune-png, zune-jpeg, zune-bmp |
 | `gloria-ref` | The reference backend: the Text interface with cosmic-text, a rasterizer for the display list with tiny-skia, PNG output, a file loader, a development command | cosmic-text, tiny-skia |
 | `gloria-js` | The engine. It does not depend on `gloria`. | none |
 
@@ -27,11 +27,12 @@ The modules of `gloria`:
 | `host` | The host interfaces: `TextHost`, `Network`, `Clock` |
 | `dom` | The DOM tree API and its storage |
 | `html` | The `TreeSink` that html5ever fills |
-| `css` | `values` (lengths, colors, `calc()`), `properties` (declarations, shorthands), `sheet` (style sheets, at-rules, media queries), `select` (the `selectors` glue), `cascade`, `ua` (the user-agent style sheet) |
+| `css` | `values` (lengths, colors, `calc()`), `properties` (declarations, shorthands), `grid` (the values of the grid properties), `sheet` (style sheets, at-rules, media queries), `select` (the `selectors` glue), `cascade`, `ua` (the user-agent style sheet) |
 | `style` | `ComputedStyle` |
-| `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `table`, `float`, `fragment` (the result and its dump); positioned boxes and replaced sizes are in `layout/mod.rs` |
+| `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `grid`, `table`, `float`, `fragment` (the result and its dump); positioned boxes and replaced sizes are in `layout/mod.rs` |
 | `paint` | The display list and the function that builds it from the fragment tree |
-| `image` | Image decoding with zune-png and zune-jpeg |
+| `image` | Image decoding: PNG, JPEG, and BMP with the zune crates; the first frame of a GIF with a decoder in the module |
+| `srcset` | The selection of the image source of an `img`: `srcset`, `sizes`, `picture` |
 | `page` | The embedding API: `Page` |
 | `url` | A resolver for relative URLs and the decoder of `data:` URLs |
 | `xml` | A parser and a serializer for XML documents (`DOMParser`, `responseXML`, `XMLSerializer`) |
@@ -47,8 +48,13 @@ The modules of `gloria`:
 6. **Display list.** A walk of the fragment tree in paint order makes the display list.
 7. **Picture.** The host draws the display list.
 
-Each step is a pure function of the step before it and of the host interfaces. A change to the DOM tree marks the
-page dirty. The next `pump` runs steps 3 to 6 again for the full page. Incremental style and layout are not implemented.
+Each step is a pure function of the step before it and of the host interfaces. The DOM tree records each change.
+The next `pump` runs only the steps that the changes need (section 5, "The incremental update"):
+
+- Step 3 runs for the elements that a change can reach, not for the full document.
+- Steps 4 and 5 run only if a new style can change the layout, or if the tree, a text, or an attribute that
+  the box tree reads changed. When they run, they run for the full document.
+- Step 6 runs for the full document after each change that paint can show.
 
 All layout numbers are `f32` CSS pixels. The device pixel ratio is applied only by the host when it draws.
 
@@ -222,7 +228,8 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
 ### Parsing
 
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
-  (recorded, not used), `@supports` (the condition is evaluated with the property parser). Other at-rules are skipped.
+  (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
+  `@-webkit-keyframes`. Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -242,14 +249,71 @@ Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cel
 are author declarations with specificity 0.
 There is no user style sheet. There are no cascade layers (`@layer` is not implemented).
 
+The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
+sheet or a number that a media query reads changes. Each selector is in one list of the rule set: the list of the
+id, of the first class, or of the element name of its rightmost compound selector, or the list of the other
+selectors. An element tests only the lists of its id, of its classes, and of its name, and the other selectors.
+The matcher has a Bloom filter with the names, the ids, and the classes of the ancestors of the element, and it
+rejects a selector that needs an ancestor that is not in the filter (not in quirks mode). There is no style
+sharing: two elements with the same rules and the same parent style each compute their style.
+
 For each element the cascade:
 
-1. collects the matching rules of all sheets whose media query matches;
+1. collects the matching rules of the rule set, in cascade order;
 2. sorts the declarations;
 3. computes the custom properties (inherited from the parent, then the declared ones, with `var()` substitution and cycle detection);
 4. starts from the inherited properties of the parent and the initial values of the others;
 5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here. `font-size` is applied first,
    because `em` lengths of other properties need it.
+
+### The incremental update
+
+**The changes.** The DOM tree keeps a list of its changes since the last update (`dom::Change`): an attribute with
+its old value, the old state of an element, the parent of a child that came or went, a text node, a form control.
+After 512 changes, and for a new document, the list says only that all can be different.
+
+**The elements that need new styles.** `css::invalidate` reads the selectors of the rule set one time. For each
+class, id, attribute, state bit, and kind of structural pseudo-class it knows if a selector reads it, and if it is
+only in the compound selector of the subject or also at the left of a combinator. From the changes it gives the
+roots of the new pass:
+
+| Change | Elements that get new styles |
+|---|---|
+| A class, an id, an attribute, or a state that no selector reads (and not `style`, not a presentational attribute) | None |
+| The same, and selectors read it only in the subject | The element; then its descendants, level by level, while a style is different |
+| The same, and a selector reads it at the left of a combinator | The element and all its descendants. With a `+` or `~` in a selector of the rule set, also all later siblings and their descendants |
+| The `style` attribute | The element; then its descendants while a style is different |
+| A child comes or goes | The new child and its descendants. The parent, if a selector has `:empty`. The other children, if a selector has a structural pseudo-class (`:nth-child()`, `:first-child`, and the others); all of them with their descendants, if a selector has `+` or `~` |
+| A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
+| An effect changes an inherited property | The descendants of the element |
+
+The pass computes the styles of all elements when: the list of changes is not known; a selector has `:has()`,
+`:nth-child(... of S)`, or a part that the analysis does not know; a selector has `:focus-within` and the focus
+or the tree changed; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
+changed. A change of the font size of the root element computes the styles of all its descendants.
+
+A pass for a part of the document keeps the object of a style whose value did not change. The `Animator` drops
+the effects of an element only when the element has no box or is not in the document.
+
+**Layout or not.** `ComputedStyle::same_layout` compares the old and the new style. The styles have the same layout
+if they are different only in: `color`, the border colors, the radii, the background properties, `opacity`,
+`visibility`, `z-index`, the outline, `box-shadow`, `text-shadow`, `text-decoration-line`, `text-decoration-color`,
+`clip-path`, the transform properties, `object-position`, `cursor`, `pointer-events`, and the transition and
+animation properties. Each other property counts as a layout property. If all new styles of a pass have the same
+layout, the fragment tree stays. `tree::patch_styles` gives each fragment of an element its new style, and makes
+again the styles that the tree builder made from an old style (text boxes, anonymous boxes, markers). Then only
+the display list is built again. Layout runs when: a style is different in another property; the style of a
+pseudo-element changed; an element gets or loses its style (`display: none`); the tree, a text, or the value of a
+form control changed; an attribute other than `class`, `id`, and `style` changed; `content` reads the attribute
+that changed; a check box changed; a new style finds no fragment.
+
+**What is not incremental.** Layout is for the full document when it runs. The display list is for the full
+document, and the dirty region is the full viewport. There is no style sharing.
+
+**The check.** `Page::check_incremental` (for tests) computes all styles, the layout, and the display list again
+from nothing and compares them with the state of the page. `crates/gloria/tests/incremental.rs` makes random
+changes on each page of `crates/gloria-ref/pages` and `crates/gloria/tests/pages` and on small pages for each kind
+of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the search longer.
 
 ### Computed values
 
@@ -266,22 +330,151 @@ Round 1 (this round):
 
 `display`, `position`, `top`, `right`, `bottom`, `left`, `float`, `clear`, `box-sizing`, `width`, `height`, `min-width`,
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
-`border-*-radius`, `background-color`, `background-image` (`url()`, `linear-gradient()`), `background-position`, `background-size`,
-`background-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
+`border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
+`background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
-`white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`, `flex-direction`,
+`white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
+`list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `transform` (2D), `content`, `word-break`,
-`overflow-wrap`, `text-overflow`, `pointer-events`, `object-fit`, and the custom properties.
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `transform`, `transform-origin`,
+`translate`, `rotate`, `scale`, `content`, `word-break`,
+`overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
+`transition-timing-function`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
+`animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
+
+`content` is `normal`, `none`, or a list of strings, `attr()`, `counter()`, `counters()`, `open-quote`, `close-quote`,
+`no-open-quote`, `no-close-quote`, and `url()` images. `list-style-type` is `none`, a string, or one of the counter styles
+in `css/counter.rs`: `disc`, `circle`, `square`, `decimal`, `decimal-leading-zero`, `lower-alpha`, `upper-alpha`,
+`lower-roman`, `upper-roman`, `lower-greek`, `arabic-indic`, `persian`, `devanagari`, `bengali`, `thai`, `cjk-decimal`,
+the four Chinese styles (`simp-chinese-informal`, `simp-chinese-formal`, `trad-chinese-informal`, `trad-chinese-formal`),
+`hiragana`, `katakana`, `hiragana-iroha`, `katakana-iroha`, `disclosure-open`, and `disclosure-closed`.
+`@counter-style` is not implemented.
+
+A length can be `min()`, `max()`, or `clamp()`. If one argument has a percentage, the computed value keeps the other
+arguments as limits (`LP::lo` and `LP::hi`), and layout compares them when it knows the base. If two or more arguments
+have a percentage, the function compares only their pixel parts.
+
+The logical properties map to the physical properties of a horizontal writing mode from left to right:
+`margin-`, `padding-`, `inset-`, and `border-` with `inline`, `block`, `inline-start`, `inline-end`, `block-start`, and
+`block-end` (for the border also with `-width`, `-style`, and `-color`), `inline-size`, `block-size` and their `min-`
+and `max-` forms, `overflow-inline`, `overflow-block`, and the four `border-start-start-radius` forms.
+
+`transform` has the functions of two dimensions: `translate()`, `translateX()`, `translateY()`, `scale()`, `scaleX()`,
+`scaleY()`, `rotate()`, `skew()`, `skewX()`, `skewY()`, and `matrix()`. A function of three dimensions parses only if
+its result is in the plane of the page: `translate3d()`, `translateZ()`, `scale3d()`, `scaleZ()`, `rotateZ()`,
+`rotate3d()` around the z axis, and a `matrix3d()` that has the form of a `matrix()`. The engine has no perspective, so
+a movement or a scale on the third axis does not change the picture. `rotateX()`, `rotateY()`, `perspective()`, and
+the properties `perspective`, `transform-style`, and `backface-visibility` do not parse. The matrix of a box is the
+product of `translate`, `rotate`, `scale`, and the list of `transform`, in this order, around `transform-origin`.
+A percentage in a translation and in `transform-origin` is a part of the border box.
+
+The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
+`::placeholder` and `::selection` (on `input` and `textarea`), `::first-letter`, and `::-webkit-scrollbar` (only to
+hide the scroll bars of a box). The cascade computes the style of a
+pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `inset`.
+`outline`, `text-decoration`, `inset`, `transition`, `animation`.
 
-Later rounds: grid, multi-column, transitions and animations, `position: sticky` (it is `relative` now), filters, 3D transforms,
-writing modes, `@layer`, `@container`, logical properties other than the `-inline`/`-block` margin and padding pairs,
-`::first-line`, `::first-letter`, counters.
+Grid: `display: grid` and `inline-grid`, `grid-template-columns`, `grid-template-rows`, `grid-template-areas`,
+`grid-auto-columns`, `grid-auto-rows`, `grid-auto-flow`, `grid-row-start`, `grid-row-end`, `grid-column-start`,
+`grid-column-end`, `justify-items`, `justify-self`, and the shorthands `grid-template`, `grid`, `grid-row`, `grid-column`,
+`grid-area`, `place-items`, `place-self`, `place-content`. A track list has lengths, percentages, `fr`, `min-content`,
+`max-content`, `auto`, `minmax()`, `fit-content()`, line names, and `repeat()` with a number, `auto-fill`, or `auto-fit`.
+The parser expands a `repeat()` with a number. `subgrid` does not parse.
+
+### `CSS.supports` and `@supports`
+
+`css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
+declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
+that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
+`supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
+`white-space: break-spaces`, `word-break: keep-all`,
+a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, and the style of a line in
+`text-decoration`. `background-clip: text` does not parse. A property that the engine does not know does not
+parse, so the answer is false (`filter`, `writing-mode`, and so on).
+When you map a new value to another value in the parser, add it to the list.
+
+Later rounds: multi-column, filters, 3D transforms,
+writing modes, `@layer`, `@container`, `::first-line`, `@counter-style`.
+
+### Transitions and animations
+
+`crate::animate` has the `Animator` of the page. It holds each transition and each animation that runs. An effect
+is a transition or an animation.
+
+**The values.** A timing function is `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `cubic-bezier()`,
+`steps()`, `step-start`, or `step-end`. `linear()` with stops does not parse. The properties with values that the
+engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
+border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
+`letter-spacing`, `word-spacing`, `text-indent`, the gaps, the flex factors, `box-shadow`, `text-shadow`,
+`transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, and
+`visibility`. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
+functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
+matrices: each matrix is a rotation, a shear, and a scale, and these parts are interpolated. If a translation of
+such a list has a percentage, the value changes at the middle. `auto`, a content keyword, and a length with the
+limits of `min()` or `max()` have no values between them and another value. `visibility` is `visible` for the full
+time when one end is `visible`.
+
+**Transitions.** The cascade gives the style of an element to `Animator::restyle` if the style has a transition
+with a time or the name of an animation, or if the element has an effect. `restyle` compares each property of
+`ANIMATABLE` with the style before the change. That style is the result of the cascade of the last pass, without
+the effects. A property whose value changed, and that `transition-property` names (also with `all` or with a
+shorthand), starts a transition if the two values have values between them and the duration plus the delay is
+more than zero. A property with a transition that runs starts the new transition from its value of now. If the
+new end is the start of the old transition, the new transition is shorter: it takes the part of the duration that
+the old transition used (CSS Transitions, section 3.1). A property that is not in `ANIMATABLE` has no transition.
+An element that had no box (`display: none`) starts no transition.
+
+**Animations.** `animation-name` makes one animation for each name that has an `@keyframes` rule in a style sheet
+whose media query matches. The last rule with a name wins. An animation stays while the name stays, so a change of
+another property does not start it again. A keyframe is the style of the cascade with the declarations of the
+keyframe; `var()` and `em` are resolved for the element. `!important` declarations and the animation properties in
+a keyframe are dropped, but `animation-timing-function` in a keyframe is the timing function from that keyframe to
+the next one. A property without a keyframe at 0% or at 100% uses the value of the style of the cascade there.
+A property that is not in `ANIMATABLE` takes the value of the nearer keyframe (it changes at the middle);
+`display`, `position`, and `float` in a keyframe are dropped. The delay (also negative), the iteration count (also
+a fraction and `infinite`), the direction, the fill mode, and the play state are those of CSS Animations Level 1.
+An animation wins over a transition of the same property.
+
+**The style slot.** The style slot of an element holds the style with the effects, and the children inherit from
+it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the
+style of the cascade (the base style) of each element that has an effect.
+
+**Time.** The time of the effects is the time of the Clock at the last `Animator::tick`. `Page::pump` calls `tick`
+one time, after the timers and before the animation frame callbacks. `tick` makes the events, removes the
+transitions that ended, and writes the style with the effects into the slot of each element with an effect. It
+finds the damage of each property whose value changed, which says which stages must run again:
+
+| Damage | Properties whose value changed | What runs |
+|---|---|---|
+| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
+| `Layout` | The other properties that are not inherited | Layout and the display list |
+| `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on) and `text-decoration-color` | The cascade for the descendants of the element. Then the display list, if the old and the new style have the same layout (`color`, `visibility`); if not, layout and the display list |
+
+While an effect runs, `Pump::next_timer` is not later than the time of `tick` plus 16 ms. While all effects are in
+their delay, it is the end of the first delay. A paused animation and an animation that ended ask for nothing, so
+a page without a running effect does not wake the host.
+
+**Events.** `transitionrun`, `transitionstart`, `transitionend`, `transitioncancel` (`TransitionEvent` with
+`propertyName` and `elapsedTime`), `animationstart`, `animationiteration`, `animationend`, and `animationcancel`
+(`AnimationEvent` with `animationName` and `elapsedTime`). They bubble. `elapsedTime` is in seconds. The page
+dispatches them in `pump`: after `tick`, and after the update of the style that started an effect. A `cancel` event
+is not sent for an element that lost its box or left the document.
+
+**Reduced motion.** `Page::set_reduced_motion(true)` makes `(prefers-reduced-motion: reduce)` match, in style
+sheets and in `matchMedia`. The page still runs each effect: a style sheet turns them off with the media query.
+
+Not implemented: effects on pseudo-elements; `linear()`; `transition-behavior`; `@starting-style`;
+`animation-composition` and `animation-timeline`; the Web Animations API (`element.animate`, `getAnimations`);
+interpolation of gradients, `clip-path`, `background-position`, `background-size`, `z-index`, and `font-weight`
+(they change at the middle of an animation and have no transition). A length in `em` in a keyframe uses the font
+size of the style of the cascade, also when the keyframe sets the font size. A change of an inherited property by
+an effect starts a transition of that property on a descendant that has a transition for it, as the specification
+says.
 
 ## 6. The layout model
 
@@ -293,8 +486,16 @@ It makes anonymous boxes:
 - A block container that has block-level children and inline-level children wraps each run of inline-level children in an anonymous block box.
 - A table gets the anonymous row groups, rows, and cells that CSS 2.2 section 17.2.1 requires.
 - The text of a flex container becomes an anonymous flex item.
-- `::before` and `::after` with a `content` string make a box.
-- A list item with a marker gets a marker box.
+- `::before` and `::after` with a `content` list make a box. Each run of text is a text box and each image is a replaced box.
+- A list item with a marker gets a marker box. The marker is a shape, text, or an image. With `list-style-position: inside`
+  the marker is text or an image at the start of the first line.
+- The builder keeps the counters while it walks the tree (CSS Lists Level 3, section 4): each element applies
+  `counter-reset`, then `counter-increment`, then `counter-set`. A counter is in scope for the element that makes it, the
+  descendants, and the later siblings with their descendants. `ol`, `ul`, `menu`, and `dir` reset the `list-item` counter
+  (`start` and `reversed` of `ol` give the value), a list item increments it, and `value` of `li` sets it.
+  The number of a marker is the value of `list-item`. The builder also keeps the depth of the quotation marks.
+- A block container with a `::first-letter` style gets an inline box or a float around the first letter of its first
+  text, with the punctuation next to the letter. Content that is not text before the letter stops the search.
 
 A box has a `ComputedStyle`, an optional `NodeId`, a kind, and children.
 
@@ -333,6 +534,10 @@ A layout tree dump prints the fragment tree. The tests compare this text.
 - The Text interface measures each word. The measurements are cached for one layout.
 - The height of a line box comes from `line-height` and `vertical-align` (CSS 2.2 section 10.8).
 - `text-align`: `left`, `right`, `center`, `justify`, `start`, `end`.
+- `text-overflow: ellipsis`: if the content of a line is wider than the line and `overflow-x` of the block
+  container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
+  characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
+  stays. The ellipsis has the style of the block container. The text of a text control has no ellipsis.
 - Bidirectional text is not implemented. All text goes from left to right.
 
 ### Flex layout
@@ -341,6 +546,34 @@ The algorithm of CSS Flexible Box Layout Level 1 section 9, in full: `order`, fl
 line collection, the resolution of flexible lengths with the freeze loop, cross sizes, `align-content`, `justify-content`,
 `align-items` and `align-self` (also `baseline`, as `flex-start` for column containers), `auto` margins, `gap`, the reverse directions,
 and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the content size suggestion, clamped by the specified size.
+
+### Grid layout
+
+`layout::grid` is CSS Grid Layout Level 1 with `gap`. The steps:
+
+1. **The explicit grid.** The track lists and the areas give the explicit tracks and the names of the lines. An area
+   gives the names `name-start` and `name-end`. `repeat(auto-fill)` and `repeat(auto-fit)` fill the content box when its
+   size is definite (also from `max-height`); if not, they repeat one time. The empty tracks of `auto-fit` collapse, with their gutters.
+2. **Placement** (section 8 of the specification). A line is a number (also negative), a name, a number with a name, or
+   a span (also to a named line). An item with a line before the first explicit line makes implicit tracks before the
+   explicit grid. The auto-placement is the algorithm of section 8.5 with its cursor, for `row` and `column`, sparse and
+   `dense`. `order` changes the order of the items.
+3. **Track sizing** (section 11): the initial sizes, the intrinsic sizes from the items with the distribution of the
+   extra space of an item that spans more than one track (in the order of the span), the items that cross a flexible track,
+   the maximization of the tracks, the size of one `fr`, and the stretch of `auto` tracks. The columns come first. Then
+   each item gets a fragment at the width of its columns, and the height of the fragment sizes the rows. The rows of a
+   container with `height: auto` are sized with the max-content constraint; `min-height` and `max-height` then give a
+   definite size if the content does not fit them.
+4. **Alignment.** `justify-content` and `align-content` put the tracks into the content box. `justify-self` and
+   `align-self` (from `justify-items` and `align-items`) put an item into its area; `stretch` gives the item the size of
+   the area; `auto` margins take the free space. The items of one row with `baseline` share a baseline.
+5. **Positioned children.** A child with `position: absolute` and a grid position has its grid area as its containing
+   block, if the grid container is its containing block. A line that is `auto` is the padding edge of the container.
+
+The limits: no `subgrid`; the column sizes are not computed again after the row sizes (section 11.1, step 3 and 4); a
+replaced element does not stretch (`normal` and `stretch` are the same value in `ComputedStyle`); the baseline alignment
+is only for the block axis and for items that span one row; a percentage track or gap in a container of unknown size is `auto` or zero;
+an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.
 
 ### Table layout
 
@@ -353,7 +586,14 @@ and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the conten
 
 ### Positioned layout
 
-- `relative`: the box moves after layout. `sticky` behaves as `relative` in this round.
+- `relative`: the box moves after layout.
+- `sticky`: the box stays in flow, and layout does not move it. `layout::sticky::update` finds the offset of each
+  sticky box for the scroll offsets of now (CSS Positioned Layout Level 3, section 3.4): `top`, `right`, `bottom`,
+  and `left` keep the border box in the scrollport of the nearest scroll container (or of the viewport), and the
+  margin box stays in the containing block. The containing block that a scroll container makes is its scrollable
+  area. A table row and a row group are not containing blocks, so a sticky cell stays in its table.
+  The offset is in the fragment (`BoxFrag::sticky`). Paint, the hit test, the boxes of the controls, and
+  `getBoundingClientRect` add it (`Fragment::origin`). The layout tree dump shows the place in flow.
 - `absolute`: the containing block is the padding box of the nearest positioned ancestor, or the initial containing block.
   Widths and heights follow sections 10.3.7 and 10.6.4. The static position is used when both offsets are `auto`.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
@@ -363,13 +603,81 @@ and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the conten
 - Each box fragment records its scrollable overflow rectangle.
 - `overflow: hidden`, `scroll`, `auto`, `clip` clip the content to the padding box.
 - The page keeps a scroll offset for the viewport and for each scroll container (by `NodeId`). The display list applies the offsets.
-- Scroll bars are not drawn and take no space in this round.
+- The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
+  they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
+  has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`
+  and `clip` have no bar. The viewport has the bars of `auto`, or of the `overflow` of the root element (of `body` if
+  the root has `visible`).
+- A bar is 6 pixels thick, 2 pixels from the edge of the padding box, with round ends. The length of the thumb is
+  the part of the content that shows (20 pixels or more), and its place is the scroll offset.
+- `scrollbar-width: none` and a `::-webkit-scrollbar` rule with `display: none` or a zero `width` or `height` hide
+  the bars. `scrollbar-width: thin` makes them 4 pixels thick. `Page::set_scrollbars(false)` removes all bars for a
+  host that draws its own.
+- The bars do not take pointer events: a drag of the thumb is not implemented.
 
 ### Replaced elements
 
-- `<img>`: the intrinsic size comes from the decoded image (PNG and JPEG through zune). Without an image, the box shows the `alt` text.
-- The sizes follow CSS 2.2 sections 10.3.2 and 10.6.2 with the intrinsic ratio. `object-fit` is `fill`, `contain`, `cover`, `none`, or `scale-down`.
+- `<img>`: the natural size comes from the decoded image and the pixel density of its source (see "Images" below).
+- The sizes follow CSS 2.2 sections 10.3.2 and 10.6.2 with the intrinsic ratio. `object-fit` is `fill`, `contain`, `cover`, `none`, or `scale-down`. `object-position` puts the image in the content box.
+- `aspect-ratio` replaces the intrinsic ratio of a replaced element, unless the value has `auto` and the content has a ratio.
+  A box that is not replaced, with a ratio and an `auto` height, gets its height from its width; the content can make it
+  taller if `overflow` is `visible`. A float, an inline-block, or an absolutely positioned box with a ratio, a definite
+  height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
 - `<canvas>`, `<video>`, `<iframe>`, `<svg>`, and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
+
+### Images
+
+**Formats.** `image::decode` gives 8-bit RGBA pixels. The first bytes of the data give the format, as the image
+patterns of the MIME Sniffing standard say. The URL and the `Content-Type` header do not.
+
+| Format | Decoder | Notes |
+|---|---|---|
+| PNG | zune-png | All color types and bit depths. A palette becomes colors. 16-bit samples lose their low byte. An animated PNG shows its default image. |
+| JPEG | zune-jpeg | Baseline and progressive; grayscale, YCbCr, CMYK, and YCCK. The orientation of the Exif data turns the image. |
+| BMP | zune-bmp | |
+| GIF | `image.rs` | The first frame only, on the logical screen, with the transparent color and with interlacing. |
+
+No published `zune-*` crate decodes WebP, AVIF, or the ICO format, so the engine does not decode them. SVG is not
+an image format of the engine. An image of such a format is an image that failed.
+
+**The source of an `img`.** `srcset::select` gives the URL and the pixel density of the source that an `img` shows:
+
+1. If the parent is a `picture`, the `source` elements before the `img` come first, in order. A `source` is skipped
+   if it has no `srcset`, if its `media` does not match, or if its `type` is a format that the engine does not
+   decode (`image::decodes_type`). So a page that gives AVIF or WebP first and JPEG last shows the JPEG.
+2. If no `source` gives a candidate, the candidates are the `srcset` of the `img`, and its `src` with the density 1.
+3. A candidate with a `w` descriptor has the density `w / source size`. The source size is the length of the first
+   entry of `sizes` whose media condition matches. Without such an entry it is the width of the viewport.
+4. The candidate with the smallest density that is not less than the device pixel ratio of the `Viewport` wins.
+   If there is none, the candidate with the largest density wins.
+
+The page loads only the source that the element shows. The natural size of the image is its size in pixels divided
+by the density: an image of 200 pixels with the descriptor `2x` is 100 CSS pixels wide. `naturalWidth`,
+`naturalHeight`, and `currentSrc` give the same values to scripts. A change of the viewport, of the device pixel
+ratio, or of one of the attributes selects again; if the new source is not loaded, the page loads it and the element
+gets a `load` or an `error` event. `input type=image` and the images of CSS have only one URL.
+
+**The box of an `img`** (HTML standard, section 15.4.3):
+
+| State of the image | Box |
+|---|---|
+| Decoded | A replaced box with the natural size and ratio. |
+| No source, or the load is not complete | With a `width` or a `height` in the style: an empty replaced box of that size. Without: a box with the `alt` text. |
+| The load or the decoding failed, and `alt=""` | An empty inline box. It has no size, also with `width` and `height`. |
+| Failed, without a `width` and a `height` | A box with the broken-image icon and the `alt` text. |
+| Failed, with a `width` or a `height` | A box of that size with the icon and the `alt` text. The box clips its content (`overflow: hidden`). |
+
+The broken-image icon is 16 by 16 pixels with a gap of 4 pixels after it. Gloria draws it with `Rect`, `Border`,
+and `Line` items. An image that is loading shows no icon.
+
+The `width` and `height` attributes of an `img` give the declaration `aspect-ratio: auto W / H` (a presentational
+hint). A box with a width from CSS and `height: auto` thus has its final height before the image loads.
+
+`loading="lazy"` and `decoding` are read as attributes (`img.loading`, `img.decoding`), and each image loads at once.
+
+`image-rendering` is an inherited property. `pixelated` and `crisp-edges` give `Sampling::Nearest` in the `Image`
+item; `auto`, `smooth`, and `high-quality` give `Sampling::Smooth`. It applies to `img`, to background images, to
+list marker images, and to the images of `content`.
 
 ### Form controls
 
@@ -389,23 +697,28 @@ Editing (the caret, selection, the input method), the list of a `select`, and fo
 ## 7. The display list
 
 The display list is a `Vec<DisplayItem>` in paint order. All coordinates are CSS pixels in the coordinate space of the page,
-after scroll offsets. The items:
+after scroll offsets. A frame of a transition or an animation that changes only paint properties builds the display list
+again from the same fragment tree: the fragments of the element get the new style, and layout does not run (section 5,
+"Transitions and animations"). The items:
 
 ```rust
 pub enum DisplayItem {
     Rect { rect: Rect, color: Color, radii: Radii },
     Border { rect: Rect, widths: Edges, colors: [Color; 4], styles: [BorderStyle; 4], radii: Radii },
-    Gradient { rect: Rect, radii: Radii, gradient: LinearGradient },
+    Gradient { rect: Rect, radii: Radii, gradient: Gradient },
     Shadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
     Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32 },
     Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },   // text decorations
-    Image { rect: Rect, image: ImageId, source: Rect, radii: Radii },                // one tile; repeat makes more items
+    Image { rect: Rect, image: ImageId, source: Rect, radii: Radii, sampling: Sampling },   // one tile; repeat makes more items
     PushClip { rect: Rect, radii: Radii },
+    PushClipPolygon { points: Vec<Point>, even_odd: bool },                          // `PopClip` ends it
     PopClip,
     PushTransform { matrix: [f32; 6] },
     PopTransform,
     PushOpacity { opacity: f32, bounds: Rect },
     PopOpacity,
+    PushBlur { radius: f32, bounds: Rect },
+    PopBlur,
 }
 ```
 
@@ -413,11 +726,82 @@ pub enum DisplayItem {
   The item carries the string, not glyphs: the host shapes the string at paint time with the same font selection that measured it.
   The item also carries the width that layout used.
 - An image item refers to a decoded image by `ImageId`. `Page::image(id)` returns the RGBA pixels. The host can cache its own form of the image.
+  `source` is in pixels of the image, and `rect` is in CSS pixels: an image with a pixel density of 2 has a `source`
+  that is two times as large as its `rect`. `sampling` is `Sampling::Smooth` or `Sampling::Nearest` (`image-rendering`):
+  it says how the host finds the color of a device pixel when the image is drawn larger or smaller than its pixels.
+  `Smooth` is a filter that mixes the pixels around the point (the reference rasterizer uses a bilinear filter).
+  `Nearest` takes the nearest pixel, so each pixel of the image stays a sharp rectangle.
 - The push and pop items are balanced.
+- A gradient item has all the data that a host needs. The builder resolves the keywords, the lengths, and the color
+  hints of CSS:
+
+  ```rust
+  pub struct Gradient { pub shape: GradientShape, pub stops: Vec<(f32, Color)>, pub repeating: bool }
+  pub enum GradientShape {
+      Linear { start: Point, end: Point },                       // position 0 is at `start`, position 1 is at `end`
+      Radial { center: Point, radius_x: f32, radius_y: f32 },    // position 1 is on the ellipse with these radii
+      Conic { center: Point, angle: f32 },                       // position 0 is `angle` degrees clockwise from the top; 1 is one turn
+  }
+  ```
+
+  The points are in the coordinates of `rect`. The stops are in ascending order. A position can be less than 0 or more
+  than 1. Two stops can have the same position: the color changes sharply there. Before the first stop and after the
+  last stop the color stays, unless `repeating` is true: then the part from the first stop to the last stop repeats
+  in the two directions. A color between two stops is a linear mix with premultiplied alpha. A color hint of CSS
+  becomes seven stops on its curve, so a host has only linear parts.
+
+- A shadow of `text-shadow` is a copy of the text item and of its decoration lines, with the color of the shadow and
+  at the offset of the shadow. The copies are before the text item; the first shadow of the list is the last copy.
+  A shadow with a blur is in a group: `PushBlur { radius, bounds }`, the copies, `PopBlur`. The host draws the group
+  into a separate layer and blurs the layer with a Gaussian function with a standard deviation of `radius / 2`.
+  `bounds` is the box of the text before the blur. The reference rasterizer uses three box blurs for the Gaussian
+  function, and it blurs after the current clip, not before it. A host that cannot blur can draw the group without
+  the blur: the shadow is then sharp.
+- `clip-path` makes a clip around all the items of the box and of its descendants. The reference box is always the
+  border box. `inset()`, `circle()`, and `ellipse()` give a `PushClip`: a circle or an ellipse is a rounded rectangle
+  with radii of half its size. `polygon()` gives a `PushClipPolygon` with the points in page coordinates. `PopClip`
+  ends the two kinds of clip. A box with a `clip-path` is a stacking context.
+
+### Backgrounds
+
+`Builder::background` paints the background of a box. The color is first, with the clip of the last layer. Then the
+layers come from the last to the first: the first layer of the list is the top layer. Each background longhand is a
+list (`style::Layers`); a list that is shorter than `background-image` repeats.
+
+For each layer, `background-clip` gives the box that shows the layer, and `background-origin` gives the positioning
+area. `background-attachment: fixed` makes the viewport the positioning area, so the image does not move in a
+scroll. `local` makes the area the scroll extent of a scroll container, moved by its scroll offset; the clip is then
+the padding box. `background-size` gives the size of one tile in the area. A gradient has no natural size: `auto`,
+`cover`, and `contain` give it the size of the area. `background-repeat: round` changes the size so that a whole
+number of tiles fills the area. `space` puts the tiles that fit at equal distances; if only one tile fits,
+`background-position` gives its place.
+
+Each tile is one `Image` or `Gradient` item. A `PushClip` with the clip box surrounds the tiles if a tile goes
+outside of the box or the box has round corners. One gradient tile that covers the clip box is one item with the
+shape of the box, and no clip. One layer makes 4096 tiles at most.
+- A text control with a `::selection` style draws the selected text as a separate text item with the color of that style,
+  and the rectangle of the selection has the background color of that style. A placeholder has the color and the font of
+  `::placeholder`.
 
 Paint order follows CSS 2.2 appendix E: for each stacking context, the background and borders of the root, the children with
 negative `z-index`, the block backgrounds in flow, the floats, the inline content, the positioned descendants with `z-index: auto` or 0, and the children with positive `z-index`.
-`opacity` less than 1, `transform`, and a `z-index` on a positioned box make a stacking context.
+`opacity` less than 1, a transform, a `clip-path`, and a `z-index` on a positioned box make a stacking context.
+
+### The hit test
+
+`paint::build::hit_test` finds the box at a point with the code that builds the display list. The builder walks the
+fragments in paint order and makes no items; the last fragment that contains the point is the result. Thus the hit
+test follows stacking contexts, `z-index`, positioned boxes, and floats exactly as paint does.
+
+- A box takes the point in its border box, with the border radii. A text fragment takes it in its rectangle.
+- A clip of `overflow` hides the parts of the descendants outside of the padding box.
+- A transform maps the point with the inverse of its matrix. A matrix without an inverse hits nothing.
+- A box with `pointer-events: none` or `visibility: hidden` does not take the point; its descendants can.
+- A box with an opacity of zero takes the point.
+- If only the viewport has the point, the result is the root element.
+
+`Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
+scroll containers that are ancestors of the result in the fragment tree.
 
 ## 8. The host interfaces
 
@@ -496,7 +880,9 @@ pub trait Clock {
 ```
 
 The page owns the timer queue. `Page::pump` runs the timers that are due and returns the time of the next timer. The host sleeps until
-that time or until an input or network event comes. The timers of scripts, the animation frames, the caret, and a refresh make timers.
+that time or until an input or network event comes. The timers of scripts, the animation frames, the caret, a refresh, and the
+transitions and animations of CSS make timers. While a transition or an animation runs, the time is 16 ms after the time of the
+current `pump` (section 5, "Transitions and animations").
 The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the host sets it in the engine setup (section 9).
 
 ### What the interaction adds to the host interfaces
@@ -535,6 +921,8 @@ impl Page {
     pub fn scroll_offset(&self) -> Point;
     pub fn scroll_to(&mut self, x: f32, y: f32);
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
+    pub fn set_scrollbars(&mut self, on: bool);                  // the scroll bars in the display list; on at the start
+    pub fn set_reduced_motion(&mut self, reduce: bool);          // the answer of `(prefers-reduced-motion: reduce)`
     pub fn content_size(&self) -> Size;
     pub fn title(&self) -> &str;
     pub fn url(&self) -> &str;
@@ -566,6 +954,9 @@ pub enum InputEvent {
 - `handle_event` dispatches the DOM events of the input, and then it does the default action of the event if no listener
   canceled it (see "Scripts" and "Interaction and navigation").
 - The dirty region is the full viewport after each change in this round.
+- The order in `pump`: the network events, the timers of scripts, the transitions and animations of CSS (they get the
+  time of the Clock, and their events are dispatched), the animation frame callbacks, then style, layout, and the
+  display list.
 
 ### Interaction and navigation
 
@@ -859,12 +1250,17 @@ Implemented:
 - CSS: all of section 5. `@import` loads through the Network interface, to a depth of 8. `data:` URLs do not use the Network interface.
 - Layout: block layout with margin collapsing; floats and `clear`; inline layout with the `white-space` modes, `text-align`
   (with `justify`), `text-indent`, `vertical-align`, `letter-spacing`, `word-spacing`, `overflow-wrap`, `word-break`, inline-block;
-  flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`); tables with automatic and fixed layout,
-  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, and `fixed` boxes; `overflow`; `img` with PNG and JPEG;
-  list markers; the form controls `input`, `button`, `select`, `textarea`.
-- Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
-  borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit`, clips, `opacity`, 2D transforms.
-- The page: loading, `pump`, the viewport scroll offset, scroll containers, hit test, cursor, hover, active, focus, the toggle of check boxes and radio buttons.
+  flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`);
+  grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`); tables with automatic and fixed layout,
+  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, and the first frame of a GIF, with `srcset`, `sizes`, and `picture`
+  (section 6, "Images"; the tests are `tests/images.rs` and `gloria-ref/pages/images.html`);
+  list markers with counter styles, strings, and images; generated content with counters and quotation marks;
+  `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
+- Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
+  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
+- Transitions and animations of CSS (section 5, "Transitions and animations"; the tests are `crates/gloria/tests/animation.rs`
+  and the page `gloria-ref/pages/spinner.html`).
+- The page: loading, `pump`, the viewport scroll offset, scroll containers with scroll bars, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
@@ -874,21 +1270,48 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
-- `text-overflow: ellipsis` is parsed and not drawn. Tab characters in `white-space: pre` are spaces. `text-shadow` is not drawn.
-- Grid, multi-column, `position: sticky` (it is `relative`), transitions, animations, filters, 3D transforms, `clip-path`, masks, blend modes.
-- More than one background layer: the first layer is used. Radial and conic gradients. `background-attachment`. `border-image`.
+- Tab characters in `white-space: pre` are spaces.
+- `subgrid`, multi-column.
+- The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
+- `filter`, `backdrop-filter`, `mix-blend-mode`, `mask` and its longhands. They do not parse.
+- `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
+  The radii of `inset(... round ...)` have no second list after a `/`.
+- Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
+  They do not parse (section 5). A fixed box in a box with a transform has the viewport as its containing block.
+- `border-image`, `background-clip: text`, `background-blend-mode`. They do not parse.
+- A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
+  gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
+  The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- Scroll bars are not drawn. A scroll container scrolls by the wheel only.
+- A drag of the thumb of a scroll bar, and a press on the track. `scrollbar-color`, `scrollbar-gutter`, and the
+  other `::-webkit-scrollbar` pseudo-elements. A positioned box in a scroll container that has no stacking context
+  is painted above the scroll bar of the container.
+- The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
+  viewport scrolls in each case. Only the scroll bars of the viewport read it.
 - An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
   A block-level box out of flow in the middle of a line has its static position at the top of that line, not below it.
-- `::first-line`, `::first-letter`, `::marker`, `::placeholder` (a placeholder is drawn with a fixed gray), `counter()` and counters other than list items.
-- `content` supports strings and `attr()` only. `quotes` is not implemented.
-- Images: PNG and JPEG only. `srcset`, `picture`, SVG, GIF, WebP, and animated images are not implemented. `image-rendering` is not read.
+- `::first-line`. `::selection` outside of a text control. `::marker` uses only the color, the font properties, and `content`.
+  `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
+- `@counter-style` and the counter styles that are not in the list of section 5. `content` on an element (not a pseudo-element).
+  `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
+- `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
+  block in normal flow.
+- `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
+- Images, not supported: SVG (as an image and as an element); animated images (a GIF and an animated PNG show one
+  frame); WebP, AVIF, and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
+  not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
+  `source` with such a `type` is skipped.
+- Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
+  attributes of a `source` do not give a ratio. `image-set()` and `image-orientation` are not implemented: the Exif
+  orientation always applies. The `x` descriptor of an image in CSS does not exist, so a background image has the
+  density 1. The decoder has a limit of 64 million pixels for one image, and it decodes each image at the load.
 - A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
-- Selector matching tests each rule against each element. There is no rule hash and no style sharing.
-- A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
-- The hit test uses the tree order, not `z-index`.
+- Style is incremental, and layout is skipped for a change of paint properties (section 5, "The incremental update").
+  Layout is not incremental: when it runs, it runs for the full document. The display list is built for the full
+  document, and the dirty region is the full viewport. There is no style sharing.
+- `:has()` in a style sheet, and `:focus-within` with a change of the focus, compute the styles of all elements
+  after each change.
 
 ### Scripts and the DOM bindings
 
@@ -942,7 +1365,7 @@ Implemented:
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
 - Loading (the tests are `tests/dom_loading.rs`): `load` and `error` at a `link` with a style sheet and at an
   `img`, also for elements that a script inserts; `new Image()`, `img.complete`, `naturalWidth`, `naturalHeight`,
-  `img.decode()`; `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
+  `img.decode()`; `img.currentSrc`, `srcset`, `sizes`, `loading`, and `decoding` (the tests are `tests/images.rs`); `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
   content of a `template` is inert; module scripts with static imports, JSON modules, `import()`, and
   `import.meta.url`. The page asks for the file of a module one time.
 - The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
@@ -1022,7 +1445,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry` | `ShadowRoot`, `attachShadow`, `element.animate` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Images</title>
+<style>
+  body { font: 14px/1.4 sans-serif; margin: 12px; color: #222; background: #fafafa; }
+  h2 { font-size: 15px; margin: 14px 0 6px; }
+  figure { display: inline-block; margin: 0 8px 0 0; text-align: center; font-size: 12px; vertical-align: top; }
+  figure img { display: block; margin: 0 auto 2px; }
+  .pixelated { image-rendering: pixelated; }
+  .frame { border: 1px solid #bbb; }
+  .fluid { width: 100%; max-width: 180px; height: auto; background: #dde; }
+</style>
+<h2>Formats</h2>
+<figure><img id="png" src="scene.png" width="96" height="64" alt="PNG"><figcaption>PNG</figcaption></figure>
+<figure><img id="jpeg" src="scene.jpg" width="96" height="64" alt="JPEG"><figcaption>JPEG</figcaption></figure>
+<figure><img id="gif" src="scene.gif" width="96" height="64" alt="GIF"><figcaption>GIF</figcaption></figure>
+<figure><img id="bmp" src="scene.bmp" width="96" height="64" alt="BMP"><figcaption>BMP</figcaption></figure>
+
+<h2>srcset and picture</h2>
+<figure>
+  <img id="set" src="scene-1x.png" srcset="scene-2x.png 2x" alt="A hill">
+  <figcaption>srcset: blue is 1x, orange is 2x</figcaption>
+</figure>
+<figure>
+  <picture>
+    <source srcset="scene.avif" type="image/avif">
+    <source srcset="scene.webp" type="image/webp">
+    <source srcset="scene-wide.png" media="(min-width: 900px)">
+    <img id="picture" src="scene.jpg" width="96" height="64" alt="A hill">
+  </picture>
+  <figcaption>picture: AVIF, WebP, then JPEG</figcaption>
+</figure>
+
+<h2>image-rendering</h2>
+<figure><img id="smooth" src="tiny.png" width="64" height="64" alt="A pattern"><figcaption>auto</figcaption></figure>
+<figure><img id="pixelated" class="pixelated" src="tiny.png" width="64" height="64" alt="A pattern"><figcaption>pixelated</figcaption></figure>
+<figure><img id="fluid" class="fluid" src="scene-wide.png" width="96" height="32" loading="lazy" decoding="async" alt="A wide hill"><figcaption>width and height give the ratio</figcaption></figure>
+
+<h2>Images that did not load</h2>
+<p>Text before <img id="broken" src="missing.png" alt="a photo of a hill"> and text after.</p>
+<p>
+  <img id="sized" class="frame" src="missing.png" alt="A photo with a size and a long text" width="120" height="60">
+  <img class="frame" src="missing.png" width="60" height="60">
+  <img src="missing.png" alt=""> The last image has an empty text.
+</p>
+</html>

@@ -1,0 +1,27 @@
+<!doctype html>
+<style>
+body { margin: 0; counter-reset: sec; }
+h2 { font-size: 16px; margin: 0; counter-increment: sec; counter-reset: sub; }
+h2::before { content: counter(sec) ". "; }
+h3 { font-size: 16px; margin: 0; font-weight: normal; counter-increment: sub 2; }
+h3::before { content: counter(sec) "-" counter(sub, upper-roman) " "; }
+p { margin: 0; }
+a::after { content: " (" attr(href) ")" attr(nope, "?"); }
+q { quotes: "<<" ">>" "<" ">"; }
+.n { counter-reset: n; }
+.n > p, .n > b { counter-increment: n; }
+.n > p::before, .n > b::before { content: counters(n, ".") " "; }
+#set::before { counter-set: sub 10; content: counter(sub) "|" counter(zz); }
+#img::before { content: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==) "x"; }
+#none::before { content: none; }
+</style>
+<h2>A</h2>
+<h3>b</h3>
+<h3>c</h3>
+<h2>D</h2>
+<h3>e</h3>
+<p><a href="u">l</a> <q>o <q>i</q></q></p>
+<div class=n><p>x</p><p>y<span class=n><b>u</b><b>v</b></span></p><p>w</p></div>
+<div id=set></div>
+<div id=img></div>
+<div id=none>e</div>

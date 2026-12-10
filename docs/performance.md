@@ -3,6 +3,8 @@
 This page records the benchmark programs, how to run them, and the measured times.
 Copy the numbers from the output of the runner. Do not estimate them.
 
+The last section, "The update of a page after a small change", is about the browser half (`crates/gloria`).
+
 ## The benchmark programs
 
 The programs are in `benches/js`. They are written for Gloria. They are not copies of other benchmark suites.
@@ -181,3 +183,55 @@ The costs that all programs have:
 - While a native function runs, the GC does not run. If the heap is over its threshold in that time, each
   backward jump leaves the fast loop. This stops when the GC can run in a native function.
 
+
+## The update of a page after a small change
+
+2026-12-11. Apple M2 Ultra, rustc 1.98.0.
+
+```sh
+cargo run --release -p gloria-ref --example update_time
+```
+
+The program is `crates/gloria-ref/examples/update_time.rs`. It loads a page with `FixedText` and a viewport of
+480 by 800, makes one small change, and calls `Page::pump`. The time is the mean of the change and the `pump`.
+
+- `full`: the width of the viewport changes by one pixel. All styles, the layout, and the display list are new.
+- `hover`: the pointer moves between two points that are in different elements.
+- `class`: a script sets the `class` attribute of one element. On the pages of `crates/gloria-ref/pages` the first
+  element with a class loses its class and gets it back. On the generated page a list item gets a class that sets
+  `background` and `color`.
+- `class (pad)`: on the generated page a list item gets a class that sets `padding`, so layout must run.
+
+The generated page has 5156 elements and 500 rules: 50 sections, each with a list of 10 items, each item with
+9 elements. The rules use ids, classes, element names, descendant and child combinators, `:hover`, and `:nth-child`.
+
+Before is commit `52bd6b5`: each change computed all styles and the layout of the full document, and selector
+matching tested each rule against each element. After is the work of the commits below. Times in microseconds.
+
+| Page | full, before | full, after | hover, before | hover, after | class, before | class, after |
+|---|---:|---:|---:|---:|---:|---:|
+| `article.html` | 656 | 339 | 693 | 35 | 669 | 214 |
+| `chinese.html` | 505 | 272 | 544 | 34 | 507 | 167 |
+| `login.html` | 550 | 314 | 587 | 37 | 560 | 172 |
+| `grid.html` | 531 | 322 | 561 | 34 | 499 | 189 |
+| `features.html` | 631 | 313 | 698 | 42 | 646 | 171 |
+| `paint.html` | 636 | 247 | 676 | 40 | 649 | 96 |
+| `spinner.html` | 224 | 137 | 248 | 31 | 229 | 66 |
+| generated | 140391 | 26394 | 143045 | 3001 | 142266 | 2048 |
+
+`class (pad)` on the generated page: 142504 before, 10912 after.
+
+### What changed, in the order of the commits
+
+The numbers are the full update, the pointer move, and the class with colors on the generated page, in milliseconds.
+
+1. A rule index, a shared initial style, declarations by reference, a fast `is_link`, and a Bloom filter for the
+   ancestors: 140, 143, 142 to 28, 31, 30.
+2. New styles only for the elements that a change can reach: 28, 31, 30 to 27, 12, 12.
+3. No layout when only paint properties changed: 27, 12, 12 to 26, 3.0, 2.0.
+
+### The next costs
+
+- The full update of the generated page is 26 ms. Style sharing is not implemented.
+- A change that needs layout runs layout for the full document: 10.9 ms on the generated page.
+- A change that needs only paint builds the display list of the full document again (2.0 ms on the generated page).

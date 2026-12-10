@@ -236,11 +236,8 @@ fn attribute_changed(vm: &mut Vm, el: NodeId, name: &str) -> JsResult<()> {
     }
     // An image loads when its `src` changes, also when the element is not in the document (`new Image()`, or an
     // element that a script made and did not insert yet). The element gets a `load` or an `error` event.
-    if name == "src" && vm.is_html(el, "img") {
-        let src = vm.attr(el, "src").unwrap_or("").trim().to_string();
-        if let Some(c) = super::core(vm) {
-            c.script_image(el, &src);
-        }
+    if matches!(name, "src" | "srcset" | "sizes") && vm.is_html(el, "img") {
+        super::with_core(vm, |vm, c| c.script_image(vm, el));
     }
     if matches!(name, "content" | "http-equiv") && vm.is_html(el, "meta") {
         meta_refresh(vm, el);

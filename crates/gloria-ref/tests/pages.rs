@@ -7,11 +7,16 @@ use gloria_ref::{load_page, render_page, CosmicText, FileNetwork, SharedText};
 use std::path::PathBuf;
 
 fn render(name: &str) -> (Page, tiny_skia::Pixmap) {
+    render_at(name, 1.0)
+}
+
+/// Renders a page with a device pixel ratio.
+fn render_at(name: &str, ratio: f32) -> (Page, tiny_skia::Pixmap) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join(name);
     let html = std::fs::read_to_string(&path).expect("the page");
     let text = SharedText::new(CosmicText::new());
     let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
-    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: ratio });
     load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
     let pixmap = render_page(&page, &text);
     (page, pixmap)
@@ -80,4 +85,234 @@ fn a_script_signs_in_on_the_login_page() {
     run_script(&mut page, &text, &clock, "back").expect("the steps");
     assert_eq!(page.title(), "Sign in to the network");
     assert!(run_script(&mut page, &text, &clock, "jump 1,2").is_err());
+}
+
+#[test]
+fn grid_page() {
+    let (page, pixmap) = render("grid.html");
+    // The header is in the first row and the footer is in the last row: the row between them takes the free space.
+    assert_eq!(pixel(&pixmap, 240, 20), (0x14, 0x32, 0x4a));
+    assert_eq!(pixel(&pixmap, 240, 785), (0xd9, 0xde, 0xe4));
+    let dump = page.dump_layout();
+    assert!(dump.contains("grid <div> 0,0 480x800"), "{dump}");
+    // The column of the navigation is 110 pixels wide. The main column starts after the gap.
+    assert!(dump.contains("block <nav> 8,"), "{dump}");
+    let nav = dump.lines().find(|l| l.contains("block <nav>")).expect("the navigation");
+    assert!(nav.contains(" 110x"), "{nav}");
+    assert!(dump.contains("block <main> 126,"), "{dump}");
+}
+
+#[test]
+fn features_page() {
+    use gloria::page::InputEvent;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("features.html");
+    let html = std::fs::read_to_string(&path).expect("the page");
+    let text = SharedText::new(CosmicText::new());
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
+    let pixmap = render_page(&page, &text);
+    let dump = page.dump_layout();
+    // The position and the size of the box of an element: the two last words of its line in the dump.
+    let geometry = |id: &str| -> (f32, f32, String) {
+        let line = dump.lines().find(|l| l.contains(&format!("#{id}>"))).unwrap_or_else(|| panic!("{id} has no box"));
+        let mut words = line.split_whitespace().rev();
+        let size = words.next().expect("a size").to_string();
+        let (x, y) = words.next().and_then(|p| p.split_once(',')).expect("a position");
+        (x.parse().expect("a number"), y.parse().expect("a number"), size)
+    };
+    // `aspect-ratio: 2 / 1` with a width of 120 pixels.
+    let (x, y, size) = geometry("ratio");
+    assert_eq!(size, "120x60");
+    assert_eq!(pixel(&pixmap, x as u32 + 60, y as u32 + 30), (0x24, 0x63, 0xeb));
+    // `min(100%, 200px)` and `clamp(50px, 25%, 400px)` in a box of 448 pixels.
+    assert_eq!(geometry("minw").2, "200x12");
+    assert_eq!(geometry("clampw").2, "112x12");
+    // The generated content, the counters, and the markers are in the tree.
+    for part in ["\"I. \"", "\"[note] \"", "\"\u{ab}\"", "\"\u{203a}\"", "\"20.\"", "\"\u{4e8c}\u{3001}\"", "\"\u{3b2}. \"", "\"-> \"", "\"D\""] {
+        assert!(dump.contains(part), "{part} is not in {dump}");
+    }
+    // The sticky header stays at the top of the viewport after a scroll.
+    assert_eq!(pixel(&pixmap, 470, 5), (0x14, 0x32, 0x4a));
+    page.handle_event(InputEvent::Wheel { x: 240.0, y: 400.0, dx: 0.0, dy: 300.0 });
+    gloria_ref::settle(&mut page);
+    assert_eq!(page.scroll_offset().y, 300.0);
+    let scrolled = render_page(&page, &text);
+    assert_eq!(pixel(&scrolled, 470, 5), (0x14, 0x32, 0x4a));
+    assert_eq!(pixel(&scrolled, x as u32 + 60, y as u32 + 30 - 300), (0x24, 0x63, 0xeb));
+}
+
+#[test]
+fn paint_page() {
+    use gloria::dom::DomTree;
+    use gloria::page::InputEvent;
+    let (mut page, pixmap) = render("paint.html");
+    let dump = page.dump_layout();
+    // The position of the box of an element: the word before the size in its line of the dump.
+    let at = |id: &str| -> (u32, u32) {
+        let line = dump.lines().find(|l| l.contains(&format!("#{id}>"))).unwrap_or_else(|| panic!("{id} has no box"));
+        let (x, y) = line.split_whitespace().rev().nth(1).and_then(|p| p.split_once(',')).expect("a position");
+        (x.parse::<f32>().expect("a number") as u32, y.parse::<f32>().expect("a number") as u32)
+    };
+    let (red, green, blue, yellow) = ((0xe1, 0x1d, 0x48), (0x16, 0xa3, 0x4a), (0x24, 0x63, 0xeb), (0xfa, 0xcc, 0x15));
+    let page_color = (0xf4, 0xf5, 0xf7);
+    // A rotation of 90 degrees is clockwise: the top border of the box is at the right.
+    let (x, y) = at("rot90");
+    assert_eq!(pixel(&pixmap, x + 25 + 12, y + 15), (0xf5, 0x9e, 0x0b));
+    assert_eq!(pixel(&pixmap, x + 25 - 12, y + 15), blue);
+    // A linear gradient to the right, and a radial gradient from its center.
+    let (x, y) = at("lin");
+    let (left, right) = (pixel(&pixmap, x + 1, y + 25), pixel(&pixmap, x + 68, y + 25));
+    assert!(left.0 > 200 && left.2 < 90 && right.0 < 60 && right.2 > 210, "{left:?} {right:?}");
+    let (x, y) = at("rad");
+    let (middle, corner) = (pixel(&pixmap, x + 35, y + 25), pixel(&pixmap, x + 1, y + 1));
+    assert!(middle.1 > 190 && corner.1 < 60, "{middle:?} {corner:?}");
+    // A conic gradient starts at the top and goes clockwise.
+    let (x, y) = at("con");
+    assert_eq!(pixel(&pixmap, x + 37, y + 13), red);
+    assert_eq!(pixel(&pixmap, x + 37, y + 37), green);
+    assert_eq!(pixel(&pixmap, x + 13, y + 37), blue);
+    assert_eq!(pixel(&pixmap, x + 13, y + 13), (0x11, 0x11, 0x11));
+    assert_eq!(pixel(&pixmap, x + 1, y + 1), page_color);
+    // The gradient that repeats has stripes of 5 pixels around its center.
+    let (x, y) = at("reprad");
+    assert_eq!((pixel(&pixmap, x + 35, y + 25), pixel(&pixmap, x + 35 + 7, y + 25)), (blue, (255, 255, 255)));
+    // `background-clip: content-box` shows the color only in the content box.
+    let (x, y) = at("clip");
+    assert_eq!((pixel(&pixmap, x + 35, y + 25), pixel(&pixmap, x + 8, y + 25)), (blue, page_color));
+    // The top layer is a red dot. The layer below it is green in the right half.
+    let (x, y) = at("layers");
+    assert_eq!(pixel(&pixmap, x + 10, y + 10), red);
+    let half = pixel(&pixmap, x + 60, y + 25);
+    assert!(half.1 > half.0 && half.1 > half.2, "{half:?}");
+    // The tile at `right 6px bottom 4px`.
+    let (x, y) = at("corner");
+    assert_eq!((pixel(&pixmap, x + 54, y + 40), pixel(&pixmap, x + 67, y + 40)), (blue, (0xdf, 0xe5, 0xee)));
+    // The spread of two shadows without a blur, and an inset shadow.
+    let (x, y) = at("shspread");
+    assert_eq!((pixel(&pixmap, x - 3, y + 25), pixel(&pixmap, x - 8, y + 25)), (red, blue));
+    let (x, y) = at("shinset2");
+    assert_eq!((pixel(&pixmap, x + 35, y + 3), pixel(&pixmap, x + 35, y + 25)), (red, (255, 255, 255)));
+    // The outline is 5 pixels outside of the box.
+    let (x, y) = at("out");
+    assert_eq!((pixel(&pixmap, x - 6, y + 25), pixel(&pixmap, x - 3, y + 25)), (red, page_color));
+    // The clip paths cut the corners of the boxes.
+    for id in ["cpc", "cpe", "cpi", "cpp"] {
+        let (x, y) = at(id);
+        assert_eq!(pixel(&pixmap, x + 2, y + 2), page_color, "{id}");
+        assert_ne!(pixel(&pixmap, x + 35, y + 30), page_color, "{id}");
+    }
+    // The fixed background has stripes of 20 pixels from the top of the viewport.
+    let (x, y) = at("fixed");
+    let stripe = |y: u32| if (y / 20) % 2 == 0 { blue } else { yellow };
+    assert_eq!(pixel(&pixmap, x + 75, y + 25), stripe(y + 25));
+
+    // The hit test: the box with the larger `z-index` is above the other box.
+    let id_at = |page: &Page, x: f32, y: f32| page.hit_test(x, y).and_then(|n| page.dom().attr(n, "id").map(str::to_string));
+    let (x, y) = at("za");
+    assert_eq!(id_at(&page, x as f32 + 60.0, y as f32 + 20.0).as_deref(), Some("za"));
+    assert_eq!(id_at(&page, x as f32 + 100.0, y as f32 + 20.0).as_deref(), Some("zb"));
+    // The clip path takes the corner out of the hit test.
+    let (cx, cy) = at("cpc");
+    assert_ne!(id_at(&page, cx as f32 + 2.0, cy as f32 + 2.0).as_deref(), Some("cpc"));
+    assert_eq!(id_at(&page, cx as f32 + 35.0, cy as f32 + 25.0).as_deref(), Some("cpc"));
+
+    // After a scroll the thumb of the scroll bar of the viewport is lower, and the fixed background stays.
+    let thumb_rows = |pixmap: &tiny_skia::Pixmap| (0..800).filter(|y| pixel(pixmap, 476, *y) != page_color).collect::<Vec<u32>>();
+    let before = thumb_rows(&pixmap);
+    page.handle_event(InputEvent::Wheel { x: 240.0, y: 400.0, dx: 0.0, dy: 300.0 });
+    gloria_ref::settle(&mut page);
+    assert_eq!(page.scroll_offset().y, 300.0);
+    let text = SharedText::new(CosmicText::new());
+    let scrolled = render_page(&page, &text);
+    let after = thumb_rows(&scrolled);
+    assert!(!before.is_empty() && !after.is_empty() && after[0] > before[0], "{before:?} {after:?}");
+    let (x, y) = at("fixed");
+    assert_eq!(pixel(&scrolled, x + 75, y + 25 - 300), stripe(y + 25 - 300));
+    assert_eq!(id_at(&page, x as f32 + 5.0, y as f32 - 295.0).as_deref(), Some("fixed"));
+}
+
+#[test]
+fn spinner_page_moves_with_the_clock() {
+    use gloria_ref::{run_script, settle, ManualClock};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("spinner.html");
+    let text = SharedText::new(CosmicText::new());
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    page.navigate(&format!("file://{}", path.to_str().expect("a path in UTF-8")));
+    settle(&mut page);
+    let (accent, ring) = ((0x24, 0x63, 0xeb), (0xdb, 0xe4, 0xff));
+    // The ring has its center at 240,146. The segment with the accent color starts at the top.
+    let start = render_page(&page, &text);
+    assert_eq!(pixel(&start, 240, 118), accent);
+    assert_eq!(pixel(&start, 240, 174), ring);
+    // The bar has no width at the start.
+    assert_eq!(pixel(&start, 100, 290), (0xe4, 0xe7, 0xec));
+    // The page asks for the next frame while the animations run.
+    assert_eq!(page.pump().next_timer, Some(16.0));
+    // After half of a turn the segment is at the bottom.
+    run_script(&mut page, &text, &clock, "wait 500").expect("the steps");
+    let half = render_page(&page, &text);
+    assert_eq!(pixel(&half, 240, 118), ring);
+    assert_eq!(pixel(&half, 240, 174), accent);
+    // After 2 seconds the bar has half of its width.
+    run_script(&mut page, &text, &clock, "wait 1500").expect("the steps");
+    let later = render_page(&page, &text);
+    assert_eq!(pixel(&later, 240, 118), accent);
+    assert_eq!(pixel(&later, 100, 290), accent);
+    assert_eq!(pixel(&later, 300, 290), (0xe4, 0xe7, 0xec));
+    // The pointer on the button starts the transition of its color.
+    let before = pixel(&later, 240, 350);
+    run_script(&mut page, &text, &clock, "move 240,336; wait 150").expect("the steps");
+    let middle = pixel(&render_page(&page, &text), 240, 350);
+    run_script(&mut page, &text, &clock, "wait 150").expect("the steps");
+    let end = pixel(&render_page(&page, &text), 240, 350);
+    assert_eq!(before, accent);
+    assert_eq!(end, (0xb4, 0x23, 0x18));
+    assert!(middle != before && middle != end, "{middle:?}");
+}
+
+#[test]
+fn images_page() {
+    use gloria::dom::DomTree;
+    use gloria::paint::DisplayItem;
+    for ratio in [1.0f32, 2.0] {
+        let (page, pixmap) = render_at("images.html", ratio);
+        let dom = page.dom();
+        let rect = |id: &str| {
+            let node = dom.descendants(dom.document()).into_iter().find(|n| dom.attr(*n, "id") == Some(id)).expect("the element");
+            dom.layout_rect(node).unwrap_or_else(|| panic!("{id} has no box"))
+        };
+        // A pixel of the picture at a place in the box of an element. The place is in CSS pixels.
+        let at = |id: &str, dx: f32, dy: f32| {
+            let r = rect(id);
+            pixel(&pixmap, ((r.x + dx) * ratio) as u32, ((r.y + dy) * ratio) as u32)
+        };
+        // Each format shows the same picture: a blue sky at the top left, a green hill at the bottom.
+        for id in ["png", "jpeg", "gif", "bmp", "picture"] {
+            assert_eq!((rect(id).width, rect(id).height), (96.0, 64.0), "{id}");
+            let (sky, hill) = (at(id, 6.0, 6.0), at(id, 34.0, 58.0));
+            assert!(sky.2 > 180 && sky.2 > sky.0 + 60, "{id} at {ratio}: {sky:?}");
+            assert!(hill.1 > 100 && hill.1 > hill.0 + 40 && hill.1 > hill.2 + 40, "{id} at {ratio}: {hill:?}");
+        }
+        // `srcset`: the two files have the same size in CSS pixels. The file for the ratio 2 has an orange sky.
+        assert_eq!((rect("set").width, rect("set").height), (60.0, 40.0));
+        let sky = at("set", 4.0, 4.0);
+        assert_eq!(sky.0 > sky.2, ratio == 2.0, "{sky:?}");
+        // `image-rendering: pixelated`: a pixel of the image is a square of 16 pixels with one color.
+        let (cream, red) = ((250, 240, 200), (200, 40, 40));
+        assert_eq!((at("pixelated", 30.0, 8.0), at("pixelated", 34.0, 8.0)), (cream, red));
+        // The smooth filter mixes the two colors near the border between two pixels.
+        let mixed = at("smooth", 32.0, 8.0);
+        assert!(mixed.1 > 60 && mixed.1 < 220, "{mixed:?}");
+        // The width comes from the text of the caption. The attributes and then the image give the ratio 3.
+        assert!((rect("fluid").width / rect("fluid").height - 3.0).abs() < 0.01);
+        // The images that did not load: an inline box with the icon and the text, and a box with the size and the border.
+        assert_eq!((rect("sized").width, rect("sized").height), (122.0, 62.0));
+        assert!(rect("broken").width > 60.0 && rect("broken").height < 30.0);
+        let icons = page.display_list().items.iter().filter(|i| matches!(i, DisplayItem::Line { .. })).count();
+        assert_eq!(icons, 3 * 3);
+        assert!(!page.is_loading());
+    }
 }

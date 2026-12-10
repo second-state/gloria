@@ -1,0 +1,83 @@
+viewport <anon> 0,0 400x367
+  block <html> 0,0 400x367
+    block <body> 0,0 400x367
+      grid <div#fixed> 0,0 300x30
+        block <div#f1> 0,0 100x10
+        block <div#f2> 120,0 50x10
+        block <div#f3> 190,0 110x10
+        block <div#f4> 0,20 100x10
+        block <div#f5> 120,20 50x10
+      grid <div#fr> 0,35 300x10
+        block <div#r1> 0,35 100x10
+        block <div#r2> 100,35 200x10
+      grid <div#minmax> 0,50 300x12
+        block <div#m1> 0,50 100x10
+        block <div#m2> 100,50 180x10
+        block <div#m3> 280,50 20x12
+          line 280,50 20x12
+            text "cccc" 280,51 20x10
+      grid <div#content> 0,67 300x24
+        block <div#c1> 0,67 20x24
+          line 0,67 20x12
+            text "aa" 0,68 10x10
+          line 0,79 20x12
+            text "bbbb" 0,80 20x10
+        block <div#c2> 20,67 35x24
+          line 20,67 35x12
+            text "aa bbbb" 20,68 35x10
+        block <div#c3> 55,67 35x24
+          line 55,67 35x12
+            text "aa bbbb" 55,68 35x10
+      grid <div#fit> 0,96 300x24
+        block <div#t1> 0,96 30x24
+          line 0,96 30x12
+            text "aa" 0,97 10x10
+          line 0,108 30x12
+            text "bbbb" 0,109 20x10
+        block <div#t2> 30,96 35x24
+          line 30,96 35x12
+            text "aa bbbb" 30,97 35x10
+        block <div#t3> 65,96 235x24
+          line 65,96 235x12
+            text "aa bbbb" 65,97 35x10
+      grid <div#fill> 0,125 300x30
+        block <div#a1> 0,125 93.33x10
+        block <div#a2> 103.33,125 93.33x10
+        block <div#a3> 206.67,125 93.33x10
+        block <div#a4> 0,145 93.33x10
+      grid <div#autofit> 0,160 300x10
+        block <div#b1> 0,160 145x10
+        block <div#b2> 155,160 145x10
+      grid <div#span> 0,175 300x24
+        block <div#s1> 0,175 50x12
+          line 0,175 50x12
+            text "aaaaaaaaaa" 0,176 50x10
+        block <div#s2> 50,175 250x12
+          line 50,175 250x12
+            text "bb" 50,176 10x10
+        block <div#s3> 0,187 27.5x12
+          line 0,187 27.5x12
+            text "c" 0,188 5x10
+      grid <div#minh> 0,204 300x100
+        block <div#h1> 0,204 150x100
+          line 0,204 150x12
+            text "a" 0,205 5x10
+        block <div#h2> 150,204 150x100
+          line 150,204 150x12
+            text "a" 150,205 5x10
+      grid <div#rowfr> 0,309 300x36
+        block <div#w1> 0,309 300x12
+          line 0,309 300x12
+            text "a" 0,310 5x10
+        block <div#w2> 0,321 300x24
+          line 0,321 300x12
+            text "a" 0,322 5x10
+      block <anon> 0,350 400x17
+        line 0,350 400x17
+          grid <span#inline> 0,350 35x12
+            block <div#i1> 0,350 15x12
+              line 0,350 15x12
+                text "aaa" 0,351 15x10
+            block <div#i2> 25,350 10x12
+              line 25,350 10x12
+                text "bb" 25,351 10x10

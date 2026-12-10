@@ -2,6 +2,7 @@
 //!
 //! The design is in docs/browser-design.md.
 
+pub mod animate;
 pub mod css;
 pub mod dom;
 pub mod forms;
@@ -15,6 +16,7 @@ pub mod layout;
 pub mod navigate;
 pub mod net;
 pub mod paint;
+pub mod srcset;
 pub mod page;
 pub mod storage;
 pub mod style;

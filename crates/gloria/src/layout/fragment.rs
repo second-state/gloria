@@ -1,10 +1,11 @@
 //! The fragment tree: the result of layout.
 
 use crate::dom::{Dom, DomTree, NodeId};
-use crate::geom::{Edges, Rect};
+use crate::geom::{Edges, Point, Rect};
+use std::cell::Cell;
 use crate::host::FontId;
 use crate::paint::ImageId;
-use crate::style::{ComputedStyle, ListStyleType};
+use crate::style::{ComputedStyle, CounterStyle};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -28,13 +29,16 @@ pub enum FragKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BoxContent {
     None,
-    Image(ImageId),
+    /// An image, and its pixel density: the number of image pixels for each CSS pixel.
+    Image(ImageId, f32),
+    /// The icon of an image that did not load.
+    BrokenIcon,
     /// A check box (`radio` false) or a radio button (`radio` true).
     Check { radio: bool, checked: bool },
     /// The arrow of a `select`.
     SelectArrow,
     /// A bullet of a list item.
-    Bullet(ListStyleType),
+    Bullet(CounterStyle),
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +55,8 @@ pub struct BoxFrag {
     pub last_baseline: Option<f32>,
     /// The scrollable overflow rectangle, relative to the border box of this fragment.
     pub overflow: Rect,
+    /// The offset of a box with `position: sticky` for the current scroll offsets. `layout::sticky::update` sets it.
+    pub sticky: Cell<Point>,
     /// A short name for the layout tree dump: `flex`, `table`, `cell`, and so on.
     pub role: &'static str,
 }
@@ -70,6 +76,17 @@ pub struct TextFrag {
 impl Fragment {
     pub fn new_box(rect: Rect, frag: BoxFrag) -> Fragment {
         Fragment { rect, kind: FragKind::Box(Box::new(frag)), children: Vec::new() }
+    }
+
+    /// The position of the fragment in the border box of its parent, with the offset of `position: sticky`.
+    pub fn origin(&self) -> Point {
+        match &self.kind {
+            FragKind::Box(b) => {
+                let s = b.sticky.get();
+                Point::new(self.rect.x + s.x, self.rect.y + s.y)
+            }
+            _ => Point::new(self.rect.x, self.rect.y),
+        }
     }
 
     pub fn as_box(&self) -> Option<&BoxFrag> {

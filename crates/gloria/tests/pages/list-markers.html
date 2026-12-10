@@ -1,0 +1,15 @@
+<!doctype html>
+<style>
+body { margin: 0; }
+ol, ul { margin: 0; padding-left: 40px; }
+#h li::marker { color: blue; content: "@"; }
+</style>
+<ol id=a start=3><li>x</li><li value=7>y</li><li>z</li></ol>
+<ol id=b reversed><li>p</li><li>q</li></ol>
+<ul id=c style="list-style-type: lower-greek"><li>g</li></ul>
+<ul id=d style="list-style-type: simp-chinese-informal"><li>h</li></ul>
+<ul id=e style="list-style-type: '>>'"><li>s</li></ul>
+<ul id=f style="list-style: inside upper-roman"><li>i</li><li style="list-style-type: none">n</li></ul>
+<ul id=g style="list-style-image: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==)"><li>m</li></ul>
+<ul id=h><li>k</li></ul>
+<ol id=i><li>1<ol><li>n1</li></ol></li><li>2</li></ol>

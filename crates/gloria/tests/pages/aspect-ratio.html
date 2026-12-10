@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<title>aspect-ratio</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+#a{width:100px;aspect-ratio:2/1}
+#b{width:100px;aspect-ratio:4}
+#g{width:100px;aspect-ratio:4;overflow:hidden}
+#c{height:30px;aspect-ratio:2;float:left}
+#d{clear:left;width:min(50%,300px);height:max(10px,2em)}
+#e{width:clamp(50px,50%,120px);height:5px}
+#f{width:80px;padding:10px;box-sizing:border-box;aspect-ratio:1}
+#h{max-width:max(10%,60px);margin-left:min(10px,5%);height:5px}
+img{vertical-align:top;width:60px}
+#i1{aspect-ratio:3/1}
+#i2{aspect-ratio:auto 3/1}
+#i3{aspect-ratio:3/1}
+</style>
+<div id=a></div>
+<div id=b>aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa</div>
+<div id=g>aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa</div>
+<div id=c></div>
+<div id=d></div>
+<div id=e></div>
+<div id=f></div>
+<div id=h></div>
+<div><img id=i1 src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=="><img id=i2 src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=="><img id=i3></div>

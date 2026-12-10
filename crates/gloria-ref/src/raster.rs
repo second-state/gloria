@@ -1,7 +1,7 @@
 //! The rasterizer: it draws a display list into a tiny-skia pixmap.
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
-use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Image, ImageId, LinearGradient};
+use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId, Sampling};
 use tiny_skia::{
     FillRule, FilterQuality, GradientStop, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Shader,
     SpreadMode, Stroke, StrokeDash, Transform,
@@ -28,6 +28,7 @@ pub fn render<'a>(
     let mut renderer = Renderer {
         layers: vec![base],
         opacities: Vec::new(),
+        blurs: Vec::new(),
         clips: Vec::new(),
         transforms: vec![Transform::from_scale(scale, scale)],
         images,
@@ -50,6 +51,8 @@ struct Renderer<'r, 'a> {
     /// The base picture and one picture for each open opacity group.
     layers: Vec<Pixmap>,
     opacities: Vec<f32>,
+    /// The radius and the bounds of each open blur group.
+    blurs: Vec<(f32, Rect)>,
     /// One mask for each open clip. Each mask is the intersection of all open clips.
     clips: Vec<Mask>,
     /// The last one maps CSS pixels to device pixels.
@@ -98,10 +101,20 @@ impl Renderer<'_, '_> {
                 self.text.draw_text(layer, self.clips.last(), transform, &run);
             }
             DisplayItem::Line { from, to, width, color, style } => self.line(*from, *to, *width, *color, *style),
-            DisplayItem::Image { rect, image, source, radii } => self.image(rect, *image, source, radii),
+            DisplayItem::Image { rect, image, source, radii, sampling } => self.image(rect, *image, source, radii, *sampling),
             DisplayItem::PushClip { rect, radii } => {
                 let mask = self.clip_with(path_of(|p| push_rounded(p, rect, radii)).as_ref(), FillRule::Winding);
                 self.clips.push(mask);
+            }
+            DisplayItem::PushClipPolygon { points, even_odd } => {
+                let path = path_of(|p| {
+                    for (i, point) in points.iter().enumerate() {
+                        if i == 0 { p.move_to(point.x, point.y) } else { p.line_to(point.x, point.y) }
+                    }
+                    p.close();
+                });
+                let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
+                self.clips.push(self.clip_with(path.as_ref(), rule));
             }
             DisplayItem::PopClip => {
                 self.clips.pop();
@@ -121,6 +134,12 @@ impl Renderer<'_, '_> {
                 self.opacities.push(if opacity.is_nan() { 1.0 } else { opacity.clamp(0.0, 1.0) });
             }
             DisplayItem::PopOpacity => self.pop_opacity(),
+            DisplayItem::PushBlur { radius, bounds } => {
+                let (width, height) = self.size();
+                self.layers.push(Pixmap::new(width, height).expect("the size of the base layer is valid"));
+                self.blurs.push((*radius, *bounds));
+            }
+            DisplayItem::PopBlur => self.pop_blur(),
             _ => {}
         }
     }
@@ -139,6 +158,60 @@ impl Renderer<'_, '_> {
         let paint = PixmapPaint { opacity, ..PixmapPaint::default() };
         let below = self.layers.last_mut().expect("a layer");
         below.draw_pixmap(0, 0, group.as_ref(), &paint, Transform::identity(), None);
+    }
+
+    /// Blurs the top layer and draws it on the layer below it. Three box blurs are an approximation of the
+    /// Gaussian function.
+    fn pop_blur(&mut self) {
+        if self.layers.len() < 2 {
+            return;
+        }
+        let mut group = self.layers.pop().expect("a group layer");
+        let Some((radius, bounds)) = self.blurs.pop() else { return };
+        let transform = self.transform();
+        let resolution = (transform.sx * transform.sy - transform.kx * transform.ky).abs().sqrt();
+        let sigma = radius.max(0.0) / 2.0 * resolution;
+        if sigma.is_finite() && sigma >= 0.05 {
+            let sizes = box_sizes(sigma);
+            let pad = sizes.iter().map(|s| s / 2).sum::<usize>() as f32 + 2.0;
+            // The part of the layer that the blur can change: the bounds in device pixels, and the reach of the blur.
+            let corners = [(bounds.x, bounds.y), (bounds.right(), bounds.y), (bounds.x, bounds.bottom()), (bounds.right(), bounds.bottom())];
+            let device = corners.map(|(x, y)| {
+                let mut p = tiny_skia::Point::from_xy(x, y);
+                transform.map_point(&mut p);
+                p
+            });
+            let (width, height) = (group.width() as usize, group.height() as usize);
+            let low = |v: [f32; 4], max: usize| (v.iter().fold(f32::MAX, |a, b| a.min(*b)) - pad).floor().clamp(0.0, max as f32) as usize;
+            let high = |v: [f32; 4], max: usize| (v.iter().fold(f32::MIN, |a, b| a.max(*b)) + pad).ceil().clamp(0.0, max as f32) as usize;
+            let (x0, x1) = (low(device.map(|p| p.x), width), high(device.map(|p| p.x), width));
+            let (y0, y1) = (low(device.map(|p| p.y), height), high(device.map(|p| p.y), height));
+            let (columns, rows) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+            if columns > 0 && rows > 0 {
+                let mut scratch = vec![0.0f32; columns * rows];
+                let mut plane = vec![0.0f32; columns * rows];
+                for channel in 0..4 {
+                    let data = group.data();
+                    for row in 0..rows {
+                        for column in 0..columns {
+                            plane[row * columns + column] = f32::from(data[((y0 + row) * width + x0 + column) * 4 + channel]);
+                        }
+                    }
+                    for size in sizes {
+                        box_pass(&plane, &mut scratch, columns, rows, size / 2, true);
+                        box_pass(&scratch, &mut plane, columns, rows, size / 2, false);
+                    }
+                    let data = group.data_mut();
+                    for row in 0..rows {
+                        for column in 0..columns {
+                            data[((y0 + row) * width + x0 + column) * 4 + channel] = (plane[row * columns + column] + 0.5).clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        let below = self.layers.last_mut().expect("a layer");
+        below.draw_pixmap(0, 0, group.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
 
     fn fill(&mut self, path: Option<Path>, paint: &Paint, rule: FillRule) {
@@ -291,23 +364,69 @@ impl Renderer<'_, '_> {
         self.layers.last_mut().expect("a layer").stroke_path(&path, &solid(color), &stroke, transform, Some(mask));
     }
 
-    fn gradient(&mut self, rect: &Rect, radii: &Radii, gradient: &LinearGradient) {
-        let mut stops: Vec<GradientStop> = Vec::with_capacity(gradient.stops.len());
-        let mut last = 0.0f32;
-        for (position, color) in &gradient.stops {
-            // The positions must not decrease.
-            last = if position.is_nan() { last } else { position.clamp(0.0, 1.0).max(last) };
-            stops.push(GradientStop::new(last, skia_color(*color)));
+    fn gradient(&mut self, rect: &Rect, radii: &Radii, gradient: &Gradient) {
+        let (Some(&(first, _)), Some(&(last, end_color))) = (gradient.stops.first(), gradient.stops.last()) else { return };
+        if !first.is_finite() || !last.is_finite() {
+            return;
         }
-        let Some(end_color) = gradient.stops.last().map(|s| s.1) else { return };
-        let shader = tiny_skia::LinearGradient::new(
-            tiny_skia::Point::from_xy(gradient.start.x, gradient.start.y),
-            tiny_skia::Point::from_xy(gradient.end.x, gradient.end.y),
-            stops,
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap_or(Shader::SolidColor(skia_color(end_color)));
+        // The shader has positions from 0 to 1. The first stop becomes 0 and the last stop becomes 1: the shape
+        // of the shader is the part of the shape between these two stops.
+        let (mut first, last) = (first, last.max(first + 1e-4));
+        let mut list = gradient.stops.clone();
+        if first < 0.0 && !matches!(gradient.shape, GradientShape::Linear { .. }) {
+            if gradient.repeating {
+                // A move by a whole number of periods does not change a gradient that repeats.
+                let period = last - first;
+                let shift = (-first / period).ceil() * period;
+                list.iter_mut().for_each(|s| s.0 += shift);
+                first += shift;
+            } else {
+                // A radius is not negative, and an angle starts at 0: the stops before 0 go away.
+                list = cut_before_zero(&list);
+                first = 0.0;
+            }
+        }
+        let last = list.last().map_or(last, |s| s.0).max(first + 1e-4);
+        let span = last - first;
+        let shader_stops = |list: &[(f32, Color)], first: f32, span: f32| -> Vec<GradientStop> {
+            let steps = premultiplied_steps(list).into_iter();
+            steps.map(|(p, c)| GradientStop::new(((p - first) / span).clamp(0.0, 1.0), skia_color(c))).collect()
+        };
+        let stops = shader_stops(&list, first, span);
+        let mode = if gradient.repeating { SpreadMode::Repeat } else { SpreadMode::Pad };
+        let shader = match gradient.shape {
+            GradientShape::Linear { start, end } => {
+                let at = |t: f32| tiny_skia::Point::from_xy(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t);
+                tiny_skia::LinearGradient::new(at(first), at(last), stops, mode, Transform::identity())
+            }
+            GradientShape::Radial { center, radius_x, radius_y } => {
+                // The shader is a circle with the horizontal radius. The transform makes the ellipse.
+                let c = tiny_skia::Point::from_xy(center.x, center.y);
+                let ellipse = Transform::from_translate(-center.x, -center.y)
+                    .post_scale(1.0, radius_y / radius_x)
+                    .post_translate(center.x, center.y);
+                tiny_skia::RadialGradient::new(c, first * radius_x, c, last * radius_x, stops, mode, ellipse)
+            }
+            GradientShape::Conic { center, angle } => {
+                // The shader has its angle 0 at the right. Position 0 of the gradient is `angle` degrees from the top.
+                // The shader of tiny-skia 0.12 drops its scale if its start angle is 0. Thus the shader gets the
+                // stops of the full turn, and a gradient that repeats becomes a list with all its periods.
+                let mut turn_stops = list.clone();
+                if gradient.repeating && span >= 1.0 / 2048.0 {
+                    turn_stops.clear();
+                    let from = (-first / span).floor() as i32;
+                    let to = ((1.0 - last) / span).ceil() as i32;
+                    for k in from..=to {
+                        turn_stops.extend(list.iter().map(|s| (s.0 + k as f32 * span, s.1)));
+                    }
+                }
+                let c = tiny_skia::Point::from_xy(center.x, center.y);
+                let turn = Transform::from_rotate_at(angle - 90.0, center.x, center.y);
+                let stops = shader_stops(&unit_window(&turn_stops), 0.0, 1.0);
+                tiny_skia::SweepGradient::new(c, 0.0, 360.0, stops, SpreadMode::Pad, turn)
+            }
+        };
+        let shader = shader.unwrap_or(Shader::SolidColor(skia_color(end_color)));
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         let rect = self.snap(*rect);
         self.fill(path_of(|p| push_rounded(p, &rect, radii)), &paint, FillRule::Winding);
@@ -461,7 +580,7 @@ impl Renderer<'_, '_> {
         }
     }
 
-    fn image(&mut self, rect: &Rect, id: ImageId, source: &Rect, radii: &Radii) {
+    fn image(&mut self, rect: &Rect, id: ImageId, source: &Rect, radii: &Radii, sampling: Sampling) {
         let Some(image) = (self.images)(id) else { return };
         if rect.is_empty() || image.rgba.len() < image.width as usize * image.height as usize * 4 {
             return;
@@ -488,7 +607,11 @@ impl Renderer<'_, '_> {
         let to_rect = Transform::from_translate(x0 as f32 - source.x, y0 as f32 - source.y)
             .post_scale(rect.width / source.width, rect.height / source.height)
             .post_translate(rect.x, rect.y);
-        let shader = Pattern::new(part.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, to_rect);
+        let quality = match sampling {
+            Sampling::Nearest => FilterQuality::Nearest,
+            Sampling::Smooth => FilterQuality::Bilinear,
+        };
+        let shader = Pattern::new(part.as_ref(), SpreadMode::Pad, quality, 1.0, to_rect);
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         self.fill(path_of(|p| push_rounded(p, rect, radii)), &paint, FillRule::Winding);
     }
@@ -539,6 +662,74 @@ fn scaled(e: &Edges, t: f32) -> Edges {
 /// Makes each radius larger by `d`. A corner that is not round stays not round.
 fn grow_radii(radii: &Radii, d: f32) -> Radii {
     Radii(radii.0.map(|(rx, ry)| if rx > 0.0 && ry > 0.0 { ((rx + d).max(0.0), (ry + d).max(0.0)) } else { (0.0, 0.0) }))
+}
+
+/// The color at a position between two stops, with premultiplied alpha.
+fn color_between(a: (f32, Color), b: (f32, Color), position: f32) -> Color {
+    let t = if b.0 > a.0 { ((position - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 1.0 };
+    let (alpha_a, alpha_b) = (f32::from(a.1.a) / 255.0, f32::from(b.1.a) / 255.0);
+    let alpha = alpha_a + (alpha_b - alpha_a) * t;
+    if alpha <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let channel = |x: u8, y: u8| {
+        let v = f32::from(x) * alpha_a * (1.0 - t) + f32::from(y) * alpha_b * t;
+        (v / alpha).round().clamp(0.0, 255.0) as u8
+    };
+    Color::rgba(channel(a.1.r, b.1.r), channel(a.1.g, b.1.g), channel(a.1.b, b.1.b), (alpha * 255.0).round() as u8)
+}
+
+/// Removes the part of a list of stops before position 0. The new first stop is at 0 with the color of that place.
+fn cut_before_zero(stops: &[(f32, Color)]) -> Vec<(f32, Color)> {
+    let Some(next) = stops.iter().position(|s| s.0 > 0.0) else {
+        return stops.last().map(|s| vec![(0.0, s.1)]).unwrap_or_default();
+    };
+    if next == 0 {
+        return stops.to_vec();
+    }
+    let mut out = vec![(0.0, color_between(stops[next - 1], stops[next], 0.0))];
+    out.extend_from_slice(&stops[next..]);
+    out
+}
+
+/// The shaders of tiny-skia mix colors without premultiplied alpha. A gradient of CSS mixes with premultiplied
+/// alpha: red to transparent stays red. This function adds stops between two stops with different alpha, so that
+/// the result is near the curve of CSS.
+/// The part of a list of stops from position 0 to position 1, with a stop at each of the two ends.
+fn unit_window(stops: &[(f32, Color)]) -> Vec<(f32, Color)> {
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return Vec::new() };
+    // The color at 0 is the color after a sharp change at 0. The color at 1 is the color before a sharp change at 1.
+    let start = match stops.iter().position(|s| s.0 > 0.0) {
+        None => last.1,
+        Some(0) => first.1,
+        Some(i) => color_between(stops[i - 1], stops[i], 0.0),
+    };
+    let end = match stops.iter().position(|s| s.0 >= 1.0) {
+        None => last.1,
+        Some(0) => first.1,
+        Some(i) => color_between(stops[i - 1], stops[i], 1.0),
+    };
+    let mut out = vec![(0.0, start)];
+    out.extend(stops.iter().filter(|s| s.0 > 0.0 && s.0 < 1.0));
+    out.push((1.0, end));
+    out
+}
+
+fn premultiplied_steps(stops: &[(f32, Color)]) -> Vec<(f32, Color)> {
+    let mut out = Vec::with_capacity(stops.len());
+    for (i, stop) in stops.iter().enumerate() {
+        if let Some(before) = i.checked_sub(1).map(|k| stops[k]) {
+            let same_color = (before.1.r, before.1.g, before.1.b) == (stop.1.r, stop.1.g, stop.1.b);
+            if before.1.a != stop.1.a && !same_color && stop.0 > before.0 {
+                for k in 1..8 {
+                    let position = before.0 + (stop.0 - before.0) * k as f32 / 8.0;
+                    out.push((position, color_between(before, *stop, position)));
+                }
+            }
+        }
+        out.push(*stop);
+    }
+    out
 }
 
 fn skia_color(c: Color) -> tiny_skia::Color {

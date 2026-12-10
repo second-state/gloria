@@ -231,6 +231,7 @@ dependencies = [
  "html5ever",
  "precomputed-hash",
  "selectors",
+ "zune-bmp",
  "zune-core",
  "zune-jpeg",
  "zune-png",
@@ -935,6 +936,16 @@ name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+
+[[package]]
+name = "zune-bmp"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b77b890dbf6b1a32fc57d9f1f30e22175694c454581de7c6e466f2853cf9fe3"
+dependencies = [
+ "log",
+ "zune-core",
+]
 
 [[package]]
 name = "zune-core"

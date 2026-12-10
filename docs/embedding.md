@@ -82,8 +82,8 @@ impl Page {
 ### The pump loop
 
 `Page::pump` does all work of the page that waits: it reads the network events (`Network::poll`, until `None`),
-continues the parse, runs the scripts, the timers that are due, and the animation frame callbacks, and then it
-makes the style, the layout, and the display list current. It does not block.
+continues the parse, runs the scripts, the timers that are due, the transitions and animations of CSS, and the
+animation frame callbacks, and then it makes the style, the layout, and the display list current. It does not block.
 
 ```rust
 pub struct Pump {
@@ -104,8 +104,12 @@ Call `pump`:
 Between two calls the host sleeps. The time to sleep is `next_timer - clock.now()`, or without limit if
 `next_timer` is `None`. An input event and a network event end the sleep.
 
-- `next_timer` is the earliest of: a timer of a script, the caret of a text control (each 530 ms), and a `Refresh`. A page that asked for an animation frame gives the current
+- `next_timer` is the earliest of: a timer of a script, the caret of a text control (each 530 ms), a `Refresh`, and the next
+  frame of a transition or an animation of CSS. A page that asked for an animation frame gives the current
   time: call `pump` at the next frame of the display, not in a busy loop.
+- While a transition or an animation of CSS runs, `next_timer` is 16 ms after the time of the `pump`. Each such `pump`
+  gives a new display list (`needs_paint` is true). When the last one ends, the page asks for no more frames. A host
+  with a display that has its own frame signal can call `pump` at that signal while `next_timer` is that near.
 - `loading` says only that a request is open. It does not say that `poll` has an event now.
 - `pump` with nothing to do is cheap, but it is not free: do not call it in a busy loop.
 
@@ -213,23 +217,30 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 |---|---|
 | `Rect { rect, color, radii }` | Fill the rounded rectangle with the color. |
 | `Border { rect, widths, colors, styles, radii }` | `rect` is the border box. Draw the four sides between the border box and the box that is smaller by `widths`. A side with the style `None` or `Hidden` is not drawn (`BorderStyle::is_visible`). `Solid` is the minimum; a host can draw `Dashed`, `Dotted`, `Double`, `Groove`, `Ridge`, `Inset`, and `Outset` as `Solid` at first. Two sides with different colors meet at a diagonal line in the corner. |
-| `Gradient { rect, radii, gradient }` | Fill the rounded rectangle with a linear gradient. `gradient.start` and `gradient.end` are points in the same coordinates as `rect`. A stop is `(position, color)` with a position from 0 to 1. Before the first stop and after the last stop the color stays. |
+| `Gradient { rect, radii, gradient }` | Fill the rounded rectangle with a gradient. `gradient.shape` is `Linear { start, end }`, `Radial { center, radius_x, radius_y }`, or `Conic { center, angle }`; the points are in the same coordinates as `rect`. A stop is `(position, color)`. Position 0 is at `start`, at the center, or at `angle` degrees clockwise from the top; position 1 is at `end`, on the ellipse, or after one turn. A position can be outside of 0 to 1. Before the first stop and after the last stop the color stays; if `gradient.repeating` is true, the part between them repeats. Mix two colors with premultiplied alpha. |
 | `Shadow { rect, radii, offset, blur, spread, color, inset }` | An outer shadow (`inset` false): `rect` is the border box. Grow it by `spread`, move it by `offset`, blur it with a Gaussian blur of standard deviation `blur / 2`, and draw it only outside of the border box. An inset shadow: `rect` is the padding box, and the shadow is drawn only inside of it. A host without blur draws nothing, or a rectangle with a low alpha. |
 | `Text { origin, text, font, size, color, letter_spacing, word_spacing, width }` | One run of text on one line. `origin` is the left end of the baseline. Shape `text` with the font selection `font` at `size` CSS pixels, and draw it in `color`. Add `letter_spacing` after each character and `word_spacing` after each space. `width` is the width that the layout used: a host can use it to check its shaping. All text is left to right. |
 | `Line { from, to, width, color, style }` | A straight line for a text decoration, with the center on the two points. `style` is `Solid`, `Dashed`, `Dotted`, or `Double`. |
-| `Image { rect, image, source, radii }` | Draw the part `source` (in pixels of the image) of the image into `rect`, clipped to the rounded rectangle. `Page::image(image)` gives the pixels. A repeated background is more than one item. |
+| `Image { rect, image, source, radii, sampling }` | Draw the part `source` (in pixels of the image) of the image into `rect`, clipped to the rounded rectangle. `Page::image(image)` gives the pixels. A repeated background is more than one item. `sampling` is the filter for an image that is drawn larger or smaller than its pixels: `Sampling::Smooth` (bilinear or better) or `Sampling::Nearest` (the nearest pixel, for `image-rendering: pixelated`). |
 | `PushClip { rect, radii }` … `PopClip` | The items between the two are drawn only inside of the rounded rectangle. Clips nest: the result is the intersection. |
 | `PushTransform { matrix }` … `PopTransform` | `matrix` is `[a, b, c, d, e, f]` as in CSS `matrix()`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`. It applies to the items between the two, in viewport coordinates, before the transforms that are open. |
+| `PushClipPolygon { points, even_odd }` … `PopClip` | The same, and the clip is a polygon. The points are in page coordinates. The fill rule is `evenodd` if `even_odd` is true, and `nonzero` if not. |
+| `PushBlur { radius, bounds }` … `PopBlur` | Draw the items between the two into a separate layer. Blur the layer with a Gaussian function with a standard deviation of `radius / 2`. Then draw the layer. `bounds` contains the items before the blur. The engine uses this for `text-shadow`. A host that cannot blur can draw the items without a layer. |
 | `PushOpacity { opacity, bounds }` … `PopOpacity` | Draw the items between the two into a separate layer. Then blend the layer with the opacity. `bounds` contains all the items: a host can make the layer of this size. |
 
 - The push items and the pop items are balanced.
 - The enum is `#[non_exhaustive]`. A host must ignore an item that it does not know.
 - The page draws the form controls, the caret, the selection, the open list of a `select`, and the message of
   the form validation with these items. The host draws no controls of its own.
-- Scroll bars are not in the list. A host can draw them from `scroll_offset`, `content_size`, and `viewport`.
+- The scroll bars of the viewport and of the scroll containers are rectangles in the list. They take no space in
+  the layout. A host that draws its own scroll bars calls `Page::set_scrollbars(false)` and draws the bar of the
+  viewport from `scroll_offset`, `content_size`, and `viewport`.
 
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
-premultiplied, rows from top to bottom. Gloria decodes PNG and JPEG. An `ImageId` is valid for one document: after
+premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, and the first frame of a GIF; the Exif
+orientation of a JPEG is already applied to the pixels. For an `img` with `srcset`, Gloria selects the source with the
+device pixel ratio of the `Viewport`, so the `source` of an `Image` item can have more pixels than its `rect` has
+CSS pixels. An `ImageId` is valid for one document: after
 `PageEvent::NavigationCommitted` the host drops its own forms of the images.
 
 **When to paint.** Paint when `Pump::needs_paint` is true. `Page::take_dirty()` gives the region that changed
@@ -361,6 +372,10 @@ The file of a module script (`<script type=module>`, `import`) is a normal reque
 For this, `poll` must make progress without a return to the loop of the host (a host that fills a channel from an
 I/O thread does). The loop ends after `NavSettings::sync_request_limit_ms` (default 10000) or after the `timeout`
 of the request; the script then gets an exception. The page keeps the events of other requests for the next `pump`.
+
+`Page::set_reduced_motion(bool)` tells the page that the user of the device asked for less motion. Then the media
+query `(prefers-reduced-motion: reduce)` matches, and the style sheet of a page can turn its animations off. The
+page does not stop animations itself.
 
 `Page::set_online(bool)` sets `navigator.onLine` and sends the `online` or `offline` event to the scripts. The
 page does not stop requests while the value is false.

@@ -1,5 +1,6 @@
 //! The properties: the table of longhands, the parsers of their values, and the expansion of shorthands.
 
+use super::grid;
 use super::values::*;
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
@@ -17,9 +18,53 @@ pub enum Sv {
     Pair(Len, Len),
     SizePair(Box<Sv>, Box<Sv>),
     Shadows(Vec<ShadowSv>),
+    ClipPath(ClipPath<Len>),
     Transform(Vec<TransformOp<Len>>),
     Str(String),
     DecorLines(u8),
+    Tracks(Rc<TrackList<Len>>),
+    AutoTracks(Vec<TrackSize<Len>>),
+    Areas(Rc<GridAreas>),
+    GridLine(GridLine),
+    AutoFlow(GridAutoFlow),
+    Content(Vec<ContentItem>),
+    Counters(Vec<(String, i32)>),
+    Quotes(Vec<(String, String)>),
+    /// `aspect-ratio`: the `auto` keyword and the ratio.
+    Ratio(bool, Option<f32>),
+    /// `background-repeat` of one layer: the modes of the two axes.
+    Repeat(RepeatMode, RepeatMode),
+    /// The values of a background property for the layers, or the items of a transition or animation property.
+    List(Vec<Sv>),
+    Easing(Easing),
+}
+
+/// The syntax of one item of a transition or animation property. The value of the property is a list with commas.
+#[derive(Clone, Copy)]
+pub enum ItemSyn {
+    /// A time. The value is `Sv::Num` in milliseconds.
+    Time,
+    /// A time that is not negative.
+    TimeNN,
+    Easing,
+    /// `all`, `none`, or the name of a property.
+    TransitionProperty,
+    /// `none`, or the name of an `@keyframes` rule.
+    AnimationName,
+    /// A number that is not negative, or `infinite`.
+    Count,
+    Kw(fn(&str) -> bool),
+}
+
+/// The syntax of the value of one layer of a background property.
+#[derive(Clone, Copy)]
+pub enum LayerSyn {
+    Image,
+    Position,
+    Size,
+    Repeat,
+    Box,
+    Attachment,
 }
 
 /// The value of a declaration of a longhand.
@@ -68,16 +113,38 @@ pub enum Syn {
     BorderWidth,
     Spacing,
     Image,
+    /// A list with one value for each background layer.
+    Layers(LayerSyn),
     Position2,
     BgSize,
     Radius,
     BorderSpacing,
     Shadows,
+    /// `text-shadow`: shadows without a spread and without `inset`.
+    TextShadows,
+    ClipPath,
     Transform,
+    /// `transform-origin`: a position, and a length for the third axis that the engine drops.
+    Origin,
+    Translate,
+    Rotate,
+    Scale,
     Content,
     VAlign,
     DecorLine,
     Gap,
+    Tracks,
+    AutoTracks,
+    Areas,
+    GridLine,
+    AutoFlow,
+    ListType,
+    /// A list of counters. The number is the value of a counter without a number.
+    Counters(i32),
+    Quotes,
+    Ratio,
+    /// A list with commas of items of a transition or animation property.
+    Items(ItemSyn),
 }
 
 macro_rules! kw {
@@ -167,14 +234,18 @@ properties! {
     ZIndex, "z-index", z_index, false, Syn::ZIndex;
     Opacity, "opacity", opacity, false, Syn::Num;
     BackgroundColor, "background-color", background_color, false, Syn::Color;
-    BackgroundImage, "background-image", background_image, false, Syn::Image;
-    BackgroundPosition, "background-position", background_position, false, Syn::Position2;
-    BackgroundSize, "background-size", background_size, false, Syn::BgSize;
-    BackgroundRepeat, "background-repeat", background_repeat, false, kw!(BgRepeat);
+    BackgroundImage, "background-image", background_image, false, Syn::Layers(LayerSyn::Image);
+    BackgroundPosition, "background-position", background_position, false, Syn::Layers(LayerSyn::Position);
+    BackgroundSize, "background-size", background_size, false, Syn::Layers(LayerSyn::Size);
+    BackgroundRepeat, "background-repeat", background_repeat, false, Syn::Layers(LayerSyn::Repeat);
+    BackgroundOrigin, "background-origin", background_origin, false, Syn::Layers(LayerSyn::Box);
+    BackgroundClip, "background-clip", background_clip, false, Syn::Layers(LayerSyn::Box);
+    BackgroundAttachment, "background-attachment", background_attachment, false, Syn::Layers(LayerSyn::Attachment);
     TextDecorationLine, "text-decoration-line", text_decoration_line, false, Syn::DecorLine;
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
     TextOverflow, "text-overflow", text_overflow, false, kw!(TextOverflow);
+    ScrollbarWidth, "scrollbar-width", scrollbar_width, false, kw!(ScrollbarWidth);
     FlexDirection, "flex-direction", flex_direction, false, kw!(FlexDirection);
     FlexWrap, "flex-wrap", flex_wrap, false, kw!(FlexWrap);
     FlexGrow, "flex-grow", flex_grow, false, Syn::NumNN;
@@ -187,16 +258,51 @@ properties! {
     RowGap, "row-gap", row_gap, false, Syn::Gap;
     ColumnGap, "column-gap", column_gap, false, Syn::Gap;
     Order, "order", order, false, Syn::Int;
+    JustifyItems, "justify-items", justify_items, false, kw!(JustifyItems);
+    JustifySelf, "justify-self", justify_self, false, kw!(JustifySelf);
+    GridTemplateColumns, "grid-template-columns", grid_template_columns, false, Syn::Tracks;
+    GridTemplateRows, "grid-template-rows", grid_template_rows, false, Syn::Tracks;
+    GridTemplateAreas, "grid-template-areas", grid_template_areas, false, Syn::Areas;
+    GridAutoColumns, "grid-auto-columns", grid_auto_columns, false, Syn::AutoTracks;
+    GridAutoRows, "grid-auto-rows", grid_auto_rows, false, Syn::AutoTracks;
+    GridAutoFlow, "grid-auto-flow", grid_auto_flow, false, Syn::AutoFlow;
+    GridRowStart, "grid-row-start", grid_row_start, false, Syn::GridLine;
+    GridRowEnd, "grid-row-end", grid_row_end, false, Syn::GridLine;
+    GridColumnStart, "grid-column-start", grid_column_start, false, Syn::GridLine;
+    GridColumnEnd, "grid-column-end", grid_column_end, false, Syn::GridLine;
     TableLayout, "table-layout", table_layout, false, kw!(TableLayout);
     OutlineWidth, "outline-width", outline_width, false, Syn::BorderWidth;
     OutlineStyle, "outline-style", outline_style, false, Syn::Kw(|s| s == "auto" || border_style_kw(s).is_some());
     OutlineColor, "outline-color", outline_color, false, Syn::Color;
     OutlineOffset, "outline-offset", outline_offset, false, Syn::Len;
     BoxShadow, "box-shadow", box_shadow, false, Syn::Shadows;
+    TextShadow, "text-shadow", text_shadow, true, Syn::TextShadows;
+    ClipPath, "clip-path", clip_path, false, Syn::ClipPath;
     Transform, "transform", transform, false, Syn::Transform;
-    TransformOrigin, "transform-origin", transform_origin, false, Syn::Position2;
+    TransformOrigin, "transform-origin", transform_origin, false, Syn::Origin;
+    Translate, "translate", translate, false, Syn::Translate;
+    Rotate, "rotate", rotate, false, Syn::Rotate;
+    Scale, "scale", scale, false, Syn::Scale;
     Content, "content", content, false, Syn::Content;
+    CounterReset, "counter-reset", counter_reset, false, Syn::Counters(0);
+    CounterIncrement, "counter-increment", counter_increment, false, Syn::Counters(1);
+    CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
+    ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
+    ObjectPosition, "object-position", object_position, false, Syn::Position2;
+    AspectRatio, "aspect-ratio", aspect_ratio, false, Syn::Ratio;
+    TransitionProperty, "transition-property", transition_property, false, Syn::Items(ItemSyn::TransitionProperty);
+    TransitionDuration, "transition-duration", transition_duration, false, Syn::Items(ItemSyn::TimeNN);
+    TransitionDelay, "transition-delay", transition_delay, false, Syn::Items(ItemSyn::Time);
+    TransitionTimingFunction, "transition-timing-function", transition_timing_function, false, Syn::Items(ItemSyn::Easing);
+    AnimationName, "animation-name", animation_name, false, Syn::Items(ItemSyn::AnimationName);
+    AnimationDuration, "animation-duration", animation_duration, false, Syn::Items(ItemSyn::TimeNN);
+    AnimationDelay, "animation-delay", animation_delay, false, Syn::Items(ItemSyn::Time);
+    AnimationTimingFunction, "animation-timing-function", animation_timing_function, false, Syn::Items(ItemSyn::Easing);
+    AnimationIterationCount, "animation-iteration-count", animation_iteration_count, false, Syn::Items(ItemSyn::Count);
+    AnimationDirection, "animation-direction", animation_direction, false, Syn::Items(ItemSyn::Kw(|s| AnimationDirection::from_kw(s).is_some()));
+    AnimationFillMode, "animation-fill-mode", animation_fill_mode, false, Syn::Items(ItemSyn::Kw(|s| AnimationFillMode::from_kw(s).is_some()));
+    AnimationPlayState, "animation-play-state", animation_play_state, false, Syn::Items(ItemSyn::Kw(|s| AnimationPlayState::from_kw(s).is_some()));
     Color, "color", color, true, Syn::Color;
     FontFamily, "font-family", font_family, true, Syn::Families;
     FontSize, "font-size", font_size, true, Syn::FontSize;
@@ -209,8 +315,10 @@ properties! {
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;
     WordSpacing, "word-spacing", word_spacing, true, Syn::Spacing;
     TextIndent, "text-indent", text_indent, true, Syn::Lp;
-    ListStyleType, "list-style-type", list_style_type, true, kw!(ListStyleType);
+    ListStyleType, "list-style-type", list_style_type, true, Syn::ListType;
     ListStylePosition, "list-style-position", list_style_position, true, kw!(ListStylePosition);
+    ListStyleImage, "list-style-image", list_style_image, true, Syn::Image;
+    Quotes, "quotes", quotes, true, Syn::Quotes;
     Cursor, "cursor", cursor, true, kw!(Cursor);
     Visibility, "visibility", visibility, true, kw!(Visibility);
     BorderCollapse, "border-collapse", border_collapse, true, kw!(BorderCollapse);
@@ -256,6 +364,32 @@ const RADIUS: [Prop; 4] = [
     P::BorderBottomLeftRadius,
 ];
 
+const GRID: [Prop; 6] = [
+    P::GridTemplateRows,
+    P::GridTemplateColumns,
+    P::GridTemplateAreas,
+    P::GridAutoRows,
+    P::GridAutoColumns,
+    P::GridAutoFlow,
+];
+
+const TRANSITION: [Prop; 4] = [
+    P::TransitionProperty,
+    P::TransitionDuration,
+    P::TransitionTimingFunction,
+    P::TransitionDelay,
+];
+const ANIMATION: [Prop; 8] = [
+    P::AnimationDuration,
+    P::AnimationTimingFunction,
+    P::AnimationDelay,
+    P::AnimationIterationCount,
+    P::AnimationDirection,
+    P::AnimationFillMode,
+    P::AnimationPlayState,
+    P::AnimationName,
+];
+
 /// The longhands of a shorthand, or `None` if the name is not a shorthand.
 pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
     let side = |i: usize| vec![BORDER_WIDTH[i], BORDER_STYLE[i], BORDER_COLOR[i]];
@@ -278,6 +412,14 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "border-right" | "border-inline-end" => side(1),
         "border-bottom" | "border-block-end" => side(2),
         "border-left" | "border-inline-start" => side(3),
+        "border-inline" => [side(3), side(1)].concat(),
+        "border-block" => [side(0), side(2)].concat(),
+        "border-inline-width" => vec![P::BorderLeftWidth, P::BorderRightWidth],
+        "border-inline-style" => vec![P::BorderLeftStyle, P::BorderRightStyle],
+        "border-inline-color" => vec![P::BorderLeftColor, P::BorderRightColor],
+        "border-block-width" => vec![P::BorderTopWidth, P::BorderBottomWidth],
+        "border-block-style" => vec![P::BorderTopStyle, P::BorderBottomStyle],
+        "border-block-color" => vec![P::BorderTopColor, P::BorderBottomColor],
         "background" => {
             vec![
                 P::BackgroundColor,
@@ -285,6 +427,9 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundPosition,
                 P::BackgroundSize,
                 P::BackgroundRepeat,
+                P::BackgroundOrigin,
+                P::BackgroundClip,
+                P::BackgroundAttachment,
             ]
         }
         "font" => vec![
@@ -297,10 +442,20 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "flex" => vec![P::FlexGrow, P::FlexShrink, P::FlexBasis],
         "flex-flow" => vec![P::FlexDirection, P::FlexWrap],
         "gap" => vec![P::RowGap, P::ColumnGap],
+        "place-items" => vec![P::AlignItems, P::JustifyItems],
+        "place-self" => vec![P::AlignSelf, P::JustifySelf],
+        "place-content" => vec![P::AlignContent, P::JustifyContent],
+        "grid-row" => vec![P::GridRowStart, P::GridRowEnd],
+        "grid-column" => vec![P::GridColumnStart, P::GridColumnEnd],
+        "grid-area" => vec![P::GridRowStart, P::GridColumnStart, P::GridRowEnd, P::GridColumnEnd],
+        "grid-template" => vec![P::GridTemplateRows, P::GridTemplateColumns, P::GridTemplateAreas],
+        "grid" => GRID.to_vec(),
         "overflow" => vec![P::OverflowX, P::OverflowY],
-        "list-style" => vec![P::ListStyleType, P::ListStylePosition],
+        "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
+        "transition" => TRANSITION.to_vec(),
+        "animation" => ANIMATION.to_vec(),
         _ => return None,
     })
 }
@@ -334,6 +489,20 @@ pub fn canonical_name(name: &str) -> &str {
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
+        "border-inline-start-width" => "border-left-width",
+        "border-inline-start-style" => "border-left-style",
+        "border-inline-start-color" => "border-left-color",
+        "border-inline-end-width" => "border-right-width",
+        "border-inline-end-style" => "border-right-style",
+        "border-inline-end-color" => "border-right-color",
+        "border-block-start-width" => "border-top-width",
+        "border-block-start-style" => "border-top-style",
+        "border-block-start-color" => "border-top-color",
+        "border-block-end-width" => "border-bottom-width",
+        "border-block-end-style" => "border-bottom-style",
+        "border-block-end-color" => "border-bottom-color",
+        "overflow-inline" => "overflow-x",
+        "overflow-block" => "overflow-y",
         _ => name,
     };
     for prefix in ["-webkit-", "-moz-", "-ms-"] {
@@ -480,7 +649,25 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             kw(input, &["normal"]).or_else(|_| parse_len(input, false, false).map(Sv::Len))
         }
         Syn::Image => parse_image(input).map(Sv::Image),
-        Syn::Position2 => parse_position(input).map(|(x, y)| Sv::Pair(x, y)),
+        Syn::Layers(layer) => {
+            let mut list = vec![parse_layer(layer, input)?];
+            while input.try_parse(|i| i.expect_comma()).is_ok() {
+                list.push(parse_layer(layer, input)?);
+            }
+            Ok(Sv::List(list))
+        }
+        Syn::Items(item) => {
+            let mut list = vec![parse_item(item, input)?];
+            while input.try_parse(|i| i.expect_comma()).is_ok() {
+                list.push(parse_item(item, input)?);
+            }
+            // `none` is a value of `transition-property` only when it is the one item.
+            if matches!(item, ItemSyn::TransitionProperty) && list.len() > 1 && list.contains(&kwv("none")) {
+                return Err(());
+            }
+            Ok(Sv::List(list))
+        }
+        Syn::Position2 => parse_position(input, 4).map(|(x, y)| Sv::Pair(x, y)),
         Syn::BgSize => kw(input, &["cover", "contain"]).or_else(|_| {
             let one = |i: &mut Parser| {
                 ident_in(i, |s| s == "auto")
@@ -515,26 +702,112 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             if ident_in(input, |s| s == "none").is_ok() {
                 return Ok(Sv::Shadows(Vec::new()));
             }
-            let mut list = vec![parse_shadow(input)?];
+            let mut list = vec![parse_shadow(input, false)?];
             while input.try_parse(|i| i.expect_comma()).is_ok() {
-                list.push(parse_shadow(input)?);
+                list.push(parse_shadow(input, false)?);
             }
             Ok(Sv::Shadows(list))
         }
+        Syn::TextShadows => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Shadows(Vec::new()));
+            }
+            let mut list = vec![parse_shadow(input, true)?];
+            while input.try_parse(|i| i.expect_comma()).is_ok() {
+                list.push(parse_shadow(input, true)?);
+            }
+            Ok(Sv::Shadows(list))
+        }
+        Syn::ClipPath => parse_clip_path(input).map(Sv::ClipPath),
         Syn::Transform => parse_transform(input).map(Sv::Transform),
-        Syn::Content => kw(input, &["normal", "none"]).or_else(|_| {
-            let mut text = String::new();
-            let mut any = false;
-            while let Ok(s) = input.try_parse(|i| i.expect_string_cloned()) {
-                text.push_str(&s);
-                any = true;
+        Syn::Origin => {
+            let (x, y) = parse_position(input, 2)?;
+            let _ = input.try_parse(|i| parse_len(i, false, false));
+            Ok(Sv::Pair(x, y))
+        }
+        Syn::Translate => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Pair(Len::ZERO, Len::ZERO));
             }
-            if any {
-                Ok(Sv::Str(text))
-            } else {
-                Err(())
+            let x = parse_len(input, true, false)?;
+            let y = input.try_parse(|i| parse_len(i, true, false)).unwrap_or(Len::ZERO);
+            // The length of the third axis does not change a box without a perspective.
+            let _ = input.try_parse(|i| parse_len(i, false, false));
+            Ok(Sv::Pair(x, y))
+        }
+        Syn::Rotate => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Num(0.0));
             }
+            // Only a rotation around the z axis stays in the plane of the page.
+            let axis = |i: &mut Parser| i.try_parse(|i| i.expect_ident_matching("z")).is_ok();
+            let before = axis(input);
+            let angle = parse_angle(input)?;
+            if !before {
+                axis(input);
+            }
+            Ok(Sv::Num(angle))
+        }
+        Syn::Scale => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Pair(Len::Px(1.0), Len::Px(1.0)));
+            }
+            let x = parse_number_or_percent(input)?;
+            let y = input.try_parse(parse_number_or_percent).unwrap_or(x);
+            let _ = input.try_parse(parse_number_or_percent);
+            // The two factors are numbers. `Pair` holds them as pixel lengths.
+            Ok(Sv::Pair(Len::Px(x), Len::Px(y)))
+        }
+        Syn::Content => kw(input, &["normal", "none"]).or_else(|_| parse_content(input).map(Sv::Content)),
+        Syn::ListType => ident_in(input, |s| ListStyleType::from_kw(s).is_some())
+            .map(Sv::Kw)
+            .or_else(|_| input.expect_string_cloned().map(|s| Sv::Str(s.to_string())).map_err(|_| ())),
+        Syn::Counters(default) => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Counters(Vec::new()));
+            }
+            let mut list = Vec::new();
+            while let Ok(name) = input.try_parse(|i| i.expect_ident_cloned()) {
+                let n = input.try_parse(|i| i.expect_integer()).unwrap_or(default);
+                list.push((name.to_string(), n));
+            }
+            if list.is_empty() {
+                return Err(());
+            }
+            Ok(Sv::Counters(list))
+        }
+        Syn::Quotes => kw(input, &["auto", "none"]).or_else(|_| {
+            let mut pairs = Vec::new();
+            while let Ok(open) = input.try_parse(|i| i.expect_string_cloned()) {
+                let close = input.expect_string_cloned().map_err(|_| ())?;
+                pairs.push((open.to_string(), close.to_string()));
+            }
+            if pairs.is_empty() {
+                return Err(());
+            }
+            Ok(Sv::Quotes(pairs))
         }),
+        Syn::Ratio => {
+            let ratio = |i: &mut Parser| -> PR<f32> {
+                let w = parse_number(i)?;
+                let h = if i.try_parse(|i| i.expect_delim('/')).is_ok() { parse_number(i)? } else { 1.0 };
+                if w < 0.0 || h < 0.0 {
+                    return Err(());
+                }
+                Ok(w / h)
+            };
+            let mut auto = ident_in(input, |s| s == "auto").is_ok();
+            let r = input.try_parse(ratio).ok();
+            if !auto && r.is_some() {
+                auto = ident_in(input, |s| s == "auto").is_ok();
+            }
+            match r {
+                // A ratio with a zero or with an infinite value behaves as `auto`.
+                Some(v) => Ok(Sv::Ratio(auto, Some(v).filter(|v| v.is_finite() && *v > 0.0))),
+                None if auto => Ok(Sv::Ratio(true, None)),
+                None => Err(()),
+            }
+        }
         Syn::VAlign => kw(
             input,
             &[
@@ -566,7 +839,89 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::DecorLines(bits))
         }
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
+        Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
+        Syn::AutoTracks => grid::parse_auto_tracks(input).map(Sv::AutoTracks),
+        Syn::Areas => grid::parse_areas(input).map(|a| Sv::Areas(Rc::new(a))),
+        Syn::GridLine => grid::parse_grid_line(input).map(Sv::GridLine),
+        Syn::AutoFlow => grid::parse_auto_flow(input).map(Sv::AutoFlow),
     }
+}
+
+/// Parses the list form of `content`: strings, `attr()`, `counter()`, `counters()`, the quote keywords, and images.
+fn parse_content(input: &mut Parser) -> PR<Vec<ContentItem>> {
+    let mut items = Vec::new();
+    loop {
+        if let Ok(s) = input.try_parse(|i| i.expect_string_cloned()) {
+            items.push(ContentItem::Text(s.to_string()));
+            continue;
+        }
+        if let Ok(url) = input.try_parse(|i| i.expect_url()) {
+            items.push(ContentItem::Image(url.to_string()));
+            continue;
+        }
+        if let Ok(k) = ident_in(input, |s| matches!(s, "open-quote" | "close-quote" | "no-open-quote" | "no-close-quote")) {
+            items.push(match k.as_str() {
+                "open-quote" => ContentItem::OpenQuote,
+                "close-quote" => ContentItem::CloseQuote,
+                "no-open-quote" => ContentItem::NoOpenQuote,
+                _ => ContentItem::NoCloseQuote,
+            });
+            continue;
+        }
+        let Ok(name) = input.try_parse(|i| i.expect_function().map(|n| n.to_ascii_lowercase())) else { break };
+        let item = input
+            .parse_nested_block(|i| {
+                let style = |i: &mut Parser| -> PR<CounterStyle> {
+                    if i.try_parse(|i| i.expect_comma()).is_err() {
+                        return Ok(CounterStyle::Decimal);
+                    }
+                    let s = parse_ident(i)?;
+                    CounterStyle::from_kw(&s).ok_or(())
+                };
+                let r: PR<ContentItem> = (|| match name.as_str() {
+                    "attr" => {
+                        let attr = i.expect_ident_cloned().map_err(|_| ())?.to_string();
+                        // The type of the attribute (`string`, `raw-string`) is read and dropped.
+                        let _ = i.try_parse(|i| i.expect_ident_cloned());
+                        let fallback = if i.try_parse(|i| i.expect_comma()).is_ok() {
+                            i.expect_string_cloned().map_err(|_| ())?.to_string()
+                        } else {
+                            String::new()
+                        };
+                        Ok(ContentItem::Attr(attr, fallback))
+                    }
+                    "counter" => {
+                        let counter = i.expect_ident_cloned().map_err(|_| ())?.to_string();
+                        Ok(ContentItem::Counter(counter, style(i)?))
+                    }
+                    "counters" => {
+                        let counter = i.expect_ident_cloned().map_err(|_| ())?.to_string();
+                        i.expect_comma().map_err(|_| ())?;
+                        let separator = i.expect_string_cloned().map_err(|_| ())?.to_string();
+                        Ok(ContentItem::Counters(counter, separator, style(i)?))
+                    }
+                    _ => Err(()),
+                })();
+                let r = r.and_then(|v| i.expect_exhausted().map(|_| v).map_err(|_| ()));
+                r.map_err(|_| i.new_custom_error::<(), ()>(()))
+            })
+            .map_err(|_| ())?;
+        items.push(item);
+    }
+    if items.is_empty() {
+        return Err(());
+    }
+    // The text for speech after `/` is read and dropped.
+    if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+        let mut any = false;
+        while input.try_parse(|i| i.expect_string_cloned()).is_ok() {
+            any = true;
+        }
+        if !any {
+            return Err(());
+        }
+    }
+    Ok(items)
 }
 
 fn decor_bit(s: &str) -> u8 {
@@ -615,6 +970,27 @@ fn parse_families(input: &mut Parser) -> PR<Vec<String>> {
     Ok(out)
 }
 
+/// Parses the value of one layer of a background property.
+fn parse_layer(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
+    match layer {
+        LayerSyn::Image => parse_image(input).map(Sv::Image),
+        LayerSyn::Position => parse_position(input, 4).map(|(x, y)| Sv::Pair(x, y)),
+        LayerSyn::Size => parse_longhand(Syn::BgSize, input, false),
+        LayerSyn::Repeat => {
+            if let Ok(s) = ident_in(input, |s| matches!(s, "repeat-x" | "repeat-y")) {
+                let (x, y) = if s == "repeat-x" { (RepeatMode::Repeat, RepeatMode::NoRepeat) } else { (RepeatMode::NoRepeat, RepeatMode::Repeat) };
+                return Ok(Sv::Repeat(x, y));
+            }
+            let mode = |i: &mut Parser| ident_in(i, |s| RepeatMode::from_kw(s).is_some()).and_then(|s| RepeatMode::from_kw(&s).ok_or(()));
+            let x = mode(input)?;
+            let y = input.try_parse(mode).unwrap_or(x);
+            Ok(Sv::Repeat(x, y))
+        }
+        LayerSyn::Box => ident_in(input, |s| BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::Attachment => ident_in(input, |s| BgAttachment::from_kw(s).is_some()).map(Sv::Kw),
+    }
+}
+
 fn parse_image(input: &mut Parser) -> PR<BgImage> {
     if ident_in(input, |s| s == "none").is_ok() {
         return Ok(BgImage::None);
@@ -626,24 +1002,147 @@ fn parse_image(input: &mut Parser) -> PR<BgImage> {
         .expect_function()
         .map_err(|_| ())?
         .to_ascii_lowercase();
-    let repeating = name.contains("repeating-");
-    if !matches!(
-        name.as_str(),
-        "linear-gradient" | "-webkit-linear-gradient" | "repeating-linear-gradient"
-    ) {
-        return Err(());
-    }
-    let legacy = name.starts_with("-webkit-");
+    let (base, repeating) = match name.strip_prefix("repeating-") {
+        Some(rest) => (rest, true),
+        None => (name.as_str(), false),
+    };
+    type Parts = (GradientKind, Vec<GradientStop>);
+    let parse: fn(&mut Parser) -> PR<Parts> = match base {
+        "linear-gradient" => |i| Ok((parse_linear_direction(i, false)?, parse_stops(i, false)?)),
+        "-webkit-linear-gradient" if !repeating => |i| Ok((parse_linear_direction(i, true)?, parse_stops(i, false)?)),
+        "radial-gradient" => |i| Ok((parse_radial_shape(i)?, parse_stops(i, false)?)),
+        "conic-gradient" => |i| Ok((parse_conic_shape(i)?, parse_stops(i, true)?)),
+        _ => return Err(()),
+    };
     input
         .parse_nested_block(|i| {
-            parse_linear_gradient(i, legacy, repeating)
-                .map_err(|_| i.new_custom_error::<(), ()>(()))
+            let r = parse(i).and_then(|v| i.expect_exhausted().map(|_| v).map_err(|_| ()));
+            r.map_err(|_| i.new_custom_error::<(), ()>(()))
         })
         .map_err(|_| ())
-        .map(|g| BgImage::Gradient(Rc::new(g)))
+        .map(|(kind, stops)| BgImage::Gradient(Rc::new(Gradient { kind, stops, repeating })))
 }
 
-fn parse_linear_gradient(input: &mut Parser, legacy: bool, repeating: bool) -> PR<Gradient> {
+/// Parses the shape, the size, and the center of a radial gradient, with the comma after them.
+fn parse_radial_shape(input: &mut Parser) -> PR<GradientKind> {
+    let mut ellipse: Option<bool> = None;
+    let mut extent: Option<RadialSize> = None;
+    let mut lengths: Vec<Len> = Vec::new();
+    loop {
+        if ellipse.is_none() {
+            if let Ok(s) = ident_in(input, |s| matches!(s, "circle" | "ellipse")) {
+                ellipse = Some(s == "ellipse");
+                continue;
+            }
+        }
+        if extent.is_none() && lengths.is_empty() {
+            if let Ok(s) = ident_in(input, |s| matches!(s, "closest-side" | "farthest-side" | "closest-corner" | "farthest-corner")) {
+                extent = Some(match s.as_str() {
+                    "closest-side" => RadialSize::ClosestSide,
+                    "farthest-side" => RadialSize::FarthestSide,
+                    "closest-corner" => RadialSize::ClosestCorner,
+                    _ => RadialSize::FarthestCorner,
+                });
+                continue;
+            }
+            if let Ok(first) = input.try_parse(|i| parse_len_nonneg(i, true)) {
+                lengths.push(first);
+                if let Ok(second) = input.try_parse(|i| parse_len_nonneg(i, true)) {
+                    lengths.push(second);
+                }
+                continue;
+            }
+        }
+        break;
+    }
+    let at = input.try_parse(|i| {
+        i.expect_ident_matching("at").map_err(|_| ())?;
+        parse_position(i, 4)
+    });
+    let any = ellipse.is_some() || extent.is_some() || !lengths.is_empty() || at.is_ok();
+    let size = match (lengths.len(), ellipse) {
+        // One length is the radius of a circle. A percentage has no base there.
+        (1, Some(true)) => return Err(()),
+        (1, _) if lengths[0].has_percent() => return Err(()),
+        (1, _) => RadialSize::Circle(lengths.remove(0)),
+        (2, Some(false)) => return Err(()),
+        (2, _) => {
+            let ry = lengths.remove(1);
+            RadialSize::Ellipse(lengths.remove(0), ry)
+        }
+        _ => extent.unwrap_or(RadialSize::FarthestCorner),
+    };
+    let ellipse = ellipse.unwrap_or(!matches!(size, RadialSize::Circle(_)));
+    if any {
+        input.expect_comma().map_err(|_| ())?;
+    }
+    let (x, y) = at.unwrap_or((Len::Pct(0.5), Len::Pct(0.5)));
+    Ok(GradientKind::Radial { ellipse, size, at: [x, y] })
+}
+
+/// Parses the start angle and the center of a conic gradient, with the comma after them.
+fn parse_conic_shape(input: &mut Parser) -> PR<GradientKind> {
+    let from = input.try_parse(|i| {
+        i.expect_ident_matching("from").map_err(|_| ())?;
+        parse_angle(i)
+    });
+    let at = input.try_parse(|i| {
+        i.expect_ident_matching("at").map_err(|_| ())?;
+        parse_position(i, 4)
+    });
+    if from.is_ok() || at.is_ok() {
+        input.expect_comma().map_err(|_| ())?;
+    }
+    let (x, y) = at.unwrap_or((Len::Pct(0.5), Len::Pct(0.5)));
+    Ok(GradientKind::Conic { from: from.unwrap_or(0.0), at: [x, y] })
+}
+
+/// Parses the list of the stops of a gradient: colors with zero, one, or two positions, and color hints.
+/// The position of a stop of a conic gradient is an angle or a percentage; the result is a part of one turn.
+fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
+    let position = |i: &mut Parser| -> PR<Len> {
+        if !conic {
+            return parse_len(i, true, false);
+        }
+        if let Ok(p) = i.try_parse(|i| i.expect_percentage()) {
+            return Ok(Len::Pct(p));
+        }
+        parse_angle(i).map(|degrees| Len::Pct(degrees / 360.0))
+    };
+    let mut stops = Vec::new();
+    let mut colors = 0;
+    loop {
+        match input.try_parse(parse_color) {
+            Ok(color) => {
+                let pos = input.try_parse(position).ok();
+                stops.push(GradientStop::Color(color, pos));
+                colors += 1;
+                // A stop can have two positions: that is two stops of the same color.
+                if let Ok(second) = input.try_parse(position) {
+                    stops.push(GradientStop::Color(color, Some(second)));
+                    colors += 1;
+                }
+            }
+            Err(()) => {
+                // A hint is between two colors.
+                if !matches!(stops.last(), Some(GradientStop::Color(..))) {
+                    return Err(());
+                }
+                stops.push(GradientStop::Hint(position(input)?));
+            }
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
+    if colors < 2 || !matches!(stops.last(), Some(GradientStop::Color(..))) {
+        return Err(());
+    }
+    Ok(stops)
+}
+
+/// Parses the direction of a linear gradient, with the comma after it.
+fn parse_linear_direction(input: &mut Parser, legacy: bool) -> PR<GradientKind> {
     let mut angle = GradientAngle::Degrees(180.0);
     let direction = input.try_parse(|i| -> PR<GradientAngle> {
         if let Ok(a) = i.try_parse(parse_angle) {
@@ -679,31 +1178,57 @@ fn parse_linear_gradient(input: &mut Parser, legacy: bool, repeating: bool) -> P
         angle = d;
         input.expect_comma().map_err(|_| ())?;
     }
-    let mut stops = Vec::new();
-    loop {
-        let color = parse_color(input)?;
-        let pos = input.try_parse(|i| parse_len(i, true, false)).ok();
-        stops.push((color, pos));
-        // A stop can have two positions: that is two stops of the same color.
-        if let Ok(second) = input.try_parse(|i| parse_len(i, true, false)) {
-            stops.push((color, Some(second)));
-        }
-        if input.try_parse(|i| i.expect_comma()).is_err() {
-            break;
+    Ok(GradientKind::Linear(angle))
+}
+
+/// Parses a position. With `max` 4 it has one to four values: with three or four values, a length after
+/// `left`, `right`, `top`, or `bottom` is the distance from that edge (`right 10px bottom 5px`).
+/// With `max` 2 the function reads two values at most.
+fn parse_position(input: &mut Parser, max: usize) -> PR<(Len, Len)> {
+    if max > 2 {
+        if let Ok(v) = input.try_parse(parse_position_edges) {
+            return Ok(v);
         }
     }
-    if stops.len() < 2 {
+    parse_position_two(input)
+}
+
+/// Parses the form of a position with three or four values.
+fn parse_position_edges(input: &mut Parser) -> PR<(Len, Len)> {
+    let (mut x, mut y): (Option<Len>, Option<Len>) = (None, None);
+    let mut centers = 0;
+    let mut offsets = 0;
+    for _ in 0..2 {
+        let word = ident_in(input, |s| matches!(s, "left" | "right" | "top" | "bottom" | "center"))?;
+        if word == "center" {
+            centers += 1;
+            continue;
+        }
+        let offset = input.try_parse(|i| parse_len(i, true, false)).ok();
+        offsets += usize::from(offset.is_some());
+        // The distance from the right edge or from the bottom edge is `100% - offset`.
+        let from_end = |o: Len| Len::Calc(Box::new(Calc::Sub(Box::new(Calc::Len(Len::Pct(1.0))), Box::new(Calc::Len(o)))));
+        let value = match (word.as_str(), offset) {
+            ("left" | "top", o) => o.unwrap_or(Len::Pct(0.0)),
+            (_, Some(o)) => from_end(o),
+            (_, None) => Len::Pct(1.0),
+        };
+        let slot = if matches!(word.as_str(), "left" | "right") { &mut x } else { &mut y };
+        if slot.is_some() {
+            return Err(());
+        }
+        *slot = Some(value);
+    }
+    // The form with two values has no offset: the other function reads it.
+    if offsets == 0 || centers == 2 {
         return Err(());
     }
-    Ok(Gradient {
-        angle,
-        stops,
-        repeating,
-    })
+    let center = Len::Pct(0.5);
+    Ok((x.unwrap_or(center.clone()), y.unwrap_or(center)))
 }
 
 /// Parses a position of one or two values: keywords, lengths, and percentages.
-fn parse_position(input: &mut Parser) -> PR<(Len, Len)> {
+fn parse_position_two(input: &mut Parser) -> PR<(Len, Len)> {
     #[derive(Clone)]
     enum Part {
         X(Len),
@@ -745,7 +1270,88 @@ fn parse_position(input: &mut Parser) -> PR<(Len, Len)> {
     })
 }
 
-fn parse_shadow(input: &mut Parser) -> PR<ShadowSv> {
+/// Parses the value of `clip-path`: `none` or one basic shape. The reference box is always the border box.
+fn parse_clip_path(input: &mut Parser) -> PR<ClipPath<Len>> {
+    if ident_in(input, |s| s == "none").is_ok() {
+        return Ok(ClipPath::None);
+    }
+    let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
+    let center = || (Len::Pct(0.5), Len::Pct(0.5));
+    let radius = |i: &mut Parser| -> PR<ShapeRadius<Len>> {
+        if let Ok(k) = ident_in(i, |s| s == "closest-side" || s == "farthest-side") {
+            return Ok(if k == "closest-side" { ShapeRadius::ClosestSide } else { ShapeRadius::FarthestSide });
+        }
+        parse_len_nonneg(i, true).map(ShapeRadius::Length)
+    };
+    let at = |i: &mut Parser| -> PR<(Len, Len)> {
+        if i.try_parse(|i| i.expect_ident_matching("at")).is_ok() { parse_position(i, 4) } else { Ok(center()) }
+    };
+    // One to four values give four values, as in `margin`.
+    let four = |v: Vec<Len>| -> [Len; 4] {
+        let get = |i: usize, fallback: usize| v.get(i).unwrap_or(&v[fallback]).clone();
+        [v[0].clone(), get(1, 0), get(2, 0), v.get(3).or(v.get(1)).unwrap_or(&v[0]).clone()]
+    };
+    let lengths = |i: &mut Parser, nonneg: bool| -> PR<[Len; 4]> {
+        let mut v = Vec::new();
+        while v.len() < 4 {
+            let one = i.try_parse(|i| if nonneg { parse_len_nonneg(i, true) } else { parse_len(i, true, false) });
+            match one {
+                Ok(l) => v.push(l),
+                Err(()) => break,
+            }
+        }
+        if v.is_empty() { Err(()) } else { Ok(four(v)) }
+    };
+    input
+        .parse_nested_block(|i| {
+            let r: PR<ClipPath<Len>> = (|| {
+                let shape = match name.as_str() {
+                    "inset" => {
+                        let edges = lengths(i, false)?;
+                        let radii = if i.try_parse(|i| i.expect_ident_matching("round")).is_ok() {
+                            lengths(i, true)?
+                        } else {
+                            [Len::ZERO, Len::ZERO, Len::ZERO, Len::ZERO]
+                        };
+                        ClipPath::Inset(edges, radii)
+                    }
+                    "circle" => {
+                        let r = i.try_parse(radius).unwrap_or(ShapeRadius::ClosestSide);
+                        let (x, y) = at(i)?;
+                        ClipPath::Circle(r, [x, y])
+                    }
+                    "ellipse" => {
+                        let radii = i.try_parse(|i| Ok::<_, ()>((radius(i)?, radius(i)?)));
+                        let (rx, ry) = radii.unwrap_or((ShapeRadius::ClosestSide, ShapeRadius::ClosestSide));
+                        let (x, y) = at(i)?;
+                        ClipPath::Ellipse(rx, ry, [x, y])
+                    }
+                    "polygon" => {
+                        let rule = i.try_parse(|i| {
+                            let k = ident_in(i, |s| s == "nonzero" || s == "evenodd")?;
+                            i.expect_comma().map_err(|_| ())?;
+                            Ok::<_, ()>(k == "evenodd")
+                        });
+                        let mut points = Vec::new();
+                        loop {
+                            points.push([parse_len(i, true, false)?, parse_len(i, true, false)?]);
+                            if i.try_parse(|i| i.expect_comma()).is_err() {
+                                break;
+                            }
+                        }
+                        ClipPath::Polygon(points, rule.unwrap_or(false))
+                    }
+                    _ => return Err(()),
+                };
+                i.expect_exhausted().map_err(|_| ())?;
+                Ok(shape)
+            })();
+            r.map_err(|_| i.new_custom_error::<(), ()>(()))
+        })
+        .map_err(|_: cssparser::ParseError<()>| ())
+}
+
+fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
     let mut color = None;
     let mut inset = false;
     let mut lengths: Vec<Len> = Vec::new();
@@ -774,7 +1380,7 @@ fn parse_shadow(input: &mut Parser) -> PR<ShadowSv> {
         }
         break;
     }
-    if lengths.len() < 2 {
+    if lengths.len() < 2 || (text && (inset || lengths.len() > 3)) {
         return Err(());
     }
     let get = |i: usize| lengths.get(i).cloned().unwrap_or(Len::ZERO);
@@ -788,6 +1394,15 @@ fn parse_shadow(input: &mut Parser) -> PR<ShadowSv> {
     })
 }
 
+/// Parses a number or a percentage. 50% is 0.5.
+fn parse_number_or_percent(input: &mut Parser) -> PR<f32> {
+    input.try_parse(|i| i.expect_percentage()).map_err(|_| ()).or_else(|_| parse_number(input))
+}
+
+/// Parses a `transform` list. A function of three dimensions parses only if its result is in the plane of the
+/// page: `translate3d()`, `translateZ()`, `scale3d()`, `scaleZ()`, `rotateZ()`, `rotate3d()` around the z axis,
+/// and a `matrix3d()` that has the form of a `matrix()`. The engine has no perspective, so a movement or a scale
+/// on the third axis does not change the picture.
 fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
     if ident_in(input, |s| s == "none").is_ok() {
         return Ok(Vec::new());
@@ -820,9 +1435,9 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         }
                         "translate3d" => {
                             let x = parse_len(i, true, false)?;
-                            comma(i);
+                            i.expect_comma().map_err(|_| ())?;
                             let y = parse_len(i, true, false)?;
-                            comma(i);
+                            i.expect_comma().map_err(|_| ())?;
                             parse_len(i, false, false)?;
                             TransformOp::Translate(x, y)
                         }
@@ -831,17 +1446,56 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                             TransformOp::Translate(Len::ZERO, Len::ZERO)
                         }
                         "scale" => {
-                            let x = parse_number(i)?;
+                            let x = parse_number_or_percent(i)?;
                             let y = if comma(i) || !i.is_exhausted() {
-                                parse_number(i)?
+                                parse_number_or_percent(i)?
                             } else {
                                 x
                             };
                             TransformOp::Scale(x, y)
                         }
-                        "scalex" => TransformOp::Scale(parse_number(i)?, 1.0),
-                        "scaley" => TransformOp::Scale(1.0, parse_number(i)?),
+                        "scalex" => TransformOp::Scale(parse_number_or_percent(i)?, 1.0),
+                        "scaley" => TransformOp::Scale(1.0, parse_number_or_percent(i)?),
+                        "scalez" => {
+                            parse_number_or_percent(i)?;
+                            TransformOp::Scale(1.0, 1.0)
+                        }
+                        "scale3d" => {
+                            let x = parse_number_or_percent(i)?;
+                            i.expect_comma().map_err(|_| ())?;
+                            let y = parse_number_or_percent(i)?;
+                            i.expect_comma().map_err(|_| ())?;
+                            parse_number_or_percent(i)?;
+                            TransformOp::Scale(x, y)
+                        }
                         "rotate" | "rotatez" => TransformOp::Rotate(parse_angle(i)?),
+                        "rotate3d" => {
+                            let mut axis = [0.0; 3];
+                            for slot in &mut axis {
+                                *slot = parse_number(i)?;
+                                i.expect_comma().map_err(|_| ())?;
+                            }
+                            let angle = parse_angle(i)?;
+                            if axis[0] != 0.0 || axis[1] != 0.0 || axis[2] == 0.0 {
+                                return Err(());
+                            }
+                            TransformOp::Rotate(if axis[2] < 0.0 { -angle } else { angle })
+                        }
+                        "matrix3d" => {
+                            let mut m = [0.0; 16];
+                            for (k, slot) in m.iter_mut().enumerate() {
+                                if k > 0 {
+                                    i.expect_comma().map_err(|_| ())?;
+                                }
+                                *slot = parse_number(i)?;
+                            }
+                            // The matrix is in column order. The third row and the third column are those of the identity.
+                            let flat = [2, 3, 6, 7, 8, 9, 11, 14].iter().all(|k| m[*k] == 0.0) && m[10] == 1.0 && m[15] == 1.0;
+                            if !flat {
+                                return Err(());
+                            }
+                            TransformOp::Matrix([m[0], m[1], m[4], m[5], m[12], m[13]])
+                        }
                         "skew" => {
                             let x = parse_angle(i)?;
                             let y = if comma(i) || !i.is_exhausted() {
@@ -866,6 +1520,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         _ => return Err(()),
                     })
                 })();
+                let r = r.and_then(|v| i.expect_exhausted().map(|_| v).map_err(|_| ()));
                 r.map_err(|_| i.new_custom_error::<(), ()>(()))
             })
             .map_err(|_| ())?;
@@ -890,6 +1545,225 @@ fn four_sides(input: &mut Parser, syn: Syn, quirk: bool) -> PR<[Sv; 4]> {
         return Ok([a, b.clone(), c, b]);
     };
     Ok([a, b, c, d])
+}
+
+/// Parses a time. The result is in milliseconds.
+fn parse_time(input: &mut Parser) -> PR<f32> {
+    match input.next().map_err(|_| ())?.clone() {
+        Token::Dimension { value, ref unit, .. } => match unit.to_ascii_lowercase().as_str() {
+            "s" => Ok(value * 1000.0),
+            "ms" => Ok(value),
+            _ => Err(()),
+        },
+        _ => Err(()),
+    }
+}
+
+/// Parses a timing function: a keyword, `cubic-bezier()`, or `steps()`. `linear()` with stops is not implemented.
+pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
+    if let Ok(word) = input.try_parse(parse_ident) {
+        return Ok(match word.as_str() {
+            "linear" => Easing::Linear,
+            "ease" => Easing::EASE,
+            "ease-in" => Easing::CubicBezier(0.42, 0.0, 1.0, 1.0),
+            "ease-out" => Easing::CubicBezier(0.0, 0.0, 0.58, 1.0),
+            "ease-in-out" => Easing::CubicBezier(0.42, 0.0, 0.58, 1.0),
+            "step-start" => Easing::Steps(1, StepPosition::Start),
+            "step-end" => Easing::Steps(1, StepPosition::End),
+            _ => return Err(()),
+        });
+    }
+    let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
+    let function = |i: &mut Parser| -> PR<Easing> {
+        match name.as_str() {
+            "cubic-bezier" => {
+                let mut p = [0.0; 4];
+                for (k, v) in p.iter_mut().enumerate() {
+                    if k > 0 {
+                        i.expect_comma().map_err(|_| ())?;
+                    }
+                    *v = parse_number(i)?;
+                }
+                if !(0.0..=1.0).contains(&p[0]) || !(0.0..=1.0).contains(&p[2]) {
+                    return Err(());
+                }
+                Ok(Easing::CubicBezier(p[0], p[1], p[2], p[3]))
+            }
+            "steps" => {
+                let count = i.expect_integer().map_err(|_| ())?;
+                let position = if i.try_parse(|i| i.expect_comma()).is_ok() {
+                    match parse_ident(i)?.as_str() {
+                        "jump-start" | "start" => StepPosition::Start,
+                        "jump-end" | "end" => StepPosition::End,
+                        "jump-none" => StepPosition::None,
+                        "jump-both" => StepPosition::Both,
+                        _ => return Err(()),
+                    }
+                } else {
+                    StepPosition::End
+                };
+                if count < 1 || (count < 2 && position == StepPosition::None) {
+                    return Err(());
+                }
+                Ok(Easing::Steps(count as u32, position))
+            }
+            _ => Err(()),
+        }
+    };
+    input.parse_nested_block(|i| function(i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
+}
+
+fn is_wide_keyword(s: &str) -> bool {
+    ["inherit", "initial", "unset", "revert", "revert-layer", "default"].iter().any(|w| s.eq_ignore_ascii_case(w))
+}
+
+/// Parses one item of a transition or animation property.
+fn parse_item(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
+    let non_negative = |n: f32| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) };
+    match item {
+        ItemSyn::Time => parse_time(input).map(Sv::Num),
+        ItemSyn::TimeNN => parse_time(input).and_then(non_negative),
+        ItemSyn::Easing => parse_easing(input).map(Sv::Easing),
+        ItemSyn::TransitionProperty => {
+            let name = parse_ident(input)?;
+            if is_wide_keyword(&name) {
+                return Err(());
+            }
+            Ok(kwv(canonical_name(&name)))
+        }
+        ItemSyn::AnimationName => {
+            if let Ok(name) = input.try_parse(|i| i.expect_string().map(|s| s.to_string()).map_err(|_| ())) {
+                return Ok(Sv::Str(name));
+            }
+            // The name of an animation keeps its case.
+            let name = input.expect_ident().map_err(|_| ())?.to_string();
+            if name.eq_ignore_ascii_case("none") {
+                Ok(kwv("none"))
+            } else if is_wide_keyword(&name) {
+                Err(())
+            } else {
+                Ok(Sv::Str(name))
+            }
+        }
+        ItemSyn::Count => ident_in(input, |s| s == "infinite")
+            .map(|_| Sv::Num(f32::INFINITY))
+            .or_else(|_| parse_number(input).and_then(non_negative)),
+        ItemSyn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
+    }
+}
+
+/// Parses the value of `transition`: a list with commas. Each item has a property, a duration, a timing function,
+/// and a delay, in any order. The first time is the duration.
+fn parse_transition(input: &mut Parser, out: &mut Out) -> PR<()> {
+    let mut lists: [Vec<Sv>; 4] = Default::default();
+    loop {
+        let mut item: [Option<Sv>; 4] = Default::default();
+        let mut found = false;
+        loop {
+            if item[2].is_none() {
+                if let Ok(e) = input.try_parse(parse_easing) {
+                    item[2] = Some(Sv::Easing(e));
+                    found = true;
+                    continue;
+                }
+            }
+            if item[3].is_none() {
+                if let Ok(t) = input.try_parse(parse_time) {
+                    let at = if item[1].is_none() { 1 } else { 3 };
+                    if at == 1 && t < 0.0 {
+                        return Err(());
+                    }
+                    item[at] = Some(Sv::Num(t));
+                    found = true;
+                    continue;
+                }
+            }
+            if item[0].is_none() {
+                if let Ok(p) = input.try_parse(|i| parse_item(ItemSyn::TransitionProperty, i)) {
+                    item[0] = Some(p);
+                    found = true;
+                    continue;
+                }
+            }
+            break;
+        }
+        if !found {
+            return Err(());
+        }
+        let defaults = [kwv("all"), Sv::Num(0.0), Sv::Easing(Easing::EASE), Sv::Num(0.0)];
+        for ((list, value), default) in lists.iter_mut().zip(item).zip(defaults) {
+            list.push(value.unwrap_or(default));
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
+    if lists[0].len() > 1 && lists[0].contains(&kwv("none")) {
+        return Err(());
+    }
+    out.extend(TRANSITION.into_iter().zip(lists.map(Sv::List)));
+    Ok(())
+}
+
+/// Parses the value of `animation`: a list with commas. Each item has the parts of the eight longhands in any
+/// order. The first time is the duration. A word that is a keyword of another part is not the name.
+fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
+    const DURATION: usize = 0;
+    const DELAY: usize = 2;
+    const NAME: usize = 7;
+    let mut lists: [Vec<Sv>; 8] = Default::default();
+    loop {
+        let mut item: [Option<Sv>; 8] = Default::default();
+        let mut found = false;
+        'parts: loop {
+            if item[DELAY].is_none() {
+                if let Ok(t) = input.try_parse(parse_time) {
+                    let at = if item[DURATION].is_none() { DURATION } else { DELAY };
+                    if at == DURATION && t < 0.0 {
+                        return Err(());
+                    }
+                    item[at] = Some(Sv::Num(t));
+                    found = true;
+                    continue;
+                }
+            }
+            for (at, prop) in ANIMATION.iter().enumerate() {
+                if at == DURATION || at == DELAY || item[at].is_some() {
+                    continue;
+                }
+                let Syn::Items(syn) = prop.syntax() else { continue };
+                if let Ok(v) = input.try_parse(|i| parse_item(syn, i)) {
+                    // `none` is the value of the fill mode, which comes first. The name stays `none`.
+                    item[at] = Some(v);
+                    found = true;
+                    continue 'parts;
+                }
+            }
+            break;
+        }
+        if !found {
+            return Err(());
+        }
+        let defaults = [
+            Sv::Num(0.0),
+            Sv::Easing(Easing::EASE),
+            Sv::Num(0.0),
+            Sv::Num(1.0),
+            kwv("normal"),
+            kwv("none"),
+            kwv("running"),
+            kwv("none"),
+        ];
+        debug_assert_eq!(ANIMATION[NAME], P::AnimationName);
+        for ((list, value), default) in lists.iter_mut().zip(item).zip(defaults) {
+            list.push(value.unwrap_or(default));
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
+    out.extend(ANIMATION.into_iter().zip(lists.map(Sv::List)));
+    Ok(())
 }
 
 type Out = Vec<(Prop, Sv)>;
@@ -927,7 +1801,42 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "padding-block" => two(input, P::PaddingTop, P::PaddingBottom, out),
         "inset-inline" => two(input, P::Left, P::Right, out),
         "inset-block" => two(input, P::Top, P::Bottom, out),
+        "border-inline-width" | "border-inline-style" | "border-inline-color" | "border-block-width"
+        | "border-block-style" | "border-block-color" => {
+            let props = shorthand(name).ok_or(())?;
+            two(input, props[0], props[1], out)
+        }
+        "transition" => parse_transition(input, out),
+        "animation" => parse_animation(input, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
+        "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
+        "place-self" => two(input, P::AlignSelf, P::JustifySelf, out),
+        "place-content" => two(input, P::AlignContent, P::JustifyContent, out),
+        "grid-row" | "grid-column" | "grid-area" => {
+            // An omitted line is the name of the line before it, or `auto`.
+            let mut lines = vec![grid::parse_grid_line(input)?];
+            let max = if name == "grid-area" { 4 } else { 2 };
+            while lines.len() < max && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                lines.push(grid::parse_grid_line(input)?);
+            }
+            let or_auto = |l: &GridLine| match l {
+                GridLine::Ident(_) => l.clone(),
+                _ => GridLine::Auto,
+            };
+            let props: Vec<Prop> = shorthand(name).ok_or(())?;
+            if name == "grid-area" {
+                let column_start = lines.get(1).cloned().unwrap_or_else(|| or_auto(&lines[0]));
+                let row_end = lines.get(2).cloned().unwrap_or_else(|| or_auto(&lines[0]));
+                let column_end = lines.get(3).cloned().unwrap_or_else(|| or_auto(&column_start));
+                lines = vec![lines[0].clone(), column_start, row_end, column_end];
+            } else if lines.len() == 1 {
+                let end = or_auto(&lines[0]);
+                lines.push(end);
+            }
+            out.extend(props.into_iter().zip(lines.into_iter().map(Sv::GridLine)));
+            Ok(())
+        }
+        "grid-template" | "grid" => parse_grid(name, input, out),
         "overflow" => two(input, P::OverflowX, P::OverflowY, out),
         "border-radius" => {
             let lens = |v: [Sv; 4]| v.map(|s| if let Sv::Len(l) = s { l } else { Len::ZERO });
@@ -965,7 +1874,9 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         | "border-block-start"
         | "border-block-end"
         | "border-inline-start"
-        | "border-inline-end" => {
+        | "border-inline-end"
+        | "border-inline"
+        | "border-block" => {
             let outline = name == "outline";
             let (mut width, mut style, mut color) = (None, None, None);
             let style_syn = if outline {
@@ -1005,14 +1916,16 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 out.push((P::OutlineStyle, style));
                 out.push((P::OutlineColor, color));
             } else {
-                let range = match name {
-                    "border" => 0..4,
-                    "border-top" | "border-block-start" => 0..1,
-                    "border-right" | "border-inline-end" => 1..2,
-                    "border-bottom" | "border-block-end" => 2..3,
-                    _ => 3..4,
+                let sides: &[usize] = match name {
+                    "border" => &[0, 1, 2, 3],
+                    "border-top" | "border-block-start" => &[0],
+                    "border-right" | "border-inline-end" => &[1],
+                    "border-bottom" | "border-block-end" => &[2],
+                    "border-inline" => &[3, 1],
+                    "border-block" => &[0, 2],
+                    _ => &[3],
                 };
-                for i in range {
+                for &i in sides {
                     out.push((BORDER_WIDTH[i], width.clone()));
                     out.push((BORDER_STYLE[i], style.clone()));
                     out.push((BORDER_COLOR[i], color.clone()));
@@ -1121,7 +2034,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "list-style" => {
-            let (mut ty, mut pos) = (None, None);
+            let (mut ty, mut pos, mut image) = (None, None, None);
             let mut any = false;
             for _ in 0..3 {
                 if pos.is_none() {
@@ -1142,10 +2055,12 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                         continue;
                     }
                 }
-                // The image of a list marker is not implemented: the value is read and dropped.
-                if input.try_parse(parse_image).is_ok() {
-                    any = true;
-                    continue;
+                if image.is_none() {
+                    if let Ok(v) = input.try_parse(parse_image) {
+                        image = Some(Sv::Image(v));
+                        any = true;
+                        continue;
+                    }
                 }
                 break;
             }
@@ -1154,6 +2069,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             }
             out.push((P::ListStyleType, ty.unwrap_or(kwv("disc"))));
             out.push((P::ListStylePosition, pos.unwrap_or(kwv("outside"))));
+            out.push((P::ListStyleImage, image.unwrap_or(Sv::Image(BgImage::None))));
             Ok(())
         }
         "text-decoration" => {
@@ -1205,75 +2121,105 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
     }
 }
 
-fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
-    struct Layer {
-        color: Option<Sv>,
-        image: Option<Sv>,
-        position: Option<Sv>,
-        size: Option<Sv>,
-        repeat: Option<Sv>,
+/// Parses the `grid-template` shorthand and the `grid` shorthand.
+fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
+    let none = || Sv::Tracks(Rc::new(Vec::new()));
+    let auto = || Sv::AutoTracks(vec![TrackSize::auto()]);
+    let flow = |column: bool, dense: bool| Sv::AutoFlow(GridAutoFlow { column, dense });
+    // `auto-flow` and `dense` in one of the two orders.
+    let auto_flow = |i: &mut Parser| -> PR<bool> {
+        let mut dense = i.try_parse(|i| i.expect_ident_matching("dense")).is_ok();
+        i.expect_ident_matching("auto-flow").map_err(|_| ())?;
+        dense |= i.try_parse(|i| i.expect_ident_matching("dense")).is_ok();
+        Ok(dense)
+    };
+    let mut values: Out = Vec::new();
+    if let Ok((rows, columns, areas)) = input.try_parse(grid::parse_template) {
+        values.push((P::GridTemplateRows, Sv::Tracks(Rc::new(rows))));
+        values.push((P::GridTemplateColumns, Sv::Tracks(Rc::new(columns))));
+        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(areas))));
+        if name == "grid" {
+            values.push((P::GridAutoRows, auto()));
+            values.push((P::GridAutoColumns, auto()));
+            values.push((P::GridAutoFlow, flow(false, false)));
+        }
+    } else if name != "grid" {
+        return Err(());
+    } else if let Ok(dense) = input.try_parse(auto_flow) {
+        // `auto-flow <auto-rows>? / <columns>`.
+        let rows = input.try_parse(grid::parse_auto_tracks).map(Sv::AutoTracks).unwrap_or_else(|_| auto());
+        input.expect_delim('/').map_err(|_| ())?;
+        let columns = grid::parse_track_list(input)?;
+        values.push((P::GridTemplateRows, none()));
+        values.push((P::GridTemplateColumns, Sv::Tracks(Rc::new(columns))));
+        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(GridAreas::default()))));
+        values.push((P::GridAutoRows, rows));
+        values.push((P::GridAutoColumns, auto()));
+        values.push((P::GridAutoFlow, flow(false, dense)));
+    } else {
+        // `<rows> / auto-flow <auto-columns>?`.
+        let rows = grid::parse_track_list(input)?;
+        input.expect_delim('/').map_err(|_| ())?;
+        let dense = auto_flow(input)?;
+        let columns = input.try_parse(grid::parse_auto_tracks).map(Sv::AutoTracks).unwrap_or_else(|_| auto());
+        values.push((P::GridTemplateRows, Sv::Tracks(Rc::new(rows))));
+        values.push((P::GridTemplateColumns, none()));
+        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(GridAreas::default()))));
+        values.push((P::GridAutoRows, auto()));
+        values.push((P::GridAutoColumns, columns));
+        values.push((P::GridAutoFlow, flow(true, dense)));
     }
-    let mut first: Option<Layer> = None;
-    let mut color;
+    out.extend(values);
+    Ok(())
+}
+
+/// Parses the `background` shorthand: one or more layers. Only the last layer can have a color.
+fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
+    let layer_props = [
+        (P::BackgroundImage, LayerSyn::Image, Sv::Image(BgImage::None)),
+        (P::BackgroundPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+        (P::BackgroundSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
+        (P::BackgroundRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
+        (P::BackgroundOrigin, LayerSyn::Box, kwv("padding-box")),
+        (P::BackgroundClip, LayerSyn::Box, kwv("border-box")),
+        (P::BackgroundAttachment, LayerSyn::Attachment, kwv("scroll")),
+    ];
+    const POSITION: usize = 1;
+    const SIZE: usize = 2;
+    const ORIGIN: usize = 4;
+    const CLIP: usize = 5;
+    let mut lists: Vec<Vec<Sv>> = vec![Vec::new(); layer_props.len()];
+    let mut color = None;
     loop {
-        let mut layer = Layer {
-            color: None,
-            image: None,
-            position: None,
-            size: None,
-            repeat: None,
-        };
+        // A color is only in the last layer.
+        if color.is_some() {
+            return Err(());
+        }
+        let mut values: Vec<Option<Sv>> = vec![None; layer_props.len()];
         let mut any = false;
-        loop {
-            if layer.image.is_none() {
-                if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Image, i, false)) {
-                    layer.image = Some(v);
-                    any = true;
+        'layer: loop {
+            for (k, (_, syn, _)) in layer_props.iter().enumerate() {
+                // The size comes only after the position. The second box is the clip.
+                if k == SIZE || values[k].is_some() || (k == CLIP && values[ORIGIN].is_none()) {
                     continue;
                 }
-            }
-            if layer.repeat.is_none() {
-                if let Ok(v) =
-                    input.try_parse(|i| parse_longhand(P::BackgroundRepeat.syntax(), i, false))
-                {
-                    // The two-value form of `background-repeat` is read. Only the first value is used.
-                    let _ =
-                        input.try_parse(|i| parse_longhand(P::BackgroundRepeat.syntax(), i, false));
-                    layer.repeat = Some(v);
-                    any = true;
-                    continue;
-                }
-            }
-            if layer.position.is_none() {
-                if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Position2, i, false)) {
-                    layer.position = Some(v);
-                    if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                        layer.size = Some(parse_longhand(Syn::BgSize, input, false)?);
+                // `none` is an image, and a color name is not a position: the order of the tests has no effect.
+                if let Ok(v) = input.try_parse(|i| parse_layer(*syn, i)) {
+                    values[k] = Some(v);
+                    if k == POSITION && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                        values[SIZE] = Some(parse_layer(LayerSyn::Size, input)?);
                     }
                     any = true;
-                    continue;
+                    continue 'layer;
                 }
             }
-            if ident_in(input, |s| {
-                matches!(
-                    s,
-                    "scroll"
-                        | "fixed"
-                        | "local"
-                        | "border-box"
-                        | "padding-box"
-                        | "content-box"
-                        | "text"
-                )
-            })
-            .is_ok()
-            {
-                any = true;
-                continue;
+            // `text` is a clip that the engine does not implement. It is also an old name of a color.
+            if input.try_parse(|i| i.expect_ident_matching("text")).is_ok() {
+                return Err(());
             }
-            if layer.color.is_none() {
+            if color.is_none() {
                 if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, false)) {
-                    layer.color = Some(v);
+                    color = Some(v);
                     any = true;
                     continue;
                 }
@@ -1283,45 +2229,22 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         if !any {
             return Err(());
         }
-        color = layer.color.take();
-        if first.is_none() {
-            first = Some(layer);
+        // One box is the origin and the clip.
+        if values[CLIP].is_none() {
+            values[CLIP] = values[ORIGIN].clone();
+        }
+        for (k, v) in values.into_iter().enumerate() {
+            lists[k].push(v.unwrap_or_else(|| layer_props[k].2.clone()));
         }
         if input.try_parse(|i| i.expect_comma()).is_err() {
             break;
         }
     }
-    // Only the first layer of a list of backgrounds is used. The color comes from the last layer.
-    let layer = first.ok_or(())?;
-    out.push((
-        P::BackgroundColor,
-        color.unwrap_or(Sv::Color(CssColor::Rgba(crate::geom::Color::TRANSPARENT))),
-    ));
-    out.push((
-        P::BackgroundImage,
-        layer.image.unwrap_or(Sv::Image(BgImage::None)),
-    ));
-    out.push((
-        P::BackgroundPosition,
-        layer
-            .position
-            .unwrap_or(Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
-    ));
-    out.push((
-        P::BackgroundSize,
-        layer
-            .size
-            .unwrap_or(Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
-    ));
-    out.push((P::BackgroundRepeat, layer.repeat.unwrap_or(kwv("repeat"))));
-    Ok(())
-}
-
-/// For a list of backgrounds or positions: reads the rest of a comma list and drops it.
-fn skip_rest_of_list(input: &mut Parser) {
-    if input.try_parse(|i| i.expect_comma()).is_ok() {
-        while input.next().is_ok() {}
+    out.push((P::BackgroundColor, color.unwrap_or(Sv::Color(CssColor::Rgba(crate::geom::Color::TRANSPARENT)))));
+    for ((prop, _, _), list) in layer_props.iter().zip(lists) {
+        out.push((*prop, Sv::List(list)));
     }
+    Ok(())
 }
 
 /// Parses the value of one property (a longhand or a shorthand) and adds the longhands to `out`.
@@ -1363,15 +2286,6 @@ pub fn parse_property(
     match prop {
         Some(p) => {
             let v = parse_longhand(p.syntax(), input, quirk)?;
-            if matches!(
-                p,
-                P::BackgroundImage
-                    | P::BackgroundPosition
-                    | P::BackgroundSize
-                    | P::BackgroundRepeat
-            ) {
-                skip_rest_of_list(input);
-            }
             values.push((p, v));
         }
         None => parse_shorthand(name, input, quirk, &mut values)?,
@@ -1379,6 +2293,38 @@ pub fn parse_property(
     input.expect_exhausted().map_err(|_| ())?;
     out.extend(values.into_iter().map(|(p, v)| (p, PValue::Value(v))));
     Ok(())
+}
+
+/// True if layout or paint reads the value of a declaration that parsed. `decls` is the result of the parser.
+///
+/// The parser accepts some values that the engine does not implement, so that a page does not lose the other
+/// declarations of a fallback. `CSS.supports` and `@supports` must give false for them: a page that gets true
+/// takes the branch for a feature that is not there. Add a value here when the parser maps it to another value.
+pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let has = |word: &str| lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w == word);
+    match canonical_name(&name.to_ascii_lowercase()) {
+        // The style of the line is read and dropped.
+        "text-decoration" if ["wavy", "double", "dotted", "dashed"].iter().any(|w| has(w)) => return false,
+        _ => {}
+    }
+    decls.iter().all(|d| match &d.decl {
+        // Only an image from a URL is a list marker.
+        Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
+        Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
+            (p, k.as_str()),
+            (P::Display, "ruby" | "-webkit-box")
+                | (P::WhiteSpace, "break-spaces")
+                | (P::WordBreak, "keep-all")
+                | (
+                    P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,
+                    "stretch" | "-webkit-fill-available" | "content"
+                )
+                | (P::Width | P::Height | P::MinWidth | P::MinHeight | P::FlexBasis, "none")
+                | (P::MaxWidth | P::MaxHeight, "auto")
+        ),
+        _ => true,
+    })
 }
 
 /// Parses the text of a value for a property. The cascade uses this function after it substitutes `var()`.

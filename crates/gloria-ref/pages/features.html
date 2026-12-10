@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Style and layout features</title>
+<style>
+body { margin: 0; font: 15px/1.4 sans-serif; color: #1c2733; counter-reset: section; }
+header { position: sticky; top: 0; background: #14324a; color: white; padding: 10px 16px; font-weight: bold; }
+main { padding: 0 16px 600px; }
+h2 { font-size: 16px; margin: 14px 0 6px; counter-increment: section; }
+h2::before { content: counter(section, upper-roman) ". "; color: #b7282e; }
+.cut { width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #eef2f6; padding: 4px; }
+.note::before { content: "[" attr(data-kind) "] "; color: #2463eb; }
+.note::after { content: url(dot.png) " end"; color: #777; }
+q { quotes: "\00AB" "\00BB" "\2039" "\203A"; }
+ol, ul { margin: 4px 0; }
+.zh { list-style-type: simp-chinese-informal; }
+.greek { list-style: lower-greek inside; }
+.str { list-style-type: "-> "; }
+.img { list-style-image: url(dot.png); }
+.mark li::marker { color: #b7282e; font-weight: bold; }
+.cols { display: flex; gap: 12px; }
+input { font: inherit; width: 150px; }
+#ph::placeholder { color: #b7282e; font-style: italic; }
+.ratio { width: 120px; aspect-ratio: 2 / 1; background: #2463eb; align-self: flex-start; }
+.fit { width: 90px; height: 60px; background: #ddd; border: 1px solid #14324a; }
+.cover { object-fit: cover; object-position: left top; }
+.contain { object-fit: contain; object-position: right bottom; }
+.none { object-fit: none; object-position: 0 0; }
+.minw { width: min(100%, 200px); height: 12px; background: #2a9d5c; margin-block: 6px; }
+.clampw { width: clamp(50px, 25%, 400px); height: 12px; background: #e9a23b; }
+.logical { border-inline: 6px solid #b7282e; border-block: 2px solid #14324a; padding-inline: 10px; margin-inline: 20px 60px; }
+.drop::first-letter { font-size: 40px; line-height: 40px; float: left; color: #b7282e; padding-right: 4px; }
+</style>
+<header id="bar">Sticky header</header>
+<main>
+<h2>Ellipsis</h2>
+<div class="cut">A long line of text that does not fit in the box and ends with an ellipsis</div>
+<h2>Generated content</h2>
+<p class="note" data-kind="note">The text has a prefix and a suffix. <q>A quote with <q>a quote</q> in it.</q></p>
+<h2>List markers</h2>
+<div class="cols">
+<ol start="9"><li>nine</li><li>ten</li><li value="20">twenty</li></ol>
+<ol reversed><li>two</li><li>one</li></ol>
+<ol class="zh"><li>one</li><li>two</li></ol>
+<ul class="greek"><li>alpha</li><li>beta</li></ul>
+</div>
+<div class="cols">
+<ul class="str"><li>string</li></ul>
+<ul class="img"><li>image</li></ul>
+<ul class="mark"><li>red</li></ul>
+<ul style="list-style-type: square"><li>square</li></ul>
+</div>
+<h2>Placeholder</h2>
+<input id="ph" placeholder="red italic"> <input placeholder="default">
+<h2>Ratio and object-fit</h2>
+<div class="cols">
+<div class="ratio" id="ratio"></div>
+<img class="fit cover" src="wave.png" alt="">
+<img class="fit contain" src="wave.png" alt="">
+<img class="fit none" src="wave.png" alt="">
+</div>
+<h2>min() and clamp()</h2>
+<div class="minw" id="minw"></div>
+<div class="clampw" id="clampw"></div>
+<h2>Logical properties</h2>
+<div class="logical">border-inline and border-block</div>
+<h2>First letter</h2>
+<p class="drop">Drop caps make the first letter of a paragraph large. The lines of the text go around the letter.</p>
+</main>

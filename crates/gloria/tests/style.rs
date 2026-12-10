@@ -15,6 +15,7 @@ fn styled(html: &str, width: f32) -> Dom {
         width,
         height: 600.0,
         device_pixel_ratio: 1.0,
+        reduced_motion: false,
     });
     stylist.add(Origin::UserAgent, Rc::new(parse_stylesheet(UA_CSS, false)));
     for n in dom.descendants(dom.document()) {
@@ -122,15 +123,12 @@ fn cascade_order() {
     assert_eq!(b.border_widths().left, 2.0);
     assert_eq!(
         b.width,
-        Size::Lp(LP {
-            px: -20.0,
-            percent: 1.0
-        })
+        Size::Lp(LP::new(-20.0, 1.0))
     );
-    assert_eq!(b.background_image, BgImage::Url("a.png".to_string()));
-    assert_eq!(b.background_repeat, BgRepeat::NoRepeat);
-    assert_eq!(b.background_size, BgSize::Cover);
-    assert_eq!(b.background_position, [LP::percent(0.5), LP::percent(0.5)]);
+    assert_eq!(b.background_image, Layers::one(BgImage::Url("a.png".to_string())));
+    assert_eq!(b.background_repeat, Layers::one(BgRepeat::NO_REPEAT));
+    assert_eq!(b.background_size, Layers::one(BgSize::Cover));
+    assert_eq!(b.background_position, Layers::one([LP::percent(0.5), LP::percent(0.5)]));
     assert_eq!(b.font_style, FontStyle::Italic);
     assert_eq!(b.font_weight, 700);
     assert_eq!(b.font_size, 20.0);
@@ -202,7 +200,7 @@ fn selectors_and_pseudo_classes() {
     let before = dom
         .pseudo_style(by_id(&dom, "p"), gloria::dom::Pseudo::Before)
         .expect("p has ::before");
-    assert_eq!(before.content, Content::Text("x".to_string()));
+    assert_eq!(before.content, Content::text("x"));
     assert_eq!(before.color, Color::rgb(255, 0, 0));
     let root = dom.root_element().unwrap();
     assert_eq!(
@@ -236,4 +234,549 @@ fn presentational_attributes() {
     assert_eq!(style(&dom, "i").height, Size::Lp(LP::px(30.0)));
     assert_eq!(style(&dom, "f").color, Color::rgb(0, 0, 255));
     assert_eq!(style(&dom, "f").font_size, 24.0);
+}
+
+#[test]
+fn grid_properties_parse_to_computed_values() {
+    let dom = styled(
+        "<style>#g{display:grid;grid-template-columns:[a] 10px repeat(2, 1fr [b]) minmax(1em, max-content) repeat(auto-fill, 20px);
+            grid-template-areas:'h h' 'x .';grid-auto-flow:column dense;grid-auto-rows:5px 1fr;place-items:center end}
+         #i{grid-area:2 / span 3 / foo / -1;font-size:10px}
+         #j{grid-area:h} #k{display:inline-grid} #bad{display:grid;grid-template-columns:repeat(auto-fill, 1fr);grid-template-areas:'a a' 'a .'}</style>
+         <div id=g><span id=i></span><div id=j></div></div><span id=k></span><div id=bad></div>",
+        800.0,
+    );
+    let g = style(&dom, "g");
+    assert_eq!(g.display, Display::Grid);
+    let fr = TrackEntry::Track(TrackSize { min: Breadth::Auto, max: Breadth::Fr(1.0) });
+    let px = |v: f32| TrackSize { min: Breadth::Len(LP::px(v)), max: Breadth::Len(LP::px(v)) };
+    assert_eq!(
+        *g.grid_template_columns,
+        vec![
+            TrackEntry::Names(vec!["a".to_string()]),
+            TrackEntry::Track(px(10.0)),
+            fr.clone(),
+            TrackEntry::Names(vec!["b".to_string()]),
+            fr,
+            TrackEntry::Names(vec!["b".to_string()]),
+            TrackEntry::Track(TrackSize { min: Breadth::Len(LP::px(16.0)), max: Breadth::MaxContent }),
+            TrackEntry::Repeat { fit: false, entries: vec![TrackEntry::Track(px(20.0))] },
+        ]
+    );
+    assert_eq!((g.grid_template_areas.rows, g.grid_template_areas.columns), (2, 2));
+    assert_eq!(g.grid_template_areas.areas[0].columns, (0, 2));
+    assert_eq!(g.grid_auto_flow, GridAutoFlow { column: true, dense: true });
+    assert_eq!(g.grid_auto_rows.len(), 2);
+    assert_eq!((g.align_items, g.justify_items), (AlignItems::Center, JustifyItems::End));
+    // A grid item is a block box.
+    let i = style(&dom, "i");
+    assert_eq!(i.display, Display::Block);
+    assert_eq!(i.grid_row_start, GridLine::Line(2, None));
+    assert_eq!(i.grid_column_start, GridLine::Span(3, None));
+    assert_eq!(i.grid_row_end, GridLine::Ident("foo".to_string()));
+    assert_eq!(i.grid_column_end, GridLine::Line(-1, None));
+    // One name gives the four lines of the area.
+    let j = style(&dom, "j");
+    assert_eq!(j.grid_column_end, GridLine::Ident("h".to_string()));
+    assert_eq!(style(&dom, "k").display, Display::InlineGrid);
+    // An automatic repetition needs a fixed size, and an area is a rectangle: the two declarations are dropped.
+    let bad = style(&dom, "bad");
+    assert!(bad.grid_template_columns.is_empty());
+    assert_eq!(bad.grid_template_areas.rows, 0);
+}
+
+#[test]
+fn supports_is_true_only_for_what_layout_and_paint_implement() {
+    use gloria::css::sheet::{supports_declaration, supports_text};
+    for (name, value) in [
+        ("display", "grid"),
+        ("display", "inline-grid"),
+        ("grid-template-columns", "repeat(auto-fit, minmax(100px, 1fr))"),
+        ("grid-area", "1 / 2 / 3 / 4"),
+        ("gap", "1px 2px"),
+        ("place-items", "center"),
+        ("width", "fit-content"),
+        ("width", "var(--w)"),
+        ("position", "sticky"),
+        ("position", "-webkit-sticky"),
+        ("text-overflow", "ellipsis"),
+        ("content", "counter(n, lower-roman) \": \" attr(title) open-quote url(a.png)"),
+        ("counter-reset", "a b 2"),
+        ("quotes", "\"<\" \">\""),
+        ("list-style-type", "simp-chinese-informal"),
+        ("list-style-type", "\"- \""),
+        ("list-style-image", "url(a.png)"),
+        ("aspect-ratio", "auto 16 / 9"),
+        ("object-position", "left 10px"),
+        ("width", "min(100%, 600px)"),
+        ("border-inline", "1px solid red"),
+        ("margin-block", "1px 2px"),
+        ("background", "url(a.png) fixed"),
+        ("background", "url(a.png) local, linear-gradient(red, blue) content-box"),
+        ("background-repeat", "space"),
+        ("background-repeat", "round no-repeat"),
+        ("background-clip", "content-box, padding-box"),
+        ("background-origin", "border-box"),
+        ("text-shadow", "1px 2px"),
+        ("text-shadow", "red 1px 2px 3px, 0 0 4px blue"),
+        ("outline-offset", "-3px"),
+        ("box-shadow", "inset 0 0 4px 2px red"),
+        ("clip-path", "inset(10px 20% round 5px)"),
+        ("clip-path", "circle()"),
+        ("clip-path", "circle(closest-side at 10px 20px)"),
+        ("clip-path", "ellipse(10px 40% at right 5px top)"),
+        ("clip-path", "polygon(evenodd, 0 0, 100% 0, 50% 100%)"),
+        ("background-attachment", "fixed, local, scroll"),
+        ("background-position", "right 10px bottom 5px"),
+        ("background-position", "center top 10%"),
+        ("background-image", "radial-gradient(red, blue)"),
+        ("background-image", "radial-gradient(circle closest-side at 10px 20%, red 10px, blue)"),
+        ("background-image", "radial-gradient(20px 30% at right 5px top, red, blue)"),
+        ("background-image", "repeating-radial-gradient(circle 10px, red, blue)"),
+        ("background-image", "conic-gradient(red, blue)"),
+        ("background-image", "conic-gradient(from 0.25turn at left top, red 0deg 90deg, blue 25% 100%)"),
+        ("background-image", "repeating-conic-gradient(red 0 15deg, blue 0 30deg)"),
+        ("background-image", "repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px)"),
+        ("background-image", "linear-gradient(red, 30%, blue)"),
+        ("background-image", "url(a.png), none, linear-gradient(red, blue)"),
+    ] {
+        assert!(supports_declaration(name, value), "{name}: {value}");
+    }
+    for (name, value) in [
+        ("grid-template-columns", "subgrid"),
+        ("display", "ruby"),
+        ("display", "-webkit-box"),
+        ("white-space", "break-spaces"),
+        ("word-break", "keep-all"),
+        ("width", "stretch"),
+        ("width", "none"),
+        ("max-width", "auto"),
+        ("text-decoration", "underline wavy"),
+        ("background", "url(a.png) text"),
+        ("background-clip", "text"),
+        ("-webkit-background-clip", "text"),
+        ("background-image", "radial-gradient(red)"),
+        ("background-image", "radial-gradient(circle 50%, red, blue)"),
+        ("background-image", "radial-gradient(ellipse 10px, red, blue)"),
+        ("background-image", "conic-gradient(from 10px, red, blue)"),
+        ("background-image", "linear-gradient(red, 20%, 30%, blue)"),
+        ("background-image", "linear-gradient(20%, red, blue)"),
+        ("background-image", "linear-gradient(red, blue, 20%)"),
+        ("background-image", "-webkit-radial-gradient(center, red, blue)"),
+        ("background", "red, url(a.png)"),
+        ("background-position", "left 10px right 5px"),
+        ("background-position", "left right"),
+        ("border-image", "url(a.png) 30 round"),
+        ("border-image-source", "url(a.png)"),
+        ("backdrop-filter", "blur(2px)"),
+        ("text-shadow", "1px"),
+        ("text-shadow", "inset 1px 1px"),
+        ("text-shadow", "1px 1px 1px 1px red"),
+        ("clip-path", "url(#a)"),
+        ("clip-path", "path('M0 0')"),
+        ("clip-path", "circle(-1px)"),
+        ("clip-path", "polygon(0 0, 10px)"),
+        ("clip-path", "border-box"),
+        ("clip-path", "inset()"),
+        ("mix-blend-mode", "multiply"),
+        ("background-blend-mode", "multiply"),
+        ("filter", "blur(2px)"),
+        ("background-image", "linear-gradient(in oklch, red, blue)"),
+        ("mask", "url(a.png)"),
+        ("mask-image", "linear-gradient(red, blue)"),
+        ("-webkit-mask-image", "linear-gradient(red, blue)"),
+        ("writing-mode", "vertical-rl"),
+        ("filter", "blur(2px)"),
+        ("content", "counter(n, nope)"),
+        ("content", "attr()"),
+        ("list-style-image", "linear-gradient(red, blue)"),
+        ("list-style-type", "ethiopic-numeric"),
+        ("aspect-ratio", "-1"),
+        ("quotes", "\"<\""),
+        ("counter-increment", "1"),
+    ] {
+        assert!(!supports_declaration(name, value), "{name}: {value}");
+    }
+    assert!(supports_text("(display: grid) and (not (display: ruby))"));
+    assert!(!supports_text("(display: grid) and (grid-template-columns: subgrid)"));
+}
+
+#[test]
+fn generated_content_properties_parse_to_computed_values() {
+    let dom = styled(
+        "<style>
+        #a::before { content: 'x' attr(title) attr(t2, 'f') counter(c) counters(d, '.', upper-roman) open-quote close-quote no-open-quote no-close-quote url(i.png) / 'alt'; }
+        #a { counter-reset: c d 3; counter-increment: c 2 d; counter-set: none; quotes: '<' '>' '(' ')'; }
+        #b { quotes: none; list-style: square inside url(m.png); counter-reset: none; }
+        #c { list-style-type: '*'; list-style: none; }
+        #d { list-style-type: '*'; }
+        #b::before { content: none; }
+        #c::before { content: normal; }
+        #d::before { content: 'a' counter(); }
+        </style><p id=a><p id=b><p id=c><p id=d>",
+        800.0,
+    );
+    let text = |s: &str| ContentItem::Text(s.to_string());
+    let name = |s: &str| s.to_string();
+    let before = dom.pseudo_style(by_id(&dom, "a"), gloria::dom::Pseudo::Before).expect("a::before has a style");
+    let Content::Items(items) = &before.content else { panic!("content is a list") };
+    assert_eq!(
+        items.to_vec(),
+        vec![
+            text("x"),
+            ContentItem::Attr(name("title"), name("")),
+            ContentItem::Attr(name("t2"), name("f")),
+            ContentItem::Counter(name("c"), CounterStyle::Decimal),
+            ContentItem::Counters(name("d"), name("."), CounterStyle::UpperRoman),
+            ContentItem::OpenQuote,
+            ContentItem::CloseQuote,
+            ContentItem::NoOpenQuote,
+            ContentItem::NoCloseQuote,
+            ContentItem::Image(name("i.png")),
+        ]
+    );
+    let a = style(&dom, "a");
+    assert_eq!(a.counter_reset.to_vec(), vec![(name("c"), 0), (name("d"), 3)]);
+    assert_eq!(a.counter_increment.to_vec(), vec![(name("c"), 2), (name("d"), 1)]);
+    assert!(a.counter_set.is_empty());
+    assert_eq!(a.quotes.mark(0, true), "<");
+    assert_eq!(a.quotes.mark(1, false), ")");
+    // A deeper level uses the last pair.
+    assert_eq!(a.quotes.mark(5, true), "(");
+    let b = style(&dom, "b");
+    assert_eq!(b.quotes.mark(0, true), "");
+    assert_eq!(b.list_style_type, ListStyleType::Style(CounterStyle::Square));
+    assert_eq!(b.list_style_position, ListStylePosition::Inside);
+    assert_eq!(b.list_style_image, BgImage::Url(name("m.png")));
+    assert!(b.counter_reset.is_empty());
+    assert_eq!(style(&dom, "c").list_style_type, ListStyleType::None);
+    assert_eq!(style(&dom, "d").list_style_type, ListStyleType::Str("*".into()));
+    // `content: none`, `content: normal`, and a declaration that does not parse make no box.
+    for id in ["b", "c", "d"] {
+        assert!(dom.pseudo_style(by_id(&dom, id), gloria::dom::Pseudo::Before).is_none(), "{id}");
+    }
+    // The quotation marks of `auto`.
+    assert_eq!(style(&dom, "d").quotes.mark(0, true), "\u{201C}");
+    assert_eq!(style(&dom, "d").quotes.mark(1, false), "\u{2019}");
+}
+
+#[test]
+fn pseudo_elements_get_styles_only_where_they_apply() {
+    use gloria::dom::Pseudo;
+    let dom = styled(
+        "<style>
+        ::marker { color: red; }
+        ::placeholder { color: blue; font-style: italic; }
+        #t::-webkit-input-placeholder { color: lime; }
+        ::selection { background: yellow; color: black; }
+        p::first-letter { font-size: 40px; float: left; position: relative; }
+        span::first-letter { color: red; }
+        </style><ul><li id=li>x</li></ul><p id=p>text <span id=s>s</span></p><input id=i placeholder=a><textarea id=t></textarea>",
+        800.0,
+    );
+    let ps = |id: &str, p: Pseudo| dom.pseudo_style(by_id(&dom, id), p);
+    assert_eq!(ps("li", Pseudo::Marker).map(|s| s.color), Some(Color::rgb(255, 0, 0)));
+    assert!(ps("p", Pseudo::Marker).is_none());
+    assert_eq!(ps("i", Pseudo::Placeholder).map(|s| (s.color, s.font_style)), Some((Color::rgb(0, 0, 255), FontStyle::Italic)));
+    assert_eq!(ps("t", Pseudo::Placeholder).map(|s| s.color), Some(Color::rgb(0, 255, 0)));
+    assert!(ps("p", Pseudo::Placeholder).is_none());
+    assert_eq!(ps("i", Pseudo::Selection).map(|s| s.color), Some(Color::rgb(0, 0, 0)));
+    let letter = ps("p", Pseudo::FirstLetter).expect("p::first-letter has a style");
+    assert_eq!((letter.font_size, letter.float, letter.position), (40.0, Float::Left, Position::Static));
+    // An inline box has no first letter.
+    assert!(ps("s", Pseudo::FirstLetter).is_none());
+}
+
+#[test]
+fn logical_properties_map_to_the_physical_ones() {
+    let dom = styled(
+        "<style>
+        #a { margin-inline: 1px 2px; margin-block: 3px 4px; padding-inline: 5px; padding-block-start: 6px;
+             padding-block-end: 7px; inset-inline: 8px 9px; inset-block-start: 10px; inset-block-end: 11px;
+             border-inline: 2px solid red; border-block: 3px dashed lime;
+             inline-size: 100px; block-size: 50px; min-inline-size: 10px; max-block-size: 60px;
+             overflow-inline: hidden; overflow-block: scroll; }
+        #b { margin-inline-start: 1px; margin-inline-end: 2px; margin-block-start: 3px; margin-block-end: 4px;
+             padding-inline-start: 5px; padding-inline-end: 6px; inset-inline-start: 7px; inset-inline-end: 8px; inset-block: 9px;
+             border-inline-start: 1px solid red; border-inline-end-width: 2px; border-inline-end-style: solid;
+             border-block-start-color: blue; border-block-width: 4px 5px; border-block-style: solid; border-inline-color: lime;
+             border-start-start-radius: 3px; border-end-end-radius: 4px; }
+        </style><p id=a><p id=b>",
+        800.0,
+    );
+    let a = style(&dom, "a");
+    let px = |lp: LP| lp.px;
+    assert_eq!([a.margin_left, a.margin_right, a.margin_top, a.margin_bottom].map(|m| m.resolve(Some(0.0))), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+    assert_eq!([a.padding_left, a.padding_right, a.padding_top, a.padding_bottom].map(px), [5.0, 5.0, 6.0, 7.0]);
+    assert_eq!([a.left, a.right, a.top, a.bottom].map(|m| m.resolve(Some(0.0))), [Some(8.0), Some(9.0), Some(10.0), Some(11.0)]);
+    let w = a.border_widths();
+    assert_eq!((w.left, w.right, w.top, w.bottom), (2.0, 2.0, 3.0, 3.0));
+    assert_eq!((a.border_left_style, a.border_top_style), (BorderStyle::Solid, BorderStyle::Dashed));
+    assert_eq!(a.border_right_color.resolve(Color::BLACK), Color::rgb(255, 0, 0));
+    assert_eq!(a.border_bottom_color.resolve(Color::BLACK), Color::rgb(0, 255, 0));
+    assert_eq!((a.width, a.height), (Size::Lp(LP::px(100.0)), Size::Lp(LP::px(50.0))));
+    assert_eq!((a.min_width, a.max_height), (Size::Lp(LP::px(10.0)), Size::Lp(LP::px(60.0))));
+    assert_eq!((a.overflow_x, a.overflow_y), (Overflow::Hidden, Overflow::Scroll));
+    let b = style(&dom, "b");
+    assert_eq!([b.margin_left, b.margin_right, b.margin_top, b.margin_bottom].map(|m| m.resolve(Some(0.0))), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+    assert_eq!([b.padding_left, b.padding_right].map(px), [5.0, 6.0]);
+    assert_eq!([b.left, b.right, b.top, b.bottom].map(|m| m.resolve(Some(0.0))), [Some(7.0), Some(8.0), Some(9.0), Some(9.0)]);
+    let w = b.border_widths();
+    assert_eq!((w.left, w.right, w.top, w.bottom), (1.0, 2.0, 4.0, 5.0));
+    assert_eq!(b.border_top_color.resolve(Color::BLACK), Color::rgb(0, 0, 255));
+    assert_eq!(b.border_left_color.resolve(Color::BLACK), Color::rgb(0, 255, 0));
+    assert_eq!(b.border_right_color.resolve(Color::BLACK), Color::rgb(0, 255, 0));
+}
+
+#[test]
+fn comparison_functions_and_ratios_parse_to_computed_values() {
+    let dom = styled(
+        "<style>
+        #a { width: min(100%, 600px); height: max(50px, 2em, 10px); margin-left: clamp(10px, 5%, 40px);
+             padding-left: min(10px, 30px); max-width: max(50%, 300px); min-width: calc(min(50%, 200px) + 10px);
+             aspect-ratio: 16 / 9; object-position: right 10px; object-fit: cover; }
+        #b { aspect-ratio: auto 2; object-position: 25% 75%; }
+        #c { aspect-ratio: auto; }
+        #d { aspect-ratio: 0; }
+        </style><p id=a><p id=b><p id=c><p id=d>",
+        800.0,
+    );
+    let a = style(&dom, "a");
+    let Size::Lp(w) = a.width else { panic!("width is a length") };
+    assert_eq!((w.resolve(1000.0), w.resolve(400.0)), (600.0, 400.0));
+    assert_eq!(a.height, Size::Lp(LP::px(50.0)));
+    assert_eq!([100.0, 400.0, 2000.0].map(|base| a.margin_left.resolve(Some(base))), [Some(10.0), Some(20.0), Some(40.0)]);
+    assert_eq!(a.padding_left, LP::px(10.0));
+    let Size::Lp(max) = a.max_width else { panic!("max-width is a length") };
+    assert_eq!((max.resolve(1000.0), max.resolve(400.0)), (500.0, 300.0));
+    let Size::Lp(min) = a.min_width else { panic!("min-width is a length") };
+    assert_eq!((min.resolve(1000.0), min.resolve(200.0)), (210.0, 110.0));
+    assert_eq!(a.aspect_ratio, AspectRatio { auto: false, ratio: Some(16.0 / 9.0) });
+    assert_eq!(a.object_position, [LP::percent(1.0), LP::px(10.0)]);
+    let b = style(&dom, "b");
+    assert_eq!(b.aspect_ratio, AspectRatio { auto: true, ratio: Some(2.0) });
+    assert_eq!(b.object_position, [LP::percent(0.25), LP::percent(0.75)]);
+    assert_eq!(style(&dom, "c").aspect_ratio, AspectRatio { auto: true, ratio: None });
+    // A ratio with a zero behaves as `auto`.
+    assert_eq!(style(&dom, "d").aspect_ratio.ratio, None);
+}
+
+#[test]
+fn background_layers_parse_to_lists() {
+    let dom = styled(
+        "<style>
+        #a { background: url(a.png) right 10px bottom 5px / 20px auto no-repeat fixed content-box,
+                         linear-gradient(red, blue) space round padding-box border-box, #123 none; }
+        #b { background-image: url(a.png), url(b.png), url(c.png); background-repeat: repeat-x, round;
+             background-position: 10px 20px; background-size: cover, 50%; background-clip: content-box;
+             background-origin: border-box, content-box; background-attachment: local; }
+        #c { background: red; }
+        #d { background-image: radial-gradient(circle farthest-side at 25% 10px, red, 30%, blue 80px);
+             background-position: top 3px right; }
+        #e { background-image: repeating-conic-gradient(from 90deg at 0 0, red 0 25%, blue 180deg); }
+        </style><p id=a><p id=b><p id=c><p id=d><p id=e>",
+        800.0,
+    );
+    let a = style(&dom, "a");
+    assert_eq!(a.background_color, gloria::css::values::CssColor::Rgba(Color::rgb(0x11, 0x22, 0x33)));
+    assert_eq!(a.background_image.0.len(), 3);
+    assert_eq!(a.background_image.0[0], BgImage::Url("a.png".to_string()));
+    assert!(matches!(a.background_image.0[1], BgImage::Gradient(_)));
+    assert_eq!(a.background_image.0[2], BgImage::None);
+    // `right 10px` is 100% - 10px.
+    assert_eq!(a.background_position.0[0], [LP::new(-10.0, 1.0), LP::new(-5.0, 1.0)]);
+    assert_eq!(a.background_position.0[1], [LP::ZERO, LP::ZERO]);
+    assert_eq!(a.background_size.0[0], BgSize::Explicit(Size::Lp(LP::px(20.0)), Size::Auto));
+    assert_eq!(a.background_repeat.0[..2], [BgRepeat::NO_REPEAT, BgRepeat { x: RepeatMode::Space, y: RepeatMode::Round }]);
+    assert_eq!(a.background_attachment.0[..], [BgAttachment::Fixed, BgAttachment::Scroll, BgAttachment::Scroll]);
+    // One box is the origin and the clip. Two boxes are the origin and then the clip.
+    assert_eq!(a.background_origin.0[..], [BgBox::ContentBox, BgBox::PaddingBox, BgBox::PaddingBox]);
+    assert_eq!(a.background_clip.0[..], [BgBox::ContentBox, BgBox::BorderBox, BgBox::BorderBox]);
+
+    let b = style(&dom, "b");
+    assert_eq!(b.background_image.0.len(), 3);
+    // A list that is shorter than the list of the images repeats.
+    assert_eq!(*b.background_repeat.get(0), BgRepeat { x: RepeatMode::Repeat, y: RepeatMode::NoRepeat });
+    assert_eq!(*b.background_repeat.get(1), BgRepeat { x: RepeatMode::Round, y: RepeatMode::Round });
+    assert_eq!(b.background_repeat.get(2), b.background_repeat.get(0));
+    assert_eq!(*b.background_position.get(2), [LP::px(10.0), LP::px(20.0)]);
+    assert_eq!(*b.background_size.get(1), BgSize::Explicit(Size::Lp(LP::percent(0.5)), Size::Auto));
+    assert_eq!((*b.background_clip.get(2), *b.background_origin.get(1)), (BgBox::ContentBox, BgBox::ContentBox));
+    assert_eq!(*b.background_attachment.get(1), BgAttachment::Local);
+
+    // The shorthand sets all the longhands again.
+    let c = style(&dom, "c");
+    assert_eq!(c.background_image, Layers::one(BgImage::None));
+    assert_eq!((c.background_clip.0[0], c.background_origin.0[0]), (BgBox::BorderBox, BgBox::PaddingBox));
+
+    use gloria::css::values::Len;
+    let d = style(&dom, "d");
+    let BgImage::Gradient(g) = &d.background_image.0[0] else { panic!("a gradient") };
+    assert_eq!(g.kind, GradientKind::Radial { ellipse: false, size: RadialSize::FarthestSide, at: [Len::Pct(0.25), Len::Px(10.0)] });
+    assert!(matches!(g.stops[..], [GradientStop::Color(_, None), GradientStop::Hint(Len::Pct(_)), GradientStop::Color(_, Some(Len::Px(80.0)))]));
+    assert_eq!(d.background_position.0[0], [LP::percent(1.0), LP::px(3.0)]);
+    let e = style(&dom, "e");
+    let BgImage::Gradient(g) = &e.background_image.0[0] else { panic!("a gradient") };
+    assert_eq!(g.kind, GradientKind::Conic { from: 90.0, at: [Len::Px(0.0), Len::Px(0.0)] });
+    assert!(g.repeating);
+    // The position of a stop of a conic gradient is a part of one turn.
+    let positions: Vec<Option<Len>> = g.stops.iter().map(|s| if let GradientStop::Color(_, p) = s { p.clone() } else { None }).collect();
+    assert_eq!(positions, [Some(Len::Pct(0.0)), Some(Len::Pct(0.25)), Some(Len::Pct(0.5))]);
+}
+
+#[test]
+fn text_shadow_and_clip_path_parse_to_computed_values() {
+    let dom = styled(
+        "<style>
+        #a { font-size: 10px; color: red; text-shadow: 1em 2px 3px, blue 0 -1px; clip-path: inset(1em 10% round 2px 50%); }
+        #c { clip-path: circle(40% at 10px 25%); }
+        #d { clip-path: ellipse(farthest-side 5px); }
+        #e { clip-path: polygon(0 0, 100% 0, 50% 10px); }
+        </style><p id=a><span id=b></span><p id=c><p id=d><p id=e>",
+        800.0,
+    );
+    use gloria::css::values::CssColor;
+    let a = style(&dom, "a");
+    let first = Shadow { x: 10.0, y: 2.0, blur: 3.0, spread: 0.0, color: CssColor::Current, inset: false };
+    let second = Shadow { x: 0.0, y: -1.0, blur: 0.0, spread: 0.0, color: CssColor::Rgba(Color::rgb(0, 0, 255)), inset: false };
+    assert_eq!(a.text_shadow[..], [first, second]);
+    // `text-shadow` is inherited. `clip-path` is not inherited.
+    let b = style(&dom, "b");
+    assert_eq!(b.text_shadow.len(), 2);
+    assert_eq!(b.clip_path, ClipPath::None);
+    let (px, pct) = (LP::px, LP::percent);
+    assert_eq!(a.clip_path, ClipPath::Inset([px(10.0), pct(0.1), px(10.0), pct(0.1)], [px(2.0), pct(0.5), px(2.0), pct(0.5)]));
+    assert!(a.is_stacking_context());
+    assert_eq!(style(&dom, "c").clip_path, ClipPath::Circle(ShapeRadius::Length(pct(0.4)), [px(10.0), pct(0.25)]));
+    assert_eq!(
+        style(&dom, "d").clip_path,
+        ClipPath::Ellipse(ShapeRadius::FarthestSide, ShapeRadius::Length(px(5.0)), [pct(0.5), pct(0.5)])
+    );
+    assert_eq!(style(&dom, "e").clip_path, ClipPath::Polygon(vec![[px(0.0), px(0.0)], [pct(1.0), px(0.0)], [pct(0.5), px(10.0)]], false));
+}
+
+#[test]
+fn transition_properties_parse_to_lists() {
+    let dom = styled(
+        "<style>
+        #a { transition: width 1s, opacity 250ms ease-in 2s, margin .5s cubic-bezier(0.1, 0.7, 1, 0.1) -1s, steps(3, jump-start) 2s; }
+        #b { transition-property: width, height; transition-duration: 1s; transition-delay: 100ms, 200ms, 300ms; transition-timing-function: step-end; }
+        #c { -webkit-transition: all 300ms linear; transition: width 1s, none; }
+        #d { transition: none; }
+        #e { transition: -1s; transition-duration: -1s; transition-property: none, width; }
+        </style><p id=a><span id=in></span><p id=b><p id=c><p id=d><p id=e>",
+        800.0,
+    );
+    let name = |n: &str| TransitionProperty::Name(Rc::from(n));
+    let a = style(&dom, "a");
+    assert_eq!(a.transition_property.0[..], [name("width"), name("opacity"), name("margin"), TransitionProperty::All]);
+    assert_eq!(a.transition_duration.0[..], [1000.0, 250.0, 500.0, 2000.0]);
+    assert_eq!(a.transition_delay.0[..], [0.0, 2000.0, -1000.0, 0.0]);
+    assert_eq!(
+        a.transition_timing_function.0[..],
+        [Easing::EASE, Easing::CubicBezier(0.42, 0.0, 1.0, 1.0), Easing::CubicBezier(0.1, 0.7, 1.0, 0.1), Easing::Steps(3, StepPosition::Start)]
+    );
+    assert!(a.has_effects());
+    // The transition properties are not inherited.
+    assert!(!style(&dom, "in").has_effects());
+    let b = style(&dom, "b");
+    assert_eq!(b.transition_property.0[..], [name("width"), name("height")]);
+    // A list that is shorter repeats.
+    assert_eq!(*b.transition_duration.get(1), 1000.0);
+    assert_eq!(*b.transition_delay.get(1), 200.0);
+    assert_eq!(*b.transition_timing_function.get(1), Easing::Steps(1, StepPosition::End));
+    // `none` in a list with other items is not valid: the declaration with the prefix stays.
+    let c = style(&dom, "c");
+    assert_eq!(c.transition_property.0[..], [TransitionProperty::All]);
+    assert_eq!(c.transition_duration.0[..], [300.0]);
+    assert_eq!(c.transition_timing_function.0[..], [Easing::Linear]);
+    assert_eq!(style(&dom, "d").transition_property.0[..], [TransitionProperty::None]);
+    // A negative duration is not valid.
+    let e = style(&dom, "e");
+    assert_eq!(e.transition_duration.0[..], [0.0]);
+    assert_eq!(e.transition_property.0[..], [TransitionProperty::All]);
+    assert!(!e.has_effects());
+}
+
+#[test]
+fn animation_properties_and_keyframes_parse() {
+    let dom = styled(
+        "<style>
+        #a { animation: spin 1s linear infinite, 2s ease-out 500ms 2.5 alternate both paused Fade; }
+        #b { animation-name: a, none, \"b c\"; animation-duration: 1s, 2s; animation-iteration-count: infinite, 0; animation-direction: reverse;
+             animation-fill-mode: forwards; animation-play-state: paused; animation-delay: -1s; animation-timing-function: steps(4); }
+        #c { animation: 1s none; }
+        #d { -webkit-animation: 3s reverse backwards ease-in-out normal; }
+        </style><p id=a><p id=b><p id=c><p id=d>",
+        800.0,
+    );
+    let name = |n: &str| Some(Rc::<str>::from(n));
+    let a = style(&dom, "a");
+    assert_eq!(a.animation_name.0[..], [name("spin"), name("Fade")]);
+    assert_eq!(a.animation_duration.0[..], [1000.0, 2000.0]);
+    assert_eq!(a.animation_delay.0[..], [0.0, 500.0]);
+    assert_eq!(a.animation_timing_function.0[..], [Easing::Linear, Easing::CubicBezier(0.0, 0.0, 0.58, 1.0)]);
+    assert_eq!(a.animation_iteration_count.0[..], [f32::INFINITY, 2.5]);
+    assert_eq!(a.animation_direction.0[..], [AnimationDirection::Normal, AnimationDirection::Alternate]);
+    assert_eq!(a.animation_fill_mode.0[..], [AnimationFillMode::None, AnimationFillMode::Both]);
+    assert_eq!(a.animation_play_state.0[..], [AnimationPlayState::Running, AnimationPlayState::Paused]);
+    let b = style(&dom, "b");
+    assert_eq!(b.animation_name.0[..], [name("a"), None, name("b c")]);
+    assert_eq!(*b.animation_duration.get(2), 1000.0);
+    assert_eq!(b.animation_iteration_count.0[..], [f32::INFINITY, 0.0]);
+    assert_eq!(b.animation_direction.0[..], [AnimationDirection::Reverse]);
+    assert_eq!(b.animation_fill_mode.0[..], [AnimationFillMode::Forwards]);
+    assert_eq!(b.animation_delay.0[..], [-1000.0]);
+    assert_eq!(b.animation_timing_function.0[..], [Easing::Steps(4, StepPosition::End)]);
+    let c = style(&dom, "c");
+    assert_eq!(c.animation_name.0[..], [None]);
+    assert!(!c.has_effects());
+    // In the shorthand a word is the name only if no other part can take it: `reverse` is the direction, so the
+    // second keyword of the direction, `normal`, is the name.
+    let d = style(&dom, "d");
+    assert_eq!(d.animation_direction.0[..], [AnimationDirection::Reverse]);
+    assert_eq!(d.animation_fill_mode.0[..], [AnimationFillMode::Backwards]);
+    assert_eq!(d.animation_name.0[..], [name("normal")]);
+
+    let sheet = parse_stylesheet(
+        "@keyframes spin { to { transform: rotate(360deg) } }
+         @-webkit-keyframes \"two words\" { 50%, from { opacity: 0; animation-timing-function: ease-in; color: red !important } 25% { width: 10px } 120% { width: 0 } bad { width: 1px } }
+         @media (min-width: 100px) { @keyframes inner { from { top: 0 } } }
+         @keyframes { from { top: 0 } }
+         p { color: red }",
+        false,
+    );
+    let names: Vec<&str> = sheet.keyframes.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, ["spin", "two words", "inner"]);
+    assert_eq!(sheet.rules.len(), 1);
+    let spin = &sheet.keyframes[0];
+    assert_eq!(spin.frames.len(), 1);
+    assert_eq!(spin.frames[0].offset, 1.0);
+    assert_eq!(spin.frames[0].declarations.len(), 1);
+    // The keyframes are in the order of their offsets. A keyframe with a selector that is not valid is dropped.
+    let two = &sheet.keyframes[1];
+    let offsets: Vec<f32> = two.frames.iter().map(|f| f.offset).collect();
+    assert_eq!(offsets, [0.0, 0.25, 0.5]);
+    assert_eq!(two.frames[0].easing, Some(Easing::CubicBezier(0.42, 0.0, 1.0, 1.0)));
+    // The timing function and the `!important` declaration are not values of the keyframe.
+    assert_eq!(two.frames[0].declarations.len(), 1);
+    assert_eq!(two.frames[1].easing, None);
+    assert_eq!(sheet.keyframes[2].media.len(), 1);
+}
+
+#[test]
+fn media_queries_read_the_reduced_motion_setting() {
+    use gloria::css::sheet::MediaList;
+    let device = |reduced_motion| Device { width: 800.0, height: 600.0, device_pixel_ratio: 1.0, reduced_motion };
+    for (query, plain, reduced) in [
+        ("(prefers-reduced-motion: reduce)", false, true),
+        ("(prefers-reduced-motion: no-preference)", true, false),
+        ("(prefers-reduced-motion)", false, true),
+        ("not all and (prefers-reduced-motion: reduce)", true, false),
+        ("(prefers-reduced-motion: other)", false, false),
+    ] {
+        let list = MediaList::parse_str(query);
+        assert_eq!(list.matches(&device(false)), plain, "{query}");
+        assert_eq!(list.matches(&device(true)), reduced, "{query}");
+    }
 }

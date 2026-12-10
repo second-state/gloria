@@ -1,5 +1,6 @@
 //! Computed style: the values of all properties of one box after the cascade.
 
+pub use crate::css::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackList, TrackSize};
 use crate::css::properties::Sv;
 use crate::css::values::{CssColor, Ctx, Len, LP};
 use crate::geom::{Color, Edges};
@@ -30,15 +31,15 @@ macro_rules! keywords {
 }
 
 keywords!(Display {
-    None = "none", Block = "block" | "grid", Inline = "inline" | "ruby", InlineBlock = "inline-block",
-    Flex = "flex" | "-webkit-box" | "-webkit-flex", InlineFlex = "inline-flex" | "inline-grid",
+    None = "none", Block = "block", Inline = "inline" | "ruby", InlineBlock = "inline-block",
+    Flex = "flex" | "-webkit-box" | "-webkit-flex", InlineFlex = "inline-flex", Grid = "grid", InlineGrid = "inline-grid",
     ListItem = "list-item", FlowRoot = "flow-root", Contents = "contents",
     Table = "table", InlineTable = "inline-table", TableRowGroup = "table-row-group",
     TableHeaderGroup = "table-header-group", TableFooterGroup = "table-footer-group", TableRow = "table-row",
     TableCell = "table-cell", TableColumn = "table-column", TableColumnGroup = "table-column-group",
     TableCaption = "table-caption",
 });
-keywords!(Position { Static = "static", Relative = "relative" | "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
+keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
 keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
 keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
 keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
@@ -52,18 +53,61 @@ keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "l
 keywords!(WhiteSpace {
     Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap" | "break-spaces", PreLine = "pre-line",
 });
-keywords!(ListStyleType {
+keywords!(CounterStyle {
     Disc = "disc", Circle = "circle", Square = "square", Decimal = "decimal",
     DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha" | "lower-latin",
     UpperAlpha = "upper-alpha" | "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
-    CjkDecimal = "cjk-decimal" | "cjk-ideographic" | "simp-chinese-informal" | "trad-chinese-informal", None = "none",
+    LowerGreek = "lower-greek", ArabicIndic = "arabic-indic", Persian = "persian", Devanagari = "devanagari",
+    Bengali = "bengali", Thai = "thai", CjkDecimal = "cjk-decimal",
+    SimpChineseInformal = "simp-chinese-informal", SimpChineseFormal = "simp-chinese-formal",
+    TradChineseInformal = "trad-chinese-informal" | "cjk-ideographic", TradChineseFormal = "trad-chinese-formal",
+    Hiragana = "hiragana", Katakana = "katakana", HiraganaIroha = "hiragana-iroha", KatakanaIroha = "katakana-iroha",
+    DisclosureOpen = "disclosure-open", DisclosureClosed = "disclosure-closed",
 });
+
+/// The value of `list-style-type`: a counter style, a string, or `none`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListStyleType {
+    None,
+    Style(CounterStyle),
+    /// The text of the marker.
+    Str(Rc<str>),
+}
+
+impl ListStyleType {
+    pub fn from_kw(s: &str) -> Option<ListStyleType> {
+        if s == "none" {
+            return Some(ListStyleType::None);
+        }
+        CounterStyle::from_kw(s).map(ListStyleType::Style)
+    }
+}
+
+impl FromSv for ListStyleType {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<ListStyleType> {
+        match sv {
+            Sv::Kw(s) => ListStyleType::from_kw(s),
+            Sv::Str(s) => Some(ListStyleType::Str(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" });
 keywords!(FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" });
 keywords!(JustifyContent {
-    FlexStart = "flex-start" | "start" | "left" | "normal" | "stretch", FlexEnd = "flex-end" | "end" | "right",
+    FlexStart = "flex-start" | "start" | "left", FlexEnd = "flex-end" | "end" | "right",
     Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
+    // A flex container reads these two as `flex-start`. A grid container stretches its `auto` tracks.
+    Normal = "normal", Stretch = "stretch",
+});
+keywords!(JustifyItems {
+    Normal = "normal" | "legacy", Stretch = "stretch", Start = "start" | "self-start" | "flex-start" | "left",
+    End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
+});
+keywords!(JustifySelf {
+    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start" | "self-start" | "flex-start" | "left",
+    End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
 });
 keywords!(AlignItems {
     Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
@@ -83,10 +127,140 @@ keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(CaptionSide { Top = "top", Bottom = "bottom" });
 keywords!(WordBreak { Normal = "normal" | "keep-all", BreakAll = "break-all", BreakWord = "break-word" });
 keywords!(OverflowWrap { Normal = "normal", Anywhere = "anywhere" | "break-word" });
+keywords!(ImageRendering {
+    Auto = "auto", Smooth = "smooth", HighQuality = "high-quality", Pixelated = "pixelated",
+    CrispEdges = "crisp-edges" | "-webkit-optimize-contrast" | "-moz-crisp-edges",
+});
+
+impl ImageRendering {
+    /// The sampling that the host uses when it draws an image with a scale.
+    pub fn sampling(self) -> crate::paint::Sampling {
+        match self {
+            ImageRendering::Pixelated | ImageRendering::CrispEdges => crate::paint::Sampling::Nearest,
+            _ => crate::paint::Sampling::Smooth,
+        }
+    }
+}
 keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
-keywords!(BgRepeat { Repeat = "repeat", RepeatX = "repeat-x", RepeatY = "repeat-y", NoRepeat = "no-repeat" | "space" | "round" });
+keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
+keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
+keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box" });
+keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
+keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
+keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
+keywords!(AnimationPlayState { Running = "running", Paused = "paused" });
+
+/// Where a `steps()` timing function changes its value in each step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepPosition {
+    Start,
+    End,
+    None,
+    Both,
+}
+
+/// A timing function of a transition or of an animation. `crate::animate` evaluates it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Easing {
+    Linear,
+    /// The two control points of the curve: x1, y1, x2, y2.
+    CubicBezier(f32, f32, f32, f32),
+    Steps(u32, StepPosition),
+}
+
+impl Easing {
+    pub const EASE: Easing = Easing::CubicBezier(0.25, 0.1, 0.25, 1.0);
+}
+
+impl FromSv for Easing {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Easing> {
+        match sv {
+            Sv::Easing(e) => Some(*e),
+            _ => None,
+        }
+    }
+}
+
+/// One item of `transition-property`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransitionProperty {
+    All,
+    None,
+    /// The name of a longhand or of a shorthand, in lower case. A name that the engine does not know matches nothing.
+    Name(Rc<str>),
+}
+
+impl FromSv for TransitionProperty {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<TransitionProperty> {
+        match sv {
+            Sv::Kw(s) if s == "all" => Some(TransitionProperty::All),
+            Sv::Kw(s) if s == "none" => Some(TransitionProperty::None),
+            Sv::Kw(s) => Some(TransitionProperty::Name(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
+
+/// One item of `animation-name`: the name of an `@keyframes` rule, or `None` for `none`.
+impl FromSv for Option<Rc<str>> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<Rc<str>>> {
+        match sv {
+            Sv::Kw(s) if s == "none" => Some(None),
+            Sv::Str(s) => Some(Some(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
+
+/// The value of `background-repeat` for one layer: one mode for each axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BgRepeat {
+    pub x: RepeatMode,
+    pub y: RepeatMode,
+}
+
+impl BgRepeat {
+    pub const REPEAT: BgRepeat = BgRepeat { x: RepeatMode::Repeat, y: RepeatMode::Repeat };
+    pub const NO_REPEAT: BgRepeat = BgRepeat { x: RepeatMode::NoRepeat, y: RepeatMode::NoRepeat };
+}
+
+impl FromSv for BgRepeat {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BgRepeat> {
+        match sv {
+            Sv::Repeat(x, y) => Some(BgRepeat { x: *x, y: *y }),
+            _ => None,
+        }
+    }
+}
+
+/// The values of one background property, one for each layer. The list is not empty.
+/// A list that is shorter than the list of the images repeats (`get`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layers<T>(pub Rc<[T]>);
+
+impl<T> Layers<T> {
+    pub fn one(value: T) -> Layers<T> {
+        Layers(Rc::from(vec![value]))
+    }
+    /// The value for the layer `i`.
+    pub fn get(&self, i: usize) -> &T {
+        &self.0[i % self.0.len()]
+    }
+}
+
+impl<T: FromSv> FromSv for Layers<T> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Layers<T>> {
+        match sv {
+            Sv::List(items) if !items.is_empty() => {
+                let values: Option<Vec<T>> = items.iter().map(|i| T::from_sv(i, ctx)).collect();
+                values.map(|v| Layers(Rc::from(v)))
+            }
+            _ => None,
+        }
+    }
+}
 keywords!(Cursor {
     Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Move = "move", NotAllowed = "not-allowed",
     Wait = "wait", Progress = "progress", Crosshair = "crosshair", Help = "help", Grab = "grab", Grabbing = "grabbing",
@@ -330,17 +504,50 @@ impl FromSv for VerticalAlign {
     }
 }
 
-/// A gradient as the style sheet gives it. The angle is in degrees; 0 is up and 90 is right.
+/// A gradient as the style sheet gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
-    pub angle: GradientAngle,
-    /// The color and the position of each stop. A stop without a position gets one at paint time.
-    pub stops: Vec<(CssColor, Option<Len>)>,
+    pub kind: GradientKind,
+    pub stops: Vec<GradientStop>,
     pub repeating: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum GradientKind {
+    Linear(GradientAngle),
+    /// `at` is the position of the center.
+    Radial { ellipse: bool, size: RadialSize, at: [Len; 2] },
+    /// `from` is the angle of position 0 in degrees; 0 is up and 90 is right.
+    Conic { from: f32, at: [Len; 2] },
+}
+
+/// The size of the shape of a radial gradient.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RadialSize {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+    /// The radius of a circle.
+    Circle(Len),
+    /// The two radii of an ellipse. A percentage is a part of the width and of the height of the image.
+    Ellipse(Len, Len),
+}
+
+/// One item of the list of stops of a gradient.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GradientStop {
+    /// A color and its position. A stop without a position gets one at paint time. For a conic gradient the
+    /// position is a percentage: a part of one turn.
+    Color(CssColor, Option<Len>),
+    /// A color hint: the position between two stops where the color is the middle of their colors.
+    Hint(Len),
+}
+
+/// The direction of a linear gradient.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GradientAngle {
+    /// Degrees; 0 is up and 90 is right.
     Degrees(f32),
     /// `to right top` and the other corners: the two numbers are -1, 0, or 1 for x and y.
     Corner(f32, f32),
@@ -424,6 +631,45 @@ impl FromSv for Rc<[Shadow]> {
     }
 }
 
+/// A radius of `circle()` or `ellipse()`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeRadius<L> {
+    ClosestSide,
+    FarthestSide,
+    Length(L),
+}
+
+/// The value of `clip-path`: a basic shape in the border box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClipPath<L> {
+    None,
+    /// The distances from the top, right, bottom, and left edges, and the radii of the four corners.
+    Inset([L; 4], [L; 4]),
+    Circle(ShapeRadius<L>, [L; 2]),
+    Ellipse(ShapeRadius<L>, ShapeRadius<L>, [L; 2]),
+    /// The points, and true for the fill rule `evenodd`.
+    Polygon(Vec<[L; 2]>, bool),
+}
+
+impl FromSv for ClipPath<LP> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<ClipPath<LP>> {
+        let Sv::ClipPath(path) = sv else { return None };
+        let lp = |l: &Len| l.to_lp(ctx);
+        let radius = |r: &ShapeRadius<Len>| match r {
+            ShapeRadius::ClosestSide => ShapeRadius::ClosestSide,
+            ShapeRadius::FarthestSide => ShapeRadius::FarthestSide,
+            ShapeRadius::Length(l) => ShapeRadius::Length(lp(l)),
+        };
+        Some(match path {
+            ClipPath::None => ClipPath::None,
+            ClipPath::Inset(edges, radii) => ClipPath::Inset(edges.each_ref().map(lp), radii.each_ref().map(lp)),
+            ClipPath::Circle(r, at) => ClipPath::Circle(radius(r), at.each_ref().map(lp)),
+            ClipPath::Ellipse(rx, ry, at) => ClipPath::Ellipse(radius(rx), radius(ry), at.each_ref().map(lp)),
+            ClipPath::Polygon(points, even_odd) => ClipPath::Polygon(points.iter().map(|p| p.each_ref().map(lp)).collect(), *even_odd),
+        })
+    }
+}
+
 /// One function of a `transform` list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransformOp<L> {
@@ -457,11 +703,36 @@ impl FromSv for Rc<[TransformOp<LP>]> {
     }
 }
 
+/// One part of the value of `content`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentItem {
+    Text(String),
+    /// `attr(name)`: the value of an attribute of the element, or the fallback.
+    Attr(String, String),
+    /// `counter(name, style)`: the value of the innermost counter with the name.
+    Counter(String, CounterStyle),
+    /// `counters(name, separator, style)`: the values of all counters with the name, from the outermost one.
+    Counters(String, String, CounterStyle),
+    OpenQuote,
+    CloseQuote,
+    NoOpenQuote,
+    NoCloseQuote,
+    /// `url()`: an image.
+    Image(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Normal,
     None,
-    Text(String),
+    Items(Rc<[ContentItem]>),
+}
+
+impl Content {
+    /// The value for one string.
+    pub fn text(s: &str) -> Content {
+        Content::Items(Rc::from(vec![ContentItem::Text(s.to_string())]))
+    }
 }
 
 impl FromSv for Content {
@@ -469,7 +740,120 @@ impl FromSv for Content {
         match sv {
             Sv::Kw(s) if s == "normal" => Some(Content::Normal),
             Sv::Kw(s) if s == "none" => Some(Content::None),
-            Sv::Str(s) => Some(Content::Text(s.clone())),
+            Sv::Content(items) => Some(Content::Items(items.clone().into())),
+            _ => None,
+        }
+    }
+}
+
+/// The value of `counter-reset`, `counter-increment`, or `counter-set`: the names and the numbers.
+pub type CounterList = Rc<[(String, i32)]>;
+
+impl FromSv for CounterList {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CounterList> {
+        match sv {
+            Sv::Counters(list) => Some(list.clone().into()),
+            _ => None,
+        }
+    }
+}
+
+/// The value of `quotes`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Quotes {
+    Auto,
+    None,
+    /// The opening and the closing quotation mark of each level.
+    Pairs(Rc<[(String, String)]>),
+}
+
+impl Quotes {
+    /// The quotation mark for a level of nesting. Level 0 is the outermost quotation.
+    pub fn mark(&self, level: usize, open: bool) -> &str {
+        const AUTO: [(&str, &str); 2] = [("\u{201C}", "\u{201D}"), ("\u{2018}", "\u{2019}")];
+        match self {
+            Quotes::None => "",
+            Quotes::Auto => {
+                let p = AUTO[level.min(1)];
+                if open { p.0 } else { p.1 }
+            }
+            Quotes::Pairs(pairs) => match pairs.get(level.min(pairs.len().saturating_sub(1))) {
+                Some(p) if open => &p.0,
+                Some(p) => &p.1,
+                None => "",
+            },
+        }
+    }
+}
+
+impl FromSv for Quotes {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Quotes> {
+        match sv {
+            Sv::Kw(s) if s == "auto" => Some(Quotes::Auto),
+            Sv::Kw(s) if s == "none" => Some(Quotes::None),
+            Sv::Quotes(pairs) => Some(Quotes::Pairs(pairs.clone().into())),
+            _ => None,
+        }
+    }
+}
+
+/// The value of `aspect-ratio`. `ratio` is the width divided by the height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AspectRatio {
+    /// True for `auto`: a replaced element with a natural ratio uses that ratio.
+    pub auto: bool,
+    pub ratio: Option<f32>,
+}
+
+impl FromSv for AspectRatio {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<AspectRatio> {
+        match sv {
+            Sv::Ratio(auto, ratio) => Some(AspectRatio { auto: *auto, ratio: *ratio }),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for Rc<TrackList<LP>> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<TrackList<LP>>> {
+        match sv {
+            Sv::Tracks(list) => Some(Rc::new(crate::css::grid::compute_list(list, ctx))),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for Rc<[TrackSize<LP>]> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[TrackSize<LP>]>> {
+        match sv {
+            Sv::AutoTracks(list) => Some(list.iter().map(|t| crate::css::grid::compute_track(t, ctx)).collect()),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for Rc<GridAreas> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Rc<GridAreas>> {
+        match sv {
+            Sv::Areas(a) => Some(a.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for GridLine {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<GridLine> {
+        match sv {
+            Sv::GridLine(l) => Some(l.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl FromSv for GridAutoFlow {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<GridAutoFlow> {
+        match sv {
+            Sv::AutoFlow(f) => Some(*f),
             _ => None,
         }
     }
@@ -495,7 +879,7 @@ impl FromSv for DecorLines {
 }
 
 /// The computed values of all properties.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
     /// True if `display` was inline-level before the box became a block (CSS 2.2 section 9.7).
@@ -544,14 +928,19 @@ pub struct ComputedStyle {
     pub z_index: Option<i32>,
     pub opacity: f32,
     pub background_color: CssColor,
-    pub background_image: BgImage,
-    pub background_position: [LP; 2],
-    pub background_size: BgSize,
-    pub background_repeat: BgRepeat,
+    /// The background layers. The first image is the top layer. The other lists repeat to the number of images.
+    pub background_image: Layers<BgImage>,
+    pub background_position: Layers<[LP; 2]>,
+    pub background_size: Layers<BgSize>,
+    pub background_repeat: Layers<BgRepeat>,
+    pub background_origin: Layers<BgBox>,
+    pub background_clip: Layers<BgBox>,
+    pub background_attachment: Layers<BgAttachment>,
     pub text_decoration_line: DecorLines,
     pub text_decoration_color: CssColor,
     pub vertical_align: VerticalAlign,
     pub text_overflow: TextOverflow,
+    pub scrollbar_width: ScrollbarWidth,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub flex_grow: f32,
@@ -564,16 +953,59 @@ pub struct ComputedStyle {
     pub row_gap: LP,
     pub column_gap: LP,
     pub order: i32,
+    pub justify_items: JustifyItems,
+    pub justify_self: JustifySelf,
+    pub grid_template_columns: Rc<TrackList<LP>>,
+    pub grid_template_rows: Rc<TrackList<LP>>,
+    pub grid_template_areas: Rc<GridAreas>,
+    pub grid_auto_columns: Rc<[TrackSize<LP>]>,
+    pub grid_auto_rows: Rc<[TrackSize<LP>]>,
+    pub grid_auto_flow: GridAutoFlow,
+    pub grid_row_start: GridLine,
+    pub grid_row_end: GridLine,
+    pub grid_column_start: GridLine,
+    pub grid_column_end: GridLine,
     pub table_layout: TableLayout,
     pub outline_width: f32,
     pub outline_style: BorderStyle,
     pub outline_color: CssColor,
     pub outline_offset: f32,
     pub box_shadow: Rc<[Shadow]>,
+    /// The shadows of the text. The spread is 0 and `inset` is false.
+    pub text_shadow: Rc<[Shadow]>,
+    pub clip_path: ClipPath<LP>,
     pub transform: Rc<[TransformOp<LP>]>,
     pub transform_origin: [LP; 2],
+    /// The property `translate`.
+    pub translate: [LP; 2],
+    /// The property `rotate`, in degrees.
+    pub rotate: f32,
+    /// The property `scale`.
+    pub scale: [f32; 2],
     pub content: Content,
+    pub counter_reset: CounterList,
+    pub counter_increment: CounterList,
+    pub counter_set: CounterList,
     pub object_fit: ObjectFit,
+    pub image_rendering: ImageRendering,
+    pub object_position: [LP; 2],
+    pub aspect_ratio: AspectRatio,
+    /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
+    /// The times are in milliseconds.
+    pub transition_property: Layers<TransitionProperty>,
+    pub transition_duration: Layers<f32>,
+    pub transition_delay: Layers<f32>,
+    pub transition_timing_function: Layers<Easing>,
+    /// The lists of the animation properties. A list that is shorter than `animation_name` repeats (`get`).
+    pub animation_name: Layers<Option<Rc<str>>>,
+    pub animation_duration: Layers<f32>,
+    pub animation_delay: Layers<f32>,
+    pub animation_timing_function: Layers<Easing>,
+    /// The number of iterations. `infinite` is `f32::INFINITY`.
+    pub animation_iteration_count: Layers<f32>,
+    pub animation_direction: Layers<AnimationDirection>,
+    pub animation_fill_mode: Layers<AnimationFillMode>,
+    pub animation_play_state: Layers<AnimationPlayState>,
 
     // Inherited properties.
     pub color: Color,
@@ -590,6 +1022,8 @@ pub struct ComputedStyle {
     pub text_indent: LP,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
+    pub list_style_image: BgImage,
+    pub quotes: Quotes,
     pub cursor: Cursor,
     pub visibility: Visibility,
     pub border_collapse: BorderCollapse,
@@ -608,8 +1042,16 @@ pub struct ComputedStyle {
 }
 
 impl ComputedStyle {
-    /// The initial value of each property.
+    /// The initial value of each property. The lists of the result are shared with each other result on the
+    /// thread: the function allocates nothing after the first call.
     pub fn initial() -> ComputedStyle {
+        thread_local! {
+            static INITIAL: ComputedStyle = ComputedStyle::new_initial();
+        }
+        INITIAL.with(ComputedStyle::clone)
+    }
+
+    fn new_initial() -> ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
             was_inline: false,
@@ -656,36 +1098,75 @@ impl ComputedStyle {
             z_index: None,
             opacity: 1.0,
             background_color: CssColor::Rgba(Color::TRANSPARENT),
-            background_image: BgImage::None,
-            background_position: [LP::ZERO; 2],
-            background_size: BgSize::Explicit(Size::Auto, Size::Auto),
-            background_repeat: BgRepeat::Repeat,
+            background_image: Layers::one(BgImage::None),
+            background_position: Layers::one([LP::ZERO; 2]),
+            background_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
+            background_repeat: Layers::one(BgRepeat::REPEAT),
+            background_origin: Layers::one(BgBox::PaddingBox),
+            background_clip: Layers::one(BgBox::BorderBox),
+            background_attachment: Layers::one(BgAttachment::Scroll),
             text_decoration_line: DecorLines(0),
             text_decoration_color: CssColor::Current,
             vertical_align: VerticalAlign::Baseline,
             text_overflow: TextOverflow::Clip,
+            scrollbar_width: ScrollbarWidth::Auto,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Nowrap,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Size::Auto,
-            justify_content: JustifyContent::FlexStart,
+            justify_content: JustifyContent::Normal,
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
             align_content: AlignContent::Stretch,
             row_gap: LP::ZERO,
             column_gap: LP::ZERO,
             order: 0,
+            justify_items: JustifyItems::Normal,
+            justify_self: JustifySelf::Auto,
+            grid_template_columns: Rc::new(Vec::new()),
+            grid_template_rows: Rc::new(Vec::new()),
+            grid_template_areas: Rc::new(GridAreas::default()),
+            grid_auto_columns: Rc::from(vec![TrackSize::auto()]),
+            grid_auto_rows: Rc::from(vec![TrackSize::auto()]),
+            grid_auto_flow: GridAutoFlow { column: false, dense: false },
+            grid_row_start: GridLine::Auto,
+            grid_row_end: GridLine::Auto,
+            grid_column_start: GridLine::Auto,
+            grid_column_end: GridLine::Auto,
             table_layout: TableLayout::Auto,
             outline_width: 3.0,
             outline_style: BorderStyle::None,
             outline_color: CssColor::Current,
             outline_offset: 0.0,
             box_shadow: Rc::from(Vec::new()),
+            text_shadow: Rc::from(Vec::new()),
+            clip_path: ClipPath::None,
             transform: Rc::from(Vec::new()),
             transform_origin: [LP::percent(0.5); 2],
+            translate: [LP::ZERO; 2],
+            rotate: 0.0,
+            scale: [1.0; 2],
             content: Content::Normal,
+            counter_reset: Rc::from(Vec::new()),
+            counter_increment: Rc::from(Vec::new()),
+            counter_set: Rc::from(Vec::new()),
             object_fit: ObjectFit::Fill,
+            image_rendering: ImageRendering::Auto,
+            object_position: [LP::percent(0.5); 2],
+            aspect_ratio: AspectRatio { auto: true, ratio: None },
+            transition_property: Layers::one(TransitionProperty::All),
+            transition_duration: Layers::one(0.0),
+            transition_delay: Layers::one(0.0),
+            transition_timing_function: Layers::one(Easing::EASE),
+            animation_name: Layers::one(None),
+            animation_duration: Layers::one(0.0),
+            animation_delay: Layers::one(0.0),
+            animation_timing_function: Layers::one(Easing::EASE),
+            animation_iteration_count: Layers::one(1.0),
+            animation_direction: Layers::one(AnimationDirection::Normal),
+            animation_fill_mode: Layers::one(AnimationFillMode::None),
+            animation_play_state: Layers::one(AnimationPlayState::Running),
             color: Color::BLACK,
             font_family: Rc::from(vec!["serif".to_string()]),
             font_size: 16.0,
@@ -698,8 +1179,10 @@ impl ComputedStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_indent: LP::ZERO,
-            list_style_type: ListStyleType::Disc,
+            list_style_type: ListStyleType::Style(CounterStyle::Disc),
             list_style_position: ListStylePosition::Outside,
+            list_style_image: BgImage::None,
+            quotes: Quotes::Auto,
             cursor: Cursor::Auto,
             visibility: Visibility::Visible,
             border_collapse: BorderCollapse::Separate,
@@ -719,6 +1202,8 @@ impl ComputedStyle {
     pub fn inherit(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             color: parent.color,
+            text_shadow: parent.text_shadow.clone(),
+            image_rendering: parent.image_rendering,
             font_family: parent.font_family.clone(),
             font_size: parent.font_size,
             font_weight: parent.font_weight,
@@ -730,8 +1215,10 @@ impl ComputedStyle {
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
             text_indent: parent.text_indent,
-            list_style_type: parent.list_style_type,
+            list_style_type: parent.list_style_type.clone(),
             list_style_position: parent.list_style_position,
+            list_style_image: parent.list_style_image.clone(),
+            quotes: parent.quotes.clone(),
             cursor: parent.cursor,
             visibility: parent.visibility,
             border_collapse: parent.border_collapse,
@@ -747,11 +1234,52 @@ impl ComputedStyle {
         }
     }
 
+    /// True if a box with the style `new` has the same layout as a box with this style: the two styles are equal,
+    /// or they are different only in properties that paint reads and layout does not read. A property that is not
+    /// in the list of this function counts as a property that layout reads.
+    pub(crate) fn same_layout(&self, new: &ComputedStyle) -> bool {
+        let mut s = self.clone();
+        macro_rules! copy {
+            ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };
+        }
+        copy!(
+            color visibility cursor pointer_events opacity z_index
+            border_top_color border_right_color border_bottom_color border_left_color
+            border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
+            background_color background_image background_position background_size background_repeat background_origin
+            background_clip background_attachment
+            text_decoration_line text_decoration_color decor_lines decor_color
+            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
+            transform transform_origin translate rotate scale object_position image_rendering
+            transition_property transition_duration transition_delay transition_timing_function
+            animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
+            animation_direction animation_fill_mode animation_play_state
+        );
+        s == *new
+    }
+
     /// The style of an anonymous box that has `parent` as its parent.
     pub fn anonymous(parent: &ComputedStyle, display: Display) -> ComputedStyle {
         let mut s = ComputedStyle::inherit(parent);
         s.display = display;
         s
+    }
+
+    /// Calls `f` with the URL of each image that the style shows: the background, the list marker, and the
+    /// images of `content`.
+    pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
+        for image in self.background_image.0.iter().chain([&self.list_style_image]) {
+            if let BgImage::Url(u) = image {
+                f(u);
+            }
+        }
+        if let Content::Items(items) = &self.content {
+            for item in items.iter() {
+                if let ContentItem::Image(u) = item {
+                    f(u);
+                }
+            }
+        }
     }
 
     /// The used border widths. A border with style `none` or `hidden` has no width.
@@ -810,14 +1338,24 @@ impl ComputedStyle {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    /// True if `transform`, `translate`, `rotate`, or `scale` changes the box.
     pub fn has_transform(&self) -> bool {
-        !self.transform.is_empty()
+        !self.transform.is_empty() || self.translate != [LP::ZERO; 2] || self.rotate != 0.0 || self.scale != [1.0; 2]
+    }
+
+    /// True if the style asks for a transition or for an animation: a transition with a time, or the name of an
+    /// animation. The cascade gives only such an element to `crate::animate`.
+    pub fn has_effects(&self) -> bool {
+        self.animation_name.0.iter().any(|n| n.is_some())
+            || self.transition_duration.0.iter().any(|d| *d > 0.0)
+            || self.transition_delay.0.iter().any(|d| *d > 0.0)
     }
 
     /// True if the box makes a stacking context.
     pub fn is_stacking_context(&self) -> bool {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
+            || self.clip_path != ClipPath::None
             || self.has_transform()
             || self.position == Position::Fixed
     }

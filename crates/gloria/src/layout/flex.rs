@@ -462,7 +462,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             }
         } else {
             match style.justify_content {
-                JustifyContent::FlexStart => {}
+                JustifyContent::FlexStart | JustifyContent::Normal | JustifyContent::Stretch => {}
                 JustifyContent::FlexEnd => pos = free,
                 JustifyContent::Center => pos = free / 2.0,
                 JustifyContent::SpaceBetween => {

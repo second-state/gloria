@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Grid layout</title>
+<style>
+  body { margin: 0; font: 14px/1.4 sans-serif; color: #1f2933; background: #eef1f4; }
+  .page {
+    display: grid;
+    grid-template-columns: 110px 1fr;
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas: "head head" "side main" "foot foot";
+    gap: 8px;
+    min-height: 800px;
+    padding: 8px;
+    box-sizing: border-box;
+  }
+  header { grid-area: head; background: #14324a; color: #fff; padding: 10px 14px; font-weight: bold; }
+  nav { grid-area: side; background: #fff; padding: 10px; }
+  nav a { display: block; color: #2463eb; padding: 3px 0; }
+  main { grid-area: main; background: #fff; padding: 10px; }
+  footer { grid-area: foot; background: #d9dee4; padding: 8px 14px; font-size: 12px; }
+  h2 { font-size: 15px; margin: 12px 0 6px; }
+  h2:first-child { margin-top: 0; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 8px; }
+  .card { background: #dbeafe; border: 1px solid #93c5fd; padding: 8px; border-radius: 4px; }
+  .card.wide { grid-column: span 2; background: #fde68a; border-color: #f59e0b; }
+  .form { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; align-items: center; }
+  .form input { font: inherit; padding: 3px; }
+  .form button { grid-column: 2; justify-self: start; }
+  .mosaic { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 36px; gap: 4px; grid-auto-flow: dense; }
+  .mosaic div { background: #a7f3d0; display: grid; place-items: center; }
+  .mosaic .big { grid-column: span 2; grid-row: span 2; background: #34d399; }
+  .mosaic .tall { grid-row: span 2; background: #6ee7b7; }
+  .mosaic .last { grid-column: -2; background: #f87171; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>Grid layout</header>
+  <nav><a href="#">Cards</a><a href="#">Form</a><a href="#">Mosaic</a></nav>
+  <main>
+    <h2>Cards (auto-fill)</h2>
+    <div class="cards">
+      <div class="card">One</div><div class="card wide">Two is wide</div><div class="card">Three</div>
+      <div class="card">Four</div><div class="card">Five</div>
+    </div>
+    <h2>Form (max-content and 1fr)</h2>
+    <div class="form">
+      <label>Name</label><input value="Li">
+      <label>Network name</label><input value="guest">
+      <button>Connect</button>
+    </div>
+    <h2>Mosaic (spans, dense)</h2>
+    <div class="mosaic">
+      <div class="big">A</div><div>B</div><div class="tall">C</div><div>D</div><div class="big">E</div>
+      <div>F</div><div>G</div><div class="last">H</div>
+    </div>
+  </main>
+  <footer>The footer is in the last row.</footer>
+</div>
+</body>
+</html>

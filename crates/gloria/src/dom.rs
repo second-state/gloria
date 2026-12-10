@@ -87,6 +87,19 @@ pub struct Attr {
 pub enum Pseudo {
     Before,
     After,
+    /// The marker of a list item.
+    Marker,
+    /// The placeholder text of a text control.
+    Placeholder,
+    /// The selected text of a text control.
+    Selection,
+    FirstLetter,
+    /// `::-webkit-scrollbar`: a page hides the scroll bars of a box with it.
+    Scrollbar,
+}
+
+impl Pseudo {
+    pub const COUNT: usize = 7;
 }
 
 #[derive(Debug)]
@@ -170,7 +183,44 @@ pub struct DocumentData {
     pub parser_nodes: Vec<NodeId>,
     /// The nodes that Rust code of the page holds during a call into the engine. They are roots.
     pub pinned: Vec<NodeId>,
+    /// The changes since the last `take_changes`. `None` means: all of the document can be different.
+    /// The nodes of the changes are roots.
+    changes: Option<Vec<Change>>,
 }
+
+/// One change of the document. The page reads the changes to find the elements that need new styles
+/// (`crate::css::invalidate`).
+#[derive(Clone, Debug)]
+pub(crate) enum Change {
+    /// An attribute changed. `old` is its value before the change.
+    Attr { node: NodeId, name: LocalName, old: Option<String> },
+    /// The state of an element changed. `old` is the state before the change.
+    State { node: NodeId, old: ElementState },
+    /// `child` is a new child of `parent`.
+    Insert { parent: NodeId, child: NodeId },
+    /// `parent` lost a child. `element` is true if the child was an element.
+    Remove { parent: NodeId, element: bool },
+    /// The text of a text node changed.
+    Text(NodeId),
+    /// The value or the selectedness of a form control changed.
+    Value(NodeId),
+    /// The descendants of an element need new styles: its effects changed a property that they inherit
+    /// (`request_restyle`).
+    Restyle(NodeId),
+}
+
+impl Change {
+    fn nodes(&self) -> [Option<NodeId>; 2] {
+        match *self {
+            Change::Attr { node, .. } | Change::State { node, .. } | Change::Text(node) | Change::Value(node) | Change::Restyle(node) => [Some(node), None],
+            Change::Insert { parent, child } => [Some(parent), Some(child)],
+            Change::Remove { parent, .. } => [Some(parent), None],
+        }
+    }
+}
+
+/// The largest number of changes that the document keeps. With more changes, all of the document can be different.
+const MAX_CHANGES: usize = 512;
 
 enum NodeData {
     Document(Box<DocumentData>),
@@ -229,7 +279,7 @@ pub struct Node {
     document: Option<NodeId>,
     data: NodeData,
     style: Option<Rc<ComputedStyle>>,
-    pseudo_styles: [Option<Rc<ComputedStyle>>; 2],
+    pseudo_styles: [Option<Rc<ComputedStyle>>; Pseudo::COUNT],
     layout_rect: Option<Rect>,
     js: Option<Box<JsData>>,
     live: Rc<Cell<usize>>,
@@ -247,6 +297,9 @@ impl HostObject for Node {
                     tracer.mark(n.value());
                 }
                 for n in d.parser_nodes.iter().chain(&d.pinned) {
+                    tracer.mark(n.value());
+                }
+                for n in d.changes.iter().flatten().flat_map(Change::nodes).flatten() {
                     tracer.mark(n.value());
                 }
             }
@@ -317,6 +370,7 @@ impl DocumentData {
             current_script: None,
             parser_nodes: Vec::new(),
             pinned: Vec::new(),
+            changes: None,
         }
     }
 }
@@ -373,7 +427,7 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
         document,
         data,
         style: None,
-        pseudo_styles: [None, None],
+        pseudo_styles: Default::default(),
         layout_rect: None,
         js: None,
         live,
@@ -391,8 +445,55 @@ fn node_mut(vm: &mut Vm, n: NodeId) -> &mut Node {
     vm.host_data_mut::<Node>(n.value()).expect("the handle refers to a node")
 }
 
+fn changes_mut(vm: &mut Vm) -> &mut Option<Vec<Change>> {
+    let document = state(vm).document;
+    match &mut node_mut(vm, document).data {
+        NodeData::Document(d) => &mut d.changes,
+        _ => unreachable!("the document handle refers to a document"),
+    }
+}
+
+/// Records a change of an unknown kind.
 fn touch(vm: &mut Vm) {
     state_mut(vm).version += 1;
+    *changes_mut(vm) = None;
+}
+
+/// Records a change.
+fn note(vm: &mut Vm, change: Change) {
+    state_mut(vm).version += 1;
+    push_change(vm, change);
+}
+
+fn push_change(vm: &mut Vm, change: Change) {
+    // The page lays out only the document that it shows. A change in another document is not recorded: the list
+    // would keep the nodes of that document alive until the next layout.
+    let shown = state(vm).document;
+    if let [Some(n), _] = change.nodes() {
+        if n != shown && node(vm, n).document != Some(shown) {
+            return;
+        }
+    }
+    let changes = changes_mut(vm);
+    match changes {
+        Some(list) if list.len() < MAX_CHANGES => list.push(change),
+        _ => *changes = None,
+    }
+}
+
+/// Asks for new styles for an element and its descendants. This is not a change of the tree: the version stays.
+pub(crate) fn request_restyle(vm: &mut Vm, node: NodeId) {
+    push_change(vm, Change::Restyle(node));
+}
+
+/// Takes the changes since the last call. `None` means: all of the document can be different.
+pub(crate) fn take_changes(vm: &mut Vm) -> Option<Vec<Change>> {
+    changes_mut(vm).replace(Vec::new())
+}
+
+/// True if the next `take_changes` gives `None`.
+pub(crate) fn changes_unknown(vm: &Vm) -> bool {
+    vm.document_data().changes.is_none()
 }
 
 /// The listeners and the slots of an event target: a node or a `Target`.
@@ -788,7 +889,7 @@ pub trait DomTree {
         if let Some(e) = self.element_mut(n) {
             if e.value.as_deref() != Some(value) {
                 e.value = Some(value.to_string());
-                touch(self.vm_mut());
+                note(self.vm_mut(), Change::Value(n));
             }
         }
     }
@@ -804,7 +905,7 @@ pub trait DomTree {
             let dirty = std::mem::take(&mut e.checked_dirty);
             if e.value.take().is_some() | e.selected.take().is_some() | dirty {
                 e.refresh();
-                touch(self.vm_mut());
+                note(self.vm_mut(), Change::Value(n));
             }
         }
     }
@@ -837,7 +938,7 @@ pub trait DomTree {
         if self.option_selected(n) != on {
             if let Some(e) = self.element_mut(n) {
                 e.selected = Some(on);
-                touch(self.vm_mut());
+                note(self.vm_mut(), Change::Value(n));
             }
         }
     }
@@ -1048,7 +1149,7 @@ pub trait DomTree {
         if let NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } = &mut node_mut(self.vm_mut(), n).data {
             t.clear();
             t.push_str(text);
-            touch(self.vm_mut());
+            note(self.vm_mut(), Change::Text(n));
         }
     }
 
@@ -1056,7 +1157,7 @@ pub trait DomTree {
     fn append_text(&mut self, n: NodeId, text: &str) {
         if let NodeData::Text(t) = &mut node_mut(self.vm_mut(), n).data {
             t.push_str(text);
-            touch(self.vm_mut());
+            note(self.vm_mut(), Change::Text(n));
         }
     }
 
@@ -1091,7 +1192,7 @@ pub trait DomTree {
             Some(b) => node_mut(vm, b).prev = Some(child),
             None => node_mut(vm, parent).last_child = Some(child),
         }
-        touch(vm);
+        note(vm, Change::Insert { parent, child });
     }
 
     /// Gives a node and its descendants the owner document `doc`. The content of a `template` element goes to
@@ -1133,28 +1234,33 @@ pub trait DomTree {
         node.parent = None;
         node.prev = None;
         node.next = None;
-        touch(vm);
+        let element = matches!(node.data, NodeData::Element(_));
+        note(vm, Change::Remove { parent, element });
     }
 
     fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
-            match e.attrs.iter_mut().find(|a| a.name.ns.is_empty() && &*a.name.local == name) {
-                Some(a) => a.value = value.to_string(),
-                None => e.attrs.push(Attr { name: QualName::new(None, html5ever::ns!(), LocalName::from(name)), value: value.to_string() }),
-            }
+            let local = LocalName::from(name);
+            let old = match e.attrs.iter_mut().find(|a| a.name.ns.is_empty() && a.name.local == local) {
+                Some(a) => Some(std::mem::replace(&mut a.value, value.to_string())),
+                None => {
+                    e.attrs.push(Attr { name: QualName::new(None, html5ever::ns!(), local.clone()), value: value.to_string() });
+                    None
+                }
+            };
             e.refresh();
-            touch(self.vm_mut());
+            note(self.vm_mut(), Change::Attr { node: n, name: local, old });
         }
     }
 
     /// Removes an attribute. Returns true if the element had the attribute.
     fn remove_attr(&mut self, n: NodeId, name: &str) -> bool {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
-            let before = e.attrs.len();
-            e.attrs.retain(|a| !(a.name.ns.is_empty() && &*a.name.local == name));
-            if e.attrs.len() != before {
+            if let Some(at) = e.attrs.iter().position(|a| a.name.ns.is_empty() && &*a.name.local == name) {
+                let old = e.attrs.remove(at);
+                e.attrs.retain(|a| !(a.name.ns.is_empty() && &*a.name.local == name));
                 e.refresh();
-                touch(self.vm_mut());
+                note(self.vm_mut(), Change::Attr { node: n, name: old.name.local, old: Some(old.value) });
                 return true;
             }
         }
@@ -1183,7 +1289,7 @@ pub trait DomTree {
                 e.state.0 &= !state.0;
             }
             if old != e.state {
-                touch(self.vm_mut());
+                note(self.vm_mut(), Change::State { node: n, old });
                 state_mut(self.vm_mut()).state_changes += 1;
             }
         }

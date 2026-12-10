@@ -189,7 +189,20 @@
     constructor(type, init) { super(type, init); this.#d = fill(init, errorF); }
     static { props(this, errorF, (o) => o.#d); }
   }
-  const eventClasses = { Event, CustomEvent, UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, SubmitEvent, ErrorEvent };
+  const transitionF = { propertyName: '', elapsedTime: 0, pseudoElement: '' };
+  class TransitionEvent extends Event {
+    #d;
+    constructor(type, init) { super(type, init); this.#d = fill(init, transitionF); }
+    static { props(this, transitionF, (o) => o.#d); }
+  }
+  const animationF = { animationName: '', elapsedTime: 0, pseudoElement: '' };
+  class AnimationEvent extends Event {
+    #d;
+    constructor(type, init) { super(type, init); this.#d = fill(init, animationF); }
+    static { props(this, animationF, (o) => o.#d); }
+  }
+  const eventClasses = { Event, CustomEvent, UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, SubmitEvent, ErrorEvent,
+    TransitionEvent, AnimationEvent };
   for (const name of Object.keys(eventClasses)) {
     if (name !== 'Event') {
       Object.defineProperty(eventClasses[name].prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -255,7 +268,8 @@
 
   const elementHandlers = ['abort', 'beforeinput', 'blur', 'change', 'click', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
-    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'reset', 'resize', 'scroll', 'select', 'submit', 'toggle', 'wheel'];
+    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'reset', 'resize', 'scroll', 'select', 'submit', 'toggle', 'wheel',
+    'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
   const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
     'pagehide', 'message', 'online', 'offline', 'storage'];
   const handlerAccessor = (target, kind, forward) => Object.defineProperty(target, 'on' + kind, {
@@ -636,7 +650,8 @@
     noValidate: 'bool', autocomplete: ['enum', 'autocomplete', ['on', 'off'], 'on'],
   });
   reflect('HTMLIFrameElement', { src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
-  reflect('HTMLImageElement', { src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: 'str', useMap: 'str', isMap: 'bool', crossOrigin: 'str' });
+  reflect('HTMLImageElement', { src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
+    decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'str' });
   reflect('HTMLInputElement', {
     type: ['enum', 'type', inputTypes, 'text'], name: 'str', defaultValue: ['str', 'value'], defaultChecked: ['bool', 'checked'], disabled: 'bool',
     readOnly: 'bool', required: 'bool', placeholder: 'str', maxLength: ['int', 'maxlength', -1], minLength: ['int', 'minlength', -1], min: 'str',
@@ -876,6 +891,8 @@
   });
   Object.defineProperty(P('HTMLFormElement'), Symbol.iterator, { value() { return items(this.elements); }, writable: true, configurable: true });
   const imageSrc = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'src');
+  const imageSrcset = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'srcset');
+  const imageSizes = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'sizes');
   mix(P('HTMLImageElement'), {
     get width() { const n = parseInt($.attr(this, 'width') ?? '', 10); return Number.isNaN(n) ? Math.round($.rect(this)[2]) : n; },
     set width(v) { $.setAttr(this, 'width', String(Math.trunc(Number(v)) || 0)); },
@@ -888,6 +905,10 @@
     get src() { return imageSrc.get.call(this); },
     // The page starts the load when the attribute changes (`attribute_changed` in `node.rs`).
     set src(v) { imageSrc.set.call(this, v); },
+    get srcset() { return imageSrcset.get.call(this); },
+    set srcset(v) { imageSrcset.set.call(this, v); },
+    get sizes() { return imageSizes.get.call(this); },
+    set sizes(v) { imageSizes.set.call(this, v); },
     decode() {
       return new Promise((resolve, reject) => {
         const check = () => {
@@ -902,7 +923,7 @@
         this.addEventListener('error', done);
       });
     },
-    get currentSrc() { return this.src; },
+    get currentSrc() { return $.image('info', this)[3]; },
   });
   mix(P('HTMLScriptElement'), {
     get text() { return this.textContent; },

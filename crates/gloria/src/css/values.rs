@@ -7,25 +7,43 @@ use cssparser::{Parser, Token};
 pub type PR<T> = Result<T, ()>;
 
 /// A computed length with a percentage part: `px + percent * base`. `percent` is a fraction (50% is 0.5).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// `lo` and `hi` are limits in pixels. They hold a `min()`, a `max()`, or a `clamp()` that compares a percentage
+/// with lengths: `min(100%, 600px)` is 100% with `hi` 600.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LP {
     pub px: f32,
     pub percent: f32,
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl Default for LP {
+    fn default() -> LP {
+        LP::ZERO
+    }
 }
 
 impl LP {
-    pub const ZERO: LP = LP {
-        px: 0.0,
-        percent: 0.0,
-    };
+    pub const ZERO: LP = LP::new(0.0, 0.0);
+    pub const fn new(px: f32, percent: f32) -> LP {
+        LP { px, percent, lo: f32::NEG_INFINITY, hi: f32::INFINITY }
+    }
     pub const fn px(px: f32) -> LP {
-        LP { px, percent: 0.0 }
+        LP::new(px, 0.0)
     }
     pub const fn percent(percent: f32) -> LP {
-        LP { px: 0.0, percent }
+        LP::new(0.0, percent)
     }
     pub fn resolve(&self, base: f32) -> f32 {
-        self.px + self.percent * base
+        (self.px + self.percent * base).min(self.hi).max(self.lo)
+    }
+    /// The same length with other limits. A length without a percentage has no limits: it is one number.
+    fn limited(self, lo: f32, hi: f32) -> LP {
+        if self.percent == 0.0 {
+            LP::px(self.px.min(hi).max(lo))
+        } else {
+            LP { lo, hi, ..self }
+        }
     }
     pub fn has_percent(&self) -> bool {
         self.percent != 0.0
@@ -146,9 +164,12 @@ impl Calc {
                 (N(a), N(b)) => N(a + b),
                 (a, b) => {
                     let (a, b) = (lp(a), lp(b));
-                    L(LP {
-                        px: a.px + b.px,
-                        percent: a.percent + b.percent,
+                    // The limits of the two parts are not kept, but for a limited value plus a length.
+                    let sum = LP::new(a.px + b.px, a.percent + b.percent);
+                    L(match (a.percent == 0.0, b.percent == 0.0) {
+                        (false, true) => sum.limited(a.lo + b.px, a.hi + b.px),
+                        (true, false) => sum.limited(b.lo + a.px, b.hi + a.px),
+                        _ => sum,
                     })
                 }
             },
@@ -156,45 +177,62 @@ impl Calc {
                 (N(a), N(b)) => N(a - b),
                 (a, b) => {
                     let (a, b) = (lp(a), lp(b));
-                    L(LP {
-                        px: a.px - b.px,
-                        percent: a.percent - b.percent,
-                    })
+                    let diff = LP::new(a.px - b.px, a.percent - b.percent);
+                    L(if b.percent == 0.0 { diff.limited(a.lo - b.px, a.hi - b.px) } else { diff })
                 }
             },
             Calc::Mul(a, b) => match (a.eval(ctx), b.eval(ctx)) {
                 (N(a), N(b)) => N(a * b),
-                (L(l), N(n)) | (N(n), L(l)) => L(LP {
-                    px: l.px * n,
-                    percent: l.percent * n,
-                }),
+                (L(l), N(n)) | (N(n), L(l)) => {
+                    let v = LP::new(l.px * n, l.percent * n);
+                    L(if n > 0.0 { v.limited(l.lo * n, l.hi * n) } else { v })
+                }
                 (L(a), L(_)) => L(a),
             },
             Calc::Div(a, b) => match (a.eval(ctx), b.eval(ctx)) {
                 (N(a), N(b)) => N(a / b),
-                (L(l), N(n)) if n != 0.0 => L(LP {
-                    px: l.px / n,
-                    percent: l.percent / n,
-                }),
+                (L(l), N(n)) if n != 0.0 => {
+                    let v = LP::new(l.px / n, l.percent / n);
+                    L(if n > 0.0 { v.limited(l.lo / n, l.hi / n) } else { v })
+                }
                 (a, _) => a,
             },
-            // `min`, `max`, and `clamp` compare the pixel parts. A percentage in them is compared as zero:
-            // the base is not known at this time.
-            Calc::Min(v) => pick(v.iter().map(|c| c.eval(ctx)), |a, b| a < b),
-            Calc::Max(v) => pick(v.iter().map(|c| c.eval(ctx)), |a, b| a > b),
+            Calc::Min(v) => pick(v.iter().map(|c| c.eval(ctx)).collect(), true),
+            Calc::Max(v) => pick(v.iter().map(|c| c.eval(ctx)).collect(), false),
             Calc::Clamp(lo, val, hi) => {
-                let upper = pick([val.eval(ctx), hi.eval(ctx)].into_iter(), |a, b| a < b);
-                pick([lo.eval(ctx), upper].into_iter(), |a, b| a > b)
+                let upper = pick(vec![val.eval(ctx), hi.eval(ctx)], true);
+                pick(vec![lo.eval(ctx), upper], false)
             }
         }
     }
 }
 
-fn pick(values: impl Iterator<Item = CalcValue>, better: impl Fn(f32, f32) -> bool) -> CalcValue {
+/// The least or the largest of the values of `min()` or `max()`.
+/// One value can have a percentage: the lengths become its limits, and the layout compares them when it knows the
+/// base. With two percentages or more, the function compares only the pixel parts.
+fn pick(values: Vec<CalcValue>, least: bool) -> CalcValue {
+    let better = |a: f32, b: f32| if least { a < b } else { a > b };
     let key = |v: &CalcValue| match v {
         CalcValue::Num(n) => *n,
         CalcValue::Len(l) => l.px,
     };
+    let percent = |v: &CalcValue| matches!(v, CalcValue::Len(l) if l.percent != 0.0);
+    if values.iter().filter(|v| percent(v)).count() == 1 {
+        let mut limit: Option<f32> = None;
+        let mut with_percent = LP::ZERO;
+        for v in &values {
+            match v {
+                CalcValue::Len(l) if l.percent != 0.0 => with_percent = *l,
+                v => limit = Some(limit.map_or(key(v), |m| if better(key(v), m) { key(v) } else { m })),
+            }
+        }
+        let l = with_percent;
+        return CalcValue::Len(match limit {
+            Some(m) if least => l.limited(l.lo.min(m), l.hi.min(m)),
+            Some(m) => l.limited(l.lo.max(m), l.hi),
+            None => l,
+        });
+    }
     let mut best: Option<CalcValue> = None;
     for v in values {
         if best.as_ref().is_none_or(|b| better(key(&v), key(b))) {

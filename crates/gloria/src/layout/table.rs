@@ -335,6 +335,7 @@ fn part(style: &Rc<ComputedStyle>, node: Option<crate::dom::NodeId>, rect: Rect,
             first_baseline: None,
             last_baseline: None,
             overflow: Rect::default(),
+            sticky: Default::default(),
             role,
         },
     )

@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<title>grid-align</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.g{display:grid;width:300px;margin-bottom:5px}
+</style>
+<div class=g id=items style="height:100px;grid-template-columns:100px 100px 100px;grid-template-rows:50px 50px;justify-items:center;align-items:end"><div id=a style="width:20px;height:10px"></div><div id=b style="justify-self:end;align-self:start;width:20px;height:10px"></div><div id=c style="justify-self:stretch;align-self:stretch"></div><div id=d style="margin:auto;width:20px;height:10px"></div><div id=e>ee</div></div>
+<div class=g id=content style="height:100px;grid-template-columns:50px 50px;grid-template-rows:20px 20px;justify-content:space-between;align-content:center"><div id=c1></div><div id=c2></div><div id=c3></div><div id=c4></div></div>
+<div class=g id=evenly style="height:100px;grid-template-columns:50px 50px;grid-template-rows:20px 20px;gap:10px;place-content:end space-evenly"><div id=v1></div><div id=v2></div><div id=v3></div><div id=v4></div></div>
+<div class=g id=stretch style="height:100px;grid-template-columns:auto auto"><div id=s1>aa</div><div id=s2>bbbb</div></div>
+<div class=g id=abs style="position:relative;grid-template-columns:100px 100px 100px;grid-template-rows:30px 30px;padding:5px"><div id=p1 style="position:absolute;grid-column:2 / 4;grid-row:2;top:0;left:0;right:0;bottom:0"></div><div id=p2 style="position:absolute;right:0;bottom:0;width:10px;height:10px"></div></div>
+<div class=g id=baseline style="grid-template-columns:100px 100px;align-items:baseline"><div id=l1 style="font-size:20px;line-height:24px">A</div><div id=l2>b</div></div>

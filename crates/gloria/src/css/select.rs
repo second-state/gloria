@@ -10,7 +10,7 @@ use selectors::context::{
     MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
 };
 use selectors::matching::ElementSelectorFlags;
-use selectors::parser::{ParseRelative, SelectorParseErrorKind};
+use selectors::parser::{AncestorHashes, ParseRelative, SelectorParseErrorKind};
 use selectors::{OpaqueElement, SelectorImpl, SelectorList};
 use std::fmt;
 
@@ -110,11 +110,16 @@ impl selectors::parser::NonTSPseudoClass for PseudoClass {
     }
 }
 
-/// A pseudo-element in a selector. Only `::before` and `::after` make boxes. The others parse and match nothing.
+/// A pseudo-element in a selector. `Other` is a pseudo-element that parses and matches nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PseudoElement {
     Before,
     After,
+    Marker,
+    Placeholder,
+    Selection,
+    FirstLetter,
+    Scrollbar,
     Other,
 }
 
@@ -201,13 +206,12 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
         Ok(match name.to_ascii_lowercase().as_str() {
             "before" => PseudoElement::Before,
             "after" => PseudoElement::After,
-            "first-line"
-            | "first-letter"
-            | "placeholder"
-            | "selection"
-            | "marker"
-            | "backdrop"
-            | "file-selector-button" => PseudoElement::Other,
+            "marker" => PseudoElement::Marker,
+            "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" => PseudoElement::Placeholder,
+            "selection" | "-moz-selection" => PseudoElement::Selection,
+            "first-letter" => PseudoElement::FirstLetter,
+            "-webkit-scrollbar" => PseudoElement::Scrollbar,
+            "first-line" | "backdrop" | "file-selector-button" => PseudoElement::Other,
             n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
                 PseudoElement::Other
             }
@@ -408,7 +412,12 @@ impl<'a> selectors::Element for El<'a> {
     }
     fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {}
     fn is_link(&self) -> bool {
-        self.name_is(&["a", "area", "link"]) && self.dom.has_attr(self.id, "href")
+        // The matching code asks this question for each element on the way to an ancestor: the answer must be fast.
+        self.dom.element(self.id).is_some_and(|e| {
+            e.name.ns == html5ever::ns!(html)
+                && matches!(e.name.local, html5ever::local_name!("a") | html5ever::local_name!("area") | html5ever::local_name!("link"))
+                && e.attr("href").is_some()
+        })
     }
     fn is_html_slot_element(&self) -> bool {
         false
@@ -450,9 +459,33 @@ impl<'a> selectors::Element for El<'a> {
     }
 }
 
+/// The style slot of a pseudo-element.
+pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
+    Some(match p {
+        PseudoElement::Before => Pseudo::Before,
+        PseudoElement::After => Pseudo::After,
+        PseudoElement::Marker => Pseudo::Marker,
+        PseudoElement::Placeholder => Pseudo::Placeholder,
+        PseudoElement::Selection => Pseudo::Selection,
+        PseudoElement::FirstLetter => Pseudo::FirstLetter,
+        PseudoElement::Scrollbar => Pseudo::Scrollbar,
+        PseudoElement::Other => return None,
+    })
+}
+
 /// The state that one matching run keeps.
 pub struct Matcher {
     caches: SelectorCaches,
+    /// The names, the ids, and the classes of the ancestors of the element that the cascade matches now.
+    /// `matches_fast` uses it to reject a selector that needs an ancestor that the element does not have.
+    ancestors: BloomFilter,
+    /// The number of ancestors in the filter.
+    depth: usize,
+}
+
+/// The hashes of the ancestors that a selector needs (`Matcher::matches_fast`).
+pub(crate) fn ancestor_hashes(selector: &selectors::parser::Selector<Impl>) -> AncestorHashes {
+    AncestorHashes::new(selector, selectors::context::QuirksMode::NoQuirks)
 }
 
 impl Default for Matcher {
@@ -465,7 +498,59 @@ impl Matcher {
     pub fn new() -> Matcher {
         Matcher {
             caches: SelectorCaches::default(),
+            ancestors: BloomFilter::new(),
+            depth: 0,
         }
+    }
+
+    /// Calls `f` with each hash of an element that a selector can ask an ancestor for.
+    fn element_hashes(dom: &Dom, node: NodeId, f: &mut dyn FnMut(u32)) {
+        let Some(e) = dom.element(node) else { return };
+        f(e.name.local.precomputed_hash());
+        f(e.name.ns.precomputed_hash());
+        for name in e.id().into_iter().chain(e.classes().iter().map(String::as_str)) {
+            f(LocalName::from(name).precomputed_hash());
+        }
+    }
+
+    /// Tells the matcher that the cascade goes to the children of an element.
+    pub(crate) fn enter(&mut self, dom: &Dom, node: NodeId) {
+        Self::element_hashes(dom, node, &mut |h| self.ancestors.insert_hash(h));
+        self.depth += 1;
+    }
+
+    /// Tells the matcher that the cascade leaves the children of an element. The element did not change after `enter`.
+    pub(crate) fn leave(&mut self, dom: &Dom, node: NodeId) {
+        Self::element_hashes(dom, node, &mut |h| self.ancestors.remove_hash(h));
+        self.depth -= 1;
+    }
+
+    /// Makes the ancestors of `node` the ancestors of the matcher.
+    pub(crate) fn set_ancestors(&mut self, dom: &Dom, node: NodeId) {
+        if self.depth > 0 {
+            self.ancestors.clear();
+            self.depth = 0;
+        }
+        let mut cur = dom.parent_element(node);
+        while let Some(n) = cur {
+            self.enter(dom, n);
+            cur = dom.parent_element(n);
+        }
+    }
+
+    /// The same as `matches`, for the cascade: `enter` and `leave` gave the matcher the ancestors of `node`, and
+    /// `hashes` comes from `ancestor_hashes`. In quirks mode the function does not use the hashes, because
+    /// classes and ids match without case.
+    pub(crate) fn matches_fast(
+        &mut self,
+        selector: &selectors::parser::Selector<Impl>,
+        hashes: &AncestorHashes,
+        dom: &Dom,
+        node: NodeId,
+        pseudo: Option<Pseudo>,
+    ) -> bool {
+        let hashes = (dom.quirks_mode() != QuirksMode::Quirks).then_some(hashes);
+        self.matches_with(selector, hashes, dom, node, pseudo)
     }
 
     /// True if the selector matches the element. A selector with a pseudo-element matches only when `pseudo`
@@ -477,11 +562,23 @@ impl Matcher {
         node: NodeId,
         pseudo: Option<Pseudo>,
     ) -> bool {
+        self.matches_with(selector, None, dom, node, pseudo)
+    }
+
+    fn matches_with(
+        &mut self,
+        selector: &selectors::parser::Selector<Impl>,
+        hashes: Option<&AncestorHashes>,
+        dom: &Dom,
+        node: NodeId,
+        pseudo: Option<Pseudo>,
+    ) -> bool {
         let wanted = match selector.pseudo_element() {
             None => None,
-            Some(PseudoElement::Before) => Some(Pseudo::Before),
-            Some(PseudoElement::After) => Some(Pseudo::After),
-            Some(PseudoElement::Other) => return false,
+            Some(p) => match pseudo_slot(*p) {
+                Some(slot) => Some(slot),
+                None => return false,
+            },
         };
         if wanted != pseudo {
             return false;
@@ -498,7 +595,7 @@ impl Matcher {
         };
         let mut context = MatchingContext::new(
             mode,
-            None,
+            hashes.map(|_| &self.ancestors),
             &mut self.caches,
             quirks,
             NeedsSelectorFlags::No,
@@ -507,7 +604,7 @@ impl Matcher {
         selectors::matching::matches_selector(
             selector,
             0,
-            None,
+            hashes,
             &El { dom, id: node },
             &mut context,
         )

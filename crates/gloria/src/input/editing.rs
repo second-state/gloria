@@ -4,7 +4,7 @@
 use super::edit::{self, Buffer};
 use super::text::{self, TextLayout, TextPaint, TextSource};
 use super::{text_control_kind, BoxGeom, Composition, Drag, TextInputKind};
-use crate::dom::{DomTree, NodeId};
+use crate::dom::{DomTree, NodeId, Pseudo};
 use crate::forms;
 use crate::geom::{Point, Rect};
 use crate::page::{Key, Modifiers, Page};
@@ -394,12 +394,16 @@ impl Page {
                 if let Some(placeholder) = self.dom.attr(n, "placeholder").filter(|p| !p.is_empty()) {
                     let source = TextSource { value: placeholder, mask: false, multiline: kind == TextInputKind::Multiline, preedit: None };
                     let host = self.c.hosts.text.as_mut();
-                    let layout = TextLayout::new(host, &style, &source, content.width, content.height);
+                    // The style of `::placeholder` gives the color and the font of the placeholder.
+                    let own = self.dom.pseudo_style(n, Pseudo::Placeholder).cloned();
+                    let layout = TextLayout::new(host, own.as_ref().unwrap_or(&style), &source, content.width, content.height);
                     let paint = TextPaint {
-                        color: text::PLACEHOLDER,
+                        color: own.as_ref().map_or(text::PLACEHOLDER, |s| s.color),
                         selection: None,
                         caret: None,
                         focused: false,
+                        selection_background: None,
+                        selection_color: None,
                         scroll: Point::default(),
                         width: content.width,
                         height: content.height,
@@ -423,7 +427,10 @@ impl Page {
             let (start, end) = (anchor.min(focus).min(value.len()), anchor.max(focus).min(value.len()));
             let has_selection = start != end && !composing;
             let editable = !self.dom.has_attr(n, "readonly") && !forms::is_disabled(&self.dom, n);
+            let selection = self.dom.pseudo_style(n, Pseudo::Selection);
             let paint = TextPaint {
+                selection_background: selection.map(|s| s.background_color.resolve(s.color)).filter(|c| !c.is_transparent()),
+                selection_color: selection.map(|s| s.color).filter(|c| *c != style.color),
                 color: style.color,
                 // A control without the focus keeps its selection and does not show it, as other browsers do.
                 selection: (has_selection && focused).then(|| (layout.to_display(start), layout.to_display(end))),

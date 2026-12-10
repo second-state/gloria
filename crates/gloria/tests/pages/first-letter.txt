@@ -1,0 +1,32 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x69
+    block <body> 0,0 400x69
+      block <p#p> 0,0 400x15
+        line 0,0 400x15
+          inline <anon> 0,-4 20x20
+            text "\"H" 0,-4 20x20
+          text "ello" 20,4 20x10
+      block <p#q> 0,15 400x12
+        block <anon> 0,15 12x24
+          line 0,15 12x24
+            text "D" 0,15 12x24
+        line 0,15 400x12
+          text "rop cap" 12,16 35x10
+      block <p#r> 0,27 400x15
+        line 0,27 400x15
+          inline <b> 12,31 25x10
+            inline <anon> 12,23 10x20
+              text "b" 12,23 10x20
+            text "old" 22,31 15x10
+          text " x" 37,31 10x10
+      block <p#s> 0,42 400x12
+        line 0,42 400x12
+          replaced <img> 0,46 5x5
+          text "img" 5,43 15x10
+      block <ul> 0,54 400x15
+        block <li#l> 40,54 360x15
+          marker <anon> 30.5,61.5 4x4
+          line 40,54 360x15
+            inline <anon> 40,50 10x20
+              text "i" 40,50 10x20
+            text "tem" 50,58 15x10

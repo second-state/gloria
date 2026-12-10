@@ -4,6 +4,9 @@
 #![allow(clippy::result_unit_err)]
 
 pub mod cascade;
+pub mod counter;
+pub mod grid;
+pub(crate) mod invalidate;
 pub mod properties;
 pub mod select;
 pub mod sheet;

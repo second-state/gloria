@@ -5,22 +5,23 @@
 //! layout, the timers, and the console log. The page holds it (`Page::c`). While a script runs, it is in the host
 //! state of the VM, so that a native function can reach it. Each document gets a new engine.
 
-use crate::css::cascade::{Origin, Stylist};
+use crate::css::cascade::{Origin, RuleSet};
+use crate::css::invalidate;
 use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
-use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, QuirksMode, ReadyState};
+use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Point, Rect, Size};
 use crate::host::{Clock, Entropy, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
 use crate::html::{DocumentParser, ParseStep};
 use crate::input::InputState;
 use crate::js;
 use crate::layout::fragment::{self, Fragment};
-use crate::layout::tree::{self, ImageInfo, Resources};
+use crate::layout::tree::{self, ElementImage, ImageInfo, Resources};
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::Url;
 use crate::paint::build::{build, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
-use crate::style::{BgImage, Cursor, PointerEvents, Position};
+use crate::style::Cursor;
 use gloria_js::heap::WEC;
 use gloria_js::{Engine, EngineError, Handle, JsResult, Value, Vm};
 use std::cell::{Cell, RefCell};
@@ -433,17 +434,29 @@ pub(crate) struct Core {
     pub(crate) images: Vec<Image>,
     image_urls: HashMap<String, ImageState>,
     pub(crate) fragment: Option<Fragment>,
+    /// The styles of the fragments without an element (`tree::Derived`).
+    derived: Vec<tree::Derived>,
     pub(crate) list: DisplayList,
     pub(crate) content: Size,
+    /// True if the fragment tree has a box with `position: sticky`.
+    has_sticky: bool,
     pub(crate) scroll: Point,
     pub(crate) style_dirty: bool,
     pub(crate) layout_dirty: bool,
     pub(crate) paint_dirty: bool,
     pub(crate) dirty: bool,
-    /// The version of the tree that the style, the layout, and the fragment tree come from.
-    seen_version: Option<u64>,
+    /// The version of the tree that the fragment tree comes from.
     seen_tree: Option<u64>,
+    /// The rule set of the last cascade pass (`Core::rule_set`).
+    rules: Option<Rc<RuleSet>>,
+    quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
+    /// The transitions and the animations of the document (see `crate::animate`).
+    pub(crate) animator: crate::animate::Animator,
+    /// True if the user asked for less motion (`Page::set_reduced_motion`).
+    pub(crate) reduced_motion: bool,
+    /// True if the display list has the scroll bars.
+    pub(crate) scrollbars: bool,
     // Scripts.
     pub(crate) log: Vec<LogEntry>,
     pub(crate) timers: Vec<Timer>,
@@ -490,6 +503,8 @@ pub(crate) struct Core {
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
+    /// True after a change of the viewport: the `img` elements select their sources again.
+    reselect: bool,
     /// The errors of scripts of this task that no code handled: the message and the URL.
     pub(crate) script_errors: Vec<ScriptErrorInfo>,
     /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
@@ -501,6 +516,7 @@ pub(crate) struct Core {
 struct PageResources<'a> {
     base: &'a str,
     urls: &'a HashMap<String, ImageState>,
+    device: Device,
 }
 
 impl Resources for PageResources<'_> {
@@ -508,6 +524,15 @@ impl Resources for PageResources<'_> {
         match self.urls.get(&resolve(self.base, src)) {
             Some(ImageState::Ready(info)) => Some(*info),
             _ => None,
+        }
+    }
+
+    fn element_image(&self, dom: &Dom, node: NodeId) -> ElementImage {
+        let Some(choice) = crate::srcset::select(dom, node, &self.device) else { return ElementImage::None };
+        match self.urls.get(&resolve(self.base, &choice.url)) {
+            Some(ImageState::Ready(info)) => ElementImage::Ready(*info, choice.density),
+            Some(ImageState::Failed) => ElementImage::Broken,
+            _ => ElementImage::Loading,
         }
     }
 }
@@ -632,6 +657,8 @@ impl Core {
                     self.install_image(&load.url, &load.data);
                 } else {
                     self.image_urls.insert(load.url.clone(), ImageState::Failed);
+                    // The box of the element shows that the image is broken.
+                    self.layout_dirty = true;
                 }
                 let ready = matches!(self.image_urls.get(&load.url), Some(ImageState::Ready(_)));
                 self.image_done.push((load.url, ready));
@@ -661,14 +688,18 @@ impl Core {
         }
     }
 
-    /// `$.image('load', el)`: a script set the `src` of an image. The image loads also when it is not in the tree
-    /// (`new Image()`), and the element gets a `load` or an `error` event.
-    pub(crate) fn script_image(&mut self, node: NodeId, src: &str) {
+    /// The image source that an `img` element shows on this device: the URL, and the pixel density of the image.
+    /// The selection reads `src`, `srcset`, `sizes`, and the `source` elements of a `picture` (`crate::srcset`).
+    pub(crate) fn element_source(&self, dom: &Dom, node: NodeId) -> Option<(String, f32)> {
+        let choice = crate::srcset::select(dom, node, &self.device())?;
+        Some((resolve(&self.base_url, &choice.url), choice.density))
+    }
+
+    /// `$.image('load', el)`: a script set the `src` or the `srcset` of an image. The image loads also when it is
+    /// not in the tree (`new Image()`), and the element gets a `load` or an `error` event.
+    pub(crate) fn script_image(&mut self, dom: &Dom, node: NodeId) {
         self.image_waiters.retain(|(n, _)| *n != node);
-        if src.is_empty() {
-            return;
-        }
-        let target = resolve(&self.base_url, src);
+        let Some((target, _)) = self.element_source(dom, node) else { return };
         self.load_image(&target);
         match self.image_urls.get(&target) {
             Some(ImageState::Ready(_)) => self.resource_events.push((node, true)),
@@ -677,15 +708,15 @@ impl Core {
         }
     }
 
-    /// `$.image('info', el)`: `complete`, `naturalWidth`, and `naturalHeight` of an image with this `src`.
-    pub(crate) fn image_facts(&self, src: &str) -> (bool, u32, u32) {
-        if src.is_empty() {
-            return (true, 0, 0);
-        }
-        match self.image_urls.get(&resolve(&self.base_url, src)) {
-            Some(ImageState::Ready(info)) => (true, info.width, info.height),
-            Some(ImageState::Failed) => (true, 0, 0),
-            _ => (false, 0, 0),
+    /// `$.image('info', el)`: `complete`, `naturalWidth`, `naturalHeight`, and `currentSrc` of an `img` element.
+    /// The natural size is the size of the image in pixels divided by the pixel density of the source.
+    pub(crate) fn image_facts(&self, dom: &Dom, node: NodeId) -> (bool, u32, u32, String) {
+        let Some((target, density)) = self.element_source(dom, node) else { return (true, 0, 0, String::new()) };
+        let natural = |pixels: u32| (pixels as f32 / density).round() as u32;
+        match self.image_urls.get(&target) {
+            Some(ImageState::Ready(info)) => (true, natural(info.width), natural(info.height), target),
+            Some(ImageState::Failed) => (true, 0, 0, target),
+            _ => (false, 0, 0, target),
         }
     }
 
@@ -732,7 +763,12 @@ impl Core {
                 };
                 self.top_slots.push(slot);
                 self.doc_sheets.push(DocSheet { node: n, key, slot });
-            } else if dom.is_html(n, "img") || (dom.is_html(n, "input") && dom.attr(n, "type") == Some("image")) {
+            } else if dom.is_html(n, "img") {
+                // Only the source that the element shows on this device loads.
+                if let Some((target, _)) = self.element_source(dom, n) {
+                    self.load_image(&target);
+                }
+            } else if dom.is_html(n, "input") && dom.attr(n, "type") == Some("image") {
                 if let Some(src) = dom.attr(n, "src").filter(|s| !s.is_empty()) {
                     let target = resolve(&self.base_url, src);
                     self.load_image(&target);
@@ -744,50 +780,130 @@ impl Core {
         }
     }
 
+    /// The numbers that media queries read.
+    pub(crate) fn device(&self) -> Device {
+        Device {
+            width: self.viewport.width,
+            height: self.viewport.height,
+            device_pixel_ratio: self.viewport.device_pixel_ratio,
+            reduced_motion: self.reduced_motion,
+        }
+    }
+
+    /// True if the next `update_layout` computes the styles of all elements.
+    pub(crate) fn full_restyle_follows(&self, dom: &Dom) -> bool {
+        self.style_dirty || crate::dom::changes_unknown(dom)
+    }
+
+    /// The rule set of the style sheets of the page for the device of now. The page keeps it until a style sheet
+    /// or the device changes; then all elements need new styles.
+    fn rule_set(&mut self) -> Rc<RuleSet> {
+        let mut sheets = vec![(Origin::UserAgent, self.ua_sheet.clone())];
+        if self.quirks {
+            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone()));
+        }
+        let mut author = Vec::new();
+        for &slot in &self.top_slots {
+            self.flatten(slot, &mut author);
+        }
+        sheets.extend(author.into_iter().map(|s| (Origin::Author, s)));
+        let device = self.device();
+        match &self.rules {
+            Some(r) if r.is_for(&sheets, device) => r.clone(),
+            _ => {
+                self.style_dirty = true;
+                let rules = Rc::new(RuleSet::new(&sheets, device));
+                self.rules = Some(rules.clone());
+                rules
+            }
+        }
+    }
+
+    /// Puts the new styles of elements into the fragment tree, for styles that need no layout (`tree::patch_styles`).
+    /// If the fragment tree is not current or does not have a style, layout runs.
+    pub(crate) fn patch_styles(&mut self, pairs: &[tree::Patch]) {
+        if pairs.is_empty() {
+            return;
+        }
+        let patched = !self.layout_dirty && self.fragment.as_mut().is_some_and(|root| tree::patch_styles(root, &mut self.derived, pairs));
+        if patched {
+            self.paint_dirty = true;
+        } else {
+            self.layout_dirty = true;
+        }
+    }
+
     /// Makes the style and the layout current. A native function calls it before it reads a value of the layout.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
-        if self.seen_version != Some(dom.version()) {
-            self.seen_version = Some(dom.version());
-            self.seen_tree = Some(dom.tree_version());
+        self.seen_tree = Some(dom.tree_version());
+        // The changes of the document since the last call say which elements need new styles.
+        let changes = crate::dom::take_changes(dom);
+        // A new viewport can select other image sources.
+        let reselect = std::mem::take(&mut self.reselect);
+        if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
             self.collect(dom);
-            self.style_dirty = true;
         }
+        let rules = self.rule_set();
+        let mut roots = Vec::new();
+        match &changes {
+            None => self.style_dirty = true,
+            Some(changes) if !self.style_dirty && !changes.is_empty() => {
+                let inv = invalidate::invalidate(dom, &rules.features, changes);
+                self.style_dirty |= inv.full;
+                self.layout_dirty |= inv.layout;
+                self.paint_dirty |= inv.paint;
+                roots = inv.roots;
+            }
+            Some(_) => {}
+        }
+        // The cascade gives each element with a transition or an animation to the animator.
+        let mut styled: Vec<NodeId> = Vec::new();
         if self.style_dirty {
             self.style_dirty = false;
-            let device = Device { width: self.viewport.width, height: self.viewport.height, device_pixel_ratio: self.viewport.device_pixel_ratio };
-            let mut stylist = Stylist::new(device);
-            stylist.add(Origin::UserAgent, self.ua_sheet.clone());
-            if self.quirks {
-                stylist.add(Origin::UserAgent, Rc::new(parse_stylesheet(QUIRKS_CSS, true)));
-            }
-            let mut sheets = Vec::new();
-            for &slot in &self.top_slots {
-                self.flatten(slot, &mut sheets);
-            }
-            for sheet in sheets {
-                stylist.add(Origin::Author, sheet);
-            }
-            stylist.style_document(dom);
-            // The background images of the computed styles.
-            let mut wanted = Vec::new();
-            for n in dom.descendants(dom.document()) {
-                if let Some(BgImage::Url(u)) = dom.style(n).map(|s| &s.background_image) {
-                    wanted.push(resolve(&self.base_url, u));
-                }
-            }
-            for target in wanted {
-                self.load_image(&target);
-            }
+            self.animator.sync(self.hosts.clock.now());
+            rules.style_document(dom, Some(&mut self.animator));
+            styled = dom.descendants(dom.document());
             self.layout_dirty = true;
+        } else if !roots.is_empty() {
+            self.animator.sync(self.hosts.clock.now());
+            let changed = rules.restyle(dom, &roots, Some(&mut self.animator));
+            styled = changed.iter().map(|c| c.node).collect();
+            // Layout runs only if a new style can give a different box tree or a different fragment tree.
+            let pairs: Option<Vec<_>> = changed
+                .into_iter()
+                .map(|c| match (c.old, c.new) {
+                    (Some(old), Some(new)) if !c.pseudo && old.same_layout(&new) => Some((old, new)),
+                    _ => None,
+                })
+                .collect();
+            match pairs {
+                Some(pairs) => self.patch_styles(&pairs),
+                None => self.layout_dirty = true,
+            }
+        }
+        // The background images of the new computed styles.
+        let mut wanted = Vec::new();
+        for n in styled {
+            // Also the images of list markers and of generated content.
+            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(n, p));
+            for style in dom.style(n).into_iter().chain(pseudos) {
+                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
+            }
+        }
+        for target in wanted {
+            self.load_image(&target);
         }
         if self.layout_dirty {
             self.layout_dirty = false;
-            let resources = PageResources { base: &self.base_url, urls: &self.image_urls };
+            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device() };
             let size = Size::new(self.viewport.width, self.viewport.height);
-            self.fragment = tree::build(dom, &resources).map(|root| crate::layout::layout_document(&root, self.hosts.text.as_mut(), size));
+            let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
+            self.derived = derived.unwrap_or_default();
+            self.fragment = root.map(|root| crate::layout::layout_document(&root, self.hosts.text.as_mut(), size));
             if let Some(f) = &self.fragment {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 crate::layout::store_rects(dom, f);
+                self.has_sticky = crate::layout::sticky::any(f);
                 let o = f.overflow();
                 self.content = Size::new(o.right().max(size.width), o.bottom().max(size.height));
             } else {
@@ -808,6 +924,18 @@ impl Core {
         }
     }
 
+    /// Makes the offsets of the boxes with `position: sticky` current for the scroll offsets of now.
+    /// Returns the sum of the sticky offsets that move each node. Paint and each read of a box position call it.
+    pub(crate) fn update_sticky(&self, dom: &Dom) -> HashMap<NodeId, Point> {
+        match self.current_fragment(dom) {
+            Some(f) if self.has_sticky => {
+                let size = Size::new(self.viewport.width, self.viewport.height);
+                crate::layout::sticky::update(f, size, self.scroll, &|n| dom.scroll_offset(n))
+            }
+            _ => HashMap::new(),
+        }
+    }
+
     pub(crate) fn mark_paint(&mut self) {
         self.paint_dirty = true;
     }
@@ -822,59 +950,28 @@ impl Core {
         self.fragment.as_ref().filter(|_| self.seen_tree == Some(dom.tree_version()))
     }
 
-    /// The boxes at a point of the viewport, from the viewport box to the deepest box.
-    /// The search uses the tree order: a later sibling is above an earlier one. It does not read `z-index`.
+    /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
+    /// The search follows the paint order (`paint::build::hit_test`).
     fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
-        #[allow(clippy::too_many_arguments)]
-        fn walk(core: &Core, dom: &Dom, f: &Fragment, off: Point, x: f32, y: f32, top: bool, out: &mut Vec<Hit>) -> bool {
-            let pos = Point::new(off.x + f.rect.x, off.y + f.rect.y);
-            let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
-            let inside = rect.contains(x, y);
-            let b = f.as_box();
-            let clips = b.is_some_and(|b| b.style.clips_overflow() && !b.inline);
-            if clips && !inside {
-                return false;
-            }
-            let viewport = b.is_some_and(|b| b.role == "viewport");
-            let scroll = match b {
-                Some(_) if viewport => core.scroll,
-                Some(b) => b.node.map(|n| dom.scroll_offset(n)).unwrap_or_default(),
-                None => Point::default(),
-            };
-            let mark = out.len();
-            let visible = b.is_none_or(|b| b.style.pointer_events == PointerEvents::Auto);
-            let max_scroll = b.filter(|b| clips || b.role == "viewport").map(|b| {
-                let p = f.padding_box();
-                // Content that stays inside the border box does not scroll.
-                let over = |end: f32, own: f32, pad: f32| if end > own { end - pad } else { 0.0 };
-                Point::new(over(b.overflow.right(), f.rect.width, p.right()), over(b.overflow.bottom(), f.rect.height, p.bottom()))
-            });
-            out.push(Hit { node: b.and_then(|b| b.node), max_scroll });
-            for c in f.children.iter().rev() {
-                // A fixed box does not scroll with the viewport.
-                let fixed = top && c.as_box().is_some_and(|cb| cb.style.position == Position::Fixed);
-                let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
-                if walk(core, dom, c, child_off, x, y, false, out) {
-                    return true;
-                }
-            }
-            if inside && visible && (b.is_some() || matches!(f.kind, fragment::FragKind::Text(_))) {
-                return true;
-            }
-            out.truncate(mark);
-            false
-        }
-        let mut out = Vec::new();
-        if let Some(f) = self.current_fragment(dom) {
-            if !walk(self, dom, f, Point::default(), x, y, true, &mut out) {
-                out.clear();
-            }
-        }
-        out
+        self.update_sticky(dom);
+        let Some(root) = self.current_fragment(dom) else { return Vec::new() };
+        let input = PaintInput {
+            dom,
+            background: &|_| None,
+            image_size: &|_| None,
+            scroll: self.scroll,
+            viewport: Size::new(self.viewport.width, self.viewport.height),
+            controls: &self.control_items,
+            scrollbars: false,
+        };
+        let path = crate::paint::build::hit_test(root, &input, x, y);
+        path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), max_scroll: crate::paint::build::max_scroll(f) }).collect()
     }
 
     pub(crate) fn hit_test(&self, dom: &Dom, x: f32, y: f32) -> Option<NodeId> {
-        self.hit_path(dom, x, y).iter().rev().find_map(|h| h.node)
+        let path = self.hit_path(dom, x, y);
+        // A point that only the viewport has belongs to the root element.
+        path.iter().rev().find_map(|h| h.node).or_else(|| path.first().and_then(|_| dom.root_element()))
     }
 
     pub(crate) fn log(&mut self, level: LogLevel, text: String) {
@@ -1039,16 +1136,22 @@ impl Page {
             images: Vec::new(),
             image_urls: HashMap::new(),
             fragment: None,
+            derived: Vec::new(),
             list: DisplayList::default(),
             content: Size::default(),
+            has_sticky: false,
             scroll: Point::default(),
             style_dirty: false,
             layout_dirty: false,
             paint_dirty: false,
             dirty: false,
-            seen_version: None,
             seen_tree: None,
+            rules: None,
+            quirks_sheet: None,
             control_items: HashMap::new(),
+            animator: Default::default(),
+            reduced_motion: false,
+            scrollbars: true,
             log: Vec::new(),
             timers: Vec::new(),
             next_timer_id: 1,
@@ -1079,6 +1182,7 @@ impl Page {
             resource_events: Vec::new(),
             sheet_done: Vec::new(),
             image_done: Vec::new(),
+            reselect: false,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
@@ -1108,6 +1212,15 @@ impl Page {
     pub fn set_engine_setup(&mut self, mut setup: EngineSetup) {
         setup(self.dom.engine());
         self.engine_setup = Some(setup);
+    }
+
+    /// Turns the scroll bars in the display list on or off. They are on at the start. A host that draws its own
+    /// scroll bars turns them off.
+    pub fn set_scrollbars(&mut self, on: bool) {
+        if self.c.scrollbars != on {
+            self.c.scrollbars = on;
+            self.c.mark_paint();
+        }
     }
 
     /// Sets the dialogs of `alert`, `confirm`, and `prompt`.
@@ -1147,6 +1260,7 @@ impl Page {
             }
         }
         held.extend(self.c.dynamic_scripts.iter().copied());
+        held.extend(self.c.animator.nodes());
         held
     }
 
@@ -1282,6 +1396,7 @@ impl Page {
             }
         }
         self.c.dynamic_scripts.retain(|n| !gone(n));
+        self.c.animator.forget(&gone);
         if focus.is_some() || hover.is_some() || active.is_some() {
             // The focus fixup of the HTML Standard: the document has no focused element. No event fires.
             for (n, state) in [(focus, ElementState::FOCUS), (focus, ElementState::FOCUS_VISIBLE), (hover, ElementState::HOVER), (active, ElementState::ACTIVE)] {
@@ -1443,9 +1558,9 @@ impl Page {
         core.image_urls.clear();
         core.scroll = Point::default();
         core.fragment = None;
-        core.seen_version = None;
         core.seen_tree = None;
         core.control_items.clear();
+        core.animator = Default::default();
         core.timers.clear();
         core.frame_requested = false;
         let spare = core.parser.take().map(DocumentParser::into_spare).or(core.spare_vm.take());
@@ -1789,6 +1904,9 @@ impl Page {
         self.resource_events();
         self.advance();
         self.run_timers();
+        // The transitions and the animations get the time of the Clock, and their events are dispatched.
+        crate::animate::sample(&mut self.c, &mut self.dom);
+        self.dispatch_effect_events();
         // The animation frame callbacks run before style and layout.
         if std::mem::take(&mut self.c.frame_requested) {
             self.task(|vm| {
@@ -1807,6 +1925,8 @@ impl Page {
         self.resource_events();
         self.advance();
         self.nav_after_update();
+        // The events of the transitions and the animations that the update started.
+        self.dispatch_effect_events();
         needs_paint |= self.update();
         // The observers of the layout. A callback can change the document: then the stages run again.
         for _ in 0..4 {
@@ -1824,7 +1944,9 @@ impl Page {
         }
         let text_input_changed = self.update_text_input();
         let script_timer = if self.c.frame_requested { Some(self.c.clock_now()) } else { self.c.timers.iter().map(|t| t.due).reduce(f64::min) };
-        let next_timer = [self.input_next_timer(), self.nav_next_timer(), script_timer].into_iter().flatten().reduce(f64::min);
+        // While a transition or an animation runs, the page asks for the next frame.
+        let effect_timer = self.c.animator.next_wake();
+        let next_timer = [self.input_next_timer(), self.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -1847,7 +1969,7 @@ impl Page {
             for (url, ok) in &done {
                 let mut nodes: Vec<NodeId> = ready.iter().filter(|(_, u)| u == url).map(|(n, _)| *n).collect();
                 for n in dom.descendants(dom.document()) {
-                    let same = dom.is_html(n, "img") && dom.attr(n, "src").is_some_and(|src| !src.is_empty() && resolve(&core.base_url, src) == *url);
+                    let same = dom.is_html(n, "img") && core.element_source(dom, n).is_some_and(|(source, _)| source == *url);
                     if same && !nodes.contains(&n) {
                         nodes.push(n);
                     }
@@ -1929,6 +2051,16 @@ impl Page {
         self.c.storage = storage;
     }
 
+    /// Tells the page if the user asked for less motion. The value is the answer of the media query
+    /// `(prefers-reduced-motion: reduce)`. The page still runs transitions and animations: a style sheet turns
+    /// them off with the media query.
+    pub fn set_reduced_motion(&mut self, reduce: bool) {
+        if self.c.reduced_motion != reduce {
+            self.c.reduced_motion = reduce;
+            self.c.style_dirty = true;
+        }
+    }
+
     /// Tells the page if the device has a network. A change dispatches `online` or `offline` at the window.
     /// The value is `navigator.onLine`. The page does not stop requests while the value is false.
     pub fn set_online(&mut self, online: bool) {
@@ -1950,6 +2082,7 @@ impl Page {
             return false;
         }
         self.c.paint_dirty = false;
+        self.c.update_sticky(&self.dom);
         self.c.control_items = self.paint_controls();
         let core = &mut *self.c;
         core.list = match &core.fragment {
@@ -1969,6 +2102,7 @@ impl Page {
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
+                    scrollbars: core.scrollbars,
                 };
                 build(f, &input)
             }
@@ -2013,6 +2147,7 @@ impl Page {
             self.c.viewport = viewport;
             // Media queries and viewport units read the viewport.
             self.c.style_dirty = true;
+            self.c.reselect = true;
             // A host makes the viewport smaller when it shows its on-screen keyboard: the control that the user
             // edits stays in view.
             if self.editable_focus().is_some() {
@@ -2060,6 +2195,72 @@ impl Page {
 
     pub fn dom(&self) -> &Dom {
         &self.dom
+    }
+
+    /// A test of the incremental update: computes the styles, the layout, and the display list of the document again
+    /// from nothing, and compares them with the state that the page has. Returns the first difference.
+    #[doc(hidden)]
+    pub fn check_incremental(&mut self) -> Result<(), String> {
+        const PSEUDOS: [Pseudo; 7] =
+            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
+        type Styles = Vec<(NodeId, Vec<Option<Rc<crate::style::ComputedStyle>>>)>;
+        fn fragment_styles(f: &Fragment, out: &mut Vec<Rc<crate::style::ComputedStyle>>) {
+            match &f.kind {
+                fragment::FragKind::Box(b) => out.push(b.style.clone()),
+                fragment::FragKind::Text(t) => out.push(t.style.clone()),
+                fragment::FragKind::Line => {}
+            }
+            for c in &f.children {
+                fragment_styles(c, out);
+            }
+        }
+        fn snapshot(page: &Page) -> (Styles, String, DisplayList, Vec<Rc<crate::style::ComputedStyle>>) {
+            let dom = &page.dom;
+            let styles = dom
+                .descendants(dom.document())
+                .into_iter()
+                .filter(|n| dom.is_element(*n))
+                .map(|n| (n, std::iter::once(dom.style(n)).chain(PSEUDOS.iter().map(|p| dom.pseudo_style(n, *p))).map(|s| s.cloned()).collect()))
+                .collect();
+            let mut fragments = Vec::new();
+            if let Some(f) = &page.c.fragment {
+                fragment_styles(f, &mut fragments);
+            }
+            (styles, page.dump_layout(), page.c.list.clone(), fragments)
+        }
+        fn difference(what: &str, a: &str, b: &str) -> String {
+            let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+            let part = |s: &str| s.chars().skip(s[..at].chars().count().saturating_sub(120)).take(240).collect::<String>();
+            format!("{what} is different.\nincremental: {}\nfull:        {}", part(a), part(b))
+        }
+        self.update();
+        let dirty = self.c.dirty;
+        let incremental = snapshot(self);
+        self.c.style_dirty = true;
+        self.update();
+        self.c.dirty = dirty;
+        let full = snapshot(self);
+        if incremental.0.len() != full.0.len() {
+            return Err("the number of elements is different".to_string());
+        }
+        for ((node, a), (_, b)) in incremental.0.iter().zip(&full.0) {
+            for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                if a.as_deref() != b.as_deref() {
+                    let name = self.dom.element(*node).map(|e| format!("<{} id={:?} class={:?}>", e.name.local, e.id(), e.classes())).unwrap_or_default();
+                    return Err(difference(&format!("style slot {i} of {name}"), &format!("{a:?}"), &format!("{b:?}")));
+                }
+            }
+        }
+        if incremental.1 != full.1 {
+            return Err(difference("the layout", &incremental.1, &full.1));
+        }
+        if let Some((a, b)) = incremental.3.iter().zip(&full.3).find(|(a, b)| a != b) {
+            return Err(difference("the style of a fragment", &format!("{a:?}"), &format!("{b:?}")));
+        }
+        if incremental.2 != full.2 {
+            return Err(difference("the display list", &format!("{:?}", incremental.2), &format!("{:?}", full.2)));
+        }
+        Ok(())
     }
 
     /// The layout tree as text, for tests.

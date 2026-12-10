@@ -2,7 +2,7 @@
 //! and the scripts that a script puts into the document. The prelude makes the interfaces from these functions.
 
 use super::{arg, core, node_arg, nv, string, this_el, with_core, R};
-use crate::css::sheet::{Device, MediaList};
+use crate::css::sheet::MediaList;
 use crate::dom::{DomTree, NodeId};
 use crate::geom::Point;
 use crate::net::url::Url;
@@ -186,9 +186,9 @@ pub(crate) fn scrolled(vm: &Vm, n: NodeId) -> Point {
 /// page: `[x, y, width, height, pageX, pageY]`. An element without a box gives zeros.
 fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
-    let scroll = with_core(vm, |vm, c| {
+    let (scroll, sticky) = with_core(vm, |vm, c| {
         c.update_layout(vm);
-        c.scroll
+        (c.scroll, c.update_sticky(vm).get(&el).copied().unwrap_or_default())
     })
     .unwrap_or_default();
     let v = match vm.layout_rect(el) {
@@ -196,7 +196,9 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let s = scrolled(vm, el);
             let fixed = vm.style(el).is_some_and(|s| s.position == crate::style::Position::Fixed);
             let (sx, sy) = if fixed { (0.0, 0.0) } else { (scroll.x, scroll.y) };
-            [r.x - s.x - sx, r.y - s.y - sy, r.width, r.height, r.x, r.y]
+            // A box with `position: sticky`, or a box in one, moves with the scroll offsets.
+            let (r, page) = (r.translate(sticky.x, sticky.y), r);
+            [r.x - s.x - sx, r.y - s.y - sy, r.width, r.height, page.x, page.y]
         }
         None => [0.0; 6],
     };
@@ -238,7 +240,7 @@ fn hit_test(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 fn match_media(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let query = string(vm, arg(args, 0))?;
     let Some(c) = core(vm) else { return Ok(Value::FALSE) };
-    let device = Device { width: c.viewport.width, height: c.viewport.height, device_pixel_ratio: c.viewport.device_pixel_ratio };
+    let device = c.device();
     Ok(Value::bool(MediaList::parse_str(&query).matches(&device)))
 }
 
