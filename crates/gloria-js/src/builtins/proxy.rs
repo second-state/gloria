@@ -62,6 +62,9 @@ impl Vm {
         if self.is_proxy(o) {
             return prevent_extensions(self, o);
         }
+        if !super::typedarray::can_prevent_extensions(self, o) {
+            return Ok(false);
+        }
         self.heap.obj_mut(o).extensible = false;
         Ok(true)
     }

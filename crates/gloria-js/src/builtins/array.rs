@@ -1,5 +1,4 @@
 //! Array and the array iterator. The methods work on any array-like object, as the specification says.
-//! Not implemented: `Symbol.species` is ignored. A new array is always a plain Array.
 
 use super::arg;
 use crate::heap::*;
@@ -56,6 +55,47 @@ fn callback(vm: &mut Vm, v: Value) -> JsResult<Value> {
     Ok(v)
 }
 
+/// ArrayCreate with the default prototype. A length above 2^32 - 1 throws a RangeError.
+fn array_create(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
+    if len > 4294967295.0 {
+        return vm.range_err("Invalid array length");
+    }
+    let a = vm.new_array(Vec::new());
+    if let ObjectKind::Array(d) = &mut vm.heap.obj_mut(a).kind {
+        d.length = len as u32;
+    }
+    Ok(a)
+}
+
+/// ArraySpeciesCreate. The result is a plain array when `original` is not an array or has no species constructor.
+fn species_create(vm: &mut Vm, original: ObjId, len: f64) -> JsResult<ObjId> {
+    if !is_array(vm, Value::obj(original))? {
+        return array_create(vm, len);
+    }
+    let mut c = vm.get(original, PropKey::Atom(vm.names.constructor), Value::obj(original))?;
+    if let Some(co) = c.as_obj() {
+        c = vm.get(co, PropKey::Symbol(vm.realm.sym_species), c)?;
+        if c.is_null() {
+            c = Value::UNDEFINED;
+        }
+    }
+    if c.is_undefined() {
+        return array_create(vm, len);
+    }
+    if !vm.is_constructor(c) {
+        return vm.type_err("object.constructor[Symbol.species] is not a constructor");
+    }
+    let new = vm.construct(c, &[Value::num(len)], c)?;
+    match new.as_obj() {
+        Some(o) => Ok(o),
+        None => vm.type_err("The species constructor did not return an object"),
+    }
+}
+
+fn species_get(_vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(this)
+}
+
 fn array_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = vm.new_target;
     let a = vm.create_from_ctor(nt, vm.realm.array_proto, ObjectKind::Array(ArrayData { elems: Vec::new(), length: 0, length_writable: true }))?;
@@ -87,51 +127,103 @@ pub fn is_array(vm: &mut Vm, v: Value) -> JsResult<bool> {
     Ok(matches!(v.as_obj().map(|o| &vm.heap.obj(o).kind), Some(ObjectKind::Array(_))))
 }
 
-fn array_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    Ok(Value::obj(vm.new_array(args.to_vec())))
+/// Create the result of `Array.of` and `Array.from`: construct `this` when it is a constructor, else make a plain array.
+fn create_from_this(vm: &mut Vm, this: Value, len: Option<f64>) -> JsResult<ObjId> {
+    if !vm.is_constructor(this) {
+        return array_create(vm, len.unwrap_or(0.0));
+    }
+    let new = match len {
+        Some(n) => vm.construct(this, &[Value::num(n)], this)?,
+        None => vm.construct(this, &[], this)?,
+    };
+    match new.as_obj() {
+        Some(o) => Ok(o),
+        None => vm.type_err("The constructor did not return an object"),
+    }
 }
 
-fn array_from(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+fn array_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let a = create_from_this(vm, this, Some(args.len() as f64))?;
+    for (i, v) in args.iter().enumerate() {
+        vm.define_data(a, PropKey::Index(i as u32), *v, WEC)?;
+    }
+    set_len(vm, a, args.len() as f64)?;
+    Ok(Value::obj(a))
+}
+
+fn array_from(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let (items, mapfn, this_arg) = (arg(args, 0), arg(args, 1), arg(args, 2));
     if !mapfn.is_undefined() {
         callback(vm, mapfn)?;
     }
-    let out = vm.new_array(Vec::new());
-    let push = |vm: &mut Vm, v: Value, i: f64| -> JsResult<()> {
-        let v = if mapfn.is_undefined() { v } else { vm.call(mapfn, this_arg, &[v, Value::num(i)])? };
-        if let ObjectKind::Array(d) = &mut vm.heap.obj_mut(out).kind {
-            d.elems.push(v);
-            d.length = d.elems.len() as u32;
+    let map = |vm: &mut Vm, v: Value, i: f64| -> JsResult<Value> {
+        if mapfn.is_undefined() {
+            Ok(v)
+        } else {
+            vm.call(mapfn, this_arg, &[v, Value::num(i)])
         }
-        Ok(())
     };
     let method = if items.is_nullish() { Value::UNDEFINED } else { vm.get_v(items, PropKey::Symbol(vm.realm.sym_iterator))? };
     if !method.is_nullish() {
-        let mut i = 0.0;
-        vm.iterate(items, &mut |vm, v| {
-            push(vm, v, i)?;
-            i += 1.0;
-            Ok(())
-        })?;
-    } else {
-        let o = vm.to_object(items)?;
-        let len = len_of(vm, o)?;
-        let mut i = 0.0;
-        while i < len {
+        callback(vm, method)?;
+        let a = create_from_this(vm, this, None)?;
+        let it = vm.call(method, items, &[])?;
+        let Some(ito) = it.as_obj() else { return vm.type_err("Result of the Symbol.iterator method is not an object") };
+        let next = vm.get(ito, PropKey::Atom(vm.names.next), it)?;
+        let mut k = 0.0;
+        loop {
             vm.tick(4)?;
-            let v = get_i(vm, o, i)?;
-            push(vm, v, i)?;
-            i += 1.0;
+            let Some(v) = vm.iter_step(it, next)? else { break };
+            let key = vm.key_from_f64(k);
+            let step = match map(vm, v, k) {
+                Ok(v) => vm.define_data(a, key, v, WEC),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = step {
+                if vm.fatal.is_none() {
+                    let _ = vm.iter_close(it);
+                }
+                return Err(e);
+            }
+            k += 1.0;
         }
+        set_len(vm, a, k)?;
+        return Ok(Value::obj(a));
     }
-    Ok(Value::obj(out))
+    let o = vm.to_object(items)?;
+    let len = len_of(vm, o)?;
+    let a = create_from_this(vm, this, Some(len))?;
+    let mut k = 0.0;
+    while k < len {
+        vm.tick(4)?;
+        let v = get_i(vm, o, k)?;
+        let v = map(vm, v, k)?;
+        let key = vm.key_from_f64(k);
+        vm.define_data(a, key, v, WEC)?;
+        k += 1.0;
+    }
+    set_len(vm, a, len)?;
+    Ok(Value::obj(a))
+}
+
+/// Whether a write of the `count` elements after the end of the array `o` can find a property on the prototype chain.
+/// A chain that is not the usual one (`Array.prototype`, then `Object.prototype`) gives `true`.
+fn proto_has_index(vm: &mut Vm, o: ObjId, count: usize) -> bool {
+    let (ap, op) = (vm.realm.array_proto, vm.realm.object_proto);
+    if vm.heap.proto_of(o) != Value::obj(ap) || vm.heap.proto_of(ap) != Value::obj(op) || !vm.heap.proto_of(op).is_null() {
+        return true;
+    }
+    let ObjectKind::Array(a) = &vm.heap.obj(o).kind else { return true };
+    let start = a.length as u64;
+    (start..start + count as u64).any(|i| i > u32::MAX as u64 || vm.has_own(ap, PropKey::Index(i as u32)) || vm.has_own(op, PropKey::Index(i as u32)))
 }
 
 fn array_push(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
     // Fast path: a contiguous, writable array.
+    let extensible = vm.heap.obj(o).extensible && !proto_has_index(vm, o, args.len());
     if let ObjectKind::Array(a) = &mut vm.heap.obj_mut(o).kind {
-        if a.length_writable && a.elems.len() == a.length as usize && a.elems.len() + args.len() < u32::MAX as usize {
+        if extensible && a.length_writable && a.elems.len() == a.length as usize && a.elems.len() + args.len() < u32::MAX as usize {
             a.elems.extend_from_slice(args);
             a.length = a.elems.len() as u32;
             return Ok(Value::num(a.length as f64));
@@ -218,7 +310,7 @@ fn array_slice(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let len = len_of(vm, o)?;
     let start = rel_index(vm, arg(args, 0), len, 0.0)?;
     let end = rel_index(vm, arg(args, 1), len, len)?;
-    let out = vm.new_array(Vec::new());
+    let out = species_create(vm, o, (end - start).max(0.0))?;
     let mut k = start;
     let mut n = 0.0;
     while k < end {
@@ -251,7 +343,7 @@ fn array_splice(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if len + n - del > 9007199254740991.0 {
         return vm.type_err("Splice result too long");
     }
-    let removed = vm.new_array(Vec::new());
+    let removed = species_create(vm, o, del)?;
     let mut k = 0.0;
     while k < del {
         vm.tick(4)?;
@@ -303,7 +395,7 @@ fn array_splice(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn array_concat(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
-    let out = vm.new_array(Vec::new());
+    let out = species_create(vm, o, 0.0)?;
     let mut n = 0.0;
     let mut items = vec![Value::obj(o)];
     items.extend_from_slice(args);
@@ -389,8 +481,9 @@ fn array_reverse(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     while lower != mid {
         vm.tick(4)?;
         let upper = len - lower - 1.0;
-        let (le, ue) = (has_i(vm, o, lower)?, has_i(vm, o, upper)?);
+        let le = has_i(vm, o, lower)?;
         let lv = if le { get_i(vm, o, lower)? } else { Value::UNDEFINED };
+        let ue = has_i(vm, o, upper)?;
         let uv = if ue { get_i(vm, o, upper)? } else { Value::UNDEFINED };
         match (le, ue) {
             (true, true) => {
@@ -490,14 +583,9 @@ fn each(vm: &mut Vm, this: Value, args: &[Value], mode: Each) -> JsResult<Value>
     let t = arg(args, 1);
     let out = match mode {
         Each::Map => {
-            if len > 4294967295.0 {
-                return vm.range_err("Invalid array length");
-            }
-            let a = vm.new_array(Vec::new());
-            set_len(vm, a, len)?;
-            Some(a)
+            Some(species_create(vm, o, len)?)
         }
-        Each::Filter => Some(vm.new_array(Vec::new())),
+        Each::Filter => Some(species_create(vm, o, 0.0)?),
         _ => None,
     };
     let mut k = 0.0;
@@ -730,24 +818,30 @@ fn array_sort(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let mut k = n;
     while k < len {
         vm.tick(2)?;
-        if has_i(vm, o, k)? {
-            del_i(vm, o, k)?;
-        }
+        del_i(vm, o, k)?;
         k += 1.0;
     }
     Ok(Value::obj(o))
 }
 
-fn flatten(vm: &mut Vm, out: ObjId, src: ObjId, depth: f64, n: &mut f64) -> JsResult<()> {
-    let len = len_of(vm, src)?;
+/// FlattenIntoArray. `map` has the mapper function and its `this` value. Only `flatMap` gives it, for the first level.
+fn flatten(vm: &mut Vm, out: ObjId, src: ObjId, len: f64, depth: f64, map: Option<(Value, Value)>, n: &mut f64) -> JsResult<()> {
     let mut k = 0.0;
     while k < len {
         vm.tick(2)?;
         if has_i(vm, src, k)? {
-            let v = get_i(vm, src, k)?;
+            let mut v = get_i(vm, src, k)?;
+            if let Some((f, t)) = map {
+                v = vm.call(f, t, &[v, Value::num(k), Value::obj(src)])?;
+            }
             if depth > 0.0 && is_array(vm, v)? {
-                flatten(vm, out, v.as_obj().unwrap(), depth - 1.0, n)?;
+                let inner = v.as_obj().unwrap();
+                let inner_len = len_of(vm, inner)?;
+                flatten(vm, out, inner, inner_len, depth - 1.0, None, n)?;
             } else {
+                if *n >= 9007199254740991.0 {
+                    return vm.type_err("The flattened array is too long");
+                }
                 let key = vm.key_from_f64(*n);
                 vm.define_data(out, key, v, WEC)?;
                 *n += 1.0;
@@ -760,11 +854,165 @@ fn flatten(vm: &mut Vm, out: ObjId, src: ObjId, depth: f64, n: &mut f64) -> JsRe
 
 fn array_flat(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
     let depth = if arg(args, 0).is_undefined() { 1.0 } else { vm.to_integer(arg(args, 0))? };
-    let out = vm.new_array(Vec::new());
+    let out = species_create(vm, o, 0.0)?;
     let mut n = 0.0;
-    flatten(vm, out, o, depth, &mut n)?;
+    flatten(vm, out, o, len, depth, None, &mut n)?;
     Ok(Value::obj(out))
+}
+
+fn array_flat_map(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
+    let f = callback(vm, arg(args, 0))?;
+    let out = species_create(vm, o, 0.0)?;
+    let mut n = 0.0;
+    flatten(vm, out, o, len, 1.0, Some((f, arg(args, 1))), &mut n)?;
+    Ok(Value::obj(out))
+}
+
+fn array_copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
+    let mut to = rel_index(vm, arg(args, 0), len, 0.0)?;
+    let mut from = rel_index(vm, arg(args, 1), len, 0.0)?;
+    let fin = rel_index(vm, arg(args, 2), len, len)?;
+    let mut count = (fin - from).min(len - to);
+    let step = if from < to && to < from + count {
+        from += count - 1.0;
+        to += count - 1.0;
+        -1.0
+    } else {
+        1.0
+    };
+    while count > 0.0 {
+        vm.tick(4)?;
+        if has_i(vm, o, from)? {
+            let v = get_i(vm, o, from)?;
+            set_i(vm, o, to, v)?;
+        } else {
+            del_i(vm, o, to)?;
+        }
+        from += step;
+        to += step;
+        count -= 1.0;
+    }
+    Ok(Value::obj(o))
+}
+
+fn array_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
+    let key = vm.key("toLocaleString");
+    let mut out: Vec<u16> = Vec::new();
+    let mut k = 0.0;
+    while k < len {
+        vm.tick(4)?;
+        if k > 0.0 {
+            out.push(b',' as u16);
+        }
+        let v = get_i(vm, o, k)?;
+        if !v.is_nullish() {
+            let f = vm.get_v(v, key)?;
+            let r = vm.call(f, v, &[])?;
+            out.extend_from_slice(&vm.to_u16(r)?);
+        }
+        if out.len() > (1 << 29) {
+            return vm.range_err("Invalid string length");
+        }
+        k += 1.0;
+    }
+    Ok(vm.heap.str_from_u16(&out))
+}
+
+// ---- Methods that copy ----
+
+/// Read the elements `from..to` of an array-like object into a list. A hole reads as the value from the prototype chain.
+fn read_range(vm: &mut Vm, o: ObjId, from: f64, to: f64, out: &mut Vec<Value>) -> JsResult<()> {
+    let mut k = from;
+    while k < to {
+        vm.tick(2)?;
+        out.push(get_i(vm, o, k)?);
+        k += 1.0;
+    }
+    Ok(())
+}
+
+/// The check of ArrayCreate, before the copy starts.
+fn check_copy_len(vm: &mut Vm, len: f64) -> JsResult<()> {
+    if len > 4294967295.0 {
+        return vm.range_err("Invalid array length");
+    }
+    Ok(())
+}
+
+fn array_to_reversed(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
+    check_copy_len(vm, len)?;
+    let mut items = Vec::new();
+    let mut k = len;
+    while k > 0.0 {
+        vm.tick(2)?;
+        items.push(get_i(vm, o, k - 1.0)?);
+        k -= 1.0;
+    }
+    Ok(Value::obj(vm.new_array(items)))
+}
+
+fn array_to_sorted(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let cmp = arg(args, 0);
+    if !cmp.is_undefined() && !vm.is_callable(cmp) {
+        return vm.type_err("The comparison function must be either a function or undefined");
+    }
+    let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
+    check_copy_len(vm, len)?;
+    let mut items = Vec::new();
+    read_range(vm, o, 0.0, len, &mut items)?;
+    let sorted = merge_sort(vm, cmp, items)?;
+    Ok(Value::obj(vm.new_array(sorted)))
+}
+
+fn array_to_spliced(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
+    let start = rel_index(vm, arg(args, 0), len, 0.0)?;
+    let items = args.get(2..).unwrap_or(&[]);
+    let skip = if args.is_empty() {
+        0.0
+    } else if args.len() == 1 {
+        len - start
+    } else {
+        vm.to_integer(args[1])?.clamp(0.0, len - start)
+    };
+    let new_len = len + items.len() as f64 - skip;
+    if new_len > 9007199254740991.0 {
+        return vm.type_err("The result of toSpliced is too long");
+    }
+    check_copy_len(vm, new_len)?;
+    let mut out = Vec::new();
+    read_range(vm, o, 0.0, start, &mut out)?;
+    out.extend_from_slice(items);
+    read_range(vm, o, start + skip, len, &mut out)?;
+    Ok(Value::obj(vm.new_array(out)))
+}
+
+fn array_with(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(this)?;
+    let len = len_of(vm, o)?;
+    let r = vm.to_integer(arg(args, 0))?;
+    let index = if r >= 0.0 { r } else { len + r };
+    if index >= len || index < 0.0 {
+        return vm.range_err("Invalid index");
+    }
+    check_copy_len(vm, len)?;
+    let mut out = Vec::new();
+    read_range(vm, o, 0.0, index, &mut out)?;
+    out.push(arg(args, 1));
+    read_range(vm, o, index + 1.0, len, &mut out)?;
+    Ok(Value::obj(vm.new_array(out)))
 }
 
 // ---- Iterators ----
@@ -824,12 +1072,154 @@ fn array_iter_next(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value>
     })
 }
 
+// ---- Array.fromAsync ----
+
+/// `Array.fromAsync` is written in JavaScript, because a native function cannot `await`.
+/// The source is a function that gets the native helpers and gives the method.
+/// It does not read a global or a method of a built-in at call time. Thus a change of the globals by a script has no effect on it.
+pub(crate) const FROM_ASYNC: &str = r#"(function (h, apply, ObjectCtor, TypeErrorCtor, symAsyncIterator, symIterator) {
+  "use strict";
+  var isObject = function (v) { return (typeof v === "object" && v !== null) || typeof v === "function"; };
+  var getMethod = function (v, key) {
+    var m = v[key];
+    if (m === undefined || m === null) return undefined;
+    if (typeof m !== "function") throw new TypeErrorCtor("The iterator method is not a function");
+    return m;
+  };
+  return {
+    async fromAsync(asyncItems, mapper = undefined, thisArg = undefined) {
+      var C = this;
+      var mapping = mapper !== undefined;
+      if (mapping && typeof mapper !== "function") throw new TypeErrorCtor("The mapper of Array.fromAsync is not a function");
+      var usingAsync = getMethod(asyncItems, symAsyncIterator);
+      var usingSync = usingAsync === undefined ? getMethod(asyncItems, symIterator) : undefined;
+      var A, k = 0, v, r;
+      if (usingAsync === undefined && usingSync === undefined) {
+        var arrayLike = ObjectCtor(asyncItems);
+        var len = h("length", arrayLike);
+        A = h("create", C, len);
+        for (; k < len; k++) {
+          v = await arrayLike[k];
+          if (mapping) v = await apply(mapper, thisArg, [v, k]);
+          h("define", A, k, v);
+        }
+        A.length = len;
+        return A;
+      }
+      var sync = usingAsync === undefined;
+      var it = apply(sync ? usingSync : usingAsync, asyncItems, []);
+      if (!isObject(it)) throw new TypeErrorCtor("The result of the iterator method is not an object");
+      var next = it.next;
+      // Close the iterator after an error. The error of the close operation is ignored.
+      var close = async function () {
+        try {
+          var ret = it.return;
+          if (ret === undefined || ret === null) return;
+          var res = apply(ret, it, []);
+          if (!sync) await res;
+          else if (isObject(res)) { res.done; await res.value; }
+        } catch (e) {}
+      };
+      A = h("create", C);
+      for (;;) {
+        if (k >= 9007199254740991) {
+          await close();
+          throw new TypeErrorCtor("The input of Array.fromAsync is too long");
+        }
+        r = apply(next, it, []);
+        if (sync) {
+          // The steps of an async-from-sync iterator: the value is awaited, and a rejected value closes the iterator.
+          if (!isObject(r)) throw new TypeErrorCtor("Iterator result is not an object");
+          var done = !!r.done;
+          v = r.value;
+          try {
+            v = await v;
+          } catch (e) {
+            if (!done) {
+              try {
+                var ret = it.return;
+                if (ret !== undefined && ret !== null) apply(ret, it, []);
+              } catch (e2) {}
+            }
+            throw e;
+          }
+          await undefined;
+          if (done) break;
+        } else {
+          r = await r;
+          if (!isObject(r)) throw new TypeErrorCtor("Iterator result is not an object");
+          if (r.done) break;
+          v = r.value;
+        }
+        try {
+          if (mapping) v = await apply(mapper, thisArg, [v, k]);
+          h("define", A, k, v);
+        } catch (e) {
+          await close();
+          throw e;
+        }
+        k++;
+      }
+      A.length = k;
+      return A;
+    }
+  }.fromAsync;
+})"#;
+
+/// The native operations that `FROM_ASYNC` uses. The first argument selects the operation.
+fn from_async_helper(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let op = vm.to_rust_string(arg(args, 0))?;
+    match op.as_str() {
+        "length" => {
+            let o = vm.to_object(arg(args, 1))?;
+            Ok(Value::num(len_of(vm, o)?))
+        }
+        "create" => {
+            let len = if args.len() > 2 { Some(vm.to_number(args[2])?) } else { None };
+            Ok(Value::obj(create_from_this(vm, arg(args, 1), len)?))
+        }
+        _ => {
+            let o = vm.to_object(arg(args, 1))?;
+            let n = vm.to_number(arg(args, 2))?;
+            let key = vm.key_from_f64(n);
+            vm.define_data(o, key, arg(args, 3), WEC)?;
+            Ok(Value::UNDEFINED)
+        }
+    }
+}
+
+/// Install `Array.fromAsync`. This runs after all other built-ins, because the method captures some of them.
+pub fn install_from_async(vm: &mut Vm) {
+    let g = vm.realm.global;
+    let global = |vm: &mut Vm, o: ObjId, name: &str| -> Value {
+        let k = vm.key(name);
+        vm.get(o, k, Value::obj(o)).unwrap_or(Value::UNDEFINED)
+    };
+    let helper = Value::obj(vm.make_native("", 0, from_async_helper, false));
+    let reflect = global(vm, g, "Reflect");
+    let apply = match reflect.as_obj() {
+        Some(r) => global(vm, r, "apply"),
+        None => Value::UNDEFINED,
+    };
+    let (object, type_error, array) = (global(vm, g, "Object"), global(vm, g, "TypeError"), global(vm, g, "Array"));
+    let (sym_async, sym_iter) = (Value::sym(vm.realm.sym_async_iterator), Value::sym(vm.realm.sym_iterator));
+    let Ok(factory) = vm.eval_source(FROM_ASYNC, false) else { return };
+    let Ok(f) = vm.call(factory, Value::UNDEFINED, &[helper, apply, object, type_error, sym_async, sym_iter]) else { return };
+    if let (Some(c), Some(fo)) = (array.as_obj(), f.as_obj()) {
+        // A built-in function has `Function.prototype` as its prototype, also when it is async.
+        vm.heap.set_proto(fo, Value::obj(vm.realm.function_proto));
+        vm.data(c, "fromAsync", f, WC);
+    }
+}
+
 pub fn install(vm: &mut Vm) {
     let proto = vm.realm.array_proto;
     let c = vm.make_ctor("Array", 1, array_ctor, proto);
     vm.method(c, "isArray", 1, array_is_array);
     vm.method(c, "of", 0, array_of);
     vm.method(c, "from", 1, array_from);
+    let f = Value::obj(vm.make_native("get [Symbol.species]", 0, species_get, false));
+    vm.heap.add_prop(c, PropKey::Symbol(vm.realm.sym_species), CONFIGURABLE | ACCESSOR, f, Value::UNDEFINED);
     for (name, len, f) in [
         ("push", 1, array_push as NativeFn),
         ("pop", 0, array_pop),
@@ -859,6 +1249,13 @@ pub fn install(vm: &mut Vm) {
         ("at", 1, array_at),
         ("sort", 1, array_sort),
         ("flat", 0, array_flat),
+        ("flatMap", 1, array_flat_map),
+        ("copyWithin", 2, array_copy_within),
+        ("toLocaleString", 0, array_to_locale_string),
+        ("toReversed", 0, array_to_reversed),
+        ("toSorted", 1, array_to_sorted),
+        ("toSpliced", 2, array_to_spliced),
+        ("with", 2, array_with),
         ("keys", 0, array_keys),
         ("entries", 0, array_entries),
     ] {

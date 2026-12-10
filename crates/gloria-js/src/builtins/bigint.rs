@@ -1,6 +1,5 @@
 //! BigInt: the conversions and operators that use a BigInt, and the `BigInt` built-in.
 //! The arithmetic is in `crate::bigint`.
-//! Not implemented: `BigInt64Array`, `BigUint64Array`, and the BigInt methods of `DataView`.
 
 use std::cmp::Ordering;
 use std::rc::Rc;

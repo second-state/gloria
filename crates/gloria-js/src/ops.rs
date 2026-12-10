@@ -107,7 +107,7 @@ impl Vm {
             _ => {}
         }
         let obj = self.heap.obj(o);
-        let (slot, flags) = self.heap.shape_lookup(obj.shape, key)?;
+        let Some((slot, flags)) = self.heap.shape_lookup(obj.shape, key) else { return self.sloppy_function_prop(o, key) };
         Some(if flags & ACCESSOR != 0 {
             Prop::Accessor { get: obj.slots[slot as usize], set: obj.slots[slot as usize + 1], flags }
         } else {
@@ -144,6 +144,20 @@ impl Vm {
                 *m = None;
             }
         }
+    }
+
+    /// A plain function in sloppy mode has `caller` and `arguments` as own properties with the value `undefined`.
+    /// They hide the accessors of `Function.prototype`, which throw. Old scripts read these properties.
+    /// The properties are not in the shape, thus a function pays nothing for them.
+    /// Known debt: the list of own keys does not have them.
+    fn sloppy_function_prop(&self, o: ObjId, key: PropKey) -> Option<Prop> {
+        let (ObjectKind::Closure(c), PropKey::Atom(a)) = (&self.heap.obj(o).kind, key) else { return None };
+        if c.proto.strict || !c.proto.is_ctor || c.proto.is_class_ctor {
+            return None;
+        }
+        let name = self.heap.atom_data(a);
+        let is = |text: &str| name.len() == text.len() && name.iter().zip(text.bytes()).all(|(x, y)| *x == y as u16);
+        (is("caller") || is("arguments")).then_some(Prop::Data { value: Value::UNDEFINED, flags: 0 })
     }
 
     /// Where an own property is stored: in the contiguous part of the array, or in the shape.
@@ -211,10 +225,12 @@ impl Vm {
                     return Ok(true);
                 }
             }
-            ObjectKind::String(_) => {
+            ObjectKind::String(_) | ObjectKind::Closure(_) => {
                 if let Some(cur) = self.get_own_prop(o, key) {
                     if self.heap.lookup(o, key).is_none() {
-                        // The index and length properties that a string has by itself: accept only a descriptor that changes nothing.
+                        // The properties that the object has by itself and that are not in the shape:
+                        // the indexes and the length of a string, `caller` and `arguments` of a sloppy function.
+                        // Accept only a descriptor that changes nothing.
                         return Ok(self.compatible(&cur, desc));
                     }
                 }

@@ -165,7 +165,7 @@ Not now. This section says what the design keeps ready for it.
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
 - Temporal.
-- ArrayBuffer, typed arrays, DataView, and Atomics are implemented. The parts that need BigInt or more than one agent report "not implemented".
+- ArrayBuffer, typed arrays, DataView, and Atomics are implemented. The parts that need more than one agent report "not implemented".
 - Direct `eval`: the parameters with default values do not have a scope of their own. Only the SyntaxError for a `var` with the name of a parameter is implemented.
 
 ### Differences from this design on 2026-12-10

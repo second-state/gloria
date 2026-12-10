@@ -122,9 +122,68 @@ fn resizable_and_detached_buffers() {
 }
 
 #[test]
-fn bigint_typed_arrays_are_unsupported() {
-    let r = Engine::new().eval_script("new BigInt64Array(1)");
-    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+fn bigint_typed_arrays() {
+    assert_eq!(eval("var a = new BigInt64Array([1n, -2n, 2n ** 63n]); a[1] = 2n ** 64n + 5n; a.join() + '|' + typeof a[0]"), "1,5,-9223372036854775808|bigint");
+    assert_eq!(eval("var a = new BigUint64Array(2); a[0] = -1n; a.fill(7n, 1); a.join()"), "18446744073709551615,7");
+    assert_eq!(eval("try { new BigInt64Array(1)[0] = 1 } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("try { new BigInt64Array(new Int8Array(1)) } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("try { new Int8Array(1).set(new BigInt64Array(1)) } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("var a = new BigInt64Array([3n, -1n, 2n]); a.sort().join() + a.includes(2n) + a.indexOf(3n) + a.includes(2)"), "-1,2,3true2false");
+    assert_eq!(eval("var v = new DataView(new ArrayBuffer(8)); v.setBigInt64(0, -2n); v.getBigUint64(0) + ',' + v.getBigInt64(0, true) + ',' + v.getUint8(7)"), "18446744073709551614,-72057594037927937,254");
+    assert_eq!(eval("var a = new BigInt64Array(1); Atomics.add(a, 0, 2n ** 63n - 1n); Atomics.add(a, 0, 2n) + ',' + Atomics.load(a, 0) + ',' + Atomics.compareExchange(a, 0, -(2n ** 63n) + 1n, 4n) + ',' + a[0]"), "9223372036854775807,-9223372036854775807,-9223372036854775807,4");
+}
+
+#[test]
+fn array_species() {
+    assert_eq!(eval("class A extends Array {} var a = A.of ? new A(1, 2, 3) : 0; [a.map(x => x) instanceof A, a.filter(x => x) instanceof A, a.slice(1) instanceof A, a.splice(0, 1) instanceof A, a.concat([1]) instanceof A, a.flat() instanceof A].join()"), "true,true,true,true,true,true");
+    assert_eq!(eval("var a = [1, 2]; a.constructor = { [Symbol.species]: function (n) { return { length: 0, made: n } } }; a.slice(1).made + ',' + Array.isArray(a.map(x => x))"), "1,false");
+    assert_eq!(eval("Array[Symbol.species] === Array"), "true");
+    assert_eq!(eval("try { Array.prototype.slice.call({ length: 2 ** 32 }, 0) } catch (e) { e instanceof RangeError }"), "true");
+}
+
+#[test]
+fn array_element_attributes_and_holes() {
+    // A change of one attribute of a dense element keeps the other attributes.
+    assert_eq!(eval("var a = [1, 2, 3]; Object.defineProperty(a, '1', { configurable: false }); var d = Object.getOwnPropertyDescriptor(a, 1); [d.value, d.writable, d.enumerable, d.configurable].join()"), "2,true,true,false");
+    // After a change to an accessor, a read calls the getter.
+    assert_eq!(eval("var a = [1, 2, 3]; Object.defineProperty(a, '1', { get() { return 'g' } }); a[1] + Reflect.get(a, '1') + a.join()"), "gg1,g,3");
+    assert_eq!(eval("var a = [1, 2, 3]; Object.defineProperty(a, 1, { get() { return 'g' }, configurable: true }); Object.defineProperty(a, 1, { value: 5 }); a[1] + Object.keys(a).join()"), "50,1,2");
+    // A hole reads from the prototype chain.
+    assert_eq!(eval("Array.prototype[1] = 'p'; var a = [0, , 2]; var r = a[1] + Reflect.get(a, '1') + a.at(1) + a.indexOf('p'); delete Array.prototype[1]; r"), "ppp1");
+}
+
+#[test]
+fn array_copy_methods_and_from_async() {
+    assert_eq!(eval("var a = [3, 1, 2]; [a.toSorted().join(''), a.toReversed().join(''), a.toSpliced(1, 1, 9, 8).join(''), a.with(-1, 7).join(''), a.join('')].join()"), "123,213,3982,317,312");
+    assert_eq!(eval("[[1, 2, 3, 4, 5].copyWithin(0, 3).join(''), [1, [2]].flatMap(x => x).join(''), Object.keys(Array.prototype[Symbol.unscopables]).length].join()"), "45345,12,16");
+    assert_eq!(eval("class A extends Array {} [A.of(1, 2) instanceof A, A.from('ab') instanceof A, Array.from.call(Object, { length: 1, 0: 'x' })[0]].join()"), "true,true,x");
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.eval_script("async function* g() { yield 1; yield 2 } Array.fromAsync(g(), x => x * 2).then(a => print(a.join())); Array.fromAsync([Promise.resolve(5), 6]).then(a => print(a.join()))").unwrap();
+    e.run_jobs().unwrap();
+    let mut out = e.take_output();
+    out.sort();
+    assert_eq!(out, ["2,4", "5,6"]);
+}
+
+#[test]
+fn number_formats_and_math_additions() {
+    assert_eq!(eval("[(2.5).toFixed(0), (1.005).toFixed(2), (-0.0000001).toFixed(2), (999.5).toFixed(0), (0).toFixed(1)].join()"), "3,1.00,-0.00,1000,0.0");
+    assert_eq!(eval("[(123456).toExponential(2), (0).toExponential(), (2.5).toExponential(0), (0.00015).toExponential(), (9.99).toExponential(1)].join()"), "1.23e+5,0e+0,3e+0,1.5e-4,1.0e+1");
+    assert_eq!(eval("[(123.456).toPrecision(4), (0.0000001234).toPrecision(2), (123456).toPrecision(2), (0).toPrecision(3), (99.99).toPrecision(3)].join()"), "123.5,1.2e-7,1.2e+5,0.00,100");
+    assert_eq!(eval("[Math.sumPrecise([1e20, 0.1, -1e20]), Math.sumPrecise([1e308, 1e308, -1e308]), Object.is(Math.sumPrecise([]), -0), Math.f16round(1.337), Math.round(2 ** 52 + 1) - 2 ** 52].join()"), "0.1,1e+308,true,1.3369140625,1");
+}
+
+#[test]
+fn uri_functions_and_other_additions() {
+    assert_eq!(eval("[encodeURIComponent('a b&\u{434}'), encodeURI('http://x/a b?q=1#h'), decodeURIComponent('%D0%B4%20'), decodeURI('%23%41')].join()"), "a%20b%26%D0%B4,http://x/a%20b?q=1#h,\u{434} ,%23A");
+    assert_eq!(eval("try { decodeURIComponent('%E0%80%80') } catch (e) { e instanceof URIError }"), "true");
+    assert_eq!(eval("try { encodeURI('\\uD800') } catch (e) { e instanceof URIError }"), "true");
+    assert_eq!(eval("var o = {}; o.__defineGetter__('x', function () { return 7 }); o.x + typeof o.__lookupGetter__('x') + typeof o.__lookupSetter__('x')"), "7functionundefined");
+    assert_eq!(eval("[Error.isError(new TypeError), Error.isError({}), typeof new Error().stack, JSON.stringify(Object.groupBy([1, 2, 3], x => x % 2 ? 'odd' : 'even'))].join()"), "true,false,string,{\"odd\":[1,3],\"even\":[2]}");
+    assert_eq!(eval("['a\\uD800b'.isWellFormed(), 'a\\uD800b'.toWellFormed().charCodeAt(1)].join()"), "false,65533");
+    // A function in sloppy mode gives `undefined`. A function in strict mode throws.
+    assert_eq!(eval("function f() {} function g() { 'use strict' } var r = String(f.caller); try { g.caller } catch (e) { r += e instanceof TypeError } r"), "undefinedtrue");
 }
 /// An engine with a module loader that serves these files. The resolved name of a module is its specifier.
 fn module_engine(files: &[(&str, &str)]) -> Engine {

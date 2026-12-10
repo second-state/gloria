@@ -10,6 +10,7 @@ mod date;
 pub(crate) mod disposable;
 pub(crate) mod iterator;
 pub(crate) mod json;
+mod legacy;
 mod number;
 pub mod promise;
 pub(crate) mod proxy;
@@ -17,6 +18,7 @@ pub(crate) mod regexp;
 mod string;
 pub(crate) mod typedarray;
 mod uint8array;
+mod uri;
 
 use std::rc::Rc;
 
@@ -627,6 +629,37 @@ fn object_from_entries(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
     Ok(Value::obj(o))
 }
 
+fn object_group_by(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let (items, f) = (arg(args, 0), arg(args, 1));
+    if items.is_nullish() {
+        return vm.type_err("Object.groupBy called on null or undefined");
+    }
+    if !vm.is_callable(f) {
+        return vm.type_err("The callback of Object.groupBy is not a function");
+    }
+    // The groups are in the order of their first element.
+    let mut groups: Vec<(PropKey, Vec<Value>)> = Vec::new();
+    let mut index: std::collections::HashMap<PropKey, usize> = std::collections::HashMap::new();
+    let mut i = 0.0;
+    vm.iterate(items, &mut |vm, v| {
+        let k = vm.call(f, Value::UNDEFINED, &[v, Value::num(i)])?;
+        let key = vm.to_key(k)?;
+        i += 1.0;
+        let at = *index.entry(key).or_insert(groups.len());
+        if at == groups.len() {
+            groups.push((key, Vec::new()));
+        }
+        groups[at].1.push(v);
+        Ok(())
+    })?;
+    let o = vm.heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
+    for (key, values) in groups {
+        let a = vm.new_array(values);
+        vm.define_data(o, key, Value::obj(a), WEC)?;
+    }
+    Ok(Value::obj(o))
+}
+
 fn object_has_own(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
     let k = vm.to_key(arg(args, 1))?;
@@ -781,6 +814,8 @@ fn function_proto_bind(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Val
 fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let Some(o) = this.as_obj() else { return vm.type_err("Function.prototype.toString requires that 'this' be a Function") };
     match &vm.heap.obj(o).kind {
+        // A built-in function that is written in JavaScript must look like a native function.
+        ObjectKind::Closure(c) if *c.proto.source == *array::FROM_ASYNC => Ok(vm.str("function fromAsync() { [native code] }")),
         ObjectKind::Closure(c) => {
             let (a, b) = c.proto.span;
             let s = c.proto.source.get(a as usize..b as usize).unwrap_or("function () { [native code] }").to_string();
@@ -1135,6 +1170,7 @@ pub fn install(vm: &mut Vm) {
     vm.method(g, "parseFloat", 1, global_parse_float);
     vm.method(g, "isNaN", 1, global_is_nan);
     vm.method(g, "isFinite", 1, global_is_finite);
+    uri::install(vm);
 
     // Function.prototype must have name and length first.
     vm.heap.add_prop(function_proto, PropKey::Atom(vm.names.length), CONFIGURABLE, Value::ZERO, Value::UNDEFINED);
@@ -1142,9 +1178,17 @@ pub fn install(vm: &mut Vm) {
     vm.heap.add_prop(function_proto, PropKey::Atom(vm.names.name), CONFIGURABLE, empty, Value::UNDEFINED);
     let t = Value::obj(vm.make_native("", 0, thrower, false));
     if let Some(o) = t.as_obj() {
+        // %ThrowTypeError% is frozen.
+        vm.heap.change_prop(o, PropKey::Atom(vm.names.length), 0, Value::ZERO, Value::UNDEFINED);
+        vm.heap.change_prop(o, PropKey::Atom(vm.names.name), 0, empty, Value::UNDEFINED);
         vm.heap.obj_mut(o).extensible = false;
     }
     vm.realm.thrower = t;
+    // A read or a write of `caller` or `arguments` on a function throws, unless the function has its own property.
+    for name in ["caller", "arguments"] {
+        let k = vm.key(name);
+        vm.heap.add_prop(function_proto, k, CONFIGURABLE | ACCESSOR, t, t);
+    }
 
     // Object
     let c = vm.make_ctor("Object", 1, object_ctor, object_proto);
@@ -1171,6 +1215,7 @@ pub fn install(vm: &mut Vm) {
         ("is", 2, object_is),
         ("fromEntries", 1, object_from_entries),
         ("hasOwn", 2, object_has_own),
+        ("groupBy", 2, object_group_by),
     ] {
         vm.method(c, name, len, f);
     }
@@ -1215,6 +1260,9 @@ pub fn install(vm: &mut Vm) {
             }
             Some(b) => vm.heap.set_proto(c, Value::obj(b)),
         }
+    }
+    if let Some(error) = base {
+        legacy::install(vm, error);
     }
 
     // Boolean
@@ -1291,4 +1339,5 @@ pub fn install(vm: &mut Vm) {
     dataview::install(vm);
     atomics::install(vm);
     regexp::install(vm);
+    array::install_from_async(vm);
 }
