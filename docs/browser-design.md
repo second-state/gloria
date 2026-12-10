@@ -404,6 +404,20 @@ The page owns the timer queue. `Page::pump` runs the timers that are due and ret
 that time or until an input or network event comes. In this round nothing makes a timer, because scripts do not run.
 The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the page will pass one host object to both.
 
+### What the interaction adds to the host interfaces
+
+- `Clock::unix_time` gives the wall time in seconds. Cookies use it. It has a default implementation.
+- `Clipboard` is an interface that a host can give with `Page::set_clipboard`: `read_text` and `write_text`.
+  Without it, the page keeps the text of a copy in the page, so copy and paste work in one page.
+- The page makes timers now: the caret of a text control changes each 530 ms, and a `Refresh` waits for its time.
+  `Pump::next_timer` gives the next of these times.
+- The page follows redirects itself. A host that follows redirects gives the last URL in `NetworkEvent::Response`; the page
+  uses that URL as the URL of the document. The page puts `Cookie`, `Referer`, `Origin`, `User-Agent`, `Accept`, and
+  `Accept-Language` into a request. The host must not add cookies of its own.
+- `host::ScriptedNetwork`, `host::ScriptedResponse`, and `host::ManualClock` are a network and a clock in memory for tests.
+  They are in `gloria` and not in `gloria-ref`, because the tests of `gloria` use them and `gloria` does not depend on `gloria-ref`.
+  `gloria-ref` exports them again.
+
 ## 9. The embedding API
 
 ```rust
@@ -450,9 +464,87 @@ pub enum InputEvent {
 ```
 
 - Touch is a pointer: a touch down is `PointerDown` with `PointerButton::Primary`. Multi-touch is not in this round.
-- In this round `handle_event` does these things: hover and active state, focus on pointer down, the toggle of a checkbox or a radio button,
-  and scrolling by wheel and by the keys Page Up, Page Down, Home, End, and the arrows. Text input into a control and DOM events come with the engine.
+- `handle_event` does the hover and active state, and then the default action of the event (see "Interaction and navigation").
+  DOM events come with the engine.
 - The dirty region is the full viewport after each change in this round.
+
+### Interaction and navigation
+
+```rust
+impl Page {
+    // The on-screen keyboard.
+    pub fn text_input_state(&self) -> Option<TextInputState>;    // `Some` while an editable text control has the focus
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>);
+    // The focus.
+    pub fn focused(&self) -> Option<NodeId>;
+    pub fn focus_element(&mut self, node: Option<NodeId>, ring: bool);
+    pub fn focus_next(&mut self, backward: bool) -> bool;
+    // The default actions. The DOM event dispatch calls them after the listeners of an event.
+    pub fn activate(&mut self, target: NodeId);                  // the activation behavior of the nearest ancestor that has one
+    pub fn default_key_action(&mut self, key: &Key, modifiers: Modifiers) -> bool;
+    pub fn submit_form(&mut self, form: NodeId, submitter: Option<NodeId>);
+    pub fn reset_form(&mut self, form: NodeId);
+    pub fn follow_link(&mut self, link: NodeId);
+    pub fn insert_text(&mut self, text: &str);
+    pub fn select_all(&mut self) -> bool; pub fn copy(&mut self) -> bool;   // false: no text control has the focus
+    pub fn cut(&mut self) -> bool; pub fn paste(&mut self) -> bool;
+    pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
+    pub fn validation_message(&self) -> Option<(NodeId, &str)>;
+    // Navigation.
+    pub fn take_events(&mut self) -> Vec<PageEvent>;             // the events since the last call
+    pub fn can_go_back(&self) -> bool; pub fn can_go_forward(&self) -> bool;
+    pub fn go_back(&mut self); pub fn go_forward(&mut self); pub fn reload(&mut self); pub fn stop(&mut self);
+    pub fn history(&self) -> (Vec<&str>, usize);                 // the URLs and the index of the current entry
+    pub fn cookies(&self) -> &CookieJar; pub fn cookies_mut(&mut self) -> &mut CookieJar;
+    pub fn set_cookies(&mut self, cookies: CookieJar);           // a host that keeps cookies between two runs
+    pub fn settings(&self) -> &NavSettings; pub fn settings_mut(&mut self) -> &mut NavSettings;
+}
+
+pub struct TextInputState {
+    pub node: NodeId,
+    pub rect: Rect,                      // the border box of the control in the viewport
+    pub caret: Rect,                     // the caret in the viewport; the host keeps it above its keyboard
+    pub kind: TextInputKind,             // Text, Password, Email, Number, Tel, Url, Search, Multiline
+    pub enter_key_hint: EnterKeyHint,    // Enter, Done, Go, Next, Previous, Search, Send
+    pub value: String,
+    pub selection: (usize, usize),       // anchor and focus, byte offsets in `value`
+}
+
+pub struct NavSettings { pub user_agent: String, pub accept_language: String, pub max_redirects: u32 }
+
+#[non_exhaustive]
+pub enum PageEvent {
+    NavigationStarted { url: String },
+    Redirected { from: String, to: String },
+    NavigationCommitted { url: String, status: u16 },            // status 0: an error page of the engine
+    NavigationAborted { url: String },                           // 204, 205, `stop`, or content that has no document
+    UrlChanged { url: String },
+    TitleChanged { title: String },
+    LoadFinished { url: String },
+    LoadFailed { url: String, error: String },
+    UnsupportedContent { url: String, content_type: String },    // the host can download the URL
+    OpenUrlRequest { url: String },                              // a scheme that the page does not load, for example `mailto:`
+    UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
+    TextInputChanged,                                            // read `text_input_state` again
+    ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
+}
+```
+
+- `Pump` has the field `text_input_changed`. It is true when the result of `text_input_state` is not the result of the
+  pump before. The event `TextInputChanged` says the same thing.
+- `InputEvent` has `Composition { text, cursor }` and `CompositionEnd` for an input method. The composition shows in the
+  control with a line under it and is not in the value. `Text` commits text and ends a composition.
+- The modules: `input` (the focus, the edit operations, the layout and paint of the text of a control, the other controls),
+  `forms` (the form owner, the entry list, the validation, reset), and `navigate` (requests, redirects, cookies, decoding,
+  the session history, the events).
+- The page lays out and paints the text of a text control itself (`input::text`): it needs the place of each byte offset
+  for the caret, the selection, and the hit test, and the text scrolls in the control. The layout tree keeps one text child
+  in the control only for the baseline. The display list builder does not paint the children of such a control; it puts
+  the items of the page into the clip of the padding box.
+- The drop-down list of a `select` and the message of the validation are items that the page adds at the end of the
+  display list, in viewport coordinates. The host draws nothing of its own for them.
+- `navigate::decode_bytes` is the only function that makes text from the bytes of a document. It has UTF-8, UTF-16, and
+  windows-1252. A decoder with data tables (GBK, Big5, Shift_JIS) connects there.
 
 ## 10. The reference backend
 
@@ -464,6 +556,12 @@ pub enum InputEvent {
 - `gloria_ref::load_page` loads a document and pumps the page until no request is open. `gloria_ref::render_page` draws the viewport.
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
+- `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
+  `compose TEXT`, `key NAME`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
+  The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
+- The command loads the page with a `file:` URL through `FileNetwork`. `FileNetwork` ignores the method and the query of a
+  request, so a form of a local page can submit to a local file.
 
 ## 11. Stable and not stable
 
@@ -474,6 +572,8 @@ Nothing is stable before the first host uses it. The order of expected change, f
 | The `TextHost`, `Network`, `Clock` traits | Expected to stay. `shape` and the `Glyph` type can change when the display list carries glyphs. |
 | `DisplayItem` | New variants will come (filters, glyph runs). A host must ignore the variants that it does not know. The enum is `#[non_exhaustive]`. |
 | `Page` | Functions will be added (the engine, events, history). `Hosts` will get the locale data. |
+| `PageEvent`, `TextInputState` | New variants and fields will come. `PageEvent` is `#[non_exhaustive]`. |
+| The default action functions of `Page` | Their names stay. The DOM event dispatch will call them; a host calls `handle_event`. |
 | The DOM tree API | The signatures stay. The storage moves into the heap. |
 | The modules `css`, `style`, `layout` | Internal. They are public only for tests and tools. |
 | The layout tree dump | It changes when layout changes. Only the tests of this repository read it. |
@@ -499,8 +599,8 @@ Implemented:
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
-- Scripts, DOM events, text input into a control, form submission, the selection, navigation by a click on a link, history.
-- Character encodings other than UTF-8.
+- Scripts and DOM events. The selection of text outside of a text control.
+- Character encodings other than UTF-8, UTF-16, and windows-1252.
 - Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
 - Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
@@ -520,7 +620,44 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Selector matching tests each rule against each element. There is no rule hash and no style sharing.
 - A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
 - The hit test uses the tree order, not `z-index`.
-- `Pump::next_timer` is always `None`: the page has no timers before the engine is connected.
+- The page has no timers for scripts before the engine is connected.
+
+### Interaction, forms, and navigation
+
+The tests: `crates/gloria/tests/interaction_*.rs` (59 tests with `FixedText`, `ScriptedNetwork`, and `ManualClock`), the unit
+tests of `input/edit.rs`, and the script test in `crates/gloria-ref/tests/pages.rs`.
+
+Implemented:
+
+- The focus: the focusable areas, the order of Tab and Shift+Tab with `tabindex`, the focus by a pointer press on the nearest
+  focusable ancestor, `autofocus`, labels (`for` and nesting), `:focus`, `:focus-visible`, `:focus-within`, a focus ring in
+  the user agent sheet, and the scroll of the viewport that shows the element.
+- Text controls: committed text, composition, the caret by grapheme cluster and by word, Home and End, lines in a text area,
+  the selection by Shift and by a drag, a word by two presses and all by three presses, select all, Backspace and Delete,
+  copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a
+  one-line field, vertical scroll in a text area, a caret that blinks, and Enter as implicit submission.
+- Other controls: check boxes, radio groups with arrow keys, buttons, `select` as a drop-down list and as a list box,
+  `details` and `summary`, `disabled` on a control and on a `fieldset`.
+- Validation: `required`, `minlength`, `maxlength`, `min`, `max`, and the types `email`, `url`, and `number`; a message at
+  the first control that is not valid; `novalidate` and `formnovalidate`.
+- Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the
+  `form` attribute, image buttons, reset.
+- Navigation: links, fragments with `:target`, cookies on documents and sub-resources, redirects (301, 302, 303, 307, 308),
+  the `Refresh` header and `<meta http-equiv=refresh>`, text and image responses, error pages, the session history with
+  scroll offsets.
+
+Not implemented:
+
+- `pattern` and `step`. Undo. `text-align` in a text control. Labels of `optgroup` in the drop-down list.
+- A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
+- Editors for the types `range`, `color`, `date`, `time`, and `file`: `range`, `color`, and `file` are boxes without input, and the
+  date and time types are text fields. `contenteditable`.
+- The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
+  pairs, and Hangul are handled; the full table of UAX 29 is not there.
+- `target` and `download`: each link and each form opens in this page. `javascript:` URLs do nothing.
+- Reload and history traversal of an entry that came from a POST send a GET. The values of a form are not restored.
+- The public suffix list: a cookie for a public suffix is not rejected.
+- The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.
 
 ## 13. Open choices
 

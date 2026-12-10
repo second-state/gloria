@@ -93,6 +93,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`crates/gloria`), and the reference backend (`crates/gloria-ref`). The design and the list of what is not implemented are in
   `docs/browser-design.md`. The DOM tree is not in the heap of the engine, and the page does not call the engine.
   `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
+- User interaction without scripts is done: the focus, text editing with composition, the other form controls, validation,
+  form submission, navigation with cookies and redirects, and the session history (`crates/gloria/src/input/`, `forms.rs`,
+  `navigate.rs`; `docs/browser-design.md`, sections 8, 9, and 12). The default actions are functions of `Page`
+  (`activate`, `default_key_action`, `submit_form`, `follow_link`): the DOM event dispatch must call them after its listeners.
+  `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
+  `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
 
 How the work is organized: a new built-in is one new file in `crates/gloria-js/src/builtins/`. It keeps its
 prototypes in `vm.realm.intrinsics`. It adds `ObjectKind` variants in `heap.rs`. An exotic object adds one dispatch
