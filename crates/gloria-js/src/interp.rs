@@ -14,7 +14,7 @@ use crate::EngineError;
 pub type JsResult<T> = Result<T, Value>;
 
 const MAX_FRAMES: usize = 6000;
-const MAX_NATIVE_DEPTH: usize = 180;
+pub(crate) const MAX_NATIVE_DEPTH: usize = 180;
 
 pub struct Frame {
     pub proto: Rc<FunctionProto>,
@@ -220,7 +220,7 @@ impl Vm {
 
     pub fn is_callable(&self, v: Value) -> bool {
         match v.as_obj() {
-            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. }),
+            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } | ObjectKind::Proxy { callable: true, .. }),
             None => false,
         }
     }
@@ -230,6 +230,7 @@ impl Vm {
                 ObjectKind::Closure(c) => c.proto.is_ctor,
                 ObjectKind::Native { ctor, .. } => *ctor,
                 ObjectKind::Bound { target, .. } => self.is_constructor(*target),
+                ObjectKind::Proxy { ctor, .. } => *ctor,
                 _ => false,
             },
             None => false,
@@ -344,6 +345,7 @@ impl Vm {
                 all.extend_from_slice(args);
                 self.call(target, bthis, &all)
             }
+            ObjectKind::Proxy { .. } => crate::builtins::proxy::call(self, o, this, args),
             _ => self.type_err("not a function"),
         }
     }
@@ -388,6 +390,7 @@ impl Vm {
                 let nt = if new_target == f { target } else { new_target };
                 self.construct(target, &all, nt)
             }
+            ObjectKind::Proxy { .. } => crate::builtins::proxy::construct(self, o, args, new_target),
             _ => unreachable!(),
         }
     }
@@ -1096,7 +1099,7 @@ impl Vm {
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call_native(func, this, &args, Value::UNDEFINED));
                             }
-                            Some((_, ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. })) => {
+                            Some((_, ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. })) => {
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call(callee, this, &args));
                             }
@@ -1797,17 +1800,17 @@ impl Vm {
             let mut seen = std::collections::HashSet::new();
             while let Some(o) = cur {
                 self.tick(8)?;
-                for k in self.own_keys(o) {
+                for k in self.own_property_keys(o)? {
                     if matches!(k, PropKey::Symbol(_)) || !seen.insert(k) {
                         continue;
                     }
-                    if let Some(p) = self.get_own_prop(o, k) {
+                    if let Some(p) = self.get_own_property(o, k)? {
                         if p.flags() & ENUMERABLE != 0 {
                             keys.push(k);
                         }
                     }
                 }
-                cur = self.heap.proto_of(o).as_obj();
+                cur = self.get_prototype_of(o)?.as_obj();
             }
         }
         let st = ForInState { object: src, keys, pos: 0 };
@@ -1898,11 +1901,11 @@ impl Vm {
             return Ok(());
         }
         let from = self.to_object(src)?;
-        for k in self.own_keys(from) {
+        for k in self.own_property_keys(from)? {
             if excluded.contains(&k) {
                 continue;
             }
-            if let Some(p) = self.get_own_prop(from, k) {
+            if let Some(p) = self.get_own_property(from, k)? {
                 if p.flags() & ENUMERABLE != 0 {
                     let v = self.get(from, k, Value::obj(from))?;
                     self.define_data(target, k, v, WEC)?;
