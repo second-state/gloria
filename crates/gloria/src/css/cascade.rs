@@ -864,6 +864,14 @@ fn presentational_hints(dom: &Dom, node: NodeId) -> Vec<Declaration> {
             | "object"
             | "hr"
     );
+    if name == "img" {
+        // The `width` and `height` attributes of an image give the ratio of its box before the image loads, so
+        // that the content after it does not move when the image arrives.
+        let number = |attr: &str| dom.attr(node, attr).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| *n > 0.0 && n.is_finite());
+        if let (Some(w), Some(h)) = (number("width"), number("height")) {
+            add("aspect-ratio", &format!("auto {w} / {h}"));
+        }
+    }
     for a in &el.attrs {
         let value = a.value.as_str();
         match (&*a.name.local, name) {

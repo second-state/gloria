@@ -16,7 +16,7 @@ use crate::html::{DocumentParser, ParseStep};
 use crate::input::InputState;
 use crate::js;
 use crate::layout::fragment::{self, Fragment};
-use crate::layout::tree::{self, ImageInfo, Resources};
+use crate::layout::tree::{self, ElementImage, ImageInfo, Resources};
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::Url;
 use crate::paint::build::{build, PaintInput};
@@ -470,6 +470,8 @@ pub(crate) struct Core {
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
+    /// True after a change of the viewport: the `img` elements select their sources again.
+    reselect: bool,
     /// The errors of scripts of this task that no code handled: the message and the URL.
     pub(crate) script_errors: Vec<(String, String)>,
     /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
@@ -481,6 +483,7 @@ pub(crate) struct Core {
 struct PageResources<'a> {
     base: &'a str,
     urls: &'a HashMap<String, ImageState>,
+    device: Device,
 }
 
 impl Resources for PageResources<'_> {
@@ -488,6 +491,15 @@ impl Resources for PageResources<'_> {
         match self.urls.get(&resolve(self.base, src)) {
             Some(ImageState::Ready(info)) => Some(*info),
             _ => None,
+        }
+    }
+
+    fn element_image(&self, dom: &Dom, node: NodeId) -> ElementImage {
+        let Some(choice) = crate::srcset::select(dom, node, &self.device) else { return ElementImage::None };
+        match self.urls.get(&resolve(self.base, &choice.url)) {
+            Some(ImageState::Ready(info)) => ElementImage::Ready(*info, choice.density),
+            Some(ImageState::Failed) => ElementImage::Broken,
+            _ => ElementImage::Loading,
         }
     }
 }
@@ -612,6 +624,8 @@ impl Core {
                     self.install_image(&load.url, &load.data);
                 } else {
                     self.image_urls.insert(load.url.clone(), ImageState::Failed);
+                    // The box of the element shows that the image is broken.
+                    self.layout_dirty = true;
                 }
                 let ready = matches!(self.image_urls.get(&load.url), Some(ImageState::Ready(_)));
                 self.image_done.push((load.url, ready));
@@ -641,14 +655,18 @@ impl Core {
         }
     }
 
-    /// `$.image('load', el)`: a script set the `src` of an image. The image loads also when it is not in the tree
-    /// (`new Image()`), and the element gets a `load` or an `error` event.
-    pub(crate) fn script_image(&mut self, node: NodeId, src: &str) {
+    /// The image source that an `img` element shows on this device: the URL, and the pixel density of the image.
+    /// The selection reads `src`, `srcset`, `sizes`, and the `source` elements of a `picture` (`crate::srcset`).
+    pub(crate) fn element_source(&self, dom: &Dom, node: NodeId) -> Option<(String, f32)> {
+        let choice = crate::srcset::select(dom, node, &self.device())?;
+        Some((resolve(&self.base_url, &choice.url), choice.density))
+    }
+
+    /// `$.image('load', el)`: a script set the `src` or the `srcset` of an image. The image loads also when it is
+    /// not in the tree (`new Image()`), and the element gets a `load` or an `error` event.
+    pub(crate) fn script_image(&mut self, dom: &Dom, node: NodeId) {
         self.image_waiters.retain(|(n, _)| *n != node);
-        if src.is_empty() {
-            return;
-        }
-        let target = resolve(&self.base_url, src);
+        let Some((target, _)) = self.element_source(dom, node) else { return };
         self.load_image(&target);
         match self.image_urls.get(&target) {
             Some(ImageState::Ready(_)) => self.resource_events.push((node, true)),
@@ -657,15 +675,15 @@ impl Core {
         }
     }
 
-    /// `$.image('info', el)`: `complete`, `naturalWidth`, and `naturalHeight` of an image with this `src`.
-    pub(crate) fn image_facts(&self, src: &str) -> (bool, u32, u32) {
-        if src.is_empty() {
-            return (true, 0, 0);
-        }
-        match self.image_urls.get(&resolve(&self.base_url, src)) {
-            Some(ImageState::Ready(info)) => (true, info.width, info.height),
-            Some(ImageState::Failed) => (true, 0, 0),
-            _ => (false, 0, 0),
+    /// `$.image('info', el)`: `complete`, `naturalWidth`, `naturalHeight`, and `currentSrc` of an `img` element.
+    /// The natural size is the size of the image in pixels divided by the pixel density of the source.
+    pub(crate) fn image_facts(&self, dom: &Dom, node: NodeId) -> (bool, u32, u32, String) {
+        let Some((target, density)) = self.element_source(dom, node) else { return (true, 0, 0, String::new()) };
+        let natural = |pixels: u32| (pixels as f32 / density).round() as u32;
+        match self.image_urls.get(&target) {
+            Some(ImageState::Ready(info)) => (true, natural(info.width), natural(info.height), target),
+            Some(ImageState::Failed) => (true, 0, 0, target),
+            _ => (false, 0, 0, target),
         }
     }
 
@@ -712,7 +730,12 @@ impl Core {
                 };
                 self.top_slots.push(slot);
                 self.doc_sheets.push(DocSheet { node: n, key, slot });
-            } else if dom.is_html(n, "img") || (dom.is_html(n, "input") && dom.attr(n, "type") == Some("image")) {
+            } else if dom.is_html(n, "img") {
+                // Only the source that the element shows on this device loads.
+                if let Some((target, _)) = self.element_source(dom, n) {
+                    self.load_image(&target);
+                }
+            } else if dom.is_html(n, "input") && dom.attr(n, "type") == Some("image") {
                 if let Some(src) = dom.attr(n, "src").filter(|s| !s.is_empty()) {
                     let target = resolve(&self.base_url, src);
                     self.load_image(&target);
@@ -782,7 +805,9 @@ impl Core {
         self.seen_tree = Some(dom.tree_version());
         // The changes of the document since the last call say which elements need new styles.
         let changes = crate::dom::take_changes(dom);
-        if changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
+        // A new viewport can select other image sources.
+        let reselect = std::mem::take(&mut self.reselect);
+        if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
             self.collect(dom);
         }
         let rules = self.rule_set();
@@ -837,7 +862,7 @@ impl Core {
         }
         if self.layout_dirty {
             self.layout_dirty = false;
-            let resources = PageResources { base: &self.base_url, urls: &self.image_urls };
+            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device() };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
             self.derived = derived.unwrap_or_default();
@@ -1100,6 +1125,7 @@ impl Page {
             resource_events: Vec::new(),
             sheet_done: Vec::new(),
             image_done: Vec::new(),
+            reselect: false,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
@@ -1814,7 +1840,7 @@ impl Page {
             for (url, ok) in &done {
                 let mut nodes: Vec<NodeId> = ready.iter().filter(|(_, u)| u == url).map(|(n, _)| *n).collect();
                 for n in dom.descendants(dom.document()) {
-                    let same = dom.is_html(n, "img") && dom.attr(n, "src").is_some_and(|src| !src.is_empty() && resolve(&core.base_url, src) == *url);
+                    let same = dom.is_html(n, "img") && core.element_source(dom, n).is_some_and(|(source, _)| source == *url);
                     if same && !nodes.contains(&n) {
                         nodes.push(n);
                     }
@@ -1992,6 +2018,7 @@ impl Page {
             self.c.viewport = viewport;
             // Media queries and viewport units read the viewport.
             self.c.style_dirty = true;
+            self.c.reselect = true;
             // A host makes the viewport smaller when it shows its on-screen keyboard: the control that the user
             // edits stays in view.
             if self.editable_focus().is_some() {

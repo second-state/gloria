@@ -220,7 +220,7 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 | `Shadow { rect, radii, offset, blur, spread, color, inset }` | An outer shadow (`inset` false): `rect` is the border box. Grow it by `spread`, move it by `offset`, blur it with a Gaussian blur of standard deviation `blur / 2`, and draw it only outside of the border box. An inset shadow: `rect` is the padding box, and the shadow is drawn only inside of it. A host without blur draws nothing, or a rectangle with a low alpha. |
 | `Text { origin, text, font, size, color, letter_spacing, word_spacing, width }` | One run of text on one line. `origin` is the left end of the baseline. Shape `text` with the font selection `font` at `size` CSS pixels, and draw it in `color`. Add `letter_spacing` after each character and `word_spacing` after each space. `width` is the width that the layout used: a host can use it to check its shaping. All text is left to right. |
 | `Line { from, to, width, color, style }` | A straight line for a text decoration, with the center on the two points. `style` is `Solid`, `Dashed`, `Dotted`, or `Double`. |
-| `Image { rect, image, source, radii }` | Draw the part `source` (in pixels of the image) of the image into `rect`, clipped to the rounded rectangle. `Page::image(image)` gives the pixels. A repeated background is more than one item. |
+| `Image { rect, image, source, radii, sampling }` | Draw the part `source` (in pixels of the image) of the image into `rect`, clipped to the rounded rectangle. `Page::image(image)` gives the pixels. A repeated background is more than one item. `sampling` is the filter for an image that is drawn larger or smaller than its pixels: `Sampling::Smooth` (bilinear or better) or `Sampling::Nearest` (the nearest pixel, for `image-rendering: pixelated`). |
 | `PushClip { rect, radii }` … `PopClip` | The items between the two are drawn only inside of the rounded rectangle. Clips nest: the result is the intersection. |
 | `PushTransform { matrix }` … `PopTransform` | `matrix` is `[a, b, c, d, e, f]` as in CSS `matrix()`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`. It applies to the items between the two, in viewport coordinates, before the transforms that are open. |
 | `PushClipPolygon { points, even_odd }` … `PopClip` | The same, and the clip is a polygon. The points are in page coordinates. The fill rule is `evenodd` if `even_odd` is true, and `nonzero` if not. |
@@ -236,7 +236,10 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
   viewport from `scroll_offset`, `content_size`, and `viewport`.
 
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
-premultiplied, rows from top to bottom. Gloria decodes PNG and JPEG. An `ImageId` is valid for one document: after
+premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, and the first frame of a GIF; the Exif
+orientation of a JPEG is already applied to the pixels. For an `img` with `srcset`, Gloria selects the source with the
+device pixel ratio of the `Viewport`, so the `source` of an `Image` item can have more pixels than its `rect` has
+CSS pixels. An `ImageId` is valid for one document: after
 `PageEvent::NavigationCommitted` the host drops its own forms of the images.
 
 **When to paint.** Paint when `Pump::needs_paint` is true. `Page::take_dirty()` gives the region that changed

@@ -59,6 +59,16 @@ pub enum GradientShape {
     Conic { center: Point, angle: f32 },
 }
 
+/// How the host draws an image whose size on the screen is not its size in pixels (`image-rendering`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Sampling {
+    /// A filter that mixes the pixels around each point, for example bilinear: for photographs.
+    #[default]
+    Smooth,
+    /// The nearest pixel, without a mix: each pixel of the image stays a sharp rectangle (`pixelated`, `crisp-edges`).
+    Nearest,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DisplayItem {
@@ -112,12 +122,14 @@ pub enum DisplayItem {
         color: Color,
         style: BorderStyle,
     },
-    /// The part `source` of an image (in image pixels), drawn into `rect`.
+    /// The part `source` of an image (in image pixels), drawn into `rect`. `sampling` says how the host finds the
+    /// color of a point when the size of `rect` in device pixels is not the size of `source`.
     Image {
         rect: Rect,
         image: ImageId,
         source: Rect,
         radii: Radii,
+        sampling: Sampling,
     },
     /// Starts a clip. The items up to the matching `PopClip` are drawn only inside the rounded rectangle.
     PushClip {

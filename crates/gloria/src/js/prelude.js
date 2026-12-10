@@ -645,7 +645,8 @@
     noValidate: 'bool', autocomplete: ['enum', 'autocomplete', ['on', 'off'], 'on'],
   });
   reflect('HTMLIFrameElement', { src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
-  reflect('HTMLImageElement', { src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: 'str', useMap: 'str', isMap: 'bool', crossOrigin: 'str' });
+  reflect('HTMLImageElement', { src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
+    decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'str' });
   reflect('HTMLInputElement', {
     type: ['enum', 'type', inputTypes, 'text'], name: 'str', defaultValue: ['str', 'value'], defaultChecked: ['bool', 'checked'], disabled: 'bool',
     readOnly: 'bool', required: 'bool', placeholder: 'str', maxLength: ['int', 'maxlength', -1], minLength: ['int', 'minlength', -1], min: 'str',
@@ -885,6 +886,8 @@
   });
   Object.defineProperty(P('HTMLFormElement'), Symbol.iterator, { value() { return items(this.elements); }, writable: true, configurable: true });
   const imageSrc = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'src');
+  const imageSrcset = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'srcset');
+  const imageSizes = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'sizes');
   mix(P('HTMLImageElement'), {
     get width() { const n = parseInt($.attr(this, 'width') ?? '', 10); return Number.isNaN(n) ? Math.round($.rect(this)[2]) : n; },
     set width(v) { $.setAttr(this, 'width', String(Math.trunc(Number(v)) || 0)); },
@@ -896,6 +899,10 @@
     // A script that sets `src` starts the load, also for an image that is not in the document (`new Image()`).
     get src() { return imageSrc.get.call(this); },
     set src(v) { imageSrc.set.call(this, v); $.image('load', this); },
+    get srcset() { return imageSrcset.get.call(this); },
+    set srcset(v) { imageSrcset.set.call(this, v); $.image('load', this); },
+    get sizes() { return imageSizes.get.call(this); },
+    set sizes(v) { imageSizes.set.call(this, v); $.image('load', this); },
     decode() {
       return new Promise((resolve, reject) => {
         const check = () => {
@@ -910,7 +917,7 @@
         this.addEventListener('error', done);
       });
     },
-    get currentSrc() { return this.src; },
+    get currentSrc() { return $.image('info', this)[3]; },
   });
   mix(P('HTMLScriptElement'), {
     get text() { return this.textContent; },

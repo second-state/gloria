@@ -254,7 +254,7 @@ fn content_reads(dom: &Dom, node: NodeId, name: &str) -> bool {
 pub(crate) fn changes_resources(change: &Change) -> bool {
     match change {
         Change::Insert { .. } | Change::Remove { .. } | Change::Text(_) => true,
-        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type"),
+        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes"),
         Change::State { .. } | Change::Value(_) | Change::Restyle(_) => false,
     }
 }

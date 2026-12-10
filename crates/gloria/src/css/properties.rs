@@ -288,6 +288,7 @@ properties! {
     CounterIncrement, "counter-increment", counter_increment, false, Syn::Counters(1);
     CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
+    ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
     ObjectPosition, "object-position", object_position, false, Syn::Position2;
     AspectRatio, "aspect-ratio", aspect_ratio, false, Syn::Ratio;
     TransitionProperty, "transition-property", transition_property, false, Syn::Items(ItemSyn::TransitionProperty);

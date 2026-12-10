@@ -7,11 +7,16 @@ use gloria_ref::{load_page, render_page, CosmicText, FileNetwork, SharedText};
 use std::path::PathBuf;
 
 fn render(name: &str) -> (Page, tiny_skia::Pixmap) {
+    render_at(name, 1.0)
+}
+
+/// Renders a page with a device pixel ratio.
+fn render_at(name: &str, ratio: f32) -> (Page, tiny_skia::Pixmap) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join(name);
     let html = std::fs::read_to_string(&path).expect("the page");
     let text = SharedText::new(CosmicText::new());
     let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()));
-    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: ratio });
     load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
     let pixmap = render_page(&page, &text);
     (page, pixmap)
@@ -266,4 +271,48 @@ fn spinner_page_moves_with_the_clock() {
     assert_eq!(before, accent);
     assert_eq!(end, (0xb4, 0x23, 0x18));
     assert!(middle != before && middle != end, "{middle:?}");
+}
+
+#[test]
+fn images_page() {
+    use gloria::dom::DomTree;
+    use gloria::paint::DisplayItem;
+    for ratio in [1.0f32, 2.0] {
+        let (page, pixmap) = render_at("images.html", ratio);
+        let dom = page.dom();
+        let rect = |id: &str| {
+            let node = dom.descendants(dom.document()).into_iter().find(|n| dom.attr(*n, "id") == Some(id)).expect("the element");
+            dom.layout_rect(node).unwrap_or_else(|| panic!("{id} has no box"))
+        };
+        // A pixel of the picture at a place in the box of an element. The place is in CSS pixels.
+        let at = |id: &str, dx: f32, dy: f32| {
+            let r = rect(id);
+            pixel(&pixmap, ((r.x + dx) * ratio) as u32, ((r.y + dy) * ratio) as u32)
+        };
+        // Each format shows the same picture: a blue sky at the top left, a green hill at the bottom.
+        for id in ["png", "jpeg", "gif", "bmp", "picture"] {
+            assert_eq!((rect(id).width, rect(id).height), (96.0, 64.0), "{id}");
+            let (sky, hill) = (at(id, 6.0, 6.0), at(id, 34.0, 58.0));
+            assert!(sky.2 > 180 && sky.2 > sky.0 + 60, "{id} at {ratio}: {sky:?}");
+            assert!(hill.1 > 100 && hill.1 > hill.0 + 40 && hill.1 > hill.2 + 40, "{id} at {ratio}: {hill:?}");
+        }
+        // `srcset`: the two files have the same size in CSS pixels. The file for the ratio 2 has an orange sky.
+        assert_eq!((rect("set").width, rect("set").height), (60.0, 40.0));
+        let sky = at("set", 4.0, 4.0);
+        assert_eq!(sky.0 > sky.2, ratio == 2.0, "{sky:?}");
+        // `image-rendering: pixelated`: a pixel of the image is a square of 16 pixels with one color.
+        let (cream, red) = ((250, 240, 200), (200, 40, 40));
+        assert_eq!((at("pixelated", 30.0, 8.0), at("pixelated", 34.0, 8.0)), (cream, red));
+        // The smooth filter mixes the two colors near the border between two pixels.
+        let mixed = at("smooth", 32.0, 8.0);
+        assert!(mixed.1 > 60 && mixed.1 < 220, "{mixed:?}");
+        // The width comes from the text of the caption. The attributes and then the image give the ratio 3.
+        assert!((rect("fluid").width / rect("fluid").height - 3.0).abs() < 0.01);
+        // The images that did not load: an inline box with the icon and the text, and a box with the size and the border.
+        assert_eq!((rect("sized").width, rect("sized").height), (122.0, 62.0));
+        assert!(rect("broken").width > 60.0 && rect("broken").height < 30.0);
+        let icons = page.display_list().items.iter().filter(|i| matches!(i, DisplayItem::Line { .. })).count();
+        assert_eq!(icons, 3 * 3);
+        assert!(!page.is_loading());
+    }
 }

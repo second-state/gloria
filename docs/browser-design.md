@@ -10,7 +10,7 @@ The decisions in [design.md](design.md) apply. The terms are in [CONTEXT.md](../
 
 | Crate | Contents | Third-party crates |
 |---|---|---|
-| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, precomputed-hash, zune-core, zune-png, zune-jpeg |
+| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, precomputed-hash, zune-core, zune-png, zune-jpeg, zune-bmp |
 | `gloria-ref` | The reference backend: the Text interface with cosmic-text, a rasterizer for the display list with tiny-skia, PNG output, a file loader, a development command | cosmic-text, tiny-skia |
 | `gloria-js` | The engine. It does not depend on `gloria`. | none |
 
@@ -31,7 +31,8 @@ The modules of `gloria`:
 | `style` | `ComputedStyle` |
 | `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `grid`, `table`, `float`, `fragment` (the result and its dump); positioned boxes and replaced sizes are in `layout/mod.rs` |
 | `paint` | The display list and the function that builds it from the fragment tree |
-| `image` | Image decoding with zune-png and zune-jpeg |
+| `image` | Image decoding: PNG, JPEG, and BMP with the zune crates; the first frame of a GIF with a decoder in the module |
+| `srcset` | The selection of the image source of an `img`: `srcset`, `sizes`, `picture` |
 | `page` | The embedding API: `Page` |
 | `url` | A resolver for relative URLs and the decoder of `data:` URLs |
 
@@ -301,7 +302,7 @@ Round 1 (this round):
 `row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -579,13 +580,67 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
 
 ### Replaced elements
 
-- `<img>`: the intrinsic size comes from the decoded image (PNG and JPEG through zune). Without an image, the box shows the `alt` text.
+- `<img>`: the natural size comes from the decoded image and the pixel density of its source (see "Images" below).
 - The sizes follow CSS 2.2 sections 10.3.2 and 10.6.2 with the intrinsic ratio. `object-fit` is `fill`, `contain`, `cover`, `none`, or `scale-down`. `object-position` puts the image in the content box.
 - `aspect-ratio` replaces the intrinsic ratio of a replaced element, unless the value has `auto` and the content has a ratio.
   A box that is not replaced, with a ratio and an `auto` height, gets its height from its width; the content can make it
   taller if `overflow` is `visible`. A float, an inline-block, or an absolutely positioned box with a ratio, a definite
   height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
 - `<canvas>`, `<video>`, `<iframe>`, `<svg>`, and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
+
+### Images
+
+**Formats.** `image::decode` gives 8-bit RGBA pixels. The first bytes of the data give the format, as the image
+patterns of the MIME Sniffing standard say. The URL and the `Content-Type` header do not.
+
+| Format | Decoder | Notes |
+|---|---|---|
+| PNG | zune-png | All color types and bit depths. A palette becomes colors. 16-bit samples lose their low byte. An animated PNG shows its default image. |
+| JPEG | zune-jpeg | Baseline and progressive; grayscale, YCbCr, CMYK, and YCCK. The orientation of the Exif data turns the image. |
+| BMP | zune-bmp | |
+| GIF | `image.rs` | The first frame only, on the logical screen, with the transparent color and with interlacing. |
+
+No published `zune-*` crate decodes WebP, AVIF, or the ICO format, so the engine does not decode them. SVG is not
+an image format of the engine. An image of such a format is an image that failed.
+
+**The source of an `img`.** `srcset::select` gives the URL and the pixel density of the source that an `img` shows:
+
+1. If the parent is a `picture`, the `source` elements before the `img` come first, in order. A `source` is skipped
+   if it has no `srcset`, if its `media` does not match, or if its `type` is a format that the engine does not
+   decode (`image::decodes_type`). So a page that gives AVIF or WebP first and JPEG last shows the JPEG.
+2. If no `source` gives a candidate, the candidates are the `srcset` of the `img`, and its `src` with the density 1.
+3. A candidate with a `w` descriptor has the density `w / source size`. The source size is the length of the first
+   entry of `sizes` whose media condition matches. Without such an entry it is the width of the viewport.
+4. The candidate with the smallest density that is not less than the device pixel ratio of the `Viewport` wins.
+   If there is none, the candidate with the largest density wins.
+
+The page loads only the source that the element shows. The natural size of the image is its size in pixels divided
+by the density: an image of 200 pixels with the descriptor `2x` is 100 CSS pixels wide. `naturalWidth`,
+`naturalHeight`, and `currentSrc` give the same values to scripts. A change of the viewport, of the device pixel
+ratio, or of one of the attributes selects again; if the new source is not loaded, the page loads it and the element
+gets a `load` or an `error` event. `input type=image` and the images of CSS have only one URL.
+
+**The box of an `img`** (HTML standard, section 15.4.3):
+
+| State of the image | Box |
+|---|---|
+| Decoded | A replaced box with the natural size and ratio. |
+| No source, or the load is not complete | With a `width` or a `height` in the style: an empty replaced box of that size. Without: a box with the `alt` text. |
+| The load or the decoding failed, and `alt=""` | An empty inline box. It has no size, also with `width` and `height`. |
+| Failed, without a `width` and a `height` | A box with the broken-image icon and the `alt` text. |
+| Failed, with a `width` or a `height` | A box of that size with the icon and the `alt` text. The box clips its content (`overflow: hidden`). |
+
+The broken-image icon is 16 by 16 pixels with a gap of 4 pixels after it. Gloria draws it with `Rect`, `Border`,
+and `Line` items. An image that is loading shows no icon.
+
+The `width` and `height` attributes of an `img` give the declaration `aspect-ratio: auto W / H` (a presentational
+hint). A box with a width from CSS and `height: auto` thus has its final height before the image loads.
+
+`loading="lazy"` and `decoding` are read as attributes (`img.loading`, `img.decoding`), and each image loads at once.
+
+`image-rendering` is an inherited property. `pixelated` and `crisp-edges` give `Sampling::Nearest` in the `Image`
+item; `auto`, `smooth`, and `high-quality` give `Sampling::Smooth`. It applies to `img`, to background images, to
+list marker images, and to the images of `content`.
 
 ### Form controls
 
@@ -617,7 +672,7 @@ pub enum DisplayItem {
     Shadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
     Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32 },
     Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },   // text decorations
-    Image { rect: Rect, image: ImageId, source: Rect, radii: Radii },                // one tile; repeat makes more items
+    Image { rect: Rect, image: ImageId, source: Rect, radii: Radii, sampling: Sampling },   // one tile; repeat makes more items
     PushClip { rect: Rect, radii: Radii },
     PushClipPolygon { points: Vec<Point>, even_odd: bool },                          // `PopClip` ends it
     PopClip,
@@ -634,6 +689,11 @@ pub enum DisplayItem {
   The item carries the string, not glyphs: the host shapes the string at paint time with the same font selection that measured it.
   The item also carries the width that layout used.
 - An image item refers to a decoded image by `ImageId`. `Page::image(id)` returns the RGBA pixels. The host can cache its own form of the image.
+  `source` is in pixels of the image, and `rect` is in CSS pixels: an image with a pixel density of 2 has a `source`
+  that is two times as large as its `rect`. `sampling` is `Sampling::Smooth` or `Sampling::Nearest` (`image-rendering`):
+  it says how the host finds the color of a device pixel when the image is drawn larger or smaller than its pixels.
+  `Smooth` is a filter that mixes the pixels around the point (the reference rasterizer uses a bilinear filter).
+  `Nearest` takes the nearest pixel, so each pixel of the image stays a sharp rectangle.
 - The push and pop items are balanced.
 - A gradient item has all the data that a host needs. The builder resolves the keywords, the lengths, and the color
   hints of CSS:
@@ -1046,7 +1106,8 @@ Implemented:
   (with `justify`), `text-indent`, `vertical-align`, `letter-spacing`, `word-spacing`, `overflow-wrap`, `word-break`, inline-block;
   flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`);
   grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`); tables with automatic and fixed layout,
-  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG and JPEG;
+  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, and the first frame of a GIF, with `srcset`, `sizes`, and `picture`
+  (section 6, "Images"; the tests are `tests/images.rs` and `gloria-ref/pages/images.html`);
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
@@ -1090,7 +1151,14 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
-- Images: PNG and JPEG only. `srcset`, `picture`, SVG, GIF, WebP, and animated images are not implemented. `image-rendering` is not read.
+- Images, not supported: SVG (as an image and as an element); animated images (a GIF and an animated PNG show one
+  frame); WebP, AVIF, and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
+  not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
+  `source` with such a `type` is skipped.
+- Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
+  attributes of a `source` do not give a ratio. `image-set()` and `image-orientation` are not implemented: the Exif
+  orientation always applies. The `x` descriptor of an image in CSS does not exist, so a background image has the
+  density 1. The decoder has a limit of 64 million pixels for one image, and it decodes each image at the load.
 - A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
 - Style is incremental, and layout is skipped for a change of paint properties (section 5, "The incremental update").
@@ -1140,7 +1208,7 @@ Implemented:
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
 - Loading (the tests are `tests/dom_loading.rs`): `load` and `error` at a `link` with a style sheet and at an
   `img`, also for elements that a script inserts; `new Image()`, `img.complete`, `naturalWidth`, `naturalHeight`,
-  `img.decode()`; `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
+  `img.decode()`; `img.currentSrc`, `srcset`, `sizes`, `loading`, and `decoding` (the tests are `tests/images.rs`); `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
   content of a `template` is inert; module scripts with static imports, JSON modules, `import()`, and
   `import.meta.url`. The page asks for the file of a module one time.
 - The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):

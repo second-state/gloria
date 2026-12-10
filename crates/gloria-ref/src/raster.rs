@@ -1,7 +1,7 @@
 //! The rasterizer: it draws a display list into a tiny-skia pixmap.
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
-use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId};
+use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId, Sampling};
 use tiny_skia::{
     FillRule, FilterQuality, GradientStop, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Shader,
     SpreadMode, Stroke, StrokeDash, Transform,
@@ -101,7 +101,7 @@ impl Renderer<'_, '_> {
                 self.text.draw_text(layer, self.clips.last(), transform, &run);
             }
             DisplayItem::Line { from, to, width, color, style } => self.line(*from, *to, *width, *color, *style),
-            DisplayItem::Image { rect, image, source, radii } => self.image(rect, *image, source, radii),
+            DisplayItem::Image { rect, image, source, radii, sampling } => self.image(rect, *image, source, radii, *sampling),
             DisplayItem::PushClip { rect, radii } => {
                 let mask = self.clip_with(path_of(|p| push_rounded(p, rect, radii)).as_ref(), FillRule::Winding);
                 self.clips.push(mask);
@@ -580,7 +580,7 @@ impl Renderer<'_, '_> {
         }
     }
 
-    fn image(&mut self, rect: &Rect, id: ImageId, source: &Rect, radii: &Radii) {
+    fn image(&mut self, rect: &Rect, id: ImageId, source: &Rect, radii: &Radii, sampling: Sampling) {
         let Some(image) = (self.images)(id) else { return };
         if rect.is_empty() || image.rgba.len() < image.width as usize * image.height as usize * 4 {
             return;
@@ -607,7 +607,11 @@ impl Renderer<'_, '_> {
         let to_rect = Transform::from_translate(x0 as f32 - source.x, y0 as f32 - source.y)
             .post_scale(rect.width / source.width, rect.height / source.height)
             .post_translate(rect.x, rect.y);
-        let shader = Pattern::new(part.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, to_rect);
+        let quality = match sampling {
+            Sampling::Nearest => FilterQuality::Nearest,
+            Sampling::Smooth => FilterQuality::Bilinear,
+        };
+        let shader = Pattern::new(part.as_ref(), SpreadMode::Pad, quality, 1.0, to_rect);
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         self.fill(path_of(|p| push_rounded(p, rect, radii)), &paint, FillRule::Winding);
     }

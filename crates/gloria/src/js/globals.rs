@@ -5,7 +5,6 @@ use std::hash::{BuildHasher, Hasher};
 
 use super::{arg, core, string, R};
 use crate::page::LogLevel;
-use crate::dom::DomTree;
 use gloria_js::{ObjId, Value, Vm};
 
 /// `$.scriptError(message, url)`: an error of a script that no code of the page handled. The console log gets the
@@ -62,19 +61,18 @@ fn observing(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.image(what, el)`. `load`: a script set the `src` of the image, so the page loads it and sends `load` or
-/// `error` to the element. `info`: `[complete, naturalWidth, naturalHeight]`.
+/// `$.image(what, el)`. `load`: a script set the `src` or the `srcset` of the image, so the page loads the source
+/// that the element selects and sends `load` or `error` to the element.
+/// `info`: `[complete, naturalWidth, naturalHeight, currentSrc]`.
 fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let what = string(vm, arg(args, 0))?;
     let el = super::this_el(vm, arg(args, 1))?;
-    let src = vm.attr(el, "src").unwrap_or("").trim().to_string();
-    let Some(c) = core(vm) else { return Ok(Value::UNDEFINED) };
     if what == "load" {
-        c.script_image(el, &src);
+        super::with_core(vm, |vm, c| c.script_image(vm, el));
         return Ok(Value::UNDEFINED);
     }
-    let (complete, width, height) = c.image_facts(&src);
-    let values = vec![Value::bool(complete), Value::num(width as f64), Value::num(height as f64)];
+    let Some((complete, width, height, current)) = super::with_core(vm, |vm, c| c.image_facts(vm, el)) else { return Ok(Value::UNDEFINED) };
+    let values = vec![Value::bool(complete), Value::num(width as f64), Value::num(height as f64), vm.str(&current)];
     Ok(Value::obj(vm.new_array(values)))
 }
 

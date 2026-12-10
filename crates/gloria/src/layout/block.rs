@@ -402,7 +402,7 @@ impl<'a> LayoutCx<'a> {
                             node: None,
                             border: Edges::default(),
                             padding: Edges::default(),
-                            content: BoxContent::Image(info.id),
+                            content: BoxContent::Image(info.id, 1.0),
                             inline: false,
                             first_baseline: None,
                             last_baseline: None,

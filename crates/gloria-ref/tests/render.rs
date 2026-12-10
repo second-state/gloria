@@ -2,7 +2,7 @@
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
 use gloria::host::{FontId, FontQuery, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
-use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId};
+use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId, Sampling};
 use gloria_ref::{CosmicText, FileNetwork, render, save_png};
 use tiny_skia::Pixmap;
 
@@ -388,15 +388,16 @@ fn an_image_part_is_drawn_into_the_rect() {
     let images = |id: ImageId| (id == ImageId(7)).then_some(&image);
     let whole = Rect::new(0.0, 0.0, 2.0, 2.0);
     let items = vec![
-        DisplayItem::Image { rect: Rect::new(0.0, 0.0, 20.0, 20.0), image: ImageId(7), source: whole, radii: Radii::ZERO },
+        DisplayItem::Image { rect: Rect::new(0.0, 0.0, 20.0, 20.0), image: ImageId(7), source: whole, radii: Radii::ZERO, sampling: Sampling::Smooth },
         // Only the green pixel.
         DisplayItem::Image {
             rect: Rect::new(30.0, 0.0, 10.0, 10.0),
             image: ImageId(7),
             source: Rect::new(1.0, 0.0, 1.0, 1.0),
             radii: Radii::ZERO,
+            sampling: Sampling::Smooth,
         },
-        DisplayItem::Image { rect: Rect::new(30.0, 20.0, 10.0, 10.0), image: ImageId(8), source: whole, radii: Radii::ZERO },
+        DisplayItem::Image { rect: Rect::new(30.0, 20.0, 10.0, 10.0), image: ImageId(8), source: whole, radii: Radii::ZERO, sampling: Sampling::Smooth },
     ];
     let list = DisplayList { items, background: Color::TRANSPARENT };
     let p = render(&list, &images, &mut CosmicText::new(), 40.0, 30.0, 1.0);
@@ -749,12 +750,14 @@ fn a_picture_with_all_items() {
         image: ImageId(0),
         source: whole,
         radii: Radii::ZERO,
+        sampling: Sampling::Smooth,
     });
     items.push(DisplayItem::Image {
         rect: Rect::new(20.0, 290.0, 48.0, 48.0),
         image: ImageId(0),
         source: Rect::new(0.0, 0.0, 4.0, 4.0),
         radii: Radii([(24.0, 24.0); 4]),
+        sampling: Sampling::Smooth,
     });
     items.push(DisplayItem::PushOpacity { opacity: 0.5, bounds: Rect::new(90.0, 290.0, 80.0, 48.0) });
     items.push(rect(90.0, 290.0, 50.0, 30.0, RED));

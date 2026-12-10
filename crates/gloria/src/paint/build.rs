@@ -819,10 +819,11 @@ impl<'a> Builder<'a> {
         let content_box = padding_box.inset(&b.padding);
         match &b.content {
             BoxContent::None => {}
-            BoxContent::Image(id) => {
+            BoxContent::Image(id, density) => {
                 let Some((iw, ih)) = (self.input.image_size)(*id) else { return };
-                self.replaced_image(*id, iw as f32, ih as f32, style, content_box, radii.shrink(&b.border).shrink(&b.padding));
+                self.replaced_image(*id, (iw as f32, ih as f32), *density, style, content_box, radii.shrink(&b.border).shrink(&b.padding));
             }
+            BoxContent::BrokenIcon => self.broken_icon(content_box),
             BoxContent::Check { radio, checked } => {
                 if !*checked {
                     return;
@@ -876,14 +877,43 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn replaced_image(&mut self, id: super::ImageId, iw: f32, ih: f32, style: &ComputedStyle, content: Rect, radii: Radii) {
-        if iw <= 0.0 || ih <= 0.0 || content.is_empty() {
+    /// Paints the icon of an image that did not load: a frame with a small picture and a line through it.
+    fn broken_icon(&mut self, content: Rect) {
+        let gray = Color::rgb(0x8a, 0x8a, 0x8a);
+        let frame = Rect::new(content.x + 0.5, content.y + 1.5, 15.0, 13.0);
+        self.items.push(DisplayItem::Rect { rect: frame, color: Color::rgb(0xf4, 0xf4, 0xf4), radii: Radii::ZERO });
+        self.items.push(DisplayItem::Border {
+            rect: frame,
+            widths: Edges::new(1.0, 1.0, 1.0, 1.0),
+            colors: [gray; 4],
+            styles: [BorderStyle::Solid; 4],
+            radii: Radii::ZERO,
+        });
+        let p = |dx: f32, dy: f32| Point::new(frame.x + dx, frame.y + dy);
+        // The sun, the hill, and the line that says that the picture is not there.
+        self.items.push(DisplayItem::Rect { rect: Rect::new(frame.x + 9.5, frame.y + 3.0, 2.5, 2.5), color: gray, radii: Radii([(1.25, 1.25); 4]) });
+        let hill = Color::rgb(0x5f, 0x9e, 0x6e);
+        for (from, to, color, width) in [
+            (p(2.5, 10.5), p(6.0, 6.0), hill, 1.5),
+            (p(6.0, 6.0), p(9.5, 10.5), hill, 1.5),
+            (p(2.0, 2.5), p(13.0, 10.5), Color::rgb(0xc6, 0x3b, 0x3b), 1.5),
+        ] {
+            self.items.push(DisplayItem::Line { from, to, width, color, style: BorderStyle::Solid });
+        }
+    }
+
+    /// Paints the image of a replaced box. `pixels` is the size of the image in pixels. The natural size of the
+    /// image in CSS pixels is that size divided by `density`.
+    fn replaced_image(&mut self, id: super::ImageId, pixels: (f32, f32), density: f32, style: &ComputedStyle, content: Rect, radii: Radii) {
+        let (iw, ih) = (pixels.0 / density, pixels.1 / density);
+        if !(iw > 0.0 && ih > 0.0) || content.is_empty() {
             return;
         }
-        let whole = Rect::new(0.0, 0.0, iw, ih);
+        let whole = Rect::new(0.0, 0.0, pixels.0, pixels.1);
+        let sampling = style.image_rendering.sampling();
         let scale = match style.object_fit {
             ObjectFit::Fill => {
-                self.items.push(DisplayItem::Image { rect: content, image: id, source: whole, radii });
+                self.items.push(DisplayItem::Image { rect: content, image: id, source: whole, radii, sampling });
                 return;
             }
             ObjectFit::Contain => (content.width / iw).min(content.height / ih),
@@ -899,7 +929,7 @@ impl<'a> Builder<'a> {
         let dest = Rect::new(content.x + dx, content.y + dy, w, h);
         // The part of the image outside the content box is not drawn.
         self.push_clip(content, radii);
-        self.items.push(DisplayItem::Image { rect: dest, image: id, source: whole, radii: Radii::ZERO });
+        self.items.push(DisplayItem::Image { rect: dest, image: id, source: whole, radii: Radii::ZERO, sampling });
         self.pop_clip();
     }
 
@@ -1035,7 +1065,7 @@ impl<'a> Builder<'a> {
                 }
                 Tile::Image(info) if contains(&clip, &first) => {
                     let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
-                    self.items.push(DisplayItem::Image { rect: first, image: info.id, source, radii: clip_radii });
+                    self.items.push(DisplayItem::Image { rect: first, image: info.id, source, radii: clip_radii, sampling: style.image_rendering.sampling() });
                     return;
                 }
                 Tile::Image(_) => {}
@@ -1053,7 +1083,7 @@ impl<'a> Builder<'a> {
                 match source {
                     Tile::Image(info) => {
                         let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
-                        self.items.push(DisplayItem::Image { rect, image: info.id, source, radii: Radii::ZERO });
+                        self.items.push(DisplayItem::Image { rect, image: info.id, source, radii: Radii::ZERO, sampling: style.image_rendering.sampling() });
                     }
                     Tile::Gradient(g) => {
                         let gradient = resolve_gradient(g, style, rect);

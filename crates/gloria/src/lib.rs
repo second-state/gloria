@@ -16,6 +16,7 @@ pub mod layout;
 pub mod navigate;
 pub mod net;
 pub mod paint;
+pub mod srcset;
 pub mod page;
 pub mod storage;
 pub mod style;

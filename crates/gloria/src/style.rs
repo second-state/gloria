@@ -127,6 +127,20 @@ keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(CaptionSide { Top = "top", Bottom = "bottom" });
 keywords!(WordBreak { Normal = "normal" | "keep-all", BreakAll = "break-all", BreakWord = "break-word" });
 keywords!(OverflowWrap { Normal = "normal", Anywhere = "anywhere" | "break-word" });
+keywords!(ImageRendering {
+    Auto = "auto", Smooth = "smooth", HighQuality = "high-quality", Pixelated = "pixelated",
+    CrispEdges = "crisp-edges" | "-webkit-optimize-contrast" | "-moz-crisp-edges",
+});
+
+impl ImageRendering {
+    /// The sampling that the host uses when it draws an image with a scale.
+    pub fn sampling(self) -> crate::paint::Sampling {
+        match self {
+            ImageRendering::Pixelated | ImageRendering::CrispEdges => crate::paint::Sampling::Nearest,
+            _ => crate::paint::Sampling::Smooth,
+        }
+    }
+}
 keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
@@ -973,6 +987,7 @@ pub struct ComputedStyle {
     pub counter_increment: CounterList,
     pub counter_set: CounterList,
     pub object_fit: ObjectFit,
+    pub image_rendering: ImageRendering,
     pub object_position: [LP; 2],
     pub aspect_ratio: AspectRatio,
     /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
@@ -1137,6 +1152,7 @@ impl ComputedStyle {
             counter_increment: Rc::from(Vec::new()),
             counter_set: Rc::from(Vec::new()),
             object_fit: ObjectFit::Fill,
+            image_rendering: ImageRendering::Auto,
             object_position: [LP::percent(0.5); 2],
             aspect_ratio: AspectRatio { auto: true, ratio: None },
             transition_property: Layers::one(TransitionProperty::All),
@@ -1187,6 +1203,7 @@ impl ComputedStyle {
         ComputedStyle {
             color: parent.color,
             text_shadow: parent.text_shadow.clone(),
+            image_rendering: parent.image_rendering,
             font_family: parent.font_family.clone(),
             font_size: parent.font_size,
             font_weight: parent.font_weight,
@@ -1233,7 +1250,7 @@ impl ComputedStyle {
             background_clip background_attachment
             text_decoration_line text_decoration_color decor_lines decor_color
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
-            transform transform_origin translate rotate scale object_position
+            transform transform_origin translate rotate scale object_position image_rendering
             transition_property transition_duration transition_delay transition_timing_function
             animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
             animation_direction animation_fill_mode animation_play_state

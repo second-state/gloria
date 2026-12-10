@@ -278,8 +278,9 @@ impl<'a> LayoutCx<'a> {
     /// The intrinsic size of a replaced element: width, height.
     fn replaced_intrinsic(&self, r: &Replaced) -> (f32, f32) {
         match r {
-            Replaced::Image(Some(info)) => (info.width as f32, info.height as f32),
-            Replaced::Image(None) => (24.0, 24.0),
+            Replaced::Image { info: Some(info), density } => (info.width as f32 / density, info.height as f32 / density),
+            Replaced::Image { info: None, .. } => (24.0, 24.0),
+            Replaced::BrokenIcon => tree::BROKEN_ICON,
             Replaced::Check { .. } => (13.0, 13.0),
             Replaced::Empty(w, h) => (*w, *h),
         }
@@ -290,7 +291,7 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let (iw, ih) = self.replaced_intrinsic(r);
         // The box of an image that is not loaded has a default size, but no ratio.
-        let missing = matches!(r, Replaced::Image(None));
+        let missing = matches!(r, Replaced::Image { info: None, .. });
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
         // `aspect-ratio` replaces the ratio of the content, unless it has `auto` and the content has a ratio.
         let ratio = match style.aspect_ratio {
@@ -514,7 +515,8 @@ impl<'a> LayoutCx<'a> {
                 let mut frag = self.make_box(b, GSize::new(content_w, h), &dims, "replaced");
                 if let Some(bf) = frag.as_box_mut() {
                     bf.content = match r {
-                        Replaced::Image(Some(info)) => BoxContent::Image(info.id),
+                        Replaced::Image { info: Some(info), density } => BoxContent::Image(info.id, *density),
+                        Replaced::BrokenIcon => BoxContent::BrokenIcon,
                         Replaced::Check { radio, checked } => BoxContent::Check { radio: *radio, checked: *checked },
                         _ => BoxContent::None,
                     };

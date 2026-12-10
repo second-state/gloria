@@ -29,7 +29,10 @@ pub enum FragKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BoxContent {
     None,
-    Image(ImageId),
+    /// An image, and its pixel density: the number of image pixels for each CSS pixel.
+    Image(ImageId, f32),
+    /// The icon of an image that did not load.
+    BrokenIcon,
     /// A check box (`radio` false) or a radio button (`radio` true).
     Check { radio: bool, checked: bool },
     /// The arrow of a `select`.

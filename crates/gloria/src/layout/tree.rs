@@ -17,10 +17,29 @@ pub struct ImageInfo {
     pub height: u32,
 }
 
+/// The image of an `img` element, as the page knows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ElementImage {
+    /// The element names no image.
+    None,
+    /// The load of the image is not complete.
+    Loading,
+    /// The load or the decoding of the image failed.
+    Broken,
+    /// A decoded image, and its pixel density: the number of image pixels for each CSS pixel.
+    Ready(ImageInfo, f32),
+}
+
+/// The width and the height of the broken-image icon. The width has a gap of 4 pixels after the picture.
+pub const BROKEN_ICON: (f32, f32) = (20.0, 16.0);
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Replaced {
-    /// An image. Without a decoded image, the box shows the `alt` text.
-    Image(Option<ImageInfo>),
+    /// An image. Without a decoded image, the box is empty. The natural size of the image is its size in pixels
+    /// divided by `density`.
+    Image { info: Option<ImageInfo>, density: f32 },
+    /// The icon of an image that did not load.
+    BrokenIcon,
     Check {
         radio: bool,
         checked: bool,
@@ -141,8 +160,17 @@ impl LayoutBox {
 
 /// What the tree builder asks the page.
 pub trait Resources {
-    /// The decoded image for the `src` of an element, if it is loaded.
+    /// The decoded image for a URL that a style or an attribute has, if it is loaded.
     fn image(&self, src: &str) -> Option<ImageInfo>;
+
+    /// The image of an `img` element. The page selects it from `src`, `srcset`, and the `source` elements of a
+    /// `picture`.
+    fn element_image(&self, dom: &Dom, node: NodeId) -> ElementImage {
+        match dom.attr(node, "src").filter(|s| !s.is_empty()) {
+            Some(src) => self.image(src).map_or(ElementImage::Loading, |info| ElementImage::Ready(info, 1.0)),
+            None => ElementImage::None,
+        }
+    }
 }
 
 pub struct NoResources;
@@ -613,7 +641,7 @@ impl Builder<'_> {
                         Marker::Image(info) => {
                             let image = self.anonymous(&marker_style, Display::InlineBlock);
                             children.insert(0, text(" ".to_string()));
-                            children.insert(0, LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image(Some(info)))));
+                            children.insert(0, LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image { info: Some(info), density: 1.0 })));
                         }
                     }
                 }
@@ -669,7 +697,7 @@ impl Builder<'_> {
                             Part::Text(text) => b.children.push(self.text_box(ps, None, &text)),
                             Part::Image(info) => {
                                 let image = self.anonymous(ps, Display::InlineBlock);
-                                b.children.push(LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image(Some(info)))));
+                                b.children.push(LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image { info: Some(info), density: 1.0 })));
                             }
                         }
                     }
@@ -713,22 +741,41 @@ impl Builder<'_> {
             "br" => Some(LayoutBox::new(style.clone(), Some(node), BoxKind::Br)),
             "wbr" => Some(self.text_box(style, Some(node), "\u{200B}")),
             "img" => {
-                let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
-                if info.is_none() {
-                    // Without an image, the element is an inline box with the `alt` text, unless it has a size.
-                    let alt = dom.attr(node, "alt").unwrap_or("");
-                    if style.width.is_auto() && style.height.is_auto() {
-                        let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Inline);
-                        if style.display != Display::Inline {
-                            b.kind = BoxKind::Block;
-                        }
-                        if !alt.is_empty() {
-                            b.children.push(self.text_box(style, None, alt));
-                        }
-                        return Some(b);
+                let alt = dom.attr(node, "alt");
+                let sized = !(style.width.is_auto() && style.height.is_auto());
+                // A box that is not a replaced box: it has the icon and the `alt` text as its content.
+                let with_content = |style: &Rc<ComputedStyle>, kind: BoxKind, icon: bool| {
+                    let mut b = LayoutBox::new(style.clone(), Some(node), kind);
+                    if icon {
+                        let icon_style = self.anonymous(style, Display::InlineBlock);
+                        b.children.push(LayoutBox::new(icon_style, None, BoxKind::Replaced(Replaced::BrokenIcon)));
                     }
+                    if let Some(alt) = alt.filter(|a| !a.is_empty()) {
+                        b.children.push(self.text_box(style, None, alt));
+                    }
+                    Some(b)
+                };
+                let inline_kind = if style.display == Display::Inline { BoxKind::Inline } else { BoxKind::Block };
+                match self.resources.element_image(dom, node) {
+                    ElementImage::Ready(info, density) => replaced(Replaced::Image { info: Some(info), density }),
+                    // An image that failed and has an empty `alt` attribute shows nothing and has no size.
+                    ElementImage::Broken if alt == Some("") => Some(LayoutBox::new(style.clone(), Some(node), BoxKind::Inline)),
+                    // An image that failed and has a size keeps its box. The box clips the icon and the text.
+                    ElementImage::Broken if sized => {
+                        let mut clipped = (**style).clone();
+                        if clipped.display == Display::Inline {
+                            clipped.display = Display::InlineBlock;
+                        }
+                        (clipped.overflow_x, clipped.overflow_y) = (Overflow::Hidden, Overflow::Hidden);
+                        // The style is not the style of the element, so `patch_styles` finds no box for a new
+                        // style of the element, and layout runs.
+                        with_content(&Rc::new(clipped), BoxKind::Block, true)
+                    }
+                    ElementImage::Broken => with_content(style, inline_kind, true),
+                    // No image yet: the box with the size of the style, or an inline box with the `alt` text.
+                    ElementImage::None | ElementImage::Loading if sized => replaced(Replaced::Image { info: None, density: 1.0 }),
+                    ElementImage::None | ElementImage::Loading => with_content(style, inline_kind, false),
                 }
-                replaced(Replaced::Image(info))
             }
             "canvas" | "video" | "iframe" | "embed" | "object" | "svg" | "audio" => {
                 let dim = |attr: &str, default: f32| {
@@ -759,7 +806,7 @@ impl Builder<'_> {
                     }
                     "image" => {
                         let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
-                        replaced(Replaced::Image(info))
+                        replaced(Replaced::Image { info, density: 1.0 })
                     }
                     "file" => block_with_text("Choose File", Control::Button, style),
                     "range" => replaced(Replaced::Empty(129.0, 16.0)),

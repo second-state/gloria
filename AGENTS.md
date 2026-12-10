@@ -124,6 +124,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::check_incremental` compares the state of the page with an update from nothing, and
   `crates/gloria/tests/incremental.rs` calls it after random changes. The times are in `docs/performance.md`
   (`cargo run --release -p gloria-ref --example update_time`).
+- Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
+  the first frame of a GIF with its own decoder. WebP, AVIF, and SVG are not decoded: no `zune-*` crate does it.
+  `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
+  (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
+  failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
 - `docs/embedding.md` is the embedding guide. It quotes `crates/gloria-ref/examples/minimal_host.rs`, and the test
   `crates/gloria-ref/tests/embedding_doc.rs` compares the two. Change them together.
 
