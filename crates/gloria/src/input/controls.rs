@@ -206,7 +206,7 @@ impl Page {
         let row = (m.ascent + m.descent + 10.0).max(28.0).round();
         let widest = rows.iter().map(|(label, _)| host.measure(font, size, label)).fold(0.0, f32::max);
         let (vw, vh) = (self.viewport.width, self.viewport.height);
-        let width = (widest + 2.0 * POPUP_PAD).max(geom.rect.width).min(vw - 8.0).max(40.0);
+        let width = (widest + 2.0 * POPUP_PAD).max(geom.rect.width).min(vw).max(40.0);
         let below = vh - geom.rect.bottom() - 4.0;
         let above = geom.rect.y - 4.0;
         let wanted = rows.len() as f32 * row + 2.0;
@@ -216,7 +216,7 @@ impl Page {
             let h = wanted.min(above.max(row + 2.0));
             (geom.rect.y - 1.0 - h, h)
         };
-        let x = geom.rect.x.min(vw - 4.0 - width).max(4.0);
+        let x = geom.rect.x.min(vw - width).max(0.0);
         Some(PopupLayout { rect: Rect::new(x, y, width, height), row, rows, font, size, ascent: m.ascent, descent: m.descent })
     }
 

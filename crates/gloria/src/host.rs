@@ -274,12 +274,14 @@ pub struct ScriptedResponse {
     pub body: Vec<u8>,
     /// The request fails with this message. The other fields are not used.
     pub error: Option<String>,
+    /// The URL that the response reports, as a host does that follows redirects itself. `None`: the URL of the request.
+    pub url: Option<String>,
 }
 
 impl ScriptedResponse {
     pub fn new(status: u16, content_type: &str, body: &[u8]) -> ScriptedResponse {
         let headers = if content_type.is_empty() { Vec::new() } else { vec![("Content-Type".to_string(), content_type.to_string())] };
-        ScriptedResponse { status, headers, body: body.to_vec(), error: None }
+        ScriptedResponse { status, headers, body: body.to_vec(), error: None, url: None }
     }
     /// A response with status 200 and an HTML document in UTF-8.
     pub fn html(body: &str) -> ScriptedResponse {
@@ -291,7 +293,12 @@ impl ScriptedResponse {
     }
     /// A request that fails.
     pub fn error(message: &str) -> ScriptedResponse {
-        ScriptedResponse { status: 0, headers: Vec::new(), body: Vec::new(), error: Some(message.to_string()) }
+        ScriptedResponse { status: 0, headers: Vec::new(), body: Vec::new(), error: Some(message.to_string()), url: None }
+    }
+    /// Makes the response report another URL than the URL of the request.
+    pub fn at(mut self, url: &str) -> ScriptedResponse {
+        self.url = Some(url.to_string());
+        self
     }
     /// Adds a header.
     pub fn header(mut self, name: &str, value: &str) -> ScriptedResponse {
@@ -344,7 +351,7 @@ impl Network for ScriptedNetwork {
         match found {
             Some(ScriptedResponse { error: Some(message), .. }) => inner.events.push_back((id, NetworkEvent::Error(message))),
             Some(response) => {
-                inner.events.push_back((id, NetworkEvent::Response { status: response.status, headers: response.headers, url: request.url.clone() }));
+                inner.events.push_back((id, NetworkEvent::Response { status: response.status, headers: response.headers, url: response.url.unwrap_or_else(|| request.url.clone()) }));
                 if !response.body.is_empty() {
                     inner.events.push_back((id, NetworkEvent::Data(response.body)));
                 }

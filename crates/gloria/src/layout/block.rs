@@ -427,8 +427,9 @@ impl<'a> LayoutCx<'a> {
             Some(h) => self.clamp_height(style, h, cb.height, &dims),
             None => {
                 let mut h = flow.height.max(floats.bottom());
+                // A form control has the height of its rows. Content that is higher scrolls in the control.
                 if let (_, Some(ch)) = self.control_size(b) {
-                    h = h.max(ch);
+                    h = ch;
                 }
                 self.clamp_height(style, h, cb.height, &dims)
             }
