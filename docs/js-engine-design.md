@@ -243,7 +243,14 @@ Not now. This section says what the design keeps ready for it.
   - `Intl.Collator` compares with a root order that the engine calculates. It is not the CLDR root order
     (no DUCET, no tailoring except expansions). The list of differences is at the top of `collator.rs`.
   - `Intl.Segmenter` uses the default rules of UAX 29. It has no dictionary for Chinese, Japanese, and Thai.
-  - `Intl.DateTimeFormat` is a shell: it resolves the locale, and each format method reports "not implemented".
+  - `Intl.DateTimeFormat` selects a pattern with the skeleton matching of UTS 35 (`datetimeformat/pattern.rs`).
+    The `basic` format matcher is the `best fit` matcher. The calendars and the time zones are those of Temporal.
+    A time zone without a name in the locale shows its UTC offset. The time zone data has no value for daylight
+    saving time: the engine uses a rule (`datetimeformat/fields.rs`). The other limits are at the top of
+    `datetimeformat.rs`.
+- `Date.prototype.toLocaleString` and the `toLocaleString` methods of Temporal use `Intl.DateTimeFormat`.
+- The date and time data of the host is `DateTimeData` (names, patterns, interval patterns) for one locale and
+  one calendar, `TimeZoneFormats`, and `time_zone_name`. Without them the engine uses `datetimeformat/root.rs`.
 - The test runner runs the Intl tests with `--intl-only`. The summary is `docs/test262-intl-summary.md`.
 
 ## 7. Not done

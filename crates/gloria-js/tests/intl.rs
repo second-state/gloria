@@ -57,3 +57,13 @@ fn a_host_gives_the_locales_and_the_records() {
     assert_eq!(eval(&mut e, "new Intl.NumberFormat('zh').format(1234.5)"), "1,234.5");
     assert_eq!(eval(&mut e, "Intl.ListFormat.supportedLocalesOf(['en', 'zh-CN']).join()"), "zh-CN");
 }
+
+#[test]
+fn without_a_host_date_time_format_uses_the_root_data() {
+    let mut e = Engine::new();
+    let d = "new Date(Date.UTC(2024, 1, 29, 15, 4, 5))";
+    assert_eq!(eval(&mut e, &format!("new Intl.DateTimeFormat('en', {{ timeZone: 'UTC' }}).format({d})")), "2024-02-29");
+    assert_eq!(eval(&mut e, &format!("new Intl.DateTimeFormat('en', {{ timeZone: 'UTC', dateStyle: 'full', timeStyle: 'long' }}).format({d})")), "2024 M02 29, Thu 15:04:05 GMT");
+    assert_eq!(eval(&mut e, &format!("{d}.toLocaleTimeString('en', {{ timeZone: 'UTC', hour12: true }})")), "3:04:05 PM");
+    assert_eq!(eval(&mut e, "new Temporal.PlainDate(2024, 2, 29, 'hebrew').toLocaleString('en', { calendar: 'hebrew' })"), "am 5784-M05L-20");
+}

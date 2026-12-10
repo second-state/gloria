@@ -10,6 +10,7 @@
 
 pub mod collation;
 pub mod core;
+pub mod datetime;
 pub mod display;
 pub mod list;
 pub mod number;
@@ -76,5 +77,17 @@ impl LocaleData for Cldr {
 
     fn collation(&self, locale: &str) -> Option<CollationData> {
         collation::collation(locale)
+    }
+
+    fn date_time(&self, locale: &str, calendar: &str) -> Option<DateTimeData> {
+        datetime::date_time(locale, calendar)
+    }
+
+    fn time_zone_formats(&self, locale: &str) -> Option<TimeZoneFormats> {
+        datetime::time_zone_formats(locale)
+    }
+
+    fn time_zone_name(&self, locale: &str, time_zone: &str, epoch_seconds: i64, kind: ZoneNameKind) -> Option<String> {
+        datetime::time_zone_name(locale, time_zone, epoch_seconds, kind)
     }
 }

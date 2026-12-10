@@ -40,9 +40,15 @@ use crate::heap::*;
 use crate::interp::{JsResult, Vm};
 use crate::value::*;
 
-use calendar::{IsoDate, Time};
-use noniso::Calendar;
-use timezone::TimeZone;
+pub(crate) use calendar::{datetime_from_epoch_ns, IsoDate, Time};
+pub(crate) use noniso::Calendar;
+pub(crate) use now::system_time_zone;
+pub(crate) use timezone::{from_identifier as time_zone_from_identifier, TimeZone};
+
+/// The identifiers of the calendars, without the second names.
+pub(crate) fn calendar_ids() -> impl Iterator<Item = &'static str> {
+    noniso::CALENDARS.iter().map(|c| c.id())
+}
 
 /// The internal slots of a Temporal object. A date is an ISO 8601 date. The calendar gives the fields of the date.
 #[derive(Clone, Copy)]
@@ -70,7 +76,7 @@ fn rg<T>(vm: &mut Vm, r: R<T>) -> JsResult<T> {
     }
 }
 
-fn tdata(vm: &Vm, v: Value) -> Option<TemporalData> {
+pub(crate) fn tdata(vm: &Vm, v: Value) -> Option<TemporalData> {
     match &vm.heap.obj(v.as_obj()?).kind {
         ObjectKind::Temporal(d) => Some(**d),
         _ => None,

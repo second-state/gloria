@@ -1,7 +1,7 @@
 //! Date.
 //! The local time zone is the system time zone of the clock of the host (`clock.rs`). The default is UTC.
 //! A named time zone needs the time zone data of the host.
-//! The engine has no Intl. Thus each `toLocale*String` method returns the same text as the method without `Locale`.
+//! The `toLocale*String` methods use `Intl.DateTimeFormat` (`intl/datetimeformat.rs`).
 //! Not implemented: `Date.prototype.toTemporalInstant`.
 
 use super::arg;
@@ -735,6 +735,12 @@ fn to_primitive(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     vm.type_err("Cannot convert object to primitive value")
 }
 
+/// `toLocaleString` (`K` is 0), `toLocaleDateString` (1), and `toLocaleTimeString` (2).
+fn to_locale_string<const K: u8>(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let t = this_time(vm, this)?;
+    super::intl::datetimeformat::date_to_locale_string(vm, t, args, K)
+}
+
 pub fn install(vm: &mut Vm) {
     let proto = vm.new_object();
     vm.realm.intrinsics.insert("DatePrototype", proto);
@@ -782,9 +788,9 @@ pub fn install(vm: &mut Vm) {
         ("toISOString", 0, to_iso_string),
         ("toJSON", 1, to_json),
         ("toTemporalInstant", 0, to_temporal_instant),
-        ("toLocaleDateString", 0, to_date_string_method),
-        ("toLocaleString", 0, to_string),
-        ("toLocaleTimeString", 0, to_time_string),
+        ("toLocaleDateString", 0, to_locale_string::<1>),
+        ("toLocaleString", 0, to_locale_string::<0>),
+        ("toLocaleTimeString", 0, to_locale_string::<2>),
         ("toString", 0, to_string),
         ("toTimeString", 0, to_time_string),
         ("valueOf", 0, get_time),

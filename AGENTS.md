@@ -58,7 +58,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
-- `Intl` is done except `Intl.DateTimeFormat`, which is a shell (see `docs/js-engine-design.md`, section 6a).
+- `Intl` is done (see `docs/js-engine-design.md`, section 6a, for the limits).
   The engine has no locale data: the host gives it through `LocaleData`. The crate `gloria-locale-data` has
   generated CLDR tables for the test runner. The Intl numbers are in `docs/test262-intl-summary.md`
   (`cargo run --release -p test262 -- --intl-only --summary docs/test262-intl-summary.md`).

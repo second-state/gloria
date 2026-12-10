@@ -151,6 +151,26 @@ pub trait LocaleData {
     fn collation(&self, _locale: &str) -> Option<CollationData> {
         None
     }
+
+    // ---- Dates and times ----
+
+    /// The names and the patterns of one calendar in a locale. `calendar` is a calendar type of ECMA-402
+    /// (`gregory`, `islamic-umalqura`, ...). The engine asks for `gregory` when the calendar is `iso8601`.
+    fn date_time(&self, _locale: &str, _calendar: &str) -> Option<DateTimeData> {
+        None
+    }
+
+    /// The patterns of a UTC offset in a locale.
+    fn time_zone_formats(&self, _locale: &str) -> Option<TimeZoneFormats> {
+        None
+    }
+
+    /// The name of a time zone in a locale. `time_zone` is an identifier of the time zone data of the host, or `UTC`.
+    /// `epoch_seconds` is the instant of the name: the name of a time zone can change. `None` means that the locale has
+    /// no name of this kind. The engine then writes the UTC offset.
+    fn time_zone_name(&self, _locale: &str, _time_zone: &str, _epoch_seconds: i64, _kind: ZoneNameKind) -> Option<String> {
+        None
+    }
 }
 
 // ---- Locale preferences (owner: locale.rs and mod.rs) ----
@@ -419,4 +439,93 @@ pub struct CollationTailoring {
     /// Expansions: the first string sorts as the second string, and after it when all other characters are equal.
     /// For example (`ä`, `ae`) in the German phonebook order.
     pub expansions: Vec<(String, String)>,
+}
+
+// ---- Dates and times (owner: datetimeformat.rs) ----
+
+/// Names for the three widths: `long`, `short`, and `narrow`, in this order.
+pub type Widths<T> = [T; 3];
+
+/// The names and the patterns of one calendar in one locale.
+///
+/// A pattern is an LDML date format pattern (UTS 35, part 4, section 8), for example `EEEE, MMMM d, y`.
+/// A skeleton is a pattern with fields only, in the canonical order, for example `yMMMEd`.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DateTimeData {
+    /// The names of the months in a date, by width. The order is the order of the month numbers of CLDR.
+    /// The Hebrew calendar has 14 names: the 13 months of a leap year (`Adar I` is the month 6, `Adar` is the month 7),
+    /// and then the name of the month 7 in a leap year (`Adar II`).
+    pub months: Widths<Vec<String>>,
+    /// The names of the months without a date.
+    pub standalone_months: Widths<Vec<String>>,
+    /// The pattern of a leap month of the Chinese and Dangi calendars for the three widths, and then for a month number.
+    /// `{0}` is the name or the number of the month. An empty pattern means that the locale has none.
+    pub leap_month_patterns: [String; 4],
+    /// The names of the days of the week in a date, by width. Sunday is first.
+    pub weekdays: Widths<Vec<String>>,
+    /// The names of the days of the week without a date.
+    pub standalone_weekdays: Widths<Vec<String>>,
+    /// The names of the eras, by width: the era code of ECMA-402 (`ce`, `reiwa`, `ah`) and the name.
+    pub eras: Widths<Vec<(String, String)>>,
+    /// The names of the day periods, by width: the identifier of CLDR (`am`, `pm`, `noon`, `morning1`, ...) and the name.
+    pub day_periods: Widths<Vec<(String, String)>>,
+    /// The day periods of the locale: the identifier, the first minute of the day, and the minute after the last minute.
+    /// A period can go through midnight: then the first minute is larger than the last minute.
+    pub day_period_rules: Vec<(String, u16, u16)>,
+    /// The 60 names of the years of the Chinese and Dangi calendars. The first name is the name of the year 1984.
+    pub cyclic_years: Vec<String>,
+    /// The patterns of the date styles `full`, `long`, `medium`, and `short`.
+    pub date_formats: [String; 4],
+    /// The patterns of the time styles `full`, `long`, `medium`, and `short`.
+    pub time_formats: [String; 4],
+    /// The patterns that join a date and a time, by the style of the date. `{1}` is the date. `{0}` is the time.
+    /// The engine uses them for a format from component options.
+    pub date_time_formats: [String; 4],
+    /// The same, for a format from `dateStyle` and `timeStyle` (for example `{1} 'at' {0}`).
+    pub date_time_style_formats: [String; 4],
+    /// The patterns that the locale has: a skeleton and its pattern.
+    pub available_formats: Vec<(String, String)>,
+    /// The patterns that add a field to a pattern: the name of the field in CLDR (`Era`, `Timezone`, `Day-Of-Week`, ...)
+    /// and the pattern. `{0}` is the pattern. `{1}` is the field.
+    pub append_items: Vec<(String, String)>,
+    /// The patterns of a range: a skeleton, the largest field that is different between the two dates
+    /// (`G`, `y`, `M`, `d`, `a`, `B`, `h`, `H`, `m`), and the pattern, for example (`yMMMd`, `d`, `MMM d – d, y`).
+    pub interval_formats: Vec<(String, char, String)>,
+    /// The pattern of a range that has no pattern in `interval_formats`. `{0}` is the start. `{1}` is the end.
+    pub interval_fallback: String,
+}
+
+/// The patterns of a UTC offset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimeZoneFormats {
+    /// `{0}` is the offset, for example `GMT{0}`.
+    pub gmt_format: String,
+    /// The text of the offset zero, for example `GMT`.
+    pub gmt_zero_format: String,
+    /// The pattern of a positive offset and of a negative offset, with a semicolon between them: `+HH:mm;-HH:mm`.
+    pub hour_format: String,
+}
+
+impl TimeZoneFormats {
+    /// The data of the root locale.
+    pub fn root() -> TimeZoneFormats {
+        TimeZoneFormats { gmt_format: "GMT{0}".into(), gmt_zero_format: "GMT".into(), hour_format: "+HH:mm;-HH:mm".into() }
+    }
+}
+
+/// The kind of a time zone name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ZoneNameKind {
+    /// The name for all of the year: `Pacific Time`.
+    LongGeneric,
+    /// `Pacific Standard Time`.
+    LongStandard,
+    /// `Pacific Daylight Time`.
+    LongDaylight,
+    /// `PT`.
+    ShortGeneric,
+    /// `PST`.
+    ShortStandard,
+    /// `PDT`.
+    ShortDaylight,
 }

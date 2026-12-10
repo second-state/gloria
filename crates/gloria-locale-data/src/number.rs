@@ -45,8 +45,14 @@ fn record(locale: &str, system: &str) -> Option<&'static Numbers> {
 
 /// The record of the numbering system. If the locale has no symbols for the system, the record of its default system.
 pub fn numbers(locale: &str, numbering_system: &str) -> Option<NumberData> {
-    let r = record(locale, numbering_system).or_else(|| record(locale, &core::numbering_system(locale))).or_else(|| record(locale, "latn"))?;
-    let symbols: Vec<&str> = r.0.split('|').collect();
+    let own = record(locale, numbering_system);
+    let r = own.or_else(|| record(locale, &core::numbering_system(locale))).or_else(|| record(locale, "latn"))?;
+    let mut symbols: Vec<&str> = r.0.split('|').collect();
+    // The root locale of CLDR has separators for the Arabic digits. The JSON data does not have the root symbols.
+    if own.is_none() && matches!(numbering_system, "arab" | "arabext") && symbols.len() == 11 {
+        symbols[0] = "\u{66b}";
+        symbols[1] = "\u{66c}";
+    }
     let patterns: Vec<&str> = r.2.split('|').collect();
     if symbols.len() != 11 || patterns.len() != 6 {
         return None;
@@ -146,7 +152,7 @@ mod tests {
         assert_eq!(en.compact_short[0], CompactPattern { magnitude: 3, plural: PluralCategory::Other, pattern: "0K".into() });
         let de = numbers("de", "latn").unwrap();
         assert_eq!((de.decimal.as_str(), de.group.as_str()), (",", "."));
-        assert_eq!(numbers("en", "arab").unwrap().decimal, ".");
+        assert_eq!(numbers("en", "arab").unwrap().decimal, "\u{66b}");
         assert!(numbers("tlh", "latn").is_none());
         assert_eq!(currency("en", "JPY").unwrap().digits, 0);
         assert_eq!(currency("en", "USD").unwrap().symbol, "$");

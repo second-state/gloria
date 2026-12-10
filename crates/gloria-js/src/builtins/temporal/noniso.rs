@@ -59,6 +59,10 @@ const IDS: [(&str, Calendar); 18] = [
     ("ethiopic-amete-alem", Ethioaa),
 ];
 
+/// All calendars, in the order of their identifiers.
+pub const CALENDARS: [Calendar; 16] =
+    [Buddhist, Chinese, Coptic, Dangi, Ethioaa, Ethiopic, Gregory, Hebrew, Indian, IslamicCivil, IslamicTbla, IslamicUmalqura, Iso, Japanese, Persian, Roc];
+
 /// A date in a calendar. The month is the position of the month in the year.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct CalDate {

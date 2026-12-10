@@ -333,7 +333,7 @@ pub fn install(vm: &mut Vm, temporal: ObjId) {
         ("toPlainDateTime", 0, to_plain_date_time),
         ("toZonedDateTime", 1, to_zoned_date_time),
         ("toString", 0, to_string),
-        ("toLocaleString", 0, to_json),
+        ("toLocaleString", 0, crate::builtins::intl::datetimeformat::temporal_to_locale_string::<1>),
         ("toJSON", 0, to_json),
         ("valueOf", 0, value_of),
     ] {

@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Generate the Rust tables for `Intl` from CLDR JSON.
 
-Usage: scripts/gen-locale-data.py [--cldr DIR] [part...]
+Usage: scripts/gen-locale-data.py [--cldr DIR] [--locales LIST] [--out DIR] [part...]
 
 Run scripts/get-cldr.sh first. The default DIR is vendor/cldr-json.
 Each part is one module in scripts/locale_data/. A part writes one or more Rust files:
 - `engine_tables` writes the alias table of the engine (crates/gloria-js/src/builtins/intl/alias_tables.rs).
 - All other parts write the tables of the data crate (crates/gloria-locale-data/src/tables/).
 Without a part name, the script runs all parts. The script uses only the standard library.
+
+`--locales en,zh` writes the tables of the data crate for these locales only. The default is the list in
+`scripts/locale_data/common.py`. `--out DIR` writes the tables of the data crate into DIR, and does not write the
+tables of the engine. A host that needs a small data crate copies `crates/gloria-locale-data` and replaces
+`src/tables/` with the content of DIR.
 """
 
 import importlib
@@ -32,7 +37,10 @@ PARTS = [
     "duration",
     "collation",
     "segment",
+    "datetime",
 ]
+
+TABLES = "crates/gloria-locale-data/src/tables/"
 
 
 def main():
@@ -40,6 +48,13 @@ def main():
     cldr = os.path.join(ROOT, "vendor", "cldr-json")
     if args[:1] == ["--cldr"]:
         cldr = args[1]
+        args = args[2:]
+    out_dir = None
+    while args[:1] in (["--locales"], ["--out"]):
+        if args[0] == "--locales":
+            common.LOCALES = args[1].replace(",", " ")
+        else:
+            out_dir = args[1]
         args = args[2:]
     if not os.path.isdir(os.path.join(cldr, "cldr-json", "cldr-core")):
         sys.exit(f"cannot find CLDR JSON in {cldr}. Run scripts/get-cldr.sh first, or give --cldr.")
@@ -53,6 +68,10 @@ def main():
             continue
         for path, text in module.generate(ctx).items():
             full = os.path.join(ROOT, path)
+            if out_dir is not None:
+                if not path.startswith(TABLES):
+                    continue
+                full = os.path.join(out_dir, path[len(TABLES):])
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "w", encoding="utf-8") as out:
                 out.write(getattr(module, "header", common.header)(ctx, name) + text)

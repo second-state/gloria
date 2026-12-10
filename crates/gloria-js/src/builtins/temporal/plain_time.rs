@@ -210,7 +210,7 @@ pub fn install(vm: &mut Vm, temporal: ObjId) {
         ("round", 1, round),
         ("equals", 1, equals),
         ("toString", 0, to_string),
-        ("toLocaleString", 0, to_json),
+        ("toLocaleString", 0, crate::builtins::intl::datetimeformat::temporal_to_locale_string::<2>),
         ("toJSON", 0, to_json),
         ("valueOf", 0, value_of),
     ] {
