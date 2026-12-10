@@ -331,6 +331,12 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
             walk_expr(v, specifier);
             walk_expr(v, options);
         }
+        Expr::ImportPhaseCall { specifier, options, .. } => {
+            walk_expr(v, specifier);
+            if let Some(o) = options {
+                walk_expr(v, o);
+            }
+        }
     }
 }
 

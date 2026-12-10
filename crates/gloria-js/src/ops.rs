@@ -93,7 +93,7 @@ impl Vm {
                 _ => {}
             },
             // A binding that is not initialized gives the "empty" value. `check_own` and `get` report it.
-            ObjectKind::Namespace(exports) if !matches!(key, PropKey::Symbol(_)) => {
+            ObjectKind::Namespace { exports, .. } if !matches!(key, PropKey::Symbol(_)) => {
                 let (_, c) = exports.iter().find(|(k, _)| *k == key)?;
                 return Some(Prop::Data { value: self.heap.cell(*c), flags: WRITABLE | ENUMERABLE });
             }
@@ -116,9 +116,12 @@ impl Vm {
     }
 
     /// The part of [[GetOwnProperty]] of a module namespace object that can throw:
-    /// a ReferenceError if the binding is not initialized.
+    /// the evaluation of a deferred module, then a ReferenceError if the binding is not initialized.
     pub fn check_own(&mut self, o: ObjId, key: PropKey) -> JsResult<()> {
-        if let ObjectKind::Namespace(exports) = &self.heap.obj(o).kind {
+        if !self.namespace_key(o, key)? {
+            return Ok(());
+        }
+        if let ObjectKind::Namespace { exports, .. } = &self.heap.obj(o).kind {
             if let Some((_, c)) = exports.iter().find(|(k, _)| *k == key) {
                 if self.heap.cell(*c).is_empty() {
                     let k = self.key_display(key);
@@ -127,6 +130,25 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// The first steps of an internal method of a module namespace object that gets a property key.
+    /// The result is `false` if the object is not a namespace object or the key is "symbol-like":
+    /// the caller then uses the ordinary method. A symbol is symbol-like. The key `then` of a deferred
+    /// namespace object is symbol-like too.
+    /// For all other keys, a deferred namespace object evaluates its module here (GetModuleExportsList).
+    fn namespace_key(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
+        let ObjectKind::Namespace { deferred, .. } = &self.heap.obj(o).kind else { return Ok(false) };
+        if matches!(key, PropKey::Symbol(_)) {
+            return Ok(false);
+        }
+        if let Some(m) = *deferred {
+            if key == PropKey::Atom(self.heap.atom("then")) {
+                return Ok(false);
+            }
+            crate::module::evaluate_deferred(self, m as usize)?;
+        }
+        Ok(true)
     }
 
     /// The box of the parameter that the element `key` of a mapped arguments object shares its value with.
@@ -193,8 +215,8 @@ impl Vm {
                     return Ok(true);
                 }
             }
-            ObjectKind::Namespace(_) => {
-                if !matches!(key, PropKey::Symbol(_)) {
+            ObjectKind::Namespace { .. } => {
+                if self.namespace_key(o, key)? {
                     self.check_own(o, key)?;
                     let Some(Prop::Data { value, .. }) = self.get_own_prop(o, key) else { return Ok(false) };
                     if desc.configurable == Some(true) || desc.enumerable == Some(false) || desc.is_accessor() || desc.writable == Some(false) {
@@ -441,6 +463,7 @@ impl Vm {
         loop {
             if self.is_proxy(cur) { return proxy::get(self, cur, key, receiver); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::get(self, cur, key, receiver)? { return Ok(r); } }
+            self.namespace_key(cur, key)?;
             match self.get_own_prop(cur, key) {
                 Some(Prop::Data { value, .. }) => {
                     if value.is_empty() {
@@ -526,7 +549,7 @@ impl Vm {
         loop {
             if self.is_proxy(cur) { return proxy::set(self, cur, key, value, receiver); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::set(self, cur, key, value, receiver)? { return Ok(r); } }
-            if matches!(self.heap.obj(cur).kind, ObjectKind::Namespace(_)) {
+            if matches!(self.heap.obj(cur).kind, ObjectKind::Namespace { .. }) {
                 return Ok(false);
             }
             match self.get_own_prop(cur, key) {
@@ -633,6 +656,7 @@ impl Vm {
     pub fn delete(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
         if self.is_proxy(o) { return proxy::delete(self, o, key); }
         if self.is_typed_array(o) { if let Some(r) = typedarray::delete(self, o, key)? { return Ok(r); } }
+        self.namespace_key(o, key)?;
         let Some(cur) = self.get_own_prop(o, key) else { return Ok(true) };
         if cur.flags() & CONFIGURABLE == 0 {
             return Ok(false);
@@ -668,6 +692,7 @@ impl Vm {
         loop {
             if self.is_proxy(cur) { return proxy::has(self, cur, key); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::has(self, cur, key)? { return Ok(r); } }
+            self.namespace_key(cur, key)?;
             if self.has_own(cur, key) {
                 return Ok(true);
             }
@@ -685,7 +710,7 @@ impl Vm {
         let mut idx: Vec<u32> = Vec::new();
         let mut strs: Vec<PropKey> = Vec::new();
         let mut syms: Vec<PropKey> = Vec::new();
-        if let ObjectKind::Namespace(exports) = &obj.kind {
+        if let ObjectKind::Namespace { exports, .. } = &obj.kind {
             let mut out: Vec<PropKey> = exports.iter().map(|(k, _)| *k).collect();
             out.extend(self.heap.shape_keys(obj.shape).into_iter().map(|(k, _)| k));
             return out;

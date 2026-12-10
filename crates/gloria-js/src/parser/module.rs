@@ -79,7 +79,9 @@ impl<'a> Parser<'a> {
         let mut exports = state.exports;
         for e in &mut exports {
             if let ExportEntry::Local { export, local } = e {
-                if let Some(i) = state.imports.iter().find(|i| i.local == *local) {
+                // The binding of `import defer * as ns` holds the deferred namespace object. It stays a local export.
+                let deferred = |i: &ImportEntry| i.name.is_none() && state.requests[i.request as usize].phase == ImportPhase::Defer;
+                if let Some(i) = state.imports.iter().find(|i| i.local == *local && !deferred(i)) {
                     *e = ExportEntry::Indirect { export: export.clone(), request: i.request, name: i.name.clone() };
                 }
             }
@@ -126,7 +128,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The module specifier, the optional `with { ... }` and the semicolon. Return the index of the request.
-    fn parse_module_request(&mut self) -> R<u32> {
+    fn parse_module_request(&mut self, phase: ImportPhase) -> R<u32> {
         let Val::Str(s) = &self.tok.val else { return self.unexpected() };
         if !self.is(Tk::Str) {
             return self.unexpected();
@@ -159,7 +161,7 @@ impl<'a> Parser<'a> {
             attributes.sort();
         }
         self.semicolon()?;
-        let request = ModuleRequest { specifier, attributes };
+        let request = ModuleRequest { specifier, attributes, phase };
         let requests = &mut self.mstate().requests;
         let index = match requests.iter().position(|r| *r == request) {
             Some(i) => i,
@@ -183,12 +185,19 @@ impl<'a> Parser<'a> {
     fn parse_import_decl(&mut self) -> R<()> {
         self.next()?;
         if self.is(Tk::Str) {
-            self.parse_module_request()?;
+            self.parse_module_request(ImportPhase::Evaluation)?;
             return Ok(());
         }
         // Proposals after ES2025: `import defer * as ns from` and `import source x from`.
         if self.is_word("defer") && self.peek().kind == Tk::Star {
-            return self.unsupported("import defer");
+            self.next()?;
+            self.next()?;
+            self.expect_word("as")?;
+            let local = self.import_binding()?;
+            self.expect_word("from")?;
+            let request = self.parse_module_request(ImportPhase::Defer)?;
+            self.mstate().imports.push(ImportEntry { request, name: None, local });
+            return Ok(());
         }
         if self.is_word("source") {
             let pk = self.peek();
@@ -241,7 +250,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect_word("from")?;
-        let request = self.parse_module_request()?;
+        let request = self.parse_module_request(ImportPhase::Evaluation)?;
         let m = self.mstate();
         for (name, local) in names {
             m.imports.push(ImportEntry { request, name, local });
@@ -260,11 +269,11 @@ impl<'a> Parser<'a> {
                 let (export, _) = self.module_export_name()?;
                 self.add_export_name(&export, pos)?;
                 self.expect_word("from")?;
-                let request = self.parse_module_request()?;
+                let request = self.parse_module_request(ImportPhase::Evaluation)?;
                 self.mstate().exports.push(ExportEntry::Indirect { export, request, name: None });
             } else {
                 self.expect_word("from")?;
-                let request = self.parse_module_request()?;
+                let request = self.parse_module_request(ImportPhase::Evaluation)?;
                 self.mstate().exports.push(ExportEntry::Star { request });
             }
             return Ok(Stmt::Empty);
@@ -292,7 +301,7 @@ impl<'a> Parser<'a> {
                 for (_, _, export, pos) in &specs {
                     self.add_export_name(export, *pos)?;
                 }
-                let request = self.parse_module_request()?;
+                let request = self.parse_module_request(ImportPhase::Evaluation)?;
                 let m = self.mstate();
                 for (local, _, export, _) in specs {
                     m.exports.push(ExportEntry::Indirect { export, request, name: Some(local) });

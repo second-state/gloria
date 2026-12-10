@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::ast::{ExportEntry, ImportEntry, Module, ModuleRequest, Name};
+use crate::ast::{ExportEntry, ImportEntry, ImportPhase, Module, ModuleRequest, Name};
 use crate::builtins::promise::{new_promise, perform_then, resolve_promise, settle};
 use crate::bytecode::FunctionProto;
 use crate::compiler::{compile_module, ModuleBinding};
@@ -61,6 +61,8 @@ struct Record {
     body_fn: Option<ObjId>,
     has_tla: bool,
     namespace: Option<ObjId>,
+    /// The deferred namespace object (`import defer`). It is a different object from `namespace`.
+    deferred_namespace: Option<ObjId>,
     /// A box that holds the namespace object. `export * as ns from` exports it.
     ns_cell: Option<CellId>,
     meta: Option<ObjId>,
@@ -100,7 +102,7 @@ impl Modules {
         for r in &self.records {
             roots.extend(r.cells.values().map(|c| Value::cell(*c)));
             roots.extend(r.ns_cell.map(Value::cell));
-            for o in [r.body_fn, r.namespace, r.meta, r.top_promise].into_iter().flatten() {
+            for o in [r.body_fn, r.namespace, r.deferred_namespace, r.meta, r.top_promise].into_iter().flatten() {
                 roots.push(Value::obj(o));
             }
             roots.extend(r.error);
@@ -200,6 +202,7 @@ fn new_record(name: Rc<str>) -> Record {
         body_fn: None,
         has_tla: false,
         namespace: None,
+        deferred_namespace: None,
         ns_cell: None,
         meta: None,
         dfs_index: 0,
@@ -415,7 +418,8 @@ fn initialize_environment(vm: &mut Vm, m: usize) -> JsResult<()> {
                 let cell = *rec(vm, m).cells.get(&n).expect("a module binding has no box");
                 if let Some(ImportEntry { request, name: None, .. }) = import {
                     let target = vm.modules.target(m, *request);
-                    let ns = namespace(vm, target);
+                    let deferred = rec(vm, m).requests[*request as usize].phase == ImportPhase::Defer;
+                    let ns = namespace(vm, target, deferred);
                     vm.heap.set_cell(cell, Value::obj(ns));
                 }
                 cell
@@ -434,14 +438,18 @@ fn initialize_environment(vm: &mut Vm, m: usize) -> JsResult<()> {
 // ---- Namespace objects ----
 
 /// GetModuleNamespace. The graph of the module must be loaded.
-pub fn namespace(vm: &mut Vm, m: usize) -> ObjId {
-    if let Some(ns) = rec(vm, m).namespace {
+/// With `deferred`, the result is the deferred namespace object: the first read of an export evaluates the module.
+pub fn namespace(vm: &mut Vm, m: usize, deferred: bool) -> ObjId {
+    let r = rec(vm, m);
+    if let Some(ns) = if deferred { r.deferred_namespace } else { r.namespace } {
         return ns;
     }
     // Record the object first: a module can export its own namespace object.
-    let ns = vm.heap.alloc_object(Value::NULL, ObjectKind::Namespace(Vec::new()));
-    rec(vm, m).namespace = Some(ns);
-    let tag = vm.str("Module");
+    let marker = deferred.then_some(m as u32);
+    let ns = vm.heap.alloc_object(Value::NULL, ObjectKind::Namespace { exports: Vec::new(), deferred: marker });
+    let r = rec(vm, m);
+    *(if deferred { &mut r.deferred_namespace } else { &mut r.namespace }) = Some(ns);
+    let tag = vm.str(if deferred { "Deferred Module" } else { "Module" });
     vm.heap.add_prop(ns, PropKey::Symbol(vm.realm.sym_to_string_tag), 0, tag, Value::UNDEFINED);
     vm.heap.obj_mut(ns).extensible = false;
 
@@ -449,12 +457,17 @@ pub fn namespace(vm: &mut Vm, m: usize) -> ObjId {
     names.sort();
     let mut exports = Vec::new();
     for (units, n) in names {
+        // `then` is not a property of a deferred namespace object. Thus a promise can resolve with the object
+        // and the module stays not evaluated.
+        if deferred && &*n == "then" {
+            continue;
+        }
         if let Resolution::Binding(tm, tn) = vm.modules.resolve_export(m, &n, &mut Vec::new()) {
             let cell = binding_cell(vm, tm, &tn);
             exports.push((vm.heap.key_from_u16(&units), cell));
         }
     }
-    vm.heap.obj_mut(ns).kind = ObjectKind::Namespace(exports);
+    vm.heap.obj_mut(ns).kind = ObjectKind::Namespace { exports, deferred: marker };
     ns
 }
 
@@ -465,7 +478,7 @@ fn namespace_cell(vm: &mut Vm, m: usize) -> CellId {
     }
     let c = vm.heap.alloc_cell(Value::EMPTY);
     rec(vm, m).ns_cell = Some(c);
-    let ns = namespace(vm, m);
+    let ns = namespace(vm, m, false);
     vm.heap.set_cell(c, Value::obj(ns));
     c
 }
@@ -527,8 +540,26 @@ fn inner_evaluate(vm: &mut Vm, m: usize, stack: &mut Vec<usize>, mut index: u32)
     r.pending_async = 0;
     index += 1;
     stack.push(m);
+    // A deferred import evaluates now only the modules of its graph that cannot run synchronously.
+    let mut list: Vec<usize> = Vec::new();
     for i in 0..rec(vm, m).requests.len() {
-        let mut target = vm.modules.target(m, i as u32);
+        let target = vm.modules.target(m, i as u32);
+        let add = match rec(vm, m).requests[i].phase {
+            ImportPhase::Evaluation => vec![target],
+            ImportPhase::Defer => {
+                let mut found = Vec::new();
+                gather_async_dependencies(vm, target, &mut Vec::new(), &mut found);
+                found
+            }
+            ImportPhase::Source => Vec::new(),
+        };
+        for a in add {
+            if !list.contains(&a) {
+                list.push(a);
+            }
+        }
+    }
+    for mut target in list {
         index = inner_evaluate(vm, target, stack, index)?;
         if rec(vm, target).status == Status::Evaluating {
             let a = rec(vm, target).dfs_ancestor;
@@ -565,6 +596,81 @@ fn inner_evaluate(vm: &mut Vm, m: usize, stack: &mut Vec<usize>, mut index: u32)
         }
     }
     Ok(index)
+}
+
+/// IsModuleSCCEvaluated: the module and all modules of its cycle are evaluated.
+fn scc_evaluated(vm: &mut Vm, m: usize) -> bool {
+    let root = rec(vm, m).cycle_root.unwrap_or(m);
+    rec(vm, root).status == Status::Evaluated
+}
+
+/// GatherAsynchronousTransitiveDependencies: add to `out` the modules of the graph of `m` that have a
+/// top-level `await` and are not evaluated. The search does not go below such a module.
+fn gather_async_dependencies(vm: &mut Vm, m: usize, seen: &mut Vec<usize>, out: &mut Vec<usize>) {
+    if seen.contains(&m) {
+        return;
+    }
+    seen.push(m);
+    if rec(vm, m).status == Status::Evaluating || scc_evaluated(vm, m) {
+        return;
+    }
+    if rec(vm, m).has_tla {
+        if !out.contains(&m) {
+            out.push(m);
+        }
+        return;
+    }
+    for i in 0..rec(vm, m).requests.len() {
+        if rec(vm, m).requests[i].phase != ImportPhase::Source {
+            let target = vm.modules.target(m, i as u32);
+            gather_async_dependencies(vm, target, seen, out);
+        }
+    }
+}
+
+/// ReadyForSyncExecution: the evaluation of the module can complete without a wait.
+fn ready_for_sync(vm: &mut Vm, m: usize, seen: &mut Vec<usize>) -> bool {
+    if seen.contains(&m) {
+        return true;
+    }
+    seen.push(m);
+    if scc_evaluated(vm, m) {
+        return true;
+    }
+    // A module that is evaluated in a cycle that is not complete has the status "evaluated" too.
+    if rec(vm, m).status != Status::Linked || rec(vm, m).has_tla {
+        return false;
+    }
+    for i in 0..rec(vm, m).requests.len() {
+        if rec(vm, m).requests[i].phase != ImportPhase::Source {
+            let target = vm.modules.target(m, i as u32);
+            if !ready_for_sync(vm, target, seen) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// GetModuleExportsList of a deferred namespace object: evaluate the module `m` if it is not evaluated.
+/// If the module cannot run synchronously now, throw a TypeError. If the evaluation fails, throw its error.
+pub fn evaluate_deferred(vm: &mut Vm, m: usize) -> JsResult<()> {
+    if !scc_evaluated(vm, m) {
+        if !ready_for_sync(vm, m, &mut Vec::new()) {
+            let name = rec(vm, m).name.clone();
+            return vm.type_err(&format!("The deferred module '{name}' cannot be evaluated synchronously now"));
+        }
+        // EvaluateSync. The promise is settled because no module of the graph waits.
+        let p = evaluate(vm, m)?;
+        if let ObjectKind::Promise(d) = &mut vm.heap.obj_mut(p).kind {
+            d.handled = true;
+        }
+    }
+    let root = rec(vm, m).cycle_root.unwrap_or(m);
+    match rec(vm, root).error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Run the body of a module that has no top-level `await`.
@@ -703,7 +809,7 @@ macro_rules! reject_on_error {
 }
 
 /// `import(specifier, options)`. `referrer` is the name of the script or module that contains the call.
-pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Option<Value>) -> JsResult<Value> {
+pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Option<Value>, phase: ImportPhase) -> JsResult<Value> {
     let p = new_promise(vm);
     let spec = reject_on_error!(vm, p, vm.to_rust_string(specifier));
     let mut attributes: Vec<(Name, Name)> = Vec::new();
@@ -746,6 +852,9 @@ pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Optio
     }
     let referrer = vm.heap.atom_to_rust(referrer);
     let m = reject_on_error!(vm, p, load_module(vm, &spec, &attributes, &referrer));
+    if phase == ImportPhase::Source {
+        return vm.unsupported("import.source");
+    }
     // The specification loads the graph, then links and evaluates in a later job.
     let start = new_promise(vm);
     match load_graph(vm, m) {
@@ -757,7 +866,7 @@ pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Optio
             settle(vm, start, 2, e);
         }
     }
-    let data = vec![Value::int(m as i32), Value::obj(p)];
+    let data = vec![Value::int(m as i32), Value::obj(p), Value::bool(phase == ImportPhase::Defer)];
     let on_loaded = vm.make_native_closure("", 0, on_dynamic_loaded, data.clone());
     let on_failed = vm.make_native_closure("", 1, on_dynamic_rejected, data);
     perform_then(vm, start, on_loaded, on_failed, None);
@@ -776,6 +885,25 @@ fn on_dynamic_loaded(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Val
         settle(vm, p, 2, e);
         return Ok(Value::UNDEFINED);
     }
+    if data[2] == Value::bool(true) {
+        // `import.defer()`: evaluate only the modules that cannot run synchronously. Then give the deferred namespace object.
+        let mut list = Vec::new();
+        gather_async_dependencies(vm, m, &mut Vec::new(), &mut list);
+        if list.is_empty() {
+            return on_dynamic_ready(vm, m, p, true);
+        }
+        // The promise settles when all these evaluations are complete. The first rejection rejects it.
+        let mut data = data;
+        let left = vm.heap.alloc_cell(Value::int(list.len() as i32));
+        data.push(Value::cell(left));
+        for dep in list {
+            let done = evaluate(vm, dep)?;
+            let on_fulfilled = vm.make_native_closure("", 0, on_deferred_dependency, data.clone());
+            let on_rejected = vm.make_native_closure("", 1, on_dynamic_rejected, data.clone());
+            perform_then(vm, done, on_fulfilled, on_rejected, None);
+        }
+        return Ok(Value::UNDEFINED);
+    }
     let done = evaluate(vm, m)?;
     let on_fulfilled = vm.make_native_closure("", 0, on_dynamic_fulfilled, data.clone());
     let on_rejected = vm.make_native_closure("", 1, on_dynamic_rejected, data);
@@ -783,14 +911,30 @@ fn on_dynamic_loaded(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Val
     Ok(Value::UNDEFINED)
 }
 
-fn on_dynamic_fulfilled(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+/// One of the evaluations that an `import.defer()` waits for is complete.
+fn on_deferred_dependency(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
     let data = vm.callee_data();
-    let m = callee_module(vm);
+    let cell = data[3].as_cell().expect("no counter");
+    let left = vm.heap.cell(cell).as_int().unwrap_or(1) - 1;
+    vm.heap.set_cell(cell, Value::int(left));
+    if left > 0 {
+        return Ok(Value::UNDEFINED);
+    }
     let p = data[1].as_obj().expect("no promise");
-    let ns = namespace(vm, m);
+    on_dynamic_ready(vm, callee_module(vm), p, true)
+}
+
+/// Resolve the promise of an `import()` with the namespace object of the module.
+fn on_dynamic_ready(vm: &mut Vm, m: usize, p: ObjId, deferred: bool) -> JsResult<Value> {
+    let ns = namespace(vm, m, deferred);
     // The resolve function reads `then` of the namespace object.
     resolve_promise(vm, p, Value::obj(ns))?;
     Ok(Value::UNDEFINED)
+}
+
+fn on_dynamic_fulfilled(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    let p = vm.callee_data()[1].as_obj().expect("no promise");
+    on_dynamic_ready(vm, callee_module(vm), p, false)
 }
 
 fn on_dynamic_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {

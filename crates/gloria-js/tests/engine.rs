@@ -225,8 +225,41 @@ fn module_link_errors() {
     assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "TypeError"), "{r:?}");
     let r = e.eval_module("export { a };", "m4");
     assert!(matches!(r, Err(EngineError::Parse { .. })), "{r:?}");
-    let r = e.eval_module("import defer * as a from 'a';", "m5");
+    let r = e.eval_module("@d class C {}", "m5");
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+}
+
+#[test]
+fn import_defer_evaluates_at_first_read() {
+    let mut e = module_engine(&[
+        ("dep", "print('dep runs'); export let x = 1; export function then() {}"),
+        ("tla", "print('tla 1'); await null; print('tla 2');"),
+        ("uses_tla", "import 'tla'; print('uses_tla runs'); export let z = 3;"),
+    ]);
+    let main = "import defer * as ns from 'dep'; import defer * as u from 'uses_tla'; import * as eager from 'dep'; \
+                print('main'); print(ns[Symbol.toStringTag]); print(typeof ns.then + ('then' in ns) + (ns === eager)); \
+                try { ns.other = 1; } catch (e) {} print(ns.x); print(Object.keys(ns).join()); print(u.z);";
+    // The module with a top-level `await` runs before `main`. The other deferred modules run at the first read.
+    // But `dep` has an ordinary import too, thus it runs before `main`, at the position of that import.
+    e.eval_module(main, "main").unwrap();
+    assert_eq!(e.take_output(), ["tla 1", "dep runs", "tla 2", "main", "Deferred Module", "undefinedfalsefalse", "1", "x", "uses_tla runs", "3"]);
+}
+
+#[test]
+fn import_defer_errors_and_dynamic_form() {
+    let mut e = module_engine(&[
+        ("throws", "throw new RangeError('bad');"),
+        ("self", "import defer * as me from 'self'; export let err; try { me.err; } catch (e) { err = e.name; }"),
+        ("dep", "print('dep runs'); export let v = 5;"),
+    ]);
+    // A module cannot evaluate itself through its deferred namespace object. An evaluation error is thrown at each read.
+    let main = "import defer * as t from 'throws'; import { err } from 'self'; print(err); \
+                let a, b; try { t.x; } catch (e) { a = e; } try { t.x; } catch (e) { b = e; } \
+                print((a instanceof RangeError) + ' ' + (a === b));";
+    e.eval_module(main, "main").unwrap();
+    assert_eq!(e.take_output(), ["TypeError", "true true"]);
+    e.eval_module("const ns = await import.defer('dep'); print('loaded'); print(ns.v);", "main2").unwrap();
+    assert_eq!(e.take_output(), ["loaded", "dep runs", "5"]);
 }
 
 #[test]

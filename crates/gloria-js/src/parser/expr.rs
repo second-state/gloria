@@ -967,7 +967,7 @@ impl<'a> Parser<'a> {
             e
         } else if self.is_kw(Kw::Import) {
             let e = self.parse_import()?;
-            if matches!(e, Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. }) {
+            if matches!(e, Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. } | Expr::ImportPhaseCall { .. }) {
                 return self.err(start, "`new import()` is not permitted");
             }
             e
@@ -1031,6 +1031,7 @@ impl<'a> Parser<'a> {
     fn parse_import(&mut self) -> R<Expr> {
         let pos = self.tok.start;
         self.next()?;
+        let mut phase = ImportPhase::Evaluation;
         if self.eat(Tk::Dot)? {
             if self.is_kw(Kw::Meta) {
                 if self.module.is_none() {
@@ -1039,10 +1040,13 @@ impl<'a> Parser<'a> {
                 self.next()?;
                 return Ok(Expr::ImportMeta);
             }
-            if self.tok.kind == Tk::Ident && matches!(&*self.tok.name(), "source" | "defer") {
-                return self.unsupported("import.source and import.defer");
-            }
-            return self.unexpected();
+            // Proposals after ES2025: `import.defer(x)` and `import.source(x)`.
+            phase = match (self.tok.kind == Tk::Ident && !self.tok.escaped).then(|| self.tok.name()).as_deref() {
+                Some("defer") => ImportPhase::Defer,
+                Some("source") => ImportPhase::Source,
+                _ => return self.unexpected(),
+            };
+            self.next()?;
         }
         if !self.is(Tk::LParen) {
             return self.unexpected();
@@ -1055,6 +1059,9 @@ impl<'a> Parser<'a> {
             self.eat(Tk::Comma)?;
         }
         self.expect(Tk::RParen)?;
+        if phase != ImportPhase::Evaluation {
+            return Ok(Expr::ImportPhaseCall { phase, specifier: Box::new(arg), options: options.map(Box::new) });
+        }
         Ok(match options {
             Some(o) => Expr::ImportCallWithOptions {
                 specifier: Box::new(arg),
