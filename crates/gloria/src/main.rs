@@ -16,6 +16,12 @@ fn main() -> ExitCode {
         }
     };
     let mut engine = gloria_js::Engine::new();
+    // The time zone rules and the system time zone come from the operating system.
+    let zones = gloria_tzif::ZoneInfo::system();
+    engine.set_clock(Box::new(gloria_tzif::LocalClock::new(zones.as_ref())));
+    if let Some(zones) = zones {
+        engine.set_time_zone_data(Box::new(zones));
+    }
     engine.install_test_host();
     let result = engine.eval_script(&src).and_then(|text| engine.run_jobs().map(|()| text));
     for line in engine.take_output() {

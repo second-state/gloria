@@ -8,3 +8,4 @@ publish.workspace = true
 
 [dependencies]
 gloria-js = { path = "../gloria-js" }
+gloria-tzif = { path = "../gloria-tzif" }

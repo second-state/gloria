@@ -185,6 +185,11 @@ fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64) -> 
         engine.set_step_limit(step_limit);
         engine.install_test_host();
         engine.set_module_loader(Box::new(load_module));
+        // The time zone rules come from the files of the operating system. The clock stays the default:
+        // the system time zone is UTC, thus a result does not depend on the time zone of the machine.
+        if let Some(zones) = gloria_tzif::ZoneInfo::system() {
+            engine.set_time_zone_data(Box::new(zones));
+        }
         engine
     };
     // The module loader gives canonical paths. A test that imports itself must get the same name.
