@@ -1,0 +1,25 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x96
+    block <body> 0,0 400x96
+      block <div#a> 0,0 100x16
+        line 0,0 100x16
+          text "abcdefghijk" 0,0 88x16
+          text "…" 88,0 8x16
+      block <div#b> 0,16 100x16
+        line 0,16 100x16
+          text "short" 0,16 40x16
+      block <div#c> 0,32 100x16
+        line 0,32 100x16
+          text "ab " 0,32 24x16
+          inline <b> 24,32 64x16
+            text "cdefghij" 24,32 64x16
+          text "…" 88,32 8x16
+      block <div#d> 0,48 100x16
+        line 0,48 100x16
+          text "abcdefghijklmnopqrstuvwxyz" 0,48 208x16
+      block <div#f> 0,64 100x32
+        line 0,64 100x16
+          text "wrap" 0,64 32x16
+        line 0,80 100x16
+          text "supercalifr" 0,80 88x16
+          text "…" 88,80 8x16

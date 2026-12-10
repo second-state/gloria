@@ -7,6 +7,7 @@ pub mod fragment;
 pub mod grid;
 pub mod inline;
 pub mod linebreak;
+pub mod sticky;
 pub mod table;
 pub mod tree;
 
@@ -104,6 +105,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
             first_baseline: None,
             last_baseline: None,
             overflow: Rect::default(),
+            sticky: Default::default(),
             role: "viewport",
         },
     );
@@ -192,6 +194,7 @@ impl<'a> LayoutCx<'a> {
                 first_baseline: None,
                 last_baseline: None,
                 overflow: Rect::default(),
+                sticky: Default::default(),
                 role,
             },
         )

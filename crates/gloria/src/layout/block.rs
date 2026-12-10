@@ -404,6 +404,7 @@ impl<'a> LayoutCx<'a> {
                             first_baseline: None,
                             last_baseline: None,
                             overflow: Rect::default(),
+                            sticky: Default::default(),
                             role: "marker",
                         },
                     )

@@ -174,7 +174,8 @@ impl<'a> Builder<'a> {
     /// Paints a stacking context, or a box that paints as one (a float, an atomic inline, a positioned box).
     /// `off` is the page position of the origin of the parent fragment.
     fn context(&mut self, f: &Fragment, off: Point, real: bool) {
-        let pos = Point::new(off.x + f.rect.x, off.y + f.rect.y);
+        let o = f.origin();
+        let pos = Point::new(off.x + o.x, off.y + o.y);
         let Some(b) = f.as_box() else {
             self.children(f, pos, Phase::Inline);
             return;
@@ -253,12 +254,14 @@ impl<'a> Builder<'a> {
                     out.push(Entry { frag: c, off, clips: clips.clone(), z: b.style.z_index.unwrap_or(0), real });
                     if !real {
                         // The positioned boxes inside a positioned box without `z-index` belong to this context.
-                        let cpos = Point::new(off.x + c.rect.x, off.y + c.rect.y);
+                        let o = c.origin();
+                        let cpos = Point::new(off.x + o.x, off.y + o.y);
                         self.collect(c, cpos, clips, out);
                     }
                 }
                 _ => {
-                    let cpos = Point::new(child_off.x + c.rect.x, child_off.y + c.rect.y);
+                    let o = c.origin();
+                    let cpos = Point::new(child_off.x + o.x, child_off.y + o.y);
                     self.collect(c, cpos, clips, out);
                 }
             }
@@ -294,7 +297,8 @@ impl<'a> Builder<'a> {
         let scroll = self.scroll_of(f);
         let off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
         for c in &f.children {
-            let cpos = Point::new(off.x + c.rect.x, off.y + c.rect.y);
+            let o = c.origin();
+            let cpos = Point::new(off.x + o.x, off.y + o.y);
             match &c.kind {
                 FragKind::Line => {
                     if phase == Phase::Inline {
@@ -334,7 +338,8 @@ impl<'a> Builder<'a> {
     /// Paints the content of a line box or of an inline box.
     fn inline(&mut self, f: &Fragment, pos: Point) {
         for c in &f.children {
-            let cpos = Point::new(pos.x + c.rect.x, pos.y + c.rect.y);
+            let o = c.origin();
+            let cpos = Point::new(pos.x + o.x, pos.y + o.y);
             match &c.kind {
                 FragKind::Text(t) => self.text(c, t, cpos),
                 FragKind::Line => self.inline(c, cpos),

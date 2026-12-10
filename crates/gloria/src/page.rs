@@ -404,6 +404,8 @@ pub(crate) struct Core {
     pub(crate) fragment: Option<Fragment>,
     pub(crate) list: DisplayList,
     pub(crate) content: Size,
+    /// True if the fragment tree has a box with `position: sticky`.
+    has_sticky: bool,
     pub(crate) scroll: Point,
     pub(crate) style_dirty: bool,
     pub(crate) layout_dirty: bool,
@@ -755,6 +757,7 @@ impl Core {
             if let Some(f) = &self.fragment {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 crate::layout::store_rects(dom, f);
+                self.has_sticky = crate::layout::sticky::any(f);
                 let o = f.overflow();
                 self.content = Size::new(o.right().max(size.width), o.bottom().max(size.height));
             } else {
@@ -772,6 +775,18 @@ impl Core {
         if to != self.scroll {
             self.scroll = to;
             self.paint_dirty = true;
+        }
+    }
+
+    /// Makes the offsets of the boxes with `position: sticky` current for the scroll offsets of now.
+    /// Returns the sum of the sticky offsets that move each node. Paint and each read of a box position call it.
+    pub(crate) fn update_sticky(&self, dom: &Dom) -> HashMap<NodeId, Point> {
+        match self.current_fragment(dom) {
+            Some(f) if self.has_sticky => {
+                let size = Size::new(self.viewport.width, self.viewport.height);
+                crate::layout::sticky::update(f, size, self.scroll, &|n| dom.scroll_offset(n))
+            }
+            _ => HashMap::new(),
         }
     }
 
@@ -794,7 +809,8 @@ impl Core {
     fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
         #[allow(clippy::too_many_arguments)]
         fn walk(core: &Core, dom: &Dom, f: &Fragment, off: Point, x: f32, y: f32, top: bool, out: &mut Vec<Hit>) -> bool {
-            let pos = Point::new(off.x + f.rect.x, off.y + f.rect.y);
+            let o = f.origin();
+            let pos = Point::new(off.x + o.x, off.y + o.y);
             let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
             let inside = rect.contains(x, y);
             let b = f.as_box();
@@ -817,12 +833,18 @@ impl Core {
                 Point::new(over(b.overflow.right(), f.rect.width, p.right()), over(b.overflow.bottom(), f.rect.height, p.bottom()))
             });
             out.push(Hit { node: b.and_then(|b| b.node), max_scroll });
-            for c in f.children.iter().rev() {
-                // A fixed box does not scroll with the viewport.
-                let fixed = top && c.as_box().is_some_and(|cb| cb.style.position == Position::Fixed);
-                let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
-                if walk(core, dom, c, child_off, x, y, false, out) {
-                    return true;
+            // The positioned children are above their siblings in the paint order.
+            for positioned in [true, false] {
+                for c in f.children.iter().rev() {
+                    if c.as_box().is_some_and(|cb| cb.style.is_positioned()) != positioned {
+                        continue;
+                    }
+                    // A fixed box does not scroll with the viewport.
+                    let fixed = top && c.as_box().is_some_and(|cb| cb.style.position == Position::Fixed);
+                    let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
+                    if walk(core, dom, c, child_off, x, y, false, out) {
+                        return true;
+                    }
                 }
             }
             if inside && visible && (b.is_some() || matches!(f.kind, fragment::FragKind::Text(_))) {
@@ -832,6 +854,7 @@ impl Core {
             false
         }
         let mut out = Vec::new();
+        self.update_sticky(dom);
         if let Some(f) = self.current_fragment(dom) {
             if !walk(self, dom, f, Point::default(), x, y, true, &mut out) {
                 out.clear();
@@ -984,6 +1007,7 @@ impl Page {
             fragment: None,
             list: DisplayList::default(),
             content: Size::default(),
+            has_sticky: false,
             scroll: Point::default(),
             style_dirty: false,
             layout_dirty: false,
@@ -1821,6 +1845,7 @@ impl Page {
             return false;
         }
         self.c.paint_dirty = false;
+        self.c.update_sticky(&self.dom);
         self.c.control_items = self.paint_controls();
         let core = &mut *self.c;
         core.list = match &core.fragment {

@@ -685,6 +685,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 first_baseline: None,
                 last_baseline: None,
                 overflow: Rect::default(),
+                sticky: Default::default(),
                 role: "inline",
             },
         );
@@ -797,8 +798,83 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         close_frame(&mut x, false, &mut frames, &mut line_children, cx);
     }
 
+    if style.text_overflow == TextOverflow::Ellipsis
+        && style.overflow_x != Overflow::Visible
+        && container_width.is_finite()
+        && !cx.is_measuring()
+        && x > right + 0.01
+    {
+        // The content of the line is wider than the line: an ellipsis replaces the end of the content.
+        const ELLIPSIS: &str = "\u{2026}";
+        let width = cx.measure(style, ELLIPSIS);
+        let mut first = true;
+        if let Some(end) = cut_line(cx, &mut line_children, right - width, &mut first) {
+            line_children.push(Fragment {
+                rect: Rect::new(end, baseline - strut.ascent, width, strut.ascent + strut.descent),
+                kind: FragKind::Text(Box::new(TextFrag {
+                    text: ELLIPSIS.to_string(),
+                    style: b.style.clone(),
+                    node: None,
+                    font: cx.font(style),
+                    ascent: strut.ascent,
+                    justify: 0.0,
+                })),
+                children: Vec::new(),
+            });
+        }
+    }
+
     let line_width = if container_width.is_finite() { container_width } else { content_width };
     let fragment =
         Fragment { rect: Rect::new(0.0, y, line_width, line_height), kind: FragKind::Line, children: line_children };
     Some(Line { fragment, baseline, content_width })
+}
+
+/// Removes the content of a line after `limit` (`text-overflow: ellipsis`). The fragment that crosses the limit
+/// becomes shorter: a text fragment keeps the characters that fit, and an atomic inline goes away.
+/// The first character or atomic inline of the line always stays. `first` is true until one stays.
+/// Returns the place where the content ends now, or `None` if all the content is before the limit.
+fn cut_line(cx: &mut LayoutCx, children: &mut Vec<Fragment>, limit: f32, first: &mut bool) -> Option<f32> {
+    for i in 0..children.len() {
+        let c = &mut children[i];
+        if c.rect.right() <= limit + 0.01 {
+            *first = false;
+            continue;
+        }
+        let x = c.rect.x;
+        let (keep, end) = match &mut c.kind {
+            FragKind::Text(t) => {
+                let st = t.style.clone();
+                let mut cut = 0;
+                let mut width = 0.0;
+                for (idx, ch) in t.text.char_indices() {
+                    let e = idx + ch.len_utf8();
+                    let w = cx.measure(&st, &t.text[..e]);
+                    if w <= limit - x + 0.01 || (*first && idx == 0) {
+                        cut = e;
+                        width = w;
+                    } else {
+                        break;
+                    }
+                }
+                t.text.truncate(cut);
+                c.rect.width = width;
+                (cut > 0, x + width)
+            }
+            FragKind::Box(bf) if bf.inline => {
+                let end = cut_line(cx, &mut c.children, limit - x, first).unwrap_or((limit - x).max(0.0));
+                c.rect.width = end;
+                (true, x + end)
+            }
+            // An atomic inline, or a line.
+            _ if *first => {
+                *first = false;
+                continue;
+            }
+            _ => (false, x),
+        };
+        children.truncate(if keep { i + 1 } else { i });
+        return Some(end);
+    }
+    None
 }

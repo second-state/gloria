@@ -254,14 +254,14 @@ The parser expands a `repeat()` with a number. `subgrid` does not parse.
 `css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
-`supports` is false for them. The list now: `display: ruby` and `-webkit-box`, `position: sticky`,
-`white-space: break-spaces`, `word-break: keep-all`, `background-repeat: space` and `round`, `text-overflow: ellipsis`,
+`supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
+`white-space: break-spaces`, `word-break: keep-all`, `background-repeat: space` and `round`,
 the two informal Chinese list styles, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
 `text-decoration`, and the attachment and the clip in `background`. A property that the engine does not know does not
 parse, so the answer is false (`filter`, `writing-mode`, `transition`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
-Later rounds: multi-column, transitions and animations, `position: sticky` (it is `relative` now), filters, 3D transforms,
+Later rounds: multi-column, transitions and animations, filters, 3D transforms,
 writing modes, `@layer`, `@container`, logical properties other than the `-inline`/`-block` margin and padding pairs,
 `::first-line`, `::first-letter`, counters.
 
@@ -315,6 +315,10 @@ A layout tree dump prints the fragment tree. The tests compare this text.
 - The Text interface measures each word. The measurements are cached for one layout.
 - The height of a line box comes from `line-height` and `vertical-align` (CSS 2.2 section 10.8).
 - `text-align`: `left`, `right`, `center`, `justify`, `start`, `end`.
+- `text-overflow: ellipsis`: if the content of a line is wider than the line and `overflow-x` of the block
+  container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
+  characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
+  stays. The ellipsis has the style of the block container. The text of a text control has no ellipsis.
 - Bidirectional text is not implemented. All text goes from left to right.
 
 ### Flex layout
@@ -363,7 +367,14 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
 
 ### Positioned layout
 
-- `relative`: the box moves after layout. `sticky` behaves as `relative` in this round.
+- `relative`: the box moves after layout.
+- `sticky`: the box stays in flow, and layout does not move it. `layout::sticky::update` finds the offset of each
+  sticky box for the scroll offsets of now (CSS Positioned Layout Level 3, section 3.4): `top`, `right`, `bottom`,
+  and `left` keep the border box in the scrollport of the nearest scroll container (or of the viewport), and the
+  margin box stays in the containing block. The containing block that a scroll container makes is its scrollable
+  area. A table row and a row group are not containing blocks, so a sticky cell stays in its table.
+  The offset is in the fragment (`BoxFrag::sticky`). Paint, the hit test, the boxes of the controls, and
+  `getBoundingClientRect` add it (`Fragment::origin`). The layout tree dump shows the place in flow.
 - `absolute`: the containing block is the padding box of the nearest positioned ancestor, or the initial containing block.
   Widths and heights follow sections 10.3.7 and 10.6.4. The static position is used when both offsets are `auto`.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
@@ -762,7 +773,7 @@ Implemented:
   (with `justify`), `text-indent`, `vertical-align`, `letter-spacing`, `word-spacing`, `overflow-wrap`, `word-break`, inline-block;
   flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`);
   grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`); tables with automatic and fixed layout,
-  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, and `fixed` boxes; `overflow`; `img` with PNG and JPEG;
+  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG and JPEG;
   list markers; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
   borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit`, clips, `opacity`, 2D transforms.
@@ -776,8 +787,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
-- `text-overflow: ellipsis` is parsed and not drawn. Tab characters in `white-space: pre` are spaces. `text-shadow` is not drawn.
-- `subgrid`, multi-column, `position: sticky` (it is `relative`), transitions, animations, filters, 3D transforms, `clip-path`, masks, blend modes.
+- Tab characters in `white-space: pre` are spaces. `text-shadow` is not drawn.
+- `subgrid`, multi-column, transitions, animations, filters, 3D transforms, `clip-path`, masks, blend modes.
 - More than one background layer: the first layer is used. Radial and conic gradients. `background-attachment`. `border-image`.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
 - Scroll bars are not drawn. A scroll container scrolls by the wheel only.
@@ -790,7 +801,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
 - Selector matching tests each rule against each element. There is no rule hash and no style sharing.
 - A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
-- The hit test uses the tree order, not `z-index`.
+- The hit test uses the tree order, not `z-index`: a later sibling is above an earlier one, and the positioned children
+  of a box are above its other children.
 
 ### Scripts and the DOM bindings
 

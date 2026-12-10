@@ -1525,11 +1525,9 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
             (P::Display, "ruby" | "-webkit-box")
-                | (P::Position, "sticky" | "-webkit-sticky")
                 | (P::WhiteSpace, "break-spaces")
                 | (P::WordBreak, "keep-all")
                 | (P::BackgroundRepeat, "space" | "round")
-                | (P::TextOverflow, "ellipsis")
                 | (P::ListStyleType, "simp-chinese-informal" | "trad-chinese-informal")
                 | (
                     P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,

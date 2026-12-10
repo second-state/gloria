@@ -95,3 +95,61 @@ fn input_events_change_the_page() {
     assert!(p.pump().needs_paint);
     assert_eq!(p.hit_test(5.0, 5.0).and_then(|n| p.dom().attr(n, "id").map(str::to_string)), Some("tall".to_string()));
 }
+
+/// The top of the first rectangle of one color in the display list.
+fn rect_top(p: &Page, color: (u8, u8, u8)) -> Option<f32> {
+    use gloria::paint::DisplayItem;
+    p.display_list().items.iter().find_map(|i| match i {
+        DisplayItem::Rect { rect, color: c, .. } if (c.r, c.g, c.b) == color => Some(rect.y),
+        _ => None,
+    })
+}
+
+fn id_at(p: &Page, x: f32, y: f32) -> Option<String> {
+    p.hit_test(x, y).and_then(|n| p.dom().attr(n, "id").map(str::to_string))
+}
+
+#[test]
+fn sticky_boxes_follow_the_scroll_offsets() {
+    let mut p = page(
+        "<style>body{margin:0} #sec{height:200px;margin-top:30px} #h{position:sticky;top:10px;height:20px;background:#f00}
+         #box{overflow:auto;height:100px;width:200px} #s{position:sticky;top:0;height:10px;background:#00f} #in{height:400px}
+         .tall{height:1000px} #foot{position:sticky;bottom:0;height:20px;background:#0f0}</style>
+         <div id=sec><div id=h></div></div><div id=box><div id=s></div><div id=in></div></div>
+         <div class=tall></div><div id=foot></div>
+         <script>addEventListener('scroll', () => console.log(document.getElementById('h').getBoundingClientRect().top))</script>",
+    );
+    // Layout keeps the boxes in flow.
+    let dump = p.dump_layout();
+    assert!(dump.contains("block <div#h> 0,30 400x20"), "{dump}");
+    assert!(dump.contains("block <div#foot> 0,1330 400x20"), "{dump}");
+    // Without a scroll offset the header is at its place in flow. The footer is at the bottom of the viewport.
+    assert_eq!(rect_top(&p, (255, 0, 0)), Some(30.0));
+    assert_eq!(rect_top(&p, (0, 255, 0)), Some(280.0));
+    assert_eq!(id_at(&p, 5.0, 290.0), Some("foot".to_string()));
+
+    // The header stays 10 pixels below the top of the viewport.
+    p.scroll_to(0.0, 100.0);
+    p.pump();
+    assert_eq!(rect_top(&p, (255, 0, 0)), Some(10.0));
+    assert_eq!(id_at(&p, 5.0, 15.0), Some("h".to_string()));
+    assert_eq!(p.take_log().last().map(|e| e.text.clone()), Some("10".to_string()));
+    // The header does not leave its containing block: the bottom of the section is at 10.
+    p.scroll_to(0.0, 220.0);
+    p.pump();
+    assert_eq!(rect_top(&p, (255, 0, 0)), Some(-10.0));
+
+    // In a scroll container, the box stays at the top of the scrollport.
+    p.scroll_to(0.0, 0.0);
+    p.handle_event(InputEvent::Wheel { x: 10.0, y: 250.0, dx: 0.0, dy: 50.0 });
+    p.pump();
+    assert_eq!(p.scroll_offset().y, 0.0);
+    assert_eq!(rect_top(&p, (0, 0, 255)), Some(230.0));
+    assert_eq!(id_at(&p, 5.0, 235.0), Some("s".to_string()));
+    assert_eq!(id_at(&p, 5.0, 245.0), Some("in".to_string()));
+    // The end of the page: the footer is at its place in flow.
+    p.scroll_to(0.0, 2000.0);
+    p.pump();
+    assert_eq!(p.scroll_offset().y, 1050.0);
+    assert_eq!(rect_top(&p, (0, 255, 0)), Some(280.0));
+}

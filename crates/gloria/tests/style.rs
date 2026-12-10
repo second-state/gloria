@@ -299,6 +299,9 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("place-items", "center"),
         ("width", "fit-content"),
         ("width", "var(--w)"),
+        ("position", "sticky"),
+        ("position", "-webkit-sticky"),
+        ("text-overflow", "ellipsis"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }

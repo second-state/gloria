@@ -39,7 +39,7 @@ keywords!(Display {
     TableCell = "table-cell", TableColumn = "table-column", TableColumnGroup = "table-column-group",
     TableCaption = "table-caption",
 });
-keywords!(Position { Static = "static", Relative = "relative" | "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
+keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
 keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
 keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
 keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
