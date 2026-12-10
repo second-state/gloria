@@ -155,6 +155,7 @@ pub fn supported_values(key: &str) -> Option<Vec<String>> {
             all.push("UTC".to_string());
             Some(all)
         }
+        "currency" => Some(crate::number::currency_codes()),
         _ => None,
     }
 }

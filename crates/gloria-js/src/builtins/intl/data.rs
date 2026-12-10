@@ -109,6 +109,8 @@ pub trait LocaleData {
     }
 
     /// The patterns of one unit. `unit` is a simple unit identifier of ECMA-402, for example `kilometer`.
+    /// The engine also asks for `x-per-y` (for example `kilometer-per-hour`): a host that has no pattern
+    /// for the pair returns `None`, and the engine then joins the patterns of the two units.
     fn unit(&self, _locale: &str, _unit: &str, _width: Width) -> Option<UnitData> {
         None
     }
@@ -207,30 +209,63 @@ pub struct NumberData {
     pub approximately_sign: String,
     /// The separator between hours, minutes, and seconds (DurationFormat).
     pub time_separator: String,
-    /// The least number of digits before the first group separator appears, minus the group size. Usually 1.
+    /// A group separator appears only when the first group has this number of digits at least. Usually 1.
     pub minimum_grouping_digits: u8,
     /// The patterns are LDML number patterns (UTS 35, part 3, section 3), for example `#,##0.###` or `¤#,##0.00;(¤#,##0.00)`.
+    /// The engine reads the group sizes and the text before and after the digits from a pattern.
     pub decimal_pattern: String,
     pub percent_pattern: String,
     pub scientific_pattern: String,
     pub currency_pattern: String,
     pub accounting_pattern: String,
-    /// Compact notation. An entry with the pattern `0` means "no compact form for this magnitude".
+    /// Compact notation. A magnitude without an entry, or with the pattern `0`, has no compact form.
     pub compact_short: Vec<CompactPattern>,
     pub compact_long: Vec<CompactPattern>,
-    pub currency_compact_short: Vec<CompactPattern>,
     /// The pattern of a range: `{0}` is the start, `{1}` is the end.
     pub range_pattern: String,
-    /// Text between a currency symbol that ends with a letter and the digits, and the reverse.
+    /// The text between a currency symbol that ends with a letter and a digit next to it. Usually a no-break space.
     pub currency_spacing: String,
-    /// The pattern of a unit with a name that the locale does not have: `{0}` is the number, `{1}` is the unit.
-    pub unit_fallback_pattern: String,
-    /// The pattern of `x per y` for each width (long, short, narrow): `{0}` is the first part, `{1}` is the second unit.
-    pub per_patterns: [String; 3],
+    /// The patterns for a currency name by plural category: `{0}` is the number, `{1}` is the name.
+    pub currency_name_patterns: Vec<(PluralCategory, String)>,
 }
 
-/// One compact pattern. It applies to numbers with `magnitude` or more integer digits minus one
-/// (3 is a thousand) and to one plural category. The pattern is an LDML number pattern, for example `0K` or `00 thousand`.
+impl NumberData {
+    /// The data of the root locale.
+    pub fn root() -> NumberData {
+        let compact: Vec<CompactPattern> = [(3, "K"), (6, "M"), (9, "G"), (12, "T")]
+            .iter()
+            .flat_map(|(m, s)| (0..3u8).map(move |i| CompactPattern { magnitude: m + i, plural: PluralCategory::Other, pattern: format!("{}{s}", "0".repeat(i as usize + 1)) }))
+            .collect();
+        NumberData {
+            decimal: ".".into(),
+            group: ",".into(),
+            percent_sign: "%".into(),
+            plus_sign: "+".into(),
+            minus_sign: "-".into(),
+            exponential: "E".into(),
+            per_mille: "\u{2030}".into(),
+            infinity: "\u{221e}".into(),
+            nan: "NaN".into(),
+            approximately_sign: "~".into(),
+            time_separator: ":".into(),
+            minimum_grouping_digits: 1,
+            decimal_pattern: "#,##0.###".into(),
+            percent_pattern: "#,##0%".into(),
+            scientific_pattern: "#E0".into(),
+            currency_pattern: "\u{a4}\u{a0}#,##0.00".into(),
+            accounting_pattern: "\u{a4}\u{a0}#,##0.00".into(),
+            compact_short: compact.clone(),
+            compact_long: compact,
+            range_pattern: "{0}\u{2013}{1}".into(),
+            currency_spacing: "\u{a0}".into(),
+            currency_name_patterns: vec![(PluralCategory::Other, "{0} {1}".into())],
+        }
+    }
+}
+
+/// One compact pattern. It applies to numbers whose first digit has the exponent `magnitude` (3 is a thousand)
+/// and to one plural category. A category without an entry uses the entry of `other`.
+/// The pattern is an LDML number pattern: the number of `0` gives the number of integer digits, for example `0K` or `00 thousand`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompactPattern {
     pub magnitude: u8,
@@ -245,17 +280,36 @@ pub struct CurrencyData {
     /// The symbol for `currencyDisplay: "narrowSymbol"`, for example `$`.
     pub narrow_symbol: String,
     /// The names for `currencyDisplay: "name"` by plural category, for example `US dollars`.
+    /// A category without an entry uses the entry of `other`. An empty list means that the locale has no name.
     pub names: Vec<(PluralCategory, String)>,
     /// The number of fraction digits (ISO 4217 minor unit).
     pub digits: u8,
 }
 
+impl CurrencyData {
+    /// The data without a host: the code is the symbol and the name, and the currency has 2 fraction digits.
+    pub fn root(code: &str) -> CurrencyData {
+        CurrencyData { symbol: code.to_string(), narrow_symbol: code.to_string(), names: Vec::new(), digits: 2 }
+    }
+}
+
 /// The patterns of one unit for one width. `{0}` is the number.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnitData {
+    /// The patterns by plural category. A category without an entry uses the entry of `other`.
     pub patterns: Vec<(PluralCategory, String)>,
     /// The pattern when the unit is the second part of `x per y`, for example `{0} per hour`. `{0}` is the first part.
     pub per_unit_pattern: Option<String>,
+    /// The pattern of `x per y` of the locale for this width, for a second unit without `per_unit_pattern`:
+    /// `{0}` is the first part, `{1}` is the name of the second unit. For example `{0}/{1}`.
+    pub compound_per_pattern: String,
+}
+
+impl UnitData {
+    /// The data without a host: the identifier of the unit is its name.
+    pub fn root(unit: &str) -> UnitData {
+        UnitData { patterns: vec![(PluralCategory::Other, format!("{{0}} {unit}"))], per_unit_pattern: None, compound_per_pattern: "{0}/{1}".into() }
+    }
 }
 
 // ---- Plural rules (owner: pluralrules.rs) ----
@@ -268,7 +322,23 @@ pub struct PluralData {
     pub cardinal: Vec<(PluralCategory, String)>,
     pub ordinal: Vec<(PluralCategory, String)>,
     /// Plural ranges: the category of the start, the category of the end, and the category of the range.
+    /// A pair without an entry has the category of the end.
     pub ranges: Vec<(PluralCategory, PluralCategory, PluralCategory)>,
+}
+
+impl PluralData {
+    /// The data of the root locale, with the rules of English: a word is necessary for the root data of other services.
+    pub fn root() -> PluralData {
+        PluralData {
+            cardinal: vec![(PluralCategory::One, "i = 1 and v = 0".into())],
+            ordinal: vec![
+                (PluralCategory::One, "n % 10 = 1 and n % 100 != 11".into()),
+                (PluralCategory::Two, "n % 10 = 2 and n % 100 != 12".into()),
+                (PluralCategory::Few, "n % 10 = 3 and n % 100 != 13".into()),
+            ],
+            ranges: Vec::new(),
+        }
+    }
 }
 
 // ---- Lists (owner: listformat.rs) ----
