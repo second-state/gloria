@@ -449,18 +449,113 @@
   }
   tag(MessageEvent, 'MessageEvent');
   expose('MessageEvent', MessageEvent);
+  // The options of `postMessage`: a transfer list, or an object with `transfer` (and `targetOrigin` for a window).
+  const transferOf = (options) => {
+    if (options === undefined || options === null) return [];
+    if (typeof options !== 'object') throw new TypeError('The options are not an object');
+    if (typeof options[Symbol.iterator] === 'function') return [...options];
+    return options.transfer === undefined ? [] : [...options.transfer];
+  };
   // The page has one window: a message goes to the window that sent it.
-  expose('postMessage', (message, options) => {
-    const target = options !== null && typeof options === 'object' ? options.targetOrigin : options;
+  expose('postMessage', (message, options, transfer) => {
+    const dictionary = options !== null && typeof options === 'object';
+    const target = dictionary ? options.targetOrigin : options;
     const origin = win.location.origin;
+    let send = true;
     if (target !== undefined && target !== '*' && target !== '/') {
       const u = $.urlParse(String(target));
       if (u === null) fail('SyntaxError', `'${target}' is not an origin`);
-      if (u[10] !== origin) return;
+      send = u[10] === origin;
     }
-    const data = win.structuredClone(message);
-    setTimer(false, () => dispatch.call(win, new MessageEvent('message', { data, origin, source: win })), 0, []);
+    const data = S.serialize(message, false, dictionary ? transferOf(options) : transferOf(transfer));
+    if (!send) return;
+    setTimer(false, () => dispatch.call(win, new MessageEvent('message', { data: S.deserialize(data), origin, source: win, ports: data.ports })), 0, []);
   });
+
+  // ---- MessageChannel ----
+
+  // The two ports of a channel are in one thread. Each port has a state: the state of the other port, the
+  // messages that wait, and the port object that owns the state now. A transfer gives the state to a new port
+  // object, and the old object has no state after that.
+  const deliver = (state) => {
+    // One task for one message. A task finds no message when the port was closed or moved in the meantime.
+    setTimer(false, () => {
+      if (!state.started || state.owner === null || state.queue.length === 0) return;
+      const data = state.queue.shift();
+      let value;
+      try {
+        value = S.deserialize(data);
+      } catch {
+        dispatch.call(state.owner, new MessageEvent('messageerror', {}));
+        return;
+      }
+      dispatch.call(state.owner, new MessageEvent('message', { data: value, ports: data.ports }));
+    }, 0, []);
+  };
+  class MessagePort extends win.EventTarget {
+    #s;
+    constructor(key, state) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      super();
+      this.#s = state;
+      state.owner = this;
+    }
+    postMessage(message, options) {
+      const transfer = transferOf(options);
+      if (transfer.includes(this)) fail('DataCloneError', 'A port cannot be in its own transfer list');
+      const s = this.#s;
+      // The other port is in the transfer list: the message has no receiver after the transfer.
+      const lost = s !== null && s.other !== null && transfer.includes(s.other.owner);
+      const data = S.serialize(message, false, transfer);
+      if (s === null || s.other === null || lost) return;
+      s.other.queue.push(data);
+      if (s.other.started) deliver(s.other);
+    }
+    start() {
+      const s = this.#s;
+      if (s === null || s.started) return;
+      s.started = true;
+      for (let i = 0; i < s.queue.length; i++) deliver(s);
+    }
+    close() {
+      const s = this.#s;
+      if (s === null) return;
+      if (s.other !== null) s.other.other = null;
+      s.other = null;
+      s.queue.length = 0;
+      s.owner = null;
+      this.#s = null;
+    }
+    get onmessage() { return $.handler(this, 'message'); }
+    // The first handler starts the port, as the HTML Standard says.
+    set onmessage(f) { $.setHandler(this, 'message', f); this.start(); }
+    static {
+      S.ports.is = (v) => typeof v === 'object' && v !== null && #s in v;
+      S.ports.move = (port) => {
+        const s = port.#s;
+        if (s === null) fail('DataCloneError', 'The port was moved or closed');
+        port.#s = null;
+        s.started = false;
+        return new MessagePort(secret, s);
+      };
+    }
+  }
+  S.handlerAccessor(MessagePort.prototype, 'messageerror');
+  tag(MessagePort, 'MessagePort');
+  expose('MessagePort', MessagePort);
+  class MessageChannel {
+    #ports;
+    constructor() {
+      const a = { other: null, queue: [], started: false, owner: null };
+      const b = { other: a, queue: [], started: false, owner: null };
+      a.other = b;
+      this.#ports = [new MessagePort(secret, a), new MessagePort(secret, b)];
+    }
+    get port1() { return this.#ports[0]; }
+    get port2() { return this.#ports[1]; }
+  }
+  tag(MessageChannel, 'MessageChannel');
+  expose('MessageChannel', MessageChannel);
 
   // ---- CSS, crypto, and small values ----
 

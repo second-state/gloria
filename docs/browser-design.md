@@ -820,8 +820,18 @@ Not implemented:
 - The names in the column "absent on purpose" of the table below, and `contenteditable`.
 - `document.write` adds its text after the current script: the script does not see the new nodes before it ends.
 - A script of a document that the page parses now reads `history.length` without the entry of that document.
-- The state of `history.pushState` is kept as JSON text, so that a later document of the entry can read it. A
-  value that JSON cannot hold (a Map, a Date, a cycle) gives a `DataCloneError`.
+- `structuredClone`, the state of `history.pushState`, and each `postMessage` use one implementation of the
+  structured clone algorithm (`serialize` and `deserialize` in `js/prelude.js`). It copies primitive values, plain
+  objects, arrays, `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer`, typed arrays, `DataView`, Error objects,
+  `DOMException`, the wrapper objects of primitive values, and cycles. Two views of one buffer share one buffer in
+  the copy. A function, a symbol, a DOM node, and each other platform object give `DataCloneError`. `Blob`,
+  `File`, and `FormData` are not copied yet: they give `DataCloneError`. The transfer list moves `ArrayBuffer`
+  objects and message ports.
+- The page keeps the state of a history entry as text: the record list of the clone as JSON. Thus a `Map`, a
+  `Date`, and a cycle are correct states, and a later document of the entry reads the same value.
+- `MessageChannel` and `MessagePort` work in the one thread of the page. A message is a task. A port starts with
+  `start()` or with an assignment to `onmessage`. A port that moves in a transfer list takes the messages that
+  wait in it. `window.postMessage` sends to the same window. `BroadcastChannel` is not defined.
 - The `storage` event does not fire: a page is one document, and the event is for the other documents of an origin.
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
@@ -849,7 +859,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout) | `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `ShadowRoot`, `attachShadow`, `customElements`, `element.animate` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
-| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `MessageChannel`, `navigator.serviceWorker` |
+| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `name`, `status`, `performance.now`, `mark`, `measure`, `timing`, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `PerformanceObserver`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `CanvasRenderingContext2D`, `OffscreenCanvas`, `requestFullscreen` |

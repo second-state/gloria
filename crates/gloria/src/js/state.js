@@ -73,20 +73,16 @@
   // of its entry.
   let current = null;
   let loaded = false;
-  const parse = (text) => (text === null || text === '' ? null : JSON.parse(text));
+  const parse = (text) => (text === null || text === '' ? null : S.deserialize(JSON.parse(text)));
   const change = (data, url, replace) => {
-    // The page keeps the state as JSON text, so that a later document of the same entry can read it.
-    // A value that JSON cannot hold (a Map, a Date, a cycle) is thus not a state: the script gets an exception.
+    // The page keeps the state as text, so that a later document of the same entry can read it. The text is the
+    // record list of the structured clone algorithm, thus a Map, a Date, and a cycle are correct states.
     let text = null;
     let copy = null;
     if (data !== undefined && data !== null) {
-      try {
-        copy = win.structuredClone(data);
-        text = JSON.stringify(data);
-      } catch {
-        text = undefined;
-      }
-      if (text === undefined) fail('DataCloneError', 'The state cannot be stored');
+      const records = S.serialize(data, true);
+      text = JSON.stringify(records);
+      copy = S.deserialize(records);
     }
     const here = $.urlParse($.documentURL());
     let target = here ? here[0] : $.documentURL();

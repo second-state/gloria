@@ -1232,52 +1232,150 @@
     return out;
   });
 
-  const clone = (v, seen) => {
-    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
-      if (typeof v === 'symbol') fail('DataCloneError', 'A symbol cannot be cloned');
-      return v;
+  // ---- The structured clone algorithm (HTML Standard, section 2.7) ----
+
+  // `serialize` makes a list of records, one for each object, and `deserialize` makes the objects again.
+  // A value in a record is a primitive value, `[index]` for an object, or `{ t, v }` for a primitive value that
+  // JSON cannot hold. With `text`, the result has only values of JSON: the session history keeps it as text.
+  // `transfer` is the list of the objects that move to the new owner: ArrayBuffer objects and message ports.
+  const viewTypes = new Set(['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
+    'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array', 'DataView'].filter((name) => typeof win[name] === 'function'));
+  const errorTypes = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+  const boxed = { Boolean, Number, String, BigInt };
+  const ports = { is: () => false, move: null };
+  const noClone = (what) => fail('DataCloneError', `${what} cannot be cloned`);
+  const serialize = (value, text, transfer) => {
+    const list = transfer === undefined || transfer === null ? [] : [...transfer];
+    const moving = new Set();
+    for (const x of list) {
+      const ok = x !== null && typeof x === 'object' && (ports.is(x) || (Object.prototype.toString.call(x) === '[object ArrayBuffer]' && !x.detached));
+      if (!ok || moving.has(x) || text) noClone('A value of the transfer list');
+      moving.add(x);
     }
-    if (seen.has(v)) return seen.get(v);
-    if (typeof v === 'function' || isNode(v)) fail('DataCloneError', 'The value cannot be cloned');
-    const tag = Object.prototype.toString.call(v).slice(8, -1);
-    let out;
-    switch (tag) {
-      case 'Boolean': case 'Number': case 'String': case 'BigInt': return Object(v.valueOf());
-      case 'Date': return new Date(v.getTime());
-      case 'RegExp': return new RegExp(v.source, v.flags);
-      case 'ArrayBuffer': return v.slice(0);
-      case 'Array':
-        out = new Array(v.length);
-        seen.set(v, out);
-        for (const k of Object.keys(v)) out[k] = clone(v[k], seen);
-        return out;
-      case 'Map':
-        out = new Map();
-        seen.set(v, out);
-        for (const [k, x] of v) out.set(clone(k, seen), clone(x, seen));
-        return out;
-      case 'Set':
-        out = new Set();
-        seen.set(v, out);
-        for (const x of v) out.add(clone(x, seen));
-        return out;
-      case 'Error': {
-        const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[v.name] || Error;
-        out = new C(v.message);
-        if (C === Error && typeof v.name === 'string') out.name = v.name;
-        return out;
+    const records = [], ids = new Map();
+    const enc = (v) => {
+      switch (typeof v) {
+        case 'undefined': return { t: 'u' };
+        case 'boolean': case 'string': return v;
+        case 'number': return Number.isFinite(v) && !Object.is(v, -0) ? v : { t: 'n', v: Object.is(v, -0) ? '-0' : String(v) };
+        case 'bigint': return { t: 'b', v: String(v) };
+        case 'symbol': return noClone('A symbol');
+        case 'function': return noClone('A function');
       }
-      case 'Object':
-        out = {};
-        seen.set(v, out);
-        for (const k of Object.keys(v)) out[k] = clone(v[k], seen);
-        return out;
-      default:
-        if (ArrayBuffer.isView(v)) return tag === 'DataView' ? new DataView(v.buffer.slice(0), v.byteOffset, v.byteLength) : v.slice();
-        fail('DataCloneError', 'The value cannot be cloned');
+      if (v === null) return null;
+      if (ids.has(v)) return [ids.get(v)];
+      if (isNode(v)) return noClone('A node');
+      const id = records.length;
+      const r = [];
+      records.push(r);
+      ids.set(v, id);
+      const tag = Object.prototype.toString.call(v).slice(8, -1);
+      const entries = () => Object.keys(v).map((k) => [k, enc(v[k])]);
+      switch (tag) {
+        case 'Boolean': case 'Number': case 'String': case 'BigInt': r.push('Boxed', enc(boxed[tag].prototype.valueOf.call(v))); break;
+        case 'Date': r.push('Date', enc(v.getTime())); break;
+        case 'RegExp': r.push('RegExp', v.source, v.flags); break;
+        case 'ArrayBuffer':
+          if (v.detached) noClone('A detached ArrayBuffer');
+          if (text) {
+            const bytes = new Uint8Array(v);
+            let binary = '';
+            for (let k = 0; k < bytes.length; k += 4096) binary += String.fromCharCode.apply(null, bytes.subarray(k, k + 4096));
+            r.push('ArrayBuffer', $.btoa(binary));
+          } else {
+            r.push('ArrayBuffer', moving.has(v) ? v : v.slice(0));
+          }
+          break;
+        case 'Array': r.push('Array', v.length, entries()); break;
+        case 'Object': r.push('Object', entries()); break;
+        case 'Map': {
+          const pairs = [...v];
+          r.push('Map', pairs.map(([k, x]) => [enc(k), enc(x)]));
+          break;
+        }
+        case 'Set': {
+          const items = [...v];
+          r.push('Set', items.map(enc));
+          break;
+        }
+        case 'Error': {
+          const name = typeof v.name === 'string' && v.name in errorTypes ? v.name : 'Error';
+          const stack = typeof v.stack === 'string' ? v.stack : null;
+          r.push('Error', name, typeof v.message === 'string' ? v.message : null, stack, 'cause' in v ? [enc(v.cause)] : null);
+          break;
+        }
+        case 'DOMException': r.push('DOMException', String(v.message), String(v.name)); break;
+        default:
+          if (viewTypes.has(tag) && ArrayBuffer.isView(v)) {
+            if (v.buffer.detached) noClone('A view of a detached ArrayBuffer');
+            r.push('View', tag, enc(v.buffer), v.byteOffset, tag === 'DataView' ? v.byteLength : v.length);
+          } else if (ports.is(v) && moving.has(v)) {
+            r.push('Port', v);
+          } else {
+            noClone(`An object of the type ${tag}`);
+          }
+      }
+      return [id];
+    };
+    const root = enc(value);
+    // The transfer is the last step: an error before this point leaves each object with its owner.
+    const moved = new Map();
+    for (const x of moving) moved.set(x, ports.is(x) ? ports.move(x) : x.transfer());
+    for (const r of records) {
+      if (r[0] === 'Port' || (r[0] === 'ArrayBuffer' && moved.has(r[1]))) r[1] = moved.get(r[1]);
     }
+    return { root, records, ports: list.filter(ports.is).map((x) => moved.get(x)) };
   };
-  expose('structuredClone', (value) => clone(value, new Map()));
+  const deserialize = ({ root, records }) => {
+    const made = new Array(records.length);
+    const dec = (x) => {
+      if (x === null || typeof x !== 'object') return x;
+      if (!Array.isArray(x)) return x.t === 'u' ? undefined : x.t === 'n' ? Number(x.v) : BigInt(x.v);
+      const id = x[0];
+      if (id in made) return made[id];
+      const r = records[id];
+      let out;
+      switch (r[0]) {
+        case 'Boxed': return (made[id] = Object(dec(r[1])));
+        case 'Date': return (made[id] = new Date(dec(r[1])));
+        case 'RegExp': return (made[id] = new RegExp(r[1], r[2]));
+        case 'ArrayBuffer':
+          if (typeof r[1] !== 'string') return (made[id] = r[1]);
+          return (made[id] = Uint8Array.from($.atob(r[1]) || '', (c) => c.charCodeAt(0)).buffer);
+        case 'Port': return (made[id] = r[1]);
+        case 'Array':
+          out = made[id] = new Array(r[1]);
+          for (const [k, e] of r[2]) out[k] = dec(e);
+          return out;
+        case 'Object':
+          out = made[id] = {};
+          for (const [k, e] of r[1]) Object.defineProperty(out, k, { value: dec(e), writable: true, enumerable: true, configurable: true });
+          return out;
+        case 'Map':
+          out = made[id] = new Map();
+          for (const [k, e] of r[1]) out.set(dec(k), dec(e));
+          return out;
+        case 'Set':
+          out = made[id] = new Set();
+          for (const e of r[1]) out.add(dec(e));
+          return out;
+        case 'Error':
+          out = made[id] = new errorTypes[r[1]]();
+          if (r[2] !== null) Object.defineProperty(out, 'message', { value: r[2], writable: true, enumerable: false, configurable: true });
+          if (r[3] !== null) Object.defineProperty(out, 'stack', { value: r[3], writable: true, enumerable: false, configurable: true });
+          if (r[4] !== null) Object.defineProperty(out, 'cause', { value: dec(r[4][0]), writable: true, enumerable: false, configurable: true });
+          return out;
+        case 'DOMException': return (made[id] = new DOMException(r[1], r[2]));
+        case 'View': {
+          const buffer = dec(r[2]);
+          return (made[id] = new win[r[1]](buffer, r[3], r[4]));
+        }
+      }
+      throw new TypeError('The data of a clone is not valid');
+    };
+    return dec(root);
+  };
+  expose('structuredClone', (value, options) => deserialize(serialize(value, false, options === undefined || options === null ? undefined : options.transfer)));
 
   expose('alert', (message = '') => { $.dialog('alert', String(message), ''); });
   expose('confirm', (message = '') => $.dialog('confirm', String(message), ''));
@@ -1360,6 +1458,6 @@
   expose('name', '');
 
   // The values that the other parts of the bindings use (`net.js`).
-  hooks.shared = { describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
+  hooks.shared = { serialize, deserialize, ports, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
   return hooks;
 })

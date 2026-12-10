@@ -23,7 +23,7 @@ const FUNCTIONS: &str = "
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
-    NodeFilter TreeWalker NodeIterator
+    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort
     MutationObserver IntersectionObserver ResizeObserver
     Image Option
     URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
@@ -81,7 +81,7 @@ const VALUES: &str = "
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
 /// `element.animate`, Shadow DOM, and the others here have no partial object in their place.
 const ABSENT: &str = "
-    Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel MessageChannel
+    Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel
     ReadableStream WritableStream CompressionStream
     document.body.animate document.body.attachShadow document.body.requestFullscreen document.fonts
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
