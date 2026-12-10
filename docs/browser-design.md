@@ -689,6 +689,94 @@ impl Page {
 - **A new document** gets a new engine with a new global object. The timers, the listeners, and all objects of the old
   document go away with the old engine.
 
+### Frames (`<iframe>`): the design
+
+This section is a design. It is not implemented: an `iframe` is an empty box now (section 12).
+The design is here before the code, because the security rule decides the structure.
+
+**The security rule.** A script of one origin must not read or change a document of another origin. Gloria
+enforces the rule in one place, the bindings:
+
+- Each frame has its own realm in the one engine of the page (`Vm::create_realm`). A realm has its own global
+  object, its own built-in objects, and its own document. All realms use the one heap, so there is one GC.
+- A script never gets the global object or the document of another frame directly. `contentWindow`, `parent`,
+  `top`, `frames[i]`, `event.source`, and the result of `window.open` give a **window proxy**: an exotic object
+  (one `ObjectKind` variant, one dispatch line for each object operation in `ops.rs`).
+- Each object operation of the window proxy compares the origin of the realm that runs now with the origin of the
+  target document. If the origins are the same, the operation goes to the global object of the target.
+  If they are not the same, the proxy allows only the cross-origin properties of the HTML Standard (section
+  7.2.1.3): `postMessage`, `close`, `focus`, `blur`, `closed`, `frames`, `length`, `top`, `parent`, `opener`,
+  `self`, `window`, and `location` (only the setter of `href` and `replace`). Each other operation throws a
+  `SecurityError` `DOMException`. `Object.getPrototypeOf` gives `null`, and the own keys are only the names above.
+- `contentDocument` gives `null` for another origin. `frameElement` gives `null` for a parent of another origin.
+- A native function of the DOM takes its node from `this`. A node belongs to one document. Before a function
+  moves a node into a tree (`appendChild`, `adoptNode`, a setter of `innerHTML`), it compares the origin of the
+  document of the node with the origin of the realm that runs now. Thus a node that leaks through a defect of a
+  proxy still cannot go into a document of another origin.
+- The origin of a realm is a field of its document data. Only a navigation of the frame sets it. A script cannot
+  set it: `document.domain` has no setter.
+- The rule does not depend on the process: the host runs Gloria in a process of its own, and that process is the
+  second barrier. A defect in the proxy is a defect of same-origin policy, not of memory safety.
+
+Rejected: one engine for each frame. It makes the barrier simple, but two frames of the same origin must share
+objects (`iframe.contentDocument.body`, a callback that one frame gives to the other), and two heaps cannot do
+that without a second GC protocol. design.md says that there is one GC.
+
+**The structure.**
+
+- `dom::DomState` becomes a list of documents. A node has its owner document, as now. `DomTree::document()`
+  gives the document of the frame that the caller names; style, layout, and paint get one document at a time.
+- The part of `Page` that belongs to one document moves into a `Frame`: the URL, the parser, the phase of the
+  load, the scripts, the style sheets, the style and layout results, the scroll position, the session history of
+  the frame, and the realm. `Page` keeps the frame tree, the hosts, the cookie jar, the module map, the input
+  state, and the event queue for the host. The top frame is a `Frame` as each other frame is.
+- A task runs in the realm of its frame. `Page::task` sets `heap.realm_id` before it calls the trampoline.
+- A new document of the top frame still makes a new engine. A navigation of a child frame makes a new realm and a
+  new document in the same engine; the old realm is not collected now (js-engine-design.md), so the page counts
+  the navigations of child frames and reports a limit to the host.
+
+**The load.**
+
+- `src` starts a document request with `ResourceKind::Document` and the frame as the initiator. `srcdoc` parses
+  its text with the URL `about:srcdoc` and the origin of the parent. No `src`, or `about:blank`, gives an empty
+  document with the origin of the parent, at once.
+- The response of a frame is checked before the parse: `X-Frame-Options` (`DENY`; `SAMEORIGIN` compares with the
+  top frame and each ancestor) and `frame-ancestors` of `Content-Security-Policy`. A response that fails gives
+  an empty document of an opaque origin, a line in the console log, and the `load` event at the element.
+- The `load` event of the `iframe` element comes after the `load` event of the window of the frame. The `load`
+  event of the parent waits for each child frame.
+- A navigation in a frame (a link, a form, `location`) changes only that frame. `target=_top` and `target=_parent`
+  select the frame. `PageEvent::NavigationStarted` and the other events get a frame id; `Page::url()` stays the
+  URL of the top frame, so a host that only looks at the top frame needs no change.
+- The depth limit is 8 frames. A frame whose URL is the URL of one of its ancestors does not load.
+- Cookies: one jar. A request of a frame is same-site only if the site of the top frame and of each ancestor is
+  the site of the request (`SameSite=Lax` and `Strict` cookies are sent only then).
+- `sandbox`: the attribute gives the frame an opaque origin (without `allow-same-origin`), stops scripts (without
+  `allow-scripts`), stops form submission (without `allow-forms`), and stops a navigation of the top frame
+  (without `allow-top-navigation`). The other tokens are parsed and not used.
+
+**Layout, paint, and input.** These are the only changes outside of `page.rs`, `js/`, and `dom`:
+
+- Layout: the box of an `iframe` stays a replaced box of 300 by 150 CSS pixels or of its attributes and its CSS
+  size. The layout of the parent does not read the child document. After the layout of the parent, the page lays
+  out the child document with the content box of the element as its viewport.
+- Paint: one new display item pair, `PushFrame { clip: Rect, offset: Point }` and `PopFrame`. The display list
+  builder of the parent emits the pair at the `iframe` box and puts the items of the child between them, moved by
+  the offset and the scroll position of the child. The reference backend handles the pair as it handles a clip.
+- Input: the hit test of the parent ends at the `iframe` box. The page then moves the point into the child and
+  runs the hit test there. The focus is a pair: the focused frame and the focused element in it. A key event goes
+  to the focused frame. `Tab` moves through the elements of a child frame in the place of its `iframe` element.
+
+**Messages.** `postMessage` of a window proxy serializes the message in the realm of the caller and makes the
+value again in the realm of the target (`serialize` and `deserialize` of the prelude of each realm). The
+`targetOrigin` is compared with the origin of the target document at the time of the call. `event.origin` is the
+origin of the caller, and `event.source` is a window proxy for the caller.
+
+**The order of the work.** (1) `Frame` out of `Page` with one frame, no change of behavior. (2) More than one
+document in `DomState`, and realms for same-origin `about:blank` and `srcdoc` frames with layout, paint, and
+input. (3) The window proxy with the cross-origin checks and its tests, then `src`. (4) The response checks,
+`sandbox`, cookies, and navigation in a frame.
+
 ## 10. The reference backend
 
 - `gloria_ref::CosmicText` implements `TextHost` with a cosmic-text `FontSystem` and the fonts of the system.
