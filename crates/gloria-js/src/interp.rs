@@ -517,6 +517,7 @@ impl Vm {
 
     /// Push the frame of a bytecode function. The arguments are already on the stack: `argc` slots that start at `base`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn push_frame(&mut self, func: ObjId, this: Value, new_target: Value, base: usize, argc: usize, ret_dst: usize, is_entry: bool, is_construct: bool) -> JsResult<()> {
         let (proto, upvalues) = match &self.heap.obj(func).kind {
             ObjectKind::Closure(c) => (c.proto.clone(), c.upvalues.clone()),

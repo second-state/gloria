@@ -382,6 +382,22 @@ impl Vm {
             self.heap.add_prop(o, key, flags, value, Value::UNDEFINED);
             return Ok(());
         }
+        // Fast path: an element in the contiguous part of an array, or a new element at its end.
+        if let (ObjectKind::Array(a), PropKey::Index(i), WEC) = (&obj.kind, key, flags) {
+            let (i, n) = (i as usize, a.elems.len());
+            let at_end = i == n && a.length as usize == n && a.length_writable && obj.extensible && !self.heap.shape(obj.shape).has_index;
+            if at_end || a.elems.get(i).is_some_and(|v| !v.is_empty()) {
+                if let ObjectKind::Array(a) = &mut self.heap.obj_mut(o).kind {
+                    if at_end {
+                        a.elems.push(value);
+                        a.length += 1;
+                    } else {
+                        a.elems[i] = value;
+                    }
+                }
+                return Ok(());
+            }
+        }
         if !self.define_own(o, key, &PropDesc::data(value, flags))? {
             return self.type_err("Cannot define property");
         }
