@@ -23,6 +23,8 @@ pub mod value;
 
 use std::fmt;
 
+pub use builtins::intl::data as locale_data;
+pub use builtins::intl::data::LocaleData;
 pub use module::{ModuleData, ModuleLoader};
 
 /// The reason an execution failed.
@@ -106,6 +108,12 @@ impl Engine {
     /// The result is the resolved name of the module and its data. The engine does not read files.
     pub fn set_module_loader(&mut self, loader: module::ModuleLoader) {
         self.vm.modules.loader = Some(loader);
+    }
+
+    /// Set the source of the locale data for `Intl`. The engine asks it for the available locales and for the data
+    /// of each service (see `locale_data`). Without a source, `Intl` has only the locale `en` with the root data.
+    pub fn set_locale_data(&mut self, data: Box<dyn LocaleData>) {
+        self.vm.intl.set_host(data);
     }
 
     /// Set the name of the scripts that `eval_script` runs after this call.

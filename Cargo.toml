@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/gloria-js", "crates/gloria", "crates/test262"]
+members = ["crates/gloria-js", "crates/gloria", "crates/gloria-locale-data", "crates/test262"]
 
 [workspace.package]
 version = "0.0.1"
