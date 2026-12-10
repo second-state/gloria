@@ -115,6 +115,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   "Transitions and animations"). The cascade gives each element with an effect to `Animator::restyle`, and `Page::pump`
   calls `Animator::tick` for each frame. The tests are `crates/gloria/tests/animation.rs`.
   `crates/gloria-ref/pages/spinner.html` is a page with a spinner; `--do "wait 250; shot a.png"` shows a frame of it.
+- Style is incremental (`crates/gloria/src/css/invalidate.rs`; `docs/browser-design.md`, section 5, "The incremental
+  update"). The DOM tree records its changes (`dom::Change`), and the cascade runs for the elements that a change can
+  reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,
+  `tree::patch_styles`). Layout is full when it runs, and the dirty region is the full viewport.
+  A new property of `ComputedStyle` counts as a layout property until it is in the list of `same_layout`.
+  A new place that changes the tree calls `note` in `dom.rs` with a `Change`; `touch` asks for all styles.
+  `Page::check_incremental` compares the state of the page with an update from nothing, and
+  `crates/gloria/tests/incremental.rs` calls it after random changes. The times are in `docs/performance.md`
+  (`cargo run --release -p gloria-ref --example update_time`).
 - `docs/embedding.md` is the embedding guide. It quotes `crates/gloria-ref/examples/minimal_host.rs`, and the test
   `crates/gloria-ref/tests/embedding_doc.rs` compares the two. Change them together.
 

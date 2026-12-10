@@ -46,10 +46,13 @@ The modules of `gloria`:
 6. **Display list.** A walk of the fragment tree in paint order makes the display list.
 7. **Picture.** The host draws the display list.
 
-Each step is a pure function of the step before it and of the host interfaces. A change to the DOM tree marks the
-page dirty. The next `pump` runs steps 3 to 6 again for the full page. Incremental style and layout are not implemented.
-Transitions and animations are the exception: a frame of an effect that changes only paint properties runs only
-step 6 (section 5, "Transitions and animations").
+Each step is a pure function of the step before it and of the host interfaces. The DOM tree records each change.
+The next `pump` runs only the steps that the changes need (section 5, "The incremental update"):
+
+- Step 3 runs for the elements that a change can reach, not for the full document.
+- Steps 4 and 5 run only if a new style can change the layout, or if the tree, a text, or an attribute that
+  the box tree reads changed. When they run, they run for the full document.
+- Step 6 runs for the full document after each change that paint can show.
 
 All layout numbers are `f32` CSS pixels. The device pixel ratio is applied only by the host when it draws.
 
@@ -208,14 +211,71 @@ Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cel
 are author declarations with specificity 0.
 There is no user style sheet. There are no cascade layers (`@layer` is not implemented).
 
+The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
+sheet or a number that a media query reads changes. Each selector is in one list of the rule set: the list of the
+id, of the first class, or of the element name of its rightmost compound selector, or the list of the other
+selectors. An element tests only the lists of its id, of its classes, and of its name, and the other selectors.
+The matcher has a Bloom filter with the names, the ids, and the classes of the ancestors of the element, and it
+rejects a selector that needs an ancestor that is not in the filter (not in quirks mode). There is no style
+sharing: two elements with the same rules and the same parent style each compute their style.
+
 For each element the cascade:
 
-1. collects the matching rules of all sheets whose media query matches;
+1. collects the matching rules of the rule set, in cascade order;
 2. sorts the declarations;
 3. computes the custom properties (inherited from the parent, then the declared ones, with `var()` substitution and cycle detection);
 4. starts from the inherited properties of the parent and the initial values of the others;
 5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here. `font-size` is applied first,
    because `em` lengths of other properties need it.
+
+### The incremental update
+
+**The changes.** The DOM tree keeps a list of its changes since the last update (`dom::Change`): an attribute with
+its old value, the old state of an element, the parent of a child that came or went, a text node, a form control.
+After 512 changes, and for a new document, the list says only that all can be different.
+
+**The elements that need new styles.** `css::invalidate` reads the selectors of the rule set one time. For each
+class, id, attribute, state bit, and kind of structural pseudo-class it knows if a selector reads it, and if it is
+only in the compound selector of the subject or also at the left of a combinator. From the changes it gives the
+roots of the new pass:
+
+| Change | Elements that get new styles |
+|---|---|
+| A class, an id, an attribute, or a state that no selector reads (and not `style`, not a presentational attribute) | None |
+| The same, and selectors read it only in the subject | The element; then its descendants, level by level, while a style is different |
+| The same, and a selector reads it at the left of a combinator | The element and all its descendants. With a `+` or `~` in a selector of the rule set, also all later siblings and their descendants |
+| The `style` attribute | The element; then its descendants while a style is different |
+| A child comes or goes | The new child and its descendants. The parent, if a selector has `:empty`. The other children, if a selector has a structural pseudo-class (`:nth-child()`, `:first-child`, and the others); all of them with their descendants, if a selector has `+` or `~` |
+| A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
+| An effect changes an inherited property | The descendants of the element |
+
+The pass computes the styles of all elements when: the list of changes is not known; a selector has `:has()`,
+`:nth-child(... of S)`, or a part that the analysis does not know; a selector has `:focus-within` and the focus
+or the tree changed; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
+changed. A change of the font size of the root element computes the styles of all its descendants.
+
+A pass for a part of the document keeps the object of a style whose value did not change. The `Animator` drops
+the effects of an element only when the element has no box or is not in the document.
+
+**Layout or not.** `ComputedStyle::same_layout` compares the old and the new style. The styles have the same layout
+if they are different only in: `color`, the border colors, the radii, the background properties, `opacity`,
+`visibility`, `z-index`, the outline, `box-shadow`, `text-shadow`, `text-decoration-line`, `text-decoration-color`,
+`clip-path`, the transform properties, `object-position`, `cursor`, `pointer-events`, and the transition and
+animation properties. Each other property counts as a layout property. If all new styles of a pass have the same
+layout, the fragment tree stays. `tree::patch_styles` gives each fragment of an element its new style, and makes
+again the styles that the tree builder made from an old style (text boxes, anonymous boxes, markers). Then only
+the display list is built again. Layout runs when: a style is different in another property; the style of a
+pseudo-element changed; an element gets or loses its style (`display: none`); the tree, a text, or the value of a
+form control changed; an attribute other than `class`, `id`, and `style` changed; `content` reads the attribute
+that changed; a check box changed; a new style finds no fragment.
+
+**What is not incremental.** Layout is for the full document when it runs. The display list is for the full
+document, and the dirty region is the full viewport. There is no style sharing.
+
+**The check.** `Page::check_incremental` (for tests) computes all styles, the layout, and the display list again
+from nothing and compares them with the state of the page. `crates/gloria/tests/incremental.rs` makes random
+changes on each page of `crates/gloria-ref/pages` and `crates/gloria/tests/pages` and on small pages for each kind
+of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the search longer.
 
 ### Computed values
 
@@ -349,13 +409,13 @@ style of the cascade (the base style) of each element that has an effect.
 **Time.** The time of the effects is the time of the Clock at the last `Animator::tick`. `Page::pump` calls `tick`
 one time, after the timers and before the animation frame callbacks. `tick` makes the events, removes the
 transitions that ended, and writes the style with the effects into the slot of each element with an effect. It
-returns the `Damage`, which says which stages must run again:
+finds the damage of each property whose value changed, which says which stages must run again:
 
 | Damage | Properties whose value changed | What runs |
 |---|---|---|
-| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow` | The display list. The fragments of the element get the new style (`animate::patch_fragments`): layout does not run |
+| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
 | `Layout` | The other properties that are not inherited | Layout and the display list |
-| `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on) and `text-decoration-color` | The cascade, layout, and the display list |
+| `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on) and `text-decoration-color` | The cascade for the descendants of the element. Then the display list, if the old and the new style have the same layout (`color`, `visibility`); if not, layout and the display list |
 
 While an effect runs, `Pump::next_timer` is not later than the time of `tick` plus 16 ms. While all effects are in
 their delay, it is the end of the first delay. A paused animation and an animation that ended ask for nothing, so
@@ -1033,9 +1093,11 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Images: PNG and JPEG only. `srcset`, `picture`, SVG, GIF, WebP, and animated images are not implemented. `image-rendering` is not read.
 - A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
-- Selector matching tests each rule against each element. There is no rule hash and no style sharing.
-- A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
-  A frame of a transition or an animation computes only what its `Damage` needs.
+- Style is incremental, and layout is skipped for a change of paint properties (section 5, "The incremental update").
+  Layout is not incremental: when it runs, it runs for the full document. The display list is built for the full
+  document, and the dirty region is the full viewport. There is no style sharing.
+- `:has()` in a style sheet, and `:focus-within` with a change of the focus, compute the styles of all elements
+  after each change.
 
 ### Scripts and the DOM bindings
 
