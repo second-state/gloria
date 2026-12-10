@@ -769,8 +769,8 @@ that without a second GC protocol. design.md says that there is one GC.
   state, and the event queue for the host. The top frame is a `Frame` as each other frame is.
 - A task runs in the realm of its frame. `Page::task` sets `heap.realm_id` before it calls the trampoline.
 - A new document of the top frame still makes a new engine. A navigation of a child frame makes a new realm and a
-  new document in the same engine; the old realm is not collected now (js-engine-design.md), so the page counts
-  the navigations of child frames and reports a limit to the host.
+  new document in the same engine. The GC frees the old realm when no object of it lives (js-engine-design.md,
+  "Realms"), so the page must drop each handle to the old global object and the old document.
 
 **The load.**
 

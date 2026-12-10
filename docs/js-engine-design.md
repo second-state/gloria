@@ -408,19 +408,27 @@ active calls.
   - A Chinese or Dangi date outside of the table reports "not implemented". The engine does not use an approximation.
 - Realms: one engine can have more than one realm (`Vm::create_realm`). All realms use one heap and one GC.
   - `vm.realm` is the current realm. The other realms are parked in `vm.realms`. A parked realm holds its built-in objects,
-    its global declaration table, its legacy RegExp values, and its module records. The GC treats all realms as roots.
+    its global declaration table, its legacy RegExp values, and its module records.
   - The well-known symbols, the symbol registry, the property names, and the shapes are the same in all realms.
   - Each object records the id of the realm that was current when it was made (`Object::realm`, 16 bits in bytes
     that were padding). For a function object, this is the realm of the function.
   - A call or a construct of a closure or a native function of a different realm changes the current realm
-    (`Vm::switch_realm`) and restores it on return and on a throw. The fast paths of `Call` and `New` in the interpreter
+    (`Vm::enter_realm`) and restores it on return and on a throw (`Vm::leave_realm`). The fast paths of `Call` and `New` in the interpreter
     compare the realm id of the callee with the current id. If they are different, they use `Vm::call` or `Vm::construct`.
     A generator resumes in the realm of its function. A bound function and a proxy have no realm of their own.
   - The fallback prototype of GetPrototypeFromConstructor: `Vm::default_proto_for` finds the role of the default
     object in the current realm and returns the object with the same role in the realm of `new.target`.
   - ShadowRealm (`builtins/shadowrealm.rs`) holds a realm id. A wrapped function is a native closure in the realm
     that receives it.
-  - Known debt: a realm is not collected. The realm id has 16 bits.
+  - The GC frees a realm. A realm lives as long as one of its objects lives: each object records its realm, and
+    the mark phase of a full collection keeps a list of the realm ids that it finds (`Tracer::see_realm`). The roots
+    of a full collection have the state of the current realm and of the realms that a call left and goes back to
+    (`enter_realm`, `leave_realm`, `Vm::realm_stack`). When the mark phase finds the first object of another
+    realm, it asks the VM for the roots of that realm (`Heap::collect_realms`). After the sweep the VM drops each
+    parked realm that the mark phase did not find, with its template objects, and `create_realm` uses the id again.
+    A ShadowRealm object counts as an object of its realm. A collection of the young items frees no realm.
+  - A host that holds only the id of a realm must also hold an object of the realm in a handle, for example the
+    global object. The realm id has 16 bits: one engine has 65535 realms at most at one time.
 
 ## 6. How the baseline JIT will connect to Cranelift
 

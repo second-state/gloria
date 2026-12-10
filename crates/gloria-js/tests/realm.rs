@@ -110,3 +110,44 @@ fn shadow_realm_import_value() {
 fn is_html_dda() {
     assert_eq!(eval("var d = $262.IsHTMLDDA; [typeof d, !d, d == null, d == undefined, d === undefined, d(), (d ?? 1) === d]"), "undefined,true,true,true,false,,true");
 }
+
+#[test]
+fn the_gc_frees_a_realm_that_no_object_refers_to() {
+    let mut e = Engine::new();
+    e.install_test_host();
+    // One realm stays: the script holds a function of it. The function needs the declarations of its realm.
+    e.eval_script("var keep = $262.createRealm(); keep.evalScript('let secret = 41; var add = 1'); var f = keep.evalScript('(function(){ return secret + add })'); keep = null; 0").unwrap();
+    e.eval_script("var s = new ShadowRealm(); s.evaluate('globalThis.n = 5'); 0").unwrap();
+    e.gc();
+    let base = e.heap_size();
+    let mut largest = 0;
+    for round in 0..10 {
+        for _ in 0..100 {
+            e.eval_script("var r = $262.createRealm(); r.evalScript('var x = [1, 2, 3]; function g() { return x }; function tag(s) { return s }; tag`a${x}b`'); r.evalScript('g')(); new ShadowRealm().evaluate('1 + 1'); r = null; 0").unwrap();
+            e.gc();
+        }
+        largest = largest.max(e.heap_size());
+        assert!(e.heap_size() < base + base / 4, "round {round}: {} items at the start, {} items now", base, e.heap_size());
+    }
+    assert!(e.heap_peak() < 4 * largest, "the heap areas grew to {} items for {} live items", e.heap_peak(), largest);
+    // The realms that are in use did not go away.
+    assert_eq!(e.eval_script("f() + s.evaluate('n')").unwrap(), "47");
+    // The template object of a site stays the same object while its realm lives.
+    assert_eq!(e.eval_script("function site() { return (function(s) { return s })`a` } var t = site(); $262.gc && $262.gc(); t === site() && Object.isFrozen(t)").unwrap(), "true");
+    // An object of a realm keeps the realm, also when the object is not a function.
+    e.eval_script("var o = $262.createRealm().global.eval('({ get v() { return typeof Array } })'); 0").unwrap();
+    e.gc();
+    e.eval_script("for (var i = 0; i < 3; i++) $262.createRealm(); 0").unwrap();
+    assert_eq!(e.eval_script("o.v + (Object.getPrototypeOf(o) !== Object.prototype)").unwrap(), "functiontrue");
+}
+
+#[test]
+fn the_gc_keeps_a_realm_that_runs() {
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.set_gc_stress(1);
+    // The function of the other realm is the only reference to that realm, and the first realm waits in the call.
+    let src = "var out = $262.createRealm().evalScript('(function(cb){ var a = []; for (var i = 0; i < 50; i++) a.push({ i: i }); return cb(a.length) + [].concat(a).length })')(function(n){ var b = []; for (var i = 0; i < 50; i++) b.push([i]); return n + b.length }); out";
+    assert_eq!(e.eval_script(src).unwrap(), "150");
+    assert_eq!(e.eval_script("[] instanceof Array").unwrap(), "true");
+}

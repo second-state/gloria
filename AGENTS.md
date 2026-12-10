@@ -69,7 +69,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and 1899 to 2050; a date outside of the table gives `Unsupported`. `toLocaleString` of Temporal is `toString`.
 - The host gives the clock and the time zone data (`Engine::set_clock`, `Engine::set_time_zone_data`).
   Without time zone data, a named time zone gives `Unsupported`. `gloria-tzif` reads the TZif files of the system.
-- More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.
+- More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm).
+  A full collection frees a realm that has no live object (`docs/js-engine-design.md`, "Realms").
 - Only the test host can start an agent (`$262.agent`). A host has no interface for this.
 - `Array.fromAsync` is JavaScript source that the engine evaluates at start.
 - The host loads module data with `Engine::set_module_loader`. The loader gives `ModuleData`: the bytes of the file,

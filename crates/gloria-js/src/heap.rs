@@ -252,11 +252,27 @@ pub struct Tracer {
     pub(crate) weak_refs: Vec<ObjId>,
     /// For each shape: the mark phase examined its keys.
     shapes_seen: Vec<bool>,
+    /// For each realm id: the mark phase found an object of that realm, or a ShadowRealm object for it.
+    realms_seen: Vec<bool>,
+    /// The realms that the mark phase found and whose own roots are not in the work list yet.
+    new_realms: Vec<u16>,
 }
 
 impl Tracer {
     pub fn mark(&mut self, v: Value) {
         self.work.push(v);
+    }
+
+    #[inline]
+    fn see_realm(&mut self, id: u16) {
+        let i = id as usize;
+        if i >= self.realms_seen.len() {
+            self.realms_seen.resize(i + 1, false);
+        }
+        if !self.realms_seen[i] {
+            self.realms_seen[i] = true;
+            self.new_realms.push(id);
+        }
     }
 }
 
@@ -1096,7 +1112,15 @@ impl Heap {
 
     /// Mark and sweep. `roots` are the roots that the caller collected. Return the number of items collected.
     pub fn collect(&mut self, roots: Vec<Value>) -> usize {
-        self.collect_from(roots, None)
+        self.collect_from(roots, None, &mut |_, _| {}).0
+    }
+
+    /// The same, for a heap with realms that can go away. The roots do not contain the built-in objects of a
+    /// realm that is not in use. When the mark phase finds the first object of a realm, it calls `realm_roots`
+    /// with the id of the realm, and the function adds the roots of that realm.
+    /// The second result says, for each realm id, if the mark phase found the realm.
+    pub fn collect_realms(&mut self, roots: Vec<Value>, realm_roots: &mut dyn FnMut(u16, &mut Vec<Value>)) -> (usize, Vec<bool>) {
+        self.collect_from(roots, None, realm_roots)
     }
 
     /// The current point in the order of allocation.
@@ -1123,11 +1147,11 @@ impl Heap {
     /// Mark and sweep, but free only items that were allocated after `mark`. All older items stay, also when no
     /// root refers to them: Rust code that started before the mark can hold them in local variables.
     pub fn collect_young(&mut self, roots: Vec<Value>, mark: GcMark) -> usize {
-        self.collect_from(roots, Some(mark))
+        self.collect_from(roots, Some(mark), &mut |_, _| {}).0
     }
 
-    fn collect_from(&mut self, roots: Vec<Value>, mark: Option<GcMark>) -> usize {
-        let mut tracer = Tracer { work: roots, weak: Vec::new(), weak_refs: Vec::new(), shapes_seen: vec![false; self.shapes.len()] };
+    fn collect_from(&mut self, roots: Vec<Value>, mark: Option<GcMark>, realm_roots: &mut dyn FnMut(u16, &mut Vec<Value>)) -> (usize, Vec<bool>) {
+        let mut tracer = Tracer { work: roots, weak: Vec::new(), weak_refs: Vec::new(), shapes_seen: vec![false; self.shapes.len()], realms_seen: Vec::new(), new_realms: Vec::new() };
         // An older item is a root. The mark phase traces it, because it can refer to a young item.
         let work = &mut tracer.work;
         self.objects.begin(mark.map(|m| m.objects), Some(&mut |i| work.push(Value::obj(ObjId(i)))));
@@ -1175,6 +1199,10 @@ impl Heap {
                         }
                     }
                 }
+            }
+            // An object of a realm makes the built-in objects and the declarations of that realm live.
+            for id in std::mem::take(&mut tracer.new_realms) {
+                realm_roots(id, &mut tracer.work);
             }
             if tracer.work.is_empty() {
                 break;
@@ -1229,7 +1257,7 @@ impl Heap {
         // The collection did not examine the items that are older than the mark. They stay in the count.
         self.allocated = mark.map_or(0, |m| m.allocated);
         self.gc_count += 1;
-        freed
+        (freed, tracer.realms_seen)
     }
 
     /// Whether the mark phase reached this value. A value that is not in the heap is always live.
@@ -1249,6 +1277,12 @@ impl Heap {
 
     fn trace_object(&self, o: ObjId, t: &mut Tracer) {
         let obj = self.obj(o);
+        // A function needs the state of its realm when a script calls it. All objects keep their realm, so that
+        // the rule is simple: a realm lives as long as one of its objects.
+        t.see_realm(obj.realm);
+        if let ObjectKind::ShadowRealm(id) = &obj.kind {
+            t.see_realm(*id);
+        }
         t.work.push(self.shape(obj.shape).proto);
         t.work.extend_from_slice(&obj.slots);
         // The symbols that are property keys. All objects of one shape have the same keys. Thus one look at

@@ -187,6 +187,14 @@ pub(crate) struct ParkedRealm {
     modules: crate::module::Modules,
 }
 
+impl ParkedRealm {
+    fn trace(&self, roots: &mut Vec<Value>) {
+        self.realm.trace(roots);
+        roots.extend(self.global_lex.values().map(|(v, _)| *v));
+        self.modules.trace(roots);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ErrorType {
     Error = 0,
@@ -203,7 +211,12 @@ pub struct Vm {
     /// The current realm. Its id is `heap.realm_id`.
     pub realm: Realm,
     /// All realms, by id. The item of the current realm is `None`: its state is in `realm`, `global_lex`, `regexp_legacy`, and `modules`.
+    /// The item of a realm that the GC freed is `None` too, and its id is in `free_realms`.
     pub(crate) realms: Vec<Option<ParkedRealm>>,
+    /// The ids of the realms that the GC freed. `create_realm` uses them again.
+    free_realms: Vec<u16>,
+    /// The realms that the engine left with `enter_realm` and goes back to. The GC does not free them.
+    realm_stack: Vec<u16>,
     pub names: Names,
     pub(crate) stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
@@ -322,6 +335,8 @@ impl Vm {
             heap,
             realm,
             realms: vec![None],
+            free_realms: Vec::new(),
+            realm_stack: Vec::new(),
             names,
             stack: Vec::new(),
             frames: Vec::new(),
@@ -359,8 +374,22 @@ impl Vm {
 
     // ---- Realms ----
 
-    /// Make `to` the current realm. Return the id of the realm that was current.
-    pub(crate) fn switch_realm(&mut self, to: u16) -> u16 {
+    /// Make `to` the current realm. Return the id of the realm that was current. The caller gives that id to
+    /// `leave_realm` later. Until then, the GC does not free the realm that was current.
+    pub(crate) fn enter_realm(&mut self, to: u16) -> u16 {
+        let from = self.switch_realm(to);
+        self.realm_stack.push(from);
+        from
+    }
+
+    /// Go back to the realm that `enter_realm` left.
+    pub(crate) fn leave_realm(&mut self, from: u16) {
+        let top = self.realm_stack.pop();
+        debug_assert_eq!(top, Some(from));
+        self.switch_realm(from);
+    }
+
+    fn switch_realm(&mut self, to: u16) -> u16 {
         let from = self.heap.realm_id;
         if from != to {
             let p = self.realms[to as usize].take().expect("the realm is parked");
@@ -381,21 +410,25 @@ impl Vm {
     /// Make a new realm with its own global object and built-in objects. The current realm does not change.
     /// The well-known symbols, the symbol registry, the property names, and the shapes are the same in all realms.
     pub fn create_realm(&mut self) -> JsResult<u16> {
-        if self.realms.len() >= u16::MAX as usize {
-            return self.range_err("Too many realms");
-        }
-        let id = self.realms.len() as u16;
+        let id = match self.free_realms.pop() {
+            Some(id) => id,
+            None if self.realms.len() >= u16::MAX as usize => return self.range_err("Too many realms"),
+            None => {
+                self.realms.push(None);
+                (self.realms.len() - 1) as u16
+            }
+        };
         let from = self.heap.realm_id;
         self.heap.realm_id = id;
         let realm = crate::builtins::bootstrap(&mut self.heap, Some(&self.realm));
         self.heap.realm_id = from;
-        self.realms.push(Some(ParkedRealm { realm, global_lex: HashMap::new(), regexp_legacy: Default::default(), modules: Default::default() }));
-        self.switch_realm(id);
+        self.realms[id as usize] = Some(ParkedRealm { realm, global_lex: HashMap::new(), regexp_legacy: Default::default(), modules: Default::default() });
+        let from = self.enter_realm(id);
         // The install code runs JavaScript. A collection must not occur before the realm is complete.
         self.native_depth += 1;
         crate::builtins::install(self);
         self.native_depth -= 1;
-        self.switch_realm(from);
+        self.leave_realm(from);
         Ok(id)
     }
 
@@ -409,9 +442,9 @@ impl Vm {
 
     /// Run `f` with `id` as the current realm.
     pub(crate) fn in_realm<T>(&mut self, id: u16, f: impl FnOnce(&mut Vm) -> T) -> T {
-        let from = self.switch_realm(id);
+        let from = self.enter_realm(id);
         let r = f(self);
-        self.switch_realm(from);
+        self.leave_realm(from);
         r
     }
 
@@ -449,9 +482,9 @@ impl Vm {
     /// A function of another realm: change the current realm for the call.
     #[cold]
     fn call_cross(&mut self, realm: u16, f: Value, this: Value, args: &[Value]) -> JsResult<Value> {
-        let from = self.switch_realm(realm);
+        let from = self.enter_realm(realm);
         let r = self.call(f, this, args);
-        self.switch_realm(from);
+        self.leave_realm(from);
         r
     }
 
@@ -461,9 +494,9 @@ impl Vm {
         if matches!(self.heap.obj(f.as_obj().unwrap()).kind, ObjectKind::Closure(_)) {
             self.cross_construct = (self.frames.len(), self.heap.realm_id);
         }
-        let from = self.switch_realm(realm);
+        let from = self.enter_realm(realm);
         let r = self.construct(f, args, new_target);
-        self.switch_realm(from);
+        self.leave_realm(from);
         self.cross_construct = saved;
         r
     }
@@ -473,9 +506,9 @@ impl Vm {
     #[cold]
     fn derived_error(&mut self, fi: usize, ty: ErrorType, msg: &str) -> Value {
         let realm = if self.cross_construct.0 == fi { self.cross_construct.1 } else { self.heap.realm_id };
-        let from = self.switch_realm(realm);
+        let from = self.enter_realm(realm);
         let e = self.make_error(ty, msg);
-        self.switch_realm(from);
+        self.leave_realm(from);
         e
     }
 
@@ -686,14 +719,14 @@ impl Vm {
     /// Call a bytecode function without arguments. If no native function runs, the GC can run during the call.
     /// Thus the caller must not hold a value that is not a root.
     pub(crate) fn call_top(&mut self, f: ObjId) -> JsResult<Value> {
-        let from = self.switch_realm(self.heap.obj(f).realm);
+        let from = self.enter_realm(self.heap.obj(f).realm);
         let base = self.stack_top();
         let r = match self.push_frame(f, Value::UNDEFINED, Value::UNDEFINED, base, 0, 0, true, false) {
             Ok(()) if self.native_depth > 0 => self.run_nested(),
             Ok(()) => self.run(),
             Err(e) => Err(e),
         };
-        self.switch_realm(from);
+        self.leave_realm(from);
         r
     }
 
@@ -956,10 +989,34 @@ impl Vm {
     /// the collection frees only items that were allocated after the innermost run of the interpreter started.
     fn gc_with(&mut self, extra: &[Value]) -> usize {
         let freed = if self.native_depth == 0 {
-            let roots = self.roots(extra);
-            self.heap.collect(roots)
+            // A full collection frees a realm that has no live object. Thus the roots have only the realms that
+            // are in use, and the mark phase asks for the roots of each other realm that it finds.
+            let roots = self.roots(extra, false);
+            // A template object lives as long as its realm.
+            let templates: Vec<((u32, u32), u16, Value)> = self.templates.iter().map(|(k, v)| (*k, self.heap.obj(v.as_obj().unwrap()).realm, *v)).collect();
+            let realms = &self.realms;
+            let (freed, seen) = self.heap.collect_realms(roots, &mut |id, work| {
+                if let Some(Some(p)) = realms.get(id as usize) {
+                    p.trace(work);
+                }
+                work.extend(templates.iter().filter(|t| t.1 == id).map(|t| t.2));
+            });
+            let seen = |id: u16| seen.get(id as usize).copied().unwrap_or(false);
+            for (key, realm, _) in templates {
+                if !seen(realm) {
+                    self.templates.remove(&key);
+                }
+            }
+            for id in 0..self.realms.len() {
+                if self.realms[id].is_some() && !seen(id as u16) {
+                    self.realms[id] = None;
+                    self.free_realms.push(id as u16);
+                    self.intl.fallback_symbols.remove(&(id as u16));
+                }
+            }
+            freed
         } else if let Some(mark) = self.gc_marks.last().copied() {
-            let roots = self.roots(extra);
+            let roots = self.roots(extra, true);
             self.heap.collect_young(roots, mark)
         } else {
             return 0;
@@ -981,13 +1038,14 @@ impl Vm {
     /// Only the function that took the mark can call this, and not while a call into the engine is active.
     pub fn safepoint(&mut self, mark: GcMark, held: &[Value]) {
         if self.heap.gc_due_after(mark) {
-            let roots = self.roots(held);
+            let roots = self.roots(held, true);
             self.heap.collect_young(roots, mark);
             self.queue_cleanup_jobs();
         }
     }
 
-    fn roots(&mut self, extra: &[Value]) -> Vec<Value> {
+    /// `all_realms`: the roots have the state of each realm. If not, they have only the realms that are in use.
+    fn roots(&mut self, extra: &[Value], all_realms: bool) -> Vec<Value> {
         let top = self.stack_top();
         let mut roots: Vec<Value> = self.stack[..top.min(self.stack.len())].to_vec();
         roots.extend_from_slice(extra);
@@ -1010,12 +1068,14 @@ impl Vm {
         self.handles.trace(&mut roots);
         roots.extend(self.intl.symbols().map(Value::sym));
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
-        for p in self.realms.iter().flatten() {
-            p.realm.trace(&mut roots);
-            roots.extend(p.global_lex.values().map(|(v, _)| *v));
-            p.modules.trace(&mut roots);
+        for (id, p) in self.realms.iter().enumerate() {
+            if let Some(p) = p.as_ref().filter(|_| all_realms || self.realm_stack.contains(&(id as u16))) {
+                p.trace(&mut roots);
+            }
         }
-        roots.extend(self.templates.values().copied());
+        if all_realms {
+            roots.extend(self.templates.values().copied());
+        }
         self.modules.trace(&mut roots);
         self.events.trace(&mut roots);
         for j in &self.jobs {
@@ -1108,9 +1168,9 @@ impl Vm {
             gen: Some(gen),
         });
         // The generator object has the realm of its function.
-        let from = self.switch_realm(self.heap.obj(gen).realm);
+        let from = self.enter_realm(self.heap.obj(gen).realm);
         let r = self.run_nested();
-        self.switch_realm(from);
+        self.leave_realm(from);
         let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
         if g.status == GenStatus::Running {
             g.status = GenStatus::Done;

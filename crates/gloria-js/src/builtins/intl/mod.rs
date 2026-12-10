@@ -41,7 +41,7 @@ pub struct IntlState {
     /// The available locales of the host. The engine reads them one time.
     available: Option<Rc<HashSet<String>>>,
     /// %IntlLegacyConstructedSymbol% of each realm, by the id of the realm.
-    fallback_symbols: std::collections::HashMap<u16, SymId>,
+    pub(crate) fallback_symbols: std::collections::HashMap<u16, SymId>,
 }
 
 impl IntlState {
