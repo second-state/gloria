@@ -900,7 +900,6 @@ impl Heap {
             ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
             ObjectKind::RegExp(_) | ObjectKind::Temporal(_) | ObjectKind::RawJson => {}
-            ObjectKind::RegExp(_) | ObjectKind::Temporal(_) => {}
             ObjectKind::Intl(i) => t.work.extend_from_slice(&i.values),
             ObjectKind::Namespace { exports, .. } => {
                 for (_, c) in exports {

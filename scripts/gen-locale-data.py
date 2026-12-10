@@ -55,7 +55,7 @@ def main():
             full = os.path.join(ROOT, path)
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "w", encoding="utf-8") as out:
-                out.write(common.header(ctx, name) + text)
+                out.write(getattr(module, "header", common.header)(ctx, name) + text)
             print(f"{path}: {os.path.getsize(full)} bytes")
 
 

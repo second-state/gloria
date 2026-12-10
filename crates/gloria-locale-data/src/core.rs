@@ -149,6 +149,7 @@ pub fn supported_values(key: &str) -> Option<Vec<String>> {
         "calendar" => {
             Some(ALL_CALENDARS.iter().map(|s| s.to_string()).collect())
         }
+        "collation" => Some(crate::collation::types()),
         "timeZone" => {
             let mut all: Vec<String> = TIME_ZONES.iter().flat_map(|(_, list)| words(list)).collect();
             all.extend(FIXED_ZONES.iter().map(|s| s.to_string()));
