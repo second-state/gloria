@@ -9,6 +9,7 @@
 //! - `Intl.DateTimeFormat` is a shell (`datetimeformat.rs`).
 
 mod alias_tables;
+pub(crate) mod casing;
 mod collator;
 pub mod data;
 mod datetimeformat;
@@ -19,6 +20,7 @@ mod locale;
 pub(crate) mod numberformat;
 mod pluralrules;
 mod relativetimeformat;
+mod segment_tables;
 mod segmenter;
 pub(crate) mod tag;
 

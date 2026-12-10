@@ -325,12 +325,28 @@ pub struct DisplayPatterns {
 
 // ---- Collation (owner: collator.rs) ----
 
-/// The collation of one locale. The engine compares strings with the root order. A host can give only the
-/// defaults of the locale. Tailoring rules are not part of the interface yet.
+/// The collation of one locale. The engine compares strings with a root order that it calculates (see `collator.rs`).
+/// The host gives the defaults of the locale and the tailorings that the engine can use.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CollationData {
+    /// The collation types that the locale has, for the `co` key, without `standard` and `search`.
+    /// The host lists a type only if it gives a tailoring for it.
+    pub types: Vec<String>,
     /// The default of the `caseFirst` option: `upper`, `lower`, or `false`.
     pub case_first: Option<String>,
     /// The default of the `numeric` option.
     pub numeric: bool,
+    /// The default of the `ignorePunctuation` option.
+    pub ignore_punctuation: bool,
+    pub tailorings: Vec<CollationTailoring>,
+}
+
+/// The changes of one collation type to the root order.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CollationTailoring {
+    /// The collation type: `standard`, `search`, or a type of `CollationData::types`.
+    pub collation: String,
+    /// Expansions: the first string sorts as the second string, and after it when all other characters are equal.
+    /// For example (`ä`, `ae`) in the German phonebook order.
+    pub expansions: Vec<(String, String)>,
 }

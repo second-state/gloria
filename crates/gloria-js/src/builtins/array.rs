@@ -906,7 +906,7 @@ fn array_copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value
     Ok(Value::obj(o))
 }
 
-fn array_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+fn array_to_locale_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
     let len = len_of(vm, o)?;
     let key = vm.key("toLocaleString");
@@ -920,7 +920,7 @@ fn array_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
         let v = get_i(vm, o, k)?;
         if !v.is_nullish() {
             let f = vm.get_v(v, key)?;
-            let r = vm.call(f, v, &[])?;
+            let r = vm.call(f, v, &[arg(args, 0), arg(args, 1)])?;
             out.extend_from_slice(&vm.to_u16(r)?);
         }
         if out.len() > (1 << 29) {

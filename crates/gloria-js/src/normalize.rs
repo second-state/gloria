@@ -25,7 +25,7 @@ const N_COUNT: u32 = V_COUNT * T_COUNT;
 const S_COUNT: u32 = L_COUNT * N_COUNT;
 
 /// The canonical combining class of a code point.
-fn ccc(c: u32) -> u8 {
+pub(crate) fn ccc(c: u32) -> u8 {
     if c < 0x300 {
         return 0;
     }
