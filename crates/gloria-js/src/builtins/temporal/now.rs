@@ -1,9 +1,9 @@
-//! Temporal.Now. The system time zone is UTC, as for `Date`. The host will supply the clock and the time zone later.
+//! Temporal.Now. The clock of the host gives the time and the system time zone (`clock.rs`).
 
 use super::plain_date::new_date;
 use super::plain_date_time::new_date_time;
 use super::plain_time::new_time;
-use super::timezone::{to_time_zone, TimeZone};
+use super::timezone::{from_identifier, to_time_zone, TimeZone};
 use super::zoned_date_time::new_zoned;
 use super::{arg, tag};
 use crate::heap::*;
@@ -11,47 +11,53 @@ use crate::interp::{JsResult, Vm};
 use crate::value::*;
 
 /// SystemUTCEpochNanoseconds.
-fn system_ns() -> i128 {
-    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(d) => d.as_nanos() as i128,
-        Err(e) => -(e.duration().as_nanos() as i128),
-    }
+fn system_ns(vm: &Vm) -> i128 {
+    vm.zones.clock.now()
+}
+
+/// SystemTimeZoneIdentifier, as a time zone.
+pub fn system_time_zone(vm: &mut Vm) -> JsResult<TimeZone> {
+    let id = vm.zones.clock.time_zone();
+    from_identifier(vm, &id)
 }
 
 fn zone_argument(vm: &mut Vm, v: Value) -> JsResult<TimeZone> {
     if v.is_undefined() {
-        return Ok(TimeZone::Utc);
+        return system_time_zone(vm);
     }
     to_time_zone(vm, v)
 }
 
 fn time_zone_id(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    Ok(vm.str("UTC"))
+    let tz = system_time_zone(vm)?;
+    Ok(vm.str(&tz.id()))
 }
 
 fn instant(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    super::instant::new_instant(vm, system_ns())
+    let ns = system_ns(vm);
+    super::instant::new_instant(vm, ns)
 }
 
 fn plain_date_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
-    let (d, t) = tz.datetime_for(system_ns());
+    let (d, t) = tz.datetime_for(system_ns(vm));
     new_date_time(vm, d, t)
 }
 
 fn zoned_date_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
-    new_zoned(vm, system_ns(), tz)
+    let ns = system_ns(vm);
+    new_zoned(vm, ns, tz)
 }
 
 fn plain_date_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
-    new_date(vm, tz.datetime_for(system_ns()).0)
+    new_date(vm, tz.datetime_for(system_ns(vm)).0)
 }
 
 fn plain_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
-    Ok(new_time(vm, tz.datetime_for(system_ns()).1))
+    Ok(new_time(vm, tz.datetime_for(system_ns(vm)).1))
 }
 
 pub fn install(vm: &mut Vm, temporal: ObjId) {

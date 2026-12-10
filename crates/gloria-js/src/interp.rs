@@ -202,6 +202,8 @@ pub struct Vm {
     cross_construct: (usize, u16),
     /// The async waits of `Atomics.waitAsync`, and the state of the test host.
     pub(crate) events: crate::builtins::atomics::Events,
+    /// The clock and the time zone data of the host.
+    pub zones: crate::clock::Zones,
 }
 
 /// The kinds of a resource of a `using` declaration: `using`, `await using` with an async method, and
@@ -275,6 +277,7 @@ impl Vm {
             modules: Default::default(),
             cross_construct: (usize::MAX, 0),
             events: Default::default(),
+            zones: Default::default(),
         };
         crate::builtins::install(&mut vm);
         vm

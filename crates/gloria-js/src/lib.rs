@@ -6,6 +6,7 @@ pub mod ast;
 pub mod bigint;
 pub mod builtins;
 pub mod bytecode;
+pub mod clock;
 pub mod compiler;
 pub mod heap;
 pub mod interp;
@@ -21,6 +22,7 @@ pub mod value;
 
 use std::fmt;
 
+pub use clock::{Clock, TimeZoneData, TimeZoneName};
 pub use module::{ModuleData, ModuleLoader};
 
 /// The reason an execution failed.
@@ -104,6 +106,19 @@ impl Engine {
     /// The result is the resolved name of the module and its data. The engine does not read files.
     pub fn set_module_loader(&mut self, loader: module::ModuleLoader) {
         self.vm.modules.loader = Some(loader);
+    }
+
+    /// Set the clock of the host. `Date` and `Temporal.Now` read the time and the system time zone from it.
+    /// Without this call, the engine reads the system clock and the system time zone is `UTC`.
+    pub fn set_clock(&mut self, clock: Box<dyn Clock>) {
+        self.vm.zones.clock = clock;
+    }
+
+    /// Set the time zone data of the host. The engine asks it for the identifiers and for the rules of one time zone.
+    /// Without this call, a named time zone reports "not implemented". `UTC` and the fixed offsets need no data.
+    /// Call this function before a script runs.
+    pub fn set_time_zone_data(&mut self, data: Box<dyn TimeZoneData>) {
+        self.vm.zones.set_data(data);
     }
 
     /// Set the name of the scripts that `eval_script` runs after this call.

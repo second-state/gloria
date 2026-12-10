@@ -164,11 +164,9 @@ fn utc(t: f64) -> f64 {
     t
 }
 
-fn now() -> f64 {
-    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(d) => d.as_millis() as f64,
-        Err(e) => -(e.duration().as_millis() as f64),
-    }
+/// The time now from the clock of the host, in milliseconds.
+fn now(vm: &Vm) -> f64 {
+    vm.zones.clock.now().div_euclid(1_000_000) as f64
 }
 
 // ---- Text formats ----
@@ -464,10 +462,10 @@ fn from_fields(f: [Option<f64>; 7]) -> f64 {
 fn date_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = vm.new_target;
     if nt.is_undefined() {
-        return Ok(vm.str(&to_date_string(now())));
+        return Ok(vm.str(&to_date_string(now(vm))));
     }
     let dv = match args.len() {
-        0 => now(),
+        0 => now(vm),
         1 => {
             let tv = match date_value(vm, args[0]) {
                 Some(t) => t,
@@ -490,8 +488,8 @@ fn date_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::obj(vm.create_from_ctor(nt, default, ObjectKind::Date(dv))?))
 }
 
-fn date_now(_vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    Ok(Value::num(now()))
+fn date_now(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(Value::num(now(vm)))
 }
 
 fn date_parse(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
