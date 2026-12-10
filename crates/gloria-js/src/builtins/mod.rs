@@ -749,6 +749,9 @@ fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResu
         ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => {
             let n = vm.get(o, PropKey::Atom(vm.names.name), this)?;
             let n = if n.is_string() { vm.to_rust_string(n)? } else { String::new() };
+            // A name such as `get $&` is not a PropertyName. The NativeFunction syntax does not permit it.
+            let last = n.rsplit(' ').next().unwrap_or("");
+            let n = if last.starts_with('[') || last.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') { n } else { String::new() };
             Ok(vm.str(&format!("function {n}() {{ [native code] }}")))
         }
         ObjectKind::Proxy { callable: true, .. } => Ok(vm.str("function () { [native code] }")),

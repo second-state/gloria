@@ -10,7 +10,7 @@ use crate::heap::*;
 use crate::interp::{ErrorType, JsResult, Vm};
 use crate::regexp::{Captures, Flags, Regex, RegexError};
 use crate::value::*;
-use crate::EngineError;
+use crate::EngineError;  type JsStr = Rc<[u16]>;
 
 /// The internal slots of a RegExp object: [[RegExpMatcher]], [[OriginalSource]], [[OriginalFlags]], [[LegacyFeaturesEnabled]].
 #[derive(Debug, Clone)]
@@ -134,7 +134,7 @@ fn compile(vm: &mut Vm, pattern: &[u16], flags: &[u16]) -> JsResult<Rc<Regex>> {
 }
 
 /// The string conversions of RegExpInitialize (22.2.3.3): `undefined` becomes the empty string.
-fn pattern_strings(vm: &mut Vm, pattern: Value, flags: Value) -> JsResult<(Rc<[u16]>, Rc<[u16]>)> {
+fn pattern_strings(vm: &mut Vm, pattern: Value, flags: Value) -> JsResult<(JsStr, JsStr)> {
     let p = if pattern.is_undefined() { Rc::from(Vec::new()) } else { vm.to_u16(pattern)? };
     let f = if flags.is_undefined() { Rc::from(Vec::new()) } else { vm.to_u16(flags)? };
     Ok((p, f))

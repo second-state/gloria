@@ -121,7 +121,12 @@ Cost: the compiler must allocate registers, and the instructions are wider.
 - The built-ins are in Rust: `fn(vm: &mut Vm, this: Value, args: &[Value]) -> Result<Value, Value>`. The `Err` holds the thrown value.
 - Strings are UTF-16 (`[u16]`), as in the specification. Property names are interned in a table. A comparison of property names is a comparison of integers.
 - Number to string: the shortest decimal that reads back as the same number. The Rust standard library gives the digits. The engine puts them into the JavaScript format.
-- Regular expressions: written for the engine, with backtracking. **Not implemented.**
+- Regular expressions: written for the engine, with backtracking (`regexp/`). The matcher does not use the interpreter.
+  - The parser compiles the pattern of each literal one time. Thus an invalid literal is an early error.
+    The compiled pattern is in the function (`FunctionProto::regexps`). Each evaluation makes a new object that shares it.
+  - `builtins/regexp.rs` connects the matcher to `RegExp`, `lastIndex`, and the well-known symbols.
+    The `String` methods `match`, `matchAll`, `replace`, `replaceAll`, `search`, and `split` call the method with the symbol.
+  - The matcher gets the steps that remain before the step limit. The steps that it uses count as engine steps.
 - Generators: on a yield, the engine copies the registers of the frame into the heap. On a resume, it copies them back. `async` will use the same method. **`async` is not implemented.**
 - `with` and direct `eval`: the compiler cannot find the location of a variable. A function that contains them must use a slow path that looks up names. **Not implemented.**
 
@@ -146,7 +151,7 @@ Not now. This section says what the design keeps ready for it.
 
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
-- `with`, direct `eval`, `async`, regular expressions, modules, `Proxy`, typed arrays, and other built-ins.
+- `with`, direct `eval`, `async`, modules, `Proxy`, typed arrays, and other built-ins.
 
 ### Differences from this design on 2026-12-10
 

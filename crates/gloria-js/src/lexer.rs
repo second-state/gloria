@@ -1124,7 +1124,7 @@ impl<'a> Lexer<'a> {
                 "the regular expression flags u and v are not permitted together",
             );
         }
-        // TODO: validate the pattern here when the regular expression engine is ready. Now the lexer only finds the end of the literal.
+        // The lexer only finds the end of the literal. The parser validates the pattern (`parse_primary`).
         let flags = &self.src[flags_start..self.pos];
         Ok(self.tok(
             Tk::Regex,
