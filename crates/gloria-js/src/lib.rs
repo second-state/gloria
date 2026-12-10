@@ -10,6 +10,7 @@ pub mod clock;
 pub mod compiler;
 pub mod heap;
 pub mod host;
+pub mod ic;
 pub mod interp;
 pub mod lexer;
 pub mod module;

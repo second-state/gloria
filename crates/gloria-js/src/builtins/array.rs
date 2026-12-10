@@ -13,12 +13,29 @@ fn len_of(vm: &mut Vm, o: ObjId) -> JsResult<f64> {
     vm.to_length(l)
 }
 
+/// The element `i`, if it is in the contiguous part of an array. Such an element is an own data property,
+/// thus [[Get]] gives its value and [[HasProperty]] gives true, and no other code runs.
+fn dense(vm: &Vm, o: ObjId, i: f64) -> Option<Value> {
+    let ObjectKind::Array(a) = &vm.heap.obj(o).kind else { return None };
+    let at = i as usize;
+    if at as f64 != i {
+        return None;
+    }
+    a.elems.get(at).copied().filter(|v| !v.is_empty())
+}
+
 fn get_i(vm: &mut Vm, o: ObjId, i: f64) -> JsResult<Value> {
+    if let Some(v) = dense(vm, o, i) {
+        return Ok(v);
+    }
     let k = vm.key_from_f64(i);
     vm.get(o, k, Value::obj(o))
 }
 
 fn has_i(vm: &mut Vm, o: ObjId, i: f64) -> JsResult<bool> {
+    if dense(vm, o, i).is_some() {
+        return Ok(true);
+    }
     let k = vm.key_from_f64(i);
     vm.has_property(o, k)
 }
@@ -228,6 +245,12 @@ fn proto_has_index(vm: &mut Vm, o: ObjId, count: usize) -> bool {
 fn array_push(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
     // Fast path: a contiguous, writable array.
+    if let ([v], ObjectKind::Array(a)) = (args, &vm.heap.obj(o).kind) {
+        let n = a.elems.len();
+        if n < i32::MAX as usize && vm.heap.array_add_elem(o, n as u32, *v) {
+            return Ok(Value::num((n + 1) as f64));
+        }
+    }
     let extensible = vm.heap.obj(o).extensible && !proto_has_index(vm, o, args.len());
     if let ObjectKind::Array(a) = &mut vm.heap.obj_mut(o).kind {
         if extensible && a.length_writable && a.elems.len() == a.length as usize && a.elems.len() + args.len() < u32::MAX as usize {
@@ -250,6 +273,13 @@ fn array_push(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn array_pop(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
+    // Fast path: the last element of a contiguous, writable array. Such an element is a plain data property.
+    if let ObjectKind::Array(a) = &mut vm.heap.obj_mut(o).kind {
+        if a.length_writable && a.elems.len() == a.length as usize && a.elems.last().is_some_and(|v| !v.is_empty()) {
+            a.length -= 1;
+            return Ok(a.elems.pop().unwrap());
+        }
+    }
     let len = len_of(vm, o)?;
     if len == 0.0 {
         set_len(vm, o, 0.0)?;

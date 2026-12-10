@@ -60,10 +60,19 @@ pub struct Names {
     pub configurable: Atom,
     pub writable: Atom,
     pub callee: Atom,
+    pub caller: Atom,
+    pub arguments: Atom,
     pub raw: Atom,
     pub empty: Atom,
     pub cause: Atom,
     pub index: Atom,
+    pub last_index: Atom,
+    pub input: Atom,
+    pub groups: Atom,
+    pub exec: Atom,
+    pub flags: Atom,
+    pub to_json: Atom,
+    pub then: Atom,
 }
 
 /// Built-in objects and symbols.
@@ -86,7 +95,7 @@ pub struct Realm {
     pub generator_function_proto: ObjId,
     /// Other built-in objects that the engine needs later, by name (for example "MapPrototype").
     /// The GC treats all of them as roots. A new built-in registers here and does not change this struct.
-    pub intrinsics: HashMap<&'static str, ObjId>,
+    pub intrinsics: crate::heap::FastMap<&'static str, ObjId>,
     pub array_iter_next: Value,
     pub array_values: Value,
     pub thrower: Value,
@@ -285,10 +294,19 @@ impl Vm {
             configurable: heap.atom("configurable"),
             writable: heap.atom("writable"),
             callee: heap.atom("callee"),
+            caller: heap.atom("caller"),
+            arguments: heap.atom("arguments"),
             raw: heap.atom("raw"),
             empty: heap.atom(""),
             cause: heap.atom("cause"),
             index: heap.atom("index"),
+            last_index: heap.atom("lastIndex"),
+            input: heap.atom("input"),
+            groups: heap.atom("groups"),
+            exec: heap.atom("exec"),
+            flags: heap.atom("flags"),
+            to_json: heap.atom("toJSON"),
+            then: heap.atom("then"),
         };
         let realm = crate::builtins::bootstrap(&mut heap, None);
         let mut vm = Vm {
@@ -538,6 +556,7 @@ impl Vm {
 
     /// Push the frame of a bytecode function. The arguments are already on the stack: `argc` slots that start at `base`.
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn push_frame(&mut self, func: ObjId, this: Value, new_target: Value, base: usize, argc: usize, ret_dst: usize, is_entry: bool, is_construct: bool) -> JsResult<()> {
         let (proto, upvalues) = match &self.heap.obj(func).kind {
             ObjectKind::Closure(c) => (c.proto.clone(), c.upvalues.clone()),
@@ -1169,6 +1188,16 @@ impl Vm {
     // ---- Execution loop ----
 
     fn run(&mut self) -> JsResult<Value> {
+        // The loop counts its steps in a local variable. It adds them to `steps` at a backward jump, at a call,
+        // and here. Thus the loop does not write to memory for each instruction.
+        let mut pending = 0u64;
+        let r = self.run_loop(&mut pending);
+        self.steps += pending;
+        r
+    }
+
+    #[inline(always)]
+    fn run_loop(&mut self, pending: &mut u64) -> JsResult<Value> {
         let entry = self.frames.len() - 1;
         'outer: loop {
             let fi = self.frames.len() - 1;
@@ -1195,6 +1224,17 @@ impl Vm {
                     }
                 };
             }
+            // Add the steps of the loop to the step count and stop the script at the step limit.
+            macro_rules! count_steps {
+                () => {{
+                    self.steps += *pending;
+                    *pending = 0;
+                    if self.step_limit != 0 && self.steps > self.step_limit {
+                        self.fatal = Some(EngineError::StepLimit);
+                        throw!(Value::EMPTY);
+                    }
+                }};
+            }
             macro_rules! reg {
                 ($r:expr) => {
                     self.stack[base + $r as usize]
@@ -1202,13 +1242,222 @@ impl Vm {
             }
 
             loop {
+                // The fast loop. It runs the instructions that are most frequent, and only their usual case:
+                // numbers, booleans, a hit of an inline cache, an element of a dense array. It calls nothing
+                // that needs the full engine, thus it can hold the registers and the heap as two borrows.
+                // An arm that cannot finish its instruction changes nothing and leaves the loop: then the
+                // general code below runs the same instruction. Each arm must do exactly what the general code does.
+                {
+                    let heap = &mut self.heap;
+                    let regs = &mut self.stack[base..];
+                    let frame = &self.frames[fi];
+                    macro_rules! r {
+                        ($r:expr) => {
+                            regs[$r as usize]
+                        };
+                    }
+                    loop {
+                        match code[pc] {
+                            Instr::Move { dst, src } => r!(dst) = r!(src),
+                            Instr::LoadInt { dst, v } => r!(dst) = Value::int(v),
+                            Instr::LoadNum { dst, idx } => r!(dst) = Value::num(proto.nums[idx as usize]),
+                            Instr::LoadStr { dst, atom } => r!(dst) = heap.atom_value(atom),
+                            Instr::LoadUndef { dst } => r!(dst) = Value::UNDEFINED,
+                            Instr::LoadNull { dst } => r!(dst) = Value::NULL,
+                            Instr::LoadBool { dst, v } => r!(dst) = Value::bool(v),
+                            Instr::LoadThis { dst } => r!(dst) = frame.this,
+                            Instr::GetBox { dst, boxr } => match r!(boxr).as_cell() {
+                                Some(c) => r!(dst) = heap.cell(c),
+                                None => break,
+                            },
+                            Instr::SetBox { boxr, src } => match r!(boxr).as_cell() {
+                                Some(c) => heap.set_cell(c, r!(src)),
+                                None => break,
+                            },
+                            Instr::GetUpval { dst, idx } => r!(dst) = heap.cell(frame.upvalues[idx as usize]),
+                            Instr::SetUpval { idx, src } => heap.set_cell(frame.upvalues[idx as usize], r!(src)),
+                            Instr::CheckTdz { src, .. } => {
+                                if r!(src).is_empty() {
+                                    break;
+                                }
+                            }
+                            Instr::Bin { op, dst, a, b } => match crate::ops::simple_binary(op, r!(a), r!(b)) {
+                                Some(v) => r!(dst) = v,
+                                None => break,
+                            },
+                            Instr::Inc { dst, src } => match r!(src).as_num() {
+                                Some(n) => {
+                                    r!(dst) = match r!(src).as_int().and_then(|i| i.checked_add(1)) {
+                                        Some(i) => Value::int(i),
+                                        None => Value::num(n + 1.0),
+                                    }
+                                }
+                                None => break,
+                            },
+                            Instr::Dec { dst, src } => match r!(src).as_num() {
+                                Some(n) => {
+                                    r!(dst) = match r!(src).as_int().and_then(|i| i.checked_sub(1)) {
+                                        Some(i) => Value::int(i),
+                                        None => Value::num(n - 1.0),
+                                    }
+                                }
+                                None => break,
+                            },
+                            Instr::ToNumeric { dst, src } | Instr::ToNumber { dst, src } => {
+                                let v = r!(src);
+                                if !v.is_number() {
+                                    break;
+                                }
+                                r!(dst) = v;
+                            }
+                            Instr::Neg { dst, src } => match r!(src).as_num() {
+                                Some(n) => r!(dst) = Value::num(-n),
+                                None => break,
+                            },
+                            Instr::Not { dst, src } => match r!(src).as_bool() {
+                                Some(c) => r!(dst) = Value::bool(!c),
+                                None => break,
+                            },
+                            Instr::Jmp { target } => {
+                                if (target as usize) <= pc {
+                                    // A backward jump is a safepoint: count the steps. The general code stops the
+                                    // script at the step limit and runs the GC.
+                                    self.steps += *pending;
+                                    *pending = 0;
+                                    if (self.step_limit != 0 && self.steps > self.step_limit) || heap.allocated > heap.gc_threshold {
+                                        break;
+                                    }
+                                }
+                                *pending += 1;
+                                pc = target as usize;
+                                continue;
+                            }
+                            Instr::JmpTrue { cond, target } => match r!(cond).as_bool() {
+                                Some(true) if (target as usize) > pc => {
+                                    *pending += 1;
+                                    pc = target as usize;
+                                    continue;
+                                }
+                                Some(false) => {}
+                                _ => break,
+                            },
+                            Instr::JmpFalse { cond, target } => match r!(cond).as_bool() {
+                                Some(false) if (target as usize) > pc => {
+                                    *pending += 1;
+                                    pc = target as usize;
+                                    continue;
+                                }
+                                Some(true) => {}
+                                _ => break,
+                            },
+                            Instr::BinI { op, dst, a, imm } => match crate::ops::simple_binary(op, r!(a), Value::int(imm)) {
+                                Some(v) => r!(dst) = v,
+                                None => break,
+                            },
+                            Instr::CmpJmpFalseI { op, a, imm, target } => match crate::ops::simple_binary(op, r!(a), Value::int(imm as i32)) {
+                                Some(v) => {
+                                    if v.as_bool() == Some(false) {
+                                        *pending += 1;
+                                        pc = target as usize;
+                                        continue;
+                                    }
+                                }
+                                None => break,
+                            },
+                            Instr::CmpJmpFalse { op, a, b, target } => match crate::ops::simple_binary(op, r!(a), r!(b)) {
+                                Some(v) => {
+                                    if v.as_bool() == Some(false) {
+                                        *pending += 1;
+                                        pc = target as usize;
+                                        continue;
+                                    }
+                                }
+                                None => break,
+                            },
+                            Instr::JmpNullish { src, target } => {
+                                if r!(src).is_nullish() {
+                                    *pending += 1;
+                                    pc = target as usize;
+                                    continue;
+                                }
+                            }
+                            Instr::JmpNotUndef { src, target } => {
+                                if !r!(src).is_undefined() {
+                                    *pending += 1;
+                                    pc = target as usize;
+                                    continue;
+                                }
+                            }
+                            Instr::GetNamed { dst, obj, ic, .. } => match r!(obj).as_obj().and_then(|id| heap.ic_get(&proto.caches, ic, id)) {
+                                Some(v) => r!(dst) = v,
+                                None => break,
+                            },
+                            Instr::SetNamed { obj, src, ic, .. } => match r!(obj).as_obj() {
+                                Some(id) if heap.ic_set(&proto.caches, ic, id, r!(src)) => {}
+                                _ => break,
+                            },
+                            Instr::GetGlobal { dst, ic, .. } => match heap.ic_get_global(&proto.caches, ic, self.realm.global) {
+                                Some(v) => r!(dst) = v,
+                                None => break,
+                            },
+                            Instr::SetGlobal { src, ic, .. } => {
+                                if !heap.ic_set_global(&proto.caches, ic, self.realm.global, r!(src)) {
+                                    break;
+                                }
+                            }
+                            Instr::GetLength { dst, obj } => {
+                                let o = r!(obj);
+                                if let Some(s) = o.as_str() {
+                                    r!(dst) = Value::int(heap.str_len(s) as i32);
+                                } else if let Some(ObjectKind::Array(a)) = o.as_obj().map(|id| &heap.obj(id).kind) {
+                                    r!(dst) = Value::num(a.length as f64);
+                                } else {
+                                    break;
+                                }
+                            }
+                            Instr::GetIndexed { dst, obj, key } => {
+                                let (o, Some(i)) = (r!(obj), r!(key).as_int()) else { break };
+                                if i < 0 {
+                                    break;
+                                }
+                                if let Some(id) = o.as_obj() {
+                                    let ObjectKind::Array(a) = &heap.obj(id).kind else { break };
+                                    match a.elems.get(i as usize) {
+                                        Some(v) if !v.is_empty() => r!(dst) = *v,
+                                        _ => break,
+                                    }
+                                } else {
+                                    match o.as_str().and_then(|s| heap.str_index(s, i as usize)) {
+                                        Some(v) => r!(dst) = v,
+                                        None => break,
+                                    }
+                                }
+                            }
+                            Instr::SetIndexed { obj, key, src } => {
+                                let (Some(id), Some(i)) = (r!(obj).as_obj(), r!(key).as_int()) else { break };
+                                let v = r!(src);
+                                if i < 0 {
+                                    break;
+                                }
+                                let ObjectKind::Array(a) = &mut heap.obj_mut(id).kind else { break };
+                                match a.elems.get_mut(i as usize) {
+                                    Some(e) if !e.is_empty() => *e = v,
+                                    _ => {
+                                        if !heap.array_add_elem(id, i as u32, v) {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            _ => break,
+                        }
+                        pc += 1;
+                        *pending += 1;
+                    }
+                }
                 let instr = code[pc];
                 pc += 1;
-                self.steps += 1;
-                if self.step_limit != 0 && self.steps > self.step_limit {
-                    self.fatal = Some(EngineError::StepLimit);
-                    throw!(Value::EMPTY);
-                }
+                *pending += 1;
                 match instr {
                     Instr::Nop => {}
                     Instr::Move { dst, src } => reg!(dst) = reg!(src),
@@ -1373,10 +1622,22 @@ impl Vm {
                         }
                     }
 
-                    Instr::GetGlobal { dst, name } => reg!(dst) = tri!(self.get_global(name)),
-                    Instr::SetGlobal { name, src } => {
+                    Instr::GetGlobal { dst, name, ic } => {
+                        reg!(dst) = match self.heap.ic_get_global(&proto.caches, ic, self.realm.global) {
+                            Some(v) => v,
+                            None => {
+                                let v = tri!(self.get_global(name));
+                                self.ic_fill_global(&proto.caches, ic, name, false);
+                                v
+                            }
+                        };
+                    }
+                    Instr::SetGlobal { name, src, ic } => {
                         let v = reg!(src);
-                        tri!(self.set_global(name, v, proto.strict));
+                        if !self.heap.ic_set_global(&proto.caches, ic, self.realm.global, v) {
+                            tri!(self.set_global(name, v, proto.strict));
+                            self.ic_fill_global(&proto.caches, ic, name, true);
+                        }
                     }
                     Instr::HasGlobal { dst, name } => {
                         let has = self.global_lex.contains_key(&name) || tri!(self.has_property(self.realm.global, PropKey::Atom(name)));
@@ -1514,17 +1775,52 @@ impl Vm {
 
                     Instr::Jmp { target } => {
                         if (target as usize) < pc {
+                            count_steps!();
                             self.maybe_gc();
                         }
                         pc = target as usize;
                     }
                     Instr::JmpTrue { cond, target } => {
                         if self.to_boolean(reg!(cond)) {
+                            if (target as usize) < pc {
+                                count_steps!();
+                            }
                             pc = target as usize;
                         }
                     }
                     Instr::JmpFalse { cond, target } => {
                         if !self.to_boolean(reg!(cond)) {
+                            if (target as usize) < pc {
+                                count_steps!();
+                            }
+                            pc = target as usize;
+                        }
+                    }
+                    Instr::BinI { op, dst, a, imm } => {
+                        let (x, y) = (reg!(a), Value::int(imm));
+                        reg!(dst) = match crate::ops::num_binary(op, x, y) {
+                            Some(r) => r,
+                            None => tri!(self.binary(op, x, y)),
+                        };
+                    }
+                    Instr::CmpJmpFalseI { op, a, imm, target } => {
+                        let (x, y) = (reg!(a), Value::int(imm as i32));
+                        let r = match crate::ops::num_binary(op, x, y) {
+                            Some(r) => r,
+                            None => tri!(self.binary(op, x, y)),
+                        };
+                        if r.as_bool() == Some(false) {
+                            pc = target as usize;
+                        }
+                    }
+                    Instr::CmpJmpFalse { op, a, b, target } => {
+                        // The jump is always forward. A comparison gives a boolean.
+                        let (x, y) = (reg!(a), reg!(b));
+                        let r = match crate::ops::num_binary(op, x, y) {
+                            Some(r) => r,
+                            None => tri!(self.binary(op, x, y)),
+                        };
+                        if r.as_bool() == Some(false) {
                             pc = target as usize;
                         }
                     }
@@ -1570,25 +1866,37 @@ impl Vm {
                             Ok(())
                         }));
                     }
-                    Instr::GetNamed { dst, obj, name } => {
+                    Instr::GetNamed { dst, obj, name, ic } => {
                         let o = reg!(obj);
-                        // Fast path: the own data property of the object.
                         if let Some(id) = o.as_obj() {
-                            let ob = self.heap.obj(id);
-                            if !matches!(ob.kind, ObjectKind::Array(_) | ObjectKind::String(_)) {
-                                if let Some((slot, flags)) = self.heap.shape_lookup(ob.shape, PropKey::Atom(name)) {
-                                    if flags & ACCESSOR == 0 {
-                                        reg!(dst) = ob.slots[slot as usize];
-                                        continue;
-                                    }
-                                }
+                            if let Some(v) = self.heap.ic_get(&proto.caches, ic, id) {
+                                reg!(dst) = v;
+                                continue;
                             }
                         }
-                        reg!(dst) = tri!(self.get_v(o, PropKey::Atom(name)));
+                        reg!(dst) = tri!(self.get_named_miss(&proto.caches, ic, o, name));
                     }
-                    Instr::SetNamed { obj, name, src } => {
+                    Instr::GetLength { dst, obj } => {
+                        let o = reg!(obj);
+                        if let Some(id) = o.as_obj() {
+                            if let ObjectKind::Array(a) = &self.heap.obj(id).kind {
+                                reg!(dst) = Value::num(a.length as f64);
+                                continue;
+                            }
+                        } else if let Some(s) = o.as_str() {
+                            reg!(dst) = Value::int(self.heap.str_len(s) as i32);
+                            continue;
+                        }
+                        reg!(dst) = tri!(self.get_v(o, PropKey::Atom(self.names.length)));
+                    }
+                    Instr::SetNamed { obj, name, src, ic } => {
                         let (o, v) = (reg!(obj), reg!(src));
-                        tri!(self.put(o, PropKey::Atom(name), v, proto.strict));
+                        if let Some(id) = o.as_obj() {
+                            if self.heap.ic_set(&proto.caches, ic, id, v) {
+                                continue;
+                            }
+                        }
+                        tri!(self.set_named_miss(&proto.caches, ic, o, name, v, proto.strict));
                     }
                     Instr::GetIndexed { dst, obj, key } => {
                         let (o, k) = (reg!(obj), reg!(key));
@@ -1600,6 +1908,12 @@ impl Vm {
                                         continue;
                                     }
                                 }
+                            }
+                        }
+                        if let (Some(s), Some(i)) = (o.as_str(), k.as_int()) {
+                            if let Some(v) = usize::try_from(i).ok().and_then(|i| self.heap.str_index(s, i)) {
+                                reg!(dst) = v;
+                                continue;
                             }
                         }
                         if o.is_nullish() {
@@ -1616,6 +1930,9 @@ impl Vm {
                                     a.elems[i as usize] = v;
                                     continue;
                                 }
+                            }
+                            if i >= 0 && self.heap.array_add_elem(id, i as u32, v) {
+                                continue;
                             }
                         }
                         if o.is_nullish() {
@@ -1723,6 +2040,7 @@ impl Vm {
                         let this = reg!(b + 1);
                         let abs = base + b as usize + 2;
                         let argc = argc as usize;
+                        count_steps!();
                         self.maybe_gc();
                         // The fast paths are only for a function of the current realm. `call` changes the realm.
                         let realm_id = self.heap.realm_id;
@@ -1745,8 +2063,16 @@ impl Vm {
                             }
                             Some((_, ObjectKind::Native { func, .. }, true)) => {
                                 let func = *func;
-                                let args = self.stack[abs..abs + argc].to_vec();
-                                reg!(dst) = tri!(self.call_native(func, this, &args, Value::UNDEFINED));
+                                // A copy of a small number of arguments needs no allocation.
+                                let mut few = [Value::UNDEFINED; 4];
+                                let r = if argc <= few.len() {
+                                    few[..argc].copy_from_slice(&self.stack[abs..abs + argc]);
+                                    self.call_native(func, this, &few[..argc], Value::UNDEFINED)
+                                } else {
+                                    let args = self.stack[abs..abs + argc].to_vec();
+                                    self.call_native(func, this, &args, Value::UNDEFINED)
+                                };
+                                reg!(dst) = tri!(r);
                             }
                             Some((_, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. } | ObjectKind::HtmlDda, _)) => {
                                 let args = self.stack[abs..abs + argc].to_vec();
@@ -1762,6 +2088,7 @@ impl Vm {
                         let callee = reg!(b);
                         let abs = base + b as usize + 2;
                         let argc = argc as usize;
+                        count_steps!();
                         self.maybe_gc();
                         if !self.is_constructor(callee) {
                             let what = self.describe(callee);
@@ -2676,6 +3003,8 @@ impl Vm {
             return self.throw(ErrorType::Syntax, &format!("Identifier '{n}' has already been declared"));
         }
         self.global_lex.insert(name, (Value::EMPTY, is_const));
+        // The new declaration can hide a property of the global object that an inline cache holds.
+        self.heap.new_epoch();
         Ok(())
     }
 

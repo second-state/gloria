@@ -36,6 +36,55 @@ pub const WEC: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 /// The attributes for built-in methods: writable, configurable, not enumerable.
 pub const WC: u8 = WRITABLE | CONFIGURABLE;
 
+/// A fast hash function for the integer keys of the engine: property keys and prototype values.
+/// The hash function of the standard library resists attacks, but it costs more than a property lookup.
+/// The keys here are numbers that the engine gives (atoms, symbols) or array indexes. The multiplication moves
+/// the input bits up, and `finish` moves the high bits down to the bits that select a bucket.
+#[derive(Default, Clone, Copy)]
+pub struct FastHasher(u64);
+
+impl FastHasher {
+    #[inline]
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl std::hash::Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.add(*b as u64);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u16(&mut self, v: u16) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+}
+
+/// A hash map with `FastHasher`.
+pub type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+
 /// One area: an array of one kind of item, with mark bits and a free list.
 pub struct Arena<T> {
     items: Vec<Option<T>>,
@@ -153,8 +202,29 @@ pub struct GcMark {
     allocated: usize,
 }
 
+const ASCII_BUF: usize = 40;
+
+/// The code units of a short ASCII string, in a buffer of the caller. The built-ins look up their property
+/// names with a Rust string many times: this needs no allocation.
+fn ascii_units<'a>(s: &str, buf: &'a mut [u16; ASCII_BUF]) -> Option<&'a [u16]> {
+    if s.len() > ASCII_BUF || !s.is_ascii() {
+        return None;
+    }
+    for (d, b) in buf.iter_mut().zip(s.bytes()) {
+        *d = b as u16;
+    }
+    Some(&buf[..s.len()])
+}
+
 pub struct JsString {
-    pub data: Rc<[u16]>,
+    /// The code units. Not set while the string is a rope.
+    data: std::cell::OnceCell<Rc<[u16]>>,
+    /// A rope: the string is the two strings one after the other. `Heap::concat_str` makes a rope, thus a loop
+    /// that adds to the end of a string does not copy the string in each step. `Heap::str_data` makes the code
+    /// units at the first use and then clears this field.
+    rope: std::cell::Cell<Option<(StrId, StrId)>>,
+    /// The number of code units.
+    len: usize,
     /// After this string is used as a property key, store its key here.
     pub key: Option<PropKey>,
 }
@@ -378,6 +448,9 @@ pub struct Object {
     /// The realm that was current when the object was made. For a function, it is the realm of the function.
     /// The field uses bytes that were padding before.
     pub realm: u16,
+    /// The object is, or was, the prototype of an object. A change of its properties can make an inline cache
+    /// wrong, thus such a change starts a new epoch (`Heap::epoch`). The field uses a byte that was padding before.
+    pub is_proto: bool,
     pub kind: ObjectKind,
     /// Private elements. They are not properties: no shape, no prototype chain, no proxy trap.
     pub private: Vec<(SymId, PrivateElement)>,
@@ -385,7 +458,7 @@ pub struct Object {
 
 /// Dictionary shape: only one object owns it. It can change in place.
 pub struct Dict {
-    pub table: HashMap<PropKey, (u32, u8)>,
+    pub table: FastMap<PropKey, (u32, u8)>,
     pub order: Vec<PropKey>,
 }
 
@@ -400,14 +473,22 @@ pub struct Shape {
     pub slot_count: u32,
     /// The number of properties.
     pub len: u32,
-    transitions: HashMap<(PropKey, u8), ShapeId>,
+    transitions: FastMap<(PropKey, u8), ShapeId>,
     /// The lookup table that is built when there are more than 8 properties.
-    table: Option<HashMap<PropKey, (u32, u8)>>,
+    table: Option<FastMap<PropKey, (u32, u8)>>,
     pub dict: Option<Box<Dict>>,
+    /// An inline cache holds this dictionary shape. A property that is removed or changed starts a new epoch.
+    pub(crate) ic_cached: bool,
+    /// A property with an index key is, or was, in the shape. The fast path that adds an element to an array uses it.
+    pub(crate) has_index: bool,
 }
 
 const TABLE_MIN: u32 = 8;
-const DICT_MIN: u32 = 64;
+pub(crate) const DICT_MIN: u32 = 64;
+/// The smallest length of a rope. A shorter result of a concatenation is a copy.
+const ROPE_MIN: usize = 24;
+/// The last value of `Heap::epoch`. See `Heap::new_epoch`.
+pub const IC_EPOCH_END: u32 = u32::MAX;
 
 pub struct Heap {
     pub objects: Arena<Object>,
@@ -416,7 +497,7 @@ pub struct Heap {
     /// The BigInt values. A value does not change after it is allocated.
     pub bigints: Arena<Rc<BigInt>>,
     pub shapes: Vec<Shape>,
-    roots_by_proto: HashMap<u64, ShapeId>,
+    roots_by_proto: FastMap<u64, ShapeId>,
     atoms: HashMap<Rc<[u16]>, Atom>,
     atom_strs: Vec<StrId>,
     pub symbols: Arena<SymbolData>,
@@ -437,6 +518,11 @@ pub struct Heap {
     pub realm_id: u16,
     /// An object with the `[[IsHTMLDDA]]` slot exists. `ToBoolean`, `typeof`, and `==` look at the object kind only then.
     pub has_html_dda: bool,
+    /// The epoch of the inline caches. A cache entry that depends on more than the shape of the receiver records
+    /// the epoch and is valid only in this epoch. See `ic.rs`. The value `IC_EPOCH_END` means "never valid".
+    pub epoch: u32,
+    /// The strings of one ASCII character. They are the strings of atoms, thus the GC does not collect them.
+    char_strs: Vec<Value>,
 }
 
 /// A collection becomes due after this allocated amount. An object counts as 2, a box counts as 1.
@@ -464,7 +550,7 @@ impl Heap {
             cells: Arena::new(),
             bigints: Arena::new(),
             shapes: Vec::new(),
-            roots_by_proto: HashMap::new(),
+            roots_by_proto: FastMap::default(),
             atoms: HashMap::new(),
             atom_strs: Vec::new(),
             symbols: Arena::new(),
@@ -477,8 +563,14 @@ impl Heap {
             referrer: Atom(0),
             realm_id: 0,
             has_html_dda: false,
+            epoch: 1,
+            char_strs: Vec::new(),
         };
         heap.referrer = heap.atom("");
+        for c in 0..128 {
+            let a = heap.atom_u16(&[c]);
+            heap.char_strs.push(heap.atom_value(a));
+        }
         heap
     }
 
@@ -486,18 +578,71 @@ impl Heap {
 
     pub fn alloc_str(&mut self, data: Rc<[u16]>) -> StrId {
         self.allocated += 1 + data.len() / 64;
-        StrId(self.strings.alloc(JsString { data, key: None }))
+        let len = data.len();
+        StrId(self.strings.alloc(JsString { data: data.into(), rope: Default::default(), len, key: None }))
+    }
+    /// The string `a` followed by the string `b`. The result of two long strings is a rope.
+    pub fn concat_str(&mut self, a: StrId, b: StrId) -> StrId {
+        let (la, lb) = (self.str_len(a), self.str_len(b));
+        if la + lb < ROPE_MIN {
+            // The iterator knows its length, thus `collect` allocates one time.
+            let data: Rc<[u16]> = self.str_data(a).iter().chain(self.str_data(b).iter()).copied().collect();
+            return self.alloc_str(data);
+        }
+        self.allocated += 1;
+        StrId(self.strings.alloc(JsString { data: Default::default(), rope: std::cell::Cell::new(Some((a, b))), len: la + lb, key: None }))
+    }
+    /// The number of code units of a string. It does not make the code units of a rope.
+    #[inline]
+    pub fn str_len(&self, id: StrId) -> usize {
+        self.strings.get(id.0).len
+    }
+    /// Make the code units of a rope. The loop uses a list, not recursion: a rope can be very deep.
+    #[inline(never)]
+    fn flatten(&self, s: &JsString) -> Rc<[u16]> {
+        let mut out: Vec<u16> = Vec::with_capacity(s.len);
+        let mut todo: Vec<StrId> = Vec::new();
+        if let Some((l, r)) = s.rope.get() {
+            todo.push(r);
+            todo.push(l);
+        }
+        while let Some(id) = todo.pop() {
+            let part = self.strings.get(id.0);
+            if let Some(d) = part.data.get() {
+                out.extend_from_slice(d);
+            } else if let Some((l, r)) = part.rope.get() {
+                todo.push(r);
+                todo.push(l);
+            }
+        }
+        s.rope.set(None);
+        Rc::from(out)
     }
     pub fn str_from(&mut self, s: &str) -> Value {
-        let data: Rc<[u16]> = s.encode_utf16().collect();
+        // For ASCII, the iterator knows its length, thus `collect` allocates one time.
+        let data: Rc<[u16]> = if s.is_ascii() { s.bytes().map(u16::from).collect() } else { s.encode_utf16().collect() };
         Value::str(self.alloc_str(data))
     }
     pub fn str_from_u16(&mut self, s: &[u16]) -> Value {
+        if let [c] = s {
+            if let Some(v) = self.char_strs.get(*c as usize) {
+                return *v;
+            }
+        }
         Value::str(self.alloc_str(Rc::from(s)))
+    }
+    /// The string of the one code unit at the index `i` of a string. `None` if the string has no such index.
+    pub(crate) fn str_index(&mut self, s: StrId, i: usize) -> Option<Value> {
+        let c = *self.str_data(s).get(i)?;
+        Some(self.str_from_u16(&[c]))
     }
     #[inline]
     pub fn str_data(&self, id: StrId) -> &Rc<[u16]> {
-        &self.strings.get(id.0).data
+        let s = self.strings.get(id.0);
+        match s.data.get() {
+            Some(d) => d,
+            None => s.data.get_or_init(|| self.flatten(s)),
+        }
     }
     pub fn str_to_rust(&self, id: StrId) -> String {
         String::from_utf16_lossy(self.str_data(id))
@@ -511,12 +656,16 @@ impl Heap {
         let a = Atom(self.atom_strs.len() as u32);
         // A string that is an array index has an index key, also when the string is interned (the literal `'1'` in `o['1']`).
         let key = array_index(s).map_or(PropKey::Atom(a), PropKey::Index);
-        let sid = StrId(self.strings.alloc(JsString { data: data.clone(), key: Some(key) }));
+        let sid = StrId(self.strings.alloc(JsString { data: data.clone().into(), rope: Default::default(), len: s.len(), key: Some(key) }));
         self.atom_strs.push(sid);
         self.atoms.insert(data, a);
         a
     }
     pub fn atom(&mut self, s: &str) -> Atom {
+        let mut buf = [0u16; ASCII_BUF];
+        if let Some(v) = ascii_units(s, &mut buf) {
+            return self.atom_u16(v);
+        }
         let v: Vec<u16> = s.encode_utf16().collect();
         self.atom_u16(&v)
     }
@@ -540,6 +689,10 @@ impl Heap {
         PropKey::Atom(self.atom_u16(s))
     }
     pub fn key_from_str(&mut self, s: &str) -> PropKey {
+        let mut buf = [0u16; ASCII_BUF];
+        if let Some(v) = ascii_units(s, &mut buf) {
+            return self.key_from_u16(v);
+        }
         let v: Vec<u16> = s.encode_utf16().collect();
         self.key_from_u16(&v)
     }
@@ -547,7 +700,7 @@ impl Heap {
         if let Some(k) = self.strings.get(id.0).key {
             return k;
         }
-        let data = self.strings.get(id.0).data.clone();
+        let data = self.str_data(id).clone();
         let k = self.key_from_u16(&data);
         self.strings.get_mut(id.0).key = Some(k);
         k
@@ -600,6 +753,12 @@ impl Heap {
 
     /// The empty shape with `proto` as its prototype.
     pub fn root_shape(&mut self, proto: Value) -> ShapeId {
+        if let Some(o) = proto.as_obj() {
+            let p = self.objects.get_mut(o.0);
+            if !p.is_proto {
+                p.is_proto = true;
+            }
+        }
         if let Some(s) = self.roots_by_proto.get(&proto.bits()) {
             return *s;
         }
@@ -611,9 +770,11 @@ impl Heap {
             slot: 0,
             slot_count: 0,
             len: 0,
-            transitions: HashMap::new(),
+            transitions: FastMap::default(),
             table: None,
             dict: None,
+            ic_cached: false,
+            has_index: false,
         });
         self.roots_by_proto.insert(proto.bits(), id);
         id
@@ -664,7 +825,16 @@ impl Heap {
         out
     }
 
-    fn shape_add(&mut self, id: ShapeId, key: PropKey, flags: u8) -> ShapeId {
+    /// Start a new epoch of the inline caches: all entries that recorded the old epoch are not valid now.
+    /// After the last epoch, no entry that records an epoch is valid again. The engine stays correct.
+    #[inline]
+    pub fn new_epoch(&mut self) {
+        if self.epoch != IC_EPOCH_END {
+            self.epoch += 1;
+        }
+    }
+
+    pub(crate) fn shape_add(&mut self, id: ShapeId, key: PropKey, flags: u8) -> ShapeId {
         if let Some(n) = self.shape(id).transitions.get(&(key, flags)) {
             return *n;
         }
@@ -676,7 +846,7 @@ impl Heap {
             let mut t = match &parent.table {
                 Some(t) => t.clone(),
                 None => {
-                    let mut t = HashMap::new();
+                    let mut t = FastMap::default();
                     let mut s = parent;
                     while s.len > 0 {
                         t.insert(s.key, (s.slot, s.flags));
@@ -691,6 +861,7 @@ impl Heap {
             None
         };
         let proto = parent.proto;
+        let has_index = parent.has_index || matches!(key, PropKey::Index(_));
         let new = self.push_shape(Shape {
             parent: Some(id),
             proto,
@@ -699,9 +870,11 @@ impl Heap {
             slot,
             slot_count: slot + width,
             len,
-            transitions: HashMap::new(),
+            transitions: FastMap::default(),
             table,
             dict: None,
+            ic_cached: false,
+            has_index,
         });
         self.shapes[id.0 as usize].transitions.insert((key, flags), new);
         new
@@ -713,10 +886,10 @@ impl Heap {
         if self.shape(sid).dict.is_some() {
             return;
         }
-        let mut table = HashMap::new();
+        let mut table = FastMap::default();
         let mut order = Vec::new();
         let mut s = self.shape(sid);
-        let (proto, slot_count, len) = (s.proto, s.slot_count, s.len);
+        let (proto, slot_count, len, has_index) = (s.proto, s.slot_count, s.len, s.has_index);
         while s.len > 0 {
             table.insert(s.key, (s.slot, s.flags));
             order.push(s.key);
@@ -731,9 +904,11 @@ impl Heap {
             slot: 0,
             slot_count,
             len,
-            transitions: HashMap::new(),
+            transitions: FastMap::default(),
             table: None,
             dict: Some(Box::new(Dict { table, order })),
+            ic_cached: false,
+            has_index,
         });
         self.objects.get_mut(o.0).shape = new;
     }
@@ -743,7 +918,7 @@ impl Heap {
     pub fn alloc_object(&mut self, proto: Value, kind: ObjectKind) -> ObjId {
         let shape = self.root_shape(proto);
         self.allocated += 2;
-        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, kind, private: Vec::new() }))
+        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, is_proto: false, kind, private: Vec::new() }))
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
@@ -754,6 +929,41 @@ impl Heap {
         self.objects.get_mut(o.0)
     }
     #[inline]
+    /// `a[i] = v` where the array `o` has no element `i`: add the element, if this is all that [[Set]] does.
+    /// That is: the index is in or at the end of the contiguous part, the array can get the element, and no
+    /// object on the prototype chain can have a property with an index key. Return false if nothing was done.
+    pub(crate) fn array_add_elem(&mut self, o: ObjId, i: u32, v: Value) -> bool {
+        let ob = self.obj(o);
+        let ObjectKind::Array(a) = &ob.kind else { return false };
+        let (i, n) = (i as usize, a.elems.len());
+        let free = if i < n { a.elems[i].is_empty() } else { i == n && a.length as usize == n && a.length_writable };
+        let shape = self.shape(ob.shape);
+        if !free || !ob.extensible || shape.has_index {
+            return false;
+        }
+        let mut proto = shape.proto;
+        while let Some(p) = proto.as_obj() {
+            let po = self.obj(p);
+            let shape = self.shape(po.shape);
+            let plain = match &po.kind {
+                ObjectKind::Ordinary => true,
+                ObjectKind::Array(pa) => pa.elems.is_empty(),
+                _ => false,
+            };
+            if !plain || shape.has_index {
+                return false;
+            }
+            proto = shape.proto;
+        }
+        let ObjectKind::Array(a) = &mut self.obj_mut(o).kind else { return false };
+        if i < n {
+            a.elems[i] = v;
+        } else {
+            a.elems.push(v);
+            a.length += 1;
+        }
+        true
+    }
     pub fn proto_of(&self, o: ObjId) -> Value {
         self.shape(self.obj(o).shape).proto
     }
@@ -761,9 +971,24 @@ impl Heap {
         if self.proto_of(o) == proto {
             return;
         }
+        self.ic_changed(o);
+        if let Some(p) = proto.as_obj() {
+            self.obj_mut(p).is_proto = true;
+        }
         self.make_dict(o);
         let sid = self.obj(o).shape;
         self.shapes[sid.0 as usize].proto = proto;
+    }
+
+    /// The object `o` gets a change that an inline cache cannot see in the shape id: its prototype changes, or a
+    /// property is removed or gets other attributes. Start a new epoch if a cache entry can depend on the object:
+    /// the object is a prototype, or a cache holds its dictionary shape. If the object has a shape that is not
+    /// a dictionary shape, the change gives it a new shape, thus the entries for the old shape do not match.
+    fn ic_changed(&mut self, o: ObjId) {
+        let obj = self.obj(o);
+        if obj.is_proto || self.shape(obj.shape).ic_cached {
+            self.new_epoch();
+        }
     }
 
     /// Find an own property in the shape (do not look at the array elements).
@@ -774,6 +999,10 @@ impl Heap {
 
     /// Add a property that is not in the shape yet. For an accessor, `value` is the getter and `value2` is the setter.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, flags: u8, value: Value, value2: Value) {
+        // A new property of a prototype can hide a property that a cache found farther on the chain.
+        if self.obj(o).is_proto {
+            self.new_epoch();
+        }
         let sid = self.obj(o).shape;
         let shape = self.shape(sid);
         if shape.dict.is_none() && shape.len >= DICT_MIN {
@@ -785,6 +1014,7 @@ impl Heap {
             let slot = s.slot_count;
             s.slot_count += if flags & ACCESSOR != 0 { 2 } else { 1 };
             s.len += 1;
+            s.has_index |= matches!(key, PropKey::Index(_));
             let d = s.dict.as_mut().unwrap();
             d.table.insert(key, (slot, flags));
             d.order.push(key);
@@ -801,6 +1031,7 @@ impl Heap {
 
     /// Delete a property from the shape.
     pub fn remove_prop(&mut self, o: ObjId, key: PropKey) {
+        self.ic_changed(o);
         self.make_dict(o);
         let sid = self.obj(o).shape;
         let s = &mut self.shapes[sid.0 as usize];
@@ -827,6 +1058,7 @@ impl Heap {
             }
             return;
         }
+        self.ic_changed(o);
         self.make_dict(o);
         let sid = self.obj(o).shape;
         let was_accessor = old & ACCESSOR != 0;
@@ -908,7 +1140,12 @@ impl Heap {
                         self.trace_object(o, &mut tracer);
                     }
                 } else if let Some(s) = v.as_str() {
-                    self.strings.mark(s.0);
+                    // A rope refers to its two parts.
+                    if self.strings.mark(s.0) {
+                        if let Some((l, r)) = self.strings.get(s.0).rope.get() {
+                            tracer.work.extend([Value::str(l), Value::str(r)]);
+                        }
+                    }
                 } else if let Some(b) = v.as_big() {
                     self.bigints.mark(b.0);
                 } else if let Some(c) = v.as_cell() {
@@ -973,6 +1210,8 @@ impl Heap {
                 _ => {}
             }
         }
+        // An inline cache holds the id of the prototype that has the property. The sweep can free that object.
+        self.new_epoch();
         let freed = self.objects.sweep(mark.map(|m| m.objects))
             + self.strings.sweep(mark.map(|m| m.strings))
             + self.cells.sweep(mark.map(|m| m.cells))

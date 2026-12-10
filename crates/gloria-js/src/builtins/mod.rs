@@ -105,7 +105,7 @@ pub fn bootstrap(heap: &mut Heap, shared: Option<&Realm>) -> Realm {
         string_iter_proto,
         generator_proto,
         generator_function_proto,
-        intrinsics: std::collections::HashMap::new(),
+        intrinsics: Default::default(),
         array_iter_next: Value::UNDEFINED,
         array_values: Value::UNDEFINED,
         thrower: Value::UNDEFINED,

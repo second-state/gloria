@@ -78,7 +78,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
   decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
   `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
-- Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
+- Inline caches are implemented for named properties and global variables (`ic.rs`). The numbers are in `docs/performance.md`.
 - The GC collects while a native function runs: such a collection frees only the items that are younger than the
   innermost interpreter run that Rust code started (`docs/js-engine-design.md`, section 2). A native function
   without `Vm::safepoint` in its loop keeps the garbage of its callbacks until it returns (`sort`, for example).

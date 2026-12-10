@@ -1,0 +1,183 @@
+# The speed of gloria-js
+
+This page records the benchmark programs, how to run them, and the measured times.
+Copy the numbers from the output of the runner. Do not estimate them.
+
+## The benchmark programs
+
+The programs are in `benches/js`. They are written for Gloria. They are not copies of other benchmark suites.
+Each program is a script. Its last expression is a checksum.
+
+| Program | What it measures |
+|---|---|
+| `prop-access` | Own data properties, and properties on a prototype chain |
+| `method-calls` | Methods on a prototype; one call site with one shape and one with three shapes |
+| `closures` | Variables in boxes, functions that return functions |
+| `array-dense` | Loops over dense arrays with an integer index |
+| `array-push-pop` | `push`, `pop`, `map`, `filter`, `reduce`, `forEach`, `indexOf`, `slice`, `concat` |
+| `array-sort` | `sort` with and without a comparison function |
+| `string-concat` | A long string that grows by `+=`, short strings, template literals |
+| `string-charcode` | `charCodeAt`, `s[i]`, `length`, `String.fromCharCode` |
+| `string-split-join` | `split`, `join`, and the common string methods |
+| `num-int` | A sieve, Collatz sequences, bit operations |
+| `num-double` | A Mandelbrot set, `Math.sqrt`, `Math.sin` |
+| `alloc` | Object literals, a binary tree, a linked list |
+| `classes` | Three levels of inheritance, `super`, getters, static methods, private fields |
+| `try-catch` | A `try` that does not throw, a throw through three calls, `finally` |
+| `generators` | Generators, `yield*`, `for`-`of`, spread, destructuring |
+| `regexp` | `test`, `exec`, `replace`, `split`, `matchAll` |
+| `json` | `JSON.stringify` and `JSON.parse` of a tree |
+| `map-set` | `Map` and `Set` with integer, string, and object keys |
+| `fib` | Recursive calls |
+| `build-string` | The `buildString` helper of Test262 (`harness/regExpUtils.js`): 1.1 million code points |
+| `mixed-nbody` | The motion of five bodies: double arithmetic on properties |
+| `mixed-raytrace` | A ray tracer: many small objects and short methods |
+| `mixed-scheduler` | A task scheduler in the style of the Richards benchmark |
+| `mixed-constraints` | A constraint solver in the style of the DeltaBlue benchmark |
+| `mixed-tokenizer` | A tokenizer, a parser, and an evaluator for expressions |
+
+## How to run
+
+```sh
+cargo run --release -p gloria-js --example bench -- --runs 5 --node
+```
+
+- The runner is `crates/gloria-js/examples/bench.rs`. It uses no third-party crate.
+- One run is one new engine. The time includes the parser and the compiler. The table shows the best run.
+- `--node` also runs each program in Node.js, one process for each run (`benches/node-runner.js`).
+  `node --jitless` is the Ignition interpreter of V8 without a JIT. It is the reference for an interpreter.
+  The runner fails if a checksum is different from the checksum of Node.js.
+- A name on the command line selects the programs whose file name contains it.
+- Other work on the machine changes the times. Compare the best run with the worst run before you trust a number.
+
+## Baseline: before the performance work
+
+2026-12-11, commit `710936f`. Apple M2 Ultra, rustc 1.98.0, Node.js 24.13.0. Five runs.
+Other agents used the machine at the same time. Between two sets of runs, the times of Node.js changed
+by up to 50 % for some programs (`array-sort`, `json`). The times of Gloria changed by less than 10 %.
+
+| Program | Gloria (ms) | Worst run (ms) | Node.js `--jitless` (ms) | Gloria / `--jitless` | Node.js with the JIT (ms) |
+|---|---:|---:|---:|---:|---:|
+| alloc | 170.5 | 172.3 | 58.1 | 2.94 | 7.7 |
+| array-dense | 89.4 | 91.9 | 39.5 | 2.26 | 5.9 |
+| array-push-pop | 94.4 | 97.5 | 19.6 | 4.81 | 11.7 |
+| array-sort | 104.5 | 106.5 | 96.1 | 1.09 | 29.2 |
+| build-string | 149.7 | 172.5 | 43.0 | 3.48 | 13.9 |
+| classes | 81.5 | 85.8 | 34.6 | 2.36 | 5.4 |
+| closures | 105.0 | 107.3 | 49.4 | 2.13 | 6.4 |
+| fib | 60.1 | 61.4 | 21.8 | 2.75 | 2.8 |
+| generators | 87.3 | 90.5 | 33.2 | 2.63 | 9.8 |
+| json | 88.6 | 93.4 | 52.0 | 1.71 | 20.9 |
+| map-set | 122.8 | 132.4 | 52.8 | 2.32 | 25.3 |
+| method-calls | 101.5 | 104.8 | 43.8 | 2.32 | 2.4 |
+| mixed-constraints | 325.5 | 339.5 | 85.3 | 3.82 | 9.4 |
+| mixed-nbody | 196.9 | 205.8 | 91.4 | 2.16 | 4.5 |
+| mixed-raytrace | 126.4 | 131.6 | 36.3 | 3.48 | 6.1 |
+| mixed-scheduler | 848.4 | 1101.7 | 160.2 | 5.30 | 14.2 |
+| mixed-tokenizer | 225.0 | 230.1 | 66.9 | 3.36 | 8.6 |
+| num-double | 77.4 | 79.6 | 30.3 | 2.55 | 7.1 |
+| num-int | 163.2 | 165.6 | 59.4 | 2.75 | 13.6 |
+| prop-access | 127.5 | 129.5 | 26.8 | 4.76 | 2.0 |
+| regexp | 425.0 | 500.7 | 24.5 | 17.31 | 14.6 |
+| string-charcode | 104.9 | 129.3 | 25.6 | 4.09 | 9.6 |
+| string-concat | 1075.8 | 1134.6 | 18.0 | 59.82 | 15.2 |
+| string-split-join | 95.5 | 108.2 | 15.6 | 6.12 | 16.2 |
+| try-catch | 74.2 | 86.0 | 48.7 | 1.52 | 68.6 |
+
+Geometric mean of Gloria / `--jitless`: 3.45
+
+The full Test262 run (49083 tests, 24 threads) takes 22.3 s.
+
+## After the first performance work
+
+2026-12-11, commit `eeb23fc`. The same machine, five runs.
+
+| Program | Gloria (ms) | Worst run (ms) | Node.js `--jitless` (ms) | Gloria / `--jitless` | Node.js with the JIT (ms) |
+|---|---:|---:|---:|---:|---:|
+| alloc | 72.5 | 73.7 | 35.5 | 2.04 | 7.6 |
+| array-dense | 43.8 | 44.1 | 33.0 | 1.33 | 5.9 |
+| array-push-pop | 34.3 | 35.6 | 19.1 | 1.80 | 12.1 |
+| array-sort | 75.5 | 76.4 | 62.6 | 1.21 | 29.2 |
+| build-string | 35.3 | 36.2 | 36.0 | 0.98 | 13.6 |
+| classes | 53.9 | 55.4 | 27.3 | 1.97 | 5.1 |
+| closures | 78.6 | 81.4 | 48.5 | 1.62 | 6.3 |
+| fib | 31.9 | 32.2 | 21.3 | 1.50 | 2.7 |
+| generators | 66.5 | 66.8 | 27.6 | 2.41 | 9.5 |
+| json | 74.5 | 75.2 | 22.5 | 3.31 | 20.3 |
+| map-set | 71.0 | 72.9 | 41.2 | 1.72 | 25.9 |
+| method-calls | 58.6 | 59.7 | 42.4 | 1.38 | 2.4 |
+| mixed-constraints | 151.9 | 153.5 | 78.1 | 1.95 | 8.9 |
+| mixed-nbody | 90.8 | 92.3 | 85.5 | 1.06 | 4.3 |
+| mixed-raytrace | 51.9 | 52.7 | 31.4 | 1.65 | 6.0 |
+| mixed-scheduler | 268.5 | 273.2 | 156.6 | 1.71 | 13.5 |
+| mixed-tokenizer | 117.5 | 123.0 | 59.4 | 1.98 | 8.2 |
+| num-double | 34.7 | 35.0 | 29.4 | 1.18 | 3.8 |
+| num-int | 67.7 | 68.0 | 51.6 | 1.31 | 7.7 |
+| prop-access | 41.4 | 42.1 | 26.2 | 1.58 | 1.5 |
+| regexp | 139.4 | 143.3 | 25.0 | 5.58 | 9.3 |
+| string-charcode | 48.8 | 52.1 | 25.5 | 1.92 | 6.4 |
+| string-concat | 44.7 | 49.4 | 17.3 | 2.59 | 8.2 |
+| string-split-join | 24.0 | 25.5 | 15.7 | 1.53 | 15.6 |
+| try-catch | 28.1 | 28.8 | 47.9 | 0.59 | 59.7 |
+
+Geometric mean of Gloria / `--jitless`: 1.67
+
+The geometric mean was 3.45. The full Test262 run takes 13.5 s (before: 22.3 s).
+
+### What changed, in the order of the commits
+
+The times are the best run of a program before and after one change, in milliseconds.
+
+| Change | Measured |
+|---|---|
+| Inline caches for `GetNamed`, `SetNamed`, `GetGlobal`, `SetGlobal`: four entries for each instruction, own properties, prototype chains, new properties. `GetLength` for `.length`. A fast hash for property keys. | prop-access 127 to 55, mixed-scheduler 848 to 350, alloc 170 to 89, mixed-raytrace 126 to 66 |
+| A long concatenation gives a rope. | string-concat 1076 to 101, build-string 150 to 100 |
+| A fast loop for the most frequent instructions. It holds the registers and the heap as two borrows. | mixed-nbody 143 to 103, mixed-scheduler 350 to 298, fib 44 to 37 |
+| `i++` and `x += v` of a local variable write the register directly. The copy of an unused value is removed. | num-int 116 to 94, array-dense 70 to 57 |
+| `a[i] = v` adds an element without the general [[Set]] (`Heap::array_add_elem`, `Shape::has_index`). | build-string 85 to 38 |
+| A short string and a number that becomes a string allocate one time. | string-concat 95 to 57 |
+| The strings of one ASCII character are shared. `s[i]` has a path in `GetIndexed`. A native call with four or fewer arguments does not allocate. `Heap::atom` and `Heap::key_from_str` do not allocate. | string-charcode 73 to 54, regexp 402 to 216 |
+| The names that the RegExp built-ins use are fields of `Names`. The map of intrinsic objects uses the fast hash. | regexp 216 to 139 |
+| `CmpJmpFalse`, `CmpJmpFalseI`, `BinI`: a comparison with its jump, and an int operand in the instruction. `===` with a value that is not a number needs no call. | num-int 90 to 69, num-double 42 to 35, mixed-scheduler 301 to 271 |
+| Fast paths for contiguous arrays in `push`, `pop`, `get_i`, `has_i`, `define_data`. `push_frame` is inline. | array-push-pop 60 to 34, fib 35.7 to 32.3 |
+| ASCII paths in the case conversion and the substring search. | string-split-join 54 to 25 |
+
+### What was measured and not kept
+
+- A step count in a local variable, alone: no change that is larger than the noise. It stays as a part of the fast loop.
+- An instruction fetch without a bounds check (`unsafe`), in the fast loop: 10 % to 15 % faster in one form of
+  the code (num-int 69 to 60, mixed-scheduler 272 to 239, prop-access 44 to 36). The form with a sound invariant
+  (a `Cursor` type that checks each jump target, and a terminator at the end of the code) gave no gain.
+  Thus the gain came from the code that the compiler made for one form of the loop, not from the check.
+  This work adds no `unsafe` code.
+- The same fetch with safe code (`get` with an exit, an index with `min`): no gain.
+- Registers as an array of 1024 values with a masked index (no bounds check, safe): no gain.
+- The fast loop as a function of its own: loops 3 % to 5 % faster, mixed-scheduler 8 % slower.
+
+### The distance to `node --jitless`, and the next costs
+
+Gloria is slower than the interpreter of V8 by a factor of 1.0 to 2.0 for most programs. The exceptions:
+
+- `regexp` (5.6). `split` with a regular expression runs the matcher at each position, as the specification
+  describes it. Each `exec` makes a match array, reads `exec` and `lastIndex` as properties, and makes a new
+  `Matcher`. The matcher is a backtracking interpreter without a first-character filter.
+- `json` (3.3). `JSON.parse` makes a tree of records for the source text of each value, then the values.
+  `JSON.stringify` makes a `Vec` for each key.
+- `string-concat` (2.6) and `generators` (2.4). Each string is one `malloc` for the code units and one arena
+  entry. Each `yield` allocates a `SavedFrame` and a `Vec` for the registers, and each result object adds two
+  properties through `Heap::add_prop`.
+- `alloc`, `classes`, `mixed-constraints`, `mixed-tokenizer` (2.0). An object is an arena entry and a `Vec` for
+  the slots. `DefineNamed` (object literals) has no cache: each property is a lookup in the transition map.
+  `New` reads `prototype` with the general [[Get]] and looks up the root shape in a map.
+
+The costs that all programs have:
+
+- The dispatch. The registers are `stack[base + r]` with a bounds check, and
+  an object is `objects[id]` with a bounds check and a check for an empty entry.
+- A call. `push_frame` clones two `Rc`, fills the registers with `undefined`, and writes a frame of 112 bytes.
+  The loop reads the frame again after each call and each return.
+- An accessor property and a method of a primitive value with a getter are not in the inline caches.
+  `in` and `instanceof` have no cache.
+- While a native function runs, the GC does not run. If the heap is over its threshold in that time, each
+  backward jump leaves the fast loop. This stops when the GC can run in a native function.
+
