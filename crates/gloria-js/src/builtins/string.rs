@@ -1,6 +1,5 @@
 //! String and the string iterator.
 //! The methods `match`, `matchAll`, `replace`, `replaceAll`, `search`, and `split` call the method of the argument with the well-known symbol.
-//! Not implemented: `normalize`.
 
 use std::rc::Rc;
 
@@ -275,6 +274,39 @@ fn string_substr(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(vm.heap.str_from_u16(&s[from as usize..(from + n) as usize]))
 }
 
+/// The Final_Sigma condition of SpecialCasing.txt for the Σ at `i`: a cased letter is before it, and no cased letter is
+/// after it. Code points that are Case_Ignorable do not count.
+fn final_sigma(s: &[u16], i: usize) -> bool {
+    use crate::regexp::has_property;
+    let mut before = false;
+    let mut k = i;
+    while k > 0 {
+        // Step back one code point.
+        k -= 1;
+        if k > 0 && (0xDC00..0xE000).contains(&s[k]) && (0xD800..0xDC00).contains(&s[k - 1]) {
+            k -= 1;
+        }
+        let (cp, _) = code_point_at(s, k);
+        if has_property("Case_Ignorable", cp) {
+            continue;
+        }
+        before = has_property("Cased", cp);
+        break;
+    }
+    if !before {
+        return false;
+    }
+    let mut k = i + 1;
+    while k < s.len() {
+        let (cp, n) = code_point_at(s, k);
+        if !has_property("Case_Ignorable", cp) {
+            return !has_property("Cased", cp);
+        }
+        k += n;
+    }
+    true
+}
+
 fn map_case(vm: &mut Vm, this: Value, upper: bool) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     // Convert one code point at a time. A lone surrogate stays as it is.
@@ -290,10 +322,7 @@ fn map_case(vm: &mut Vm, this: Value, upper: bool) -> JsResult<Value> {
                         out.extend_from_slice(u.encode_utf16(&mut buf));
                     }
                 } else if c == 'Σ' {
-                    // A Σ at the end of a word becomes ς.
-                    let before = out.last().is_some_and(|p| char::from_u32(*p as u32).is_some_and(|p| p.is_alphabetic()));
-                    let after = s.get(i + 1).is_some_and(|p| char::from_u32(*p as u32).is_some_and(|p| p.is_alphabetic()));
-                    out.push(if before && !after { 0x03C2 } else { 0x03C3 });
+                    out.push(if final_sigma(&s, i) { 0x03C2 } else { 0x03C3 });
                 } else {
                     for u in c.to_lowercase() {
                         out.extend_from_slice(u.encode_utf16(&mut buf));
@@ -552,11 +581,32 @@ fn string_replace_all(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Valu
 fn string_locale_compare(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     let t = vm.to_u16(arg(args, 0))?;
+    // Strings that are canonically equivalent compare as equal.
+    use crate::normalize::{normalize, Form};
+    let (s, t) = (normalize(&s, Form::Nfc), normalize(&t, Form::Nfc));
     Ok(Value::int(match s[..].cmp(&t[..]) {
         std::cmp::Ordering::Less => -1,
         std::cmp::Ordering::Equal => 0,
         std::cmp::Ordering::Greater => 1,
     }))
+}
+
+fn string_normalize(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    use crate::normalize::{normalize, Form};
+    let s = this_str(vm, this)?;
+    let form = if arg(args, 0).is_undefined() {
+        Form::Nfc
+    } else {
+        match vm.to_rust_string(arg(args, 0))?.as_str() {
+            "NFC" => Form::Nfc,
+            "NFD" => Form::Nfd,
+            "NFKC" => Form::Nfkc,
+            "NFKD" => Form::Nfkd,
+            _ => return vm.range_err("The normalization form must be \"NFC\", \"NFD\", \"NFKC\", or \"NFKD\""),
+        }
+    };
+    vm.tick((s.len() / 4) as u64)?;
+    Ok(vm.heap.str_from_u16(&normalize(&s, form)))
 }
 
 fn string_iterator(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
@@ -624,6 +674,7 @@ pub fn install(vm: &mut Vm) {
         ("replace", 2, string_replace),
         ("replaceAll", 2, string_replace_all),
         ("localeCompare", 1, string_locale_compare),
+        ("normalize", 0, string_normalize),
     ] {
         vm.method(proto, name, len, f);
     }

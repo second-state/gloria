@@ -11,6 +11,8 @@ pub mod heap;
 pub mod interp;
 pub mod lexer;
 pub mod module;
+pub mod normalize;
+mod normalize_tables;
 pub mod numconv;
 pub mod ops;
 pub mod parser;
