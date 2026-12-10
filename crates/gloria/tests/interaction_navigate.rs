@@ -315,12 +315,16 @@ fn the_bytes_of_a_document_are_decoded_in_one_place() {
     assert_eq!(page(ScriptedResponse::new(200, "text/html", b"<title>caf\xE9 \x80</title>")).0, "café €");
     // A `meta` element names the encoding.
     assert_eq!(page(ScriptedResponse::new(200, "text/html", b"<meta charset=windows-1252><title>\xC3\xA9</title>")).0, "Ã©");
-    // An encoding without a decoder: the page tells the host and reads the bytes as windows-1252.
+    // An encoding with a data table.
     let (title, events) = page(ScriptedResponse::new(200, "text/html; charset=gbk", b"<title>\xD6\xD0 ok</title>"));
-    assert_eq!(title, "ÖÐ ok");
-    assert!(events.contains(&PageEvent::UnsupportedEncoding { url: url("/"), encoding: "GBK".to_string() }), "{events:?}");
-    let (_, events) = page(ScriptedResponse::new(200, "text/html", b"<meta charset=shift_jis><title>x</title>"));
-    assert!(events.iter().any(|e| matches!(e, PageEvent::UnsupportedEncoding { .. })));
+    assert_eq!(title, "中 ok");
+    assert!(!events.iter().any(|e| matches!(e, PageEvent::UnsupportedEncoding { .. })), "{events:?}");
+    assert_eq!(page(ScriptedResponse::new(200, "text/html", b"<meta charset=shift_jis><title>\x93\xFA\x96\x7B</title>")).0, "日本");
+    assert_eq!(page(ScriptedResponse::new(200, "text/html", b"<meta charset=big5><title>\xA4\xA4</title>")).0, "中");
+    // An encoding without a decoder: the page tells the host and reads the bytes as windows-1252.
+    let (title, events) = page(ScriptedResponse::new(200, "text/html; charset=x-user-defined", b"<title>\xE9</title>"));
+    assert_eq!(title, "é");
+    assert!(events.contains(&PageEvent::UnsupportedEncoding { url: url("/"), encoding: "x-user-defined".to_string() }), "{events:?}");
     // A byte order mark wins.
     assert_eq!(page(ScriptedResponse::new(200, "text/html; charset=windows-1252", "\u{FEFF}<title>é</title>".as_bytes())).0, "é");
 }
@@ -458,4 +462,40 @@ fn a_meta_refresh_that_a_script_inserts_navigates() {
     h.net.respond("GET", &url("/"), ScriptedResponse::html("<script>const m = document.createElement('meta'); m.httpEquiv = 'refresh'; m.content = '0; url=/next';</script>"));
     h.page.navigate(&url("/"));
     assert_eq!(h.settle().next_timer, None);
+}
+
+#[test]
+fn a_document_in_a_legacy_encoding_uses_it_for_its_resources_and_its_forms() {
+    let mut h = empty();
+    // "中文" in GBK is D6 D0 CE C4.
+    let html = b"<meta charset=gbk><title>t</title><link rel=stylesheet href=a.css><script src=a.js></script>\
+        <form id=f action=/go><input name=q value='\xD6\xD0\xCE\xC4 a'><input name=e value='x'></form>\
+        <form id=p action=/post method=post><input name=q value='\xD6\xD0'></form>".to_vec();
+    h.net.respond("GET", &url("/"), ScriptedResponse::new(200, "text/html", &html));
+    h.net.respond("GET", &url("/a.css"), ScriptedResponse::new(200, "text/css", b"body { font-family: '\xD6\xD0' }"));
+    h.net.respond("GET", &url("/a.js"), ScriptedResponse::new(200, "text/javascript", b"window.fromScript = '\xCE\xC4';"));
+    h.net.respond("GET", &url("/data"), ScriptedResponse::new(200, "text/plain; charset=gbk", b"\xD6\xD0"));
+    h.page.navigate(&url("/"));
+    h.settle();
+    assert_eq!(h.page.eval("document.characterSet + ' ' + window.fromScript + ' ' + getComputedStyle(document.body).fontFamily").unwrap().replace(['"', '\''], ""), "GBK 文 中");
+    // `responseText` uses the encoding of `Content-Type`. (`Response.text()` is always UTF-8.)
+    h.page.eval("const x = new XMLHttpRequest(); x.open('GET', '/data'); x.onload = () => { window.fetched = x.responseText; }; x.send()").unwrap();
+    h.settle();
+    assert_eq!(h.page.eval("window.fetched").unwrap(), "中");
+    // A GET form: the query has the bytes of GBK.
+    h.net.take_requests();
+    h.net.respond("GET", &url("/go?q=%D6%D0%CE%C4+a&e=x"), ScriptedResponse::html("<title>got</title>"));
+    h.page.eval("document.forms.f.submit()").unwrap();
+    h.settle();
+    assert_eq!(h.page.title(), "got", "{:?}", h.net.requests().iter().map(|r| r.url.clone()).collect::<Vec<_>>());
+    // A POST form: the body has the bytes of GBK.
+    h.page.navigate(&url("/"));
+    h.settle();
+    h.net.take_requests();
+    h.page.eval("document.forms.p.q.value += '\u{1F600}'; document.forms.p.submit()").unwrap();
+    h.settle();
+    let requests = h.net.take_requests();
+    let post = requests.iter().find(|r| r.method == "POST").expect("the POST request");
+    // A character that GBK does not have becomes a numeric character reference.
+    assert_eq!(String::from_utf8_lossy(&post.body), "q=%D6%D0%26%23128512%3B");
 }

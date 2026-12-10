@@ -489,6 +489,10 @@ pub(crate) struct Core {
     pub(crate) online: bool,
     /// `document.referrer`.
     pub(crate) referrer: String,
+    /// The name of the encoding of the document (`document.characterSet`). A form submits its entries in it.
+    pub(crate) encoding: &'static str,
+    /// The encoding of the document that the next commit shows.
+    pub(crate) next_encoding: Option<&'static str>,
     /// The state of the history entry of the document (JSON text): `history.state` of a document that comes back.
     pub(crate) nav_state: Option<String>,
     /// False while the host does not show the page (`Page::set_visible`).
@@ -648,7 +652,7 @@ impl Core {
                     self.sheet_done.push((slot, ok));
                 }
                 if ok {
-                    let css = String::from_utf8_lossy(&load.data).into_owned();
+                    let css = crate::navigate::decode_subresource(&load.data, self.encoding);
                     self.install_sheet(slot, &css, &load.url, media, depth);
                 }
             }
@@ -1171,6 +1175,8 @@ impl Page {
             module_files: Rc::default(),
             online: true,
             referrer: String::new(),
+            encoding: "UTF-8",
+            next_encoding: None,
             nav_state: None,
             visible: true,
             storage: crate::storage::WebStorage::new(),
@@ -1821,7 +1827,7 @@ impl Page {
             Pending::Script(index) => {
                 let Some(script) = self.scripts.get_mut(index) else { return };
                 script.url = load.url;
-                script.state = if ok { ScriptState::Ready(String::from_utf8_lossy(&load.data).into_owned()) } else { ScriptState::Failed };
+                script.state = if ok { ScriptState::Ready(crate::navigate::decode_subresource(&load.data, self.c.encoding)) } else { ScriptState::Failed };
                 if script.mode == ScriptMode::Async {
                     self.run_script(index, false);
                 }

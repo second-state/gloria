@@ -121,6 +121,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has only `digest` (`js/digest.rs`).
   `tests/dom_globals.rs` lists each usual global: it is implemented, or it is not defined on purpose. Keep the list
   and the table in `docs/browser-design.md`, section 12, current when you add a global.
+  The page decodes the legacy encodings (GBK, Big5, Shift_JIS, and the others) with `encoding_rs`; a form in such a
+  document sends its entries in that encoding (`navigate::decode_bytes`, `net/encoding.rs`).
   A script error that no code handles is a `PageEvent::ScriptError` with the URL, the line, the column, and the stack;
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.

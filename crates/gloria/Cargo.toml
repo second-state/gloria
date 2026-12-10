@@ -17,6 +17,8 @@ zune-core = "0.5"
 zune-png = "0.5"
 zune-jpeg = "0.5"
 zune-bmp = "0.5"
+# The data tables of the encodings of the Encoding Standard that are not UTF-8, UTF-16, or windows-1252.
+encoding_rs = "0.8"
 
 [dev-dependencies]
 gloria-locale-data = { path = "../gloria-locale-data" }

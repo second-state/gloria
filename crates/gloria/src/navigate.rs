@@ -257,32 +257,50 @@ pub fn referrer_for(from: &str, to: &Url) -> Option<String> {
 /// The text of a document and how the page decoded it.
 pub struct Decoded {
     pub text: String,
+    /// The name of the encoding that the page used.
+    pub encoding: &'static str,
     /// The name of an encoding that the document asked for and that has no decoder.
     pub unsupported: Option<String>,
 }
 
-/// Decodes the bytes of a document or of a style sheet. This is the only place where bytes become text: a decoder
-/// with data tables (GBK, Big5, Shift_JIS, and the others) connects here.
+/// Decodes the bytes of a document. The encodings with data tables (GBK, Big5, Shift_JIS, and the others) use
+/// `encoding_rs` (`encoding::decode_legacy`).
 ///
 /// The order: a byte order mark, the `charset` of `Content-Type`, the `<meta>` prescan (for a document), then
 /// UTF-8 if the bytes are valid UTF-8, then windows-1252. An encoding without a decoder gives windows-1252.
 pub fn decode_bytes(bytes: &[u8], charset: Option<&str>, prescan: bool) -> Decoded {
+    let own = |bytes: &[u8], found: Encoding| Decoded { text: encoding::decode_without_bom_handling(bytes, found), encoding: found.name(), unsupported: None };
     if let Some((found, length)) = encoding::sniff_bom(bytes) {
-        return Decoded { text: encoding::decode_without_bom_handling(&bytes[length..], found), unsupported: None };
+        return own(&bytes[length..], found);
     }
     let lookup = charset
         .and_then(encoding::encoding_for_label)
         .or_else(|| if prescan { encoding::prescan_meta_charset(bytes) } else { None });
     match lookup {
-        Some(EncodingLookup::Supported(found)) => Decoded { text: encoding::decode_without_bom_handling(bytes, found), unsupported: None },
-        Some(EncodingLookup::NotSupported(name)) => Decoded {
-            text: encoding::decode_without_bom_handling(bytes, Encoding::Windows1252),
-            unsupported: Some(name.to_string()),
+        Some(EncodingLookup::Supported(found)) => own(bytes, found),
+        Some(EncodingLookup::NotSupported(name)) => match encoding::decode_legacy(bytes, name) {
+            Some(text) => Decoded { text, encoding: name, unsupported: None },
+            None => Decoded { unsupported: Some(name.to_string()), ..own(bytes, Encoding::Windows1252) },
         },
         None => match encoding::utf8_decode_without_bom_or_fail(bytes) {
-            Some(text) => Decoded { text, unsupported: None },
-            None => Decoded { text: encoding::decode_without_bom_handling(bytes, Encoding::Windows1252), unsupported: None },
+            Some(text) => Decoded { text, encoding: "UTF-8", unsupported: None },
+            None => own(bytes, Encoding::Windows1252),
         },
+    }
+}
+
+/// Decodes the bytes of a style sheet or of a script. The order: a byte order mark, UTF-8 if the bytes are valid
+/// UTF-8, then the encoding of the document. The page does not read the `charset` of the response or `@charset`.
+pub(crate) fn decode_subresource(bytes: &[u8], document_encoding: &str) -> String {
+    if let Some((found, length)) = encoding::sniff_bom(bytes) {
+        return encoding::decode_without_bom_handling(&bytes[length..], found);
+    }
+    if let Some(text) = encoding::utf8_decode_without_bom_or_fail(bytes) {
+        return text;
+    }
+    match encoding::encoding_for_label(document_encoding) {
+        Some(EncodingLookup::Supported(found)) => encoding::decode_without_bom_handling(bytes, found),
+        _ => encoding::decode_legacy(bytes, document_encoding).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned()),
     }
 }
 
@@ -878,6 +896,7 @@ impl Page {
             if let Some(name) = decoded.unsupported {
                 self.events.push(PageEvent::UnsupportedEncoding { url: url.clone(), encoding: name });
             }
+            self.c.next_encoding = Some(decoded.encoding);
             self.commit(&decoded.text, &url, pending.kind, status);
         } else if is_text {
             let decoded = decode_bytes(data, charset.as_deref(), false);
@@ -938,6 +957,7 @@ impl Page {
         };
         self.c.nav_state = state.clone();
         self.c.referrer = referrer.clone();
+        self.c.encoding = self.c.next_encoding.take().unwrap_or("UTF-8");
         self.install_document(html, url);
         self.input.autofocus = true;
         self.nav.document += 1;

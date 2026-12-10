@@ -301,6 +301,17 @@ fn encoding_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     })
 }
 
+/// `$.decoderName(label)`: as `$.encodingName`, and also the encodings that have a data table. `$.textDecode`
+/// decodes them. `TextDecoder` does not use them: it has no stream decoder for them.
+fn decoder_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let label = string(vm, arg(args, 0))?;
+    Ok(match encoding::encoding_for_label(&label) {
+        Some(EncodingLookup::Supported(e)) => vm.str(&e.name().to_ascii_lowercase()),
+        Some(EncodingLookup::NotSupported(name)) if encoding::decode_legacy(&[], name).is_some() => vm.str(&name.to_ascii_lowercase()),
+        _ => Value::NULL,
+    })
+}
+
 /// `$.textDecode(bytes, label, fatal, ignoreBOM)`: the text of bytes. With `fatal`, bytes that are not valid UTF-8
 /// give `null`.
 fn text_decode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -309,7 +320,11 @@ fn text_decode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let (fatal, keep_bom) = (vm.to_boolean(arg(args, 2)), vm.to_boolean(arg(args, 3)));
     let found = match encoding::encoding_for_label(&label) {
         Some(EncodingLookup::Supported(e)) => e,
-        _ => Encoding::Utf8,
+        Some(EncodingLookup::NotSupported(name)) => match encoding::decode_legacy(&bytes, name) {
+            Some(text) => return Ok(vm.str(&text)),
+            None => Encoding::Utf8,
+        },
+        None => Encoding::Utf8,
     };
     let bom: &[u8] = match found {
         Encoding::Utf8 => &[0xEF, 0xBB, 0xBF],
@@ -629,6 +644,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("dataUrl", 1, data_url),
         ("utf8Encode", 1, utf8_encode),
         ("encodingName", 1, encoding_name),
+        ("decoderName", 1, decoder_name),
         ("textDecode", 4, text_decode),
         ("http", 3, http_rule),
         ("mime", 1, mime),

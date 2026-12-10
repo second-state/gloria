@@ -288,7 +288,7 @@
     readAsText(blob, encoding) {
       this.#read(blob, (bytes) => {
         const fromType = ($.mime(blob.type) || [])[1];
-        const name = (encoding !== undefined && $.encodingName(String(encoding))) || (fromType && $.encodingName(fromType)) || 'utf-8';
+        const name = (encoding !== undefined && $.decoderName(String(encoding))) || (fromType && $.decoderName(fromType)) || 'utf-8';
         return $.textDecode(exact(bytes), name, false, false);
       });
     }
@@ -1254,7 +1254,7 @@
     #text() {
       if (this.#bytes === null) return '';
       const charset = this.#mime()[1];
-      return $.textDecode(exact(this.#bytes), (charset && $.encodingName(charset)) || 'utf-8', false, false);
+      return $.textDecode(exact(this.#bytes), (charset && $.decoderName(charset)) || 'utf-8', false, false);
     }
     get responseText() {
       if (this.#responseType !== '' && this.#responseType !== 'text') fail('InvalidStateError', `The response type is '${this.#responseType}'`);

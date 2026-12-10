@@ -17,14 +17,13 @@
 //!
 //! Known gaps:
 //!
-//! - Only UTF-8, UTF-16LE, UTF-16BE, and windows-1252 have a decoder. All other encodings of
-//!   the standard (GBK, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, the ISO-8859
-//!   family, the other windows code pages, KOI8, and the others) need a data table.
-//!   [`encoding_for_label`] gives [`EncodingLookup::NotSupported`] with the name of the
-//!   encoding for them. This is not the same result as an unknown label (`None`).
-//!   The project rules permit a crate that has only data tables (`encoding_rs`) for these
-//!   encodings. This file does not use it. The owner decides this at the merge.
-//! - There are no encoders, except that Rust strings are UTF-8.
+//! - This file has its own decoders for UTF-8, UTF-16LE, UTF-16BE, and windows-1252. The other encodings of
+//!   the standard (GBK, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, the ISO-8859 family, the other
+//!   windows code pages, KOI8, and the others) use the data tables of the crate `encoding_rs`
+//!   ([`decode_legacy`], [`encode_legacy`]). [`encoding_for_label`] gives [`EncodingLookup::NotSupported`]
+//!   with the name of the encoding for them: give the name to [`decode_legacy`].
+//!   `replacement` and `x-user-defined` have no decoder.
+//! - The only encoder is [`encode_legacy`], for the submission of a form.
 //! - The decoders get all bytes in one call. There is no streaming interface.
 //! - The remainder of the "encoding sniffing algorithm" (the transport layer, the parent
 //!   document, the frequency analysis, the locale default) is the task of the caller.
@@ -574,4 +573,50 @@ pub fn prescan_meta_charset(bytes: &[u8]) -> Option<EncodingLookup> {
         return Some(EncodingLookup::Supported(Encoding::Utf16Be));
     }
     prescan_loop(bytes).or_else(|| get_xml_encoding(bytes))
+}
+
+/// Decodes bytes in an encoding that has a data table. `name` is a name or a label of the Encoding Standard.
+/// An error gives U+FFFD. A byte order mark is not special. The result is `None` for a name without a decoder
+/// (`replacement`, `x-user-defined`, an unknown name).
+pub fn decode_legacy(bytes: &[u8], name: &str) -> Option<String> {
+    let encoding = legacy(name)?;
+    Some(encoding.decode_without_bom_handling(bytes).0.into_owned())
+}
+
+/// Encodes text in an encoding that has a data table. A character that the encoding does not have gives
+/// `&#N;` with its code point in decimal, as the submission of a form needs. The result is `None` for a name
+/// without an encoder.
+pub fn encode_legacy(text: &str, name: &str) -> Option<Vec<u8>> {
+    let encoding = legacy(name)?;
+    Some(encoding.encode(text).0.into_owned())
+}
+
+fn legacy(name: &str) -> Option<&'static encoding_rs::Encoding> {
+    let encoding = encoding_rs::Encoding::for_label(name.as_bytes())?;
+    let own = [encoding_rs::UTF_8, encoding_rs::UTF_16LE, encoding_rs::UTF_16BE, encoding_rs::REPLACEMENT, encoding_rs::X_USER_DEFINED];
+    (!own.contains(&encoding)).then_some(encoding)
+}
+
+/// The `application/x-www-form-urlencoded` serialization of name-value pairs in a legacy encoding
+/// (URL Standard, section 5.2, with an encoding that is not UTF-8).
+pub fn urlencoded_legacy(pairs: &[(String, String)], name: &str) -> Option<String> {
+    let mut out = String::new();
+    for (i, (n, v)) in pairs.iter().enumerate() {
+        if i > 0 {
+            out.push('&');
+        }
+        for (part, last) in [(n, false), (v, true)] {
+            for b in encode_legacy(part, name)? {
+                match b {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => out.push(b as char),
+                    b' ' => out.push('+'),
+                    _ => out.push_str(&format!("%{b:02X}")),
+                }
+            }
+            if !last {
+                out.push('=');
+            }
+        }
+    }
+    Some(out)
 }

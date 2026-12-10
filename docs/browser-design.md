@@ -10,7 +10,7 @@ The decisions in [design.md](design.md) apply. The terms are in [CONTEXT.md](../
 
 | Crate | Contents | Third-party crates |
 |---|---|---|
-| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, precomputed-hash, zune-core, zune-png, zune-jpeg, zune-bmp |
+| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, precomputed-hash, encoding_rs, zune-core, zune-png, zune-jpeg, zune-bmp |
 | `gloria-ref` | The reference backend: the Text interface with cosmic-text, a rasterizer for the display list with tiny-skia, PNG output, a file loader, a development command | cosmic-text, tiny-skia |
 | `gloria-js` | The engine. It does not depend on `gloria`. | none |
 
@@ -1035,7 +1035,12 @@ pub enum PageEvent {
 - The drop-down list of a `select` and the message of the validation are items that the page adds at the end of the
   display list, in viewport coordinates. The host draws nothing of its own for them.
 - `navigate::decode_bytes` is the only function that makes text from the bytes of a document. It has UTF-8, UTF-16, and
-  windows-1252. A decoder with data tables (GBK, Big5, Shift_JIS) connects there.
+  windows-1252, and it uses `encoding_rs` for the encodings with data tables (GBK, gb18030, Big5, Shift_JIS, EUC-KR, and
+  the others). A style sheet or a script that is not valid UTF-8 uses the encoding of the document
+  (`navigate::decode_subresource`); the page does not read the `charset` of its response or `@charset`.
+  `document.characterSet` gives the encoding. A form in a document with a legacy encoding sends
+  `application/x-www-form-urlencoded` entries in that encoding; `multipart/form-data` and `text/plain` stay UTF-8.
+  `TextDecoder` has only UTF-8, UTF-16, and windows-1252. The query of a link is always UTF-8.
 
 ### Scripts
 
@@ -1265,7 +1270,7 @@ Implemented:
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
 - The selection of text outside of a text control.
-- Character encodings other than UTF-8, UTF-16, and windows-1252.
+- `TextDecoder` for encodings other than UTF-8, UTF-16, and windows-1252; `TextEncoder` is UTF-8 only, as the standard says.
 - Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
 - Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.

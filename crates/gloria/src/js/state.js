@@ -216,6 +216,9 @@
 
   Object.defineProperties(win.Document.prototype, {
     referrer: { get() { return $.state('referrer'); }, enumerable: true, configurable: true },
+    characterSet: { get() { return $.state('encoding'); }, enumerable: true, configurable: true },
+    charset: { get() { return $.state('encoding'); }, enumerable: true, configurable: true },
+    inputEncoding: { get() { return $.state('encoding'); }, enumerable: true, configurable: true },
     hidden: { get() { return !$.state('visible'); }, enumerable: true, configurable: true },
     visibilityState: { get() { return $.state('visible') ? 'visible' : 'hidden'; }, enumerable: true, configurable: true },
   });

@@ -451,7 +451,18 @@ impl Page {
         let request = match Url::parse(&action, None) {
             Ok(url) => {
                 let boundary = generate_boundary(&mut || self.c.random());
-                let submission = build_submission(&url, method, enctype, &entries, &boundary);
+                let mut submission = build_submission(&url, method, enctype, &entries, &boundary);
+                // A document in a legacy encoding submits its entries in that encoding. `multipart/form-data` and
+                // `text/plain` stay UTF-8.
+                let pairs = crate::net::form::name_value_pairs(&entries);
+                if let Some(text) = crate::net::encoding::urlencoded_legacy(&pairs, self.c.encoding) {
+                    match &mut submission.body {
+                        Some(body) if enctype == FormEnctype::Urlencoded => body.bytes = text.into_bytes(),
+                        Some(_) => {}
+                        None if matches!(url.scheme(), "http" | "https") => submission.url.set_query(Some(&text)),
+                        None => {}
+                    }
+                }
                 let mut request = NavRequest::get(&submission.url.href());
                 if let Some(body) = submission.body {
                     request.method = "POST".to_string();

@@ -31,6 +31,10 @@ this repository. Each one has the license `MIT OR Apache-2.0 OR Zlib`.
 | `zune-jpeg` | JPEG |
 | `zune-bmp` | BMP |
 
+The `gloria` crate decodes the legacy text encodings (GBK, Big5, Shift_JIS, and the others) with the crate
+`encoding_rs` from crates.io. It is a dependency: its code is not in this repository. Its license is
+`(Apache-2.0 OR MIT) AND BSD-3-Clause`.
+
 The image files in `crates/gloria/tests/images/`, `crates/gloria/tests/pages/`, and `crates/gloria-ref/pages/` were
 made for this repository. They have the license of the code.
 

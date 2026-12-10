@@ -125,7 +125,7 @@ Functions:
 - `utf8_decode`, `utf8_decode_without_bom`, `utf8_decode_without_bom_or_fail`.
 - `prescan_meta_charset(bytes)`, `extract_charset_from_meta_content(content)`.
 
-Main gap: there is a decoder only for UTF-8, UTF-16LE, UTF-16BE, and windows-1252. The other
+The module has its own decoders for UTF-8, UTF-16LE, UTF-16BE, and windows-1252. The other
 encodings (GBK, gb18030, Big5, Shift_JIS, EUC-KR, and the others) need a data table. For them the
-lookup gives `NotSupported` with the name of the encoding. The project rules permit `encoding_rs`
-for this. The module does not use it. The owner decides this.
+lookup gives `NotSupported` with the name of the encoding, and `decode_legacy` and `encode_legacy`
+use the tables of `encoding_rs` (owner decision, 2026-12-11).

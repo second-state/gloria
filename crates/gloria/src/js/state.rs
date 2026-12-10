@@ -40,6 +40,10 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             Some(text) => Ok(vm.str(&text)),
             None => Ok(Value::NULL),
         },
+        "encoding" => {
+            let text = core(vm).map_or("UTF-8", |c| c.encoding);
+            Ok(vm.str(text))
+        }
         "referrer" => {
             let text = core(vm).map(|c| c.referrer.clone()).unwrap_or_default();
             Ok(vm.str(&text))
