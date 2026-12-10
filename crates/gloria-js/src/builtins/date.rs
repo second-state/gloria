@@ -659,6 +659,11 @@ fn to_iso_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     Ok(vm.str(&iso_string(tv)))
 }
 
+fn to_temporal_instant(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let tv = this_time(vm, this)?;
+    super::temporal::instant_from_epoch_ms(vm, tv)
+}
+
 fn to_json(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let o = Value::obj(vm.to_object(this)?);
     let tv = vm.to_primitive(o, "number")?;
@@ -740,6 +745,7 @@ pub fn install(vm: &mut Vm) {
         ("toDateString", 0, to_date_string_method),
         ("toISOString", 0, to_iso_string),
         ("toJSON", 1, to_json),
+        ("toTemporalInstant", 0, to_temporal_instant),
         ("toLocaleDateString", 0, to_date_string_method),
         ("toLocaleString", 0, to_string),
         ("toLocaleTimeString", 0, to_time_string),

@@ -15,6 +15,7 @@ pub mod promise;
 pub(crate) mod proxy;
 pub(crate) mod regexp;
 mod string;
+pub(crate) mod temporal;
 pub(crate) mod typedarray;
 mod uint8array;
 
@@ -1252,4 +1253,5 @@ pub fn install(vm: &mut Vm) {
     dataview::install(vm);
     atomics::install(vm);
     regexp::install(vm);
+    temporal::install(vm);
 }

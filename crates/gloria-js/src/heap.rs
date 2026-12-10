@@ -274,6 +274,8 @@ pub enum ObjectKind {
     RegExp(Box<crate::builtins::regexp::RegExpData>),
     /// %RegExpStringIterator%: the RegExp object, the string, and the flags of the iteration.
     RegExpStringIter { regexp: Value, string: Value, global: bool, unicode: bool, done: bool },
+    /// A Temporal object. It holds no heap values.
+    Temporal(Box<crate::builtins::temporal::TemporalData>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -864,7 +866,7 @@ impl Heap {
             ObjectKind::DisposableStack(d) => d.trace(&mut t.work),
             ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
-            ObjectKind::RegExp(_) => {}
+            ObjectKind::RegExp(_) | ObjectKind::Temporal(_) => {}
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error
