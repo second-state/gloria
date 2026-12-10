@@ -1,0 +1,26 @@
+@import "base.css";
+
+nav { background: #14324a; padding: 10px 16px; }
+nav a { color: #cfe3f1; text-decoration: none; margin-right: 14px; font-size: 14px; }
+nav a.here { color: #fff; border-bottom: 2px solid #ffb703; padding-bottom: 2px; }
+article { max-width: 640px; margin: 0 auto; padding: 8px 20px 24px; }
+h1 { font-size: 30px; line-height: 1.2; margin-bottom: 4px; }
+h2 { font-size: 20px; margin-top: 28px; border-bottom: 1px solid #d8dee4; padding-bottom: 4px; }
+.byline { color: #6b7280; font-size: 13px; margin-top: 0; }
+.figure { float: right; margin: 4px 0 8px 16px; border: 1px solid #d8dee4; border-radius: 6px; }
+p { line-height: 1.6; text-align: justify; }
+a { color: #0b6bcb; }
+blockquote { margin: 16px 0; padding: 8px 16px; border-left: 4px solid #ffb703; background: #fff8e6; font-style: italic; }
+table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px; }
+caption { caption-side: bottom; font-size: 12px; color: #6b7280; padding-top: 6px; }
+th, td { border: 1px solid #d8dee4; padding: 6px 10px; text-align: left; }
+th { background: #f1f5f9; }
+tbody tr:nth-child(even) { background: #fafbfc; }
+td.num { text-align: right; font-family: monospace; }
+li { line-height: 1.6; }
+code { font-family: monospace; background: #eef1f4; padding: 1px 4px; border-radius: 3px; }
+pre { font-family: monospace; font-size: 13px; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 6px; overflow: auto; }
+.note { position: relative; margin-top: 20px; padding: 12px 12px 12px 64px; border: 1px dashed #9aa5b1; border-radius: 6px; font-size: 14px; }
+.tag { position: absolute; left: 10px; top: 10px; background: #ffb703; color: #1f2937; font-size: 11px; font-weight: bold; padding: 2px 6px; border-radius: 3px; text-transform: uppercase; }
+footer { text-align: center; font-size: 12px; color: #6b7280; padding: 16px; border-top: 1px solid #d8dee4; }
+@media (max-width: 400px) { .figure { float: none; display: block; margin: 8px auto; } }

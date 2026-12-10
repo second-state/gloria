@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in to the network</title>
+<style>
+  :root { --accent: #2463eb; --line: #d0d5dd; --ink: #101828; --muted: #667085; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: sans-serif; font-size: 15px; color: var(--ink);
+         background: linear-gradient(160deg, #eef2ff, #f8fafc 60%); min-height: 100vh;
+         display: flex; flex-direction: column; align-items: center; }
+  header { width: 100%; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between;
+           background: #fff; border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: bold; font-size: 17px; }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--accent); }
+  .lang { color: var(--muted); font-size: 13px; }
+  main { width: 100%; max-width: 400px; padding: 24px 20px; flex: 1; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 24px;
+          box-shadow: 0 8px 24px rgba(16, 24, 40, 0.08); }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  p.lead { margin: 0 0 20px; color: var(--muted); line-height: 1.5; }
+  label.field { display: block; margin-bottom: 14px; font-size: 13px; font-weight: bold; }
+  label.field input { display: block; width: 100%; margin-top: 6px; padding: 10px 12px; font-size: 15px;
+                      border: 1px solid var(--line); border-radius: 8px; }
+  .row { display: flex; justify-content: space-between; align-items: center; margin: 4px 0 18px; font-size: 13px; }
+  .row a { color: var(--accent); text-decoration: none; }
+  button.primary { width: 100%; padding: 12px; font-size: 15px; font-weight: bold; color: #fff;
+                   background: var(--accent); border: 0; border-radius: 8px; }
+  .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; margin: 18px 0; }
+  .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .plans { display: flex; gap: 10px; }
+  .plan { flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 10px; text-align: center; }
+  .plan b { display: block; font-size: 16px; }
+  .plan span { font-size: 12px; color: var(--muted); }
+  .plan.sel { border-color: var(--accent); background: #eff4ff; }
+  select { width: 100%; margin-top: 14px; padding: 9px 12px; font-size: 14px; border: 1px solid var(--line); border-radius: 8px; }
+  footer { padding: 16px; font-size: 12px; color: var(--muted); text-align: center; }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="logo"></div>Harbor Wi-Fi</div>
+  <div class="lang">English</div>
+</header>
+<main>
+  <div class="card">
+    <h1>Sign in</h1>
+    <p class="lead">Connect to the guest network. Your session stays active for 24 hours.</p>
+    <form>
+      <label class="field">Email or room number
+        <input type="text" name="user" placeholder="name@example.com">
+      </label>
+      <label class="field">Access code
+        <input type="password" name="code" value="secret12">
+      </label>
+      <div class="row">
+        <label><input type="checkbox" checked> Remember this device</label>
+        <a href="#help">Need a code?</a>
+      </div>
+      <button class="primary" type="submit">Connect</button>
+      <div class="or">or choose a plan</div>
+      <div class="plans">
+        <div class="plan sel"><b>Free</b><span>2 Mbit/s</span></div>
+        <div class="plan"><b>Fast</b><span>50 Mbit/s</span></div>
+        <div class="plan"><b>Day</b><span>All devices</span></div>
+      </div>
+      <select name="duration">
+        <option>1 hour</option>
+        <option selected>24 hours</option>
+        <option>7 days</option>
+      </select>
+      <p style="font-size: 12px; color: var(--muted); margin: 14px 0 0">
+        <input type="radio" name="t" checked> I accept the terms
+        <input type="radio" name="t" style="margin-left: 12px"> Guest only
+      </p>
+    </form>
+  </div>
+</main>
+<footer>By connecting you accept the <a href="#terms">terms of use</a>. &copy; Harbor Networks</footer>
+</body>
+</html>

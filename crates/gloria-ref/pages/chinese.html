@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>潮汐表的原理</title>
+<style>
+  body { margin: 0; font-family: "PingFang SC", "Noto Sans CJK SC", sans-serif; font-size: 16px; color: #222; background: #f5f5f0; }
+  .top { background: #b7282e; color: #fff; padding: 12px 16px; font-size: 18px; font-weight: bold; display: flex; justify-content: space-between; }
+  .top small { font-weight: normal; font-size: 13px; opacity: 0.85; align-self: center; }
+  .wrap { padding: 16px; }
+  h1 { font-size: 24px; margin: 0 0 8px; }
+  .meta { color: #888; font-size: 13px; margin-bottom: 12px; }
+  p { line-height: 1.8; margin: 0 0 12px; text-indent: 2em; text-align: justify; }
+  .box { background: #fff; border-radius: 8px; padding: 12px 14px; margin: 12px 0; border: 1px solid #e3e3dc; }
+  .box h2 { font-size: 17px; margin: 0 0 8px; color: #b7282e; }
+  ul { margin: 0; padding-left: 22px; line-height: 1.8; }
+  .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .tags span { background: #fff; border: 1px solid #d8d8d0; border-radius: 14px; padding: 3px 12px; font-size: 13px; }
+  .btn { display: inline-block; margin-top: 14px; background: #b7282e; color: #fff; padding: 8px 20px; border-radius: 6px; text-decoration: none; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+  td, th { padding: 6px 8px; border-bottom: 1px solid #eee; text-align: left; }
+  th { color: #888; font-weight: normal; }
+</style>
+</head>
+<body>
+<div class="top">海洋知识<small>第 12 期</small></div>
+<div class="wrap">
+  <h1>潮汐表是怎样算出来的？</h1>
+  <div class="meta">2026年3月8日 · 阅读约 5 分钟</div>
+  <p>潮汐表给出某个港口每天高潮和低潮的时间与高度。这些数字来自“调和常数”：每个常数表示一种周期性引潮力的振幅和相位，其中月球的影响最大，太阳次之。</p>
+  <p>任意时刻的潮高等于许多余弦项之和。观测记录较长的港口有 60 多个常数，但对大多数用途而言，8 个就够了。Gloria 是一个用 Rust 编写的浏览器引擎，这段文字用来测试中英文混排（mixed text）时的换行。</p>
+  <div class="box">
+    <h2>主要分潮</h2>
+    <table>
+      <tr><th>名称</th><th>来源</th><th>周期（小时）</th></tr>
+      <tr><td>M2</td><td>月球，每日两次</td><td>12.42</td></tr>
+      <tr><td>S2</td><td>太阳，每日两次</td><td>12.00</td></tr>
+      <tr><td>K1</td><td>日月合成，每日一次</td><td>23.93</td></tr>
+    </table>
+  </div>
+  <div class="box">
+    <h2>阅读方法</h2>
+    <ul>
+      <li>在第一列找到日期。</li>
+      <li>读出高潮时间，通常每天有两次。</li>
+      <li>如果表中有本港的改正值，请加上它；夏令时要再加一小时。</li>
+    </ul>
+  </div>
+  <div class="tags"><span>潮汐</span><span>航海</span><span>天文</span><span>调和分析</span><span>港口</span><span>月球</span><span>海洋学入门</span></div>
+  <a class="btn" href="#">继续阅读</a>
+</div>
+</body>
+</html>
