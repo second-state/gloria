@@ -42,19 +42,19 @@ fn instant(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
 fn plain_date_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
     let (d, t) = tz.datetime_for(&vm.zones, system_ns(vm));
-    new_date_time(vm, d, t)
+    new_date_time(vm, d, t, super::noniso::Calendar::Iso)
 }
 
 fn zoned_date_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
     let ns = system_ns(vm);
-    new_zoned(vm, ns, tz)
+    new_zoned(vm, ns, tz, super::noniso::Calendar::Iso)
 }
 
 fn plain_date_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
     let date = tz.datetime_for(&vm.zones, system_ns(vm)).0;
-    new_date(vm, date)
+    new_date(vm, date, super::noniso::Calendar::Iso)
 }
 
 fn plain_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {

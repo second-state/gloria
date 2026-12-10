@@ -85,6 +85,8 @@ pub struct IsoParse {
     /// The content of the time zone annotation.
     pub tz: Option<String>,
     pub calendar: Option<String>,
+    /// The text is a year and month without a day, or a month and day without a year.
+    pub short: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -289,11 +291,13 @@ fn try_format(s: &[u8], f: Format, alt: u8) -> Option<IsoParse> {
         (Format::YearMonth, 0) => {
             let (y, m, used) = short_year_month(s)?;
             (out.year, out.month) = (Some(y), m);
+            out.short = true;
             c.i = used;
         }
         (Format::MonthDay, 0) => {
             let (m, d, used) = short_month_day(s)?;
             (out.month, out.day) = (m, d);
+            out.short = true;
             c.i = used;
         }
         _ => return None,

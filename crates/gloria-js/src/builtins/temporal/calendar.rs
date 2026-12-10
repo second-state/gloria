@@ -1,5 +1,6 @@
 //! The ISO 8601 calendar: dates, times, and the text of them. These functions do not use the engine.
 
+use super::noniso::Calendar;
 use super::round::{round_as_if_positive, Mode, Unit};
 use super::R;
 
@@ -184,7 +185,7 @@ impl DateDuration {
     }
 }
 
-/// CalendarDateAdd for the ISO 8601 calendar.
+/// CalendarDateAdd for the ISO 8601 calendar. `Calendar::date_add` is the function for all calendars.
 pub fn date_add(date: IsoDate, d: &DateDuration, reject: bool) -> R<IsoDate> {
     let (y, m) = balance_year_month(date.year + d.years, date.month + d.months);
     let dim = days_in_month(y, m);
@@ -315,18 +316,19 @@ pub enum ShowCalendar {
     Critical,
 }
 
-/// FormatCalendarAnnotation. The calendar is always `iso8601`.
-pub fn calendar_annotation(show: ShowCalendar) -> &'static str {
+/// FormatCalendarAnnotation.
+pub fn calendar_annotation(cal: Calendar, show: ShowCalendar) -> String {
     match show {
-        ShowCalendar::Auto | ShowCalendar::Never => "",
-        ShowCalendar::Always => "[u-ca=iso8601]",
-        ShowCalendar::Critical => "[!u-ca=iso8601]",
+        ShowCalendar::Never => String::new(),
+        ShowCalendar::Auto if cal.is_iso() => String::new(),
+        ShowCalendar::Auto | ShowCalendar::Always => format!("[u-ca={}]", cal.id()),
+        ShowCalendar::Critical => format!("[!u-ca={}]", cal.id()),
     }
 }
 
 /// ISODateTimeToString.
-pub fn datetime_string(date: IsoDate, time: Time, digits: Digits, show: ShowCalendar) -> String {
-    format!("{}T{}{}", date_string(date), time_string(time, digits), calendar_annotation(show))
+pub fn datetime_string(date: IsoDate, time: Time, digits: Digits, cal: Calendar, show: ShowCalendar) -> String {
+    format!("{}T{}{}", date_string(date), time_string(time, digits), calendar_annotation(cal, show))
 }
 
 #[cfg(test)]

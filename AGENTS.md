@@ -56,8 +56,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
 - In work on a branch: built-in gaps (Iterator methods, `Promise.allKeyed`, immutable ArrayBuffer, `normalize`).
-- Temporal has only the `iso8601` calendar, `UTC`, and fixed offsets. A named time zone gives `Unsupported`:
-  the engine has no time zone database. `Temporal.Now` reads the system clock directly; it must become a host interface.
+- Temporal has the calendars of ECMA-402. The Chinese and Dangi calendars have a table for the years 1899 to 2100
+  and 1899 to 2050; a date outside of the table gives `Unsupported`. `toLocaleString` of Temporal is `toString`.
+- The host gives the clock and the time zone data (`Engine::set_clock`, `Engine::set_time_zone_data`).
+  Without time zone data, a named time zone gives `Unsupported`. `gloria-tzif` reads the TZif files of the system.
 - More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.
 - Only the test host can start an agent (`$262.agent`). A host has no interface for this.
 - `Array.fromAsync` is JavaScript source that the engine evaluates at start. `String.prototype.normalize` is not done:
@@ -68,7 +70,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
 - The GC does not collect while a native function runs. Change this before the DOM is connected.
 - Symbols are not collected. Each class evaluation makes one symbol for each private name.
-- WeakRef and FinalizationRegistry hold their targets strongly. The local time zone of Date is UTC.
+- WeakRef and FinalizationRegistry hold their targets strongly.
 - The layout work, the DOM, and the host interfaces are not started.
 
 How the work is organized: a new built-in is one new file in `crates/gloria-js/src/builtins/`. It keeps its

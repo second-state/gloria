@@ -2,6 +2,7 @@
 //! A time duration is a number of nanoseconds in an `i128`. These functions do not use the engine.
 
 use super::calendar::*;
+use super::noniso::Calendar;
 use super::round::*;
 use super::timezone::{Disambiguation, TimeZone};
 use crate::clock::Zones;
@@ -147,7 +148,7 @@ pub fn round_time_duration(time: i128, inc: i128, unit: Unit, mode: Mode) -> R<i
 }
 
 /// DifferenceISODateTime.
-pub fn difference_datetime(d1: IsoDate, t1: Time, d2: IsoDate, t2: Time, largest: Unit) -> R<Internal> {
+pub fn difference_datetime(cal: Calendar, d1: IsoDate, t1: Time, d2: IsoDate, t2: Time, largest: Unit) -> R<Internal> {
     let mut time = t2.to_ns() - t1.to_ns();
     let time_sign = time.signum() as i64;
     let date_sign = d1.cmp(&d2) as i64;
@@ -157,7 +158,7 @@ pub fn difference_datetime(d1: IsoDate, t1: Time, d2: IsoDate, t2: Time, largest
         time = add_days(time, -time_sign)?;
     }
     let date_largest = largest.larger(Unit::Day);
-    let mut date = date_until(d1, adjusted, date_largest);
+    let mut date = cal.date_until(d1, adjusted, date_largest)?;
     if largest != date_largest {
         time = add_days(time, date.days)?;
         date.days = 0;
@@ -168,6 +169,7 @@ pub fn difference_datetime(d1: IsoDate, t1: Time, d2: IsoDate, t2: Time, largest
 /// The date and time that a duration is relative to, and the time zone for a ZonedDateTime.
 #[derive(Clone, Copy)]
 pub struct Relative<'a> {
+    pub cal: Calendar,
     pub date: IsoDate,
     pub time: Time,
     pub tz: Option<TimeZone>,
@@ -178,13 +180,13 @@ pub struct Relative<'a> {
 
 impl<'a> Relative<'a> {
     /// A plain date and time.
-    pub fn plain(zones: &'a Zones, date: IsoDate, time: Time) -> Relative<'a> {
-        Relative { date, time, tz: None, origin_ns: utc_epoch_ns(date, time), zones }
+    pub fn plain(zones: &'a Zones, cal: Calendar, date: IsoDate, time: Time) -> Relative<'a> {
+        Relative { cal, date, time, tz: None, origin_ns: utc_epoch_ns(date, time), zones }
     }
     /// The date and time of an instant in a time zone.
-    pub fn zoned(zones: &'a Zones, ns: i128, tz: TimeZone) -> Relative<'a> {
+    pub fn zoned(zones: &'a Zones, cal: Calendar, ns: i128, tz: TimeZone) -> Relative<'a> {
         let (date, time) = tz.datetime_for(zones, ns);
-        Relative { date, time, tz: Some(tz), origin_ns: ns, zones }
+        Relative { cal, date, time, tz: Some(tz), origin_ns: ns, zones }
     }
     /// The epoch nanoseconds of the relative date and time plus a date duration.
     fn epoch_after(&self, d: &DateDuration) -> R<i128> {
@@ -192,7 +194,7 @@ impl<'a> Relative<'a> {
         if d.sign() == 0 {
             return Ok(self.origin_ns);
         }
-        let date = date_add(self.date, d, false)?;
+        let date = self.cal.date_add(self.date, d, false)?;
         match self.tz {
             None => Ok(utc_epoch_ns(date, self.time)),
             Some(tz) => tz.epoch_ns_for(self.zones, date, self.time, Disambiguation::Compatible),
@@ -234,9 +236,9 @@ fn nudge_window(sign: i64, dur: &Internal, rel: &Relative, inc: i128, unit: Unit
         }
         Unit::Week => {
             let years_months = DateDuration { years: d.years, months: d.months, ..Default::default() };
-            let weeks_start = date_add(rel.date, &years_months, false)?;
+            let weeks_start = rel.cal.date_add(rel.date, &years_months, false)?;
             let weeks_end = weeks_start.add_days(d.days);
-            let until = date_until(weeks_start, weeks_end, Unit::Week);
+            let until = rel.cal.date_until(weeks_start, weeks_end, Unit::Week)?;
             r1 = trunc(d.weeks + until.weeks);
             start_duration = DateDuration { weeks: r1, ..years_months };
             end_duration = DateDuration { weeks: r1 + step, ..years_months };
@@ -286,7 +288,7 @@ fn nudge_to_calendar_unit(sign: i64, dur: &Internal, dest: i128, rel: &Relative,
 
 /// NudgeToZonedTime.
 fn nudge_to_zoned_time(sign: i64, dur: &Internal, rel: &Relative, tz: TimeZone, inc: i128, unit: Unit, mode: Mode) -> R<Nudge> {
-    let start = date_add(rel.date, &dur.date, false)?;
+    let start = rel.cal.date_add(rel.date, &dur.date, false)?;
     let end = start.add_days(sign);
     let start_ns = tz.epoch_ns_for(rel.zones, start, rel.time, Disambiguation::Compatible)?;
     let end_ns = tz.epoch_ns_for(rel.zones, end, rel.time, Disambiguation::Compatible)?;
@@ -385,7 +387,8 @@ pub fn total_relative(dur: Internal, dest: i128, rel: &Relative, unit: Unit) -> 
 }
 
 /// DifferencePlainDateTimeWithRounding.
-pub fn difference_plain_rounded(z: &Zones, from: (IsoDate, Time), to: (IsoDate, Time), largest: Unit, inc: i128, smallest: Unit, mode: Mode) -> R<Internal> {
+#[allow(clippy::too_many_arguments)]
+pub fn difference_plain_rounded(z: &Zones, cal: Calendar, from: (IsoDate, Time), to: (IsoDate, Time), largest: Unit, inc: i128, smallest: Unit, mode: Mode) -> R<Internal> {
     let ((d1, t1), (d2, t2)) = (from, to);
     if (d1, t1) == (d2, t2) {
         return Ok(Internal::default());
@@ -393,32 +396,32 @@ pub fn difference_plain_rounded(z: &Zones, from: (IsoDate, Time), to: (IsoDate, 
     if !datetime_within_limits(d1, t1) || !datetime_within_limits(d2, t2) {
         return Err("The date and time are outside of the supported range");
     }
-    let diff = difference_datetime(d1, t1, d2, t2, largest)?;
+    let diff = difference_datetime(cal, d1, t1, d2, t2, largest)?;
     if smallest == Unit::Nanosecond && inc == 1 {
         return Ok(diff);
     }
-    let rel = Relative::plain(z, d1, t1);
+    let rel = Relative::plain(z, cal, d1, t1);
     round_relative(diff, utc_epoch_ns(d2, t2), &rel, largest, inc, smallest, mode)
 }
 
 /// DifferencePlainDateTimeWithTotal.
-pub fn difference_plain_total(z: &Zones, d1: IsoDate, t1: Time, d2: IsoDate, t2: Time, unit: Unit) -> R<f64> {
+pub fn difference_plain_total(z: &Zones, cal: Calendar, d1: IsoDate, t1: Time, d2: IsoDate, t2: Time, unit: Unit) -> R<f64> {
     if (d1, t1) == (d2, t2) {
         return Ok(0.0);
     }
     if !datetime_within_limits(d1, t1) || !datetime_within_limits(d2, t2) {
         return Err("The date and time are outside of the supported range");
     }
-    let diff = difference_datetime(d1, t1, d2, t2, unit)?;
+    let diff = difference_datetime(cal, d1, t1, d2, t2, unit)?;
     if unit == Unit::Nanosecond {
         return Ok(diff.time as f64);
     }
-    let rel = Relative::plain(z, d1, t1);
+    let rel = Relative::plain(z, cal, d1, t1);
     total_relative(diff, utc_epoch_ns(d2, t2), &rel, unit)
 }
 
 /// DifferenceZonedDateTime.
-pub fn difference_zoned(z: &Zones, ns1: i128, ns2: i128, tz: TimeZone, largest: Unit) -> R<Internal> {
+pub fn difference_zoned(z: &Zones, cal: Calendar, ns1: i128, ns2: i128, tz: TimeZone, largest: Unit) -> R<Internal> {
     if ns1 == ns2 {
         return Ok(Internal::default());
     }
@@ -450,7 +453,7 @@ pub fn difference_zoned(z: &Zones, ns1: i128, ns2: i128, tz: TimeZone, largest: 
     if !success {
         return Err("The difference has no result");
     }
-    let date = date_until(start_date, intermediate, largest.larger(Unit::Day));
+    let date = cal.date_until(start_date, intermediate, largest.larger(Unit::Day))?;
     Ok(Internal { date, time })
 }
 
@@ -461,33 +464,33 @@ pub fn difference_instant(ns1: i128, ns2: i128, inc: i128, smallest: Unit, mode:
 
 /// DifferenceZonedDateTimeWithRounding.
 #[allow(clippy::too_many_arguments)]
-pub fn difference_zoned_rounded(z: &Zones, ns1: i128, ns2: i128, tz: TimeZone, largest: Unit, inc: i128, smallest: Unit, mode: Mode) -> R<Internal> {
+pub fn difference_zoned_rounded(z: &Zones, cal: Calendar, ns1: i128, ns2: i128, tz: TimeZone, largest: Unit, inc: i128, smallest: Unit, mode: Mode) -> R<Internal> {
     if !largest.is_date() {
         return difference_instant(ns1, ns2, inc, smallest, mode);
     }
-    let diff = difference_zoned(z, ns1, ns2, tz, largest)?;
+    let diff = difference_zoned(z, cal, ns1, ns2, tz, largest)?;
     if smallest == Unit::Nanosecond && inc == 1 {
         return Ok(diff);
     }
-    round_relative(diff, ns2, &Relative::zoned(z, ns1, tz), largest, inc, smallest, mode)
+    round_relative(diff, ns2, &Relative::zoned(z, cal, ns1, tz), largest, inc, smallest, mode)
 }
 
 /// DifferenceZonedDateTimeWithTotal.
-pub fn difference_zoned_total(z: &Zones, ns1: i128, ns2: i128, tz: TimeZone, unit: Unit) -> R<f64> {
+pub fn difference_zoned_total(z: &Zones, cal: Calendar, ns1: i128, ns2: i128, tz: TimeZone, unit: Unit) -> R<f64> {
     if !unit.is_date() {
         return Ok(total_time(ns2 - ns1, unit));
     }
-    let diff = difference_zoned(z, ns1, ns2, tz, unit)?;
-    total_relative(diff, ns2, &Relative::zoned(z, ns1, tz), unit)
+    let diff = difference_zoned(z, cal, ns1, ns2, tz, unit)?;
+    total_relative(diff, ns2, &Relative::zoned(z, cal, ns1, tz), unit)
 }
 
 /// AddZonedDateTime.
-pub fn add_zoned(z: &Zones, ns: i128, tz: TimeZone, dur: &Internal, reject: bool) -> R<i128> {
+pub fn add_zoned(z: &Zones, cal: Calendar, ns: i128, tz: TimeZone, dur: &Internal, reject: bool) -> R<i128> {
     let start = if dur.date.sign() == 0 {
         ns
     } else {
         let (date, time) = tz.datetime_for(z, ns);
-        let added = date_add(date, &dur.date, reject)?;
+        let added = cal.date_add(date, &dur.date, reject)?;
         if !datetime_within_limits(added, time) {
             return Err("The date and time are outside of the supported range");
         }

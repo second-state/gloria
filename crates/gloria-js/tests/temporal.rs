@@ -39,7 +39,7 @@ fn plain_types() {
     assert_eq!(eval("Temporal.PlainTime.from('23:59:59.9').round('second').toString()"), "00:00:00");
     assert_eq!(eval("Temporal.PlainDateTime.from('2020-02-29T12:00').with({ year: 2021 }).toString()"), "2021-02-28T12:00:00");
     assert_eq!(eval("Temporal.PlainYearMonth.from('2020-02').daysInMonth + Temporal.PlainMonthDay.from('--02-29').toString()"), "2902-29");
-    assert_eq!(eval("try { Temporal.PlainDate.from('2020-01-01[u-ca=hebrew]') } catch (e) { e instanceof RangeError }"), "true");
+    assert_eq!(eval("try { Temporal.PlainDate.from('2020-01-01[u-ca=martian]') } catch (e) { e instanceof RangeError }"), "true");
 }
 
 #[test]

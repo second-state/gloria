@@ -53,7 +53,7 @@ pub fn to_instant(vm: &mut Vm, item: Value) -> JsResult<i128> {
     let mut item = item;
     if item.is_object() {
         match tdata(vm, item) {
-            Some(TemporalData::Instant(ns)) | Some(TemporalData::Zoned(ns, _)) => return Ok(ns),
+            Some(TemporalData::Instant(ns)) | Some(TemporalData::Zoned(ns, _, _)) => return Ok(ns),
             _ => {}
         }
         item = vm.to_primitive(item, "string")?;
@@ -83,7 +83,7 @@ pub fn rounded_offset_string(offset_ns: i128) -> String {
 pub fn instant_string(z: &Zones, ns: i128, tz: Option<TimeZone>, digits: Digits) -> String {
     let zone = tz.unwrap_or(TimeZone::Utc);
     let (date, time) = zone.datetime_for(z, ns);
-    let text = datetime_string(date, time, digits, ShowCalendar::Never);
+    let text = datetime_string(date, time, digits, super::noniso::Calendar::Iso, ShowCalendar::Never);
     match tz {
         None => format!("{text}Z"),
         Some(tz) => format!("{text}{}", rounded_offset_string(tz.offset_ns(z, ns))),
@@ -223,7 +223,7 @@ fn to_json(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
 fn to_zoned_date_time_iso(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let ns = this_instant(vm, this)?;
     let tz = to_time_zone(vm, arg(args, 0))?;
-    Ok(create(vm, "TemporalZonedDateTimePrototype", TemporalData::Zoned(ns, tz)))
+    Ok(create(vm, "TemporalZonedDateTimePrototype", TemporalData::Zoned(ns, tz, super::noniso::Calendar::Iso)))
 }
 
 pub fn install(vm: &mut Vm, temporal: ObjId) {

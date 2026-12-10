@@ -4,6 +4,7 @@ use super::calendar::*;
 use super::diff::*;
 use super::duration::{negate, new_duration, to_duration};
 use super::fields::*;
+use super::noniso::Calendar;
 use super::options::*;
 use super::parse::{parse_iso, Format};
 use super::plain_date::{date_field, new_date, DATE_GETTERS};
@@ -18,58 +19,61 @@ use crate::value::*;
 const PROTO: &str = "TemporalPlainDateTimePrototype";
 
 /// CreateTemporalDateTime with the prototype of the realm.
-pub fn new_date_time(vm: &mut Vm, d: IsoDate, t: Time) -> JsResult<Value> {
+pub fn new_date_time(vm: &mut Vm, d: IsoDate, t: Time, cal: Calendar) -> JsResult<Value> {
     if !datetime_within_limits(d, t) {
         return vm.range_err("The date and time are outside of the supported range");
     }
-    Ok(create(vm, PROTO, TemporalData::DateTime(d, t)))
+    Ok(create(vm, PROTO, TemporalData::DateTime(d, t, cal)))
 }
 
-fn this_dt(vm: &mut Vm, this: Value) -> JsResult<(IsoDate, Time)> {
+fn this_dt(vm: &mut Vm, this: Value) -> JsResult<(IsoDate, Time, Calendar)> {
     match tdata(vm, this) {
-        Some(TemporalData::DateTime(d, t)) => Ok((d, t)),
+        Some(TemporalData::DateTime(d, t, c)) => Ok((d, t, c)),
         _ => vm.type_err("The receiver is not a Temporal.PlainDateTime"),
     }
 }
 
 /// ToTemporalDateTime. The function reads `overflow` from `options` at the correct step.
-pub fn to_date_time(vm: &mut Vm, item: Value, options: Value) -> JsResult<(IsoDate, Time)> {
+pub fn to_date_time(vm: &mut Vm, item: Value, options: Value) -> JsResult<(IsoDate, Time, Calendar)> {
     if item.is_object() {
         let dt = match tdata(vm, item) {
-            Some(TemporalData::DateTime(d, t)) => Some((d, t)),
-            Some(TemporalData::Zoned(ns, tz)) => Some(tz.datetime_for(&vm.zones, ns)),
-            Some(TemporalData::Date(d)) => Some((d, MIDNIGHT)),
+            Some(TemporalData::DateTime(d, t, c)) => Some((d, t, c)),
+            Some(TemporalData::Zoned(ns, tz, c)) => {
+                let (d, t) = tz.datetime_for(&vm.zones, ns);
+                Some((d, t, c))
+            }
+            Some(TemporalData::Date(d, c)) => Some((d, MIDNIGHT, c)),
             _ => None,
         };
-        if let Some((d, t)) = dt {
+        if let Some((d, t, c)) = dt {
             let opts = options_object(vm, options)?;
             overflow_reject(vm, opts)?;
             if !datetime_within_limits(d, t) {
                 return vm.range_err("The date and time are outside of the supported range");
             }
-            return Ok((d, t));
+            return Ok((d, t, c));
         }
-        calendar_of_bag(vm, item)?;
-        let f = prepare(vm, item, DATE_FIELDS | TIME_FIELDS, Some(0))?;
+        let cal = calendar_of_bag(vm, item)?;
+        let f = prepare(vm, cal, item, DATE_FIELDS | TIME_FIELDS, Some(0))?;
         let opts = options_object(vm, options)?;
         let reject = overflow_reject(vm, opts)?;
-        let (d, t) = datetime_from_fields(vm, &f, reject)?;
+        let (d, t) = datetime_from_fields(vm, cal, &f, reject)?;
         if !datetime_within_limits(d, t) {
             return vm.range_err("The date and time are outside of the supported range");
         }
-        return Ok((d, t));
+        return Ok((d, t, cal));
     }
     let Some(s) = item.as_str() else { return vm.type_err("A date and time must be a string or an object") };
     let s = vm.heap.str_to_rust(s);
     let Some(p) = parse_iso(&s, &[Format::DateTime]) else { return vm.range_err("The date and time text is not correct") };
-    canonicalize_calendar(vm, p.calendar.as_deref().unwrap_or("iso8601"))?;
+    let cal = calendar_of_text(vm, &p.calendar)?;
     let opts = options_object(vm, options)?;
     overflow_reject(vm, opts)?;
     let (d, t) = (IsoDate::new(p.year.unwrap_or(0), p.month, p.day), p.time.unwrap_or(MIDNIGHT));
     if !datetime_within_limits(d, t) {
         return vm.range_err("The date and time are outside of the supported range");
     }
-    Ok((d, t))
+    Ok((d, t, cal))
 }
 
 /// The options of `round` for a PlainDateTime and a ZonedDateTime: the increment, the mode, and the unit.
@@ -104,31 +108,31 @@ fn ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
             *slot = to_int_trunc(vm, arg(args, 3 + i))?;
         }
     }
-    calendar_argument(vm, arg(args, 9))?;
+    let cal = calendar_argument(vm, arg(args, 9))?;
     let date = rg(vm, regulate_date(y, m, d, true))?;
     let time = rg(vm, regulate_time(t, true))?;
     if !datetime_within_limits(date, time) {
         return vm.range_err("The date and time are outside of the supported range");
     }
-    create_nt(vm, nt, PROTO, TemporalData::DateTime(date, time))
+    create_nt(vm, nt, PROTO, TemporalData::DateTime(date, time, cal))
 }
 
 fn from(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    let (d, t) = to_date_time(vm, arg(args, 0), arg(args, 1))?;
-    new_date_time(vm, d, t)
+    let (d, t, cal) = to_date_time(vm, arg(args, 0), arg(args, 1))?;
+    new_date_time(vm, d, t, cal)
 }
 
 fn compare(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    let one = to_date_time(vm, arg(args, 0), Value::UNDEFINED)?;
-    let two = to_date_time(vm, arg(args, 1), Value::UNDEFINED)?;
-    Ok(Value::int(one.cmp(&two) as i32))
+    let (d1, t1, _) = to_date_time(vm, arg(args, 0), Value::UNDEFINED)?;
+    let (d2, t2, _) = to_date_time(vm, arg(args, 1), Value::UNDEFINED)?;
+    Ok(Value::int((d1, t1).cmp(&(d2, t2)) as i32))
 }
 
 // ---- The prototype ----
 
 fn date_getter<const I: usize>(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
-    let (d, _) = this_dt(vm, this)?;
-    Ok(date_field(vm, d, I))
+    let (d, _, cal) = this_dt(vm, this)?;
+    date_field(vm, cal, d, I)
 }
 
 fn time_getter<const I: usize>(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
@@ -136,32 +140,32 @@ fn time_getter<const I: usize>(vm: &mut Vm, this: Value, _args: &[Value]) -> JsR
 }
 
 fn with(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let (date, time) = this_dt(vm, this)?;
+    let (date, time, cal) = this_dt(vm, this)?;
     check_partial(vm, arg(args, 0))?;
-    let mut f = Fields::from_date(date);
+    let mut f = date_fields(vm, cal, date)?;
     f.set_time(time);
-    let partial = prepare(vm, arg(args, 0), DATE_FIELDS | TIME_FIELDS, None)?;
-    f.merge(&partial);
+    let partial = prepare(vm, cal, arg(args, 0), DATE_FIELDS | TIME_FIELDS, None)?;
+    f.merge(cal, &partial);
     let opts = options_object(vm, arg(args, 1))?;
     let reject = overflow_reject(vm, opts)?;
-    let (d, t) = datetime_from_fields(vm, &f, reject)?;
-    new_date_time(vm, d, t)
+    let (d, t) = datetime_from_fields(vm, cal, &f, reject)?;
+    new_date_time(vm, d, t, cal)
 }
 
 fn with_plain_time(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let (date, _) = this_dt(vm, this)?;
+    let (date, _, cal) = this_dt(vm, this)?;
     let time = to_time_or_midnight(vm, arg(args, 0))?;
-    new_date_time(vm, date, time)
+    new_date_time(vm, date, time, cal)
 }
 
 fn with_calendar(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let (date, time) = this_dt(vm, this)?;
-    to_calendar(vm, arg(args, 0))?;
-    new_date_time(vm, date, time)
+    let (date, time, _) = this_dt(vm, this)?;
+    let cal = to_calendar(vm, arg(args, 0))?;
+    new_date_time(vm, date, time, cal)
 }
 
 fn add_duration(vm: &mut Vm, this: Value, args: &[Value], subtract: bool) -> JsResult<Value> {
-    let (date, time) = this_dt(vm, this)?;
+    let (date, time, cal) = this_dt(vm, this)?;
     let mut d = to_duration(vm, arg(args, 0))?;
     if subtract {
         d = negate(&d);
@@ -171,8 +175,8 @@ fn add_duration(vm: &mut Vm, this: Value, args: &[Value], subtract: bool) -> JsR
     let internal = to_internal_24h(&d);
     let (days, t) = balance_time(time.to_ns() + internal.time);
     let dd = DateDuration { days, ..internal.date };
-    let r = rg(vm, date_add(date, &dd, reject))?;
-    new_date_time(vm, r, t)
+    let r = rg(vm, cal.date_add(date, &dd, reject))?;
+    new_date_time(vm, r, t, cal)
 }
 
 fn add(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
@@ -184,14 +188,17 @@ fn subtract(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn difference(vm: &mut Vm, this: Value, args: &[Value], since: bool) -> JsResult<Value> {
-    let (date, time) = this_dt(vm, this)?;
-    let (d2, t2) = to_date_time(vm, arg(args, 0), Value::UNDEFINED)?;
+    let (date, time, cal) = this_dt(vm, this)?;
+    let (d2, t2, other_cal) = to_date_time(vm, arg(args, 0), Value::UNDEFINED)?;
+    if cal != other_cal {
+        return vm.range_err("The two dates have different calendars");
+    }
     let opts = options_object(vm, arg(args, 1))?;
     let s = difference_settings(vm, since, opts, Group::DateTime, &[], Unit::Nanosecond, Unit::Day)?;
     if (date, time) == (d2, t2) {
         return new_duration(vm, [0.0; 10]);
     }
-    let internal = rg(vm, difference_plain_rounded(&vm.zones, (date, time), (d2, t2), s.largest, s.inc, s.smallest, s.mode))?;
+    let internal = rg(vm, difference_plain_rounded(&vm.zones, cal, (date, time), (d2, t2), s.largest, s.inc, s.smallest, s.mode))?;
     let mut d = rg(vm, from_internal(&internal, s.largest))?;
     if since {
         d = negate(&d);
@@ -208,10 +215,10 @@ fn since(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn round(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let (date, time) = this_dt(vm, this)?;
+    let (date, time, cal) = this_dt(vm, this)?;
     let (inc, mode, unit) = round_options(vm, arg(args, 0))?;
     let (d, t) = round_datetime(date, time, inc, unit, mode);
-    new_date_time(vm, d, t)
+    new_date_time(vm, d, t, cal)
 }
 
 fn equals(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
@@ -221,7 +228,7 @@ fn equals(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn to_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let (date, time) = this_dt(vm, this)?;
+    let (date, time, cal) = this_dt(vm, this)?;
     let opts = options_object(vm, arg(args, 0))?;
     let show = show_calendar(vm, opts)?;
     let (digits, mode, smallest) = read_to_string_options(vm, opts)?;
@@ -230,30 +237,30 @@ fn to_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if !datetime_within_limits(d, t) {
         return vm.range_err("The date and time are outside of the supported range");
     }
-    Ok(vm.str(&datetime_string(d, t, o.precision.digits, show)))
+    Ok(vm.str(&datetime_string(d, t, o.precision.digits, cal, show)))
 }
 
 fn to_json(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
-    let (date, time) = this_dt(vm, this)?;
-    Ok(vm.str(&datetime_string(date, time, Digits::Auto, ShowCalendar::Auto)))
+    let (date, time, cal) = this_dt(vm, this)?;
+    Ok(vm.str(&datetime_string(date, time, Digits::Auto, cal, ShowCalendar::Auto)))
 }
 
 fn to_zoned_date_time(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let (date, time) = this_dt(vm, this)?;
+    let (date, time, cal) = this_dt(vm, this)?;
     let tz = to_time_zone(vm, arg(args, 0))?;
     let opts = options_object(vm, arg(args, 1))?;
     let disambiguation = disambiguation(vm, opts)?;
     let ns = rg(vm, tz.epoch_ns_for(&vm.zones, date, time, disambiguation))?;
-    Ok(create(vm, "TemporalZonedDateTimePrototype", TemporalData::Zoned(ns, tz)))
+    Ok(create(vm, "TemporalZonedDateTimePrototype", TemporalData::Zoned(ns, tz, cal)))
 }
 
 fn to_plain_date(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
-    let (date, _) = this_dt(vm, this)?;
-    new_date(vm, date)
+    let (date, _, cal) = this_dt(vm, this)?;
+    new_date(vm, date, cal)
 }
 
 fn to_plain_time(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
-    let (_, time) = this_dt(vm, this)?;
+    let (_, time, _) = this_dt(vm, this)?;
     Ok(new_time(vm, time))
 }
 

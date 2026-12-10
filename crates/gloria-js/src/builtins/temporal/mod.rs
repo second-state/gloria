@@ -1,7 +1,8 @@
 //! Temporal: dates and times for JavaScript.
 //!
 //! Limits of this implementation:
-//! - The only calendar is `iso8601`. Another calendar identifier gives a RangeError.
+//! - The calendars are in `noniso.rs`. The Chinese and Dangi calendars have data for the years 1899 to 2100 and
+//!   1899 to 2050. A date outside of these years reports "not implemented".
 //! - The engine knows the time zones `UTC` and the fixed offsets (`+01:00`). The rules of a named time zone come
 //!   from the host (`clock.rs`). Without them a named time zone reports "not implemented". It never gives a wrong result.
 //! - `toLocaleString` gives the same text as `toString`.
@@ -15,11 +16,13 @@ macro_rules! fns {
     };
 }
 
+mod caldata;
 mod calendar;
 mod diff;
 mod duration;
 mod fields;
 mod instant;
+mod noniso;
 mod now;
 mod options;
 mod parse;
@@ -38,21 +41,22 @@ use crate::interp::{JsResult, Vm};
 use crate::value::*;
 
 use calendar::{IsoDate, Time};
+use noniso::Calendar;
 use timezone::TimeZone;
 
-/// The internal slots of a Temporal object. The calendar is always `iso8601`, thus it is not here.
+/// The internal slots of a Temporal object. A date is an ISO 8601 date. The calendar gives the fields of the date.
 #[derive(Clone, Copy)]
 pub enum TemporalData {
     /// Epoch nanoseconds.
     Instant(i128),
     /// Years, months, weeks, days, hours, minutes, seconds, milliseconds, microseconds, nanoseconds.
     Duration([f64; 10]),
-    Date(IsoDate),
+    Date(IsoDate, Calendar),
     Time(Time),
-    DateTime(IsoDate, Time),
-    YearMonth(IsoDate),
-    MonthDay(IsoDate),
-    Zoned(i128, TimeZone),
+    DateTime(IsoDate, Time, Calendar),
+    YearMonth(IsoDate, Calendar),
+    MonthDay(IsoDate, Calendar),
+    Zoned(i128, TimeZone, Calendar),
 }
 
 /// The result of a function that can give a RangeError. The text is the message.
@@ -61,6 +65,7 @@ type R<T> = Result<T, &'static str>;
 fn rg<T>(vm: &mut Vm, r: R<T>) -> JsResult<T> {
     match r {
         Ok(v) => Ok(v),
+        Err(noniso::NO_DATA) => vm.unsupported(noniso::NO_DATA),
         Err(m) => vm.range_err(m),
     }
 }

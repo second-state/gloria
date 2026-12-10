@@ -190,7 +190,7 @@ pub fn from_string(vm: &mut Vm, s: &str) -> JsResult<TimeZone> {
 
 /// ToTemporalTimeZoneIdentifier.
 pub fn to_time_zone(vm: &mut Vm, v: Value) -> JsResult<TimeZone> {
-    if let Some(TemporalData::Zoned(_, tz)) = tdata(vm, v) {
+    if let Some(TemporalData::Zoned(_, tz, _)) = tdata(vm, v) {
         return Ok(tz);
     }
     let Some(s) = v.as_str() else { return vm.type_err("A time zone must be a string or a Temporal.ZonedDateTime") };

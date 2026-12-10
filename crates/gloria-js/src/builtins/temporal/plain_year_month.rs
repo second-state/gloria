@@ -4,6 +4,7 @@ use super::calendar::*;
 use super::diff::*;
 use super::duration::{negate, new_duration, to_duration};
 use super::fields::*;
+use super::noniso::Calendar;
 use super::options::*;
 use super::parse::{parse_iso, Format};
 use super::plain_date::{date_difference, date_field, new_date};
@@ -16,50 +17,56 @@ use crate::value::*;
 const PROTO: &str = "TemporalPlainYearMonthPrototype";
 
 /// CreateTemporalYearMonth with the prototype of the realm.
-pub fn new_year_month(vm: &mut Vm, d: IsoDate) -> JsResult<Value> {
+pub fn new_year_month(vm: &mut Vm, d: IsoDate, cal: Calendar) -> JsResult<Value> {
     if !d.year_month_within_limits() {
         return vm.range_err("The year and month are outside of the supported range");
     }
-    Ok(create(vm, PROTO, TemporalData::YearMonth(d)))
+    Ok(create(vm, PROTO, TemporalData::YearMonth(d, cal)))
 }
 
-fn this_ym(vm: &mut Vm, this: Value) -> JsResult<IsoDate> {
+fn this_ym(vm: &mut Vm, this: Value) -> JsResult<(IsoDate, Calendar)> {
     match tdata(vm, this) {
-        Some(TemporalData::YearMonth(d)) => Ok(d),
+        Some(TemporalData::YearMonth(d, c)) => Ok((d, c)),
         _ => vm.type_err("The receiver is not a Temporal.PlainYearMonth"),
     }
 }
 
 /// The fields of a year and month: no day.
-fn ym_fields(d: IsoDate) -> Fields {
-    Fields { day: None, ..Fields::from_date(d) }
+fn ym_fields(vm: &mut Vm, cal: Calendar, d: IsoDate) -> JsResult<Fields> {
+    Ok(Fields { day: None, ..date_fields(vm, cal, d)? })
 }
 
 /// ToTemporalYearMonth.
-fn to_year_month(vm: &mut Vm, item: Value, options: Value) -> JsResult<IsoDate> {
+fn to_year_month(vm: &mut Vm, item: Value, options: Value) -> JsResult<(IsoDate, Calendar)> {
     if item.is_object() {
-        if let Some(TemporalData::YearMonth(d)) = tdata(vm, item) {
+        if let Some(TemporalData::YearMonth(d, c)) = tdata(vm, item) {
             let opts = options_object(vm, options)?;
             overflow_reject(vm, opts)?;
-            return Ok(d);
+            return Ok((d, c));
         }
-        calendar_of_bag(vm, item)?;
-        let f = prepare(vm, item, YEAR | MONTH | MONTH_CODE, Some(0))?;
+        let cal = calendar_of_bag(vm, item)?;
+        let f = prepare(vm, cal, item, YEAR | MONTH | MONTH_CODE, Some(0))?;
         let opts = options_object(vm, options)?;
         let reject = overflow_reject(vm, opts)?;
-        return year_month_from_fields(vm, &f, reject);
+        return Ok((year_month_from_fields(vm, cal, &f, reject)?, cal));
     }
     let Some(s) = item.as_str() else { return vm.type_err("A year and month must be a string or an object") };
     let s = vm.heap.str_to_rust(s);
     let Some(p) = parse_iso(&s, &[Format::YearMonth]) else { return vm.range_err("The year and month text is not correct") };
-    canonicalize_calendar(vm, p.calendar.as_deref().unwrap_or("iso8601"))?;
+    let cal = calendar_of_text(vm, &p.calendar)?;
+    if p.short && !cal.is_iso() {
+        return vm.range_err("A year and month text without a day must have the ISO 8601 calendar");
+    }
     let opts = options_object(vm, options)?;
     overflow_reject(vm, opts)?;
-    let d = IsoDate::new(p.year.unwrap_or(0), p.month, 1);
+    let mut d = IsoDate::new(p.year.unwrap_or(0), p.month, 1);
     if !d.year_month_within_limits() {
         return vm.range_err("The year and month are outside of the supported range");
     }
-    Ok(d)
+    if !cal.is_iso() {
+        d = first_of_month(vm, cal, IsoDate::new(d.year, d.month, p.day))?;
+    }
+    Ok((d, cal))
 }
 
 // ---- The constructor and its functions ----
@@ -71,48 +78,48 @@ fn ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     }
     let y = to_int_trunc(vm, arg(args, 0))?;
     let m = to_int_trunc(vm, arg(args, 1))?;
-    calendar_argument(vm, arg(args, 2))?;
+    let cal = calendar_argument(vm, arg(args, 2))?;
     let day = if arg(args, 3).is_undefined() { 1.0 } else { to_int_trunc(vm, arg(args, 3))? };
     let d = rg(vm, regulate_date(y, m, day, true))?;
     if !d.year_month_within_limits() {
         return vm.range_err("The year and month are outside of the supported range");
     }
-    create_nt(vm, nt, PROTO, TemporalData::YearMonth(d))
+    create_nt(vm, nt, PROTO, TemporalData::YearMonth(d, cal))
 }
 
 fn from(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    let d = to_year_month(vm, arg(args, 0), arg(args, 1))?;
-    new_year_month(vm, d)
+    let (d, cal) = to_year_month(vm, arg(args, 0), arg(args, 1))?;
+    new_year_month(vm, d, cal)
 }
 
 fn compare(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    let one = to_year_month(vm, arg(args, 0), Value::UNDEFINED)?;
-    let two = to_year_month(vm, arg(args, 1), Value::UNDEFINED)?;
+    let one = to_year_month(vm, arg(args, 0), Value::UNDEFINED)?.0;
+    let two = to_year_month(vm, arg(args, 1), Value::UNDEFINED)?.0;
     Ok(Value::int(one.cmp(&two) as i32))
 }
 
 // ---- The prototype ----
 
 fn getter<const I: usize>(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
-    let d = this_ym(vm, this)?;
-    Ok(date_field(vm, d, I))
+    let (d, cal) = this_ym(vm, this)?;
+    date_field(vm, cal, d, I)
 }
 
 fn with(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let d = this_ym(vm, this)?;
+    let (d, cal) = this_ym(vm, this)?;
     check_partial(vm, arg(args, 0))?;
-    let mut f = ym_fields(d);
-    let partial = prepare(vm, arg(args, 0), YEAR | MONTH | MONTH_CODE, None)?;
-    f.merge(&partial);
+    let mut f = ym_fields(vm, cal, d)?;
+    let partial = prepare(vm, cal, arg(args, 0), YEAR | MONTH | MONTH_CODE, None)?;
+    f.merge(cal, &partial);
     let opts = options_object(vm, arg(args, 1))?;
     let reject = overflow_reject(vm, opts)?;
-    let r = year_month_from_fields(vm, &f, reject)?;
-    new_year_month(vm, r)
+    let r = year_month_from_fields(vm, cal, &f, reject)?;
+    new_year_month(vm, r, cal)
 }
 
 /// The first day of the month as a date. A RangeError when that day is outside of the limits of a date.
-fn first_day(vm: &mut Vm, d: IsoDate) -> JsResult<IsoDate> {
-    let first = IsoDate::new(d.year, d.month, 1);
+fn first_day(vm: &mut Vm, cal: Calendar, d: IsoDate) -> JsResult<IsoDate> {
+    let first = first_of_month(vm, cal, d)?;
     if !first.within_limits() {
         return vm.range_err("The date is outside of the supported range");
     }
@@ -120,20 +127,21 @@ fn first_day(vm: &mut Vm, d: IsoDate) -> JsResult<IsoDate> {
 }
 
 fn add_duration(vm: &mut Vm, this: Value, args: &[Value], subtract: bool) -> JsResult<Value> {
-    let ym = this_ym(vm, this)?;
+    let (ym, cal) = this_ym(vm, this)?;
     let mut d = to_duration(vm, arg(args, 0))?;
     if subtract {
         d = negate(&d);
     }
     let opts = options_object(vm, arg(args, 1))?;
     let reject = overflow_reject(vm, opts)?;
-    let date = first_day(vm, ym)?;
+    let date = first_day(vm, cal, ym)?;
     let internal = to_internal(&d);
     if internal.date.weeks != 0 || internal.date.days != 0 || internal.time != 0 {
         return vm.range_err("Only years and months can be added to a year and month");
     }
-    let added = rg(vm, date_add(date, &internal.date, reject))?;
-    new_year_month(vm, IsoDate::new(added.year, added.month, 1))
+    let added = rg(vm, cal.date_add(date, &internal.date, reject))?;
+    let first = first_of_month(vm, cal, added)?;
+    new_year_month(vm, first, cal)
 }
 
 fn add(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
@@ -145,16 +153,19 @@ fn subtract(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn difference(vm: &mut Vm, this: Value, args: &[Value], since: bool) -> JsResult<Value> {
-    let ym = this_ym(vm, this)?;
-    let other = to_year_month(vm, arg(args, 0), Value::UNDEFINED)?;
+    let (ym, cal) = this_ym(vm, this)?;
+    let (other, other_cal) = to_year_month(vm, arg(args, 0), Value::UNDEFINED)?;
+    if cal != other_cal {
+        return vm.range_err("The two dates have different calendars");
+    }
     let opts = options_object(vm, arg(args, 1))?;
     let s = difference_settings(vm, since, opts, Group::Date, &[Unit::Week, Unit::Day], Unit::Month, Unit::Year)?;
     if ym == other {
         return new_duration(vm, [0.0; 10]);
     }
-    let this_date = first_day(vm, ym)?;
-    let other_date = first_day(vm, other)?;
-    let mut dur = date_difference(vm, this_date, other_date, &s, Unit::Month)?;
+    let this_date = first_day(vm, cal, ym)?;
+    let other_date = first_day(vm, cal, other)?;
+    let mut dur = date_difference(vm, cal, this_date, other_date, &s, Unit::Month)?;
     dur.date.weeks = 0;
     dur.date.days = 0;
     let mut d = rg(vm, from_internal(&dur, Unit::Day))?;
@@ -179,36 +190,37 @@ fn equals(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 /// TemporalYearMonthToString.
-fn ym_string(d: IsoDate, show: ShowCalendar) -> String {
+fn ym_string(d: IsoDate, cal: Calendar, show: ShowCalendar) -> String {
     let mut s = format!("{}-{:02}", pad_year(d.year), d.month);
-    if matches!(show, ShowCalendar::Always | ShowCalendar::Critical) {
+    // The reference day is necessary to find the month in a calendar other than ISO 8601.
+    if matches!(show, ShowCalendar::Always | ShowCalendar::Critical) || !cal.is_iso() {
         s.push_str(&format!("-{:02}", d.day));
     }
-    s + calendar_annotation(show)
+    s + &calendar_annotation(cal, show)
 }
 
 fn to_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let ym = this_ym(vm, this)?;
+    let (ym, cal) = this_ym(vm, this)?;
     let opts = options_object(vm, arg(args, 0))?;
     let show = show_calendar(vm, opts)?;
-    Ok(vm.str(&ym_string(ym, show)))
+    Ok(vm.str(&ym_string(ym, cal, show)))
 }
 
 fn to_json(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
-    let ym = this_ym(vm, this)?;
-    Ok(vm.str(&ym_string(ym, ShowCalendar::Auto)))
+    let (ym, cal) = this_ym(vm, this)?;
+    Ok(vm.str(&ym_string(ym, cal, ShowCalendar::Auto)))
 }
 
 fn to_plain_date(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let ym = this_ym(vm, this)?;
+    let (ym, cal) = this_ym(vm, this)?;
     if !arg(args, 0).is_object() {
         return vm.type_err("The argument must be an object");
     }
-    let mut f = ym_fields(ym);
-    let input = prepare(vm, arg(args, 0), DAY, Some(0))?;
-    f.merge(&input);
-    let d = date_from_fields(vm, &f, false)?;
-    new_date(vm, d)
+    let mut f = ym_fields(vm, cal, ym)?;
+    let input = prepare(vm, cal, arg(args, 0), DAY, Some(0))?;
+    f.merge(cal, &input);
+    let d = date_from_fields(vm, cal, &f, false)?;
+    new_date(vm, d, cal)
 }
 
 pub fn install(vm: &mut Vm, temporal: ObjId) {
