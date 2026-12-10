@@ -145,6 +145,27 @@ impl Realm {
         roots.extend(self.error_protos.iter().map(|o| Value::obj(*o)));
         roots.extend(self.intrinsics.values().map(|o| Value::obj(*o)));
         roots.extend([self.array_iter_next, self.array_values, self.thrower]);
+        // The well-known symbols. All realms have the same symbols.
+        roots.extend(
+            [
+                self.sym_iterator,
+                self.sym_has_instance,
+                self.sym_to_primitive,
+                self.sym_to_string_tag,
+                self.sym_species,
+                self.sym_is_concat_spreadable,
+                self.sym_unscopables,
+                self.sym_async_iterator,
+                self.sym_dispose,
+                self.sym_async_dispose,
+                self.sym_match,
+                self.sym_match_all,
+                self.sym_replace,
+                self.sym_search,
+                self.sym_split,
+            ]
+            .map(Value::sym),
+        );
     }
 }
 
@@ -184,6 +205,11 @@ pub struct Vm {
     /// One mark for each run of the interpreter that Rust code started (`run_nested`). The mark is the point
     /// in the order of allocation at which the run started. See docs/js-engine-design.md, section 2.
     gc_marks: Vec<GcMark>,
+    /// A script or the host asked for a collection (`request_gc`). A safepoint collects if the number of marks
+    /// is less than this value. A collection sets it to its number of marks. 0 means no request.
+    gc_request: usize,
+    /// The targets that a WeakRef gave to a script in the current job (KeepDuringJob). They are roots.
+    kept_alive: HashMap<u64, Value>,
     /// The `new.target` for native constructors. Read it at the very start.
     pub new_target: Value,
     /// The native closure that runs now. A native closure reads it at its start.
@@ -271,6 +297,8 @@ impl Vm {
             handlers: Vec::new(),
             native_depth: 0,
             gc_marks: Vec::new(),
+            gc_request: 0,
+            kept_alive: HashMap::new(),
             new_target: Value::UNDEFINED,
             callee: Value::UNDEFINED,
             jobs: std::collections::VecDeque::new(),
@@ -835,8 +863,34 @@ impl Vm {
 
     /// A safepoint of the interpreter: collect if the allocated amount is more than the threshold.
     pub(crate) fn maybe_gc(&mut self) {
-        if self.heap.gc_due() {
+        if self.heap.gc_due() || self.gc_request > self.gc_marks.len() {
             self.gc_with(&[]);
+        }
+    }
+
+    /// Ask for a collection. A native function cannot collect directly. The next safepoint of the interpreter
+    /// collects the young items. Then each outer run does the same at its next safepoint, and a full collection
+    /// runs when no native function is active.
+    pub fn request_gc(&mut self) {
+        self.gc_request = usize::MAX;
+    }
+
+    /// AddToKeptObjects: keep `v` alive until the current job ends.
+    pub(crate) fn keep_during_job(&mut self, v: Value) {
+        if v.is_object() || v.as_sym().is_some() {
+            self.kept_alive.insert(v.bits(), v);
+        }
+    }
+
+    /// ClearKeptObjects. The host calls this when no script runs.
+    pub fn clear_kept_objects(&mut self) {
+        self.kept_alive.clear();
+    }
+
+    /// After a collection: queue the cleanup job of each FinalizationRegistry that has a collected target.
+    fn queue_cleanup_jobs(&mut self) {
+        for registry in std::mem::take(&mut self.heap.finalize_ready) {
+            self.jobs.push_back(crate::builtins::promise::Job::Cleanup { registry });
         }
     }
 
@@ -853,15 +907,18 @@ impl Vm {
     /// Collect at a safepoint of the interpreter. If no native function runs, this is a full collection. If not,
     /// the collection frees only items that were allocated after the innermost run of the interpreter started.
     fn gc_with(&mut self, extra: &[Value]) -> usize {
-        if self.native_depth == 0 {
+        let freed = if self.native_depth == 0 {
             let roots = self.roots(extra);
             self.heap.collect(roots)
         } else if let Some(mark) = self.gc_marks.last().copied() {
             let roots = self.roots(extra);
             self.heap.collect_young(roots, mark)
         } else {
-            0
-        }
+            return 0;
+        };
+        self.gc_request = self.gc_request.min(self.gc_marks.len());
+        self.queue_cleanup_jobs();
+        freed
     }
 
     /// The current point in the order of allocation. A native function that has a long loop takes a mark before
@@ -878,6 +935,7 @@ impl Vm {
         if self.heap.gc_due_after(mark) {
             let roots = self.roots(held);
             self.heap.collect_young(roots, mark);
+            self.queue_cleanup_jobs();
         }
     }
 
@@ -900,6 +958,8 @@ impl Vm {
             }
         }
         self.realm.trace(&mut roots);
+        roots.extend(self.kept_alive.values().copied());
+        roots.extend(self.intl.symbols().map(Value::sym));
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
         for p in self.realms.iter().flatten() {
             p.realm.trace(&mut roots);
@@ -2238,7 +2298,7 @@ impl Vm {
         let mut name: Vec<u16> = prefix.encode_utf16().collect();
         match key {
             PropKey::Symbol(s) => {
-                if let Some(d) = self.heap.symbols[s.0 as usize].description.clone() {
+                if let Some(d) = self.heap.symbol(s).description.clone() {
                     name.push(b'[' as u16);
                     name.extend_from_slice(&d);
                     name.push(b']' as u16);
@@ -2325,7 +2385,7 @@ impl Vm {
     }
 
     fn private_name(&self, key: Value) -> String {
-        key.as_sym().and_then(|s| self.heap.symbols[s.0 as usize].description.clone()).map(|d| String::from_utf16_lossy(&d)).unwrap_or_default()
+        key.as_sym().and_then(|s| self.heap.symbol(s).description.clone()).map(|d| String::from_utf16_lossy(&d)).unwrap_or_default()
     }
 
     fn get_private(&mut self, obj: Value, key: Value) -> JsResult<Value> {

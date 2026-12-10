@@ -121,6 +121,8 @@ impl Engine {
         };
         let proto = compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(EngineError::Unsupported)?;
         self.vm.steps = 0;
+        // No script runs now. The targets that a WeakRef gave to the last script are not kept any more.
+        self.vm.clear_kept_objects();
         self.vm.fatal = None;
         match self.vm.run_program(proto) {
             Ok(v) => Ok(self.vm.to_rust_string(v).unwrap_or_else(|_| "<value>".into())),
@@ -178,6 +180,7 @@ impl Engine {
         };
         self.vm.steps = 0;
         self.vm.fatal = None;
+        self.vm.clear_kept_objects();
         let vm = &mut self.vm;
         let result = module::add_source_record(vm, name, &parsed, source).and_then(|m| {
             module::load_graph(vm, m)?;

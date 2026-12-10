@@ -174,3 +174,106 @@ fn a_full_collection_frees_all_garbage_after_the_native_function_returns() {
     e.gc();
     assert!(e.heap_size() <= before + 2, "{} > {}", e.heap_size(), before);
 }
+
+// ---- Weak references ----
+
+fn engine() -> Engine {
+    let mut e = Engine::new();
+    e.install_test_host();
+    e
+}
+
+fn eval(e: &mut Engine, src: &str) -> String {
+    e.eval_script(src).unwrap_or_else(|e| panic!("{src}: {e:?}"))
+}
+
+#[test]
+fn a_weak_ref_loses_its_target_after_the_job() {
+    let mut e = engine();
+    eval(&mut e, "var keep = { k: 1 }; var w1 = new WeakRef(keep); var w2 = (function () { return new WeakRef({ gone: 1 }); })();");
+    // The script is complete: the targets are not kept any more.
+    e.run_jobs().unwrap();
+    e.gc();
+    assert_eq!(eval(&mut e, "[w1.deref() === keep, w2.deref()].join()"), "true,");
+}
+
+#[test]
+fn a_weak_ref_keeps_its_target_during_the_job() {
+    let mut e = engine();
+    e.set_gc_stress(1);
+    // `$262.gc()` asks for a collection. The target was given to the script in this job, thus it stays.
+    let src = "function junk() { var a = []; for (var i = 0; i < 8; i++) a.push({}); }\n\
+               var w = (function () { return new WeakRef({ v: 'here' }); })(); $262.gc(); junk();\n\
+               var first = w.deref().v; $262.gc(); junk(); first + w.deref().v";
+    assert_eq!(eval(&mut e, src), "herehere");
+    e.run_jobs().unwrap();
+    e.gc();
+    assert_eq!(eval(&mut e, "String(w.deref())"), "undefined");
+}
+
+#[test]
+fn a_finalization_registry_calls_the_callback_in_a_job() {
+    let mut e = engine();
+    let src = "var log = []; var token = {};\n\
+               var fr = new FinalizationRegistry(function (held) { log.push(held); });\n\
+               var live = {};\n\
+               (function () { fr.register({}, 'a'); fr.register({}, 'b', token); fr.register(live, 'live'); fr.register({}, 'c', live); })();\n\
+               fr.unregister(token)";
+    assert_eq!(eval(&mut e, src), "true");
+    e.gc();
+    // The callback does not run in the collection. It runs in a job.
+    assert_eq!(eval(&mut e, "log.join()"), "");
+    e.run_jobs().unwrap();
+    assert_eq!(eval(&mut e, "log.sort().join()"), "a,c");
+    // A target that is live stays registered.
+    eval(&mut e, "live = null;");
+    e.gc();
+    e.run_jobs().unwrap();
+    assert_eq!(eval(&mut e, "log.sort().join()"), "a,c,live");
+}
+
+#[test]
+fn a_weak_map_is_an_ephemeron_table() {
+    let mut e = engine();
+    // The value of `k1` refers to `k2`, and the value of `k2` refers to `k1`. Only the map refers to them.
+    let src = "var wm = new WeakMap(); var ws = new WeakSet(); var probe;\n\
+               (function () { var k1 = {}, k2 = {}; wm.set(k1, { other: k2 }); wm.set(k2, { other: k1 }); probe = new WeakRef(k1); ws.add(k2); })();\n\
+               var key = {}; var seen; (function () { var v = { deep: {} }; wm.set(key, v); seen = new WeakRef(v.deep); })(); 0";
+    eval(&mut e, src);
+    e.run_jobs().unwrap();
+    e.gc();
+    assert_eq!(eval(&mut e, "[probe.deref(), typeof seen.deref(), wm.has(key)].join()"), ",object,true");
+}
+
+#[test]
+fn a_symbol_is_collected() {
+    let mut e = engine();
+    eval(&mut e, "var s = Symbol('keep'); var o = {}; o[Symbol('key')] = 1; var reg = Symbol.for('reg'); 0");
+    e.gc();
+    let before = e.heap_size();
+    // Each class evaluation makes one symbol for each private name.
+    eval(&mut e, "for (var i = 0; i < 1000; i++) { class C { #a = 1; #b = 2; static has(o) { return #a in o; } } Symbol('tmp' + i); } 0");
+    e.gc();
+    assert!(e.heap_size() <= before + 8, "{} > {}", e.heap_size(), before);
+    assert_eq!(eval(&mut e, "[s.description, Object.getOwnPropertySymbols(o)[0].description, Symbol.for('reg') === reg, Symbol.iterator.description].join()"), "keep,key,true,Symbol.iterator");
+}
+
+#[test]
+fn a_private_name_stays_while_an_object_has_the_element() {
+    let mut e = engine();
+    e.set_gc_stress(1);
+    // The class of `o` is not reachable. A new class must not get the symbol of `#x` again while `o` is live.
+    let src = "var o = (function () { class A { #x = 1; } return new A(); })();\n\
+               var hits = 0; for (var i = 0; i < 50; i++) { class B { #x = 2; static has(v) { return #x in v; } } if (B.has(o)) hits++; }\n\
+               hits";
+    assert_eq!(eval(&mut e, src), "0");
+}
+
+#[test]
+fn a_weak_ref_to_a_symbol_and_a_weak_map_with_a_symbol_key() {
+    let mut e = engine();
+    eval(&mut e, "var keep = Symbol('k'); var wm = new WeakMap(); wm.set(keep, 1); var w = (function () { var s = Symbol('gone'); wm.set(s, 2); return new WeakRef(s); })(); 0");
+    e.run_jobs().unwrap();
+    e.gc();
+    assert_eq!(eval(&mut e, "[String(w.deref()), wm.get(keep)].join()"), "undefined,1");
+}

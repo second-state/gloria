@@ -45,7 +45,29 @@ Reasons:
   A safepoint is a function call or a backward jump in the interpreter, the end of an interpreter run that
   Rust code started, or a call of `Vm::safepoint` in a native function.
 - Roots: the register stack, the call frames, the global object, the table of built-in objects.
-- The tables of symbols and property names are not collected now (see section 7).
+- The interned property names and the shapes are not collected now (see section 7).
+
+### Weak references and symbols
+
+- **WeakMap and WeakSet** are ephemeron tables. The mark phase does not trace their entries. After the work list
+  is empty, the value of each entry with a live key becomes live. This repeats until nothing changes.
+  Then the GC removes the entries with a dead key.
+- **WeakRef**: the GC does not trace the target. After the mark phase it sets a dead target to `undefined`.
+  The constructor and `deref` add the target to a list of roots (KeepDuringJob). The list is cleared after each
+  job, and when `Engine::eval_script`, `Engine::eval_module`, or `Engine::run_jobs` starts.
+- **FinalizationRegistry**: the GC does not trace the targets and the unregister tokens. After the mark phase it
+  moves the held value of each dead target to the cleanup list of the registry. The VM then queues one cleanup
+  job for the registry. The job calls the callback with each held value. A callback never runs in a collection.
+  The job ignores an error of the callback. `cleanupSome` is not installed.
+- The GC clears the WeakRef objects and the FinalizationRegistry cells with the same marks.
+- **Symbols** are in a heap area and are collected. The roots are the well-known symbols and the registered
+  symbols (`Symbol.for`). An object keeps the symbols that are its property keys (the mark phase looks at each
+  shape one time) and the private names of its private elements. A shape is not collected: a transition for a
+  dead symbol can stay in the shape tree. This is correct, because a new symbol with the same index gets a shape
+  that says the same as a new shape.
+- `$262.gc()` of the test host asks for a collection (`Vm::request_gc`), because a native function cannot collect.
+  The next safepoint of the interpreter collects the young items. A full collection follows when no native
+  function is active (between jobs, or at the next safepoint of the script). `Engine::gc` is a full collection.
 
 ### Collections while a native function runs
 
@@ -297,7 +319,7 @@ Not now. This section says what the design keeps ready for it.
 
 ## 7. Not done
 
-- Symbols and interned property names are not collected.
+- Interned property names and shapes are not collected. Each object with a dictionary shape adds one shape.
 - String concatenation copies the full string. There are no ropes.
 - Temporal: the Chinese and Dangi calendars outside of the years of their tables.
 - ArrayBuffer, typed arrays, DataView, and Atomics are implemented.

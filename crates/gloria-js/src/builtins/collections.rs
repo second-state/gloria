@@ -3,8 +3,6 @@
 //! Map, Set, WeakMap, and WeakSet use one table type, `MapData`. A Set stores `undefined` as the value.
 //!
 //! Known debts:
-//! - WeakRef and FinalizationRegistry hold their targets strongly. A cleanup callback never runs.
-//!   Reason: the engine has no job queue, and a WeakRef must keep its target until the current job ends.
 //! - `FinalizationRegistry.prototype.cleanupSome` (a proposal) is not installed.
 //! - A constructor does not get its fallback prototype from the realm of `new.target`.
 
@@ -271,16 +269,61 @@ pub struct CollIter {
 pub struct FinRegData {
     callback: Value,
     /// (target, held value, unregister token). The token is `Value::EMPTY` if there is none.
+    /// The GC does not trace the target and the token.
     cells: Vec<(Value, Value, Value)>,
+    /// The held values of the targets that the GC collected. The cleanup job calls the callback with each.
+    cleanup: std::collections::VecDeque<Value>,
+    /// A cleanup job for this registry is in the job queue.
+    job_queued: bool,
 }
 
 impl FinRegData {
     pub fn trace(&self, t: &mut Tracer) {
         t.mark(self.callback);
-        for (target, held, token) in &self.cells {
-            t.mark(*target);
+        for (_, held, _) in &self.cells {
             t.mark(*held);
-            t.mark(*token);
+        }
+        for held in &self.cleanup {
+            t.mark(*held);
+        }
+    }
+
+    /// The GC calls this after the mark phase. Move the held value of each cell whose target is not live to the
+    /// cleanup list. Return true if the registry needs a cleanup job.
+    pub fn sweep(&mut self, live: impl Fn(Value) -> bool) -> bool {
+        let cleanup = &mut self.cleanup;
+        self.cells.retain_mut(|(target, held, token)| {
+            if !live(*target) {
+                cleanup.push_back(*held);
+                return false;
+            }
+            // No script can give a dead token to `unregister`.
+            if !token.is_empty() && !live(*token) {
+                *token = Value::EMPTY;
+            }
+            true
+        });
+        if self.cleanup.is_empty() || self.job_queued {
+            return false;
+        }
+        self.job_queued = true;
+        true
+    }
+}
+
+/// The cleanup job of a FinalizationRegistry (CleanupFinalizationRegistry): call the callback with each held value
+/// of a collected target. An error of a callback has no receiver. The job ignores it and continues.
+pub fn run_cleanup_job(vm: &mut Vm, registry: ObjId) {
+    loop {
+        let ObjectKind::FinalizationRegistry(r) = &mut vm.heap.obj_mut(registry).kind else { return };
+        let callback = r.callback;
+        let Some(held) = r.cleanup.pop_front() else {
+            r.job_queued = false;
+            return;
+        };
+        let _ = vm.call(callback, Value::UNDEFINED, &[held]);
+        if vm.fatal.is_some() {
+            return;
         }
     }
 }
@@ -914,12 +957,19 @@ fn weak_ref_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         return vm.type_err("WeakRef: the target must be an object or a symbol that is not registered");
     }
     let proto = vm.realm.intrinsics["WeakRefPrototype"];
-    Ok(Value::obj(vm.create_from_ctor(nt, proto, ObjectKind::WeakRef(target))?))
+    let r = vm.create_from_ctor(nt, proto, ObjectKind::WeakRef(target))?;
+    vm.keep_during_job(target);
+    Ok(Value::obj(r))
 }
 
 fn weak_ref_deref(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     match this.as_obj().map(|o| &vm.heap.obj(o).kind) {
-        Some(ObjectKind::WeakRef(v)) => Ok(*v),
+        Some(ObjectKind::WeakRef(v)) => {
+            let v = *v;
+            // A target that a script saw stays until the current job ends.
+            vm.keep_during_job(v);
+            Ok(v)
+        }
         _ => vm.type_err("WeakRef.prototype.deref called on incompatible receiver"),
     }
 }
@@ -933,7 +983,7 @@ fn fin_reg_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     }
     let callback = callback(vm, arg(args, 0))?;
     let proto = vm.realm.intrinsics["FinalizationRegistryPrototype"];
-    let kind = ObjectKind::FinalizationRegistry(Box::new(FinRegData { callback, cells: Vec::new() }));
+    let kind = ObjectKind::FinalizationRegistry(Box::new(FinRegData { callback, cells: Vec::new(), cleanup: Default::default(), job_queued: false }));
     Ok(Value::obj(vm.create_from_ctor(nt, proto, kind)?))
 }
 
