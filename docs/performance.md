@@ -149,7 +149,7 @@ The times are the best run of a program before and after one change, in millisec
   the code (num-int 69 to 60, mixed-scheduler 272 to 239, prop-access 44 to 36). The form with a sound invariant
   (a `Cursor` type that checks each jump target, and a terminator at the end of the code) gave no gain.
   Thus the gain came from the code that the compiler made for one form of the loop, not from the check.
-  The engine has no `unsafe` code.
+  This work adds no `unsafe` code.
 - The same fetch with safe code (`get` with an exit, an index with `min`): no gain.
 - Registers as an array of 1024 values with a masked index (no bounds check, safe): no gain.
 - The fast loop as a function of its own: loops 3 % to 5 % faster, mixed-scheduler 8 % slower.
