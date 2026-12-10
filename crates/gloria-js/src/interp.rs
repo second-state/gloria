@@ -1131,6 +1131,10 @@ impl Vm {
                             }
                             Instr::Bin { op, dst, a, b } => match crate::ops::num_binary(op, r!(a), r!(b)) {
                                 Some(v) => r!(dst) = v,
+                                // One string is equal to itself.
+                                None if r!(a) == r!(b) && r!(a).is_string() && matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe) => {
+                                    r!(dst) = Value::bool(op == BinaryOp::StrictEq)
+                                }
                                 None => break,
                             },
                             Instr::Inc { dst, src } => match r!(src).as_num() {
@@ -1240,11 +1244,21 @@ impl Vm {
                                 }
                             }
                             Instr::GetIndexed { dst, obj, key } => {
-                                let (Some(id), Some(i)) = (r!(obj).as_obj(), r!(key).as_int()) else { break };
-                                let ObjectKind::Array(a) = &heap.obj(id).kind else { break };
-                                match a.elems.get(i as usize) {
-                                    Some(v) if i >= 0 && !v.is_empty() => r!(dst) = *v,
-                                    _ => break,
+                                let (o, Some(i)) = (r!(obj), r!(key).as_int()) else { break };
+                                if i < 0 {
+                                    break;
+                                }
+                                if let Some(id) = o.as_obj() {
+                                    let ObjectKind::Array(a) = &heap.obj(id).kind else { break };
+                                    match a.elems.get(i as usize) {
+                                        Some(v) if !v.is_empty() => r!(dst) = *v,
+                                        _ => break,
+                                    }
+                                } else {
+                                    match o.as_str().and_then(|s| heap.str_index(s, i as usize)) {
+                                        Some(v) => r!(dst) = v,
+                                        None => break,
+                                    }
                                 }
                             }
                             Instr::SetIndexed { obj, key, src } => {
@@ -1696,6 +1710,12 @@ impl Vm {
                                 }
                             }
                         }
+                        if let (Some(s), Some(i)) = (o.as_str(), k.as_int()) {
+                            if let Some(v) = usize::try_from(i).ok().and_then(|i| self.heap.str_index(s, i)) {
+                                reg!(dst) = v;
+                                continue;
+                            }
+                        }
                         if o.is_nullish() {
                             throw!(self.make_error(ErrorType::Type, "Cannot read properties of undefined or null"));
                         }
@@ -1843,8 +1863,16 @@ impl Vm {
                             }
                             Some((_, ObjectKind::Native { func, .. }, true)) => {
                                 let func = *func;
-                                let args = self.stack[abs..abs + argc].to_vec();
-                                reg!(dst) = tri!(self.call_native(func, this, &args, Value::UNDEFINED));
+                                // A copy of a small number of arguments needs no allocation.
+                                let mut few = [Value::UNDEFINED; 4];
+                                let r = if argc <= few.len() {
+                                    few[..argc].copy_from_slice(&self.stack[abs..abs + argc]);
+                                    self.call_native(func, this, &few[..argc], Value::UNDEFINED)
+                                } else {
+                                    let args = self.stack[abs..abs + argc].to_vec();
+                                    self.call_native(func, this, &args, Value::UNDEFINED)
+                                };
+                                reg!(dst) = tri!(r);
                             }
                             Some((_, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. } | ObjectKind::HtmlDda, _)) => {
                                 let args = self.stack[abs..abs + argc].to_vec();

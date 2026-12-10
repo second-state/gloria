@@ -141,6 +141,20 @@ impl<T> Arena<T> {
     }
 }
 
+const ASCII_BUF: usize = 40;
+
+/// The code units of a short ASCII string, in a buffer of the caller. The built-ins look up their property
+/// names with a Rust string many times: this needs no allocation.
+fn ascii_units<'a>(s: &str, buf: &'a mut [u16; ASCII_BUF]) -> Option<&'a [u16]> {
+    if s.len() > ASCII_BUF || !s.is_ascii() {
+        return None;
+    }
+    for (d, b) in buf.iter_mut().zip(s.bytes()) {
+        *d = b as u16;
+    }
+    Some(&buf[..s.len()])
+}
+
 pub struct JsString {
     /// The code units. Not set while the string is a rope.
     data: std::cell::OnceCell<Rc<[u16]>>,
@@ -434,6 +448,8 @@ pub struct Heap {
     /// The epoch of the inline caches. A cache entry that depends on more than the shape of the receiver records
     /// the epoch and is valid only in this epoch. See `ic.rs`. The value `IC_EPOCH_END` means "never valid".
     pub epoch: u32,
+    /// The strings of one ASCII character. They are the strings of atoms, thus the GC does not collect them.
+    char_strs: Vec<Value>,
 }
 
 impl Default for Heap {
@@ -462,8 +478,13 @@ impl Heap {
             realm_id: 0,
             has_html_dda: false,
             epoch: 1,
+            char_strs: Vec::new(),
         };
         heap.referrer = heap.atom("");
+        for c in 0..128 {
+            let a = heap.atom_u16(&[c]);
+            heap.char_strs.push(heap.atom_value(a));
+        }
         heap
     }
 
@@ -517,7 +538,17 @@ impl Heap {
         Value::str(self.alloc_str(data))
     }
     pub fn str_from_u16(&mut self, s: &[u16]) -> Value {
+        if let [c] = s {
+            if let Some(v) = self.char_strs.get(*c as usize) {
+                return *v;
+            }
+        }
         Value::str(self.alloc_str(Rc::from(s)))
+    }
+    /// The string of the one code unit at the index `i` of a string. `None` if the string has no such index.
+    pub(crate) fn str_index(&mut self, s: StrId, i: usize) -> Option<Value> {
+        let c = *self.str_data(s).get(i)?;
+        Some(self.str_from_u16(&[c]))
     }
     #[inline]
     pub fn str_data(&self, id: StrId) -> &Rc<[u16]> {
@@ -545,6 +576,10 @@ impl Heap {
         a
     }
     pub fn atom(&mut self, s: &str) -> Atom {
+        let mut buf = [0u16; ASCII_BUF];
+        if let Some(v) = ascii_units(s, &mut buf) {
+            return self.atom_u16(v);
+        }
         let v: Vec<u16> = s.encode_utf16().collect();
         self.atom_u16(&v)
     }
@@ -568,6 +603,10 @@ impl Heap {
         PropKey::Atom(self.atom_u16(s))
     }
     pub fn key_from_str(&mut self, s: &str) -> PropKey {
+        let mut buf = [0u16; ASCII_BUF];
+        if let Some(v) = ascii_units(s, &mut buf) {
+            return self.key_from_u16(v);
+        }
         let v: Vec<u16> = s.encode_utf16().collect();
         self.key_from_u16(&v)
     }
