@@ -107,6 +107,54 @@ pub struct Realm {
     pub sym_split: SymId,
 }
 
+impl Realm {
+    /// The built-in objects that have a field of their own, in a fixed order.
+    fn fields(&self) -> [ObjId; 14] {
+        [
+            self.global,
+            self.object_proto,
+            self.function_proto,
+            self.array_proto,
+            self.string_proto,
+            self.number_proto,
+            self.boolean_proto,
+            self.symbol_proto,
+            self.error_proto,
+            self.iterator_proto,
+            self.array_iter_proto,
+            self.string_iter_proto,
+            self.generator_proto,
+            self.generator_function_proto,
+        ]
+    }
+
+    /// The object in `other` that has the same role as `o` has in this realm.
+    fn same_intrinsic(&self, o: ObjId, other: &Realm) -> Option<ObjId> {
+        if let Some(i) = self.fields().iter().position(|x| *x == o) {
+            return Some(other.fields()[i]);
+        }
+        if let Some(i) = self.error_protos.iter().position(|x| *x == o) {
+            return Some(other.error_protos[i]);
+        }
+        let name = self.intrinsics.iter().find(|(_, x)| **x == o)?.0;
+        other.intrinsics.get(name).copied()
+    }
+
+    fn trace(&self, roots: &mut Vec<Value>) {
+        roots.extend(self.fields().iter().map(|o| Value::obj(*o)));
+        roots.extend(self.error_protos.iter().map(|o| Value::obj(*o)));
+        roots.extend(self.intrinsics.values().map(|o| Value::obj(*o)));
+        roots.extend([self.array_iter_next, self.array_values, self.thrower]);
+    }
+}
+
+/// The state of a realm that is not the current realm.
+pub(crate) struct ParkedRealm {
+    realm: Realm,
+    global_lex: HashMap<Atom, (Value, bool)>,
+    regexp_legacy: crate::builtins::regexp::LegacyStatics,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ErrorType {
     Error = 0,
@@ -120,7 +168,10 @@ pub enum ErrorType {
 
 pub struct Vm {
     pub heap: Heap,
+    /// The current realm. Its id is `heap.realm_id`.
     pub realm: Realm,
+    /// All realms, by id. The item of the current realm is `None`: its state is in `realm`, `global_lex`, and `regexp_legacy`.
+    pub(crate) realms: Vec<Option<ParkedRealm>>,
     pub names: Names,
     pub(crate) stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
@@ -173,10 +224,11 @@ impl Vm {
             cause: heap.atom("cause"),
             index: heap.atom("index"),
         };
-        let realm = crate::builtins::bootstrap(&mut heap);
+        let realm = crate::builtins::bootstrap(&mut heap, None);
         let mut vm = Vm {
             heap,
             realm,
+            realms: vec![None],
             names,
             stack: Vec::new(),
             frames: Vec::new(),
@@ -196,6 +248,111 @@ impl Vm {
         };
         crate::builtins::install(&mut vm);
         vm
+    }
+
+    // ---- Realms ----
+
+    /// Make `to` the current realm. Return the id of the realm that was current.
+    pub(crate) fn switch_realm(&mut self, to: u16) -> u16 {
+        let from = self.heap.realm_id;
+        if from != to {
+            let p = self.realms[to as usize].take().expect("the realm is parked");
+            let old = ParkedRealm {
+                realm: std::mem::replace(&mut self.realm, p.realm),
+                global_lex: std::mem::replace(&mut self.global_lex, p.global_lex),
+                regexp_legacy: std::mem::replace(&mut self.regexp_legacy, p.regexp_legacy),
+            };
+            self.realms[from as usize] = Some(old);
+            self.heap.realm_id = to;
+        }
+        from
+    }
+
+    /// Make a new realm with its own global object and built-in objects. The current realm does not change.
+    /// The well-known symbols, the symbol registry, the property names, and the shapes are the same in all realms.
+    pub fn create_realm(&mut self) -> JsResult<u16> {
+        if self.realms.len() >= u16::MAX as usize {
+            return self.range_err("Too many realms");
+        }
+        let id = self.realms.len() as u16;
+        let from = self.heap.realm_id;
+        self.heap.realm_id = id;
+        let realm = crate::builtins::bootstrap(&mut self.heap, Some(&self.realm));
+        self.heap.realm_id = from;
+        self.realms.push(Some(ParkedRealm { realm, global_lex: HashMap::new(), regexp_legacy: Default::default() }));
+        self.switch_realm(id);
+        // The install code runs JavaScript. A collection must not occur before the realm is complete.
+        self.native_depth += 1;
+        crate::builtins::install(self);
+        self.native_depth -= 1;
+        self.switch_realm(from);
+        Ok(id)
+    }
+
+    /// Read the state of a realm.
+    pub(crate) fn realm_ref(&self, id: u16) -> &Realm {
+        match &self.realms[id as usize] {
+            Some(p) => &p.realm,
+            None => &self.realm,
+        }
+    }
+
+    /// Run `f` with `id` as the current realm.
+    pub(crate) fn in_realm<T>(&mut self, id: u16, f: impl FnOnce(&mut Vm) -> T) -> T {
+        let from = self.switch_realm(id);
+        let r = f(self);
+        self.switch_realm(from);
+        r
+    }
+
+    /// GetFunctionRealm.
+    pub fn function_realm(&mut self, f: Value) -> JsResult<u16> {
+        let mut cur = f;
+        loop {
+            let Some(o) = cur.as_obj() else { return Ok(self.heap.realm_id) };
+            let ob = self.heap.obj(o);
+            match &ob.kind {
+                ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } => return Ok(ob.realm),
+                ObjectKind::Bound { target, .. } => cur = *target,
+                ObjectKind::Proxy { target, .. } => {
+                    if target.is_null() {
+                        return self.type_err("Cannot perform an operation on a revoked proxy");
+                    }
+                    cur = *target;
+                }
+                _ => return Ok(self.heap.realm_id),
+            }
+        }
+    }
+
+    /// The fallback prototype of GetPrototypeFromConstructor: the object in the realm of `new_target`
+    /// that has the role of `default` in the current realm.
+    pub(crate) fn default_proto_for(&mut self, new_target: Value, default: ObjId) -> JsResult<ObjId> {
+        if self.realms.len() == 1 {
+            return Ok(default);
+        }
+        let r = self.function_realm(new_target)?;
+        if r == self.heap.realm_id {
+            return Ok(default);
+        }
+        Ok(self.realm.same_intrinsic(default, self.realm_ref(r)).unwrap_or(default))
+    }
+
+    /// A function of another realm: change the current realm for the call.
+    #[cold]
+    fn call_cross(&mut self, realm: u16, f: Value, this: Value, args: &[Value]) -> JsResult<Value> {
+        let from = self.switch_realm(realm);
+        let r = self.call(f, this, args);
+        self.switch_realm(from);
+        r
+    }
+
+    #[cold]
+    fn construct_cross(&mut self, realm: u16, f: Value, args: &[Value], new_target: Value) -> JsResult<Value> {
+        let from = self.switch_realm(realm);
+        let r = self.construct(f, args, new_target);
+        self.switch_realm(from);
+        r
     }
 
     // ---- Errors ----
@@ -334,7 +491,11 @@ impl Vm {
     /// Call a JS function from Rust.
     pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult<Value> {
         let Some(o) = f.as_obj() else { return self.type_err("not a function") };
-        match &self.heap.obj(o).kind {
+        let ob = self.heap.obj(o);
+        if ob.realm != self.heap.realm_id && matches!(ob.kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. }) {
+            return self.call_cross(ob.realm, f, this, args);
+        }
+        match &ob.kind {
             ObjectKind::Closure(_) => {
                 let base = self.stack_top();
                 if self.stack.len() < base + args.len() {
@@ -367,13 +528,15 @@ impl Vm {
     /// Call a bytecode function without arguments. If no native function runs, the GC can run during the call.
     /// Thus the caller must not hold a value that is not a root.
     pub(crate) fn call_top(&mut self, f: ObjId) -> JsResult<Value> {
+        let from = self.switch_realm(self.heap.obj(f).realm);
         let base = self.stack_top();
-        self.push_frame(f, Value::UNDEFINED, Value::UNDEFINED, base, 0, 0, true, false)?;
-        if self.native_depth > 0 {
-            self.run_nested()
-        } else {
-            self.run()
-        }
+        let r = match self.push_frame(f, Value::UNDEFINED, Value::UNDEFINED, base, 0, 0, true, false) {
+            Ok(()) if self.native_depth > 0 => self.run_nested(),
+            Ok(()) => self.run(),
+            Err(e) => Err(e),
+        };
+        self.switch_realm(from);
+        r
     }
 
     fn run_nested(&mut self) -> JsResult<Value> {
@@ -393,7 +556,11 @@ impl Vm {
             return self.type_err("not a constructor");
         }
         let o = f.as_obj().unwrap();
-        match &self.heap.obj(o).kind {
+        let ob = self.heap.obj(o);
+        if ob.realm != self.heap.realm_id && matches!(ob.kind, ObjectKind::Closure(_) | ObjectKind::Native { .. }) {
+            return self.construct_cross(ob.realm, f, args, new_target);
+        }
+        match &ob.kind {
             ObjectKind::Closure(c) => {
                 let derived = c.proto.is_derived;
                 let this = if derived { Value::EMPTY } else { Value::obj(self.create_from_ctor(new_target, self.realm.object_proto, ObjectKind::Ordinary)?) };
@@ -426,8 +593,9 @@ impl Vm {
         let mut proto = default;
         if let Some(nt) = new_target.as_obj() {
             let p = self.get(nt, PropKey::Atom(self.names.prototype), new_target)?;
-            if let Some(p) = p.as_obj() {
-                proto = p;
+            match p.as_obj() {
+                Some(p) => proto = p,
+                None => proto = self.default_proto_for(new_target, default)?,
             }
         }
         Ok(self.heap.alloc_object(Value::obj(proto), kind))
@@ -533,29 +701,12 @@ impl Vm {
                 roots.push(Value::cell(*c));
             }
         }
-        let r = &self.realm;
-        for o in [
-            r.global,
-            r.object_proto,
-            r.function_proto,
-            r.array_proto,
-            r.string_proto,
-            r.number_proto,
-            r.boolean_proto,
-            r.symbol_proto,
-            r.error_proto,
-            r.iterator_proto,
-            r.array_iter_proto,
-            r.string_iter_proto,
-            r.generator_proto,
-            r.generator_function_proto,
-        ] {
-            roots.push(Value::obj(o));
-        }
-        roots.extend(r.error_protos.iter().map(|o| Value::obj(*o)));
-        roots.extend(r.intrinsics.values().map(|o| Value::obj(*o)));
-        roots.extend([r.array_iter_next, r.array_values, r.thrower]);
+        self.realm.trace(&mut roots);
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
+        for p in self.realms.iter().flatten() {
+            p.realm.trace(&mut roots);
+            roots.extend(p.global_lex.values().map(|(v, _)| *v));
+        }
         roots.extend(self.templates.values().copied());
         self.modules.trace(&mut roots);
         for j in &self.jobs {
@@ -646,7 +797,10 @@ impl Vm {
             is_construct: false,
             gen: Some(gen),
         });
+        // The generator object has the realm of its function.
+        let from = self.switch_realm(self.heap.obj(gen).realm);
         let r = self.run_nested();
+        self.switch_realm(from);
         let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
         if g.status == GenStatus::Running {
             g.status = GenStatus::Done;
@@ -1271,18 +1425,23 @@ impl Vm {
                         let abs = base + b as usize + 2;
                         let argc = argc as usize;
                         self.maybe_gc();
-                        match callee.as_obj().map(|o| (o, &self.heap.obj(o).kind)) {
-                            Some((o, ObjectKind::Closure(_))) => {
+                        // The fast paths are only for a function of the current realm. `call` changes the realm.
+                        let realm_id = self.heap.realm_id;
+                        match callee.as_obj().map(|o| {
+                            let ob = self.heap.obj(o);
+                            (o, &ob.kind, ob.realm == realm_id)
+                        }) {
+                            Some((o, ObjectKind::Closure(_), true)) => {
                                 self.frames[fi].pc = pc;
                                 tri!(self.push_frame(o, this, Value::UNDEFINED, abs, argc, base + dst as usize, false, false));
                                 continue 'outer;
                             }
-                            Some((_, ObjectKind::Native { func, .. })) => {
+                            Some((_, ObjectKind::Native { func, .. }, true)) => {
                                 let func = *func;
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call_native(func, this, &args, Value::UNDEFINED));
                             }
-                            Some((_, ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. })) => {
+                            Some((_, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. }, _)) => {
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call(callee, this, &args));
                             }
@@ -1302,7 +1461,8 @@ impl Vm {
                             throw!(self.make_error(ErrorType::Type, &format!("{what} is not a constructor")));
                         }
                         let o = callee.as_obj().unwrap();
-                        if let ObjectKind::Closure(c) = &self.heap.obj(o).kind {
+                        let ob = self.heap.obj(o);
+                        if let (ObjectKind::Closure(c), true) = (&ob.kind, ob.realm == self.heap.realm_id) {
                             let derived = c.proto.is_derived;
                             let this = if derived {
                                 Value::EMPTY

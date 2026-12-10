@@ -291,6 +291,7 @@ impl Vm {
             if let Some(p) = p.as_obj() {
                 return Ok(p);
             }
+            return self.default_proto_for(new_target, default);
         }
         Ok(default)
     }

@@ -34,7 +34,8 @@ pub(crate) fn arg(args: &[Value], i: usize) -> Value {
 }
 
 /// Create the basic objects: the prototypes, the global object, and the common symbols. `install` adds the functions and other items later.
-pub fn bootstrap(heap: &mut Heap) -> Realm {
+/// A second realm gets the well-known symbols of `shared`: all realms have the same symbols.
+pub fn bootstrap(heap: &mut Heap, shared: Option<&Realm>) -> Realm {
     let object_proto = heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
     let op = Value::obj(object_proto);
     fn noop(_: &mut Vm, _: Value, _: &[Value]) -> JsResult<Value> {
@@ -59,26 +60,29 @@ pub fn bootstrap(heap: &mut Heap) -> Realm {
     let generator_proto = heap.alloc_object(Value::obj(iterator_proto), ObjectKind::Ordinary);
     let generator_function_proto = heap.alloc_object(Value::obj(function_proto), ObjectKind::Ordinary);
     let global = heap.alloc_object(op, ObjectKind::Ordinary);
-    let mut sym = |name: &str| {
-        let d: Rc<[u16]> = format!("Symbol.{name}").encode_utf16().collect();
-        heap.new_symbol(Some(d))
+    let mut sym = |name: &str, old: fn(&Realm) -> SymId| match shared {
+        Some(r) => old(r),
+        None => {
+            let d: Rc<[u16]> = format!("Symbol.{name}").encode_utf16().collect();
+            heap.new_symbol(Some(d))
+        }
     };
     Realm {
-        sym_iterator: sym("iterator"),
-        sym_has_instance: sym("hasInstance"),
-        sym_to_primitive: sym("toPrimitive"),
-        sym_to_string_tag: sym("toStringTag"),
-        sym_species: sym("species"),
-        sym_is_concat_spreadable: sym("isConcatSpreadable"),
-        sym_unscopables: sym("unscopables"),
-        sym_async_iterator: sym("asyncIterator"),
-        sym_dispose: sym("dispose"),
-        sym_async_dispose: sym("asyncDispose"),
-        sym_match: sym("match"),
-        sym_match_all: sym("matchAll"),
-        sym_replace: sym("replace"),
-        sym_search: sym("search"),
-        sym_split: sym("split"),
+        sym_iterator: sym("iterator", |r| r.sym_iterator),
+        sym_has_instance: sym("hasInstance", |r| r.sym_has_instance),
+        sym_to_primitive: sym("toPrimitive", |r| r.sym_to_primitive),
+        sym_to_string_tag: sym("toStringTag", |r| r.sym_to_string_tag),
+        sym_species: sym("species", |r| r.sym_species),
+        sym_is_concat_spreadable: sym("isConcatSpreadable", |r| r.sym_is_concat_spreadable),
+        sym_unscopables: sym("unscopables", |r| r.sym_unscopables),
+        sym_async_iterator: sym("asyncIterator", |r| r.sym_async_iterator),
+        sym_dispose: sym("dispose", |r| r.sym_dispose),
+        sym_async_dispose: sym("asyncDispose", |r| r.sym_async_dispose),
+        sym_match: sym("match", |r| r.sym_match),
+        sym_match_all: sym("matchAll", |r| r.sym_match_all),
+        sym_replace: sym("replace", |r| r.sym_replace),
+        sym_search: sym("search", |r| r.sym_search),
+        sym_split: sym("split", |r| r.sym_split),
         global,
         object_proto,
         function_proto,
@@ -1104,15 +1108,18 @@ fn host_eval_script(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value
     vm.eval_source(&src, false)
 }
 
+/// `$262.createRealm()`: make a realm and return its `$262` object.
 fn host_create_realm(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    vm.unsupported("$262.createRealm")
+    let id = vm.create_realm()?;
+    Ok(vm.in_realm(id, install_test_host))
 }
 
 fn host_detach(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     arraybuffer::host_detach(vm, arg(args, 0))
 }
 
-pub fn install_test_host(vm: &mut Vm) {
+/// Install `print` and `$262` in the current realm. Return the `$262` object.
+pub fn install_test_host(vm: &mut Vm) -> Value {
     let g = vm.realm.global;
     vm.method(g, "print", 1, host_print);
     let h = vm.new_object();
@@ -1125,6 +1132,7 @@ pub fn install_test_host(vm: &mut Vm) {
     atomics::install_test_agent(vm, agent);
     vm.data(h, "agent", Value::obj(agent), WC);
     vm.data(g, "$262", Value::obj(h), WC);
+    Value::obj(h)
 }
 
 // ---- Install ----
