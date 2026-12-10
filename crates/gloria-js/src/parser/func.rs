@@ -199,7 +199,9 @@ impl<'a> Parser<'a> {
     /// A class. The current token is `class`. If `decl` is true, this is a class declaration: the name is necessary.
     pub(super) fn parse_class(&mut self, decl: bool) -> R<Rc<Class>> {
         self.enter()?;
-        let start = self.tok.start;
+        let decorators = std::mem::take(&mut self.pending_decorators);
+        // The source text of a class starts at its decorators.
+        let start = self.pending_decorators_start.take().unwrap_or(self.tok.start);
         self.next()?;
         // All code in a class is strict. This includes the name and `extends`.
         let old_strict = std::mem::replace(&mut self.f.strict, true);
@@ -234,8 +236,96 @@ impl<'a> Parser<'a> {
             super_class,
             constructor,
             members,
+            decorators,
             span: (start, self.prev_end),
         }))
+    }
+
+    /// A list of decorators. The current token is `@`.
+    pub(super) fn parse_decorators(&mut self) -> R<Vec<Expr>> {
+        let mut list = Vec::new();
+        while self.eat(Tk::At)? {
+            list.push(self.parse_decorator()?);
+        }
+        Ok(list)
+    }
+
+    /// The decorators before a class. The current token is `@`. After the list, the current token is `class`.
+    pub(super) fn parse_class_decorators(&mut self) -> R<()> {
+        self.pending_decorators_start = Some(self.tok.start);
+        self.pending_decorators = self.parse_decorators()?;
+        if !self.is_kw(Kw::Class) {
+            return self.err(self.tok.start, "a class must follow the decorators");
+        }
+        Ok(())
+    }
+
+    /// One decorator, after `@`: `(expression)`, or a name with `.name` and `.#name` parts and then, optionally,
+    /// one list of arguments.
+    fn parse_decorator(&mut self) -> R<Expr> {
+        if self.eat(Tk::LParen)? {
+            let old_in = std::mem::replace(&mut self.allow_in, true);
+            let e = self.parse_expression(None)?;
+            self.allow_in = old_in;
+            self.expect(Tk::RParen)?;
+            return Ok(e);
+        }
+        if self.tok.kind != Tk::Ident {
+            return self.unexpected();
+        }
+        let start = self.tok.start;
+        let name = self.take()?.name();
+        self.check_ident(&name, start, false)?;
+        self.note_ident_ref(&name, start)?;
+        let mut e = Expr::Ident(name);
+        while self.eat(Tk::Dot)? {
+            let prop = match self.tok.kind {
+                Tk::Ident => MemberProp::Name(self.take()?.name()),
+                Tk::Private => {
+                    let name = self.tok.name();
+                    self.use_private(&name, self.tok.start)?;
+                    self.next()?;
+                    MemberProp::Private(name)
+                }
+                _ => return self.unexpected(),
+            };
+            e = Expr::Member { object: Box::new(e), prop, optional: false };
+        }
+        if self.is(Tk::LParen) {
+            let args = self.parse_args()?;
+            if matches!(&e, Expr::Ident(n) if &**n == "eval") {
+                self.f.has_direct_eval = true;
+            }
+            e = Expr::Call { callee: Box::new(e), args, optional: false };
+        }
+        Ok(e)
+    }
+
+    /// The getter or the setter of `accessor x`: it reads or writes the private field `storage` of `this`.
+    fn accessor_function(&self, storage: &Name, is_getter: bool, span: (u32, u32)) -> Rc<Function> {
+        let field = Expr::Member { object: Box::new(Expr::This), prop: MemberProp::Private(storage.clone()), optional: false };
+        let value: Name = "v".into();
+        let (params, body) = if is_getter {
+            (Vec::new(), vec![Stmt::Return(Some(field))])
+        } else {
+            let assign = Expr::Assign { op: None, target: Box::new(Pattern::Expr(Box::new(field))), value: Box::new(Expr::Ident(value.clone())) };
+            (vec![Param { target: Pattern::Ident(value), default: None }], vec![Stmt::Expr(assign)])
+        };
+        Rc::new(Function {
+            name: None,
+            kind: if is_getter { FunctionKind::Getter } else { FunctionKind::Setter },
+            is_async: false,
+            is_generator: false,
+            params,
+            rest: None,
+            body,
+            strict: true,
+            simple_params: true,
+            has_direct_eval: false,
+            uses_arguments: false,
+            uses_this: true,
+            span,
+        })
     }
 
     fn parse_class_member(
@@ -244,9 +334,8 @@ impl<'a> Parser<'a> {
         constructor: &mut Option<Rc<Function>>,
         members: &mut Vec<ClassMember>,
     ) -> R<()> {
-        if self.is(Tk::At) {
-            return self.unsupported("decorators");
-        }
+        let decorators_pos = self.tok.start;
+        let decorators = if self.is(Tk::At) { self.parse_decorators()? } else { Vec::new() };
         let mut is_static = false;
         if self.is_kw(Kw::Static) {
             let pk = self.peek();
@@ -257,11 +346,15 @@ impl<'a> Parser<'a> {
                 self.next()?;
                 is_static = true;
                 if self.is(Tk::LBrace) {
+                    if !decorators.is_empty() {
+                        return self.err(decorators_pos, "a static block must not have decorators");
+                    }
                     let func = self.parse_static_block()?;
                     members.push(ClassMember {
                         key: PropName::Num(0.0),
                         is_static: true,
                         kind: ClassMemberKind::StaticBlock(func),
+                        decorators,
                     });
                     return Ok(());
                 }
@@ -290,10 +383,13 @@ impl<'a> Parser<'a> {
             accessor = Some(self.is_kw(Kw::Get));
             self.next()?;
         }
+        // `accessor x`: an auto-accessor.
+        let mut auto_accessor = false;
         if !is_async && !is_gen && accessor.is_none() && self.is_kw(Kw::Accessor) {
             let pk = self.peek();
             if !pk.nl_before && prop_key_start(&pk, true) {
-                return self.unsupported("accessor fields in a class");
+                self.next()?;
+                auto_accessor = true;
             }
         }
         let key_pos = self.tok.start;
@@ -306,6 +402,9 @@ impl<'a> Parser<'a> {
         let static_bit = if is_static { PRIV_STATIC } else { 0 };
 
         if self.is(Tk::LParen) {
+            if auto_accessor {
+                return self.unexpected();
+            }
             if is_static && named("prototype") {
                 return self.err(
                     key_pos,
@@ -322,6 +421,9 @@ impl<'a> Parser<'a> {
                 }
                 if constructor.is_some() {
                     return self.err(key_pos, "a class can have only one constructor");
+                }
+                if !decorators.is_empty() {
+                    return self.err(decorators_pos, "a constructor must not have decorators");
                 }
                 let kind = if derived {
                     FunctionKind::DerivedConstructor
@@ -349,6 +451,7 @@ impl<'a> Parser<'a> {
                 key,
                 is_static,
                 kind,
+                decorators,
             });
             return Ok(());
         }
@@ -369,10 +472,21 @@ impl<'a> Parser<'a> {
             None
         };
         self.semicolon()?;
+        let kind = if auto_accessor {
+            // A private name with a space cannot occur in source text. The position makes it different for each accessor.
+            let storage: Name = format!("accessor {key_pos}").into();
+            let span = (start, self.prev_end);
+            let getter = self.accessor_function(&storage, true, span);
+            let setter = self.accessor_function(&storage, false, span);
+            ClassMemberKind::Accessor { storage, init, getter, setter }
+        } else {
+            ClassMemberKind::Field(init)
+        };
         members.push(ClassMember {
             key,
             is_static,
-            kind: ClassMemberKind::Field(init),
+            kind,
+            decorators,
         });
         Ok(())
     }

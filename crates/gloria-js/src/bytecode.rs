@@ -192,6 +192,8 @@ pub enum Instr {
     ClassSetup { ctor: Reg, parent: Reg, proto: Reg },
     /// Record the field initializer function `func` on the constructor `ctor`.
     SetFields { ctor: Reg, func: Reg },
+    /// Call the decorators of a class definition. See `builtins::decorators::apply`.
+    ApplyDecorators { elements: Reg, class: Reg, class_decorators: Reg },
     /// Run the field initializers of the current constructor on `this_reg`.
     InitFields { this_reg: Reg },
     /// `unmapped` is true for a strict function and for a function with parameters that are not simple.

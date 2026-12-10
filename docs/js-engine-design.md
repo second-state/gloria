@@ -142,6 +142,16 @@ Cost: the compiler must allocate registers, and the instructions are wider.
   `UsingAdd` adds the value and its dispose method. The compiler treats the scope as a `try` with a finalizer:
   each exit runs `DisposeStep`. `DisposeStep` calls the methods, last first, and makes a `SuppressedError` from a second error.
   It stops when a method needs an await. The await is bytecode, then `DisposeStep` runs again.
+- Source text from a JavaScript string (`eval`, the Function constructor) can contain a lone surrogate. A Rust string
+  cannot hold it. The conversion puts `U+FFFD` there and records the position and the code unit
+  (`lexer::source_from_utf16`). The lexer puts the code unit back in a string literal, a template, and a regular
+  expression literal. Source text from the host has no record, thus the usual path does no more work.
+- Auto-accessors (`accessor x = 1`): the parser makes a getter and a setter that read and write a private field.
+  No source text can contain the name of this field. The compiler evaluates the key one time.
+- Decorators: the parser reads all forms. The compiler evaluates the decorators of the class before the class, and
+  the decorators of an element before its key. `ApplyDecorators` runs after the elements are defined and before the
+  name of the class is initialized. It calls each decorator with the value and a context object, in the order of the
+  proposal (`builtins/decorators.rs`). Section 7 lists the part that is not done.
 - Modules: all top-level bindings of a module are in boxes. The body of a module is a function. It gets the boxes as upvalues.
   An import of a name is an upvalue that points at the box of the module that declares the name. Thus an import is a live binding.
   A module namespace object holds the box of each export.
@@ -199,6 +209,9 @@ Not now. This section says what the design keeps ready for it.
   SharedArrayBuffer. The bytes and the waiter list of the buffer are behind a mutex (`builtins/shared.rs`).
   `Atomics.wait` puts the thread to sleep. `Engine::run_jobs` settles the promises of `Atomics.waitAsync`, and
   `Engine::wait_for_event` sleeps until there is one to settle. Only the test host can start an agent (`builtins/agent.rs`).
+- Decorators: a decorator that returns a replacement, and the properties `access` and `addInitializer` of the
+  context object. Each of them stops the script with `Unsupported`. Test262 has only syntax tests for decorators.
+- `Function.prototype.toString` shows `U+FFFD` for a lone surrogate in the source text of `eval` code.
 - Direct `eval`: the parameters with default values do not have a scope of their own. Only the SyntaxError for a `var` with the name of a parameter is implemented.
 
 ### Differences from this design on 2026-12-10

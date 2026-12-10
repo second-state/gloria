@@ -1832,6 +1832,10 @@ impl Vm {
                             cl.fields = f;
                         }
                     }
+                    Instr::ApplyDecorators { elements, class, class_decorators } => {
+                        let (e, c, d) = (reg!(elements), reg!(class), reg!(class_decorators));
+                        tri!(crate::builtins::decorators::apply(self, e, c, d));
+                    }
                     Instr::InitFields { this_reg } => {
                         let this = reg!(this_reg);
                         let fields = match self.frames[fi].func.map(|f| &self.heap.obj(f).kind) {
@@ -2210,16 +2214,26 @@ impl Vm {
     fn init_fields(&mut self, this: Value, fields: Value) -> JsResult<()> {
         let list = self.array_elems(fields);
         let Some(o) = this.as_obj() else { return Ok(()) };
+        let mut name_key = None;
         for pair in list.chunks(3) {
             let kind = pair[0].as_int().unwrap_or(0);
             // The flag 8: the value is an anonymous function that gets the name of the key.
             let (kind, late_name) = (kind & 7, kind & 8 != 0);
+            if kind == 5 {
+                // The value of the next field is an anonymous function that gets the name of this key (an accessor).
+                name_key = Some(pair[1]);
+                continue;
+            }
             if kind >= 2 {
                 self.define_private(this, pair[1], pair[2], (kind - 1) as u8)?;
                 continue;
             }
             let v = if pair[2].is_undefined() { Value::UNDEFINED } else { self.call(pair[2], this, &[])? };
             if kind == 1 {
+                if let Some(k) = name_key.take() {
+                    let k = self.to_key(k)?;
+                    self.set_function_name(v, k, "")?;
+                }
                 self.define_private(this, pair[1], v, 0)?;
                 continue;
             }

@@ -3499,14 +3499,77 @@ impl<'h> Compiler<'h> {
     // ---- Classes ----
 
     fn class(&mut self, c: &Class, dst: Reg, hint: Option<&str>) -> R<()> {
+        // The decorators of the class are not in the class. They are evaluated first, with the mode of the code around.
+        let m = self.mark();
+        let class_decorators = if c.decorators.is_empty() { None } else { Some(self.decorator_list(&c.decorators)?) };
         let saved_strict = self.fs().strict;
         self.fs().strict = true;
-        let r = self.class_inner(c, dst, hint);
+        let r = self.class_inner(c, dst, hint, class_decorators);
         self.fs().strict = saved_strict;
+        self.release(m);
         r
     }
 
-    fn class_inner(&mut self, c: &Class, dst: Reg, hint: Option<&str>) -> R<()> {
+    /// Evaluate the decorators in order into a new array. Return the register of the array.
+    fn decorator_list(&mut self, decorators: &[Expr]) -> R<Reg> {
+        let arr = self.alloc()?;
+        self.emit(Instr::NewArray { dst: arr });
+        for d in decorators {
+            let m = self.mark();
+            let t = self.alloc()?;
+            self.expr(d, t)?;
+            self.emit(Instr::ArrayPush { arr, src: t });
+            self.release(m);
+        }
+        Ok(arr)
+    }
+
+    /// Complete the record of a decorated element (see `builtins::decorators::apply`) and add it to `elements`.
+    /// `record` holds the decorators. `name` is the key of a public element. `values` are the functions of the element.
+    fn decorator_record(&mut self, elements: Reg, record: Reg, m: &ClassMember, name: Option<Reg>, values: [Option<Reg>; 2]) -> R<()> {
+        use crate::builtins::decorators::{PRIVATE, STATIC};
+        let mk = self.mark();
+        let t = self.alloc()?;
+        let kind = match &m.kind {
+            ClassMemberKind::Method(_) => 0,
+            ClassMemberKind::Getter(_) => 1,
+            ClassMemberKind::Setter(_) => 2,
+            ClassMemberKind::Field(_) => 3,
+            ClassMemberKind::Accessor { .. } => 4,
+            ClassMemberKind::StaticBlock(_) => return Err("internal error: a static block has no decorators".into()),
+        };
+        let private = if matches!(m.key, PropName::Private(_)) { PRIVATE } else { 0 };
+        self.emit(Instr::LoadInt { dst: t, v: kind | if m.is_static { STATIC } else { 0 } | private });
+        self.emit(Instr::ArrayPush { arr: record, src: t });
+        match (&m.key, name) {
+            // The name of a private element is its description.
+            (PropName::Private(n), _) => {
+                let atom = self.atom(&format!("#{n}"));
+                self.emit(Instr::LoadStr { dst: t, atom });
+                self.emit(Instr::ArrayPush { arr: record, src: t });
+            }
+            (_, Some(k)) => {
+                self.emit(Instr::ArrayPush { arr: record, src: k });
+            }
+            _ => return Err("internal error: a decorated element has no key".into()),
+        }
+        for v in values {
+            match v {
+                Some(v) => {
+                    self.emit(Instr::ArrayPush { arr: record, src: v });
+                }
+                None => {
+                    self.emit(Instr::LoadUndef { dst: t });
+                    self.emit(Instr::ArrayPush { arr: record, src: t });
+                }
+            }
+        }
+        self.emit(Instr::ArrayPush { arr: elements, src: record });
+        self.release(mk);
+        Ok(())
+    }
+
+    fn class_inner(&mut self, c: &Class, dst: Reg, hint: Option<&str>, class_decorators: Option<Reg>) -> R<()> {
         self.push_scope();
         if let Some(n) = &c.name {
             self.declare_init(n, LKind::Const, true)?;
@@ -3520,7 +3583,21 @@ impl<'h> Compiler<'h> {
                     private_names.push(v);
                 }
             }
+            if let ClassMemberKind::Accessor { storage, .. } = &m.kind {
+                private_names.push(scope::private_var(storage));
+            }
         }
+        // The records of the decorated elements. The functions of decorated private methods stay in registers
+        // until the record is made: the index of the member, the kind, the register.
+        let decorated = class_decorators.is_some() || c.members.iter().any(|m| !m.decorators.is_empty());
+        let elements = if decorated {
+            let a = self.alloc()?;
+            self.emit(Instr::NewArray { dst: a });
+            Some(a)
+        } else {
+            None
+        };
+        let mut kept: Vec<(usize, u8, Reg)> = Vec::new();
         for v in &private_names {
             self.declare_init(v, LKind::Const, true)?;
             let mk = self.mark();
@@ -3579,18 +3656,36 @@ impl<'h> Compiler<'h> {
         // Static fields and static blocks: the register of the key (`None` for a block), the index of the function,
         // "the value gets the name of the key at run time", and "the key is a private name".
         let mut statics: Vec<(Option<Reg>, Option<u32>, bool, bool)> = Vec::new();
+        // For the static field of an accessor (the index in `statics`): the register of the key that gives its
+        // name to an anonymous function.
+        let mut static_names: Vec<(usize, Option<Reg>)> = Vec::new();
         // The entries of the field list are triples: kind, key, value.
         // Kinds: 0 public field, 1 private field, 2 private method, 3 private getter, 4 private setter.
         // Private methods come first: an instance gets them before any field initializer runs.
-        for m in &c.members {
-            let (ClassMemberKind::Method(f) | ClassMemberKind::Getter(f) | ClassMemberKind::Setter(f)) = &m.kind else { continue };
+        let mut private_fns: Vec<(usize, &ClassMember, &Rc<Function>, u8)> = Vec::new();
+        for (i, m) in c.members.iter().enumerate() {
             if !matches!(m.key, PropName::Private(_)) {
                 continue;
             }
-            let kind: u8 = match &m.kind {
-                ClassMemberKind::Method(_) => 1,
-                ClassMemberKind::Getter(_) => 2,
-                _ => 3,
+            match &m.kind {
+                ClassMemberKind::Method(f) => private_fns.push((i, m, f, 1)),
+                ClassMemberKind::Getter(f) => private_fns.push((i, m, f, 2)),
+                ClassMemberKind::Setter(f) => private_fns.push((i, m, f, 3)),
+                // A private accessor is a private getter and a private setter.
+                ClassMemberKind::Accessor { getter, setter, .. } => {
+                    private_fns.push((i, m, getter, 2));
+                    private_fns.push((i, m, setter, 3));
+                }
+                _ => {}
+            }
+        }
+        for (i, m, f, kind) in private_fns {
+            let keep = if m.decorators.is_empty() {
+                None
+            } else {
+                let r = self.alloc()?;
+                kept.push((i, kind, r));
+                Some(r)
             };
             let mk = self.mark();
             let k = self.prop_key_reg(&m.key)?;
@@ -3606,6 +3701,9 @@ impl<'h> Compiler<'h> {
             self.emit(Instr::SetHome { func: fr, home: if m.is_static { ctor } else { proto } });
             if m.is_static {
                 self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: fr, kind });
+                if let Some(r) = keep {
+                    self.emit(Instr::Move { dst: r, src: fr });
+                }
                 self.release(mk);
             } else {
                 self.release(mk);
@@ -3628,13 +3726,27 @@ impl<'h> Compiler<'h> {
                 self.emit(Instr::Closure { dst: t, idx });
                 self.emit(Instr::SetHome { func: t, home: proto });
                 self.emit(Instr::ArrayPush { arr, src: t });
+                if let Some(r) = keep {
+                    self.emit(Instr::Move { dst: r, src: t });
+                }
                 self.release(mk);
             }
         }
-        for m in &c.members {
+        for (i, m) in c.members.iter().enumerate() {
             let target = if m.is_static { ctor } else { proto };
+            // The decorators of an element are evaluated before its key.
+            let record = match elements {
+                Some(_) if !m.decorators.is_empty() => Some(self.decorator_list(&m.decorators)?),
+                _ => None,
+            };
+            let kept_fn = |kind: u8| kept.iter().find(|k| k.0 == i && k.1 == kind).map(|k| k.2);
             match &m.kind {
-                ClassMemberKind::Method(_) | ClassMemberKind::Getter(_) | ClassMemberKind::Setter(_) if matches!(m.key, PropName::Private(_)) => {}
+                ClassMemberKind::Method(_) | ClassMemberKind::Getter(_) | ClassMemberKind::Setter(_) if matches!(m.key, PropName::Private(_)) => {
+                    if let (Some(e), Some(r)) = (elements, record) {
+                        let f = kept.iter().find(|k| k.0 == i).map(|k| k.2);
+                        self.decorator_record(e, r, m, None, [f, None])?;
+                    }
+                }
                 ClassMemberKind::Method(f) | ClassMemberKind::Getter(f) | ClassMemberKind::Setter(f) => {
                     let mk = self.mark();
                     let k = self.prop_key_reg(&m.key)?;
@@ -3646,9 +3758,17 @@ impl<'h> Compiler<'h> {
                         ClassMemberKind::Getter(_) => Instr::DefineGetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
                         _ => Instr::DefineSetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
                     });
+                    if let (Some(e), Some(r)) = (elements, record) {
+                        self.decorator_record(e, r, m, Some(k), [Some(fr), None])?;
+                    }
                     self.release(mk);
                 }
-                ClassMemberKind::Field(init) => {
+                ClassMemberKind::Field(_) | ClassMemberKind::Accessor { .. } => {
+                    let (init, accessor) = match &m.kind {
+                        ClassMemberKind::Accessor { storage, init, getter, setter } => (init, Some((storage, getter, setter))),
+                        ClassMemberKind::Field(init) => (init, None),
+                        _ => unreachable!(),
+                    };
                     // An anonymous function gets the name of the field. A key that is not a literal string gives the name at run time.
                     let fname = match &m.key {
                         PropName::Str(s) => Some(String::from_utf16_lossy(s)),
@@ -3660,8 +3780,73 @@ impl<'h> Compiler<'h> {
                         Some(f) => Some(self.function(f, fname.as_deref(), false)?),
                         None => None,
                     };
-                    if m.is_static {
+                    if let Some((storage, getter, setter)) = accessor {
+                        // The key of the accessor is evaluated one time. The getter and the setter go on the
+                        // target as for `get` and `set`. The value is in a private field with the name `storage`.
+                        let public = !matches!(m.key, PropName::Private(_));
+                        if !m.is_static && fields.is_none() {
+                            let a = self.alloc()?;
+                            self.emit(Instr::NewArray { dst: a });
+                            fields = Some(a);
+                        }
+                        // The register of a static key stays in use: the static field can need it for the name of a function.
+                        let static_key = if public && m.is_static { Some(self.prop_key_reg(&m.key)?) } else { None };
+                        let mk = self.mark();
+                        let k = match static_key {
+                            None if public => Some(self.prop_key_reg(&m.key)?),
+                            k => k,
+                        };
+                        let (mut g, mut s) = (kept_fn(2), kept_fn(3));
+                        if let Some(k) = k {
+                            let (gr, sr) = (self.alloc()?, self.alloc()?);
+                            let idx = self.function(getter, None, false)?;
+                            self.emit(Instr::Closure { dst: gr, idx });
+                            self.emit(Instr::DefineGetter { obj: target, key: k, func: gr, flags: CONFIGURABLE });
+                            let idx = self.function(setter, None, false)?;
+                            self.emit(Instr::Closure { dst: sr, idx });
+                            self.emit(Instr::DefineSetter { obj: target, key: k, func: sr, flags: CONFIGURABLE });
+                            (g, s) = (Some(gr), Some(sr));
+                        }
+                        if let (Some(e), Some(r)) = (elements, record) {
+                            self.decorator_record(e, r, m, k, [g, s])?;
+                        }
+                        let storage_key = PropName::Private(storage.clone());
+                        // The key that gives its name to an anonymous function, if the name is not known now.
+                        let name_key = if late_name { k } else { None };
+                        if m.is_static {
+                            self.release(mk);
+                            let sk = self.prop_key_reg(&storage_key)?;
+                            static_names.push((statics.len(), name_key));
+                            statics.push((Some(sk), init_idx, false, true));
+                        } else if let Some(arr) = fields {
+                            let t = self.alloc()?;
+                            if let Some(k) = name_key {
+                                self.emit(Instr::LoadInt { dst: t, v: 5 });
+                                self.emit(Instr::ArrayPush { arr, src: t });
+                                self.emit(Instr::ArrayPush { arr, src: k });
+                                self.emit(Instr::ArrayPush { arr, src: k });
+                            }
+                            self.emit(Instr::LoadInt { dst: t, v: 1 });
+                            self.emit(Instr::ArrayPush { arr, src: t });
+                            let sk = self.prop_key_reg(&storage_key)?;
+                            self.emit(Instr::ArrayPush { arr, src: sk });
+                            match init_idx {
+                                Some(idx) => {
+                                    self.emit(Instr::Closure { dst: t, idx });
+                                    self.emit(Instr::SetHome { func: t, home: proto });
+                                }
+                                None => {
+                                    self.emit(Instr::LoadUndef { dst: t });
+                                }
+                            }
+                            self.emit(Instr::ArrayPush { arr, src: t });
+                            self.release(mk);
+                        }
+                    } else if m.is_static {
                         let k = self.prop_key_reg(&m.key)?;
+                        if let (Some(e), Some(r)) = (elements, record) {
+                            self.decorator_record(e, r, m, Some(k), [None, None])?;
+                        }
                         statics.push((Some(k), init_idx, late_name, matches!(m.key, PropName::Private(_))));
                     } else {
                         let arr = match fields {
@@ -3680,6 +3865,9 @@ impl<'h> Compiler<'h> {
                         self.emit(Instr::ArrayPush { arr, src: t });
                         let k = self.prop_key_reg(&m.key)?;
                         self.emit(Instr::ArrayPush { arr, src: k });
+                        if let (Some(e), Some(r)) = (elements, record) {
+                            self.decorator_record(e, r, m, Some(k), [None, None])?;
+                        }
                         let fr = self.alloc()?;
                         match init_idx {
                             Some(idx) => {
@@ -3703,10 +3891,30 @@ impl<'h> Compiler<'h> {
         if let Some(arr) = fields {
             self.emit(Instr::SetFields { ctor, func: arr });
         }
+        if let Some(elements) = elements {
+            // The decorators run after the elements are defined, and before the name of the class is initialized.
+            let mk = self.mark();
+            let class_decorators = match class_decorators {
+                Some(d) => {
+                    let t = self.alloc()?;
+                    self.emit(Instr::LoadStr { dst: t, atom: name_atom });
+                    self.emit(Instr::ArrayPush { arr: d, src: t });
+                    d
+                }
+                None => {
+                    let t = self.alloc()?;
+                    self.emit(Instr::LoadUndef { dst: t });
+                    t
+                }
+            };
+            self.emit(Instr::ApplyDecorators { elements, class: ctor, class_decorators });
+            self.release(mk);
+        }
         if let Some(n) = &c.name {
             self.init_lexical(n, ctor)?;
         }
-        for (k, idx, late_name, is_private) in statics {
+        for (i, (k, idx, late_name, is_private)) in statics.into_iter().enumerate() {
+            let name_key = static_names.iter().find(|n| n.0 == i).and_then(|n| n.1);
             let mk = self.mark();
             let base = self.alloc()?;
             let this = self.alloc()?;
@@ -3725,6 +3933,9 @@ impl<'h> Compiler<'h> {
             if let Some(k) = k {
                 if late_name {
                     self.emit(Instr::SetFuncName { func: v, key: k });
+                }
+                if let Some(nk) = name_key {
+                    self.emit(Instr::SetFuncName { func: v, key: nk });
                 }
                 if is_private {
                     self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: v, kind: 0 });

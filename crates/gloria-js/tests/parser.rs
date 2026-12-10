@@ -132,7 +132,9 @@ fn func(f: &Function) -> String {
 }
 
 fn class(c: &Class) -> String {
-    let mut out = String::from("(class");
+    let mut out: String = c.decorators.iter().map(|d| format!("@{} ", expr(d))).collect();
+    out.insert(0, '(');
+    out.push_str("class");
     if let Some(n) = &c.name {
         out.push_str(&format!(" {n}"));
     }
@@ -151,8 +153,11 @@ fn class(c: &Class) -> String {
             ClassMemberKind::Field(None) => format!("field {}", key(&m.key)),
             ClassMemberKind::Field(Some(f)) => format!("field {}={}", key(&m.key), func(f)),
             ClassMemberKind::StaticBlock(f) => format!("block {}", func(f)),
+            ClassMemberKind::Accessor { init: None, .. } => format!("accessor {}", key(&m.key)),
+            ClassMemberKind::Accessor { init: Some(f), .. } => format!("accessor {}={}", key(&m.key), func(f)),
         };
-        out.push_str(&format!(" [{st}{body}]"));
+        let decorators: String = m.decorators.iter().map(|d| format!("@{} ", expr(d))).collect();
+        out.push_str(&format!(" [{decorators}{st}{body}]"));
     }
     out.push(')');
     out
@@ -1496,11 +1501,60 @@ fn classes() {
             .as_str(),
     );
     ok("class A { x = await }");
-    unsupported("@dec class A {}");
-    unsupported("class A { @dec m() {} }");
-    unsupported("x = @dec class {}");
-    unsupported("class A { accessor x = 1 }");
     ok("class A { accessor; accessor\n x; accessor() {} accessor = 1 }");
+}
+
+#[test]
+fn decorators_and_auto_accessors() {
+    ok("@dec class A {}");
+    ok("@a.b.c @d() @e.f(1, ...g) @(h ? i : j) class A {}");
+    ok("x = @dec class {}; y = [@dec class B {}]");
+    ok("class A { @dec m() {} @dec static m() {} @dec get x() { return 1 } @dec set x(v) {} @dec *g() {} @dec async f() {} }");
+    ok("class A { @dec x; @dec static y = 1; @dec #z; @dec accessor w; @a @b() static accessor #v = 1 }");
+    ok("class A { static #p() {} static { @A.#p class B {} } }");
+    ok("var yield, await; @yield @await() @(yield) class A {}");
+    ok("class A { accessor x; accessor y = 1; static accessor z; accessor #p = 2; accessor 'q'; accessor 1; accessor [k] = 3 }");
+    ok("class A { accessor accessor; accessor static; accessor get; static accessor set }");
+    assert!(parse_module("@dec class A {} @dec export class B {} export @dec class C {} @dec export default class {}").is_ok());
+    assert!(parse_module("export default @dec class {}").is_ok());
+    for src in [
+        "@dec function f() {}",
+        "@dec var a",
+        "@dec",
+        "@dec; class A {}",
+        "@a[0] class A {}",
+        "@a?.b class A {}",
+        "@a()() class A {}",
+        "@a().b class A {}",
+        "@(a).b class A {}",
+        "@this.a class A {}",
+        "@new a class A {}",
+        "@a.#b class A {}",
+        "if (a) @dec class A {}",
+        "class A { @dec constructor() {} }",
+        "class A { @dec static {} }",
+        "class A { @dec }",
+        "class A { @dec; x }",
+        "class A { @yield x }",
+        "class A { accessor x() {} }",
+        "class A { accessor get x() {} }",
+        "class A { accessor *x() {} }",
+        "class A { accessor async x() {} }",
+        "class A { accessor constructor }",
+        "class A { static accessor prototype }",
+        "class A { acc\\u0065ssor x }",
+        "class A { accessor #x; get #x() {} }",
+        "class A { accessor #x; #x }",
+        "class A { accessor #x; static accessor #x }",
+    ] {
+        bad(src);
+    }
+    bad_module("@dec export @dec class A {}");
+    bad_module("@dec export default @dec class {}");
+    bad_module("@dec export function f() {}");
+    bad_module("@dec export default (class {})");
+    bad_module("@dec export { a }; var a");
+    bad_module("@dec import 'm'");
 }
 
 #[test]
@@ -1760,7 +1814,10 @@ fn not_done_yet() {
     assert!(parse_module("import source from 'm'").is_ok());
     assert!(parse_module("import source, { b } from 'm'").is_ok());
     assert!(matches!(parse_module("import source { a } from 'm'"), Err(ParseError::Syntax { .. })));
-    unsupported("@a class C {}");
+    // The parser implements all syntax. A limit of the engine is "not implemented", not a syntax error:
+    // here, a regular expression with groups nested more than 250 levels.
+    unsupported(&format!("/{}{}/", "(".repeat(251), ")".repeat(251)));
+    ok(&format!("/{}{}/", "(".repeat(250), ")".repeat(250)));
 }
 
 #[test]

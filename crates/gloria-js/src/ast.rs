@@ -343,6 +343,8 @@ pub struct Class {
     /// `None` if the class has no written constructor.
     pub constructor: Option<Rc<Function>>,
     pub members: Vec<ClassMember>,
+    /// The decorators before `class`, in source order.
+    pub decorators: Vec<Expr>,
     pub span: (u32, u32),
 }
 
@@ -351,6 +353,8 @@ pub struct ClassMember {
     pub key: PropName,
     pub is_static: bool,
     pub kind: ClassMemberKind,
+    /// The decorators of the member, in source order.
+    pub decorators: Vec<Expr>,
 }
 
 #[derive(Debug, Clone)]
@@ -362,6 +366,9 @@ pub enum ClassMemberKind {
     Field(Option<Rc<Function>>),
     /// `static { ... }`. `key` is not used (it is `PropName::Num(0.0)`).
     StaticBlock(Rc<Function>),
+    /// `accessor x = init`. The value is in a private field with the name `storage`. No source text can
+    /// contain this name. `getter` and `setter` read and write the field. `init` is as for `Field`.
+    Accessor { storage: Name, init: Option<Rc<Function>>, getter: Rc<Function>, setter: Rc<Function> },
 }
 
 /// A parsed module: the body and the import and export entries.

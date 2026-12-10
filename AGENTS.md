@@ -64,6 +64,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The host loads module data with `Engine::set_module_loader`. The load is synchronous. The loader gives `ModuleData`:
   the bytes of the file, or a module that the host compiled and that has only a module source object.
 - Done for modules: `import defer`, `import.defer()`, `import source`, `import.source()`, `type: "json"`, `type: "text"`, `type: "bytes"`.
+- Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
+  decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
+  `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
 - The GC does not collect while a native function runs. Change this before the DOM is connected.
 - Symbols are not collected. Each class evaluation makes one symbol for each private name.

@@ -90,8 +90,62 @@ fn bigint() {
 
 #[test]
 fn not_done_is_unsupported_not_syntax_error() {
-    let r = Engine::new().eval_script("@dec class C {}");
+    // All syntax is implemented. The examples are a limit of the engine, and the part of decorators that is not done.
+    let r = Engine::new().eval_script(&format!("/{}{}/", "(".repeat(251), ")".repeat(251)));
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+    for src in [
+        "@(c => class {}) class C {}",
+        "class C { @((v, c) => function () {}) m() {} }",
+        "class C { @((v, c) => c.addInitializer(() => {})) m() {} }",
+        "class C { @((v, c) => { c.access }) x }",
+        "try { @(c => class {}) class C {} } catch (e) {}",
+    ] {
+        let r = Engine::new().eval_script(src);
+        assert!(matches!(r, Err(EngineError::Unsupported(_))), "{src}: {r:?}");
+    }
+}
+
+#[test]
+fn decorators_are_called_in_order() {
+    let pre = "var log = []; function d(n) { log.push('eval ' + n); return (v, c) => { log.push(n + ' ' + c.kind + ' ' + String(c.name) + ' ' + c.static + ' ' + c.private + ' ' + typeof v); } }";
+    // The decorators of an element are evaluated before its key. They are called last first: static elements that
+    // are not fields, then those of the instance, then static fields, then instance fields, then the class.
+    let src = format!(
+        "{pre} function k(n) {{ log.push('key ' + n); return n; }} \
+         @d(1) @d(2) class C {{ @d(3) [k('f')] = 1; @d(4) m() {{}} @d(5) static s = 2; @d(6) static get #g() {{ return 1; }} @d(7) accessor a = 3; @d(8) set [k('t')](v) {{}} }} \
+         log.join('|')"
+    );
+    assert_eq!(
+        eval(&src),
+        "eval 1|eval 2|eval 3|key f|eval 4|eval 5|eval 6|eval 7|eval 8|key t|\
+         6 getter #g true true function|4 method m false false function|7 accessor a false false object|8 setter t false false function|\
+         5 field s true false undefined|3 field f false false undefined|2 class C undefined undefined function|1 class C undefined undefined function"
+    );
+    // The value is the element. The class is complete, but its name is not initialized.
+    assert_eq!(eval("var r = []; class C { @((v, c) => { r.push(v) }) m() {} @((v, c) => { r.push(Object.keys(v) + typeof v.get + typeof v.set) }) static accessor x; } [r[0], r[1] === C.prototype.m]"), "get,setfunctionfunction,true");
+    assert_eq!(eval("var r; var D = @(v => { r = v }) class {}; (r === D) + D.name"), "trueD");
+    assert_eq!(eval("var r = 0; class C { static m() { return C; } @((v) => { try { C.m(); } catch (e) { r = e.name } }) x; } r"), "ReferenceError");
+    assert_eq!(eval("try { @(() => 1) class C {} } catch (e) { e.name }"), "TypeError");
+    assert_eq!(eval("try { class C { @(() => 1) accessor x } } catch (e) { e.name }"), "TypeError");
+    assert_eq!(eval("try { @(1) class C {} } catch (e) { e.name }"), "TypeError");
+    assert_eq!(eval("var o = { d() { return this } }; var t = 1; @(o.d(), function () { 'use strict'; t = this }) class C {} t"), "undefined");
+    // Private elements: the name is the description, and the value is the function that the class installs.
+    assert_eq!(
+        eval("var r = []; class C { @((v, c) => { r.push(c.name + typeof v.get) }) accessor #a = 1; @((v, c) => { r.push(c.name + typeof v) }) #m() {} @((v, c) => { r.push(v) }) static #s() {} static t() { return r[0] === C.#s } } r[0] = C.t(); r.join()"),
+        "true,#afunction,#mfunction"
+    );
+    assert_eq!(eval("function* g() { @(yield) class C { @(yield) m() {} } return C } var it = g(), d = () => {}; it.next(); it.next(d); it.next(d).value.name"), "C");
+}
+
+#[test]
+fn auto_accessors() {
+    assert_eq!(eval("class C { accessor x = 1; accessor y; static accessor z = 3; accessor #p = 4; get p() { return this.#p } set p(v) { this.#p = v } } var c = new C; c.x = c.x + 10; c.p += 1; [c.x, c.y, C.z, c.p, Object.keys(c).length]"), "11,,3,5,0");
+    assert_eq!(eval("class C { accessor x = 1 } var d = Object.getOwnPropertyDescriptor(C.prototype, 'x'); [typeof d.get, typeof d.set, d.enumerable, d.configurable, d.get.name, d.set.name, d.set.length]"), "function,function,false,true,get x,set x,1");
+    // The key is evaluated one time. The initializers run in the order of the fields.
+    assert_eq!(eval("var n = 0, log = []; class C { a = log.push('a'); accessor [(n++, 'k')] = log.push('k'); b = log.push('b'); } new C; n + log.join('')"), "1akb");
+    assert_eq!(eval("var k = 'key'; class C { accessor [k] = function () {}; static accessor [k] = class {}; accessor n = () => {}; accessor #p = function () {}; p() { return this.#p.name } } var c = new C; [c.key.name, C.key.name, c.n.name, c.p()]"), "key,key,n,#p");
+    assert_eq!(eval("class C { static accessor x = 1 } class D extends C {} try { D.x } catch (e) { e.name }"), "TypeError");
+    assert_eq!(eval("class C { accessor x = 1 } try { C.prototype.x } catch (e) { e.name }"), "TypeError");
 }
 
 #[test]
@@ -248,7 +302,8 @@ fn module_link_errors() {
     assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "TypeError"), "{r:?}");
     let r = e.eval_module("export { a };", "m4");
     assert!(matches!(r, Err(EngineError::Parse { .. })), "{r:?}");
-    let r = e.eval_module("@d class C {}", "m5");
+    // "Not implemented" in a module is not a syntax error.
+    let r = e.eval_module("@(c => class {}) class C {}", "m5");
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
 }
 

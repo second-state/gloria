@@ -209,7 +209,9 @@ fn walk_class(v: &mut dyn Visitor, c: &Class) {
     if let Some(f) = &c.constructor {
         v.func(f);
     }
+    c.decorators.iter().for_each(|d| walk_expr(v, d));
     for m in &c.members {
+        m.decorators.iter().for_each(|d| walk_expr(v, d));
         walk_prop_name(v, &m.key);
         match &m.kind {
             ClassMemberKind::Method(f)
@@ -218,6 +220,13 @@ fn walk_class(v: &mut dyn Visitor, c: &Class) {
             | ClassMemberKind::StaticBlock(f)
             | ClassMemberKind::Field(Some(f)) => v.func(f),
             ClassMemberKind::Field(None) => {}
+            ClassMemberKind::Accessor { init, getter, setter, .. } => {
+                if let Some(f) = init {
+                    v.func(f);
+                }
+                v.func(getter);
+                v.func(setter);
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ pub(crate) mod atomics;
 pub(crate) mod collections;
 mod dataview;
 mod date;
+pub(crate) mod decorators;
 pub(crate) mod disposable;
 pub(crate) mod iterator;
 pub(crate) mod json;
@@ -22,7 +23,7 @@ pub(crate) mod shared;
 mod string;
 pub(crate) mod temporal;
 pub(crate) mod typedarray;
-pub mod uint8array;
+pub(crate) mod uint8array;
 mod uri;
 
 use std::rc::Rc;

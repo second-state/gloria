@@ -841,7 +841,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_args(&mut self) -> R<Vec<Arg>> {
+    pub(super) fn parse_args(&mut self) -> R<Vec<Arg>> {
         self.expect(Tk::LParen)?;
         let old = std::mem::replace(&mut self.allow_in, true);
         let mut args = Vec::new();
@@ -1133,7 +1133,10 @@ impl<'a> Parser<'a> {
             Tk::LParen => self.parse_paren(cover),
             Tk::LBracket => self.parse_array(cover),
             Tk::LBrace => self.parse_object(cover),
-            Tk::At => self.unsupported("decorators"),
+            Tk::At => {
+                self.parse_class_decorators()?;
+                Ok(Expr::Class(self.parse_class(false)?))
+            }
             Tk::Ident => {
                 if !self.tok.escaped {
                     match self.tok.kw {

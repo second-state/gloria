@@ -61,6 +61,22 @@ impl<'a> Parser<'a> {
                     body.push(Stmt::Empty);
                     continue;
                 }
+            } else if self.is(Tk::At) {
+                // Decorators, then `class`, `export class`, or `export default class`.
+                let pos = self.tok.start;
+                self.pending_decorators = self.parse_decorators()?;
+                if self.is_kw(Kw::Export) {
+                    let pk = self.peek();
+                    if !(pk.is_kw(Kw::Class) || pk.is_kw(Kw::Default) && self.peek2().is_kw(Kw::Class)) {
+                        return self.err(pos, "a class must follow the decorators");
+                    }
+                    body.push(self.parse_export_decl()?);
+                } else if self.is_kw(Kw::Class) {
+                    body.push(self.parse_statement(Ctx::List)?);
+                } else {
+                    return self.err(pos, "a class must follow the decorators");
+                }
+                continue;
             } else if self.is_kw(Kw::Export) {
                 body.push(self.parse_export_decl()?);
                 continue;
@@ -332,7 +348,11 @@ impl<'a> Parser<'a> {
             return self.parse_export_default(start);
         }
         if self.is(Tk::At) {
-            return self.unsupported("decorators");
+            // `export @dec class C {}`. Decorators before and after `export` are not permitted together.
+            if !self.pending_decorators.is_empty() {
+                return self.err(self.tok.start, "decorators are not permitted before and after `export`");
+            }
+            self.parse_class_decorators()?;
         }
         let is_decl = self.is_kw(Kw::Var)
             || self.is_kw(Kw::Const)
@@ -388,6 +408,12 @@ impl<'a> Parser<'a> {
             self.mstate().exports.push(ExportEntry::Local { export: default, local });
             return Ok(Stmt::Function(f));
         }
+        if self.is(Tk::At) {
+            if !self.pending_decorators.is_empty() {
+                return self.err(self.tok.start, "decorators are not permitted before and after `export`");
+            }
+            self.parse_class_decorators()?;
+        }
         if self.is_kw(Kw::Class) {
             let mut c = self.parse_class(false)?;
             if c.name.is_none() {
@@ -399,9 +425,6 @@ impl<'a> Parser<'a> {
             self.declare_lex(&local, pos, Bind::Lexical)?;
             self.mstate().exports.push(ExportEntry::Local { export: default, local });
             return Ok(Stmt::Class(c));
-        }
-        if self.is(Tk::At) {
-            return self.unsupported("decorators");
         }
         let old_in = std::mem::replace(&mut self.allow_in, true);
         let e = self.parse_assign(None)?;

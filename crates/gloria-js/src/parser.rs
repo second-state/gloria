@@ -265,6 +265,10 @@ impl Track {
 
 struct Parser<'a> {
     lx: Lexer<'a>,
+    /// The decorators that were read before `class` or before `export`. The next `parse_class` takes them.
+    pending_decorators: Vec<crate::ast::Expr>,
+    /// The position of the first of them, if they are directly before `class`.
+    pending_decorators_start: Option<u32>,
     src: &'a str,
     tok: Token,
     /// The end of the previous token.
@@ -306,6 +310,8 @@ impl<'a> Parser<'a> {
         let tok = lx.next_token()?;
         Ok(Parser {
             lx,
+            pending_decorators: Vec::new(),
+            pending_decorators_start: None,
             src,
             tok,
             prev_end: 0,

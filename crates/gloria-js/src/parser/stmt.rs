@@ -76,7 +76,10 @@ impl<'a> Parser<'a> {
                 self.next()?;
                 return Ok(Stmt::Empty);
             }
-            Tk::At => return self.unsupported("decorators"),
+            Tk::At => {
+                // Decorators, then a class declaration.
+                self.parse_class_decorators()?;
+            }
             Tk::Ident => {}
             _ => return self.parse_expr_stmt(),
         }
