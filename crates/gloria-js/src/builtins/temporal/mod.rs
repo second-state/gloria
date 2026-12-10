@@ -134,6 +134,11 @@ pub(crate) fn instant_from_epoch_ms(vm: &mut Vm, ms: f64) -> JsResult<Value> {
     instant::from_epoch_ms(vm, ms)
 }
 
+/// ToTemporalDuration, for `Intl.DurationFormat`: the ten fields of a duration string or of a `Temporal.Duration`.
+pub(crate) fn duration_fields(vm: &mut Vm, item: Value) -> JsResult<[f64; 10]> {
+    duration::to_duration(vm, item)
+}
+
 pub fn install(vm: &mut Vm) {
     let temporal = vm.new_object();
     tag(vm, temporal, "Temporal");
