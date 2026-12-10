@@ -453,9 +453,11 @@ pub(crate) struct Core {
     pub(crate) frame_requested: bool,
     /// The time of the Clock when the document started. `performance.now()` counts from it.
     time_origin: f64,
-    /// A script of the parser runs now: `document.write` adds text for the parser.
-    pub(crate) parsing: bool,
-    pub(crate) written: Vec<String>,
+    /// The parser of the document, while the document loads. It is here, and not in `Page`, because
+    /// `document.write` gives its text to the parser while a script runs.
+    pub(crate) parser: Option<DocumentParser>,
+    /// The place holder VM of the parser, while the page has no parser (see `DocumentParser`).
+    spare_vm: Option<Box<Vm>>,
     pub(crate) actions: VecDeque<Action>,
     /// The `script` elements that a script put into the document and that the page must load or run.
     pub(crate) dynamic_scripts: Vec<NodeId>,
@@ -995,7 +997,6 @@ pub struct Page {
     trampoline: Handle,
     engine_setup: Option<EngineSetup>,
     step_budget: u64,
-    parser: Option<DocumentParser>,
     phase: Phase,
     scripts: Vec<Script>,
     /// The script that the parser waits for.
@@ -1054,8 +1055,8 @@ impl Page {
             timer_nesting: 0,
             frame_requested: false,
             time_origin,
-            parsing: false,
-            written: Vec::new(),
+            parser: None,
+            spare_vm: None,
             actions: VecDeque::new(),
             dynamic_scripts: Vec::new(),
             task: None,
@@ -1089,7 +1090,6 @@ impl Page {
             trampoline,
             engine_setup,
             step_budget,
-            parser: None,
             phase: Phase::Complete,
             scripts: Vec::new(),
             waiting: None,
@@ -1448,7 +1448,7 @@ impl Page {
         core.control_items.clear();
         core.timers.clear();
         core.frame_requested = false;
-        core.written.clear();
+        let spare = core.parser.take().map(DocumentParser::into_spare).or(core.spare_vm.take());
         core.actions.clear();
         core.dynamic_scripts.clear();
         core.observing = false;
@@ -1468,9 +1468,9 @@ impl Page {
         let (engine, trampoline) = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget);
         self.dom = Doc(Some(engine));
         self.trampoline = trampoline;
-        let mut parser = DocumentParser::new(self.dom.engine());
+        let mut parser = DocumentParser::new(&self.dom, spare.unwrap_or_else(|| Box::new(Vm::new())));
         parser.push(html);
-        self.parser = Some(parser);
+        self.c.parser = Some(parser);
         self.phase = Phase::Parsing;
         self.advance();
         // The title and the style sheets of the part of the document that is parsed.
@@ -1575,7 +1575,10 @@ impl Page {
         self.dom.engine().set_script_origin(&url, line, 0);
         self.dom.document_data_mut().current_script = if module { None } else { Some(node) };
         self.dom.document_data_mut().pinned.push(node);
-        self.c.parsing = parser;
+        // `document.write` of a script of the parser adds text at the place where the parser reads next.
+        if let Some(p) = self.c.parser.as_mut().filter(|_| parser) {
+            p.enter_script();
+        }
         if module {
             // The engine loads the graph of the module through the module loader of the page. The link and the
             // evaluation run in a job: in this task if the page has each file, or after the last file came.
@@ -1602,12 +1605,13 @@ impl Page {
                 Ok(())
             });
         }
-        self.c.parsing = false;
         self.dom.document_data_mut().current_script = None;
-        // The text of `document.write` goes to the place where the parser reads next.
-        let written = std::mem::take(&mut self.c.written).concat();
-        if let Some(p) = &mut self.parser {
-            p.push_front(&written);
+        if let Some(p) = self.c.parser.as_mut().filter(|_| parser) {
+            p.leave_script();
+            // The text of `document.write` had a script that must load: the parser waits for it.
+            if let Some(written) = p.take_blocked() {
+                self.waiting = self.start_script(written, true);
+            }
         }
         if external && self.dom.is_connected(node) {
             self.dispatch_event(node, DomEvent::new("load", false, false));
@@ -1623,23 +1627,23 @@ impl Page {
                 }
                 self.waiting = None;
                 self.run_script(i, true);
+                // The script can leave a script of `document.write` that the parser must wait for.
+                continue;
             }
             match self.phase {
                 Phase::Parsing => {
-                    let Some(mut parser) = self.parser.take() else {
+                    let Some(mut parser) = self.c.parser.take() else {
                         self.phase = Phase::Complete;
                         continue;
                     };
-                    let engine = self.dom.0.take().expect("the page has the engine");
-                    let (engine, step) = parser.step(engine);
-                    match step {
+                    match parser.step(&mut self.dom) {
                         ParseStep::Script(node) => {
-                            self.dom.0 = Some(engine);
-                            self.parser = Some(parser);
+                            self.c.parser = Some(parser);
                             self.waiting = self.start_script(node, true);
                         }
                         ParseStep::Input => {
-                            self.dom.0 = Some(parser.end(engine));
+                            parser.end(&mut self.dom);
+                            self.c.spare_vm = Some(parser.into_spare());
                             self.dom.document_data_mut().ready_state = ReadyState::Interactive;
                             self.phase = Phase::Deferred;
                             let document = self.dom.document();

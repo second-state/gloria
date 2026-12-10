@@ -58,7 +58,7 @@ fn the_scripts_run_in_the_order_of_the_standard() {
             "error event",
             "made by a script",
             "after append",
-            "written false",
+            "written true",
             "defer interactive true",
             "module dep interactive",
             "DOMContentLoaded",

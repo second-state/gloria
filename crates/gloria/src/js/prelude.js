@@ -985,7 +985,6 @@
     get characterSet() { return 'UTF-8'; },
     get charset() { return 'UTF-8'; },
     get inputEncoding() { return 'UTF-8'; },
-    get contentType() { return 'text/html'; },
     get hidden() { return false; },
     get visibilityState() { return 'visible'; },
     get scrollingElement() { return this.documentElement; },
@@ -995,8 +994,6 @@
       if (!C) fail('NotSupportedError', 'The event interface is not supported');
       return new C('');
     },
-    importNode(n, deep = false) { return node(n).cloneNode(deep); },
-    adoptNode(n) { if (node(n).parentNode) $.remove(n); return n; },
     elementFromPoint(x, y) { return $.hitTest(Number(x), Number(y)); },
     open() { return this; },
     close() {},

@@ -1,0 +1,169 @@
+//! The native functions of `documents.js`: the documents that a script makes (`DOMParser`,
+//! `document.implementation`, `responseXML`), the move of a node from one document to another, the XML
+//! serializer, and the box of a text node for `Range`.
+
+use super::node::{remove_node, set_slot, SLOT_STARTED};
+use super::{arg, dom_err, node_arg, string, with_core, R};
+use crate::dom::{DomTree, NodeId, NodeKind};
+use crate::geom::Rect;
+use crate::layout::fragment::{FragKind, Fragment};
+use gloria_js::heap::WEC;
+use gloria_js::{JsResult, ObjId, Value, Vm};
+
+fn doc_arg(vm: &mut Vm, v: Value) -> JsResult<NodeId> {
+    match NodeId::from_value(vm, v).filter(|n| vm.kind(*n) == NodeKind::Document) {
+        Some(n) => Ok(n),
+        None => vm.type_err("The argument is not a Document"),
+    }
+}
+
+/// `$.createDocument(html, contentType)`: an empty document that the page does not show.
+fn create_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let html = vm.to_boolean(arg(args, 0));
+    let content_type = string(vm, arg(args, 1))?;
+    Ok(vm.create_document(html, &content_type).value())
+}
+
+/// `$.parseDocument(text, contentType)`: a document from HTML text or from XML text. No script of the text runs.
+/// XML text that is not well-formed gives `[document, message]`: the document has the `parsererror` element.
+fn parse_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let content_type = string(vm, arg(args, 1))?;
+    let html = content_type == "text/html";
+    let doc = vm.create_document(html, &content_type);
+    let mut error = Value::NULL;
+    if html {
+        crate::html::parse_into(&text, vm, doc);
+        // A script of this document does not run when a script moves it into the document of the page.
+        for s in vm.descendants(doc) {
+            if vm.is_html(s, "script") {
+                set_slot(vm, s.value(), SLOT_STARTED, Value::TRUE);
+            }
+        }
+    } else if let Err(e) = crate::xml::parse_or_error_document(vm, doc, &text) {
+        error = vm.str(&e.message);
+    }
+    Ok(Value::obj(vm.new_array(vec![doc.value(), error])))
+}
+
+/// `$.serializeXml(node)`.
+fn serialize_xml(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let n = node_arg(vm, arg(args, 0))?;
+    let mut out = String::new();
+    crate::xml::serialize(vm, n, &mut out);
+    Ok(vm.str(&out))
+}
+
+/// `$.importNode(document, node, deep)`: a copy of the node that the document owns.
+fn import_node(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    let n = node_arg(vm, arg(args, 1))?;
+    if vm.kind(n) == NodeKind::Document {
+        return dom_err(vm, "NotSupportedError", "A document cannot be imported");
+    }
+    let deep = vm.to_boolean(arg(args, 2));
+    Ok(vm.clone_node_in(n, deep, doc).value())
+}
+
+/// `$.adoptNode(document, node)`: removes the node from its parent and gives it to the document.
+fn adopt_node(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    let n = node_arg(vm, arg(args, 1))?;
+    if vm.kind(n) == NodeKind::Document {
+        return dom_err(vm, "NotSupportedError", "A document cannot be adopted");
+    }
+    remove_node(vm, n)?;
+    vm.adopt(n, doc);
+    Ok(n.value())
+}
+
+/// `$.createDoctype(document, name, publicId, systemId)`.
+fn create_doctype(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    let name = string(vm, arg(args, 1))?;
+    let public_id = string(vm, arg(args, 2))?;
+    let system_id = string(vm, arg(args, 3))?;
+    Ok(vm.create_doctype_in(doc, &name, &public_id, &system_id).value())
+}
+
+/// `$.doctypeIds(doctype)`: `[publicId, systemId]`.
+fn doctype_ids(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let n = node_arg(vm, arg(args, 0))?;
+    let (public_id, system_id) = vm.doctype(n).map(|d| (d.1.to_string(), d.2.to_string())).unwrap_or_default();
+    let values = vec![vm.str(&public_id), vm.str(&system_id)];
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+/// `$.isShown(document)`: true for the document of the page.
+fn is_shown(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    Ok(Value::bool(vm.doc_data(doc).shown))
+}
+
+/// `$.piTarget(node)`.
+fn pi_target(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let n = node_arg(vm, arg(args, 0))?;
+    let target = vm.pi_target(n).unwrap_or("").to_string();
+    Ok(vm.str(&target))
+}
+
+/// `$.textRect(text)`: the box around the fragments of a text node in viewport coordinates, `[x, y, width, height]`,
+/// or `null` for a text node without a box.
+fn text_rect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let n = node_arg(vm, arg(args, 0))?;
+    if !vm.is_connected(n) {
+        return Ok(Value::NULL);
+    }
+    fn walk(f: &Fragment, n: NodeId, x: f32, y: f32, out: &mut Option<Rect>) {
+        let (x, y) = (x + f.rect.x, y + f.rect.y);
+        if let FragKind::Text(t) = &f.kind {
+            if t.node == Some(n) {
+                let r = Rect::new(x, y, f.rect.width, f.rect.height);
+                *out = Some(match *out {
+                    Some(o) => {
+                        let (left, top) = (o.x.min(r.x), o.y.min(r.y));
+                        Rect::new(left, top, o.right().max(r.right()) - left, o.bottom().max(r.bottom()) - top)
+                    }
+                    None => r,
+                });
+            }
+        }
+        for c in &f.children {
+            walk(c, n, x, y, out);
+        }
+    }
+    let found = with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        let mut out = None;
+        if let Some(f) = c.current_fragment(vm) {
+            walk(f, n, 0.0, 0.0, &mut out);
+        }
+        out.map(|r| (r, c.scroll))
+    })
+    .flatten();
+    let Some((r, scroll)) = found else { return Ok(Value::NULL) };
+    // The scroll offsets of the scroll containers around the text, as for the box of an element.
+    let inner = super::window::scrolled(vm, n);
+    let values = [r.x - inner.x - scroll.x, r.y - inner.y - scroll.y, r.width, r.height].iter().map(|v| Value::num(*v as f64)).collect();
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[
+        ("createDocument", 2, create_document),
+        ("parseDocument", 2, parse_document),
+        ("serializeXml", 1, serialize_xml),
+        ("importNode", 3, import_node),
+        ("adoptNode", 2, adopt_node),
+        ("createDoctype", 4, create_doctype),
+        ("doctypeIds", 1, doctype_ids),
+        ("isShown", 1, is_shown),
+        ("piTarget", 1, pi_target),
+        ("textRect", 1, text_rect),
+    ];
+    for (name, length, func) in list {
+        let f = Value::obj(vm.make_native(name, *length, *func, false));
+        let key = vm.key(name);
+        vm.heap.add_prop(internal, key, WEC, f, Value::UNDEFINED);
+    }
+}

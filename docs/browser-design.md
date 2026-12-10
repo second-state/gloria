@@ -34,6 +34,7 @@ The modules of `gloria`:
 | `image` | Image decoding with zune-png and zune-jpeg |
 | `page` | The embedding API: `Page` |
 | `url` | A resolver for relative URLs and the decoder of `data:` URLs |
+| `xml` | A parser and a serializer for XML documents (`DOMParser`, `responseXML`, `XMLSerializer`) |
 
 ## 2. The pipeline
 
@@ -65,7 +66,16 @@ The node is the JavaScript object: there is no wrapper and no table from nodes t
 - `Page` owns the `Engine`. `Page::dom()` gives `&Dom`. A native function of the bindings gets `&mut Vm` from the
   engine and calls the same functions. Style and layout get `&Dom` or `&mut Dom`, as before.
 - `dom::install(&mut Vm)` puts the state and an empty document into a VM. `dom::new_dom()` makes a VM for a test.
-- A new document gets a new engine. Thus the nodes and the global object of the old document go away together.
+- A new document of the page gets a new engine. Thus the nodes and the global object of the old document go away together.
+- **One heap has more than one document.** The document of `install` is the document that the page shows
+  (`DomTree::document()`, `DocumentData::shown`). A script makes more documents (`DOMParser`,
+  `document.implementation`, `responseXML`), and each document has one more document for the content of its
+  `template` elements. Each node knows its owner document (`owner_document`, `document_of`). The state has no
+  list of the documents: a document that the page does not show lives as long as a script holds one of its nodes.
+- A function that makes a node has a form that names the owner document (`create_element_in`). `insert_before`
+  gives a child from another document the document of its new parent (`adopt`), so each tree has one owner.
+- `is_connected` is true for a node in a document that the page shows. The steps of the page use it: a script
+  runs, an image loads. `in_document` is the `isConnected` of the DOM Standard: the root is a document.
 
 Rejected: a view `Dom<'a>` that borrows the VM. A read-only user (`Page::dom(&self)`, the hit test) and a user that
 changes the tree need two view types, and each native function must make a view first.
@@ -82,7 +92,7 @@ pub trait DomTree {
     fn document(&self) -> NodeId;
     fn version(&self) -> u64;                               // grows with each change
     fn live_nodes(&self) -> usize;                          // the nodes that the GC did not collect
-    fn kind(&self, n: NodeId) -> NodeKind;                  // Document, Doctype, Element, Text, Comment, Fragment
+    fn kind(&self, n: NodeId) -> NodeKind;                  // Document, Doctype, Element, Text, Comment, Fragment, ProcessingInstruction
     fn parent(&self, n: NodeId) -> Option<NodeId>;
     fn first_child(&self, n: NodeId) -> Option<NodeId>;
     fn last_child(&self, n: NodeId) -> Option<NodeId>;
@@ -91,7 +101,10 @@ pub trait DomTree {
     fn children(&self, n: NodeId) -> Children<'_>;          // an iterator
     fn descendants(&self, n: NodeId) -> Vec<NodeId>;        // tree order
     fn owner_document(&self, n: NodeId) -> Option<NodeId>;
-    fn is_connected(&self, n: NodeId) -> bool;
+    fn document_of(&self, n: NodeId) -> NodeId;             // the owner document, or `n` if it is a document
+    fn doc_data(&self, doc: NodeId) -> &DocumentData;       // HTML or XML, the content type, shown or not, the focus
+    fn is_connected(&self, n: NodeId) -> bool;              // in a document that the page shows
+    fn in_document(&self, n: NodeId) -> bool;               // in a document
     fn element(&self, n: NodeId) -> Option<&ElementData>;   // name: QualName, id, classes, attrs
     fn local_name(&self, n: NodeId) -> Option<&LocalName>;
     fn attr(&self, n: NodeId, name: &str) -> Option<&str>;
@@ -118,7 +131,11 @@ pub trait DomTree {
     fn create_text(&mut self, text: &str) -> NodeId;
     fn create_comment(&mut self, text: &str) -> NodeId;
     fn create_fragment(&mut self) -> NodeId;
+    fn create_document(&mut self, html: bool, content_type: &str) -> NodeId;   // a document that the page does not show
+    fn create_element_in(&mut self, doc: NodeId, name: QualName, attrs: Vec<Attr>) -> NodeId;   // also for the other kinds
     fn clone_node(&mut self, n: NodeId, deep: bool) -> NodeId;
+    fn clone_node_in(&mut self, n: NodeId, deep: bool, doc: NodeId) -> NodeId;  // `importNode`
+    fn adopt(&mut self, n: NodeId, doc: NodeId);            // gives a subtree a new owner document
     fn append_child(&mut self, parent: NodeId, child: NodeId);
     fn insert_before(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>);
     fn remove(&mut self, n: NodeId);
@@ -175,8 +192,28 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
 
 - `html::parse_document(text, &mut Dom)` runs html5ever with a `TreeSink` that calls the DOM tree API.
 - html5ever decodes character references and reports the quirks mode. `Dom::quirks_mode()` returns it.
-- The content of a `<template>` is a separate `Fragment` node. Style and layout do not read it.
+- The content of a `<template>` is a separate `Fragment` node. Style and layout do not read it. Its owner is not the
+  document of the element: each document has one more document that owns the content of its templates
+  (`DomTree::template_owner`), as the HTML Standard says. The page does not show that document.
 - The parser stops at a `<script>` element (`DocumentParser::step`). The page runs the script and continues the parse (section 9, "Scripts").
+- **`document.write` is re-entrant.** The parser is in `page::Core`, so the native function reaches it while the
+  script runs. Each script of the parser has a queue for the text that it writes (`enter_script`, `leave_script`).
+  A call puts its text into the queue of the innermost script, and the parser reads the queue before the call
+  returns (`step_written`). Thus the script sees the new nodes. An inline script in the text runs in the call,
+  with a queue of its own in front. A script with `src` in the text stops the parser (`block_on`): the text that
+  is not read goes to the front of the input when the script that wrote it ends, and the page loads and runs
+  the script before the parser reads more.
+- html5ever gives the sink only a shared reference to itself, so the sink must own the VM that it changes, but
+  a native function has only `&mut Vm`. A step of the parser swaps the VM of the page with a second VM that the
+  parser owns (`std::mem::swap`), and swaps them back after the step. The page makes the second VM one time.
+- `html::parse_into` parses text into a document that the page does not show (`DOMParser`). Its scripts are
+  marked as started: they do not run when a script moves them into the document of the page.
+- XML: `xml::parse_into` is a parser that does not validate. It reads elements, attributes, text, CDATA sections
+  (as text nodes), comments, processing instructions, the five predefined entities, numeric character
+  references, and namespaces by prefix. It skips the internal subset of a document type declaration. It keeps
+  its own stack, so the depth of the input has no limit. Text that is not well-formed gives a document with one
+  `parsererror` element (the namespace that Firefox uses) and the line and the column of the error.
+  `xml::serialize` writes a node as XML and adds the namespace declarations that the text needs.
 - The page finds the `<title>` element, the `<style>` elements, the `<link rel=stylesheet>` elements, and `<base href>` after the parse.
 - The input is a `&str`. The decoding of bytes (the `charset`) is not implemented: the page reads bytes as UTF-8.
 
@@ -878,7 +915,18 @@ Implemented:
   `scrollIntoView`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
 - `window`: timers, `requestAnimationFrame`, `queueMicrotask`, `console`, `alert`, `confirm`, `prompt`, `location`,
   `history` (`length`, `go`, `back`, `forward`), `navigator`, `performance.now`, `atob`, `btoa`, `structuredClone`.
-- `document.write` while the parser runs a script, `document.currentScript`, `document.readyState`, `activeElement`.
+- `document.write` while the parser runs a script (the script sees the new nodes; section 4), `document.currentScript`,
+  `document.readyState`, `activeElement`.
+- More than one document (`js/documents.js`, `js/documents.rs`; the tests are `tests/dom_documents.rs`):
+  `document.implementation` (`createHTMLDocument`, `createDocument`, `createDocumentType`), `DOMParser` for
+  `text/html` and the XML types, `XMLSerializer`, `importNode`, `adoptNode`, the adoption of a node that a script
+  inserts into another document, `XMLDocument`, `ProcessingInstruction`, `XMLHttpRequest.responseXML` and the
+  response type `document`, and a document of its own for the content of the `template` elements.
+- `Range` (the boundary points, `selectNode`, `selectNodeContents`, `collapse`, the comparisons, `cloneContents`,
+  `extractContents`, `deleteContents`, `insertNode`, `surroundContents`, `createContextualFragment`, `toString`,
+  `getBoundingClientRect`, `getClientRects`) and `Selection` (`getSelection()`, one range, `addRange`,
+  `removeAllRanges`, `selectAllChildren`, `collapse`, `extend`, `setBaseAndExtent`, `containsNode`,
+  `deleteFromDocument`, `toString`).
 - The network interfaces (`js/net.js`, `js/net.rs`; the tests are `tests/dom_url.rs`, `tests/net_fetch.rs`,
   `tests/net_fetch_rules.rs`, `tests/net_xhr.rs`):
   - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`,
@@ -909,12 +957,22 @@ Not implemented:
 - In the network interfaces: `ReadableStream` (`response.body` is `null`, and a body comes complete, not in
   parts); the HTTP cache (`cache` is stored and not used); `integrity`; `keepalive` after the document goes away;
   the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
-  policies other than the default and `no-referrer`; `XMLHttpRequest.responseXML` and the response type
-  `document` (the value is `null`); `statusText` of a network response (the host interface has no status text);
+  policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
   (`gbk`, `shift_jis`, and the others give a RangeError).
 - The names in the column "absent on purpose" of the table below, and `contenteditable`.
-- `document.write` adds its text after the current script: the script does not see the new nodes before it ends.
+- `document.write` after the end of the parse, or in a script that the parser did not start (a timer, a listener,
+  an `async` script): the call does nothing. The standard replaces the document in that case (`document.open`).
+  A script with `defer` that `document.write` adds runs when its file is complete, not after the parse.
+- Documents of a script: an XML document has no `CDATASection` nodes (a CDATA section is a text node), no
+  `Attr` nodes with a namespace in `getAttributeNS`, and no validation. `innerHTML` of an element of an XML
+  document reads and writes HTML text. A type selector matches an XHTML element of an XML document without regard to the case of its name.
+  The entities of the internal subset of a document type declaration are not defined.
+- `Range` is not live: a change of the tree does not move the boundary points of a range that exists, except
+  the changes that the range makes. The box of a range has the full box of each text node that the range
+  touches: the offsets in a text node do not make it smaller.
+- `Selection`: the page does not paint the selection of the document, and no input of the user changes it
+  (no `selectionchange` event). The selection of a text control stays separate (`selectionStart`).
 - A script of a document that the page parses now reads `history.length` without the entry of that document.
 - `structuredClone`, the state of `history.pushState`, and each `postMessage` use one implementation of the
   structured clone algorithm (`serialize` and `deserialize` in `js/prelude.js`). It copies primitive values, plain
@@ -940,11 +998,10 @@ Not implemented:
 - A `meta` element with `http-equiv="refresh"` that a script puts into the document, or whose attributes a script
   sets while it is in the document, starts the refresh after the task.
 - A `link` element with a style sheet in a `data:` URL gets no `load` event.
-- One engine has one document: `iframe` has no document. It is an empty box that gets a `load` event, so that a
+- The page shows one document: `iframe` has no document. It is an empty box that gets a `load` event, so that a
   script that waits for the frame goes on; `contentWindow` and `contentDocument` are not there, and the page
-  does not ask for the URL of the frame. Section 9 has the design of frames. For the same reason `DOMParser`,
-  `XMLSerializer`, `document.implementation`, and `responseXML` are not there: each needs a second document.
-- Not implemented, and not defined: `Range`, `Selection`, `customElements`, Shadow DOM (`attachShadow`),
+  does not ask for the URL of the frame. Section 9 has the design of frames.
+- Not implemented, and not defined: `customElements`, Shadow DOM (`attachShadow`),
   `element.animate`. `window.open` gives the URL to the host
   (`PageEvent::OpenUrlRequest`) and returns `null`.
 
@@ -958,7 +1015,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout) | `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `ShadowRoot`, `attachShadow`, `customElements`, `element.animate` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction` | `ShadowRoot`, `attachShadow`, `customElements`, `element.animate` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |

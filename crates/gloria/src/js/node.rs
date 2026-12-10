@@ -242,7 +242,7 @@ fn attribute_changed(vm: &mut Vm, el: NodeId, name: &str) -> JsResult<()> {
 
 fn html_name(vm: &Vm, n: NodeId, name: &str) -> String {
     // An HTML element in an HTML document has attribute names in lower case.
-    if vm.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html)) {
+    if vm.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html)) && vm.doc_data(vm.document_of(n)).html {
         name.to_ascii_lowercase()
     } else {
         name.to_string()
@@ -264,6 +264,7 @@ fn node_type(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         NodeKind::Document => 9,
         NodeKind::Doctype => 10,
         NodeKind::Fragment => 11,
+        NodeKind::ProcessingInstruction => 7,
     }))
 }
 
@@ -273,7 +274,8 @@ fn tag_name_of(vm: &Vm, n: NodeId) -> String {
         Some(p) => format!("{p}:{}", e.name.local),
         None => e.name.local.to_string(),
     };
-    if e.name.ns == html5ever::ns!(html) {
+    // An HTML element in an HTML document has its name in upper case.
+    if e.name.ns == html5ever::ns!(html) && vm.doc_data(vm.document_of(n)).html {
         name.make_ascii_uppercase();
     }
     name
@@ -288,6 +290,7 @@ fn node_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         NodeKind::Document => "#document".to_string(),
         NodeKind::Doctype => vm.doctype(n).map(|d| d.0.to_string()).unwrap_or_default(),
         NodeKind::Fragment => "#document-fragment".to_string(),
+        NodeKind::ProcessingInstruction => vm.pi_target(n).unwrap_or("").to_string(),
     };
     Ok(vm.str(&name))
 }
@@ -360,7 +363,7 @@ link!(owner_document, owner_document);
 
 fn is_connected(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let n = this_node(vm, this)?;
-    Ok(Value::bool(vm.is_connected(n)))
+    Ok(Value::bool(vm.in_document(n)))
 }
 
 fn has_child_nodes(vm: &mut Vm, this: Value, _: &[Value]) -> R {
@@ -684,6 +687,12 @@ fn local_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     Ok(vm.str(&name))
 }
 
+fn prefix(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let prefix = vm.element(el).expect("an element").name.prefix.as_ref().map(|p| p.to_string());
+    Ok(opt_str(vm, prefix.as_deref()))
+}
+
 fn namespace_uri(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let ns = vm.element(el).expect("an element").name.ns.to_string();
@@ -867,16 +876,26 @@ fn this_doc(vm: &mut Vm, this: Value) -> JsResult<NodeId> {
 }
 
 fn create_element(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    this_doc(vm, this)?;
+    let doc = this_doc(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     if !valid_name(&name) || name.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.') {
         return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid element name"));
     }
-    Ok(vm.create_html_element(&name.to_ascii_lowercase()).value())
+    // An HTML document makes an HTML element with a name in lower case. An XML document makes an element
+    // without a namespace, except an XHTML document.
+    let data = vm.doc_data(doc);
+    let (local, ns) = if data.html {
+        (name.to_ascii_lowercase(), html5ever::ns!(html))
+    } else if data.content_type == "application/xhtml+xml" {
+        (name, html5ever::ns!(html))
+    } else {
+        (name, html5ever::ns!())
+    };
+    Ok(vm.create_element_in(doc, QualName::new(None, ns, LocalName::from(local)), Vec::<Attr>::new()).value())
 }
 
 fn create_element_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    this_doc(vm, this)?;
+    let doc = this_doc(vm, this)?;
     let ns = if arg(args, 0).is_nullish() { String::new() } else { string(vm, arg(args, 0))? };
     let name = string(vm, arg(args, 1))?;
     let (prefix, local) = match name.split_once(':') {
@@ -887,56 +906,66 @@ fn create_element_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid element name"));
     }
     let name = QualName::new(prefix, html5ever::Namespace::from(ns.as_str()), LocalName::from(local));
-    Ok(vm.create_element(name, Vec::<Attr>::new()).value())
+    Ok(vm.create_element_in(doc, name, Vec::<Attr>::new()).value())
 }
 
 fn create_text_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    this_doc(vm, this)?;
+    let doc = this_doc(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    Ok(vm.create_text(&text).value())
+    Ok(vm.create_text_in(doc, &text).value())
 }
 
 fn create_comment(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    this_doc(vm, this)?;
+    let doc = this_doc(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    Ok(vm.create_comment(&text).value())
+    Ok(vm.create_comment_in(doc, &text).value())
 }
 
 fn create_document_fragment(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    Ok(vm.create_fragment().value())
+    let doc = this_doc(vm, this)?;
+    Ok(vm.create_fragment_in(doc).value())
+}
+
+fn create_processing_instruction(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let doc = this_doc(vm, this)?;
+    let target = string(vm, arg(args, 0))?;
+    let data = string(vm, arg(args, 1))?;
+    if !valid_name(&target) || data.contains("?>") {
+        return dom_err(vm, "InvalidCharacterError", "The target or the data of the processing instruction is not valid");
+    }
+    Ok(vm.create_pi_in(doc, &target, &data).value())
 }
 
 fn document_element(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    Ok(nv(vm.root_element()))
+    let doc = this_doc(vm, this)?;
+    Ok(nv(vm.root_element_of(doc)))
 }
 
-fn child_of_root(vm: &Vm, names: &[&str]) -> Option<NodeId> {
-    let root = vm.root_element()?;
+fn child_of_root(vm: &Vm, doc: NodeId, names: &[&str]) -> Option<NodeId> {
+    let root = vm.root_element_of(doc)?;
     vm.children(root).find(|c| names.iter().any(|n| vm.is_html(*c, n)))
 }
 
 fn head(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    Ok(nv(child_of_root(vm, &["head"])))
+    let doc = this_doc(vm, this)?;
+    Ok(nv(child_of_root(vm, doc, &["head"])))
 }
 
 fn body(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    Ok(nv(child_of_root(vm, &["body", "frameset"])))
+    let doc = this_doc(vm, this)?;
+    Ok(nv(child_of_root(vm, doc, &["body", "frameset"])))
 }
 
 fn set_body(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    this_doc(vm, this)?;
+    let doc = this_doc(vm, this)?;
     let new = node_arg(vm, arg(args, 0))?;
     if !vm.is_html(new, "body") && !vm.is_html(new, "frameset") {
         return dom_err(vm, "HierarchyRequestError", "The new body is not a body element");
     }
-    let Some(root) = vm.root_element() else {
+    let Some(root) = vm.root_element_of(doc) else {
         return dom_err(vm, "HierarchyRequestError", "The document has no root element");
     };
-    match child_of_root(vm, &["body", "frameset"]) {
+    match child_of_root(vm, doc, &["body", "frameset"]) {
         Some(old) if old == new => {}
         Some(old) => {
             let next = vm.next_sibling(old);
@@ -948,48 +977,52 @@ fn set_body(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-pub(crate) fn title_element(vm: &Vm) -> Option<NodeId> {
-    vm.descendants(vm.document()).into_iter().find(|n| vm.is_html(*n, "title"))
+pub(crate) fn title_element(vm: &Vm, doc: NodeId) -> Option<NodeId> {
+    vm.descendants(doc).into_iter().find(|n| vm.is_html(*n, "title"))
 }
 
 fn title(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    let text = title_element(vm).map(|t| vm.text_content(t)).unwrap_or_default();
+    let doc = this_doc(vm, this)?;
+    let text = title_element(vm, doc).map(|t| vm.text_content(t)).unwrap_or_default();
     let text = text.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
     Ok(vm.str(&text))
 }
 
 fn set_title(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    this_doc(vm, this)?;
+    let doc = this_doc(vm, this)?;
     let text = string(vm, arg(args, 0))?;
-    let element = match title_element(vm) {
+    let element = match title_element(vm, doc) {
         Some(t) => t,
         None => {
-            let Some(head) = child_of_root(vm, &["head"]) else { return Ok(Value::UNDEFINED) };
-            let t = vm.create_html_element("title");
+            let Some(head) = child_of_root(vm, doc, &["head"]) else { return Ok(Value::UNDEFINED) };
+            let t = vm.create_element_in(doc, QualName::new(None, html5ever::ns!(html), LocalName::from("title")), Vec::new());
             insert(vm, head, t, None)?;
             t
         }
     };
-    let child = vm.create_text(&text);
+    let child = vm.create_text_in(doc, &text);
     replace_all(vm, element, Some(child))?;
     Ok(Value::UNDEFINED)
 }
 
 fn active_element(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    let focus = vm.document_data().focus.filter(|f| vm.is_connected(*f));
-    Ok(nv(focus.or_else(|| child_of_root(vm, &["body"]))))
+    let doc = this_doc(vm, this)?;
+    let focus = vm.doc_data(doc).focus.filter(|f| vm.root_of(*f) == doc);
+    Ok(nv(focus.or_else(|| child_of_root(vm, doc, &["body"]))))
 }
 
 fn current_script(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    Ok(nv(vm.document_data().current_script))
+    let doc = this_doc(vm, this)?;
+    Ok(nv(vm.doc_data(doc).current_script))
 }
 
 fn ready_state(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    Ok(vm.str(match vm.document_data().ready_state {
+    let doc = this_doc(vm, this)?;
+    // A document that the page does not show has no load: it is complete.
+    if !vm.doc_data(doc).shown {
+        return Ok(vm.str("complete"));
+    }
+    Ok(vm.str(match vm.doc_data(doc).ready_state {
         ReadyState::Loading => "loading",
         ReadyState::Interactive => "interactive",
         ReadyState::Complete => "complete",
@@ -997,8 +1030,14 @@ fn ready_state(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 }
 
 fn compat_mode(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_doc(vm, this)?;
-    Ok(vm.str(if vm.quirks_mode() == QuirksMode::Quirks { "BackCompat" } else { "CSS1Compat" }))
+    let doc = this_doc(vm, this)?;
+    Ok(vm.str(if vm.quirks_mode_of(doc) == QuirksMode::Quirks { "BackCompat" } else { "CSS1Compat" }))
+}
+
+fn content_type(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let doc = this_doc(vm, this)?;
+    let text = vm.doc_data(doc).content_type.clone();
+    Ok(vm.str(&text))
 }
 
 fn doctype(vm: &mut Vm, this: Value, _: &[Value]) -> R {
@@ -1006,17 +1045,47 @@ fn doctype(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     Ok(nv(vm.children(doc).find(|c| vm.kind(*c) == NodeKind::Doctype)))
 }
 
+/// `document.write`: the parser reads the text before the call returns, so the script sees the new nodes.
+/// An inline script in the text runs in the call. A script with `src` in the text stops the parser: it reads
+/// the rest of the text after the page ran that script.
 fn write(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    this_doc(vm, this)?;
+    let doc = this_doc(vm, this)?;
     let mut text = String::new();
     for a in args {
         text.push_str(&string(vm, *a)?);
     }
-    match super::core(vm) {
-        // The parser reads the text after the script that runs now.
-        Some(core) if core.parsing => core.written.push(text),
-        // A call after the end of the parse would replace the document. This is not implemented: the call does nothing.
-        _ => {}
+    // A call after the end of the parse, or in a script that the parser did not start, would replace the
+    // document. This is not implemented: the call does nothing.
+    if doc != vm.document() || !super::core(vm).is_some_and(|c| c.parser.as_ref().is_some_and(|p| p.in_script())) {
+        return Ok(Value::UNDEFINED);
+    }
+    let mut first = true;
+    loop {
+        // The parser leaves the state of the page for the step: the step changes the tree through the VM.
+        let Some(mut parser) = super::core(vm).and_then(|c| c.parser.take()) else { break };
+        if std::mem::take(&mut first) {
+            parser.write(&text);
+        }
+        let script = parser.step_written(vm);
+        let blocks = script.is_some_and(|s| {
+            let ty = vm.attr(s, "type").map(|t| t.trim().to_ascii_lowercase());
+            let classic = ty.as_deref().is_none_or(|t| t.is_empty() || crate::net::mime::is_javascript_mime_type_essence_match(t));
+            classic && vm.has_attr(s, "src") && !vm.has_attr(s, "async") && !vm.has_attr(s, "defer") && vm.is_connected(s)
+        });
+        match script {
+            Some(s) if blocks => parser.block_on(s),
+            Some(_) => parser.enter_script(),
+            None => {}
+        }
+        if let Some(c) = super::core(vm) {
+            c.parser = Some(parser);
+        }
+        let Some(script) = script.filter(|_| !blocks) else { break };
+        let result = super::window::prepare_script(vm, script);
+        if let Some(p) = super::core(vm).and_then(|c| c.parser.as_mut()) {
+            p.leave_script();
+        }
+        result?;
     }
     Ok(Value::UNDEFINED)
 }
@@ -1261,6 +1330,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("tagName", tag_name, None),
             ("localName", local_name, None),
             ("namespaceURI", namespace_uri, None),
+            ("prefix", prefix, None),
             ("innerHTML", inner_html, Some(set_inner_html)),
             ("outerHTML", outer_html, Some(set_outer_html)),
             ("classList", class_list, None),
@@ -1279,6 +1349,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("createTextNode", 1, create_text_node),
             ("createComment", 1, create_comment),
             ("createDocumentFragment", 0, create_document_fragment),
+            ("createProcessingInstruction", 2, create_processing_instruction),
             ("getElementById", 1, get_element_by_id),
             ("getElementsByTagName", 1, get_elements_by_tag_name),
             ("getElementsByClassName", 1, get_elements_by_class_name),
@@ -1295,6 +1366,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("currentScript", current_script, None),
             ("readyState", ready_state, None),
             ("compatMode", compat_mode, None),
+            ("contentType", content_type, None),
             ("doctype", doctype, None),
             ("forms", forms, None),
             ("images", images, None),

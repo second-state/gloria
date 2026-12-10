@@ -46,6 +46,8 @@ pub enum NodeKind {
     Comment,
     /// A `DocumentFragment`, or the content of a `<template>` element.
     Fragment,
+    /// A processing instruction of an XML document.
+    ProcessingInstruction,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +150,15 @@ pub enum ReadyState {
 /// The data of a document node.
 pub struct DocumentData {
     quirks: QuirksMode,
+    /// True for an HTML document. False for an XML document (`DOMParser`, `createDocument`, `responseXML`).
+    pub html: bool,
+    /// The MIME type of the document (`document.contentType`).
+    pub content_type: String,
+    /// True if a page shows the document. A document that a script made (`DOMParser`, `createHTMLDocument`) and
+    /// the owner of the content of a `template` are not shown: their scripts do not run and their images do not load.
+    pub shown: bool,
+    /// The document that owns the content of the `template` elements of this document. The page does not show it.
+    template_owner: Option<NodeId>,
     pub ready_state: ReadyState,
     /// The elements that have the hover chain, the active chain, and the focus.
     pub hover: Option<NodeId>,
@@ -168,6 +179,7 @@ enum NodeData {
     Text(String),
     Comment(String),
     Fragment,
+    Pi { target: String, data: String },
 }
 
 /// One listener of an event target.
@@ -231,7 +243,7 @@ impl HostObject for Node {
         match &self.data {
             NodeData::Element(e) => tracer.mark(opt_value(e.template_contents)),
             NodeData::Document(d) => {
-                for n in [d.hover, d.active, d.focus, d.current_script].into_iter().flatten() {
+                for n in [d.hover, d.active, d.focus, d.current_script, d.template_owner].into_iter().flatten() {
                     tracer.mark(n.value());
                 }
                 for n in d.parser_nodes.iter().chain(&d.pinned) {
@@ -274,6 +286,7 @@ impl HostObject for Target {
 
 /// The state of the DOM tree in the host state of the VM.
 pub struct DomState {
+    /// The document that the page shows. The heap can have more documents: each node knows its owner document.
     document: NodeId,
     /// A number that grows with each change to the tree, to an attribute, to a text, or to a state.
     version: u64,
@@ -289,22 +302,33 @@ pub struct DomState {
     pub(crate) page: Option<Box<crate::page::Core>>,
 }
 
+impl DocumentData {
+    fn new(html: bool, content_type: &str) -> DocumentData {
+        DocumentData {
+            quirks: QuirksMode::NoQuirks,
+            html,
+            content_type: content_type.to_string(),
+            shown: false,
+            template_owner: None,
+            ready_state: ReadyState::Loading,
+            hover: None,
+            active: None,
+            focus: None,
+            current_script: None,
+            parser_nodes: Vec::new(),
+            pinned: Vec::new(),
+        }
+    }
+}
+
 /// Puts the state of the DOM tree and an empty document into a VM. The document is a root of the GC.
 pub fn install(vm: &mut Vm) {
     let live = Rc::new(Cell::new(0));
     let node_proto = vm.realm.object_proto;
     vm.set_host_state(Box::new(DomState { document: NodeId(0), version: 0, state_changes: 0, live, node_proto, js: None, page: None }));
-    let data = DocumentData {
-        quirks: QuirksMode::NoQuirks,
-        ready_state: ReadyState::Loading,
-        hover: None,
-        active: None,
-        focus: None,
-        current_script: None,
-        parser_nodes: Vec::new(),
-        pinned: Vec::new(),
-    };
-    let document = alloc(vm, NodeData::Document(Box::new(data)));
+    let mut data = DocumentData::new(true, "text/html");
+    data.shown = true;
+    let document = alloc(vm, None, NodeData::Document(Box::new(data)));
     state_mut(vm).document = document;
     // The handle is never released: the document lives as long as the VM.
     vm.root(document.value());
@@ -325,19 +349,20 @@ pub(crate) fn state_mut(vm: &mut Vm) -> &mut DomState {
     vm.host_state_mut::<DomState>().expect("the VM has the state of the DOM tree")
 }
 
-fn alloc(vm: &mut Vm, data: NodeData) -> NodeId {
+/// Makes a node. `document` is its owner document; a document has none.
+fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
     let s = state(vm);
     let proto = match (&s.js, &data) {
         (None, _) => s.node_proto,
-        (Some(js), NodeData::Document(_)) => js.proto("Document"),
+        (Some(js), NodeData::Document(d)) => js.proto(if d.html { "Document" } else { "XMLDocument" }),
         (Some(js), NodeData::Doctype { .. }) => js.proto("DocumentType"),
         (Some(js), NodeData::Element(e)) => js.element_proto(&e.name),
         (Some(js), NodeData::Text(_)) => js.proto("Text"),
         (Some(js), NodeData::Comment(_)) => js.proto("Comment"),
         (Some(js), NodeData::Fragment) => js.proto("DocumentFragment"),
+        (Some(js), NodeData::Pi { .. }) => js.proto("ProcessingInstruction"),
     };
     let live = s.live.clone();
-    let document = if matches!(data, NodeData::Document(_)) { None } else { Some(s.document) };
     live.set(live.get() + 1);
     let node = Node {
         parent: None,
@@ -427,19 +452,52 @@ pub trait DomTree {
         state(self.vm()).live.get()
     }
 
+    /// The data of the document that the page shows.
     fn document_data(&self) -> &DocumentData {
-        match &node(self.vm(), self.document()).data {
-            NodeData::Document(d) => d,
-            _ => unreachable!("the document handle refers to a document"),
-        }
+        self.doc_data(self.document())
     }
 
     fn document_data_mut(&mut self) -> &mut DocumentData {
         let doc = self.document();
+        self.doc_data_mut(doc)
+    }
+
+    /// The data of a document. `doc` is a document node.
+    fn doc_data(&self, doc: NodeId) -> &DocumentData {
+        match &node(self.vm(), doc).data {
+            NodeData::Document(d) => d,
+            _ => unreachable!("the handle refers to a document"),
+        }
+    }
+
+    fn doc_data_mut(&mut self, doc: NodeId) -> &mut DocumentData {
         match &mut node_mut(self.vm_mut(), doc).data {
             NodeData::Document(d) => d,
-            _ => unreachable!("the document handle refers to a document"),
+            _ => unreachable!("the handle refers to a document"),
         }
+    }
+
+    /// The document of a node: its owner document, or the node if it is a document.
+    fn document_of(&self, n: NodeId) -> NodeId {
+        node(self.vm(), n).document.unwrap_or(n)
+    }
+
+    /// Makes a document that the page does not show. It has no children.
+    fn create_document(&mut self, html: bool, content_type: &str) -> NodeId {
+        alloc(self.vm_mut(), None, NodeData::Document(Box::new(DocumentData::new(html, content_type))))
+    }
+
+    /// The document that owns the content of the `template` elements of `doc`. The function makes it at the first
+    /// call. Such a document is its own owner of template content.
+    fn template_owner(&mut self, doc: NodeId) -> NodeId {
+        if let Some(owner) = self.doc_data(doc).template_owner {
+            return owner;
+        }
+        let (html, content_type) = (self.doc_data(doc).html, self.doc_data(doc).content_type.clone());
+        let owner = self.create_document(html, &content_type);
+        self.doc_data_mut(owner).template_owner = Some(owner);
+        self.doc_data_mut(doc).template_owner = Some(owner);
+        owner
     }
 
     fn quirks_mode(&self) -> QuirksMode {
@@ -450,6 +508,14 @@ pub trait DomTree {
         self.document_data_mut().quirks = mode;
     }
 
+    fn quirks_mode_of(&self, doc: NodeId) -> QuirksMode {
+        self.doc_data(doc).quirks
+    }
+
+    fn set_quirks_mode_of(&mut self, doc: NodeId, mode: QuirksMode) {
+        self.doc_data_mut(doc).quirks = mode;
+    }
+
     fn kind(&self, n: NodeId) -> NodeKind {
         match node(self.vm(), n).data {
             NodeData::Document(_) => NodeKind::Document,
@@ -458,6 +524,7 @@ pub trait DomTree {
             NodeData::Text(_) => NodeKind::Text,
             NodeData::Comment(_) => NodeKind::Comment,
             NodeData::Fragment => NodeKind::Fragment,
+            NodeData::Pi { .. } => NodeKind::ProcessingInstruction,
         }
     }
 
@@ -499,9 +566,18 @@ pub trait DomTree {
         cur
     }
 
-    /// True if the node is in the document.
+    /// True if the node is in a document that a page shows. The steps of the page for a node that comes into a
+    /// document use this function: a script runs, an image loads.
     fn is_connected(&self, n: NodeId) -> bool {
-        self.root_of(n) == self.document()
+        match &node(self.vm(), self.root_of(n)).data {
+            NodeData::Document(d) => d.shown,
+            _ => false,
+        }
+    }
+
+    /// True if the root of the node is a document: the `isConnected` of the DOM Standard.
+    fn in_document(&self, n: NodeId) -> bool {
+        self.kind(self.root_of(n)) == NodeKind::Document
     }
 
     /// True if `other` is `n` or a descendant of `n`.
@@ -544,10 +620,18 @@ pub trait DomTree {
         self.attr(n, name).is_some()
     }
 
-    /// The text of a text node or of a comment.
+    /// The text of a text node or of a comment, or the data of a processing instruction.
     fn text(&self, n: NodeId) -> Option<&str> {
         match &node(self.vm(), n).data {
-            NodeData::Text(t) | NodeData::Comment(t) => Some(t),
+            NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The target of a processing instruction.
+    fn pi_target(&self, n: NodeId) -> Option<&str> {
+        match &node(self.vm(), n).data {
+            NodeData::Pi { target, .. } => Some(target),
             _ => None,
         }
     }
@@ -581,9 +665,14 @@ pub trait DomTree {
         self.element(n)?.template_contents
     }
 
-    /// The root element (`<html>`).
+    /// The root element (`<html>`) of the document that the page shows.
     fn root_element(&self) -> Option<NodeId> {
-        self.children(self.document()).find(|c| self.is_element(*c))
+        self.root_element_of(self.document())
+    }
+
+    /// The root element of a document.
+    fn root_element_of(&self, doc: NodeId) -> Option<NodeId> {
+        self.children(doc).find(|c| self.is_element(*c))
     }
 
     /// All nodes below `n` in tree order. `n` is not included.
@@ -806,6 +895,12 @@ pub trait DomTree {
     // Changes.
 
     fn create_element(&mut self, name: QualName, attrs: Vec<Attr>) -> NodeId {
+        let doc = self.document();
+        self.create_element_in(doc, name, attrs)
+    }
+
+    /// Makes an element whose owner document is `doc`.
+    fn create_element_in(&mut self, doc: NodeId, name: QualName, attrs: Vec<Attr>) -> NodeId {
         let mut e = ElementData {
             name,
             attrs,
@@ -823,9 +918,10 @@ pub trait DomTree {
         };
         e.refresh();
         let is_template = e.is_html("template");
-        let id = alloc(self.vm_mut(), NodeData::Element(Box::new(e)));
+        let id = alloc(self.vm_mut(), Some(doc), NodeData::Element(Box::new(e)));
         if is_template {
-            let contents = alloc(self.vm_mut(), NodeData::Fragment);
+            let owner = self.template_owner(doc);
+            let contents = alloc(self.vm_mut(), Some(owner), NodeData::Fragment);
             if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), id).data {
                 e.template_contents = Some(contents);
             }
@@ -839,31 +935,63 @@ pub trait DomTree {
     }
 
     fn create_text(&mut self, text: &str) -> NodeId {
-        alloc(self.vm_mut(), NodeData::Text(text.to_string()))
+        let doc = self.document();
+        self.create_text_in(doc, text)
     }
 
     fn create_comment(&mut self, text: &str) -> NodeId {
-        alloc(self.vm_mut(), NodeData::Comment(text.to_string()))
+        let doc = self.document();
+        self.create_comment_in(doc, text)
     }
 
     fn create_fragment(&mut self) -> NodeId {
-        alloc(self.vm_mut(), NodeData::Fragment)
+        let doc = self.document();
+        self.create_fragment_in(doc)
     }
 
     fn create_doctype(&mut self, name: &str, public_id: &str, system_id: &str) -> NodeId {
+        let doc = self.document();
+        self.create_doctype_in(doc, name, public_id, system_id)
+    }
+
+    fn create_text_in(&mut self, doc: NodeId, text: &str) -> NodeId {
+        alloc(self.vm_mut(), Some(doc), NodeData::Text(text.to_string()))
+    }
+
+    fn create_comment_in(&mut self, doc: NodeId, text: &str) -> NodeId {
+        alloc(self.vm_mut(), Some(doc), NodeData::Comment(text.to_string()))
+    }
+
+    fn create_fragment_in(&mut self, doc: NodeId) -> NodeId {
+        alloc(self.vm_mut(), Some(doc), NodeData::Fragment)
+    }
+
+    fn create_pi_in(&mut self, doc: NodeId, target: &str, data: &str) -> NodeId {
+        alloc(self.vm_mut(), Some(doc), NodeData::Pi { target: target.to_string(), data: data.to_string() })
+    }
+
+    fn create_doctype_in(&mut self, doc: NodeId, name: &str, public_id: &str, system_id: &str) -> NodeId {
         alloc(
             self.vm_mut(),
+            Some(doc),
             NodeData::Doctype { name: name.to_string(), public_id: public_id.to_string(), system_id: system_id.to_string() },
         )
     }
 
     /// Makes a copy of a node. With `deep`, the copy has copies of all descendants. The copy has no parent and no listeners.
     fn clone_node(&mut self, n: NodeId, deep: bool) -> NodeId {
+        let doc = self.document_of(n);
+        self.clone_node_in(n, deep, doc)
+    }
+
+    /// Makes a copy of a node whose owner document is `doc` (`importNode`).
+    fn clone_node_in(&mut self, n: NodeId, deep: bool, doc: NodeId) -> NodeId {
         enum Source {
             Element,
             Text(String),
             Comment(String),
             Doctype(String, String, String),
+            Pi(String, String),
             Fragment,
         }
         let source = match &node(self.vm(), n).data {
@@ -871,6 +999,7 @@ pub trait DomTree {
             NodeData::Text(t) => Source::Text(t.clone()),
             NodeData::Comment(t) => Source::Comment(t.clone()),
             NodeData::Doctype { name, public_id, system_id } => Source::Doctype(name.clone(), public_id.clone(), system_id.clone()),
+            NodeData::Pi { target, data } => Source::Pi(target.clone(), data.clone()),
             NodeData::Fragment | NodeData::Document(_) => Source::Fragment,
         };
         let data = match source {
@@ -879,7 +1008,7 @@ pub trait DomTree {
                     let e = self.element(n).expect("an element");
                     (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state)
                 };
-                let copy = self.create_element(name, attrs);
+                let copy = self.create_element_in(doc, name, attrs);
                 if let NodeData::Element(c) = &mut node_mut(self.vm_mut(), copy).data {
                     c.value = value;
                     c.checked_dirty = dirty;
@@ -889,23 +1018,25 @@ pub trait DomTree {
                 if deep {
                     if let (Some(from), Some(to)) = (self.template_contents(n), self.template_contents(copy)) {
                         let kids: Vec<NodeId> = self.children(from).collect();
+                        let owner = self.document_of(to);
                         for k in kids {
-                            let c = self.clone_node(k, true);
+                            let c = self.clone_node_in(k, true, owner);
                             self.append_child(to, c);
                         }
                     }
                 }
                 copy
             }
-            Source::Text(t) => self.create_text(&t),
-            Source::Comment(t) => self.create_comment(&t),
-            Source::Doctype(a, b, c) => self.create_doctype(&a, &b, &c),
-            Source::Fragment => self.create_fragment(),
+            Source::Text(t) => self.create_text_in(doc, &t),
+            Source::Comment(t) => self.create_comment_in(doc, &t),
+            Source::Doctype(a, b, c) => self.create_doctype_in(doc, &a, &b, &c),
+            Source::Pi(target, data) => self.create_pi_in(doc, &target, &data),
+            Source::Fragment => self.create_fragment_in(doc),
         };
         if deep {
             let kids: Vec<NodeId> = self.children(n).collect();
             for k in kids {
-                let c = self.clone_node(k, true);
+                let c = self.clone_node_in(k, true, doc);
                 self.append_child(data, c);
             }
         }
@@ -914,7 +1045,7 @@ pub trait DomTree {
 
     /// Sets the text of a text node or of a comment.
     fn set_text(&mut self, n: NodeId, text: &str) {
-        if let NodeData::Text(t) | NodeData::Comment(t) = &mut node_mut(self.vm_mut(), n).data {
+        if let NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } = &mut node_mut(self.vm_mut(), n).data {
             t.clear();
             t.push_str(text);
             touch(self.vm_mut());
@@ -934,8 +1065,13 @@ pub trait DomTree {
     }
 
     /// Puts `child` into `parent` before the node `before`, or at the end. The function removes `child` from its old parent first.
+    /// A child that comes from another document gets the document of the parent (the "adopt" algorithm).
     fn insert_before(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
         self.remove(child);
+        let doc = self.document_of(parent);
+        if node(self.vm(), child).document != Some(doc) {
+            self.adopt(child, doc);
+        }
         let vm = self.vm_mut();
         let prev = match before {
             Some(b) => node(vm, b).prev,
@@ -956,6 +1092,25 @@ pub trait DomTree {
             None => node_mut(vm, parent).last_child = Some(child),
         }
         touch(vm);
+    }
+
+    /// Gives a node and its descendants the owner document `doc`. The content of a `template` element goes to
+    /// the document that owns the template content of `doc`. The function does not remove the node from its parent.
+    fn adopt(&mut self, n: NodeId, doc: NodeId) {
+        if self.kind(n) == NodeKind::Document {
+            return;
+        }
+        let mut all = vec![n];
+        all.extend(self.descendants(n));
+        for d in all {
+            node_mut(self.vm_mut(), d).document = Some(doc);
+            if let Some(contents) = self.template_contents(d) {
+                let owner = self.template_owner(doc);
+                if self.document_of(contents) != owner {
+                    self.adopt(contents, owner);
+                }
+            }
+        }
     }
 
     /// Removes the node from its parent. The node keeps its children.

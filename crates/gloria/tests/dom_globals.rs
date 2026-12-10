@@ -24,6 +24,9 @@ const FUNCTIONS: &str = "
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
     NodeFilter TreeWalker NodeIterator MessageChannel MessagePort
+    XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection
+    getSelection document.getSelection document.createRange document.createProcessingInstruction
+    document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
     MutationObserver IntersectionObserver ResizeObserver
     Image Option
     URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
@@ -92,8 +95,7 @@ const ABSENT: &str = "
     ShadowRoot CSSStyleSheet FontFace PerformanceObserver
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent CompositionEvent ontouchstart document.ontouchstart
-    Range Selection getSelection document.getSelection document.createRange
-    DOMParser XMLSerializer document.implementation document.styleSheets
+    document.styleSheets
     customElements Audio visualViewport screen.orientation
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
     crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey

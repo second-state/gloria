@@ -6,6 +6,7 @@
 //! one time for each document, before the first script of the document.
 
 pub(crate) mod collections;
+pub(crate) mod documents;
 pub mod digest;
 pub(crate) mod events;
 pub(crate) mod globals;
@@ -26,7 +27,7 @@ pub(crate) type R = JsResult<Value>;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js"))];
+const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("documents.js", include_str!("documents.js"))];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
 const INTERFACES: &[(&str, &str)] = &[
@@ -34,11 +35,13 @@ const INTERFACES: &[(&str, &str)] = &[
     ("Window", "EventTarget"),
     ("Node", "EventTarget"),
     ("Document", "Node"),
+    ("XMLDocument", "Document"),
     ("DocumentFragment", "Node"),
     ("DocumentType", "Node"),
     ("CharacterData", "Node"),
     ("Text", "CharacterData"),
     ("Comment", "CharacterData"),
+    ("ProcessingInstruction", "CharacterData"),
     ("Element", "Node"),
     ("HTMLElement", "Element"),
     ("HTMLUnknownElement", "HTMLElement"),
@@ -361,6 +364,7 @@ pub fn install(vm: &mut Vm) {
     window::install_internal(vm, internal);
     net::install_internal(vm, internal);
     globals::install_internal(vm, internal);
+    documents::install_internal(vm, internal);
     vm.track_rejections(true);
     vm.set_import_meta_url(true);
     state::install_internal(vm, internal);

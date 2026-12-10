@@ -603,8 +603,9 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
     let n = NodeId(o.0);
     let found = if vm.kind(n) == NodeKind::Document {
         // The names of the document change only with the tree. Most reads of a property find no name.
+        // The table is for the document of the page. Another document is small: the search reads its tree.
         let version = vm.version();
-        if js(vm).names.0 != version {
+        if n == vm.document() && js(vm).names.0 != version {
             let mut names = Vec::new();
             for d in vm.descendants(n) {
                 if ["form", "img", "embed", "iframe", "object"].iter().any(|t| vm.is_html(d, t)) {
@@ -615,7 +616,7 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             }
             js_mut(vm).names = (version, names);
         }
-        if !js(vm).names.1.contains(&name) {
+        if n == vm.document() && !js(vm).names.1.contains(&name) {
             return None;
         }
         vm.descendants(n)

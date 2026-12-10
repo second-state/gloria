@@ -1072,6 +1072,7 @@
     #bytes = null;
     // The value of `response` for this state, so that two reads give one object.
     #cache = undefined;
+    #xml = undefined;
     #stop = null;
     #timer = 0;
     #change(state) {
@@ -1090,6 +1091,7 @@
       this.#responseHeaders = [];
       this.#bytes = null;
       this.#cache = undefined;
+      this.#xml = undefined;
     }
     open(method, url, async = true, user = null, password = null) {
       const m = $.http('method', String(method));
@@ -1269,13 +1271,23 @@
       if (type === 'arraybuffer') value = this.#bytes.slice().buffer;
       else if (type === 'blob') value = new Blob([this.#bytes], { type: findHeader(this.#responseHeaders, 'content-type') === null && this.#override === null ? '' : this.#mime()[2] });
       else if (type === 'json') { try { value = JSON.parse(utf8Text(this.#bytes)); } catch { value = null; } }
-      // The type `document` needs a second document in the engine. It is not implemented: the value is `null`.
+      else if (type === 'document') value = this.#document();
       this.#cache = value;
       return value;
     }
+    // The document of the response (XMLHttpRequest Standard, "document response"). HTML text is parsed only for
+    // the response type `document`. XML text that is not well-formed gives `null`. No script of the text runs.
+    #document() {
+      if (this.#state !== 4 || this.#bytes === null) return null;
+      const [essence, , , kind] = this.#mime();
+      if (kind !== 'xml' && !(kind === 'html' && this.#responseType === 'document')) return null;
+      return S.parseDocument(this.#text(), kind === 'html' ? 'text/html' : essence, this.#responseURL || this.#url);
+    }
     get responseXML() {
       if (this.#responseType !== '' && this.#responseType !== 'document') fail('InvalidStateError', `The response type is '${this.#responseType}'`);
-      return null;
+      if (this.#responseType === 'document') return this.response;
+      if (this.#xml === undefined) this.#xml = this.#document();
+      return this.#xml;
     }
   }
   constants(XMLHttpRequest, [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]);

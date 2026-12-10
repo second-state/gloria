@@ -171,7 +171,7 @@ fn scroll_to(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 }
 
 /// The sum of the scroll offsets of the scroll containers around a node.
-fn scrolled(vm: &Vm, n: NodeId) -> Point {
+pub(crate) fn scrolled(vm: &Vm, n: NodeId) -> Point {
     let mut sum = Point::default();
     let mut cur = vm.parent_element(n);
     while let Some(p) = cur {

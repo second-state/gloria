@@ -106,6 +106,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `js/globals.js` has the observers of the layout, `TreeWalker`, `crypto`, and the other small globals.
   `structuredClone`, the state of a history entry, and `postMessage` use `serialize` and `deserialize` of `js/prelude.js`.
   `MessageChannel` is in `js/globals.js`.
+  One heap has more than one document: the document of the page, the documents that a script makes (`DOMParser`,
+  `document.implementation`, `responseXML`; `js/documents.js`, `xml.rs`), and the owner of the content of the
+  `template` elements. Each node knows its owner document; `DomTree::is_connected` is true only in the document
+  that the page shows. `Range` and `Selection` are in `js/documents.js`. `document.write` gives its text to the
+  parser in the call (`html::DocumentParser`, `docs/browser-design.md`, section 4).
   An `iframe` is an empty box. `docs/browser-design.md`, section 9 "Frames", has the design and the same-origin rule;
   do that work in the order that the design gives.
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host

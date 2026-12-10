@@ -1,0 +1,477 @@
+// The documents that a script makes, and the ranges of a document: `document.implementation`, `DOMParser`,
+// `XMLSerializer`, `importNode`, `adoptNode`, `Range`, and `Selection`.
+//
+// The value of the file is a function. `$` has the internal functions of Rust (`documents.rs`), `hooks` has the
+// functions that Rust calls, and `S` has the values that the prelude shares.
+(function ($, hooks, S) {
+  'use strict';
+  const win = globalThis;
+  const { secret, expose, mix, fail, isNode } = S;
+  const doc = win.document;
+  const P = (name) => win[name].prototype;
+  const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  const node = (v) => {
+    if (!isNode(v)) throw new TypeError('The argument is not a Node');
+    return v;
+  };
+  const document = (v) => {
+    if (!isNode(v) || v.nodeType !== 9) throw new TypeError('Illegal invocation');
+    return v;
+  };
+  const HTML = 'http://www.w3.org/1999/xhtml';
+
+  // ---- The documents of a script ----
+
+  // The URL of a document that the page does not show: the URL of the document that made it.
+  const urls = new WeakMap();
+  S.documentURLs = urls;
+  const qualified = (ns, name) => {
+    const parts = name.split(':');
+    if (name === '' || parts.length > 2 || parts.some((p) => p === '' || /[\s<>&"'/=]/.test(p) || /^[-.0-9]/.test(p))) fail('InvalidCharacterError', `'${name}' is not a qualified name`);
+    const prefix = parts.length === 2 ? parts[0] : null;
+    if ((prefix !== null && ns === null) || (prefix === 'xml' && ns !== 'http://www.w3.org/XML/1998/namespace')) fail('NamespaceError', `The prefix of '${name}' has no namespace`);
+  };
+  class DOMImplementation {
+    #document;
+    constructor(key, document) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#document = document;
+    }
+    createDocumentType(name, publicId, systemId) {
+      if (arguments.length < 3) throw new TypeError('createDocumentType needs 3 arguments');
+      qualified('', String(name));
+      return $.createDoctype(this.#document, String(name), String(publicId), String(systemId));
+    }
+    createDocument(namespace, qualifiedName, doctype = null) {
+      if (arguments.length < 2) throw new TypeError('createDocument needs 2 arguments');
+      const ns = namespace === null || namespace === undefined || namespace === '' ? null : String(namespace);
+      const name = qualifiedName === null ? '' : String(qualifiedName);
+      const type = ns === HTML ? 'application/xhtml+xml' : ns === 'http://www.w3.org/2000/svg' ? 'image/svg+xml' : 'application/xml';
+      if (name !== '') qualified(ns, name);
+      if (doctype !== null) node(doctype);
+      const d = $.createDocument(false, type);
+      urls.set(d, this.#document.URL);
+      if (doctype !== null) d.appendChild(doctype);
+      if (name !== '') d.appendChild(d.createElementNS(ns, name));
+      return d;
+    }
+    createHTMLDocument(title) {
+      const d = $.createDocument(true, 'text/html');
+      urls.set(d, this.#document.URL);
+      d.appendChild($.createDoctype(d, 'html', '', ''));
+      const html = d.appendChild(d.createElement('html'));
+      const head = html.appendChild(d.createElement('head'));
+      if (title !== undefined) head.appendChild(d.createElement('title')).appendChild(d.createTextNode(String(title)));
+      html.appendChild(d.createElement('body'));
+      return d;
+    }
+    hasFeature() { return true; }
+  }
+  tag(DOMImplementation, 'DOMImplementation');
+  expose('DOMImplementation', DOMImplementation);
+  const implementations = new WeakMap();
+
+  // A document that the page does not show has no window and no location.
+  const D = P('Document');
+  const own = (name) => Object.getOwnPropertyDescriptor(D, name);
+  const defaultView = own('defaultView').get, location = own('location'), url = own('URL').get, elementFromPoint = D.elementFromPoint;
+  mix(D, {
+    get defaultView() { return document(this) === doc ? defaultView.call(this) : null; },
+    get location() { return document(this) === doc ? location.get.call(this) : null; },
+    set location(v) { if (document(this) === doc) location.set.call(this, v); },
+    get URL() { return document(this) === doc ? url.call(this) : urls.get(this) || 'about:blank'; },
+    get documentURI() { return this.URL; },
+    elementFromPoint(x, y) { return document(this) === doc ? elementFromPoint.call(this, x, y) : null; },
+    get implementation() {
+      const d = document(this);
+      if (!implementations.has(d)) implementations.set(d, new DOMImplementation(secret, d));
+      return implementations.get(d);
+    },
+    importNode(n, deep = false) { return $.importNode(document(this), node(n), Boolean(deep)); },
+    adoptNode(n) { return $.adoptNode(document(this), node(n)); },
+    createRange() {
+      const r = new Range();
+      r.selectNodeContents(document(this));
+      r.collapse(true);
+      return r;
+    },
+    getSelection() { return this === doc ? selection : null; },
+    createCDATASection(data) {
+      if (document(this).contentType === 'text/html') fail('NotSupportedError', 'An HTML document has no CDATA sections');
+      // A CDATA section is a text node here: the serializer writes its text with character references.
+      return this.createTextNode(String(data));
+    },
+  });
+  mix(P('DocumentType'), {
+    get name() { return this.nodeName; },
+    get publicId() { return $.doctypeIds(this)[0]; },
+    get systemId() { return $.doctypeIds(this)[1]; },
+  });
+  mix(P('ProcessingInstruction'), { get target() { return $.piTarget(this); } });
+
+  const types = ['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'];
+  class DOMParser {
+    parseFromString(text, type) {
+      if (arguments.length < 2) throw new TypeError('parseFromString needs 2 arguments');
+      type = String(type);
+      if (!types.includes(type)) throw new TypeError(`'${type}' is not a type that DOMParser supports`);
+      const d = $.parseDocument(String(text), type)[0];
+      urls.set(d, doc.URL);
+      return d;
+    }
+  }
+  tag(DOMParser, 'DOMParser');
+  expose('DOMParser', DOMParser);
+  // `XMLHttpRequest` makes the document of a response with this function. XML text that is not well-formed gives `null`.
+  S.parseDocument = (text, type, url) => {
+    const [d, error] = $.parseDocument(text, type);
+    if (error !== null) return null;
+    urls.set(d, url);
+    return d;
+  };
+
+  class XMLSerializer {
+    serializeToString(root) { return $.serializeXml(node(root)); }
+  }
+  tag(XMLSerializer, 'XMLSerializer');
+  expose('XMLSerializer', XMLSerializer);
+
+  // ---- Range ----
+
+  const isData = (n) => n.nodeType === 3 || n.nodeType === 8 || n.nodeType === 7;
+  const length = (n) => (n.nodeType === 10 ? 0 : isData(n) ? n.data.length : n.childNodes.length);
+  const index = (n) => {
+    let i = 0;
+    while ((n = n.previousSibling) !== null) i++;
+    return i;
+  };
+  const rootOf = (n) => n.getRootNode();
+  // The position of the boundary point (a, ao) relative to (b, bo): -1 is before, 0 is equal, 1 is after.
+  const compare = (a, ao, b, bo) => {
+    if (a === b) return ao === bo ? 0 : ao < bo ? -1 : 1;
+    if (b.compareDocumentPosition(a) & 4) return -compare(b, bo, a, ao);
+    if (a.contains(b)) {
+      let child = b;
+      while (child.parentNode !== a) child = child.parentNode;
+      if (index(child) < ao) return 1;
+    }
+    return -1;
+  };
+  const point = (n, offset) => {
+    node(n);
+    if (n.nodeType === 10) fail('InvalidNodeTypeError', 'A doctype cannot be a boundary point');
+    offset = Number(offset) >>> 0;
+    if (offset > length(n)) fail('IndexSizeError', 'The offset is larger than the length of the node');
+    return offset;
+  };
+  const parentOf = (n) => {
+    const p = node(n).parentNode;
+    if (p === null) fail('InvalidNodeTypeError', 'The node has no parent');
+    return p;
+  };
+  // The nodes after `n` in tree order. With `skip`, the children of `n` are not included.
+  const next = (n, skip) => {
+    if (!skip && n.firstChild !== null) return n.firstChild;
+    while (n !== null) {
+      if (n.nextSibling !== null) return n.nextSibling;
+      n = n.parentNode;
+    }
+    return null;
+  };
+
+  class Range {
+    #s; #so; #e; #eo;
+    constructor() {
+      this.#s = this.#e = doc;
+      this.#so = this.#eo = 0;
+    }
+    get startContainer() { return this.#s; }
+    get startOffset() { return this.#so; }
+    get endContainer() { return this.#e; }
+    get endOffset() { return this.#eo; }
+    get collapsed() { return this.#s === this.#e && this.#so === this.#eo; }
+    get commonAncestorContainer() {
+      let c = this.#s;
+      while (!c.contains(this.#e)) c = c.parentNode;
+      return c;
+    }
+    setStart(n, offset) {
+      offset = point(n, offset);
+      if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#e, this.#eo) === 1) { this.#e = n; this.#eo = offset; }
+      this.#s = n; this.#so = offset;
+    }
+    setEnd(n, offset) {
+      offset = point(n, offset);
+      if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#s, this.#so) === -1) { this.#s = n; this.#so = offset; }
+      this.#e = n; this.#eo = offset;
+    }
+    setStartBefore(n) { const p = parentOf(n); this.setStart(p, index(n)); }
+    setStartAfter(n) { const p = parentOf(n); this.setStart(p, index(n) + 1); }
+    setEndBefore(n) { const p = parentOf(n); this.setEnd(p, index(n)); }
+    setEndAfter(n) { const p = parentOf(n); this.setEnd(p, index(n) + 1); }
+    collapse(toStart = false) {
+      if (toStart) { this.#e = this.#s; this.#eo = this.#so; } else { this.#s = this.#e; this.#so = this.#eo; }
+    }
+    selectNode(n) {
+      const p = parentOf(n), i = index(n);
+      this.#s = this.#e = p;
+      this.#so = i; this.#eo = i + 1;
+    }
+    selectNodeContents(n) {
+      point(n, 0);
+      this.#s = this.#e = n;
+      this.#so = 0; this.#eo = length(n);
+    }
+    compareBoundaryPoints(how, source) {
+      if (!(source instanceof Range)) throw new TypeError('The argument is not a Range');
+      how = Number(how);
+      if (![0, 1, 2, 3].includes(how)) fail('NotSupportedError', 'The comparison is not one of the four constants');
+      if (rootOf(this.#s) !== rootOf(source.#s)) fail('WrongDocumentError', 'The two ranges are in different trees');
+      const [a, ao] = how === 0 || how === 3 ? [this.#s, this.#so] : [this.#e, this.#eo];
+      const [b, bo] = how === 0 || how === 1 ? [source.#s, source.#so] : [source.#e, source.#eo];
+      return compare(a, ao, b, bo);
+    }
+    comparePoint(n, offset) {
+      if (rootOf(node(n)) !== rootOf(this.#s)) fail('WrongDocumentError', 'The node is in a different tree');
+      offset = point(n, offset);
+      if (compare(n, offset, this.#s, this.#so) === -1) return -1;
+      return compare(n, offset, this.#e, this.#eo) === 1 ? 1 : 0;
+    }
+    isPointInRange(n, offset) {
+      if (rootOf(node(n)) !== rootOf(this.#s)) return false;
+      return this.comparePoint(n, offset) === 0;
+    }
+    intersectsNode(n) {
+      if (rootOf(node(n)) !== rootOf(this.#s)) return false;
+      const p = n.parentNode;
+      if (p === null) return true;
+      const i = index(n);
+      return compare(p, i, this.#e, this.#eo) === -1 && compare(p, i + 1, this.#s, this.#so) === 1;
+    }
+    cloneRange() {
+      const r = new Range();
+      r.#s = this.#s; r.#so = this.#so; r.#e = this.#e; r.#eo = this.#eo;
+      return r;
+    }
+    detach() {}
+    // The nodes of the range in tree order: each node whose start is in the range.
+    *#nodes() {
+      const s = this.#s, e = this.#e;
+      const stop = isData(e) || this.#eo >= e.childNodes.length ? next(e, true) : e.childNodes[this.#eo];
+      let n = isData(s) ? s : this.#so < s.childNodes.length ? s.childNodes[this.#so] : next(s, true);
+      for (; n !== null && n !== stop; n = next(n, false)) yield n;
+    }
+    toString() {
+      let out = '';
+      for (const n of this.#nodes()) {
+        if (n.nodeType !== 3) continue;
+        const from = n === this.#s ? this.#so : 0, to = n === this.#e ? this.#eo : n.data.length;
+        out += n.data.substring(from, to);
+      }
+      return out;
+    }
+    // `cloneContents` (`move` false) and `extractContents`: the algorithms of the DOM Standard, section 5.5.
+    #contents(move) {
+      const s = this.#s, so = this.#so, e = this.#e, eo = this.#eo;
+      const fragment = (s.nodeType === 9 ? s : s.ownerDocument).createDocumentFragment();
+      if (this.collapsed) return fragment;
+      const part = (n, from, to) => {
+        const copy = n.cloneNode(false);
+        copy.data = n.data.substring(from, to);
+        if (move) n.replaceData(from, to - from, '');
+        return copy;
+      };
+      if (s === e && isData(s)) {
+        fragment.appendChild(part(s, so, eo));
+        return fragment;
+      }
+      const common = this.commonAncestorContainer;
+      const childWith = (n) => {
+        while (n.parentNode !== common) n = n.parentNode;
+        return n;
+      };
+      const first = s.contains(e) ? null : childWith(s);
+      const last = e.contains(s) ? null : childWith(e);
+      const from = first === null ? so : index(first) + 1, to = last === null ? eo : index(last);
+      const contained = Array.prototype.slice.call(common.childNodes, from, to);
+      if (contained.some((c) => c.nodeType === 10)) fail('HierarchyRequestError', 'The range contains a doctype');
+      let after = [s, so];
+      if (!s.contains(e)) {
+        let ref = s;
+        while (ref.parentNode !== null && !ref.parentNode.contains(e)) ref = ref.parentNode;
+        after = [ref.parentNode, index(ref) + 1];
+      }
+      const sub = (a, ao, b, bo) => {
+        const r = new Range();
+        r.#s = a; r.#so = ao; r.#e = b; r.#eo = bo;
+        return r.#contents(move);
+      };
+      if (first !== null && isData(first)) fragment.appendChild(part(s, so, length(s)));
+      else if (first !== null) fragment.appendChild(first.cloneNode(false)).appendChild(sub(s, so, first, length(first)));
+      for (const c of contained) fragment.appendChild(move ? c : c.cloneNode(true));
+      if (last !== null && isData(last)) fragment.appendChild(part(e, 0, eo));
+      else if (last !== null) fragment.appendChild(last.cloneNode(false)).appendChild(sub(last, 0, e, eo));
+      if (move) {
+        this.#s = this.#e = after[0];
+        this.#so = this.#eo = after[1];
+      }
+      return fragment;
+    }
+    cloneContents() { return this.#contents(false); }
+    extractContents() { return this.#contents(true); }
+    deleteContents() { this.#contents(true); }
+    insertNode(n) {
+      node(n);
+      const s = this.#s;
+      if (s.nodeType === 7 || s.nodeType === 8 || (s.nodeType === 3 && s.parentNode === null) || s === n) fail('HierarchyRequestError', 'The node cannot be inserted at the start of the range');
+      const collapsed = this.collapsed;
+      let ref = s.nodeType === 3 ? s : s.childNodes[this.#so] || null;
+      const parent = ref === null ? s : ref.parentNode;
+      if (s.nodeType === 3) {
+        ref = s.splitText(this.#so);
+        // The range is not live: the split moves the text after the start into the new node.
+        if (this.#e === s) { this.#e = ref; this.#eo -= this.#so; }
+      }
+      if (n === ref) ref = ref.nextSibling;
+      if (n.parentNode !== null) n.parentNode.removeChild(n);
+      let offset = ref === null ? length(parent) : index(ref);
+      offset += n.nodeType === 11 ? length(n) : 1;
+      parent.insertBefore(n, ref);
+      if (collapsed) { this.#e = parent; this.#eo = offset; }
+    }
+    surroundContents(parent) {
+      node(parent);
+      const outer = (n) => (isData(n) ? n.parentNode : n);
+      if (outer(this.#s) !== outer(this.#e)) fail('InvalidStateError', 'The range contains a part of a node that is not text');
+      if ([9, 10, 11].includes(parent.nodeType)) fail('InvalidNodeTypeError', 'The new parent cannot be this kind of node');
+      const fragment = this.extractContents();
+      parent.replaceChildren();
+      this.insertNode(parent);
+      parent.appendChild(fragment);
+      this.selectNode(parent);
+    }
+    createContextualFragment(text) {
+      const s = this.#s;
+      let context = s.nodeType === 1 ? s : s.parentNode;
+      if (context === null || context.nodeType !== 1 || (context.localName === 'html' && context.namespaceURI === HTML)) context = doc.createElement('body');
+      return $.parseFragment(context, String(text));
+    }
+    // The box around the text nodes and the elements of the range. The box of a text node is the box of all
+    // its text: the offsets of the range in a text node do not make it smaller.
+    getClientRects() {
+      const out = [];
+      let inner = null;
+      for (const n of this.#nodes()) {
+        // An element that the range has in full includes the boxes of its descendants.
+        if (inner !== null && inner.contains(n)) continue;
+        inner = null;
+        let r = null;
+        if (n.nodeType === 3) r = $.textRect(n);
+        else if (n.nodeType === 1 && compare(n.parentNode, index(n) + 1, this.#e, this.#eo) !== 1) { r = $.rect(n); inner = n; }
+        if (r !== null && (r[2] !== 0 || r[3] !== 0)) out.push(new win.DOMRect(r[0], r[1], r[2], r[3]));
+      }
+      return out;
+    }
+    getBoundingClientRect() {
+      const rects = this.getClientRects();
+      if (rects.length === 0) return new win.DOMRect(0, 0, 0, 0);
+      const left = Math.min(...rects.map((r) => r.left)), top = Math.min(...rects.map((r) => r.top));
+      return new win.DOMRect(left, top, Math.max(...rects.map((r) => r.right)) - left, Math.max(...rects.map((r) => r.bottom)) - top);
+    }
+  }
+  for (const [name, value] of [['START_TO_START', 0], ['START_TO_END', 1], ['END_TO_END', 2], ['END_TO_START', 3]]) {
+    for (const o of [Range, Range.prototype]) Object.defineProperty(o, name, { value, enumerable: true });
+  }
+  tag(Range, 'Range');
+  expose('Range', Range);
+
+  // ---- Selection ----
+
+  // The selection of the document has zero ranges or one range. The page does not paint it, and the text
+  // selection of a text control is not part of it.
+  class Selection {
+    #range = null;
+    #backward = false;
+    constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
+    #set(a, ao, f, fo) {
+      const r = new Range();
+      this.#backward = compare(f, fo, a, ao) === -1;
+      if (this.#backward) { r.setStart(f, fo); r.setEnd(a, ao); } else { r.setStart(a, ao); r.setEnd(f, fo); }
+      this.#range = r;
+    }
+    get rangeCount() { return this.#range === null ? 0 : 1; }
+    get anchorNode() { const r = this.#range; return r === null ? null : this.#backward ? r.endContainer : r.startContainer; }
+    get anchorOffset() { const r = this.#range; return r === null ? 0 : this.#backward ? r.endOffset : r.startOffset; }
+    get focusNode() { const r = this.#range; return r === null ? null : this.#backward ? r.startContainer : r.endContainer; }
+    get focusOffset() { const r = this.#range; return r === null ? 0 : this.#backward ? r.startOffset : r.endOffset; }
+    get isCollapsed() { return this.#range === null || this.#range.collapsed; }
+    get type() { return this.#range === null ? 'None' : this.#range.collapsed ? 'Caret' : 'Range'; }
+    get direction() { return this.#range === null || this.#range.collapsed ? 'none' : this.#backward ? 'backward' : 'forward'; }
+    getRangeAt(i) {
+      if (this.#range === null || Number(i) >>> 0 !== 0) fail('IndexSizeError', 'The selection has no range with this index');
+      return this.#range;
+    }
+    addRange(r) {
+      if (!(r instanceof Range)) throw new TypeError('The argument is not a Range');
+      // A range of another tree is not added, and a selection has only one range.
+      if (this.#range !== null || rootOf(r.startContainer) !== doc) return;
+      this.#range = r;
+      this.#backward = false;
+    }
+    removeRange(r) {
+      if (r !== this.#range) fail('NotFoundError', 'The range is not in the selection');
+      this.#range = null;
+    }
+    removeAllRanges() { this.#range = null; }
+    empty() { this.#range = null; }
+    collapse(n, offset = 0) {
+      if (n === null || n === undefined) { this.#range = null; return; }
+      offset = point(n, offset);
+      if (rootOf(n) !== doc) return;
+      this.#set(n, offset, n, offset);
+    }
+    setPosition(n, offset = 0) { this.collapse(n, offset); }
+    collapseToStart() {
+      if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
+      this.#range.collapse(true);
+      this.#backward = false;
+    }
+    collapseToEnd() {
+      if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
+      this.#range.collapse(false);
+      this.#backward = false;
+    }
+    extend(n, offset = 0) {
+      if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
+      offset = point(n, offset);
+      if (rootOf(n) !== doc) return;
+      this.#set(this.anchorNode, this.anchorOffset, n, offset);
+    }
+    setBaseAndExtent(a, ao, f, fo) {
+      ao = point(a, ao);
+      fo = point(f, fo);
+      if (rootOf(a) !== doc || rootOf(f) !== doc) return;
+      this.#set(a, ao, f, fo);
+    }
+    selectAllChildren(n) {
+      point(n, 0);
+      if (rootOf(n) !== doc) return;
+      this.#set(n, 0, n, length(n));
+    }
+    deleteFromDocument() { if (this.#range !== null) this.#range.deleteContents(); }
+    containsNode(n, partial = false) {
+      const r = this.#range;
+      if (r === null || rootOf(node(n)) !== doc) return false;
+      const p = n.parentNode;
+      if (p === null) return false;
+      const i = index(n);
+      const startsIn = compare(p, i, r.startContainer, r.startOffset) !== -1, endsIn = compare(p, i + 1, r.endContainer, r.endOffset) !== 1;
+      return partial ? r.intersectsNode(n) : startsIn && endsIn;
+    }
+    toString() { return this.#range === null ? '' : this.#range.toString(); }
+  }
+  tag(Selection, 'Selection');
+  expose('Selection', Selection);
+  const selection = new Selection(secret);
+  Object.defineProperty(win, 'getSelection', { value: function getSelection() { return selection; }, writable: true, configurable: true, enumerable: true });
+})

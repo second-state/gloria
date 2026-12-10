@@ -18,3 +18,4 @@ pub mod paint;
 pub mod page;
 pub mod storage;
 pub mod style;
+pub mod xml;

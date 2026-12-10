@@ -4,7 +4,7 @@
 //! runs the script before the next step (`DocumentParser`). The bindings parse a fragment in one call (`innerHTML`).
 
 use crate::dom::{Attr, Dom, DomTree, NodeId, NodeKind, QuirksMode};
-use gloria_js::Engine;
+use gloria_js::Vm;
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::tokenizer::{BufferQueue, Tokenizer, TokenizerOpts};
@@ -28,12 +28,12 @@ impl Access for Borrowed<'_> {
     }
 }
 
-/// The sink holds the engine during one step of the document parser. Between two steps the page holds it.
-struct Lent(RefCell<Option<Box<Engine>>>);
+/// The sink holds the VM during one step of the document parser (see `DocumentParser::lend`).
+struct Lent(RefCell<Option<Box<Vm>>>);
 
 impl Access for Lent {
     fn with<R>(&self, f: impl FnOnce(&mut Dom) -> R) -> R {
-        f(self.0.borrow_mut().as_mut().expect("the parser has the engine during a step").vm())
+        f(self.0.borrow_mut().as_mut().expect("the parser has the VM during a step"))
     }
 }
 
@@ -41,6 +41,8 @@ struct Sink<A> {
     access: A,
     /// The node that the parser uses as the document.
     document: NodeId,
+    /// The owner document of the nodes that the sink makes.
+    owner: NodeId,
     /// The document keeps each node that the sink makes. A parser that stops for scripts needs this, because the GC
     /// can run between two steps and the parser holds handles of nodes that a script removed.
     keep: bool,
@@ -68,7 +70,7 @@ fn convert(attrs: Vec<Attribute>) -> Vec<Attr> {
 impl<A: Access> Sink<A> {
     fn made(&self, dom: &mut Dom, n: NodeId) -> NodeId {
         if self.keep {
-            dom.document_data_mut().parser_nodes.push(n);
+            dom.doc_data_mut(self.owner).parser_nodes.push(n);
         }
         n
     }
@@ -85,7 +87,7 @@ impl<A: Access> Sink<A> {
                 match prev.filter(|p| dom.kind(*p) == NodeKind::Text) {
                     Some(p) => dom.append_text(p, &text),
                     None => {
-                        let n = dom.create_text(&text);
+                        let n = dom.create_text_in(self.owner, &text);
                         self.made(dom, n);
                         dom.insert_before(parent, n, before);
                     }
@@ -121,7 +123,7 @@ impl<A: Access> TreeSink for Sink<A> {
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, _flags: ElementFlags) -> NodeId {
         self.access.with(|dom| {
-            let n = dom.create_element(name, convert(attrs));
+            let n = dom.create_element_in(self.owner, name, convert(attrs));
             if self.keep {
                 // A script and an event handler attribute report their errors with this line.
                 dom.set_source_line(n, self.line.get());
@@ -132,7 +134,7 @@ impl<A: Access> TreeSink for Sink<A> {
 
     fn create_comment(&self, text: StrTendril) -> NodeId {
         self.access.with(|dom| {
-            let n = dom.create_comment(&text);
+            let n = dom.create_comment_in(self.owner, &text);
             self.made(dom, n)
         })
     }
@@ -156,7 +158,7 @@ impl<A: Access> TreeSink for Sink<A> {
 
     fn append_doctype_to_document(&self, name: StrTendril, public_id: StrTendril, system_id: StrTendril) {
         self.access.with(|dom| {
-            let n = dom.create_doctype(&name, &public_id, &system_id);
+            let n = dom.create_doctype_in(self.owner, &name, &public_id, &system_id);
             self.made(dom, n);
             dom.append_child(self.document, n);
         })
@@ -172,12 +174,16 @@ impl<A: Access> TreeSink for Sink<A> {
 
     fn set_quirks_mode(&self, mode: html5ever::interface::QuirksMode) {
         use html5ever::interface::QuirksMode as Q;
+        let mode = match mode {
+            Q::Quirks => QuirksMode::Quirks,
+            Q::LimitedQuirks => QuirksMode::LimitedQuirks,
+            Q::NoQuirks => QuirksMode::NoQuirks,
+        };
+        // The parser of a fragment has a holder in the place of the document: its mode is not the mode of a document.
         self.access.with(|dom| {
-            dom.set_quirks_mode(match mode {
-                Q::Quirks => QuirksMode::Quirks,
-                Q::LimitedQuirks => QuirksMode::LimitedQuirks,
-                Q::NoQuirks => QuirksMode::NoQuirks,
-            })
+            if dom.kind(self.document) == NodeKind::Document {
+                dom.set_quirks_mode_of(self.document, mode);
+            }
         });
     }
 
@@ -217,7 +223,13 @@ fn options(scripting: bool) -> ParseOpts {
 /// Scripting is off for the parser: the content of `<noscript>` is parsed as elements.
 pub fn parse_document(text: &str, dom: &mut Dom) {
     let document = dom.document();
-    html5ever::parse_document(Sink { access: Borrowed(RefCell::new(dom)), document, keep: false, line: Default::default() }, options(false)).one(text);
+    parse_into(text, dom, document);
+}
+
+/// Parses an HTML document into the empty document `document` (`DOMParser`). No script runs.
+pub fn parse_into(text: &str, dom: &mut Dom, document: NodeId) {
+    let sink = Sink { access: Borrowed(RefCell::new(dom)), document, owner: document, keep: false, line: Default::default() };
+    html5ever::parse_document(sink, options(false)).one(text);
 }
 
 /// Parses HTML text into a new `Dom`.
@@ -228,13 +240,18 @@ pub fn parse(text: &str) -> Dom {
 }
 
 /// Parses HTML text as the content of `context` (the fragment parsing algorithm of `innerHTML`).
-/// Returns a new fragment node that has the nodes.
+/// Returns a new fragment node that has the nodes. The nodes have the owner document of `context`.
 pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str, scripting: bool) -> NodeId {
-    let holder = dom.create_fragment();
-    let result = dom.create_fragment();
+    let owner = dom.document_of(context);
+    let holder = dom.create_fragment_in(owner);
+    let result = dom.create_fragment_in(owner);
     // A context that is not an element (a `DocumentFragment`) parses as the content of a `body`.
-    let context = if dom.is_element(context) { context } else { dom.create_html_element("body") };
-    let sink = Sink { access: Borrowed(RefCell::new(&mut *dom)), document: holder, keep: false, line: Default::default() };
+    let context = if dom.is_element(context) {
+        context
+    } else {
+        dom.create_element_in(owner, QualName::new(None, html5ever::ns!(html), LocalName::from("body")), Vec::new())
+    };
+    let sink = Sink { access: Borrowed(RefCell::new(&mut *dom)), document: holder, owner, keep: false, line: Default::default() };
     html5ever::driver::parse_fragment_for_element(sink, options(scripting), context, scripting, None).one(text);
     // The parser puts the nodes into an `html` element below the holder.
     if let Some(root) = dom.first_child(holder) {
@@ -257,18 +274,36 @@ pub enum ParseStep {
 pub struct DocumentParser {
     tokenizer: Tokenizer<TreeBuilder<NodeId, Sink<Lent>>>,
     input: BufferQueue,
+    /// The text of `document.write` that the parser did not read: one queue for each script of the parser that
+    /// runs now. The last queue belongs to the innermost script. The parser reads it first.
+    writes: Vec<BufferQueue>,
+    /// A `script` element with `src` that came from the text of `document.write`. The parser reads no more text
+    /// before the page ran it.
+    blocked: Option<NodeId>,
+    /// A VM that is in the place of the VM of the page during a step. html5ever gives the sink only a shared
+    /// reference to itself, so the sink must own the VM that it changes. The parser gets only a reference to the
+    /// VM of the page (a native function has no more). Thus a step swaps the two VMs, and swaps them back.
+    spare: Option<Box<Vm>>,
 }
 
 impl DocumentParser {
-    /// Makes a parser for the document of the engine. Scripting is on: the content of `<noscript>` is text.
-    pub fn new(engine: &Engine) -> DocumentParser {
-        let document = engine.vm_ref().document();
-        let sink = Sink { access: Lent(RefCell::new(None)), document, keep: true, line: Default::default() };
+    /// Makes a parser for the document of the VM. Scripting is on: the content of `<noscript>` is text.
+    /// `spare` is a VM that the parser uses as a place holder (see the field). `into_spare` gives it back.
+    pub fn new(vm: &Vm, spare: Box<Vm>) -> DocumentParser {
+        let document = vm.document();
+        let sink = Sink { access: Lent(RefCell::new(None)), document, owner: document, keep: true, line: Default::default() };
         let opts = options(true);
         DocumentParser {
             tokenizer: Tokenizer::new(TreeBuilder::new(sink, opts.tree_builder), opts.tokenizer),
             input: BufferQueue::default(),
+            writes: Vec::new(),
+            blocked: None,
+            spare: Some(spare),
         }
+    }
+
+    pub fn into_spare(self) -> Box<Vm> {
+        self.spare.expect("the parser has its spare VM between two steps")
     }
 
     /// Adds text to the end of the input.
@@ -278,24 +313,21 @@ impl DocumentParser {
         }
     }
 
-    /// Adds text at the place where the parser reads next (`document.write`).
-    pub fn push_front(&mut self, text: &str) {
-        if !text.is_empty() {
-            self.input.push_front(StrTendril::from_slice(text));
-        }
-    }
-
-    fn lend<R>(&mut self, engine: Box<Engine>, f: impl FnOnce(&mut Self) -> R) -> (Box<Engine>, R) {
-        *self.tokenizer.sink.sink.access.0.borrow_mut() = Some(engine);
+    fn lend<R>(&mut self, vm: &mut Vm, f: impl FnOnce(&mut Self) -> R) -> R {
+        let mut held = self.spare.take().expect("a step of the parser does not start in a step");
+        std::mem::swap(&mut *held, vm);
+        *self.tokenizer.sink.sink.access.0.borrow_mut() = Some(held);
         let r = f(self);
-        let engine = self.tokenizer.sink.sink.access.0.borrow_mut().take().expect("the sink has the engine");
-        (engine, r)
+        let mut held = self.tokenizer.sink.sink.access.0.borrow_mut().take().expect("the sink has the VM");
+        std::mem::swap(&mut *held, vm);
+        self.spare = Some(held);
+        r
     }
 
-    /// Parses until a script ends or the input is empty. The parser holds the engine during the call.
-    pub fn step(&mut self, engine: Box<Engine>) -> (Box<Engine>, ParseStep) {
-        self.lend(engine, |p| loop {
-            match p.tokenizer.feed(&p.input) {
+    /// Reads one queue until a script ends or the queue is empty.
+    fn feed(&mut self, vm: &mut Vm, queue: &BufferQueue) -> ParseStep {
+        self.lend(vm, |p| loop {
+            match p.tokenizer.feed(queue) {
                 TokenizerResult::Script(node) => break ParseStep::Script(node),
                 TokenizerResult::Done => break ParseStep::Input,
                 // The input is text that is already decoded: a `meta` element does not change the encoding.
@@ -304,9 +336,76 @@ impl DocumentParser {
         })
     }
 
+    /// Parses until a script ends or the input is empty.
+    pub fn step(&mut self, vm: &mut Vm) -> ParseStep {
+        let input = std::mem::take(&mut self.input);
+        let step = self.feed(vm, &input);
+        self.input = input;
+        step
+    }
+
     /// Tells the parser that the input has no more text.
-    pub fn end(&mut self, engine: Box<Engine>) -> Box<Engine> {
-        self.lend(engine, |p| p.tokenizer.end()).0
+    pub fn end(&mut self, vm: &mut Vm) {
+        self.lend(vm, |p| p.tokenizer.end());
+    }
+
+    // `document.write`. The text of a call goes to the place where the parser reads next (the insertion point):
+    // the parser reads it before the call returns, so the script sees the new nodes.
+
+    /// A script of the parser starts. Its `document.write` calls add text before the text that the parser has now.
+    pub fn enter_script(&mut self) {
+        self.writes.push(BufferQueue::default());
+    }
+
+    /// The script of `enter_script` ended. Text that the parser did not read (a script of the text must load
+    /// first) goes to the script around it, or to the front of the input.
+    pub fn leave_script(&mut self) {
+        let Some(rest) = self.writes.pop() else { return };
+        let mut parts = Vec::new();
+        while let Some(part) = rest.pop_front() {
+            parts.push(part);
+        }
+        let target = self.writes.last().unwrap_or(&self.input);
+        for part in parts.into_iter().rev() {
+            target.push_front(part);
+        }
+    }
+
+    /// True while a script of the parser runs: `document.write` adds text for the parser.
+    pub fn in_script(&self) -> bool {
+        !self.writes.is_empty()
+    }
+
+    /// Adds the text of `document.write` at the insertion point.
+    pub fn write(&mut self, text: &str) {
+        if let (Some(queue), false) = (self.writes.last(), text.is_empty()) {
+            queue.push_back(StrTendril::from_slice(text));
+        }
+    }
+
+    /// Reads the text of `document.write`. Returns a `script` element whose end tag the parser read: the caller
+    /// runs it and calls the function again. Returns `None` when the text is read, or when a script blocks the parser.
+    pub fn step_written(&mut self, vm: &mut Vm) -> Option<NodeId> {
+        if self.blocked.is_some() {
+            return None;
+        }
+        let queue = self.writes.pop()?;
+        let step = self.feed(vm, &queue);
+        self.writes.push(queue);
+        match step {
+            ParseStep::Script(node) => Some(node),
+            ParseStep::Input => None,
+        }
+    }
+
+    /// Stops the parser until the page ran this script (see `blocked`).
+    pub fn block_on(&mut self, script: NodeId) {
+        self.blocked = Some(script);
+    }
+
+    /// Takes the script that blocks the parser.
+    pub fn take_blocked(&mut self) -> Option<NodeId> {
+        self.blocked.take()
     }
 }
 
@@ -381,6 +480,13 @@ pub fn serialize_node(dom: &Dom, n: NodeId, out: &mut String) {
         NodeKind::Doctype => {
             out.push_str("<!DOCTYPE ");
             out.push_str(dom.doctype(n).map(|d| d.0).unwrap_or("html"));
+            out.push('>');
+        }
+        NodeKind::ProcessingInstruction => {
+            out.push_str("<?");
+            out.push_str(dom.pi_target(n).unwrap_or(""));
+            out.push(' ');
+            out.push_str(dom.text(n).unwrap_or(""));
             out.push('>');
         }
         NodeKind::Document | NodeKind::Fragment => serialize_children(dom, n, out),
