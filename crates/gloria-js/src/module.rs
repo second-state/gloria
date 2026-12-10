@@ -500,7 +500,8 @@ pub fn evaluate(vm: &mut Vm, mut m: usize) -> JsResult<ObjId> {
             settle(vm, p, 2, e);
         }
         Ok(_) => {
-            if rec(vm, m).async_order == AsyncOrder::Unset {
+            // If the status is "evaluating async", the end of the async evaluation settles the promise.
+            if rec(vm, m).status == Status::Evaluated {
                 settle(vm, p, 1, Value::UNDEFINED);
             }
         }
