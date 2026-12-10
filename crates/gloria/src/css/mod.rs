@@ -4,6 +4,7 @@
 #![allow(clippy::result_unit_err)]
 
 pub mod cascade;
+pub mod grid;
 pub mod properties;
 pub mod select;
 pub mod sheet;

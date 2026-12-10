@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<title>grid-placement</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.g{display:grid;width:300px;margin-bottom:5px} .h>div{height:10px}
+</style>
+<div class=g id=lines style="grid-template-columns:repeat(3,100px);grid-auto-rows:20px"><div id=a style="grid-column:2 / 4;grid-row:1"></div><div id=b style="grid-column:1;grid-row:1 / span 2"></div><div id=c style="grid-column:-2 / -1;grid-row:2"></div><div id=d></div><div id=e style="grid-column:span 2"></div></div>
+<div class=g id=areas style='grid-template-columns:80px 1fr;grid-template-rows:20px 30px 20px;grid-template-areas:"head head" "side main" "foot foot"'><div id=foot style="grid-area:foot"></div><div id=main style="grid-area:main"></div><div id=side style="grid-area:side"></div><div id=head style="grid-area:head"></div></div>
+<div class="g h" id=named style="grid-template-columns:[full-start] 50px [content-start] 1fr [content-end] 50px [full-end]"><div id=n1 style="grid-column:content"></div><div id=n2 style="grid-column:full-start / full-end"></div></div>
+<div class=g id=dense style="grid-template-columns:repeat(3,100px);grid-auto-rows:10px;grid-auto-flow:dense"><div id=d1 style="grid-column:span 2"></div><div id=d2 style="grid-column:span 2"></div><div id=d3></div></div>
+<div class=g id=sparse style="grid-template-columns:repeat(3,100px);grid-auto-rows:10px"><div id=p1 style="grid-column:span 2"></div><div id=p2 style="grid-column:span 2"></div><div id=p3></div></div>
+<div class=g id=colflow style="grid-template-rows:10px 10px;grid-auto-flow:column;grid-auto-columns:40px"><div id=k1></div><div id=k2></div><div id=k3></div><div id=k4></div><div id=k5></div></div>
+<div class=g id=before style="grid-template-columns:100px 100px;grid-auto-columns:30px;grid-auto-rows:10px"><div id=q1 style="grid-column:-4"></div><div id=q2></div></div>
+<div class="g h" id=order style="grid-template-columns:repeat(2,50px)"><div id=o1></div><div id=o2 style="order:-1"></div></div>
+<div class="g h" id=shorthand style="grid:auto-flow 10px / 60px 60px"><div id=g1></div><div id=g2></div><div id=g3></div></div>
+<div class=g id=template style='grid-template:"x y" 10px "x z" 20px / 100px 200px'><div id=tz style="grid-area:z"></div><div id=tx style="grid-area:x"></div><div id=ty style="grid-area:y"></div></div>

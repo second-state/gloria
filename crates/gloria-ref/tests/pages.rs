@@ -81,3 +81,18 @@ fn a_script_signs_in_on_the_login_page() {
     assert_eq!(page.title(), "Sign in to the network");
     assert!(run_script(&mut page, &text, &clock, "jump 1,2").is_err());
 }
+
+#[test]
+fn grid_page() {
+    let (page, pixmap) = render("grid.html");
+    // The header is in the first row and the footer is in the last row: the row between them takes the free space.
+    assert_eq!(pixel(&pixmap, 240, 20), (0x14, 0x32, 0x4a));
+    assert_eq!(pixel(&pixmap, 240, 785), (0xd9, 0xde, 0xe4));
+    let dump = page.dump_layout();
+    assert!(dump.contains("grid <div> 0,0 480x800"), "{dump}");
+    // The column of the navigation is 110 pixels wide. The main column starts after the gap.
+    assert!(dump.contains("block <nav> 8,"), "{dump}");
+    let nav = dump.lines().find(|l| l.contains("block <nav>")).expect("the navigation");
+    assert!(nav.contains(" 110x"), "{nav}");
+    assert!(dump.contains("block <main> 126,"), "{dump}");
+}

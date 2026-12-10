@@ -61,6 +61,7 @@ pub enum BoxKind {
     Br,
     Replaced(Replaced),
     Flex,
+    Grid,
     Table,
     RowGroup,
     Row,
@@ -99,7 +100,7 @@ impl LayoutBox {
             BoxKind::Marker(_) => false,
             _ => matches!(
                 self.style.display,
-                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable
+                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
             ),
         }
     }
@@ -190,6 +191,7 @@ fn kind_for(display: Display) -> BoxKind {
     match display {
         Display::Inline => BoxKind::Inline,
         Display::Flex | Display::InlineFlex => BoxKind::Flex,
+        Display::Grid | Display::InlineGrid => BoxKind::Grid,
         Display::Table | Display::InlineTable => BoxKind::Table,
         Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => BoxKind::RowGroup,
         Display::TableRow => BoxKind::Row,
@@ -544,8 +546,8 @@ impl Builder<'_> {
             BoxKind::Row => {
                 self.wrap_runs(style, children, |c| c.kind == BoxKind::Cell, Display::TableCell, BoxKind::Cell)
             }
-            BoxKind::Flex => {
-                // Each run of text and inline boxes is an anonymous flex item. White space between items makes no item.
+            BoxKind::Flex | BoxKind::Grid => {
+                // Each run of text and inline boxes is an anonymous flex item or grid item. White space between items makes no item.
                 let mut out = Vec::new();
                 let mut run: Vec<LayoutBox> = Vec::new();
                 let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {

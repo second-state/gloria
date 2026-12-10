@@ -268,7 +268,7 @@ impl<'a> LayoutCx<'a> {
         let mut band = (0.0f32, cb.width);
         let mut content_w = self.flow_width(c, cb, cb.width, &dims);
         if independent && !floats.is_empty() {
-            let fills = style.width.is_auto() && matches!(c.kind, BoxKind::Block | BoxKind::Flex) && c.control.is_none();
+            let fills = style.width.is_auto() && matches!(c.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) && c.control.is_none();
             let needed = if fills {
                 let (min, _) = self.intrinsic(c);
                 min.min(content_w) + dims.bp_h() + dims.margin.horizontal()

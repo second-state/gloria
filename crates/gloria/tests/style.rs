@@ -237,3 +237,89 @@ fn presentational_attributes() {
     assert_eq!(style(&dom, "f").color, Color::rgb(0, 0, 255));
     assert_eq!(style(&dom, "f").font_size, 24.0);
 }
+
+#[test]
+fn grid_properties_parse_to_computed_values() {
+    let dom = styled(
+        "<style>#g{display:grid;grid-template-columns:[a] 10px repeat(2, 1fr [b]) minmax(1em, max-content) repeat(auto-fill, 20px);
+            grid-template-areas:'h h' 'x .';grid-auto-flow:column dense;grid-auto-rows:5px 1fr;place-items:center end}
+         #i{grid-area:2 / span 3 / foo / -1;font-size:10px}
+         #j{grid-area:h} #k{display:inline-grid} #bad{display:grid;grid-template-columns:repeat(auto-fill, 1fr);grid-template-areas:'a a' 'a .'}</style>
+         <div id=g><span id=i></span><div id=j></div></div><span id=k></span><div id=bad></div>",
+        800.0,
+    );
+    let g = style(&dom, "g");
+    assert_eq!(g.display, Display::Grid);
+    let fr = TrackEntry::Track(TrackSize { min: Breadth::Auto, max: Breadth::Fr(1.0) });
+    let px = |v: f32| TrackSize { min: Breadth::Len(LP::px(v)), max: Breadth::Len(LP::px(v)) };
+    assert_eq!(
+        *g.grid_template_columns,
+        vec![
+            TrackEntry::Names(vec!["a".to_string()]),
+            TrackEntry::Track(px(10.0)),
+            fr.clone(),
+            TrackEntry::Names(vec!["b".to_string()]),
+            fr,
+            TrackEntry::Names(vec!["b".to_string()]),
+            TrackEntry::Track(TrackSize { min: Breadth::Len(LP::px(16.0)), max: Breadth::MaxContent }),
+            TrackEntry::Repeat { fit: false, entries: vec![TrackEntry::Track(px(20.0))] },
+        ]
+    );
+    assert_eq!((g.grid_template_areas.rows, g.grid_template_areas.columns), (2, 2));
+    assert_eq!(g.grid_template_areas.areas[0].columns, (0, 2));
+    assert_eq!(g.grid_auto_flow, GridAutoFlow { column: true, dense: true });
+    assert_eq!(g.grid_auto_rows.len(), 2);
+    assert_eq!((g.align_items, g.justify_items), (AlignItems::Center, JustifyItems::End));
+    // A grid item is a block box.
+    let i = style(&dom, "i");
+    assert_eq!(i.display, Display::Block);
+    assert_eq!(i.grid_row_start, GridLine::Line(2, None));
+    assert_eq!(i.grid_column_start, GridLine::Span(3, None));
+    assert_eq!(i.grid_row_end, GridLine::Ident("foo".to_string()));
+    assert_eq!(i.grid_column_end, GridLine::Line(-1, None));
+    // One name gives the four lines of the area.
+    let j = style(&dom, "j");
+    assert_eq!(j.grid_column_end, GridLine::Ident("h".to_string()));
+    assert_eq!(style(&dom, "k").display, Display::InlineGrid);
+    // An automatic repetition needs a fixed size, and an area is a rectangle: the two declarations are dropped.
+    let bad = style(&dom, "bad");
+    assert!(bad.grid_template_columns.is_empty());
+    assert_eq!(bad.grid_template_areas.rows, 0);
+}
+
+#[test]
+fn supports_is_true_only_for_what_layout_and_paint_implement() {
+    use gloria::css::sheet::{supports_declaration, supports_text};
+    for (name, value) in [
+        ("display", "grid"),
+        ("display", "inline-grid"),
+        ("grid-template-columns", "repeat(auto-fit, minmax(100px, 1fr))"),
+        ("grid-area", "1 / 2 / 3 / 4"),
+        ("gap", "1px 2px"),
+        ("place-items", "center"),
+        ("width", "fit-content"),
+        ("width", "var(--w)"),
+    ] {
+        assert!(supports_declaration(name, value), "{name}: {value}");
+    }
+    for (name, value) in [
+        ("grid-template-columns", "subgrid"),
+        ("display", "ruby"),
+        ("display", "-webkit-box"),
+        ("white-space", "break-spaces"),
+        ("word-break", "keep-all"),
+        ("background-repeat", "space"),
+        ("width", "stretch"),
+        ("width", "none"),
+        ("max-width", "auto"),
+        ("text-decoration", "underline wavy"),
+        ("background", "url(a.png) fixed"),
+        ("background-image", "radial-gradient(red, blue)"),
+        ("writing-mode", "vertical-rl"),
+        ("filter", "blur(2px)"),
+    ] {
+        assert!(!supports_declaration(name, value), "{name}: {value}");
+    }
+    assert!(supports_text("(display: grid) and (not (display: ruby))"));
+    assert!(!supports_text("(display: grid) and (grid-template-columns: subgrid)"));
+}

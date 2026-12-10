@@ -1,0 +1,38 @@
+viewport <anon> 0,0 400x524
+  block <html> 0,0 400x519
+    block <body> 0,0 400x519
+      grid <div#items> 0,0 300x100
+        block <div#a> 40,40 20x10
+        block <div#b> 180,0 20x10
+        block <div#c> 200,0 100x50
+        block <div#d> 40,70 20x10
+        block <div#e> 145,88 10x12
+          line 145,88 10x12
+            text "ee" 145,89 10x10
+      grid <div#content> 0,105 300x100
+        block <div#c1> 0,135 50x20
+        block <div#c2> 250,135 50x20
+        block <div#c3> 0,155 50x20
+        block <div#c4> 250,155 50x20
+      grid <div#evenly> 0,210 300x100
+        block <div#v1> 63.33,260 50x20
+        block <div#v2> 186.67,260 50x20
+        block <div#v3> 63.33,290 50x20
+        block <div#v4> 186.67,290 50x20
+      grid <div#stretch> 0,315 300x100
+        block <div#s1> 0,315 145x100
+          line 0,315 145x12
+            text "aa" 0,316 10x10
+        block <div#s2> 145,315 155x100
+          line 145,315 155x12
+            text "bbbb" 145,316 20x10
+      grid <div#abs> 0,420 310x70
+        block <div#p1> 105,455 200x35
+        block <div#p2> 300,480 10x10
+      grid <div#baseline> 0,495 300x24
+        block <div#l1> 0,495 100x24
+          line 0,495 100x24
+            text "A" 0,497 10x20
+        block <div#l2> 100,504 100x12
+          line 100,504 100x12
+            text "b" 100,505 5x10

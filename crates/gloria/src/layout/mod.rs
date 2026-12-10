@@ -4,6 +4,7 @@ pub mod block;
 pub mod flex;
 pub mod float;
 pub mod fragment;
+pub mod grid;
 pub mod inline;
 pub mod linebreak;
 pub mod table;
@@ -365,6 +366,7 @@ impl<'a> LayoutCx<'a> {
                 (size.width, size.width)
             }
             BoxKind::Flex => flex::intrinsic(self, b),
+            BoxKind::Grid => grid::intrinsic(self, b),
             BoxKind::Table => table::intrinsic(self, b),
             BoxKind::Text(_) | BoxKind::Br | BoxKind::Marker(_) => (0.0, 0.0),
             _ => {
@@ -482,6 +484,7 @@ impl<'a> LayoutCx<'a> {
                 frag
             }
             BoxKind::Flex => flex::layout(self, b, content_w, cb, forced_height),
+            BoxKind::Grid => grid::layout(self, b, content_w, cb, forced_height),
             BoxKind::Table => table::layout(self, b, content_w, cb),
             _ => self.layout_block_root(b, content_w, cb, forced_height),
         };
@@ -550,6 +553,17 @@ impl<'a> LayoutCx<'a> {
             frag.children.push(child);
         }
         self.abs.extend(keep);
+    }
+
+    /// Lays out one absolutely positioned box in a containing block that its parent knows (a grid area).
+    /// `cb_rect` and the result are relative to the border box of the fragment of the parent.
+    pub fn layout_abs_in(&mut self, b: &'a LayoutBox, cb_rect: Rect, static_pos: Point) -> Fragment {
+        let inner_mark = self.abs.len();
+        let mut child = self.layout_absolute(b, cb_rect, static_pos);
+        let (dx, dy) = (child.rect.x, child.rect.y);
+        self.shift_abs(inner_mark, dx, dy);
+        child.compute_overflow();
+        child
     }
 
     /// Lays out one absolutely positioned box (CSS 2.2 sections 10.3.7 and 10.6.4).

@@ -287,7 +287,7 @@ impl Cx<'_> {
             || style.is_out_of_flow()
             || matches!(
                 style.display,
-                Display::InlineBlock | Display::InlineTable | Display::InlineFlex
+                Display::InlineBlock | Display::InlineTable | Display::InlineFlex | Display::InlineGrid
             ));
         if own.0 != 0 {
             style.decor_color = style.text_decoration_color.resolve(style.color);
@@ -351,14 +351,21 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
     if style.display == Display::None {
         return;
     }
-    let flex_item = matches!(parent_display, Some(Display::Flex | Display::InlineFlex));
+    let flex_item = matches!(
+        parent_display,
+        Some(Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+    );
     if is_root || style.is_out_of_flow() || style.float != Float::None || flex_item {
         style.was_inline =
-            matches!(style.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable);
+            matches!(
+                style.display,
+                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
+            );
         style.display = match style.display {
             Display::Inline | Display::InlineBlock | Display::Contents if is_root => Display::Block,
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
             Display::TableRowGroup
             | Display::TableHeaderGroup

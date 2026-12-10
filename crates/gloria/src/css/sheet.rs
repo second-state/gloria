@@ -467,6 +467,11 @@ impl RuleParser<'_> {
     }
 }
 
+/// True if the engine implements the declaration: the parser accepts it, and layout or paint reads the value.
+pub fn supports_declaration(name: &str, value: &str) -> bool {
+    parse_declaration(name, value, false).is_some_and(|d| super::properties::has_effect(name, value, &d))
+}
+
 /// Evaluates the text of a condition of `@supports` (`CSS.supports`).
 pub fn supports_text(condition: &str) -> bool {
     let mut input = ParserInput::new(condition);
@@ -494,9 +499,7 @@ fn supports_condition(input: &mut Parser) -> bool {
                         if i.expect_colon().is_ok() {
                             let start = i.position();
                             while i.next().is_ok() {}
-                            return Ok(
-                                parse_declaration(&name, i.slice_from(start), false).is_some()
-                            );
+                            return Ok(supports_declaration(&name, i.slice_from(start)));
                         }
                     }
                     i.reset(&state);

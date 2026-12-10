@@ -27,9 +27,9 @@ The modules of `gloria`:
 | `host` | The host interfaces: `TextHost`, `Network`, `Clock` |
 | `dom` | The DOM tree API and its storage |
 | `html` | The `TreeSink` that html5ever fills |
-| `css` | `values` (lengths, colors, `calc()`), `properties` (declarations, shorthands), `sheet` (style sheets, at-rules, media queries), `select` (the `selectors` glue), `cascade`, `ua` (the user-agent style sheet) |
+| `css` | `values` (lengths, colors, `calc()`), `properties` (declarations, shorthands), `grid` (the values of the grid properties), `sheet` (style sheets, at-rules, media queries), `select` (the `selectors` glue), `cascade`, `ua` (the user-agent style sheet) |
 | `style` | `ComputedStyle` |
-| `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `table`, `float`, `fragment` (the result and its dump); positioned boxes and replaced sizes are in `layout/mod.rs` |
+| `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `grid`, `table`, `float`, `fragment` (the result and its dump); positioned boxes and replaced sizes are in `layout/mod.rs` |
 | `paint` | The display list and the function that builds it from the fragment tree |
 | `image` | Image decoding with zune-png and zune-jpeg |
 | `page` | The embedding API: `Page` |
@@ -242,7 +242,26 @@ The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `bo
 `border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
 `outline`, `text-decoration`, `inset`.
 
-Later rounds: grid, multi-column, transitions and animations, `position: sticky` (it is `relative` now), filters, 3D transforms,
+Grid: `display: grid` and `inline-grid`, `grid-template-columns`, `grid-template-rows`, `grid-template-areas`,
+`grid-auto-columns`, `grid-auto-rows`, `grid-auto-flow`, `grid-row-start`, `grid-row-end`, `grid-column-start`,
+`grid-column-end`, `justify-items`, `justify-self`, and the shorthands `grid-template`, `grid`, `grid-row`, `grid-column`,
+`grid-area`, `place-items`, `place-self`, `place-content`. A track list has lengths, percentages, `fr`, `min-content`,
+`max-content`, `auto`, `minmax()`, `fit-content()`, line names, and `repeat()` with a number, `auto-fill`, or `auto-fit`.
+The parser expands a `repeat()` with a number. `subgrid` does not parse.
+
+### `CSS.supports` and `@supports`
+
+`css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
+declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
+that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
+`supports` is false for them. The list now: `display: ruby` and `-webkit-box`, `position: sticky`,
+`white-space: break-spaces`, `word-break: keep-all`, `background-repeat: space` and `round`, `text-overflow: ellipsis`,
+the two informal Chinese list styles, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
+`text-decoration`, and the attachment and the clip in `background`. A property that the engine does not know does not
+parse, so the answer is false (`filter`, `writing-mode`, `transition`, and so on).
+When you map a new value to another value in the parser, add it to the list.
+
+Later rounds: multi-column, transitions and animations, `position: sticky` (it is `relative` now), filters, 3D transforms,
 writing modes, `@layer`, `@container`, logical properties other than the `-inline`/`-block` margin and padding pairs,
 `::first-line`, `::first-letter`, counters.
 
@@ -304,6 +323,34 @@ The algorithm of CSS Flexible Box Layout Level 1 section 9, in full: `order`, fl
 line collection, the resolution of flexible lengths with the freeze loop, cross sizes, `align-content`, `justify-content`,
 `align-items` and `align-self` (also `baseline`, as `flex-start` for column containers), `auto` margins, `gap`, the reverse directions,
 and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the content size suggestion, clamped by the specified size.
+
+### Grid layout
+
+`layout::grid` is CSS Grid Layout Level 1 with `gap`. The steps:
+
+1. **The explicit grid.** The track lists and the areas give the explicit tracks and the names of the lines. An area
+   gives the names `name-start` and `name-end`. `repeat(auto-fill)` and `repeat(auto-fit)` fill the content box when its
+   size is definite (also from `max-height`); if not, they repeat one time. The empty tracks of `auto-fit` collapse, with their gutters.
+2. **Placement** (section 8 of the specification). A line is a number (also negative), a name, a number with a name, or
+   a span (also to a named line). An item with a line before the first explicit line makes implicit tracks before the
+   explicit grid. The auto-placement is the algorithm of section 8.5 with its cursor, for `row` and `column`, sparse and
+   `dense`. `order` changes the order of the items.
+3. **Track sizing** (section 11): the initial sizes, the intrinsic sizes from the items with the distribution of the
+   extra space of an item that spans more than one track (in the order of the span), the items that cross a flexible track,
+   the maximization of the tracks, the size of one `fr`, and the stretch of `auto` tracks. The columns come first. Then
+   each item gets a fragment at the width of its columns, and the height of the fragment sizes the rows. The rows of a
+   container with `height: auto` are sized with the max-content constraint; `min-height` and `max-height` then give a
+   definite size if the content does not fit them.
+4. **Alignment.** `justify-content` and `align-content` put the tracks into the content box. `justify-self` and
+   `align-self` (from `justify-items` and `align-items`) put an item into its area; `stretch` gives the item the size of
+   the area; `auto` margins take the free space. The items of one row with `baseline` share a baseline.
+5. **Positioned children.** A child with `position: absolute` and a grid position has its grid area as its containing
+   block, if the grid container is its containing block. A line that is `auto` is the padding edge of the container.
+
+The limits: no `subgrid`; the column sizes are not computed again after the row sizes (section 11.1, step 3 and 4); a
+replaced element does not stretch (`normal` and `stretch` are the same value in `ComputedStyle`); the baseline alignment
+is only for the block axis and for items that span one row; a percentage track or gap in a container of unknown size is `auto` or zero;
+an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.
 
 ### Table layout
 
@@ -713,7 +760,8 @@ Implemented:
 - CSS: all of section 5. `@import` loads through the Network interface, to a depth of 8. `data:` URLs do not use the Network interface.
 - Layout: block layout with margin collapsing; floats and `clear`; inline layout with the `white-space` modes, `text-align`
   (with `justify`), `text-indent`, `vertical-align`, `letter-spacing`, `word-spacing`, `overflow-wrap`, `word-break`, inline-block;
-  flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`); tables with automatic and fixed layout,
+  flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`);
+  grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`); tables with automatic and fixed layout,
   `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, and `fixed` boxes; `overflow`; `img` with PNG and JPEG;
   list markers; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
@@ -729,7 +777,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
 - `text-overflow: ellipsis` is parsed and not drawn. Tab characters in `white-space: pre` are spaces. `text-shadow` is not drawn.
-- Grid, multi-column, `position: sticky` (it is `relative`), transitions, animations, filters, 3D transforms, `clip-path`, masks, blend modes.
+- `subgrid`, multi-column, `position: sticky` (it is `relative`), transitions, animations, filters, 3D transforms, `clip-path`, masks, blend modes.
 - More than one background layer: the first layer is used. Radial and conic gradients. `background-attachment`. `border-image`.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
 - Scroll bars are not drawn. A scroll container scrolls by the wheel only.

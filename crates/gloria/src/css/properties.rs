@@ -1,5 +1,6 @@
 //! The properties: the table of longhands, the parsers of their values, and the expansion of shorthands.
 
+use super::grid;
 use super::values::*;
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
@@ -20,6 +21,11 @@ pub enum Sv {
     Transform(Vec<TransformOp<Len>>),
     Str(String),
     DecorLines(u8),
+    Tracks(Rc<TrackList<Len>>),
+    AutoTracks(Vec<TrackSize<Len>>),
+    Areas(Rc<GridAreas>),
+    GridLine(GridLine),
+    AutoFlow(GridAutoFlow),
 }
 
 /// The value of a declaration of a longhand.
@@ -78,6 +84,11 @@ pub enum Syn {
     VAlign,
     DecorLine,
     Gap,
+    Tracks,
+    AutoTracks,
+    Areas,
+    GridLine,
+    AutoFlow,
 }
 
 macro_rules! kw {
@@ -187,6 +198,18 @@ properties! {
     RowGap, "row-gap", row_gap, false, Syn::Gap;
     ColumnGap, "column-gap", column_gap, false, Syn::Gap;
     Order, "order", order, false, Syn::Int;
+    JustifyItems, "justify-items", justify_items, false, kw!(JustifyItems);
+    JustifySelf, "justify-self", justify_self, false, kw!(JustifySelf);
+    GridTemplateColumns, "grid-template-columns", grid_template_columns, false, Syn::Tracks;
+    GridTemplateRows, "grid-template-rows", grid_template_rows, false, Syn::Tracks;
+    GridTemplateAreas, "grid-template-areas", grid_template_areas, false, Syn::Areas;
+    GridAutoColumns, "grid-auto-columns", grid_auto_columns, false, Syn::AutoTracks;
+    GridAutoRows, "grid-auto-rows", grid_auto_rows, false, Syn::AutoTracks;
+    GridAutoFlow, "grid-auto-flow", grid_auto_flow, false, Syn::AutoFlow;
+    GridRowStart, "grid-row-start", grid_row_start, false, Syn::GridLine;
+    GridRowEnd, "grid-row-end", grid_row_end, false, Syn::GridLine;
+    GridColumnStart, "grid-column-start", grid_column_start, false, Syn::GridLine;
+    GridColumnEnd, "grid-column-end", grid_column_end, false, Syn::GridLine;
     TableLayout, "table-layout", table_layout, false, kw!(TableLayout);
     OutlineWidth, "outline-width", outline_width, false, Syn::BorderWidth;
     OutlineStyle, "outline-style", outline_style, false, Syn::Kw(|s| s == "auto" || border_style_kw(s).is_some());
@@ -256,6 +279,15 @@ const RADIUS: [Prop; 4] = [
     P::BorderBottomLeftRadius,
 ];
 
+const GRID: [Prop; 6] = [
+    P::GridTemplateRows,
+    P::GridTemplateColumns,
+    P::GridTemplateAreas,
+    P::GridAutoRows,
+    P::GridAutoColumns,
+    P::GridAutoFlow,
+];
+
 /// The longhands of a shorthand, or `None` if the name is not a shorthand.
 pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
     let side = |i: usize| vec![BORDER_WIDTH[i], BORDER_STYLE[i], BORDER_COLOR[i]];
@@ -297,6 +329,14 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "flex" => vec![P::FlexGrow, P::FlexShrink, P::FlexBasis],
         "flex-flow" => vec![P::FlexDirection, P::FlexWrap],
         "gap" => vec![P::RowGap, P::ColumnGap],
+        "place-items" => vec![P::AlignItems, P::JustifyItems],
+        "place-self" => vec![P::AlignSelf, P::JustifySelf],
+        "place-content" => vec![P::AlignContent, P::JustifyContent],
+        "grid-row" => vec![P::GridRowStart, P::GridRowEnd],
+        "grid-column" => vec![P::GridColumnStart, P::GridColumnEnd],
+        "grid-area" => vec![P::GridRowStart, P::GridColumnStart, P::GridRowEnd, P::GridColumnEnd],
+        "grid-template" => vec![P::GridTemplateRows, P::GridTemplateColumns, P::GridTemplateAreas],
+        "grid" => GRID.to_vec(),
         "overflow" => vec![P::OverflowX, P::OverflowY],
         "list-style" => vec![P::ListStyleType, P::ListStylePosition],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
@@ -566,6 +606,11 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::DecorLines(bits))
         }
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
+        Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
+        Syn::AutoTracks => grid::parse_auto_tracks(input).map(Sv::AutoTracks),
+        Syn::Areas => grid::parse_areas(input).map(|a| Sv::Areas(Rc::new(a))),
+        Syn::GridLine => grid::parse_grid_line(input).map(Sv::GridLine),
+        Syn::AutoFlow => grid::parse_auto_flow(input).map(Sv::AutoFlow),
     }
 }
 
@@ -928,6 +973,34 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "inset-inline" => two(input, P::Left, P::Right, out),
         "inset-block" => two(input, P::Top, P::Bottom, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
+        "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
+        "place-self" => two(input, P::AlignSelf, P::JustifySelf, out),
+        "place-content" => two(input, P::AlignContent, P::JustifyContent, out),
+        "grid-row" | "grid-column" | "grid-area" => {
+            // An omitted line is the name of the line before it, or `auto`.
+            let mut lines = vec![grid::parse_grid_line(input)?];
+            let max = if name == "grid-area" { 4 } else { 2 };
+            while lines.len() < max && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                lines.push(grid::parse_grid_line(input)?);
+            }
+            let or_auto = |l: &GridLine| match l {
+                GridLine::Ident(_) => l.clone(),
+                _ => GridLine::Auto,
+            };
+            let props: Vec<Prop> = shorthand(name).ok_or(())?;
+            if name == "grid-area" {
+                let column_start = lines.get(1).cloned().unwrap_or_else(|| or_auto(&lines[0]));
+                let row_end = lines.get(2).cloned().unwrap_or_else(|| or_auto(&lines[0]));
+                let column_end = lines.get(3).cloned().unwrap_or_else(|| or_auto(&column_start));
+                lines = vec![lines[0].clone(), column_start, row_end, column_end];
+            } else if lines.len() == 1 {
+                let end = or_auto(&lines[0]);
+                lines.push(end);
+            }
+            out.extend(props.into_iter().zip(lines.into_iter().map(Sv::GridLine)));
+            Ok(())
+        }
+        "grid-template" | "grid" => parse_grid(name, input, out),
         "overflow" => two(input, P::OverflowX, P::OverflowY, out),
         "border-radius" => {
             let lens = |v: [Sv; 4]| v.map(|s| if let Sv::Len(l) = s { l } else { Len::ZERO });
@@ -1205,6 +1278,58 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
     }
 }
 
+/// Parses the `grid-template` shorthand and the `grid` shorthand.
+fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
+    let none = || Sv::Tracks(Rc::new(Vec::new()));
+    let auto = || Sv::AutoTracks(vec![TrackSize::auto()]);
+    let flow = |column: bool, dense: bool| Sv::AutoFlow(GridAutoFlow { column, dense });
+    // `auto-flow` and `dense` in one of the two orders.
+    let auto_flow = |i: &mut Parser| -> PR<bool> {
+        let mut dense = i.try_parse(|i| i.expect_ident_matching("dense")).is_ok();
+        i.expect_ident_matching("auto-flow").map_err(|_| ())?;
+        dense |= i.try_parse(|i| i.expect_ident_matching("dense")).is_ok();
+        Ok(dense)
+    };
+    let mut values: Out = Vec::new();
+    if let Ok((rows, columns, areas)) = input.try_parse(grid::parse_template) {
+        values.push((P::GridTemplateRows, Sv::Tracks(Rc::new(rows))));
+        values.push((P::GridTemplateColumns, Sv::Tracks(Rc::new(columns))));
+        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(areas))));
+        if name == "grid" {
+            values.push((P::GridAutoRows, auto()));
+            values.push((P::GridAutoColumns, auto()));
+            values.push((P::GridAutoFlow, flow(false, false)));
+        }
+    } else if name != "grid" {
+        return Err(());
+    } else if let Ok(dense) = input.try_parse(auto_flow) {
+        // `auto-flow <auto-rows>? / <columns>`.
+        let rows = input.try_parse(grid::parse_auto_tracks).map(Sv::AutoTracks).unwrap_or_else(|_| auto());
+        input.expect_delim('/').map_err(|_| ())?;
+        let columns = grid::parse_track_list(input)?;
+        values.push((P::GridTemplateRows, none()));
+        values.push((P::GridTemplateColumns, Sv::Tracks(Rc::new(columns))));
+        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(GridAreas::default()))));
+        values.push((P::GridAutoRows, rows));
+        values.push((P::GridAutoColumns, auto()));
+        values.push((P::GridAutoFlow, flow(false, dense)));
+    } else {
+        // `<rows> / auto-flow <auto-columns>?`.
+        let rows = grid::parse_track_list(input)?;
+        input.expect_delim('/').map_err(|_| ())?;
+        let dense = auto_flow(input)?;
+        let columns = input.try_parse(grid::parse_auto_tracks).map(Sv::AutoTracks).unwrap_or_else(|_| auto());
+        values.push((P::GridTemplateRows, Sv::Tracks(Rc::new(rows))));
+        values.push((P::GridTemplateColumns, none()));
+        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(GridAreas::default()))));
+        values.push((P::GridAutoRows, auto()));
+        values.push((P::GridAutoColumns, columns));
+        values.push((P::GridAutoFlow, flow(true, dense)));
+    }
+    out.extend(values);
+    Ok(())
+}
+
 fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
     struct Layer {
         color: Option<Sv>,
@@ -1379,6 +1504,42 @@ pub fn parse_property(
     input.expect_exhausted().map_err(|_| ())?;
     out.extend(values.into_iter().map(|(p, v)| (p, PValue::Value(v))));
     Ok(())
+}
+
+/// True if layout or paint reads the value of a declaration that parsed. `decls` is the result of the parser.
+///
+/// The parser accepts some values that the engine does not implement, so that a page does not lose the other
+/// declarations of a fallback. `CSS.supports` and `@supports` must give false for them: a page that gets true
+/// takes the branch for a feature that is not there. Add a value here when the parser maps it to another value.
+pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let has = |word: &str| lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w == word);
+    match canonical_name(&name.to_ascii_lowercase()) {
+        // The style of the line is read and dropped.
+        "text-decoration" if ["wavy", "double", "dotted", "dashed"].iter().any(|w| has(w)) => return false,
+        // `background-attachment` and `background-clip` are read and dropped.
+        "background" if ["fixed", "local", "text"].iter().any(|w| has(w)) => return false,
+        _ => {}
+    }
+    decls.iter().all(|d| match &d.decl {
+        Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
+            (p, k.as_str()),
+            (P::Display, "ruby" | "-webkit-box")
+                | (P::Position, "sticky" | "-webkit-sticky")
+                | (P::WhiteSpace, "break-spaces")
+                | (P::WordBreak, "keep-all")
+                | (P::BackgroundRepeat, "space" | "round")
+                | (P::TextOverflow, "ellipsis")
+                | (P::ListStyleType, "simp-chinese-informal" | "trad-chinese-informal")
+                | (
+                    P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,
+                    "stretch" | "-webkit-fill-available" | "content"
+                )
+                | (P::Width | P::Height | P::MinWidth | P::MinHeight | P::FlexBasis, "none")
+                | (P::MaxWidth | P::MaxHeight, "auto")
+        ),
+        _ => true,
+    })
 }
 
 /// Parses the text of a value for a property. The cascade uses this function after it substitutes `var()`.
