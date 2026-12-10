@@ -826,7 +826,7 @@ impl<'h> Compiler<'h> {
             }
             Loc::Global => {
                 let name = self.atom(name);
-                self.emit(Instr::GetGlobal { dst, name });
+                self.emit(Instr::GetGlobal { dst, name, ic: 0 });
             }
         }
         Ok(loc)
@@ -893,7 +893,7 @@ impl<'h> Compiler<'h> {
             Loc::Reg { kind, .. } | Loc::Box { kind, .. } | Loc::Upval { kind, .. } => kind,
             Loc::Global => {
                 let name = self.atom(name);
-                self.emit(Instr::SetGlobal { name, src });
+                self.emit(Instr::SetGlobal { name, src, ic: 0 });
                 return Ok(());
             }
         };
@@ -1161,12 +1161,33 @@ impl<'h> Compiler<'h> {
         Ok(CompiledModule { bindings, init, body })
     }
 
+    /// Give a cache cell to each instruction that reads or writes a property by name. Return the number of cells.
+    /// An instruction after cell 65534 gets no cell: it uses the slow path.
+    fn assign_caches(&mut self, code: &mut [Instr]) -> usize {
+        let length = self.atom("length");
+        let mut n = 0usize;
+        for i in code.iter_mut() {
+            match i {
+                Instr::GetNamed { dst, obj, name, .. } if *name == length => *i = Instr::GetLength { dst: *dst, obj: *obj },
+                Instr::GetNamed { ic, .. } | Instr::SetNamed { ic, .. } | Instr::GetGlobal { ic, .. } | Instr::SetGlobal { ic, .. } => {
+                    *ic = if n < crate::ic::NO_IC as usize { n as u16 } else { crate::ic::NO_IC };
+                    n += 1;
+                }
+                _ => {}
+            }
+        }
+        n.min(crate::ic::NO_IC as usize)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn finish(&mut self, fs: Fs, name: Option<&str>, nparams: u16, length: u16, kind: FunctionKind, span: (u32, u32), plain: bool) -> FunctionProto {
         let name = self.atom(name.unwrap_or(""));
+        let mut code = fs.code;
+        let caches = crate::ic::new_caches(self.assign_caches(&mut code));
         FunctionProto {
             referrer: self.heap.referrer,
-            code: fs.code,
+            code,
+            caches,
             nums: fs.nums,
             bigints: fs.bigints,
             regexps: fs.regexps,
@@ -1899,7 +1920,7 @@ impl<'h> Compiler<'h> {
                             let flag = self.fs().annexb_flags.iter().find(|(f, _)| f == n).map(|(_, r)| *r);
                             let skip = flag.map(|cond| self.emit(Instr::JmpFalse { cond, target: 0 }));
                             let name = self.atom(n);
-                            self.emit(Instr::SetGlobal { name, src: t });
+                            self.emit(Instr::SetGlobal { name, src: t, ic: 0 });
                             if let Some(j) = skip {
                                 self.patch_here(j);
                             }
@@ -2562,7 +2583,7 @@ impl<'h> Compiler<'h> {
             Ref::Var(n) => self.load_var(n, dst)?,
             Ref::Dyn { name, env } => self.dyn_get(name, *env, dst)?,
             Ref::Named { obj, name } => {
-                self.emit(Instr::GetNamed { dst, obj: *obj, name: *name });
+                self.emit(Instr::GetNamed { dst, obj: *obj, name: *name, ic: 0 });
             }
             Ref::Indexed { obj, key } => {
                 self.emit(Instr::GetIndexed { dst, obj: *obj, key: *key });
@@ -2583,7 +2604,7 @@ impl<'h> Compiler<'h> {
             Ref::Var(n) => self.store_var(n, src)?,
             Ref::Dyn { name, env } => self.dyn_set(name, *env, src)?,
             Ref::Named { obj, name } => {
-                self.emit(Instr::SetNamed { obj: *obj, name: *name, src });
+                self.emit(Instr::SetNamed { obj: *obj, name: *name, src, ic: 0 });
             }
             Ref::Indexed { obj, key } => {
                 self.emit(Instr::SetIndexed { obj: *obj, key: *key, src });
@@ -2879,7 +2900,7 @@ impl<'h> Compiler<'h> {
                 match prop {
                     MemberProp::Name(n) => {
                         let name = self.atom(n);
-                        self.emit(Instr::GetNamed { dst, obj, name });
+                        self.emit(Instr::GetNamed { dst, obj, name, ic: 0 });
                     }
                     MemberProp::Computed(k) => {
                         // Evaluating the key can change the variable that holds the object, so copy it first.
@@ -3326,7 +3347,7 @@ impl<'h> Compiler<'h> {
                 match prop {
                     MemberProp::Name(n) => {
                         let name = self.atom(n);
-                        self.emit(Instr::GetNamed { dst: base, obj: this, name });
+                        self.emit(Instr::GetNamed { dst: base, obj: this, name, ic: 0 });
                     }
                     MemberProp::Computed(k) => {
                         let m = self.mark();

@@ -36,6 +36,55 @@ pub const WEC: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 /// The attributes for built-in methods: writable, configurable, not enumerable.
 pub const WC: u8 = WRITABLE | CONFIGURABLE;
 
+/// A fast hash function for the integer keys of the engine: property keys and prototype values.
+/// The hash function of the standard library resists attacks, but it costs more than a property lookup.
+/// The keys here are numbers that the engine gives (atoms, symbols) or array indexes. The multiplication moves
+/// the input bits up, and `finish` moves the high bits down to the bits that select a bucket.
+#[derive(Default, Clone, Copy)]
+pub struct FastHasher(u64);
+
+impl FastHasher {
+    #[inline]
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl std::hash::Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.add(*b as u64);
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u16(&mut self, v: u16) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.add(v as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64);
+    }
+}
+
+/// A hash map with `FastHasher`.
+pub type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+
 /// One area: an array of one kind of item, with mark bits and a free list.
 pub struct Arena<T> {
     items: Vec<Option<T>>,
@@ -311,6 +360,9 @@ pub struct Object {
     /// The realm that was current when the object was made. For a function, it is the realm of the function.
     /// The field uses bytes that were padding before.
     pub realm: u16,
+    /// The object is, or was, the prototype of an object. A change of its properties can make an inline cache
+    /// wrong, thus such a change starts a new epoch (`Heap::epoch`). The field uses a byte that was padding before.
+    pub is_proto: bool,
     pub kind: ObjectKind,
     /// Private elements. They are not properties: no shape, no prototype chain, no proxy trap.
     pub private: Vec<(SymId, PrivateElement)>,
@@ -318,7 +370,7 @@ pub struct Object {
 
 /// Dictionary shape: only one object owns it. It can change in place.
 pub struct Dict {
-    pub table: HashMap<PropKey, (u32, u8)>,
+    pub table: FastMap<PropKey, (u32, u8)>,
     pub order: Vec<PropKey>,
 }
 
@@ -333,14 +385,18 @@ pub struct Shape {
     pub slot_count: u32,
     /// The number of properties.
     pub len: u32,
-    transitions: HashMap<(PropKey, u8), ShapeId>,
+    transitions: FastMap<(PropKey, u8), ShapeId>,
     /// The lookup table that is built when there are more than 8 properties.
-    table: Option<HashMap<PropKey, (u32, u8)>>,
+    table: Option<FastMap<PropKey, (u32, u8)>>,
     pub dict: Option<Box<Dict>>,
+    /// An inline cache holds this dictionary shape. A property that is removed or changed starts a new epoch.
+    pub(crate) ic_cached: bool,
 }
 
 const TABLE_MIN: u32 = 8;
-const DICT_MIN: u32 = 64;
+pub(crate) const DICT_MIN: u32 = 64;
+/// The last value of `Heap::epoch`. See `Heap::new_epoch`.
+pub const IC_EPOCH_END: u32 = u32::MAX;
 
 pub struct Heap {
     pub objects: Arena<Object>,
@@ -349,7 +405,7 @@ pub struct Heap {
     /// The BigInt values. A value does not change after it is allocated.
     pub bigints: Arena<Rc<BigInt>>,
     pub shapes: Vec<Shape>,
-    roots_by_proto: HashMap<u64, ShapeId>,
+    roots_by_proto: FastMap<u64, ShapeId>,
     atoms: HashMap<Rc<[u16]>, Atom>,
     atom_strs: Vec<StrId>,
     pub symbols: Vec<SymbolData>,
@@ -364,6 +420,9 @@ pub struct Heap {
     pub realm_id: u16,
     /// An object with the `[[IsHTMLDDA]]` slot exists. `ToBoolean`, `typeof`, and `==` look at the object kind only then.
     pub has_html_dda: bool,
+    /// The epoch of the inline caches. A cache entry that depends on more than the shape of the receiver records
+    /// the epoch and is valid only in this epoch. See `ic.rs`. The value `IC_EPOCH_END` means "never valid".
+    pub epoch: u32,
 }
 
 impl Default for Heap {
@@ -380,7 +439,7 @@ impl Heap {
             cells: Arena::new(),
             bigints: Arena::new(),
             shapes: Vec::new(),
-            roots_by_proto: HashMap::new(),
+            roots_by_proto: FastMap::default(),
             atoms: HashMap::new(),
             atom_strs: Vec::new(),
             symbols: Vec::new(),
@@ -391,6 +450,7 @@ impl Heap {
             referrer: Atom(0),
             realm_id: 0,
             has_html_dda: false,
+            epoch: 1,
         };
         heap.referrer = heap.atom("");
         heap
@@ -510,6 +570,12 @@ impl Heap {
 
     /// The empty shape with `proto` as its prototype.
     pub fn root_shape(&mut self, proto: Value) -> ShapeId {
+        if let Some(o) = proto.as_obj() {
+            let p = self.objects.get_mut(o.0);
+            if !p.is_proto {
+                p.is_proto = true;
+            }
+        }
         if let Some(s) = self.roots_by_proto.get(&proto.bits()) {
             return *s;
         }
@@ -521,9 +587,10 @@ impl Heap {
             slot: 0,
             slot_count: 0,
             len: 0,
-            transitions: HashMap::new(),
+            transitions: FastMap::default(),
             table: None,
             dict: None,
+            ic_cached: false,
         });
         self.roots_by_proto.insert(proto.bits(), id);
         id
@@ -574,7 +641,16 @@ impl Heap {
         out
     }
 
-    fn shape_add(&mut self, id: ShapeId, key: PropKey, flags: u8) -> ShapeId {
+    /// Start a new epoch of the inline caches: all entries that recorded the old epoch are not valid now.
+    /// After the last epoch, no entry that records an epoch is valid again. The engine stays correct.
+    #[inline]
+    pub fn new_epoch(&mut self) {
+        if self.epoch != IC_EPOCH_END {
+            self.epoch += 1;
+        }
+    }
+
+    pub(crate) fn shape_add(&mut self, id: ShapeId, key: PropKey, flags: u8) -> ShapeId {
         if let Some(n) = self.shape(id).transitions.get(&(key, flags)) {
             return *n;
         }
@@ -586,7 +662,7 @@ impl Heap {
             let mut t = match &parent.table {
                 Some(t) => t.clone(),
                 None => {
-                    let mut t = HashMap::new();
+                    let mut t = FastMap::default();
                     let mut s = parent;
                     while s.len > 0 {
                         t.insert(s.key, (s.slot, s.flags));
@@ -609,9 +685,10 @@ impl Heap {
             slot,
             slot_count: slot + width,
             len,
-            transitions: HashMap::new(),
+            transitions: FastMap::default(),
             table,
             dict: None,
+            ic_cached: false,
         });
         self.shapes[id.0 as usize].transitions.insert((key, flags), new);
         new
@@ -623,7 +700,7 @@ impl Heap {
         if self.shape(sid).dict.is_some() {
             return;
         }
-        let mut table = HashMap::new();
+        let mut table = FastMap::default();
         let mut order = Vec::new();
         let mut s = self.shape(sid);
         let (proto, slot_count, len) = (s.proto, s.slot_count, s.len);
@@ -641,9 +718,10 @@ impl Heap {
             slot: 0,
             slot_count,
             len,
-            transitions: HashMap::new(),
+            transitions: FastMap::default(),
             table: None,
             dict: Some(Box::new(Dict { table, order })),
+            ic_cached: false,
         });
         self.objects.get_mut(o.0).shape = new;
     }
@@ -653,7 +731,7 @@ impl Heap {
     pub fn alloc_object(&mut self, proto: Value, kind: ObjectKind) -> ObjId {
         let shape = self.root_shape(proto);
         self.allocated += 2;
-        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, kind, private: Vec::new() }))
+        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, is_proto: false, kind, private: Vec::new() }))
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
@@ -671,9 +749,24 @@ impl Heap {
         if self.proto_of(o) == proto {
             return;
         }
+        self.ic_changed(o);
+        if let Some(p) = proto.as_obj() {
+            self.obj_mut(p).is_proto = true;
+        }
         self.make_dict(o);
         let sid = self.obj(o).shape;
         self.shapes[sid.0 as usize].proto = proto;
+    }
+
+    /// The object `o` gets a change that an inline cache cannot see in the shape id: its prototype changes, or a
+    /// property is removed or gets other attributes. Start a new epoch if a cache entry can depend on the object:
+    /// the object is a prototype, or a cache holds its dictionary shape. If the object has a shape that is not
+    /// a dictionary shape, the change gives it a new shape, thus the entries for the old shape do not match.
+    fn ic_changed(&mut self, o: ObjId) {
+        let obj = self.obj(o);
+        if obj.is_proto || self.shape(obj.shape).ic_cached {
+            self.new_epoch();
+        }
     }
 
     /// Find an own property in the shape (do not look at the array elements).
@@ -684,6 +777,10 @@ impl Heap {
 
     /// Add a property that is not in the shape yet. For an accessor, `value` is the getter and `value2` is the setter.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, flags: u8, value: Value, value2: Value) {
+        // A new property of a prototype can hide a property that a cache found farther on the chain.
+        if self.obj(o).is_proto {
+            self.new_epoch();
+        }
         let sid = self.obj(o).shape;
         let shape = self.shape(sid);
         if shape.dict.is_none() && shape.len >= DICT_MIN {
@@ -711,6 +808,7 @@ impl Heap {
 
     /// Delete a property from the shape.
     pub fn remove_prop(&mut self, o: ObjId, key: PropKey) {
+        self.ic_changed(o);
         self.make_dict(o);
         let sid = self.obj(o).shape;
         let s = &mut self.shapes[sid.0 as usize];
@@ -737,6 +835,7 @@ impl Heap {
             }
             return;
         }
+        self.ic_changed(o);
         self.make_dict(o);
         let sid = self.obj(o).shape;
         let was_accessor = old & ACCESSOR != 0;
@@ -807,6 +906,8 @@ impl Heap {
                 m.retain_keys(|k| k.as_obj().is_none_or(|k| marks[k.0 as usize]));
             }
         }
+        // An inline cache holds the id of the prototype that has the property. The sweep can free that object.
+        self.new_epoch();
         let freed = self.objects.sweep() + self.strings.sweep() + self.cells.sweep() + self.bigints.sweep();
         self.allocated = 0;
         self.gc_count += 1;

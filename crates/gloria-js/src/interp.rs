@@ -60,6 +60,8 @@ pub struct Names {
     pub configurable: Atom,
     pub writable: Atom,
     pub callee: Atom,
+    pub caller: Atom,
+    pub arguments: Atom,
     pub raw: Atom,
     pub empty: Atom,
     pub cause: Atom,
@@ -251,6 +253,8 @@ impl Vm {
             configurable: heap.atom("configurable"),
             writable: heap.atom("writable"),
             callee: heap.atom("callee"),
+            caller: heap.atom("caller"),
+            arguments: heap.atom("arguments"),
             raw: heap.atom("raw"),
             empty: heap.atom(""),
             cause: heap.atom("cause"),
@@ -1236,10 +1240,22 @@ impl Vm {
                         }
                     }
 
-                    Instr::GetGlobal { dst, name } => reg!(dst) = tri!(self.get_global(name)),
-                    Instr::SetGlobal { name, src } => {
+                    Instr::GetGlobal { dst, name, ic } => {
+                        reg!(dst) = match self.ic_get_global(&proto.caches, ic) {
+                            Some(v) => v,
+                            None => {
+                                let v = tri!(self.get_global(name));
+                                self.ic_fill_global(&proto.caches, ic, name, false);
+                                v
+                            }
+                        };
+                    }
+                    Instr::SetGlobal { name, src, ic } => {
                         let v = reg!(src);
-                        tri!(self.set_global(name, v, proto.strict));
+                        if !self.ic_set_global(&proto.caches, ic, v) {
+                            tri!(self.set_global(name, v, proto.strict));
+                            self.ic_fill_global(&proto.caches, ic, name, true);
+                        }
                     }
                     Instr::HasGlobal { dst, name } => {
                         let has = self.global_lex.contains_key(&name) || tri!(self.has_property(self.realm.global, PropKey::Atom(name)));
@@ -1433,25 +1449,37 @@ impl Vm {
                             Ok(())
                         }));
                     }
-                    Instr::GetNamed { dst, obj, name } => {
+                    Instr::GetNamed { dst, obj, name, ic } => {
                         let o = reg!(obj);
-                        // Fast path: the own data property of the object.
                         if let Some(id) = o.as_obj() {
-                            let ob = self.heap.obj(id);
-                            if !matches!(ob.kind, ObjectKind::Array(_) | ObjectKind::String(_)) {
-                                if let Some((slot, flags)) = self.heap.shape_lookup(ob.shape, PropKey::Atom(name)) {
-                                    if flags & ACCESSOR == 0 {
-                                        reg!(dst) = ob.slots[slot as usize];
-                                        continue;
-                                    }
-                                }
+                            if let Some(v) = self.ic_get(&proto.caches, ic, id) {
+                                reg!(dst) = v;
+                                continue;
                             }
                         }
-                        reg!(dst) = tri!(self.get_v(o, PropKey::Atom(name)));
+                        reg!(dst) = tri!(self.get_named_miss(&proto.caches, ic, o, name));
                     }
-                    Instr::SetNamed { obj, name, src } => {
+                    Instr::GetLength { dst, obj } => {
+                        let o = reg!(obj);
+                        if let Some(id) = o.as_obj() {
+                            if let ObjectKind::Array(a) = &self.heap.obj(id).kind {
+                                reg!(dst) = Value::num(a.length as f64);
+                                continue;
+                            }
+                        } else if let Some(s) = o.as_str() {
+                            reg!(dst) = Value::int(self.heap.str_data(s).len() as i32);
+                            continue;
+                        }
+                        reg!(dst) = tri!(self.get_v(o, PropKey::Atom(self.names.length)));
+                    }
+                    Instr::SetNamed { obj, name, src, ic } => {
                         let (o, v) = (reg!(obj), reg!(src));
-                        tri!(self.put(o, PropKey::Atom(name), v, proto.strict));
+                        if let Some(id) = o.as_obj() {
+                            if self.ic_set(&proto.caches, ic, id, v) {
+                                continue;
+                            }
+                        }
+                        tri!(self.set_named_miss(&proto.caches, ic, o, name, v, proto.strict));
                     }
                     Instr::GetIndexed { dst, obj, key } => {
                         let (o, k) = (reg!(obj), reg!(key));
@@ -2539,6 +2567,8 @@ impl Vm {
             return self.throw(ErrorType::Syntax, &format!("Identifier '{n}' has already been declared"));
         }
         self.global_lex.insert(name, (Value::EMPTY, is_const));
+        // The new declaration can hide a property of the global object that an inline cache holds.
+        self.heap.new_epoch();
         Ok(())
     }
 
