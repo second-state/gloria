@@ -196,6 +196,8 @@ pub struct Vm {
     pub(crate) regexp_legacy: crate::builtins::regexp::LegacyStatics,
     /// The module records and the module loader of the host.
     pub modules: crate::module::Modules,
+    /// The innermost active `[[Construct]]` of a closure of a different realm: the index of its frame and the realm of the caller.
+    cross_construct: (usize, u16),
 }
 
 impl Vm {
@@ -245,6 +247,7 @@ impl Vm {
             templates: HashMap::new(),
             regexp_legacy: Default::default(),
             modules: Default::default(),
+            cross_construct: (usize::MAX, 0),
         };
         crate::builtins::install(&mut vm);
         vm
@@ -328,9 +331,7 @@ impl Vm {
     /// The fallback prototype of GetPrototypeFromConstructor: the object in the realm of `new_target`
     /// that has the role of `default` in the current realm.
     pub(crate) fn default_proto_for(&mut self, new_target: Value, default: ObjId) -> JsResult<ObjId> {
-        if self.realms.len() == 1 {
-            return Ok(default);
-        }
+        // GetFunctionRealm throws for a revoked proxy, also when there is only one realm.
         let r = self.function_realm(new_target)?;
         if r == self.heap.realm_id {
             return Ok(default);
@@ -349,10 +350,26 @@ impl Vm {
 
     #[cold]
     fn construct_cross(&mut self, realm: u16, f: Value, args: &[Value], new_target: Value) -> JsResult<Value> {
+        let saved = self.cross_construct;
+        if matches!(self.heap.obj(f.as_obj().unwrap()).kind, ObjectKind::Closure(_)) {
+            self.cross_construct = (self.frames.len(), self.heap.realm_id);
+        }
         let from = self.switch_realm(realm);
         let r = self.construct(f, args, new_target);
         self.switch_realm(from);
+        self.cross_construct = saved;
         r
+    }
+
+    /// An error for the result of a derived constructor. The specification makes this error after it restores
+    /// the context of the caller. Thus the error comes from the realm of the caller.
+    #[cold]
+    fn derived_error(&mut self, fi: usize, ty: ErrorType, msg: &str) -> Value {
+        let realm = if self.cross_construct.0 == fi { self.cross_construct.1 } else { self.heap.realm_id };
+        let from = self.switch_realm(realm);
+        let e = self.make_error(ty, msg);
+        self.switch_realm(from);
+        e
     }
 
     // ---- Errors ----
@@ -391,7 +408,7 @@ impl Vm {
 
     pub fn is_callable(&self, v: Value) -> bool {
         match v.as_obj() {
-            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } | ObjectKind::Proxy { callable: true, .. }),
+            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } | ObjectKind::Proxy { callable: true, .. } | ObjectKind::HtmlDda),
             None => false,
         }
     }
@@ -521,6 +538,7 @@ impl Vm {
                 self.call(target, bthis, &all)
             }
             ObjectKind::Proxy { .. } => crate::builtins::proxy::call(self, o, this, args),
+            ObjectKind::HtmlDda => Ok(Value::NULL),
             _ => self.type_err("not a function"),
         }
     }
@@ -1441,7 +1459,7 @@ impl Vm {
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call_native(func, this, &args, Value::UNDEFINED));
                             }
-                            Some((_, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. }, _)) => {
+                            Some((_, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. } | ObjectKind::HtmlDda, _)) => {
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call(callee, this, &args));
                             }
@@ -1550,11 +1568,11 @@ impl Vm {
                         let mut v = reg!(src);
                         if !v.is_object() {
                             if !v.is_undefined() {
-                                throw!(self.make_error(ErrorType::Type, "Derived constructors may only return object or undefined"));
+                                throw!(self.derived_error(fi, ErrorType::Type, "Derived constructors may only return object or undefined"));
                             }
                             v = reg!(this_reg);
                             if v.is_empty() {
-                                throw!(self.make_error(ErrorType::Reference, "Must call super constructor before returning from derived constructor"));
+                                throw!(self.derived_error(fi, ErrorType::Reference, "Must call super constructor before returning from derived constructor"));
                             }
                         }
                         let f = self.frames.pop().unwrap();

@@ -279,6 +279,9 @@ pub enum ObjectKind {
     RegExpStringIter { regexp: Value, string: Value, global: bool, unicode: bool, done: bool },
     /// A module namespace object: the export names in code unit order, and the box of each binding.
     Namespace(Vec<(PropKey, CellId)>),
+    /// An object with the `[[IsHTMLDDA]]` slot (Annex B.3.6), such as `document.all`. `typeof` gives "undefined",
+    /// ToBoolean gives false, and the object is loosely equal to `null` and `undefined`. A call returns `null`.
+    HtmlDda,
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -891,6 +894,7 @@ impl Heap {
                 }
             }
             ObjectKind::Ordinary
+            | ObjectKind::HtmlDda
             | ObjectKind::Native { .. }
             | ObjectKind::Error
             | ObjectKind::Boolean(_)

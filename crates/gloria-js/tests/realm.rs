@@ -55,3 +55,21 @@ fn generators_and_jobs_change_the_realm() {
     e.run_jobs().unwrap();
     assert_eq!(e.eval_script("out").unwrap(), "9,true");
 }
+
+#[test]
+fn realm_rules_of_the_built_in_functions() {
+    // ArraySpeciesCreate does not use the %Array% of a different realm.
+    assert_eq!(eval("var o = $262.createRealm().global; var a = new o.Array(1, 2); Object.getPrototypeOf(Array.prototype.map.call(a, function(x){ return x })) === Array.prototype"), "true");
+    // The constructors of functions: the prototype comes from new.target.
+    assert_eq!(eval("var o = $262.createRealm().global; var C = new o.Function(); C.prototype = null; Object.getPrototypeOf(Reflect.construct(Function, [], C)) === o.Function.prototype"), "true");
+    assert_eq!(eval("var G = Object.getPrototypeOf(function*(){}).constructor; var g = new G('yield 1; yield 2'); var it = g(); it.next().value + it.next().value"), "3");
+    assert_eq!(eval("var o = $262.createRealm().global; try { RegExp.prototype.compile.call(new o.RegExp('a')) } catch (e) { e instanceof TypeError }"), "true");
+    // The error for the result of a derived constructor comes from the realm of the caller.
+    assert_eq!(eval("var C = $262.createRealm().global.eval('0, class extends Object { constructor(){ return null } }'); try { new C() } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("var h = Proxy.revocable(function(){}, { get: function(){ h.revoke() } }); try { new h.proxy() } catch (e) { e instanceof TypeError }"), "true");
+}
+
+#[test]
+fn is_html_dda() {
+    assert_eq!(eval("var d = $262.IsHTMLDDA; [typeof d, !d, d == null, d == undefined, d === undefined, d(), (d ?? 1) === d]"), "undefined,true,true,true,false,,true");
+}

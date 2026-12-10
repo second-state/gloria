@@ -1021,6 +1021,7 @@ pub fn install(vm: &mut Vm) {
     let tag = vm.str("AsyncFunction");
     vm.heap.add_prop(afp, PropKey::Symbol(tag_sym), CONFIGURABLE, tag, Value::UNDEFINED);
     vm.realm.intrinsics.insert("AsyncFunctionPrototype", afp);
+    super::install_function_ctor(vm, "AsyncFunction", 2, afp);
 
     // %AsyncIteratorPrototype%, async generators, and the wrapper for sync iterators.
     let aip = vm.heap.alloc_object(Value::obj(object_proto), ObjectKind::Ordinary);
@@ -1042,6 +1043,7 @@ pub fn install(vm: &mut Vm) {
     vm.heap.add_prop(agfp, PropKey::Atom(vm.names.prototype), CONFIGURABLE, Value::obj(agp), Value::UNDEFINED);
     vm.heap.add_prop(agp, PropKey::Atom(vm.names.constructor), CONFIGURABLE, Value::obj(agfp), Value::UNDEFINED);
     vm.realm.intrinsics.insert("AsyncGeneratorFunctionPrototype", agfp);
+    super::install_function_ctor(vm, "AsyncGeneratorFunction", 3, agfp);
 
     let afsp = vm.heap.alloc_object(Value::obj(aip), ObjectKind::Ordinary);
     vm.method(afsp, "next", 1, afs_next);

@@ -757,7 +757,9 @@ fn object_proto_set_proto(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<
 
 // ---- Function ----
 
-fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+/// CreateDynamicFunction. `K`: 0 is a function, 1 is a generator, 2 is an async function, 3 is an async generator.
+fn function_ctor<const K: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let nt = vm.new_target;
     let mut params = Vec::new();
     for a in args.iter().take(args.len().saturating_sub(1)) {
         params.push(vm.to_rust_string(*a)?);
@@ -766,8 +768,33 @@ fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         Some(b) => vm.to_rust_string(*b)?,
         None => String::new(),
     };
-    let src = format!("(function anonymous({}\n) {{\n{}\n}})", params.join(","), body);
-    vm.eval_source(&src, false)
+    let prefix = ["function", "function*", "async function", "async function*"][K];
+    let src = format!("({prefix} anonymous({}\n) {{\n{}\n}})", params.join(","), body);
+    let f = vm.eval_source(&src, false)?;
+    // The prototype comes from `new.target`. The function itself is in the current realm.
+    if let (Some(fo), true) = (f.as_obj(), nt.is_object()) {
+        let default = vm.heap.proto_of(fo);
+        if let Some(d) = default.as_obj() {
+            let p = vm.proto_from_ctor(nt, d)?;
+            if p != d {
+                vm.heap.set_proto(fo, Value::obj(p));
+            }
+        }
+    }
+    Ok(f)
+}
+
+/// Make the constructor of a kind of function that is not a global: %GeneratorFunction%, %AsyncFunction%, %AsyncGeneratorFunction%.
+pub(crate) fn install_function_ctor(vm: &mut Vm, name: &str, kind: usize, proto: ObjId) {
+    let funcs: [NativeFn; 4] = [function_ctor::<0>, function_ctor::<1>, function_ctor::<2>, function_ctor::<3>];
+    let c = vm.make_native(name, 1, funcs[kind], true);
+    vm.heap.add_prop(c, PropKey::Atom(vm.names.prototype), 0, Value::obj(proto), Value::UNDEFINED);
+    vm.heap.add_prop(proto, PropKey::Atom(vm.names.constructor), CONFIGURABLE, Value::obj(c), Value::UNDEFINED);
+    let g = vm.realm.global;
+    let k = vm.key("Function");
+    if let Ok(function) = vm.get(g, k, Value::obj(g)) {
+        vm.heap.set_proto(c, function);
+    }
 }
 
 fn function_proto_call(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
@@ -1128,6 +1155,9 @@ pub fn install_test_host(vm: &mut Vm) -> Value {
     vm.method(h, "evalScript", 1, host_eval_script);
     vm.method(h, "createRealm", 0, host_create_realm);
     vm.method(h, "detachArrayBuffer", 1, host_detach);
+    let dda = vm.heap.alloc_object(Value::obj(vm.realm.function_proto), ObjectKind::HtmlDda);
+    vm.heap.has_html_dda = true;
+    vm.data(h, "IsHTMLDDA", Value::obj(dda), WC);
     let agent = vm.new_object();
     atomics::install_test_agent(vm, agent);
     vm.data(h, "agent", Value::obj(agent), WC);
@@ -1243,7 +1273,7 @@ pub fn install(vm: &mut Vm) {
     vm.heap.add_prop(object_proto, k, CONFIGURABLE | ACCESSOR, getp, setp);
 
     // Function
-    vm.make_ctor("Function", 1, function_ctor, function_proto);
+    vm.make_ctor("Function", 1, function_ctor::<0>, function_proto);
     vm.method(function_proto, "call", 1, function_proto_call);
     vm.method(function_proto, "apply", 2, function_proto_apply);
     vm.method(function_proto, "bind", 1, function_proto_bind);
@@ -1329,6 +1359,7 @@ pub fn install(vm: &mut Vm) {
     let tag = vm.str("GeneratorFunction");
     vm.heap.add_prop(gfp, PropKey::Symbol(sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
     vm.heap.add_prop(gfp, PropKey::Atom(vm.names.prototype), CONFIGURABLE, Value::obj(gp), Value::UNDEFINED);
+    install_function_ctor(vm, "GeneratorFunction", 1, gfp);
 
     array::install(vm);
     promise::install(vm);
