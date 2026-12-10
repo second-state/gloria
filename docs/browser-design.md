@@ -10,9 +10,11 @@ The decisions in [design.md](design.md) apply. The terms are in [CONTEXT.md](../
 
 | Crate | Contents | Third-party crates |
 |---|---|---|
-| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, zune-core, zune-png, zune-jpeg |
+| `gloria` | The library: DOM tree, HTML parser glue, CSS, style, layout, display list, host interfaces, the embedding API | html5ever, cssparser, selectors, precomputed-hash, zune-core, zune-png, zune-jpeg |
 | `gloria-ref` | The reference backend: the Text interface with cosmic-text, a rasterizer for the display list with tiny-skia, PNG output, a file loader, a development command | cosmic-text, tiny-skia |
 | `gloria-js` | The engine. It does not depend on `gloria`. | none |
+
+`precomputed-hash` has one trait. The `selectors` crate needs it for the names in selectors, and it is in the tree of `selectors` in any case.
 
 `gloria` depends on `gloria-js`. The static pipeline does not call the engine in this round.
 
@@ -26,10 +28,11 @@ The modules of `gloria`:
 | `html` | The `TreeSink` that html5ever fills |
 | `css` | `values` (lengths, colors, `calc()`), `properties` (declarations, shorthands), `sheet` (style sheets, at-rules, media queries), `select` (the `selectors` glue), `cascade`, `ua` (the user-agent style sheet) |
 | `style` | `ComputedStyle` |
-| `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `table`, `positioned`, `float`, `replaced`, `fragment` (the result), `dump` |
+| `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `table`, `float`, `fragment` (the result and its dump); positioned boxes and replaced sizes are in `layout/mod.rs` |
 | `paint` | The display list and the function that builds it from the fragment tree |
 | `image` | Image decoding with zune-png and zune-jpeg |
 | `page` | The embedding API: `Page` |
+| `url` | A resolver for relative URLs and the decoder of `data:` URLs |
 
 ## 2. The pipeline
 
@@ -80,8 +83,8 @@ impl Dom {
     pub fn remove(&mut self, n: NodeId);
     pub fn set_attr(&mut self, n: NodeId, name: &str, value: &str);
     pub fn set_state(&mut self, n: NodeId, state: ElementState, on: bool);
-    pub fn set_style(&mut self, n: NodeId, style: Rc<ComputedStyle>);
-    pub fn set_layout_rect(&mut self, n: NodeId, rect: Rect);
+    pub fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>);
+    pub fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>);
 }
 ```
 
@@ -428,7 +431,7 @@ impl Page {
     pub fn url(&self) -> &str;
     pub fn dom(&self) -> &Dom;
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId>;
-    pub fn cursor_at(&self, x: f32, y: f32) -> Cursor;
+    pub fn cursor_at(&self, x: f32, y: f32) -> Cursor;           // `style::Cursor`; never `Auto`
     pub fn dump_layout(&self) -> String;
 }
 
@@ -456,6 +459,9 @@ pub enum InputEvent {
 - `gloria_ref::CosmicText` implements `TextHost` with a cosmic-text `FontSystem` and the fonts of the system.
 - `gloria_ref::render` draws a display list into a tiny-skia `Pixmap` at a device pixel ratio.
 - `gloria_ref::FileNetwork` implements `Network` for local files and answers in the first `poll`.
+- `gloria_ref::SharedText` is a `CosmicText` that the page and the rasterizer share. The font ids in the display list come from the
+  instance that measured the text, so the two must be the same instance.
+- `gloria_ref::load_page` loads a document and pumps the page until no request is open. `gloria_ref::render_page` draws the viewport.
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 
@@ -474,7 +480,47 @@ Nothing is stable before the first host uses it. The order of expected change, f
 
 ## 12. What is implemented
 
-See the end of this page: the list is updated with each commit.
+The tests: `crates/gloria/tests/style.rs` (the parser and the cascade), `crates/gloria/tests/layout.rs` with the pages and the layout
+tree dumps in `crates/gloria/tests/pages/`, and `crates/gloria-ref/tests/` (the rasterizer and three full pages).
+
+Implemented:
+
+- HTML: the html5ever tree builder with scripting off, quirks mode, `template`, `<style>`, `<link rel=stylesheet>` with `media`,
+  `<base href>`, `<title>`. A document is decoded as UTF-8.
+- CSS: all of section 5. `@import` loads through the Network interface, to a depth of 8. `data:` URLs do not use the Network interface.
+- Layout: block layout with margin collapsing; floats and `clear`; inline layout with the `white-space` modes, `text-align`
+  (with `justify`), `text-indent`, `vertical-align`, `letter-spacing`, `word-spacing`, `overflow-wrap`, `word-break`, inline-block;
+  flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`); tables with automatic and fixed layout,
+  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, and `fixed` boxes; `overflow`; `img` with PNG and JPEG;
+  list markers; the form controls `input`, `button`, `select`, `textarea`.
+- Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
+  borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit`, clips, `opacity`, 2D transforms.
+- The page: loading, `pump`, the viewport scroll offset, scroll containers, hit test, cursor, hover, active, focus, the toggle of check boxes and radio buttons.
+
+Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
+
+- Scripts, DOM events, text input into a control, form submission, the selection, navigation by a click on a link, history.
+- Character encodings other than UTF-8.
+- Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
+- Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
+- A generic `monospace` family does not make the default font size 13px.
+- `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
+- `text-overflow: ellipsis` is parsed and not drawn. Tab characters in `white-space: pre` are spaces. `text-shadow` is not drawn.
+- Grid, multi-column, `position: sticky` (it is `relative`), transitions, animations, filters, 3D transforms, `clip-path`, masks, blend modes.
+- More than one background layer: the first layer is used. Radial and conic gradients. `background-attachment`. `border-image`.
+- `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
+- Scroll bars are not drawn. A scroll container scrolls by the wheel only.
+- An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
+  A block-level box out of flow in the middle of a line has its static position at the top of that line, not below it.
+- `::first-line`, `::first-letter`, `::marker`, `::placeholder` (a placeholder is drawn with a fixed gray), `counter()` and counters other than list items.
+- `content` supports strings and `attr()` only. `quotes` is not implemented.
+- Images: PNG and JPEG only. `srcset`, `picture`, SVG, GIF, WebP, and animated images are not implemented. `image-rendering` is not read.
+- A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
+- The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
+- Selector matching tests each rule against each element. There is no rule hash and no style sharing.
+- A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
+- The hit test uses the tree order, not `z-index`.
+- `Pump::next_timer` is always `None`: the page has no timers before the engine is connected.
 
 ## 13. Open choices
 

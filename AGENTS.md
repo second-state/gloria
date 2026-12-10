@@ -3,7 +3,8 @@
 Gloria is a web browser engine in Rust. It is small, and it will have a JIT. It is a library.
 The first user is QingOS. The first use is the login page of a Wi-Fi network on a device.
 
-Read [docs/design.md](docs/design.md) first. Then read [docs/js-engine-design.md](docs/js-engine-design.md).
+Read [docs/design.md](docs/design.md) first. Then read [docs/js-engine-design.md](docs/js-engine-design.md)
+and [docs/browser-design.md](docs/browser-design.md).
 The terms are in [CONTEXT.md](CONTEXT.md).
 
 ## Language
@@ -81,7 +82,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The GC does not collect while a native function runs. Change this before the DOM is connected.
 - Symbols are not collected. Each class evaluation makes one symbol for each private name.
 - WeakRef and FinalizationRegistry hold their targets strongly.
-- The layout work, the DOM, and the host interfaces are not started.
+- The browser half has the static pipeline without JavaScript: HTML, the DOM tree, CSS, layout, the display list, and the page
+  (`crates/gloria`), and the reference backend (`crates/gloria-ref`). The design and the list of what is not implemented are in
+  `docs/browser-design.md`. The DOM tree is not in the heap of the engine, and the page does not call the engine.
+  `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
 
 How the work is organized: a new built-in is one new file in `crates/gloria-js/src/builtins/`. It keeps its
 prototypes in `vm.realm.intrinsics`. It adds `ObjectKind` variants in `heap.rs`. An exotic object adds one dispatch
