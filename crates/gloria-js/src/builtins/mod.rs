@@ -2,7 +2,10 @@
 
 mod array;
 pub(crate) mod bigint;
+pub(crate) mod arraybuffer;
+mod atomics;
 pub(crate) mod collections;
+mod dataview;
 mod date;
 pub(crate) mod disposable;
 pub(crate) mod iterator;
@@ -11,6 +14,8 @@ mod number;
 pub mod promise;
 pub(crate) mod proxy;
 mod string;
+pub(crate) mod typedarray;
+mod uint8array;
 
 use std::rc::Rc;
 
@@ -1026,8 +1031,8 @@ fn host_create_realm(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Val
     vm.unsupported("$262.createRealm")
 }
 
-fn host_detach(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    vm.unsupported("$262.detachArrayBuffer")
+fn host_detach(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    arraybuffer::host_detach(vm, arg(args, 0))
 }
 
 pub fn install_test_host(vm: &mut Vm) {
@@ -1040,6 +1045,7 @@ pub fn install_test_host(vm: &mut Vm) {
     vm.method(h, "createRealm", 0, host_create_realm);
     vm.method(h, "detachArrayBuffer", 1, host_detach);
     let agent = vm.new_object();
+    atomics::install_test_agent(vm, agent);
     vm.data(h, "agent", Value::obj(agent), WC);
     vm.data(g, "$262", Value::obj(h), WC);
 }
@@ -1225,4 +1231,9 @@ pub fn install(vm: &mut Vm) {
     proxy::install(vm);
     iterator::install(vm);
     disposable::install(vm);
+    arraybuffer::install(vm);
+    typedarray::install(vm);
+    uint8array::install(vm);
+    dataview::install(vm);
+    atomics::install(vm);
 }

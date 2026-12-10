@@ -5,6 +5,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::builtins::arraybuffer::{BufferData, ViewData};
 use crate::builtins::collections::{CollIter, FinRegData, MapData};
 use crate::builtins::disposable::DisposableData;
 use crate::builtins::iterator::IterHelperData;
@@ -264,6 +265,11 @@ pub enum ObjectKind {
     IterHelper(Box<IterHelperData>),
     /// A DisposableStack or an AsyncDisposableStack.
     DisposableStack(Box<DisposableData>),
+    /// An ArrayBuffer or a SharedArrayBuffer. The object owns the bytes.
+    ArrayBuffer(Box<BufferData>),
+    /// A typed array. It holds the buffer object.
+    TypedArray(ViewData),
+    DataView(ViewData),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -852,6 +858,7 @@ impl Heap {
             ObjectKind::Proxy { target, handler, .. } => t.work.extend([*target, *handler]),
             ObjectKind::IterHelper(d) => d.trace(&mut t.work),
             ObjectKind::DisposableStack(d) => d.trace(&mut t.work),
+            ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error
@@ -859,6 +866,7 @@ impl Heap {
             | ObjectKind::Number(_)
             | ObjectKind::Date(_)
             | ObjectKind::Symbol(_)
+            | ObjectKind::ArrayBuffer(_)
             | ObjectKind::Arguments => {}
         }
     }

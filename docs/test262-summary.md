@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:33 UTC
+- Date: 2026-12-10 13:35 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -10,19 +10,19 @@
 | annexB/language | 338 | 845 | 40.0% |
 | built-ins/AbstractModuleSource | 0 | 8 | 0.0% |
 | built-ins/AggregateError | 24 | 25 | 96.0% |
-| built-ins/Array | 2629 | 3089 | 85.1% |
-| built-ins/ArrayBuffer | 0 | 221 | 0.0% |
-| built-ins/ArrayIteratorPrototype | 17 | 28 | 60.7% |
+| built-ins/Array | 2645 | 3089 | 85.6% |
+| built-ins/ArrayBuffer | 189 | 221 | 85.5% |
+| built-ins/ArrayIteratorPrototype | 26 | 28 | 92.9% |
 | built-ins/AsyncDisposableStack | 101 | 104 | 97.1% |
 | built-ins/AsyncFromSyncIteratorPrototype | 37 | 38 | 97.4% |
 | built-ins/AsyncFunction | 11 | 18 | 61.1% |
 | built-ins/AsyncGeneratorFunction | 11 | 23 | 47.8% |
 | built-ins/AsyncGeneratorPrototype | 48 | 48 | 100.0% |
 | built-ins/AsyncIteratorPrototype | 13 | 13 | 100.0% |
-| built-ins/Atomics | 0 | 387 | 0.0% |
+| built-ins/Atomics | 150 | 387 | 38.8% |
 | built-ins/BigInt | 76 | 77 | 98.7% |
 | built-ins/Boolean | 50 | 51 | 98.0% |
-| built-ins/DataView | 0 | 560 | 0.0% |
+| built-ins/DataView | 516 | 560 | 92.1% |
 | built-ins/Date | 595 | 610 | 97.5% |
 | built-ins/DisposableStack | 91 | 93 | 97.8% |
 | built-ins/Error | 46 | 93 | 49.5% |
@@ -39,7 +39,7 @@
 | built-ins/NaN | 6 | 6 | 100.0% |
 | built-ins/NativeErrors | 88 | 94 | 93.6% |
 | built-ins/Number | 309 | 340 | 90.9% |
-| built-ins/Object | 3239 | 3411 | 95.0% |
+| built-ins/Object | 3251 | 3411 | 95.3% |
 | built-ins/Promise | 642 | 732 | 87.7% |
 | built-ins/Proxy | 257 | 311 | 82.6% |
 | built-ins/Reflect | 153 | 153 | 100.0% |
@@ -48,16 +48,16 @@
 | built-ins/Set | 381 | 383 | 99.5% |
 | built-ins/SetIteratorPrototype | 11 | 11 | 100.0% |
 | built-ins/ShadowRealm | 0 | 64 | 0.0% |
-| built-ins/SharedArrayBuffer | 0 | 104 | 0.0% |
+| built-ins/SharedArrayBuffer | 103 | 104 | 99.0% |
 | built-ins/String | 980 | 1223 | 80.1% |
 | built-ins/StringIteratorPrototype | 7 | 7 | 100.0% |
 | built-ins/SuppressedError | 21 | 22 | 95.5% |
 | built-ins/Symbol | 74 | 98 | 75.5% |
 | built-ins/Temporal | 0 | 4627 | 0.0% |
 | built-ins/ThrowTypeError | 8 | 14 | 57.1% |
-| built-ins/TypedArray | 0 | 1453 | 0.0% |
-| built-ins/TypedArrayConstructors | 0 | 744 | 0.0% |
-| built-ins/Uint8Array | 0 | 70 | 0.0% |
+| built-ins/TypedArray | 862 | 1453 | 59.3% |
+| built-ins/TypedArrayConstructors | 469 | 744 | 63.0% |
+| built-ins/Uint8Array | 68 | 70 | 97.1% |
 | built-ins/WeakMap | 140 | 141 | 99.3% |
 | built-ins/WeakRef | 28 | 29 | 96.6% |
 | built-ins/WeakSet | 84 | 85 | 98.8% |
@@ -72,7 +72,7 @@
 | built-ins/parseFloat | 54 | 54 | 100.0% |
 | built-ins/parseInt | 55 | 55 | 100.0% |
 | built-ins/undefined | 8 | 8 | 100.0% |
-| harness | 101 | 117 | 86.3% |
+| harness | 106 | 117 | 90.6% |
 | language/arguments-object | 238 | 263 | 90.5% |
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
@@ -82,7 +82,7 @@
 | language/directive-prologue | 58 | 62 | 93.5% |
 | language/eval-code | 153 | 347 | 44.1% |
 | language/export | 0 | 3 | 0.0% |
-| language/expressions | 10037 | 11240 | 89.3% |
+| language/expressions | 10049 | 11240 | 89.4% |
 | language/function-code | 216 | 217 | 99.5% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
 | language/global-code | 36 | 42 | 85.7% |
@@ -98,7 +98,7 @@
 | language/rest-parameters | 20 | 21 | 95.2% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 64 | 80 | 80.0% |
-| language/statements | 8807 | 9452 | 93.2% |
+| language/statements | 8844 | 9452 | 93.6% |
 | language/types | 110 | 113 | 97.3% |
 | language/white-space | 42 | 67 | 62.7% |
-| **Total** | **33489** | **49083** | **68.2%** |
+| **Total** | **35937** | **49083** | **73.2%** |
