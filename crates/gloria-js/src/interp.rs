@@ -1467,7 +1467,7 @@ impl Vm {
                                 continue;
                             }
                         } else if let Some(s) = o.as_str() {
-                            reg!(dst) = Value::int(self.heap.str_data(s).len() as i32);
+                            reg!(dst) = Value::int(self.heap.str_len(s) as i32);
                             continue;
                         }
                         reg!(dst) = tri!(self.get_v(o, PropKey::Atom(self.names.length)));

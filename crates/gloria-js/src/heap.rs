@@ -142,7 +142,14 @@ impl<T> Arena<T> {
 }
 
 pub struct JsString {
-    pub data: Rc<[u16]>,
+    /// The code units. Not set while the string is a rope.
+    data: std::cell::OnceCell<Rc<[u16]>>,
+    /// A rope: the string is the two strings one after the other. `Heap::concat_str` makes a rope, thus a loop
+    /// that adds to the end of a string does not copy the string in each step. `Heap::str_data` makes the code
+    /// units at the first use and then clears this field.
+    rope: std::cell::Cell<Option<(StrId, StrId)>>,
+    /// The number of code units.
+    len: usize,
     /// After this string is used as a property key, store its key here.
     pub key: Option<PropKey>,
 }
@@ -395,6 +402,8 @@ pub struct Shape {
 
 const TABLE_MIN: u32 = 8;
 pub(crate) const DICT_MIN: u32 = 64;
+/// The smallest length of a rope. A shorter result of a concatenation is a copy.
+const ROPE_MIN: usize = 24;
 /// The last value of `Heap::epoch`. See `Heap::new_epoch`.
 pub const IC_EPOCH_END: u32 = u32::MAX;
 
@@ -460,7 +469,46 @@ impl Heap {
 
     pub fn alloc_str(&mut self, data: Rc<[u16]>) -> StrId {
         self.allocated += 1 + data.len() / 64;
-        StrId(self.strings.alloc(JsString { data, key: None }))
+        let len = data.len();
+        StrId(self.strings.alloc(JsString { data: data.into(), rope: Default::default(), len, key: None }))
+    }
+    /// The string `a` followed by the string `b`. The result of two long strings is a rope.
+    pub fn concat_str(&mut self, a: StrId, b: StrId) -> StrId {
+        let (la, lb) = (self.str_len(a), self.str_len(b));
+        if la + lb < ROPE_MIN {
+            let mut v = Vec::with_capacity(la + lb);
+            v.extend_from_slice(self.str_data(a));
+            v.extend_from_slice(self.str_data(b));
+            return self.alloc_str(Rc::from(v));
+        }
+        self.allocated += 1;
+        StrId(self.strings.alloc(JsString { data: Default::default(), rope: std::cell::Cell::new(Some((a, b))), len: la + lb, key: None }))
+    }
+    /// The number of code units of a string. It does not make the code units of a rope.
+    #[inline]
+    pub fn str_len(&self, id: StrId) -> usize {
+        self.strings.get(id.0).len
+    }
+    /// Make the code units of a rope. The loop uses a list, not recursion: a rope can be very deep.
+    #[inline(never)]
+    fn flatten(&self, s: &JsString) -> Rc<[u16]> {
+        let mut out: Vec<u16> = Vec::with_capacity(s.len);
+        let mut todo: Vec<StrId> = Vec::new();
+        if let Some((l, r)) = s.rope.get() {
+            todo.push(r);
+            todo.push(l);
+        }
+        while let Some(id) = todo.pop() {
+            let part = self.strings.get(id.0);
+            if let Some(d) = part.data.get() {
+                out.extend_from_slice(d);
+            } else if let Some((l, r)) = part.rope.get() {
+                todo.push(r);
+                todo.push(l);
+            }
+        }
+        s.rope.set(None);
+        Rc::from(out)
     }
     pub fn str_from(&mut self, s: &str) -> Value {
         let data: Rc<[u16]> = s.encode_utf16().collect();
@@ -471,7 +519,11 @@ impl Heap {
     }
     #[inline]
     pub fn str_data(&self, id: StrId) -> &Rc<[u16]> {
-        &self.strings.get(id.0).data
+        let s = self.strings.get(id.0);
+        match s.data.get() {
+            Some(d) => d,
+            None => s.data.get_or_init(|| self.flatten(s)),
+        }
     }
     pub fn str_to_rust(&self, id: StrId) -> String {
         String::from_utf16_lossy(self.str_data(id))
@@ -485,7 +537,7 @@ impl Heap {
         let a = Atom(self.atom_strs.len() as u32);
         // A string that is an array index has an index key, also when the string is interned (the literal `'1'` in `o['1']`).
         let key = array_index(s).map_or(PropKey::Atom(a), PropKey::Index);
-        let sid = StrId(self.strings.alloc(JsString { data: data.clone(), key: Some(key) }));
+        let sid = StrId(self.strings.alloc(JsString { data: data.clone().into(), rope: Default::default(), len: s.len(), key: Some(key) }));
         self.atom_strs.push(sid);
         self.atoms.insert(data, a);
         a
@@ -521,7 +573,7 @@ impl Heap {
         if let Some(k) = self.strings.get(id.0).key {
             return k;
         }
-        let data = self.strings.get(id.0).data.clone();
+        let data = self.str_data(id).clone();
         let k = self.key_from_u16(&data);
         self.strings.get_mut(id.0).key = Some(k);
         k
@@ -875,7 +927,12 @@ impl Heap {
                         self.trace_object(o, &mut tracer);
                     }
                 } else if let Some(s) = v.as_str() {
-                    self.strings.mark(s.0);
+                    // A rope refers to its two parts.
+                    if self.strings.mark(s.0) {
+                        if let Some((l, r)) = self.strings.get(s.0).rope.get() {
+                            tracer.work.extend([Value::str(l), Value::str(r)]);
+                        }
+                    }
                 } else if let Some(b) = v.as_big() {
                     self.bigints.mark(b.0);
                 } else if let Some(c) = v.as_cell() {

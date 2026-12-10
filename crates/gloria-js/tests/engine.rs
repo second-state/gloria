@@ -502,3 +502,17 @@ fn lone_surrogate_in_evaluated_source() {
     assert_eq!(eval(&format!("{s} new Function('return \"' + fffd + hi + '\"')().charCodeAt(0).toString(16)")), "fffd");
     assert_eq!(eval(&format!("{s} try {{ eval('var a' + hi) }} catch (e) {{ e.name }}")), "SyntaxError");
 }
+
+#[test]
+fn a_string_that_grows_in_a_loop_is_a_rope() {
+    // A deep rope: the code units are made without recursion.
+    assert_eq!(eval("var s = ''; for (var i = 0; i < 300000; i++) s += 'abcdefghij'[i % 10]; s.length + s.slice(299990) + s.charAt(12345)"), "300000abcdefghijf");
+    // The GC runs while the string is a rope: the parts must stay alive.
+    assert_eq!(
+        eval("var s = 'start-0123456789-0123456789'; for (var i = 0; i < 2000; i++) { s += 'part' + i + ';'; var junk = []; for (var j = 0; j < 200; j++) junk.push({j: j}); }
+              s.length + ',' + s.indexOf('part1999;') + ',' + s.slice(0, 8) + ',' + (s === s.slice(0))"),
+        "16917,16908,start-01,true"
+    );
+    // A rope on the left and on the right, and a rope as a property key.
+    assert_eq!(eval("var a = 'x'.repeat(20) + 'y'.repeat(20), b = a + a, o = {}; o[b] = 1; (b + b).length + ',' + Object.keys(o)[0].length + ',' + (b in o)"), "160,80,true");
+}

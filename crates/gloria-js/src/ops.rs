@@ -87,7 +87,7 @@ impl Vm {
                     }
                 }
                 PropKey::Atom(n) if n == self.names.length => {
-                    let len = self.heap.str_data(*s).len();
+                    let len = self.heap.str_len(*s);
                     return Some(Prop::Data { value: Value::int(len as i32), flags: 0 });
                 }
                 _ => {}
@@ -513,7 +513,7 @@ impl Vm {
         }
         if let Some(s) = v.as_str() {
             match key {
-                PropKey::Atom(n) if n == self.names.length => return Ok(Value::int(self.heap.str_data(s).len() as i32)),
+                PropKey::Atom(n) if n == self.names.length => return Ok(Value::int(self.heap.str_len(s) as i32)),
                 PropKey::Index(i) => {
                     let d = self.heap.str_data(s);
                     if (i as usize) < d.len() {
@@ -626,7 +626,7 @@ impl Vm {
                     if target.is_string() {
                         let s = target.as_str().unwrap();
                         let own = match key {
-                            PropKey::Index(i) => (i as usize) < self.heap.str_data(s).len(),
+                            PropKey::Index(i) => (i as usize) < self.heap.str_len(s),
                             PropKey::Atom(n) => n == self.names.length,
                             _ => false,
                         };
@@ -1027,21 +1027,18 @@ impl Vm {
     // ---- Operators ----
 
     pub fn concat(&mut self, a: Value, b: Value) -> JsResult<Value> {
-        let (x, y) = (self.heap.str_data(a.as_str().unwrap()).clone(), self.heap.str_data(b.as_str().unwrap()).clone());
-        if x.is_empty() {
+        let (sa, sb) = (a.as_str().unwrap(), b.as_str().unwrap());
+        let (x, y) = (self.heap.str_len(sa), self.heap.str_len(sb));
+        if x == 0 {
             return Ok(b);
         }
-        if y.is_empty() {
+        if y == 0 {
             return Ok(a);
         }
-        if x.len() + y.len() > (1 << 29) {
+        if x + y > (1 << 29) {
             return self.range_err("Invalid string length");
         }
-        self.tick(((x.len() + y.len()) / 64) as u64)?;
-        let mut v = Vec::with_capacity(x.len() + y.len());
-        v.extend_from_slice(&x);
-        v.extend_from_slice(&y);
-        Ok(Value::str(self.heap.alloc_str(Rc::from(v))))
+        Ok(Value::str(self.heap.concat_str(sa, sb)))
     }
 
     /// The abstract less-than comparison. `None` means "undefined" (a NaN is present).
