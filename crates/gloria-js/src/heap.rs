@@ -348,7 +348,9 @@ impl Heap {
         }
         let data: Rc<[u16]> = Rc::from(s);
         let a = Atom(self.atom_strs.len() as u32);
-        let sid = StrId(self.strings.alloc(JsString { data: data.clone(), key: Some(PropKey::Atom(a)) }));
+        // A string that is an array index has an index key, not this atom. See `key_from_u16`.
+        let key = array_index(s).map_or(PropKey::Atom(a), PropKey::Index);
+        let sid = StrId(self.strings.alloc(JsString { data: data.clone(), key: Some(key) }));
         self.atom_strs.push(sid);
         self.atoms.insert(data, a);
         a

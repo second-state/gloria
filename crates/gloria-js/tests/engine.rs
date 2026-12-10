@@ -63,3 +63,27 @@ fn async_functions_and_promises() {
     e.run_jobs().unwrap();
     assert_eq!(e.take_output(), ["sync", "r42"]);
 }
+
+#[test]
+fn typed_arrays_and_buffers() {
+    assert_eq!(eval("var a = new Uint8Array([1, 2, 300]); a[1] = -1; a.join() + '|' + a.length"), "1,255,44|3");
+    assert_eq!(eval("var a = new Float32Array(2); a['1.5'] = 7; a[5] = 7; Object.keys(a).join() + ('1.5' in a) + a[5]"), "0,1falseundefined");
+    assert_eq!(eval("var b = new ArrayBuffer(8); new DataView(b).setUint16(0, 0x1234); new Uint8Array(b, 0, 2).join()"), "18,52");
+    assert_eq!(eval("var a = new Float16Array([1.5, 65520]); a[0] + ',' + a[1]"), "1.5,Infinity");
+    assert_eq!(eval("var a = new Int16Array([3, 1, 2]); [...a.toSorted()].join() + a.subarray(1).map(x => x * 2).join()"), "1,2,32,4");
+    assert_eq!(eval("new Uint8Array([102, 111, 111]).toBase64() + Uint8Array.fromHex('0aff').join()"), "Zm9v10,255");
+}
+
+#[test]
+fn resizable_and_detached_buffers() {
+    let src = "var b = new ArrayBuffer(4, { maxByteLength: 8 }); var t = new Uint8Array(b); var f = new Uint8Array(b, 0, 4);
+        b.resize(8); var s = t.length + ',' + f.length; b.resize(2); s += ',' + t.length + ',' + f.length;
+        var c = b.transfer(); s + ',' + b.detached + ',' + t.length + ',' + c.byteLength";
+    assert_eq!(eval(src), "8,4,2,0,true,0,2");
+}
+
+#[test]
+fn bigint_typed_arrays_are_unsupported() {
+    let r = Engine::new().eval_script("new BigInt64Array(1)");
+    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+}

@@ -63,18 +63,13 @@ fn get_buffer(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
 
 fn get_byte_length(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let d = this_view(vm, this, "byteLength")?;
-    match view_length(&vm.heap, &d) {
-        Some(l) => Ok(Value::num(l as f64)),
-        None => out_of_bounds(vm),
-    }
+    // A view that is out of bounds has the length 0. This is the behaviour that Test262 requires.
+    Ok(Value::num(view_length(&vm.heap, &d).unwrap_or(0) as f64))
 }
 
 fn get_byte_offset(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let d = this_view(vm, this, "byteOffset")?;
-    match view_length(&vm.heap, &d) {
-        Some(_) => Ok(Value::num(d.offset as f64)),
-        None => out_of_bounds(vm),
-    }
+    Ok(Value::num(view_length(&vm.heap, &d).map_or(0, |_| d.offset) as f64))
 }
 
 /// The position in the buffer of an element of type `ty` at `index` in the view.

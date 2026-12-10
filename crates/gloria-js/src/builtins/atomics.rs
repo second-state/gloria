@@ -204,3 +204,15 @@ pub fn install(vm: &mut Vm) {
     vm.heap.add_prop(a, PropKey::Symbol(vm.realm.sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
     vm.data(g, "Atomics", Value::obj(a), WC);
 }
+
+fn agent_stub(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    vm.unsupported("$262.agent")
+}
+
+/// The functions of `$262.agent` for the test host. The engine has no agents. Each function reports "not implemented".
+/// The harness file `atomicsHelper.js` reads these functions when it loads. Thus they must exist.
+pub fn install_test_agent(vm: &mut Vm, agent: ObjId) {
+    for (name, len) in [("start", 1), ("broadcast", 1), ("getReport", 0), ("sleep", 1), ("monotonicNow", 0)] {
+        vm.method(agent, name, len, agent_stub);
+    }
+}

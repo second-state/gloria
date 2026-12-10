@@ -11,6 +11,7 @@ mod number;
 pub mod promise;
 mod string;
 pub(crate) mod typedarray;
+mod uint8array;
 
 use std::rc::Rc;
 
@@ -1019,6 +1020,7 @@ pub fn install_test_host(vm: &mut Vm) {
     vm.method(h, "createRealm", 0, host_create_realm);
     vm.method(h, "detachArrayBuffer", 1, host_detach);
     let agent = vm.new_object();
+    atomics::install_test_agent(vm, agent);
     vm.data(h, "agent", Value::obj(agent), WC);
     vm.data(g, "$262", Value::obj(h), WC);
 }
@@ -1200,6 +1202,7 @@ pub fn install(vm: &mut Vm) {
     date::install(vm);
     arraybuffer::install(vm);
     typedarray::install(vm);
+    uint8array::install(vm);
     dataview::install(vm);
     atomics::install(vm);
 }

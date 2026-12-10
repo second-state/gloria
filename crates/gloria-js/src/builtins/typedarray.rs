@@ -196,7 +196,7 @@ fn make(vm: &mut Vm, proto: ObjId, d: ViewData) -> ObjId {
 }
 
 /// Create a typed array with a new buffer of `len` elements.
-fn create_with_len(vm: &mut Vm, ty: ElemType, proto: ObjId, len: f64) -> JsResult<ObjId> {
+pub(super) fn create_with_len(vm: &mut Vm, ty: ElemType, proto: ObjId, len: f64) -> JsResult<ObjId> {
     let buffer = new_plain_buffer(vm, len * ty.size() as f64)?;
     Ok(make(vm, proto, ViewData { buffer, ty, offset: 0, length: Some(len as usize) }))
 }
@@ -457,7 +457,7 @@ fn ta_at(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Each {
-    ForEach,
+    Visit,
     Some,
     Every,
 }
@@ -477,14 +477,14 @@ fn each(vm: &mut Vm, this: Value, args: &[Value], mode: Each) -> JsResult<Value>
         }
     }
     Ok(match mode {
-        Each::ForEach => Value::UNDEFINED,
+        Each::Visit => Value::UNDEFINED,
         Each::Some => Value::FALSE,
         Each::Every => Value::TRUE,
     })
 }
 
 fn ta_for_each(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    each(vm, this, args, Each::ForEach)
+    each(vm, this, args, Each::Visit)
 }
 fn ta_some(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     each(vm, this, args, Each::Some)
