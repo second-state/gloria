@@ -1,16 +1,16 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:13 UTC
+- Date: 2026-12-10 13:15 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
 |---|---:|---:|---:|
-| annexB/built-ins | 21 | 241 | 8.7% |
+| annexB/built-ins | 45 | 241 | 18.7% |
 | annexB/language | 337 | 845 | 39.9% |
 | built-ins/AbstractModuleSource | 0 | 8 | 0.0% |
 | built-ins/AggregateError | 22 | 25 | 88.0% |
-| built-ins/Array | 2165 | 3089 | 70.1% |
+| built-ins/Array | 2205 | 3089 | 71.4% |
 | built-ins/ArrayBuffer | 0 | 221 | 0.0% |
 | built-ins/ArrayIteratorPrototype | 17 | 28 | 60.7% |
 | built-ins/AsyncDisposableStack | 0 | 104 | 0.0% |
@@ -21,46 +21,46 @@
 | built-ins/AsyncIteratorPrototype | 0 | 13 | 0.0% |
 | built-ins/Atomics | 0 | 387 | 0.0% |
 | built-ins/BigInt | 0 | 77 | 0.0% |
-| built-ins/Boolean | 47 | 51 | 92.2% |
+| built-ins/Boolean | 50 | 51 | 98.0% |
 | built-ins/DataView | 0 | 560 | 0.0% |
-| built-ins/Date | 0 | 610 | 0.0% |
+| built-ins/Date | 595 | 610 | 97.5% |
 | built-ins/DisposableStack | 0 | 93 | 0.0% |
-| built-ins/Error | 44 | 93 | 47.3% |
-| built-ins/FinalizationRegistry | 0 | 47 | 0.0% |
-| built-ins/Function | 382 | 509 | 75.0% |
+| built-ins/Error | 45 | 93 | 48.4% |
+| built-ins/FinalizationRegistry | 46 | 47 | 97.9% |
+| built-ins/Function | 385 | 509 | 75.6% |
 | built-ins/GeneratorFunction | 10 | 23 | 43.5% |
 | built-ins/GeneratorPrototype | 61 | 61 | 100.0% |
 | built-ins/Infinity | 6 | 6 | 100.0% |
 | built-ins/Iterator | 16 | 684 | 2.3% |
-| built-ins/JSON | 0 | 166 | 0.0% |
-| built-ins/Map | 0 | 204 | 0.0% |
-| built-ins/MapIteratorPrototype | 0 | 11 | 0.0% |
+| built-ins/JSON | 119 | 166 | 71.7% |
+| built-ins/Map | 200 | 204 | 98.0% |
+| built-ins/MapIteratorPrototype | 11 | 11 | 100.0% |
 | built-ins/Math | 311 | 327 | 95.1% |
 | built-ins/NaN | 6 | 6 | 100.0% |
 | built-ins/NativeErrors | 88 | 94 | 93.6% |
-| built-ins/Number | 305 | 340 | 89.7% |
-| built-ins/Object | 2884 | 3411 | 84.5% |
+| built-ins/Number | 307 | 340 | 90.3% |
+| built-ins/Object | 3054 | 3411 | 89.5% |
 | built-ins/Promise | 637 | 732 | 87.0% |
 | built-ins/Proxy | 0 | 311 | 0.0% |
-| built-ins/Reflect | 141 | 153 | 92.2% |
+| built-ins/Reflect | 143 | 153 | 93.5% |
 | built-ins/RegExp | 1 | 1879 | 0.1% |
 | built-ins/RegExpStringIteratorPrototype | 0 | 17 | 0.0% |
-| built-ins/Set | 0 | 383 | 0.0% |
-| built-ins/SetIteratorPrototype | 0 | 11 | 0.0% |
+| built-ins/Set | 359 | 383 | 93.7% |
+| built-ins/SetIteratorPrototype | 11 | 11 | 100.0% |
 | built-ins/ShadowRealm | 0 | 64 | 0.0% |
 | built-ins/SharedArrayBuffer | 0 | 104 | 0.0% |
 | built-ins/String | 970 | 1223 | 79.3% |
 | built-ins/StringIteratorPrototype | 7 | 7 | 100.0% |
 | built-ins/SuppressedError | 0 | 22 | 0.0% |
-| built-ins/Symbol | 68 | 98 | 69.4% |
+| built-ins/Symbol | 69 | 98 | 70.4% |
 | built-ins/Temporal | 0 | 4627 | 0.0% |
 | built-ins/ThrowTypeError | 8 | 14 | 57.1% |
 | built-ins/TypedArray | 0 | 1453 | 0.0% |
 | built-ins/TypedArrayConstructors | 0 | 744 | 0.0% |
 | built-ins/Uint8Array | 0 | 70 | 0.0% |
-| built-ins/WeakMap | 0 | 141 | 0.0% |
-| built-ins/WeakRef | 0 | 29 | 0.0% |
-| built-ins/WeakSet | 0 | 85 | 0.0% |
+| built-ins/WeakMap | 140 | 141 | 99.3% |
+| built-ins/WeakRef | 28 | 29 | 96.6% |
+| built-ins/WeakSet | 84 | 85 | 98.8% |
 | built-ins/decodeURI | 1 | 55 | 1.8% |
 | built-ins/decodeURIComponent | 1 | 56 | 1.8% |
 | built-ins/encodeURI | 1 | 31 | 3.2% |
@@ -72,7 +72,7 @@
 | built-ins/parseFloat | 54 | 54 | 100.0% |
 | built-ins/parseInt | 55 | 55 | 100.0% |
 | built-ins/undefined | 8 | 8 | 100.0% |
-| harness | 98 | 117 | 83.8% |
+| harness | 99 | 117 | 84.6% |
 | language/arguments-object | 122 | 263 | 46.4% |
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
@@ -82,7 +82,7 @@
 | language/directive-prologue | 58 | 62 | 93.5% |
 | language/eval-code | 153 | 347 | 44.1% |
 | language/export | 0 | 3 | 0.0% |
-| language/expressions | 6844 | 11240 | 60.9% |
+| language/expressions | 6856 | 11240 | 61.0% |
 | language/function-code | 216 | 217 | 99.5% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
 | language/global-code | 36 | 42 | 85.7% |
@@ -98,7 +98,7 @@
 | language/rest-parameters | 19 | 21 | 90.5% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 64 | 80 | 80.0% |
-| language/statements | 5179 | 9452 | 54.8% |
+| language/statements | 5205 | 9452 | 55.1% |
 | language/types | 109 | 113 | 96.5% |
 | language/white-space | 42 | 67 | 62.7% |
-| **Total** | **22737** | **49083** | **46.3%** |
+| **Total** | **24615** | **49083** | **50.1%** |

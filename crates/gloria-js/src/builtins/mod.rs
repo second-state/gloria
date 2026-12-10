@@ -2,6 +2,8 @@
 
 mod array;
 pub(crate) mod collections;
+mod date;
+mod json;
 mod number;
 pub mod promise;
 mod string;
@@ -610,6 +612,7 @@ fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
         ObjectKind::Boolean(_) => "Boolean",
         ObjectKind::Number(_) => "Number",
         ObjectKind::String(_) => "String",
+        ObjectKind::Date(_) => "Date",
         _ => "Object",
     };
     let tag = vm.get(o, PropKey::Symbol(vm.realm.sym_to_string_tag), this)?;
@@ -1189,4 +1192,6 @@ pub fn install(vm: &mut Vm) {
     string::install(vm);
     number::install(vm);
     collections::install(vm);
+    json::install(vm);
+    date::install(vm);
 }

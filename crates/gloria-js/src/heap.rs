@@ -218,6 +218,8 @@ pub enum ObjectKind {
     Error,
     Boolean(bool),
     Number(f64),
+    /// A Date object: the time value in milliseconds since the epoch, or NaN.
+    Date(f64),
     String(StrId),
     Symbol(SymId),
     Arguments,
@@ -784,6 +786,7 @@ impl Heap {
             | ObjectKind::Error
             | ObjectKind::Boolean(_)
             | ObjectKind::Number(_)
+            | ObjectKind::Date(_)
             | ObjectKind::Symbol(_)
             | ObjectKind::Arguments => {}
         }
