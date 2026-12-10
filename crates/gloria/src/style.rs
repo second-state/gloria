@@ -766,6 +766,12 @@ pub struct ComputedStyle {
     pub box_shadow: Rc<[Shadow]>,
     pub transform: Rc<[TransformOp<LP>]>,
     pub transform_origin: [LP; 2],
+    /// The property `translate`.
+    pub translate: [LP; 2],
+    /// The property `rotate`, in degrees.
+    pub rotate: f32,
+    /// The property `scale`.
+    pub scale: [f32; 2],
     pub content: Content,
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
@@ -897,6 +903,9 @@ impl ComputedStyle {
             box_shadow: Rc::from(Vec::new()),
             transform: Rc::from(Vec::new()),
             transform_origin: [LP::percent(0.5); 2],
+            translate: [LP::ZERO; 2],
+            rotate: 0.0,
+            scale: [1.0; 2],
             content: Content::Normal,
             counter_reset: Rc::from(Vec::new()),
             counter_increment: Rc::from(Vec::new()),
@@ -1049,8 +1058,9 @@ impl ComputedStyle {
         self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
     }
 
+    /// True if `transform`, `translate`, `rotate`, or `scale` changes the box.
     pub fn has_transform(&self) -> bool {
-        !self.transform.is_empty()
+        !self.transform.is_empty() || self.translate != [LP::ZERO; 2] || self.rotate != 0.0 || self.scale != [1.0; 2]
     }
 
     /// True if the box makes a stacking context.

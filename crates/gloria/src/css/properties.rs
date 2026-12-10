@@ -85,6 +85,11 @@ pub enum Syn {
     BorderSpacing,
     Shadows,
     Transform,
+    /// `transform-origin`: a position, and a length for the third axis that the engine drops.
+    Origin,
+    Translate,
+    Rotate,
+    Scale,
     Content,
     VAlign,
     DecorLine,
@@ -227,7 +232,10 @@ properties! {
     OutlineOffset, "outline-offset", outline_offset, false, Syn::Len;
     BoxShadow, "box-shadow", box_shadow, false, Syn::Shadows;
     Transform, "transform", transform, false, Syn::Transform;
-    TransformOrigin, "transform-origin", transform_origin, false, Syn::Position2;
+    TransformOrigin, "transform-origin", transform_origin, false, Syn::Origin;
+    Translate, "translate", translate, false, Syn::Translate;
+    Rotate, "rotate", rotate, false, Syn::Rotate;
+    Scale, "scale", scale, false, Syn::Scale;
     Content, "content", content, false, Syn::Content;
     CounterReset, "counter-reset", counter_reset, false, Syn::Counters(0);
     CounterIncrement, "counter-increment", counter_increment, false, Syn::Counters(1);
@@ -601,6 +609,44 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Shadows(list))
         }
         Syn::Transform => parse_transform(input).map(Sv::Transform),
+        Syn::Origin => {
+            let (x, y) = parse_position(input)?;
+            let _ = input.try_parse(|i| parse_len(i, false, false));
+            Ok(Sv::Pair(x, y))
+        }
+        Syn::Translate => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Pair(Len::ZERO, Len::ZERO));
+            }
+            let x = parse_len(input, true, false)?;
+            let y = input.try_parse(|i| parse_len(i, true, false)).unwrap_or(Len::ZERO);
+            // The length of the third axis does not change a box without a perspective.
+            let _ = input.try_parse(|i| parse_len(i, false, false));
+            Ok(Sv::Pair(x, y))
+        }
+        Syn::Rotate => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Num(0.0));
+            }
+            // Only a rotation around the z axis stays in the plane of the page.
+            let axis = |i: &mut Parser| i.try_parse(|i| i.expect_ident_matching("z")).is_ok();
+            let before = axis(input);
+            let angle = parse_angle(input)?;
+            if !before {
+                axis(input);
+            }
+            Ok(Sv::Num(angle))
+        }
+        Syn::Scale => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Pair(Len::Px(1.0), Len::Px(1.0)));
+            }
+            let x = parse_number_or_percent(input)?;
+            let y = input.try_parse(parse_number_or_percent).unwrap_or(x);
+            let _ = input.try_parse(parse_number_or_percent);
+            // The two factors are numbers. `Pair` holds them as pixel lengths.
+            Ok(Sv::Pair(Len::Px(x), Len::Px(y)))
+        }
         Syn::Content => kw(input, &["normal", "none"]).or_else(|_| parse_content(input).map(Sv::Content)),
         Syn::ListType => ident_in(input, |s| ListStyleType::from_kw(s).is_some())
             .map(Sv::Kw)
@@ -986,6 +1032,15 @@ fn parse_shadow(input: &mut Parser) -> PR<ShadowSv> {
     })
 }
 
+/// Parses a number or a percentage. 50% is 0.5.
+fn parse_number_or_percent(input: &mut Parser) -> PR<f32> {
+    input.try_parse(|i| i.expect_percentage()).map_err(|_| ()).or_else(|_| parse_number(input))
+}
+
+/// Parses a `transform` list. A function of three dimensions parses only if its result is in the plane of the
+/// page: `translate3d()`, `translateZ()`, `scale3d()`, `scaleZ()`, `rotateZ()`, `rotate3d()` around the z axis,
+/// and a `matrix3d()` that has the form of a `matrix()`. The engine has no perspective, so a movement or a scale
+/// on the third axis does not change the picture.
 fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
     if ident_in(input, |s| s == "none").is_ok() {
         return Ok(Vec::new());
@@ -1018,9 +1073,9 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         }
                         "translate3d" => {
                             let x = parse_len(i, true, false)?;
-                            comma(i);
+                            i.expect_comma().map_err(|_| ())?;
                             let y = parse_len(i, true, false)?;
-                            comma(i);
+                            i.expect_comma().map_err(|_| ())?;
                             parse_len(i, false, false)?;
                             TransformOp::Translate(x, y)
                         }
@@ -1029,17 +1084,56 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                             TransformOp::Translate(Len::ZERO, Len::ZERO)
                         }
                         "scale" => {
-                            let x = parse_number(i)?;
+                            let x = parse_number_or_percent(i)?;
                             let y = if comma(i) || !i.is_exhausted() {
-                                parse_number(i)?
+                                parse_number_or_percent(i)?
                             } else {
                                 x
                             };
                             TransformOp::Scale(x, y)
                         }
-                        "scalex" => TransformOp::Scale(parse_number(i)?, 1.0),
-                        "scaley" => TransformOp::Scale(1.0, parse_number(i)?),
+                        "scalex" => TransformOp::Scale(parse_number_or_percent(i)?, 1.0),
+                        "scaley" => TransformOp::Scale(1.0, parse_number_or_percent(i)?),
+                        "scalez" => {
+                            parse_number_or_percent(i)?;
+                            TransformOp::Scale(1.0, 1.0)
+                        }
+                        "scale3d" => {
+                            let x = parse_number_or_percent(i)?;
+                            i.expect_comma().map_err(|_| ())?;
+                            let y = parse_number_or_percent(i)?;
+                            i.expect_comma().map_err(|_| ())?;
+                            parse_number_or_percent(i)?;
+                            TransformOp::Scale(x, y)
+                        }
                         "rotate" | "rotatez" => TransformOp::Rotate(parse_angle(i)?),
+                        "rotate3d" => {
+                            let mut axis = [0.0; 3];
+                            for slot in &mut axis {
+                                *slot = parse_number(i)?;
+                                i.expect_comma().map_err(|_| ())?;
+                            }
+                            let angle = parse_angle(i)?;
+                            if axis[0] != 0.0 || axis[1] != 0.0 || axis[2] == 0.0 {
+                                return Err(());
+                            }
+                            TransformOp::Rotate(if axis[2] < 0.0 { -angle } else { angle })
+                        }
+                        "matrix3d" => {
+                            let mut m = [0.0; 16];
+                            for (k, slot) in m.iter_mut().enumerate() {
+                                if k > 0 {
+                                    i.expect_comma().map_err(|_| ())?;
+                                }
+                                *slot = parse_number(i)?;
+                            }
+                            // The matrix is in column order. The third row and the third column are those of the identity.
+                            let flat = [2, 3, 6, 7, 8, 9, 11, 14].iter().all(|k| m[*k] == 0.0) && m[10] == 1.0 && m[15] == 1.0;
+                            if !flat {
+                                return Err(());
+                            }
+                            TransformOp::Matrix([m[0], m[1], m[4], m[5], m[12], m[13]])
+                        }
                         "skew" => {
                             let x = parse_angle(i)?;
                             let y = if comma(i) || !i.is_exhausted() {
@@ -1064,6 +1158,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         _ => return Err(()),
                     })
                 })();
+                let r = r.and_then(|v| i.expect_exhausted().map(|_| v).map_err(|_| ()));
                 r.map_err(|_| i.new_custom_error::<(), ()>(()))
             })
             .map_err(|_| ())?;

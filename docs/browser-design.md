@@ -236,7 +236,8 @@ Round 1 (this round):
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `transform` (2D), `content`, `word-break`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `transform`, `transform-origin`,
+`translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `text-overflow`, `pointer-events`, `object-fit`, `object-position`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, and the custom properties.
 
@@ -256,6 +257,15 @@ The logical properties map to the physical properties of a horizontal writing mo
 `margin-`, `padding-`, `inset-`, and `border-` with `inline`, `block`, `inline-start`, `inline-end`, `block-start`, and
 `block-end` (for the border also with `-width`, `-style`, and `-color`), `inline-size`, `block-size` and their `min-`
 and `max-` forms, `overflow-inline`, `overflow-block`, and the four `border-start-start-radius` forms.
+
+`transform` has the functions of two dimensions: `translate()`, `translateX()`, `translateY()`, `scale()`, `scaleX()`,
+`scaleY()`, `rotate()`, `skew()`, `skewX()`, `skewY()`, and `matrix()`. A function of three dimensions parses only if
+its result is in the plane of the page: `translate3d()`, `translateZ()`, `scale3d()`, `scaleZ()`, `rotateZ()`,
+`rotate3d()` around the z axis, and a `matrix3d()` that has the form of a `matrix()`. The engine has no perspective, so
+a movement or a scale on the third axis does not change the picture. `rotateX()`, `rotateY()`, `perspective()`, and
+the properties `perspective`, `transform-style`, and `backface-visibility` do not parse. The matrix of a box is the
+product of `translate`, `rotate`, `scale`, and the list of `transform`, in this order, around `transform-origin`.
+A percentage in a translation and in `transform-origin` is a part of the border box.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
 `::placeholder` and `::selection` (on `input` and `textarea`), and `::first-letter`. The cascade computes the style of a
@@ -475,7 +485,23 @@ pub enum DisplayItem {
 
 Paint order follows CSS 2.2 appendix E: for each stacking context, the background and borders of the root, the children with
 negative `z-index`, the block backgrounds in flow, the floats, the inline content, the positioned descendants with `z-index: auto` or 0, and the children with positive `z-index`.
-`opacity` less than 1, `transform`, and a `z-index` on a positioned box make a stacking context.
+`opacity` less than 1, a transform, and a `z-index` on a positioned box make a stacking context.
+
+### The hit test
+
+`paint::build::hit_test` finds the box at a point with the code that builds the display list. The builder walks the
+fragments in paint order and makes no items; the last fragment that contains the point is the result. Thus the hit
+test follows stacking contexts, `z-index`, positioned boxes, and floats exactly as paint does.
+
+- A box takes the point in its border box, with the border radii. A text fragment takes it in its rectangle.
+- A clip of `overflow` hides the parts of the descendants outside of the padding box.
+- A transform maps the point with the inverse of its matrix. A matrix without an inverse hits nothing.
+- A box with `pointer-events: none` or `visibility: hidden` does not take the point; its descendants can.
+- A box with an opacity of zero takes the point.
+- If only the viewport has the point, the result is the root element.
+
+`Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
+scroll containers that are ancestors of the result in the fragment tree.
 
 ## 8. The host interfaces
 
@@ -815,7 +841,7 @@ Implemented:
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
   borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
-- The page: loading, `pump`, the viewport scroll offset, scroll containers, hit test, cursor, hover, active, focus, the toggle of check boxes and radio buttons.
+- The page: loading, `pump`, the viewport scroll offset, scroll containers, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
@@ -826,7 +852,9 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
 - Tab characters in `white-space: pre` are spaces. `text-shadow` is not drawn.
-- `subgrid`, multi-column, transitions, animations, filters, 3D transforms, `clip-path`, masks, blend modes.
+- `subgrid`, multi-column, transitions, animations, filters, `clip-path`, masks, blend modes.
+- Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
+  They do not parse (section 5). A fixed box in a box with a transform has the viewport as its containing block.
 - More than one background layer: the first layer is used. Radial and conic gradients. `background-attachment`. `border-image`.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
 - Scroll bars are not drawn. A scroll container scrolls by the wheel only.
@@ -844,8 +872,6 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
 - Selector matching tests each rule against each element. There is no rule hash and no style sharing.
 - A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
-- The hit test uses the tree order, not `z-index`: a later sibling is above an earlier one, and the positioned children
-  of a box are above its other children.
 
 ### Scripts and the DOM bindings
 

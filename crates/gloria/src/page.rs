@@ -20,7 +20,7 @@ use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::Url;
 use crate::paint::build::{build, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
-use crate::style::{Cursor, PointerEvents, Position};
+use crate::style::Cursor;
 use gloria_js::heap::WEC;
 use gloria_js::{Engine, EngineError, Handle, JsResult, Value, Vm};
 use std::cell::{Cell, RefCell};
@@ -806,67 +806,27 @@ impl Core {
         self.fragment.as_ref().filter(|_| self.seen_tree == Some(dom.tree_version()))
     }
 
-    /// The boxes at a point of the viewport, from the viewport box to the deepest box.
-    /// The search uses the tree order: a later sibling is above an earlier one. It does not read `z-index`.
+    /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
+    /// The search follows the paint order (`paint::build::hit_test`).
     fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
-        #[allow(clippy::too_many_arguments)]
-        fn walk(core: &Core, dom: &Dom, f: &Fragment, off: Point, x: f32, y: f32, top: bool, out: &mut Vec<Hit>) -> bool {
-            let o = f.origin();
-            let pos = Point::new(off.x + o.x, off.y + o.y);
-            let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
-            let inside = rect.contains(x, y);
-            let b = f.as_box();
-            let clips = b.is_some_and(|b| b.style.clips_overflow() && !b.inline);
-            if clips && !inside {
-                return false;
-            }
-            let viewport = b.is_some_and(|b| b.role == "viewport");
-            let scroll = match b {
-                Some(_) if viewport => core.scroll,
-                Some(b) => b.node.map(|n| dom.scroll_offset(n)).unwrap_or_default(),
-                None => Point::default(),
-            };
-            let mark = out.len();
-            let visible = b.is_none_or(|b| b.style.pointer_events == PointerEvents::Auto);
-            let max_scroll = b.filter(|b| clips || b.role == "viewport").map(|b| {
-                let p = f.padding_box();
-                // Content that stays inside the border box does not scroll.
-                let over = |end: f32, own: f32, pad: f32| if end > own { end - pad } else { 0.0 };
-                Point::new(over(b.overflow.right(), f.rect.width, p.right()), over(b.overflow.bottom(), f.rect.height, p.bottom()))
-            });
-            out.push(Hit { node: b.and_then(|b| b.node), max_scroll });
-            // The positioned children are above their siblings in the paint order.
-            for positioned in [true, false] {
-                for c in f.children.iter().rev() {
-                    if c.as_box().is_some_and(|cb| cb.style.is_positioned()) != positioned {
-                        continue;
-                    }
-                    // A fixed box does not scroll with the viewport.
-                    let fixed = top && c.as_box().is_some_and(|cb| cb.style.position == Position::Fixed);
-                    let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
-                    if walk(core, dom, c, child_off, x, y, false, out) {
-                        return true;
-                    }
-                }
-            }
-            if inside && visible && (b.is_some() || matches!(f.kind, fragment::FragKind::Text(_))) {
-                return true;
-            }
-            out.truncate(mark);
-            false
-        }
-        let mut out = Vec::new();
         self.update_sticky(dom);
-        if let Some(f) = self.current_fragment(dom) {
-            if !walk(self, dom, f, Point::default(), x, y, true, &mut out) {
-                out.clear();
-            }
-        }
-        out
+        let Some(root) = self.current_fragment(dom) else { return Vec::new() };
+        let input = PaintInput {
+            dom,
+            background: &|_| None,
+            image_size: &|_| None,
+            scroll: self.scroll,
+            viewport: Size::new(self.viewport.width, self.viewport.height),
+            controls: &self.control_items,
+        };
+        let path = crate::paint::build::hit_test(root, &input, x, y);
+        path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), max_scroll: crate::paint::build::max_scroll(f) }).collect()
     }
 
     pub(crate) fn hit_test(&self, dom: &Dom, x: f32, y: f32) -> Option<NodeId> {
-        self.hit_path(dom, x, y).iter().rev().find_map(|h| h.node)
+        let path = self.hit_path(dom, x, y);
+        // A point that only the viewport has belongs to the root element.
+        path.iter().rev().find_map(|h| h.node).or_else(|| path.first().and_then(|_| dom.root_element()))
     }
 
     pub(crate) fn log(&mut self, level: LogLevel, text: String) {

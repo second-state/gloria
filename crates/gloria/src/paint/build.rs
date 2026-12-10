@@ -47,11 +47,107 @@ struct Entry<'f> {
 struct Builder<'a> {
     input: &'a PaintInput<'a>,
     items: Vec<DisplayItem>,
+    /// The state of a hit test. With it, the builder makes no items: it finds the last box that it paints at one point.
+    hit: Option<HitState>,
+}
+
+/// The state of a hit test. The builder walks the fragments in paint order, so the last fragment that
+/// contains the point is the fragment that the user sees there.
+struct HitState {
+    /// The point in the coordinates of each open transform. `None` if a transform has no inverse.
+    points: Vec<Option<Point>>,
+    /// One entry for each open clip: true if the point is in the clip.
+    clips: Vec<bool>,
+    /// The number of open clips that do not contain the point.
+    outside: usize,
+    /// The identity of the fragment. The builder does not read through the pointer.
+    found: Option<*const Fragment>,
+}
+
+impl HitState {
+    fn point(&self) -> Option<Point> {
+        if self.outside > 0 {
+            return None;
+        }
+        self.points.last().copied().flatten()
+    }
+}
+
+/// Finds the fragment that is painted last at a point of the viewport. The result is the list of the fragments
+/// from the viewport fragment to that fragment. It is empty if no fragment is at the point.
+///
+/// A box takes the point in its border box (with the border radii) if it has `visibility: visible` and
+/// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
+pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> Vec<&'f Fragment> {
+    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state) };
+    b.context(root, Point::default(), true);
+    let mut path = Vec::new();
+    if let Some(target) = b.hit.and_then(|h| h.found) {
+        find_path(root, target, &mut path);
+    }
+    path
+}
+
+fn find_path<'f>(f: &'f Fragment, target: *const Fragment, path: &mut Vec<&'f Fragment>) -> bool {
+    path.push(f);
+    if std::ptr::eq(f, target) || f.children.iter().any(|c| find_path(c, target, path)) {
+        return true;
+    }
+    path.pop();
+    false
+}
+
+/// The largest scroll offset of a scroll container or of the viewport fragment. `None` for other fragments.
+pub fn max_scroll(f: &Fragment) -> Option<Point> {
+    let b = f.as_box()?;
+    if !(b.role == "viewport" || (b.style.clips_overflow() && !b.inline)) {
+        return None;
+    }
+    let p = f.padding_box();
+    // Content that stays inside the border box does not scroll.
+    let over = |end: f32, own: f32, pad: f32| if end > own { end - pad } else { 0.0 };
+    Some(Point::new(over(b.overflow.right(), f.rect.width, p.right()), over(b.overflow.bottom(), f.rect.height, p.bottom())))
+}
+
+/// True if a point is in a rectangle with round corners.
+fn rounded_contains(rect: &Rect, radii: &Radii, p: Point) -> bool {
+    if !rect.contains(p.x, p.y) {
+        return false;
+    }
+    let corners = [
+        (rect.x, rect.y, 1.0, 1.0),
+        (rect.right(), rect.y, -1.0, 1.0),
+        (rect.right(), rect.bottom(), -1.0, -1.0),
+        (rect.x, rect.bottom(), 1.0, -1.0),
+    ];
+    for ((cx, cy, sx, sy), (rx, ry)) in corners.into_iter().zip(radii.0) {
+        if rx <= 0.0 || ry <= 0.0 {
+            continue;
+        }
+        // The distance from the center of the ellipse of the corner, as a part of the radius.
+        let dx = (cx + sx * rx - p.x) * sx / rx;
+        let dy = (cy + sy * ry - p.y) * sy / ry;
+        if dx > 0.0 && dy > 0.0 && dx * dx + dy * dy > 1.0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The inverse of a matrix `[a, b, c, d, e, f]`, or `None` if the matrix has no inverse.
+pub fn invert(m: [f32; 6]) -> Option<[f32; 6]> {
+    let det = m[0] * m[3] - m[1] * m[2];
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let (a, b, c, d) = (m[3] / det, -m[1] / det, -m[2] / det, m[0] / det);
+    Some([a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])])
 }
 
 /// Builds the display list of a page. `root` is the fragment of the viewport.
 pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
-    let mut b = Builder { input, items: Vec::new() };
+    let mut b = Builder { input, items: Vec::new(), hit: None };
     b.context(root, Point::default(), true);
     DisplayList { items: b.items, background: canvas_color(root, input.dom) }
 }
@@ -121,7 +217,12 @@ fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
     }
     let ox = rect.x + style.transform_origin[0].resolve(rect.width);
     let oy = rect.y + style.transform_origin[1].resolve(rect.height);
+    // The properties `translate`, `rotate`, and `scale` come before the list of `transform`, in this order.
     let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
+    m = mul(m, [1.0, 0.0, 0.0, 1.0, style.translate[0].resolve(rect.width), style.translate[1].resolve(rect.height)]);
+    let (s, c) = style.rotate.to_radians().sin_cos();
+    m = mul(m, [c, s, -s, c, 0.0, 0.0]);
+    m = mul(m, [style.scale[0], 0.0, 0.0, style.scale[1], 0.0, 0.0]);
     for op in style.transform.iter() {
         let t = match op {
             TransformOp::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(rect.width), y.resolve(rect.height)],
@@ -140,11 +241,23 @@ fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
 
 impl<'a> Builder<'a> {
     fn push_clip(&mut self, rect: Rect, radii: Radii) {
+        if let Some(h) = &mut self.hit {
+            let inside = h.points.last().copied().flatten().is_some_and(|p| rounded_contains(&rect, &radii, p));
+            h.clips.push(inside);
+            h.outside += usize::from(!inside);
+            return;
+        }
         self.items.push(DisplayItem::PushClip { rect, radii });
     }
 
     /// Ends a clip. A clip without items is removed from the list.
     fn pop_clip(&mut self) {
+        if let Some(h) = &mut self.hit {
+            if h.clips.pop() == Some(false) {
+                h.outside -= 1;
+            }
+            return;
+        }
         if matches!(self.items.last(), Some(DisplayItem::PushClip { .. })) {
             self.items.pop();
         } else {
@@ -157,6 +270,17 @@ impl<'a> Builder<'a> {
             Some(b) if b.role == "viewport" => self.input.scroll,
             Some(b) => b.node.map(|n| self.input.dom.scroll_offset(n)).unwrap_or_default(),
             None => Point::default(),
+        }
+    }
+
+    /// Records a fragment for the hit test if the point is in the rectangle.
+    fn region(&mut self, f: &Fragment, rect: Rect, radii: Radii, style: &ComputedStyle) {
+        let Some(h) = &mut self.hit else { return };
+        if style.visibility != Visibility::Visible || style.pointer_events != PointerEvents::Auto {
+            return;
+        }
+        if h.point().is_some_and(|p| rounded_contains(&rect, &radii, p)) {
+            h.found = Some(f as *const Fragment);
         }
     }
 
@@ -182,14 +306,25 @@ impl<'a> Builder<'a> {
         };
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let style = &b.style;
-        if style.opacity <= 0.0 {
+        // A box with an opacity of zero is not painted, but it takes pointer events.
+        if style.opacity <= 0.0 && self.hit.is_none() {
             return;
         }
         let group = real && b.role != "viewport";
         let has_transform = group && style.has_transform();
-        let has_opacity = group && style.opacity < 1.0;
+        let has_opacity = group && style.opacity < 1.0 && self.hit.is_none();
         if has_transform {
-            self.items.push(DisplayItem::PushTransform { matrix: transform_matrix(style, &rect) });
+            let matrix = transform_matrix(style, &rect);
+            match &mut self.hit {
+                Some(h) => {
+                    let p = h.points.last().copied().flatten();
+                    let local = invert(matrix)
+                        .zip(p)
+                        .map(|(m, p)| Point::new(m[0] * p.x + m[2] * p.y + m[4], m[1] * p.x + m[3] * p.y + m[5]));
+                    h.points.push(local);
+                }
+                None => self.items.push(DisplayItem::PushTransform { matrix }),
+            }
         }
         if has_opacity {
             let o = b.overflow.translate(pos.x, pos.y);
@@ -221,7 +356,12 @@ impl<'a> Builder<'a> {
             self.items.push(DisplayItem::PopOpacity);
         }
         if has_transform {
-            self.items.push(DisplayItem::PopTransform);
+            match &mut self.hit {
+                Some(h) => {
+                    h.points.pop();
+                }
+                None => self.items.push(DisplayItem::PopTransform),
+            }
         }
     }
 
@@ -275,7 +415,7 @@ impl<'a> Builder<'a> {
     fn children(&mut self, f: &Fragment, pos: Point, phase: Phase) {
         if let Some((b, items)) = f.as_box().and_then(|b| Some((b, self.input.controls.get(&b.node?)?))) {
             // A text control: its text, its selection, and its caret come from the page, not from its children.
-            if phase == Phase::Inline && b.style.visibility == Visibility::Visible {
+            if phase == Phase::Inline && b.style.visibility == Visibility::Visible && self.hit.is_none() {
                 let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
                 let padding_box = border_box.inset(&b.border);
                 let content = padding_box.inset(&b.padding);
@@ -361,6 +501,10 @@ impl<'a> Builder<'a> {
 
     fn text(&mut self, f: &Fragment, t: &TextFrag, pos: Point) {
         let style = &t.style;
+        if self.hit.is_some() {
+            self.region(f, Rect::new(pos.x, pos.y, f.rect.width, f.rect.height), Radii::ZERO, style);
+            return;
+        }
         if style.visibility != Visibility::Visible || t.text.is_empty() {
             return;
         }
@@ -404,6 +548,9 @@ impl<'a> Builder<'a> {
     fn outline(&mut self, f: &Fragment, pos: Point) {
         let Some(b) = f.as_box() else { return };
         let style = &b.style;
+        if self.hit.is_some() {
+            return;
+        }
         if !style.outline_style.is_visible() || style.outline_width <= 0.0 || style.visibility != Visibility::Visible {
             return;
         }
@@ -427,11 +574,15 @@ impl<'a> Builder<'a> {
     fn decorations(&mut self, f: &Fragment, pos: Point) {
         let Some(b) = f.as_box() else { return };
         let style = &b.style;
+        let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+        let radii = border_radii(style, &rect);
+        if self.hit.is_some() {
+            self.region(f, rect, radii, style);
+            return;
+        }
         if style.visibility != Visibility::Visible || b.role == "viewport" {
             return;
         }
-        let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
-        let radii = border_radii(style, &rect);
         for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
             self.items.push(DisplayItem::Shadow {
                 rect,
