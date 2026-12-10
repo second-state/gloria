@@ -26,7 +26,8 @@ pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, ModuleData)
 
 /// The data that the module loader gives for one module.
 pub enum ModuleData {
-    /// The bytes of the module file. The engine decodes them as UTF-8.
+    /// The bytes of the module file. The engine decodes them as UTF-8 for a JavaScript module,
+    /// a JSON module (`type: "json"`), and a text module (`type: "text"`).
     Bytes(Vec<u8>),
     /// A module that the host compiled from a format that is not JavaScript, for example WebAssembly.
     /// The engine gives it a module source object for `import source` and `import.source()`.
@@ -104,9 +105,20 @@ struct Record {
 pub struct Modules {
     pub loader: Option<ModuleLoader>,
     records: Vec<Record>,
-    /// The key is the resolved name and "it is a JSON module".
-    by_name: HashMap<(Rc<str>, bool), usize>,
+    /// The key is the resolved name and the type of the module.
+    by_name: HashMap<(Rc<str>, ModuleType), usize>,
     async_count: u64,
+}
+
+/// The type of a module. The import attribute `type` selects it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ModuleType {
+    /// No `type` attribute: JavaScript, or a module that the host compiled.
+    JavaScript,
+    /// `type: "json"`. The default export is the parsed value.
+    Json,
+    /// `type: "text"`. The default export is the text of the file.
+    Text,
 }
 
 /// The result of ResolveExport.
@@ -271,14 +283,18 @@ pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str)
     r.has_tla = module.has_tla;
     vm.modules.records.push(r);
     let m = vm.modules.records.len() - 1;
-    vm.modules.by_name.insert((name, false), m);
+    vm.modules.by_name.insert((name, ModuleType::JavaScript), m);
     Ok(m)
 }
 
-/// Add the record of a JSON module. Its only export is `default`.
-fn add_json_record(vm: &mut Vm, name: &str, source: &str) -> JsResult<usize> {
-    let text: Vec<u16> = source.encode_utf16().collect();
-    let value = crate::builtins::json::parse_text(vm, &text)?;
+/// Add the record of a JSON module or a text module. Its only export is `default`.
+fn add_value_record(vm: &mut Vm, name: &str, ty: ModuleType, source: &str) -> JsResult<usize> {
+    let value = if ty == ModuleType::Json {
+        let text: Vec<u16> = source.encode_utf16().collect();
+        crate::builtins::json::parse_text(vm, &text)?
+    } else {
+        vm.str(source)
+    };
     let name: Rc<str> = Rc::from(name);
     let mut r = new_record(name.clone());
     let default: Name = "default".into();
@@ -287,7 +303,7 @@ fn add_json_record(vm: &mut Vm, name: &str, source: &str) -> JsResult<usize> {
     r.load_done = true;
     vm.modules.records.push(r);
     let m = vm.modules.records.len() - 1;
-    vm.modules.by_name.insert((name, true), m);
+    vm.modules.by_name.insert((name, ty), m);
     Ok(m)
 }
 
@@ -300,7 +316,7 @@ fn add_host_source_record(vm: &mut Vm, name: &str, class_name: &str) -> usize {
     r.load_done = true;
     vm.modules.records.push(r);
     let m = vm.modules.records.len() - 1;
-    vm.modules.by_name.insert((name, false), m);
+    vm.modules.by_name.insert((name, ModuleType::JavaScript), m);
     m
 }
 
@@ -308,10 +324,12 @@ fn add_host_source_record(vm: &mut Vm, name: &str, class_name: &str) -> usize {
 fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referrer: &str) -> JsResult<usize> {
     // The engine knows only the attribute `type`. It ignores other attributes.
     let ty = attributes.iter().find(|(k, _)| &**k == "type").map(|(_, v)| v.clone());
-    let is_json = match ty.as_deref() {
-        None => false,
-        Some("json") => true,
-        Some("text") | Some("bytes") => return vm.unsupported("import attribute type text or bytes"),
+    let ty = match ty.as_deref() {
+        None => ModuleType::JavaScript,
+        Some("json") => ModuleType::Json,
+        Some("text") => ModuleType::Text,
+        // The default export of a bytes module is a Uint8Array on an immutable ArrayBuffer.
+        Some("bytes") => return vm.unsupported("import attribute type bytes: it needs immutable ArrayBuffer"),
         Some(other) => return vm.type_err(&format!("The module type '{other}' is not supported")),
     };
     let Some(mut loader) = vm.modules.loader.take() else {
@@ -323,16 +341,18 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
         Ok(r) => r,
         Err(message) => return vm.type_err(&format!("Cannot load the module '{specifier}': {message}")),
     };
-    if let Some(m) = vm.modules.by_name.get(&(Rc::from(name.as_str()), is_json)) {
+    if let Some(m) = vm.modules.by_name.get(&(Rc::from(name.as_str()), ty)) {
         return Ok(*m);
     }
     let source = match data {
         ModuleData::Bytes(bytes) => decode_utf8(&bytes),
-        ModuleData::HostSource { .. } if is_json => return vm.type_err(&format!("The module '{name}' is not a JSON module")),
+        ModuleData::HostSource { .. } if ty != ModuleType::JavaScript => {
+            return vm.type_err(&format!("The module '{name}' does not have the type that the import requests"));
+        }
         ModuleData::HostSource { class_name } => return Ok(add_host_source_record(vm, &name, &class_name)),
     };
-    if is_json {
-        return add_json_record(vm, &name, &source);
+    if ty != ModuleType::JavaScript {
+        return add_value_record(vm, &name, ty, &source);
     }
     let module = match parse_module(&source) {
         Ok(m) => m,
@@ -1021,7 +1041,7 @@ fn on_dynamic_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 /// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties.
 pub fn import_meta(vm: &mut Vm, module: Atom) -> JsResult<Value> {
     let name: Rc<str> = vm.heap.atom_to_rust(module).into();
-    let Some(&m) = vm.modules.by_name.get(&(name, false)) else {
+    let Some(&m) = vm.modules.by_name.get(&(name, ModuleType::JavaScript)) else {
         return vm.unsupported("import.meta outside a module record");
     };
     if let Some(o) = rec(vm, m).meta {

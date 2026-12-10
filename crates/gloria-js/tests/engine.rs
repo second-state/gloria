@@ -291,6 +291,11 @@ fn top_level_await_and_evaluation_order() {
     ]);
     e.eval_module("import { v } from 'slow'; import 'fast'; import data from 'json' with { type: 'json' }; print('main ' + v + data.a[1]); print(typeof import.meta);", "main").unwrap();
     assert_eq!(e.take_output(), ["slow 1", "fast", "slow 2", "main 12", "object"]);
+    // The same file as a text module is a different module. It does not run.
+    e.eval_module("import text from 'fast' with { type: 'text' }; import * as ns from 'json' with { type: 'text' }; print(text); print(ns.default.length);", "text").unwrap();
+    assert_eq!(e.take_output(), ["print('fast');", "13"]);
+    let r = e.eval_module("import b from 'fast' with { type: 'bytes' };", "bytes");
+    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
     let r = e.eval_module("await null; throw new RangeError('late');", "throws");
     assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "RangeError"), "{r:?}");
 }
