@@ -356,6 +356,8 @@ pub(crate) enum Action {
     Reload,
     /// `history.go(delta)`.
     Traverse(i32),
+    /// The `content` of a `meta` element with `http-equiv="refresh"` that a script put into the document.
+    Refresh(String),
     /// `history.pushState` and `history.replaceState`. `state` is JSON text.
     PushState { url: String, state: Option<String>, replace: bool },
     /// `window.open(url)`.
@@ -1141,7 +1143,7 @@ impl Page {
                     held.push(*form);
                     held.extend(*submitter);
                 }
-                Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::PushState { .. } | Action::Open(_) | Action::Close => {}
+                Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(_) | Action::Close => {}
             }
         }
         held.extend(self.c.dynamic_scripts.iter().copied());
@@ -1248,6 +1250,11 @@ impl Page {
                 }
                 Action::Reload => self.reload(),
                 Action::Traverse(delta) => self.traverse_by(delta),
+                Action::Refresh(content) => {
+                    if let Some(refresh) = crate::net::http::parse_refresh(&content) {
+                        self.schedule_refresh(&refresh);
+                    }
+                }
                 Action::ReportValidity(node, message) => self.show_validation(node, message),
             }
         }

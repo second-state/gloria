@@ -886,7 +886,8 @@
     get naturalHeight() { return $.image('info', this)[2]; },
     // A script that sets `src` starts the load, also for an image that is not in the document (`new Image()`).
     get src() { return imageSrc.get.call(this); },
-    set src(v) { imageSrc.set.call(this, v); $.image('load', this); },
+    // The page starts the load when the attribute changes (`attribute_changed` in `node.rs`).
+    set src(v) { imageSrc.set.call(this, v); },
     decode() {
       return new Promise((resolve, reject) => {
         const check = () => {

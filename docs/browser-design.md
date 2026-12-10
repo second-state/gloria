@@ -935,12 +935,17 @@ Not implemented:
 - Import maps are not implemented. The page does not check the MIME type of the file of a module.
   A module script that fails to load gets no `error` event at its element: the error goes to `window.onerror`.
   A module script runs in a task, so the GC does not collect while the body of the module runs.
-- An image loads when a script sets `img.src` (also for `new Image()`), or when the element is in the document.
-  `setAttribute('src', ...)` on an image that is not in the document does not start a load. `srcset` is not read.
+- An image loads when its `src` attribute changes (`img.src`, `setAttribute`, `new Image()`), also when the
+  element is not in the document. `srcset` is not read.
+- A `meta` element with `http-equiv="refresh"` that a script puts into the document, or whose attributes a script
+  sets while it is in the document, starts the refresh after the task.
 - A `link` element with a style sheet in a `data:` URL gets no `load` event.
 - One engine has one document: `iframe` has no document. It is an empty box that gets a `load` event, so that a
   script that waits for the frame goes on; `contentWindow` and `contentDocument` are not there, and the page
-  does not ask for the URL of the frame. `window.open` gives the URL to the host
+  does not ask for the URL of the frame. Section 9 has the design of frames. For the same reason `DOMParser`,
+  `XMLSerializer`, `document.implementation`, and `responseXML` are not there: each needs a second document.
+- Not implemented, and not defined: `Range`, `Selection`, `customElements`, Shadow DOM (`attachShadow`),
+  `element.animate`. `window.open` gives the URL to the host
   (`PageEvent::OpenUrlRequest`) and returns `null`.
 
 ### The global object: implemented, or absent on purpose

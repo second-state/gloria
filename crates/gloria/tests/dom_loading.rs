@@ -186,3 +186,26 @@ fn an_iframe_is_an_empty_box_with_a_load_event() {
     // The page does not ask for the document of the frame.
     assert!(!h.net.take_requests().iter().any(|r| r.url.ends_with("/inner")));
 }
+
+#[test]
+fn set_attribute_loads_an_image_that_is_not_in_the_document() {
+    let mut h = empty();
+    h.net.respond("GET", &format!("{ORIGIN}/dot.png"), ScriptedResponse::new(200, "image/png", &png()));
+    h.net.respond("GET", &format!("{ORIGIN}/page"), ScriptedResponse::html("<!doctype html><body><script>
+        var log = [];
+        const a = document.createElement('img');
+        a.onload = () => log.push('a ' + a.naturalWidth + 'x' + a.naturalHeight + ' ' + a.complete);
+        a.setAttribute('src', '/dot.png');
+        const b = document.createElement('img');
+        b.onerror = () => log.push('b error');
+        b.setAttribute('src', '/none.png');
+        const c = new Image();
+        c.onload = () => log.push('c load');
+        c.src = '/dot.png';
+    </script></body>"));
+    h.page.navigate(&format!("{ORIGIN}/page"));
+    h.settle();
+    let mut got: Vec<String> = serde_free(&eval(&mut h, "return log"));
+    got.sort();
+    assert_eq!(got, ["a 2x1 true", "b error", "c load"]);
+}

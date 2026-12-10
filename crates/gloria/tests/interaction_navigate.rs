@@ -433,3 +433,29 @@ fn stop_cancels_a_navigation() {
     assert!(!h.page.is_loading());
     assert!(h.page.take_events().contains(&PageEvent::NavigationAborted { url: url("/slow") }));
 }
+
+#[test]
+fn a_meta_refresh_that_a_script_inserts_navigates() {
+    // The element is in the document before it has its attributes, and in the other document it has them first.
+    for script in [
+        "const m = document.createElement('meta'); document.head.append(m); m.httpEquiv = 'refresh'; m.content = '1; url=/next';",
+        "const m = document.createElement('meta'); m.setAttribute('http-equiv', 'Refresh'); m.setAttribute('content', '1;url=/next'); document.head.append(m);",
+        "document.head.insertAdjacentHTML('beforeend', '<meta http-equiv=refresh content=\"1; url=/next\">');",
+    ] {
+        let mut h = empty();
+        h.net.respond("GET", &url("/"), ScriptedResponse::html(&format!("<title>Before</title><body><script>{script}</script>")));
+        h.net.respond("GET", &url("/next"), ScriptedResponse::html("<title>After</title>"));
+        h.page.navigate(&url("/"));
+        let pump = h.settle();
+        assert_eq!(pump.next_timer, Some(1000.0), "{script}");
+        assert_eq!(h.page.title(), "Before");
+        h.clock.advance(1000.0);
+        h.settle();
+        assert_eq!(h.page.url(), url("/next"), "{script}");
+    }
+    // An element that is not in the document does nothing.
+    let mut h = empty();
+    h.net.respond("GET", &url("/"), ScriptedResponse::html("<script>const m = document.createElement('meta'); m.httpEquiv = 'refresh'; m.content = '0; url=/next';</script>"));
+    h.page.navigate(&url("/"));
+    assert_eq!(h.settle().next_timer, None);
+}

@@ -104,6 +104,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `gloria` has no locale data: the host gives it with `Page::set_engine_setup` (`gloria_ref::engine_setup`).
   The tests are `crates/gloria/tests/dom_*.rs`. `fetch`, `XMLHttpRequest`, `URL`, and the classes around them are in `js/net.js` (tests: `tests/net_*.rs`, `tests/dom_url.rs`). Storage, `history.pushState`, and the events of the life of a document are in `js/state.js` (tests: `tests/dom_state.rs`).
   `js/globals.js` has the observers of the layout, `TreeWalker`, `crypto`, and the other small globals.
+  `structuredClone`, the state of a history entry, and `postMessage` use `serialize` and `deserialize` of `js/prelude.js`.
+  `MessageChannel` is in `js/globals.js`.
+  An `iframe` is an empty box. `docs/browser-design.md`, section 9 "Frames", has the design and the same-origin rule;
+  do that work in the order that the design gives.
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host
   gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has only `digest` (`js/digest.rs`).
   `tests/dom_globals.rs` lists each usual global: it is implemented, or it is not defined on purpose. Keep the list

@@ -155,7 +155,27 @@ fn connected(vm: &mut Vm, root: NodeId) -> JsResult<()> {
     for s in scripts {
         super::window::prepare_script(vm, s)?;
     }
+    let mut metas: Vec<NodeId> = Vec::new();
+    if vm.is_html(root, "meta") {
+        metas.push(root);
+    }
+    metas.extend(vm.descendants(root).into_iter().filter(|n| vm.is_html(*n, "meta")));
+    for m in metas {
+        meta_refresh(vm, m);
+    }
     Ok(())
+}
+
+/// A `meta` element with `http-equiv="refresh"` that a script put into the document, or whose attributes a script
+/// set: the page starts the refresh after the task, as it does for an element of the parser.
+fn meta_refresh(vm: &mut Vm, el: NodeId) {
+    if !vm.is_connected(el) || !vm.attr(el, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")) {
+        return;
+    }
+    let Some(content) = vm.attr(el, "content").map(str::to_string) else { return };
+    if let Some(c) = super::core(vm) {
+        c.actions.push_back(crate::page::Action::Refresh(content));
+    }
 }
 
 /// Replaces all children of `parent` with `node` (or with nothing).
@@ -205,6 +225,17 @@ fn attribute_changed(vm: &mut Vm, el: NodeId, name: &str) -> JsResult<()> {
     }
     if name == "src" && vm.is_html(el, "script") && vm.is_connected(el) {
         super::window::prepare_script(vm, el)?;
+    }
+    // An image loads when its `src` changes, also when the element is not in the document (`new Image()`, or an
+    // element that a script made and did not insert yet). The element gets a `load` or an `error` event.
+    if name == "src" && vm.is_html(el, "img") {
+        let src = vm.attr(el, "src").unwrap_or("").trim().to_string();
+        if let Some(c) = super::core(vm) {
+            c.script_image(el, &src);
+        }
+    }
+    if matches!(name, "content" | "http-equiv") && vm.is_html(el, "meta") {
+        meta_refresh(vm, el);
     }
     Ok(())
 }

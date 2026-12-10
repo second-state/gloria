@@ -902,7 +902,7 @@ impl Page {
         }
     }
 
-    fn schedule_refresh(&mut self, refresh: &http::Refresh) {
+    pub(crate) fn schedule_refresh(&mut self, refresh: &http::Refresh) {
         let target = match &refresh.url {
             Some(reference) => resolve(&self.c.url, reference),
             None => self.c.url.clone(),
