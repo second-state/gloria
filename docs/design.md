@@ -66,4 +66,4 @@ Gloria defines four interfaces. The host implements them.
 
 ## 7. Open items
 
-- The date on which the repository becomes public.
+- The date on which the repository becomes public. The owner decides it, after the development work is done.

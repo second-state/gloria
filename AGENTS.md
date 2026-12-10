@@ -26,6 +26,8 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 - **There is only one GC.** The nodes of the DOM tree will be in the same heap as the JavaScript objects.
 - **The repository will be open source.** Do not commit keys, internal addresses, or content from private repositories.
   Read `git diff` before each commit.
+  The repository is private now. Only the owner decides the date on which it becomes public. Do not change the visibility.
+  A force push does not remove old commits from GitHub. Thus, to make it public, push one clean commit to a new repository.
 - **Measure the numbers.** Copy Test262 numbers from the report. Do not estimate them.
 - **"Not implemented" is not a JavaScript error.** Syntax that is not implemented returns `Unsupported`, not `SyntaxError`.
   If it returns `SyntaxError`, negative tests pass falsely.
