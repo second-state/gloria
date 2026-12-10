@@ -436,6 +436,21 @@ impl Vm {
         }
     }
 
+    /// Run the compiled code of a direct `eval`. The frame has the function, `this` and `new.target` of the caller.
+    pub(crate) fn run_eval(&mut self, proto: Rc<FunctionProto>, upvalues: Rc<[CellId]>, func: Option<ObjId>, this: Value, new_target: Value) -> JsResult<Value> {
+        let base = self.stack_top();
+        let nregs = proto.nregs as usize;
+        if self.stack.len() < base + nregs {
+            self.stack.resize(base + nregs + 64, Value::UNDEFINED);
+        }
+        self.stack[base..base + nregs].fill(Value::UNDEFINED);
+        if self.frames.len() >= MAX_FRAMES {
+            return self.range_err("Maximum call stack size exceeded");
+        }
+        self.frames.push(Frame { proto, func, upvalues, base, pc: 0, ret_dst: 0, this, new_target, args: Vec::new(), is_entry: true, is_construct: false, gen: None });
+        self.run_nested()
+    }
+
     // ---- GC ----
 
     pub(crate) fn maybe_gc(&mut self) {
@@ -769,6 +784,95 @@ impl Vm {
                             ErrKind::Range => ErrorType::Range,
                         };
                         throw!(self.make_error(ty, &m));
+                    }
+
+                    Instr::ToObject { dst, src } => {
+                        let v = reg!(src);
+                        reg!(dst) = Value::obj(tri!(self.to_object(v)));
+                    }
+                    Instr::NewScopeObject { dst } => {
+                        let o = self.heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
+                        reg!(dst) = Value::obj(o);
+                    }
+                    Instr::DynHas { env, obj, name, found, with } => {
+                        let ov = reg!(obj);
+                        let o = ov.as_obj().expect("a scope is not an object");
+                        let key = PropKey::Atom(name);
+                        let has = if with { tri!(self.with_has(o, key)) } else { self.heap.lookup(o, key).is_some() };
+                        if has {
+                            reg!(env) = ov;
+                            reg!(env + 1) = if with { ov } else { Value::UNDEFINED };
+                            pc = found as usize;
+                        }
+                    }
+                    Instr::DynGet { dst, env, name } => {
+                        let o = reg!(env).as_obj().expect("a scope is not an object");
+                        let key = PropKey::Atom(name);
+                        reg!(dst) = if tri!(self.has_property(o, key)) {
+                            tri!(self.get(o, key, Value::obj(o)))
+                        } else if proto.strict {
+                            let n = self.heap.atom_to_rust(name);
+                            throw!(self.make_error(ErrorType::Reference, &format!("{n} is not defined")))
+                        } else {
+                            Value::UNDEFINED
+                        };
+                    }
+                    Instr::DynSet { env, name, src } => {
+                        let (e, v) = (reg!(env), reg!(src));
+                        let key = PropKey::Atom(name);
+                        if proto.strict && !tri!(self.has_property(e.as_obj().expect("a scope is not an object"), key)) {
+                            let n = self.heap.atom_to_rust(name);
+                            throw!(self.make_error(ErrorType::Reference, &format!("{n} is not defined")));
+                        }
+                        tri!(self.put(e, key, v, proto.strict));
+                    }
+                    Instr::DeclEvalVar { obj, name } => {
+                        let o = reg!(obj).as_obj().expect("a scope is not an object");
+                        if self.heap.lookup(o, PropKey::Atom(name)).is_none() {
+                            self.heap.add_prop(o, PropKey::Atom(name), WEC, Value::UNDEFINED, Value::UNDEFINED);
+                        }
+                    }
+                    Instr::SetEvalVar { obj, name, src } => {
+                        let (o, v) = (reg!(obj), reg!(src));
+                        tri!(self.put(o, PropKey::Atom(name), v, false));
+                    }
+                    Instr::EvalGlobalCheck { name, kind } => tri!(self.eval_global_check(name, kind)),
+                    Instr::DeclEvalGlobalVar { name } => {
+                        let g = self.realm.global;
+                        if self.get_own_prop(g, PropKey::Atom(name)).is_none() {
+                            self.heap.add_prop(g, PropKey::Atom(name), WEC, Value::UNDEFINED, Value::UNDEFINED);
+                        }
+                    }
+                    Instr::DeclEvalGlobalFunc { name, src } => {
+                        let v = reg!(src);
+                        tri!(self.decl_eval_global_func(name, v));
+                    }
+                    Instr::EvalGlobalAnnexB { name, flag } => {
+                        let g = self.realm.global;
+                        let key = PropKey::Atom(name);
+                        let exists = self.get_own_prop(g, key).is_some();
+                        let ok = !self.global_lex.contains_key(&name) && (exists || self.heap.obj(g).extensible);
+                        if ok && !exists {
+                            self.heap.add_prop(g, key, WEC, Value::UNDEFINED, Value::UNDEFINED);
+                        }
+                        reg!(flag) = Value::bool(ok);
+                    }
+                    Instr::MapArgument { args, index, boxr } => {
+                        let a = reg!(args).as_obj().expect("no arguments object");
+                        let c = reg!(boxr).as_cell().expect("a parameter is not in a box");
+                        let i = index as usize;
+                        if i < self.frames[fi].args.len() {
+                            let kind = &mut self.heap.obj_mut(a).kind;
+                            if !matches!(kind, ObjectKind::MappedArguments(_)) {
+                                *kind = ObjectKind::MappedArguments(Vec::new());
+                            }
+                            if let ObjectKind::MappedArguments(map) = kind {
+                                if map.len() <= i {
+                                    map.resize(i + 1, None);
+                                }
+                                map[i] = Some(c);
+                            }
+                        }
                     }
 
                     Instr::GetGlobal { dst, name } => reg!(dst) = tri!(self.get_global(name)),
@@ -1154,6 +1258,60 @@ impl Vm {
                         }
                         let nt = self.frames[fi].new_target;
                         reg!(dst) = tri!(self.construct(parent, &args, nt));
+                    }
+                    Instr::DirectEval { dst, base: b, argc, idx } => {
+                        let callee = reg!(b);
+                        let this = reg!(b + 1);
+                        let abs = base + b as usize + 2;
+                        let args = self.stack[abs..abs + argc as usize].to_vec();
+                        let is_eval = callee.as_obj().is_some_and(|o| self.realm.intrinsics.get("eval") == Some(&o));
+                        if !is_eval {
+                            if !self.is_callable(callee) {
+                                let what = self.describe(callee);
+                                throw!(self.make_error(ErrorType::Type, &format!("{what} is not a function")));
+                            }
+                            reg!(dst) = tri!(self.call(callee, this, &args));
+                            continue;
+                        }
+                        let x = args.first().copied().unwrap_or(Value::UNDEFINED);
+                        let Some(s) = x.as_str() else {
+                            reg!(dst) = x;
+                            continue;
+                        };
+                        let src = self.heap.str_to_rust(s);
+                        let site = proto.eval_sites[idx as usize].clone();
+                        let mut cells = Vec::with_capacity(site.captures.len());
+                        for d in &site.captures {
+                            let c = if d.from_local { reg!(d.index).as_cell() } else { Some(self.frames[fi].upvalues[d.index as usize]) };
+                            match c {
+                                Some(c) => cells.push(c),
+                                None => tri!(self.unsupported("direct eval: a variable is not in a box")),
+                            }
+                        }
+                        let (func, fthis, nt) = (self.frames[fi].func, self.frames[fi].this, self.frames[fi].new_target);
+                        reg!(dst) = tri!(self.direct_eval(&src, &site, cells, func, fthis, nt));
+                    }
+                    Instr::SuperCallIn { dst, args, func } => {
+                        let (a, f, nt) = (reg!(args), reg!(func), reg!(func + 1));
+                        let args = self.array_elems(a);
+                        let parent = match f.as_obj() {
+                            Some(f) => self.heap.proto_of(f),
+                            None => Value::UNDEFINED,
+                        };
+                        if !self.is_constructor(parent) {
+                            throw!(self.make_error(ErrorType::Type, "Super constructor is not a constructor"));
+                        }
+                        reg!(dst) = tri!(self.construct(parent, &args, nt));
+                    }
+                    Instr::InitFieldsOf { this_reg, func } => {
+                        let this = reg!(this_reg);
+                        let fields = match reg!(func).as_obj().map(|f| &self.heap.obj(f).kind) {
+                            Some(ObjectKind::Closure(c)) => c.fields,
+                            _ => Value::UNDEFINED,
+                        };
+                        if !fields.is_undefined() {
+                            tri!(self.init_fields(this, fields));
+                        }
                     }
                     Instr::Return { src } => {
                         let mut v = reg!(src);
@@ -1773,6 +1931,62 @@ impl Vm {
                     return self.type_err("Cannot redefine global function");
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Does the object of a `with` statement have the binding `key`? `Symbol.unscopables` can hide a property.
+    fn with_has(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
+        if !self.has_property(o, key)? {
+            return Ok(false);
+        }
+        let u = self.get(o, PropKey::Symbol(self.realm.sym_unscopables), Value::obj(o))?;
+        if let Some(uo) = u.as_obj() {
+            let blocked = self.get(uo, key, u)?;
+            if self.to_boolean(blocked) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The checks of EvalDeclarationInstantiation for the global scope. See `Instr::EvalGlobalCheck`.
+    fn eval_global_check(&mut self, name: Atom, kind: u8) -> JsResult<()> {
+        let g = self.realm.global;
+        if kind == 0 {
+            if self.global_lex.contains_key(&name) {
+                let n = self.heap.atom_to_rust(name);
+                return self.throw(ErrorType::Syntax, &format!("Identifier '{n}' has already been declared"));
+            }
+            return Ok(());
+        }
+        let extensible = self.heap.obj(g).extensible;
+        let ok = match self.get_own_prop(g, PropKey::Atom(name)) {
+            None => extensible,
+            Some(_) if kind == 2 => true,
+            Some(p) => {
+                let flags = p.flags();
+                flags & CONFIGURABLE != 0 || (flags & ACCESSOR == 0 && flags & WRITABLE != 0 && flags & ENUMERABLE != 0)
+            }
+        };
+        if !ok {
+            let n = self.heap.atom_to_rust(name);
+            return self.type_err(&format!("Cannot declare global '{n}' in eval code"));
+        }
+        Ok(())
+    }
+
+    /// CreateGlobalFunctionBinding with a configurable property.
+    fn decl_eval_global_func(&mut self, name: Atom, v: Value) -> JsResult<()> {
+        let g = self.realm.global;
+        let key = PropKey::Atom(name);
+        let configurable = match self.get_own_prop(g, key) {
+            None => true,
+            Some(p) => p.flags() & CONFIGURABLE != 0,
+        };
+        let d = if configurable { PropDesc::data(v, WEC) } else { PropDesc { value: Some(v), ..Default::default() } };
+        if !self.define_own(g, key, &d)? {
+            return self.type_err("Cannot declare global function");
         }
         Ok(())
     }

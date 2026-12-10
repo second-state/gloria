@@ -50,6 +50,34 @@ pub enum Instr {
     /// Throw a new error. The message is `msg`.
     ThrowError { kind: ErrKind, msg: Atom },
 
+    // Dynamic scopes: the object of a `with` statement, and the object that holds the variables that a sloppy eval adds to a function.
+    /// `dst` = ToObject(`src`).
+    ToObject { dst: Reg, src: Reg },
+    /// `dst` = a new object without a prototype. It holds the variables that eval code adds.
+    NewScopeObject { dst: Reg },
+    /// Does the scope object `obj` have the binding `name`? If it does: `env` = `obj`, `env+1` = the `this` value
+    /// for a call (`obj` for a `with` object, `undefined` if not), and jump to `found`. `with` applies `Symbol.unscopables`.
+    DynHas { env: Reg, obj: Reg, name: Atom, found: u32, with: bool },
+    /// Read the binding `name` of the scope object `env`.
+    DynGet { dst: Reg, env: Reg, name: Atom },
+    /// Write the binding `name` of the scope object `env`.
+    DynSet { env: Reg, name: Atom, src: Reg },
+    /// Eval code declares `var name` in the scope object `obj`: create the binding if it does not exist.
+    DeclEvalVar { obj: Reg, name: Atom },
+    /// Set the binding `name` in the scope object `obj` directly. Create it if it does not exist.
+    SetEvalVar { obj: Reg, name: Atom, src: Reg },
+    /// The checks of EvalDeclarationInstantiation for the global scope. `kind`: 0 is "a global `let` has this name" (SyntaxError),
+    /// 1 is CanDeclareGlobalFunction and 2 is CanDeclareGlobalVar (TypeError).
+    EvalGlobalCheck { name: Atom, kind: u8 },
+    /// Eval code declares a global `var`: the property is configurable.
+    DeclEvalGlobalVar { name: Atom },
+    /// Eval code declares a global function: the property is configurable.
+    DeclEvalGlobalFunc { name: Atom, src: Reg },
+    /// Annex B.3.2.3 for the global scope: if a `var name` can be declared, declare it. `flag` gets the answer.
+    EvalGlobalAnnexB { name: Atom, flag: Reg },
+    /// Connect the element `index` of the arguments object `args` to the box in `boxr` (a mapped arguments object).
+    MapArgument { args: Reg, index: u16, boxr: Reg },
+
     // Globals.
     GetGlobal { dst: Reg, name: Atom },
     SetGlobal { name: Atom, src: Reg },
@@ -122,7 +150,13 @@ pub enum Instr {
     NewSpread { dst: Reg, callee: Reg, args: Reg },
     /// `super(...)`: `args` is the array of arguments. The result is the new `this`.
     SuperCall { dst: Reg, args: Reg },
-    /// Direct `eval(x)`. It now works like an indirect call (it runs in the global scope).
+    /// `eval(...)`: `base`, `base+1` and the arguments are as for `Call`. If the called value is the built-in `eval`,
+    /// run the source as a direct eval with the scope chain that `eval_sites[idx]` describes. If not, call it.
+    DirectEval { dst: Reg, base: Reg, argc: u16, idx: u32 },
+    /// `super(...)` in an arrow function or in eval code. `func` is the derived constructor. `func+1` is `new.target`.
+    SuperCallIn { dst: Reg, args: Reg, func: Reg },
+    /// Run the field initializers of the constructor `func` on `this_reg`.
+    InitFieldsOf { this_reg: Reg, func: Reg },
     Return { src: Reg },
     /// Return from a derived-class constructor: if `src` is an object, return it. If `src` is `undefined`, return `this_reg` (it must be initialized).
     ReturnDerived { src: Reg, this_reg: Reg },
@@ -237,4 +271,6 @@ pub struct FunctionProto {
     pub ntemplates: u32,
     /// The number of this function in the whole process. The cache of template objects uses it as the key.
     pub id: u32,
+    /// The direct `eval` call sites of this function. `DirectEval` refers to them.
+    pub eval_sites: Vec<Rc<crate::compiler::EvalSite>>,
 }

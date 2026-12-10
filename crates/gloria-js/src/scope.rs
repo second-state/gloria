@@ -11,11 +11,19 @@ use crate::ast::*;
 pub const THIS: &str = "%this";
 /// The name of `new.target` when it is treated as a variable.
 pub const NEW_TARGET: &str = "%nt";
+/// A marker in the set of captured names: the function, or a function in it, contains a direct `eval`.
+pub const EVAL_ANY: &str = "%eval";
+/// A marker in the set of captured names: the function itself (not an inner function) contains a direct `eval`.
+pub const EVAL_OWN: &str = "%evalown";
+/// The name of the hidden variable that holds the active derived constructor. `super()` in an arrow function or in eval code reads it.
+pub const ACTIVE_FN: &str = "%fn";
 
 pub trait Visitor {
     fn ident(&mut self, _name: &Name) {}
     fn this(&mut self) {}
     fn new_target(&mut self) {}
+    /// A direct `eval` call is found.
+    fn direct_eval(&mut self) {}
     /// An inner function is found. The implementation decides whether to enter it (call `walk_function`).
     fn func(&mut self, f: &Rc<Function>);
     /// Names declared with `var`.
@@ -284,7 +292,14 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
             walk_expr(v, cons);
             walk_expr(v, alt);
         }
-        Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
+        Expr::Call { callee, args, optional } => {
+            if is_direct_eval(callee, *optional) {
+                v.direct_eval();
+            }
+            walk_expr(v, callee);
+            walk_args(v, args);
+        }
+        Expr::New { callee, args } => {
             walk_expr(v, callee);
             walk_args(v, args);
         }
@@ -299,6 +314,7 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
         Expr::SuperCall(args) => {
             v.this();
             v.new_target();
+            v.ident(&ACTIVE_FN.into());
             walk_args(v, args);
         }
         Expr::Seq(es) => es.iter().for_each(|e| walk_expr(v, e)),
@@ -318,6 +334,18 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
     }
 }
 
+/// A call of the form `eval(...)` is a direct eval.
+pub fn is_direct_eval(callee: &Expr, optional: bool) -> bool {
+    !optional && matches!(callee, Expr::Ident(n) if &**n == "eval")
+}
+
+/// Eval code can use each of these names. Thus a direct eval mentions all of them.
+fn eval_names(set: &mut HashSet<Name>) {
+    for n in [EVAL_ANY, THIS, NEW_TARGET, ACTIVE_FN, "arguments"] {
+        set.insert(n.into());
+    }
+}
+
 /// Collect all names that a function subtree mentions.
 struct AllNames<'a>(&'a mut HashSet<Name>);
 
@@ -333,6 +361,9 @@ impl Visitor for AllNames<'_> {
     fn new_target(&mut self) {
         self.0.insert(NEW_TARGET.into());
     }
+    fn direct_eval(&mut self) {
+        eval_names(self.0);
+    }
     fn func(&mut self, f: &Rc<Function>) {
         walk_function(self, f);
     }
@@ -342,6 +373,10 @@ impl Visitor for AllNames<'_> {
 struct Captured<'a>(&'a mut HashSet<Name>);
 
 impl Visitor for Captured<'_> {
+    fn direct_eval(&mut self) {
+        eval_names(self.0);
+        self.0.insert(EVAL_OWN.into());
+    }
     fn func(&mut self, f: &Rc<Function>) {
         walk_function(&mut AllNames(self.0), f);
     }
