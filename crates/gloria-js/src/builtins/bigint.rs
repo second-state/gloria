@@ -256,10 +256,9 @@ fn bigint_to_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value>
     Ok(vm.str(&s))
 }
 
-fn bigint_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+fn bigint_to_locale_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let b = this_bigint(vm, this)?;
-    let s = vm.big(b).to_string_radix(10);
-    Ok(vm.str(&s))
+    crate::builtins::intl::numberformat::to_locale_string(vm, b, args)
 }
 
 fn bigint_value_of(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {

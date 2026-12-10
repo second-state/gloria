@@ -44,9 +44,9 @@ fn number_to_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value>
     Ok(vm.str(&s))
 }
 
-fn number_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+fn number_to_locale_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let n = this_number(vm, this)?;
-    Ok(vm.str(&numconv::number_to_string(n)))
+    crate::builtins::intl::numberformat::to_locale_string(vm, Value::num(n), args)
 }
 
 fn number_value_of(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {

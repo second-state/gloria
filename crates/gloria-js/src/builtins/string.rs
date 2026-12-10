@@ -307,7 +307,7 @@ fn final_sigma(s: &[u16], i: usize) -> bool {
     true
 }
 
-fn map_case(vm: &mut Vm, this: Value, upper: bool) -> JsResult<Value> {
+pub(crate) fn map_case(vm: &mut Vm, this: Value, upper: bool) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     // Convert one code point at a time. A lone surrogate stays as it is.
     let mut out: Vec<u16> = Vec::with_capacity(s.len());
@@ -581,14 +581,7 @@ fn string_replace_all(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Valu
 fn string_locale_compare(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     let t = vm.to_u16(arg(args, 0))?;
-    // Strings that are canonically equivalent compare as equal.
-    use crate::normalize::{normalize, Form};
-    let (s, t) = (normalize(&s, Form::Nfc), normalize(&t, Form::Nfc));
-    Ok(Value::int(match s[..].cmp(&t[..]) {
-        std::cmp::Ordering::Less => -1,
-        std::cmp::Ordering::Equal => 0,
-        std::cmp::Ordering::Greater => 1,
-    }))
+    super::intl::casing::locale_compare(vm, &s, &t, arg(args, 1), arg(args, 2))
 }
 
 fn string_normalize(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
@@ -658,8 +651,8 @@ pub fn install(vm: &mut Vm) {
         ("substr", 2, string_substr),
         ("toUpperCase", 0, string_to_upper_case),
         ("toLowerCase", 0, string_to_lower_case),
-        ("toLocaleUpperCase", 0, string_to_upper_case),
-        ("toLocaleLowerCase", 0, string_to_lower_case),
+        ("toLocaleUpperCase", 0, super::intl::casing::to_locale_upper_case),
+        ("toLocaleLowerCase", 0, super::intl::casing::to_locale_lower_case),
         ("trim", 0, string_trim),
         ("trimStart", 0, string_trim_start),
         ("trimEnd", 0, string_trim_end),
