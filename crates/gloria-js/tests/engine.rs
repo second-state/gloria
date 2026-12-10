@@ -44,7 +44,7 @@ fn generators() {
 
 #[test]
 fn not_done_is_unsupported_not_syntax_error() {
-    let r = Engine::new().eval_script("async function f(){}");
+    let r = Engine::new().eval_script("with ({}) {}");
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
 }
 
@@ -53,4 +53,13 @@ fn step_limit_stops_a_loop() {
     let mut e = Engine::new();
     e.set_step_limit(10_000);
     assert!(matches!(e.eval_script("for(;;){}"), Err(EngineError::StepLimit)));
+}
+
+#[test]
+fn async_functions_and_promises() {
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.eval_script("async function f(x){ var y = await x; return y * 2 } f(21).then(v => print('r' + v)); print('sync')").unwrap();
+    e.run_jobs().unwrap();
+    assert_eq!(e.take_output(), ["sync", "r42"]);
 }
