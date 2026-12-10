@@ -547,17 +547,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Declare a `var` name (a top-level function declaration is also one).
-    fn declare_var(&mut self, name: &Name, pos: u32, for_of: bool) -> R<()> {
+    fn declare_var(&mut self, name: &Name, pos: u32) -> R<()> {
         for i in (0..self.scopes.len()).rev() {
             let scope = &mut self.scopes[i];
-            match scope.lex.get(name) {
-                Some(Bind::Lexical | Bind::BlockFn | Bind::CatchPattern) => {
-                    return self.err(pos, &format!("`{name}` is already declared"));
-                }
-                Some(Bind::CatchSimple) if for_of => {
-                    return self.err(pos, &format!("`{name}` is already declared"));
-                }
-                _ => {}
+            if let Some(Bind::Lexical | Bind::BlockFn | Bind::CatchPattern) = scope.lex.get(name) {
+                return self.err(pos, &format!("`{name}` is already declared"));
             }
             scope.vars.insert(name.clone());
             if scope.is_fn {

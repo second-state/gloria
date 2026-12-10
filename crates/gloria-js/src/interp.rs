@@ -1230,7 +1230,10 @@ impl Vm {
                         } else {
                             d.set = Some(f);
                         }
-                        tri!(self.define_own(o, k, &d));
+                        // A static accessor of a class with the name `prototype` cannot replace the property.
+                        if !tri!(self.define_own(o, k, &d)) {
+                            throw!(self.make_error(ErrorType::Type, "Cannot define property"));
+                        }
                     }
                     Instr::SetFuncName { func, key } => {
                         let (f, k) = (reg!(func), reg!(key));
@@ -1987,6 +1990,9 @@ impl Vm {
     fn define_private(&mut self, obj: Value, key: Value, v: Value, kind: u8) -> JsResult<()> {
         let (Some(o), Some(k)) = (obj.as_obj(), key.as_sym()) else { return self.type_err("Cannot define a private member on a value that is not an object") };
         let found = self.private_find(obj, key);
+        if found.is_none() && !self.heap.obj(o).extensible {
+            return self.type_err("Cannot define a private member on an object that is not extensible");
+        }
         let list = &mut self.heap.obj_mut(o).private;
         match (kind, found) {
             (2, Some((_, i))) => {
@@ -2164,8 +2170,9 @@ impl Vm {
     /// The checks of EvalDeclarationInstantiation for the global scope. See `Instr::EvalGlobalCheck`.
     fn eval_global_check(&mut self, name: Atom, kind: u8) -> JsResult<()> {
         let g = self.realm.global;
-        if kind == 0 {
-            if self.global_lex.contains_key(&name) {
+        if kind == 0 || kind == 3 {
+            let restricted = kind == 3 && matches!(self.get_own_prop(g, PropKey::Atom(name)), Some(p) if p.flags() & CONFIGURABLE == 0);
+            if self.global_lex.contains_key(&name) || restricted {
                 let n = self.heap.atom_to_rust(name);
                 return self.throw(ErrorType::Syntax, &format!("Identifier '{n}' has already been declared"));
             }
@@ -2182,7 +2189,7 @@ impl Vm {
         };
         if !ok {
             let n = self.heap.atom_to_rust(name);
-            return self.type_err(&format!("Cannot declare global '{n}' in eval code"));
+            return self.type_err(&format!("Cannot declare global '{n}'"));
         }
         Ok(())
     }

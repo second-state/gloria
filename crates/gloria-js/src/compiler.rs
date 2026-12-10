@@ -150,6 +150,8 @@ enum Ref {
     Super { base: Reg, key: Reg, this: Reg },
     /// A name that a dynamic scope can hold. `env` holds the scope object that has the binding, or `undefined`.
     Dyn { name: Name, env: Reg },
+    /// A call as an assignment target. The code that makes this reference throws. Thus a read or a write emits nothing.
+    Invalid,
 }
 
 struct Fs {
@@ -252,6 +254,9 @@ pub fn compile_eval(heap: &mut Heap, program: &Program, source: Rc<str>, site: &
     let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: Some(site.clone()), dyn_depth };
     c.program(program, true)
 }
+
+/// The name of the rest parameter of the default constructor of a derived class.
+const DEFAULT_CTOR_ARGS: &str = "%args";
 
 fn is_simple(e: &Expr) -> bool {
     matches!(e, Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::Ident(_) | Expr::This)
@@ -1010,6 +1015,7 @@ impl<'h> Compiler<'h> {
         let (block_funcs, blocked) = if p.strict { (Vec::new(), Vec::new()) } else { scope::block_funcs(&p.body) };
         self.fs().blocked = blocked;
         if mode == EvalMode::None {
+            self.global_checks(&p.body, &vars)?;
             for v in &vars {
                 let name = self.atom(v);
                 self.emit(Instr::DeclGlobalVar { name });
@@ -1028,6 +1034,48 @@ impl<'h> Compiler<'h> {
         self.emit(Instr::Return { src: c });
         let fs = self.funcs.pop().unwrap();
         Ok(Rc::new(self.finish(fs, None, 0, 0, FunctionKind::Normal, (0, 0), false)))
+    }
+
+    /// The checks of GlobalDeclarationInstantiation. A script that fails one of them creates no binding.
+    /// A script with one name needs no check here: the instruction that declares the name does the check.
+    fn global_checks(&mut self, body: &[Stmt], vars: &[Name]) -> R<()> {
+        let mut lexical = Vec::new();
+        let mut funcs: Vec<Name> = Vec::new();
+        for s in body {
+            match s {
+                Stmt::VarDecl(d) if d.kind != VarKind::Var => d.decls.iter().for_each(|d| pattern_names(&d.target, &mut lexical)),
+                Stmt::Class(c) => lexical.extend(c.name.clone()),
+                _ => {
+                    if let Some(n) = as_function_decl(s).and_then(|f| f.name.clone()) {
+                        if !funcs.contains(&n) {
+                            funcs.push(n);
+                        }
+                    }
+                }
+            }
+        }
+        if lexical.len() + funcs.len() + vars.len() < 2 {
+            return Ok(());
+        }
+        for n in &lexical {
+            let name = self.atom(n);
+            self.emit(Instr::EvalGlobalCheck { name, kind: 3 });
+        }
+        for n in funcs.iter().chain(vars) {
+            let name = self.atom(n);
+            self.emit(Instr::EvalGlobalCheck { name, kind: 0 });
+        }
+        for n in &funcs {
+            let name = self.atom(n);
+            self.emit(Instr::EvalGlobalCheck { name, kind: 1 });
+        }
+        for n in vars {
+            if !funcs.contains(n) {
+                let name = self.atom(n);
+                self.emit(Instr::EvalGlobalCheck { name, kind: 2 });
+            }
+        }
+        Ok(())
     }
 
     fn module(&mut self, m: &Module) -> R<CompiledModule> {
@@ -1402,6 +1450,11 @@ impl<'h> Compiler<'h> {
         block_funcs.retain(|n| !param_names.contains(n));
         for n in &param_names {
             self.fs().no_hoist.push(n.clone());
+        }
+        // The same for a block function with the name `arguments`.
+        if !is_arrow {
+            block_funcs.retain(|n| &**n != "arguments");
+            self.fs().no_hoist.push("arguments".into());
         }
         let top = self.funcs.len() - 1;
         let mut lexical = Vec::new();
@@ -2450,6 +2503,14 @@ impl<'h> Compiler<'h> {
             Expr::Ident(n) => self.var_ref(n),
             Expr::Member { object, prop, .. } => self.member_ref(object, prop),
             Expr::SuperMember(prop) => self.super_ref(prop),
+            Expr::Call { .. } => {
+                let m = self.mark();
+                let t = self.alloc()?;
+                self.expr(e, t)?;
+                self.release(m);
+                self.throw_error(ErrKind::Reference, "Invalid left-hand side in assignment");
+                Ok(Ref::Invalid)
+            }
             _ => Err("internal error: not an assignable target".into()),
         }
     }
@@ -2501,6 +2562,7 @@ impl<'h> Compiler<'h> {
             Ref::Super { base, key, this } => {
                 self.emit(Instr::GetSuper { dst, base: *base, key: *key, this: *this });
             }
+            Ref::Invalid => {}
         }
         Ok(())
     }
@@ -2521,6 +2583,7 @@ impl<'h> Compiler<'h> {
             Ref::Super { base, key, this } => {
                 self.emit(Instr::SetSuper { base: *base, key: *key, this: *this, src });
             }
+            Ref::Invalid => {}
         }
         Ok(())
     }
@@ -3220,6 +3283,21 @@ impl<'h> Compiler<'h> {
                     }
                 }
             }
+            // `(a?.b)()`: the call gets `a` as `this`.
+            Expr::OptionalChain(inner) if matches!(**inner, Expr::Member { .. }) => {
+                self.fs().chain_exits.push(Vec::new());
+                self.callee(inner, base, this)?;
+                let exits = self.fs().chain_exits.pop().unwrap();
+                if !exits.is_empty() {
+                    let end = self.jmp();
+                    for x in exits {
+                        self.patch_here(x);
+                    }
+                    self.emit(Instr::LoadUndef { dst: base });
+                    self.emit(Instr::LoadUndef { dst: this });
+                    self.patch_here(end);
+                }
+            }
             Expr::SuperMember(prop) => {
                 let m = self.mark();
                 let r = self.super_ref(prop)?;
@@ -3248,6 +3326,12 @@ impl<'h> Compiler<'h> {
 
     fn args_array(&mut self, args: &[Arg]) -> R<Reg> {
         let arr = self.alloc()?;
+        if let [Arg::Spread(Expr::Ident(n))] = args {
+            if &**n == DEFAULT_CTOR_ARGS {
+                self.load_var(n, arr)?;
+                return Ok(arr);
+            }
+        }
         self.emit(Instr::NewArray { dst: arr });
         let m = self.mark();
         let t = self.alloc()?;
@@ -3400,7 +3484,8 @@ impl<'h> Compiler<'h> {
         let ctor_fn: &Function = match &c.constructor {
             Some(f) => f,
             None => {
-                let args: Name = "args".into();
+                // The name cannot occur in source text. `args_array` passes this array on without an iteration.
+                let args: Name = DEFAULT_CTOR_ARGS.into();
                 synthesized = Function {
                     name: None,
                     kind: if derived { FunctionKind::DerivedConstructor } else { FunctionKind::ClassConstructor },

@@ -111,10 +111,11 @@ pub enum ForTarget {
 ///
 /// In a declaration (`var`, `let`, parameters, `catch`), a leaf is always `Ident`.
 /// In an assignment (`[a.b, c] = x`), a leaf can also be `Expr`: a member expression.
+/// In sloppy mode, the full target of an assignment can also be a call (`f() = 1`). It throws ReferenceError at run time.
 #[derive(Debug, Clone)]
 pub enum Pattern {
     Ident(Name),
-    /// Only in an assignment. Always `Expr::Member` or `Expr::SuperMember`.
+    /// Only in an assignment. `Expr::Member`, `Expr::SuperMember`, or `Expr::Call` (sloppy mode only).
     Expr(Box<Expr>),
     Array { elems: Vec<Option<PatElem>>, rest: Option<Box<Pattern>> },
     Object { props: Vec<PatProp>, rest: Option<Box<Pattern>> },

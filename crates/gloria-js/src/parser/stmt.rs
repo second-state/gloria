@@ -91,7 +91,7 @@ impl<'a> Parser<'a> {
                 self.next()?;
                 let decls = self.parse_declarators(VarKind::Var)?;
                 self.check_inits(VarKind::Var, &decls, start)?;
-                self.declare_decls(VarKind::Var, &decls, start, false)?;
+                self.declare_decls(VarKind::Var, &decls, start)?;
                 self.semicolon()?;
                 Ok(Stmt::VarDecl(VarDecl {
                     kind: VarKind::Var,
@@ -358,7 +358,7 @@ impl<'a> Parser<'a> {
         self.next()?;
         let decls = self.parse_declarators(kind)?;
         self.check_inits(kind, &decls, start)?;
-        self.declare_decls(kind, &decls, start, false)?;
+        self.declare_decls(kind, &decls, start)?;
         self.semicolon()?;
         Ok(Stmt::VarDecl(VarDecl { kind, decls }))
     }
@@ -371,7 +371,7 @@ impl<'a> Parser<'a> {
         self.next()?;
         let decls = self.parse_using_declarators()?;
         self.check_inits(kind, &decls, start)?;
-        self.declare_decls(kind, &decls, start, false)?;
+        self.declare_decls(kind, &decls, start)?;
         self.semicolon()?;
         Ok(Stmt::VarDecl(VarDecl { kind, decls }))
     }
@@ -447,7 +447,6 @@ impl<'a> Parser<'a> {
         kind: VarKind,
         decls: &[Declarator],
         pos: u32,
-        for_of: bool,
     ) -> R<()> {
         let mut names = Vec::new();
         for d in decls {
@@ -455,7 +454,7 @@ impl<'a> Parser<'a> {
         }
         for n in &names {
             match kind {
-                VarKind::Var => self.declare_var(n, pos, for_of)?,
+                VarKind::Var => self.declare_var(n, pos)?,
                 _ => self.declare_lex(n, pos, Bind::Lexical)?,
             }
         }
@@ -473,7 +472,7 @@ impl<'a> Parser<'a> {
                 // A function declaration at the top level of a module is a lexical declaration.
                 self.declare_lex(name, start, Bind::Lexical)?;
             } else if self.at_fn_top() {
-                self.declare_var(name, start, false)?;
+                self.declare_var(name, start)?;
             } else {
                 let plain = !f.is_async && !f.is_generator;
                 self.declare_lex(
@@ -586,7 +585,7 @@ impl<'a> Parser<'a> {
                     if is_in && kind.is_using() {
                         return self.err(init_pos, "a `using` declaration is not permitted in the head of `for-in`");
                     }
-                    self.declare_decls(kind, &decls, init_pos, is_of)?;
+                    self.declare_decls(kind, &decls, init_pos)?;
                     let Some(d) = decls.pop() else {
                         return self.unexpected();
                     };
@@ -657,7 +656,7 @@ impl<'a> Parser<'a> {
             ForHead::None => None,
             ForHead::Decl(kind, decls) => {
                 self.check_inits(kind, &decls, init_pos)?;
-                self.declare_decls(kind, &decls, init_pos, false)?;
+                self.declare_decls(kind, &decls, init_pos)?;
                 Some(ForInit::VarDecl(VarDecl { kind, decls }))
             }
             ForHead::Expr(e) => {

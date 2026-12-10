@@ -72,8 +72,9 @@ pub enum Instr {
     DeclEvalVar { obj: Reg, name: Atom },
     /// Set the binding `name` in the scope object `obj` directly. Create it if it does not exist.
     SetEvalVar { obj: Reg, name: Atom, src: Reg },
-    /// The checks of EvalDeclarationInstantiation for the global scope. `kind`: 0 is "a global `let` has this name" (SyntaxError),
-    /// 1 is CanDeclareGlobalFunction and 2 is CanDeclareGlobalVar (TypeError).
+    /// The checks of EvalDeclarationInstantiation and GlobalDeclarationInstantiation for the global scope.
+    /// `kind`: 0 is "a global `let` has this name" (SyntaxError), 1 is CanDeclareGlobalFunction and 2 is CanDeclareGlobalVar
+    /// (TypeError), 3 is "a `let` of a script: a global `let` or a property that is not configurable has this name" (SyntaxError).
     EvalGlobalCheck { name: Atom, kind: u8 },
     /// Eval code declares a global `var`: the property is configurable.
     DeclEvalGlobalVar { name: Atom },
