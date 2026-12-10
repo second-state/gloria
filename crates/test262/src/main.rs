@@ -30,6 +30,8 @@ Options:
   --include-intl       Also run test/intl402
   --intl-only          Run only test/intl402. Use it with --save-to and --summary: the Intl results have their own files.
                        Not permitted with --save.
+  --intl-temporal      Also run test/intl402/Temporal and report it separately. The totals do not change.
+                       With --save, the results are in intl402-temporal.txt in the same directory.
   --include-staging    Also run test/staging
   --save               Save the results to test262-results/latest.txt and compare with the old results.
                        Not permitted with a path filter.
@@ -43,6 +45,8 @@ The exit code is 1 when a test changes from pass to fail.
 ";
 
 const DEFAULT_SAVE: &str = "test262-results/latest.txt";
+/// The tests of Temporal that need calendars and time zones. The option --intl-temporal reports them separately.
+const INTL_TEMPORAL: &str = "intl402/Temporal/";
 /// The stack of each thread. It is large so that deep engine recursion does not overflow.
 const STACK_SIZE: usize = 256 << 20;
 
@@ -53,6 +57,7 @@ struct Options {
     depth: usize,
     include_intl: bool,
     intl_only: bool,
+    intl_temporal: bool,
     include_staging: bool,
     save: Option<PathBuf>,
     compare: Option<PathBuf>,
@@ -70,6 +75,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
         depth: 2,
         include_intl: false,
         intl_only: false,
+        intl_temporal: false,
         include_staging: false,
         save: None,
         compare: None,
@@ -95,6 +101,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
                 options.include_intl = true;
                 options.intl_only = true;
             }
+            "--intl-temporal" => options.intl_temporal = true,
             "--include-staging" => options.include_staging = true,
             "--save" => options.save = Some(DEFAULT_SAVE.into()),
             "--save-to" => options.save = Some(value()?.into()),
@@ -198,6 +205,11 @@ fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64) -> 
         engine.install_test_host();
         engine.set_module_loader(Box::new(load_module));
         engine.set_locale_data(Box::new(gloria_locale_data::Cldr));
+        // The time zone rules come from the files of the operating system. The clock stays the default:
+        // the system time zone is UTC, thus a result does not depend on the time zone of the machine.
+        if let Some(zones) = gloria_tzif::ZoneInfo::system() {
+            engine.set_time_zone_data(Box::new(zones));
+        }
         engine
     };
     // The module loader gives canonical paths. A test that imports itself must get the same name.
@@ -272,6 +284,11 @@ fn real_main() -> Result<ExitCode, String> {
         // INTERPRETING.md: without ECMA-402, skip both `intl402` and `staging/intl402`.
         if !options.include_intl && (name.starts_with("intl402/") || name.starts_with("staging/intl402/")) {
             skipped_intl += 1;
+            // These tests run, but they are not in the totals: the count of skipped tests stays the same.
+            if options.intl_temporal && name.starts_with(INTL_TEMPORAL) {
+                paths.push(path);
+                names.push(name);
+            }
         } else if !options.include_staging && name.starts_with("staging/") {
             skipped_staging += 1;
         } else {
@@ -286,8 +303,10 @@ fn real_main() -> Result<ExitCode, String> {
     let elapsed = start.elapsed();
     let mut skipped_can_block = 0;
     let mut records = Vec::new();
+    let mut intl_temporal = Vec::new();
     for (path, outcome) in names.into_iter().zip(outcomes) {
         match outcome {
+            Outcome::Done(fail) if !options.include_intl && path.starts_with(INTL_TEMPORAL) => intl_temporal.push(Record { path, fail }),
             Outcome::Done(fail) => records.push(Record { path, fail }),
             Outcome::CanBlockSkipped => skipped_can_block += 1,
         }
@@ -355,6 +374,25 @@ fn real_main() -> Result<ExitCode, String> {
     }
 
     let mut code = ExitCode::SUCCESS;
+    if options.intl_temporal && !options.include_intl {
+        let passed = intl_temporal.iter().filter(|r| r.fail.is_none()).count();
+        println!("\n{INTL_TEMPORAL} (not in the totals): {passed} of {} tests pass", intl_temporal.len());
+        print!("{}", report::table(&report::rows(&intl_temporal, 3)));
+        if let Some(path) = &options.save {
+            let path = path.with_file_name("intl402-temporal.txt");
+            let old = fs::read_to_string(&path).ok().map(|text| report::parse_results(&text));
+            let header = [format!("Test262 commit: {commit}"), format!("Date: {date}"), format!("Total: {}, pass: {passed}", intl_temporal.len())];
+            write_file(&path, &report::results_file(&intl_temporal, &header))?;
+            println!("Results saved to {}", path.display());
+            if let Some(old) = old {
+                let comparison = report::compare(&old, &intl_temporal);
+                print!("\n{}", report::comparison_text(&comparison, "the previous results of intl402/Temporal"));
+                if !comparison.regressions.is_empty() {
+                    code = ExitCode::FAILURE;
+                }
+            }
+        }
+    }
     if let (Some(old), Some(path)) = (old, old_path) {
         let comparison = report::compare(&old, &records);
         // After the new results are saved, the old results are in previous.txt.

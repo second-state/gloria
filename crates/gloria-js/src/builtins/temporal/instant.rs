@@ -8,6 +8,7 @@ use super::parse::{parse_iso, Format};
 use super::round::*;
 use super::timezone::{offset_string, to_time_zone, TimeZone};
 use super::{arg, big_to_i128, class, create, create_nt, getp, i128_to_big, rg, tdata, value_of, TemporalData};
+use crate::clock::Zones;
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
 use crate::value::*;
@@ -52,7 +53,7 @@ pub fn to_instant(vm: &mut Vm, item: Value) -> JsResult<i128> {
     let mut item = item;
     if item.is_object() {
         match tdata(vm, item) {
-            Some(TemporalData::Instant(ns)) | Some(TemporalData::Zoned(ns, _)) => return Ok(ns),
+            Some(TemporalData::Instant(ns)) | Some(TemporalData::Zoned(ns, _, _)) => return Ok(ns),
             _ => {}
         }
         item = vm.to_primitive(item, "string")?;
@@ -79,13 +80,13 @@ pub fn rounded_offset_string(offset_ns: i128) -> String {
 }
 
 /// TemporalInstantToString.
-pub fn instant_string(ns: i128, tz: Option<TimeZone>, digits: Digits) -> String {
+pub fn instant_string(z: &Zones, ns: i128, tz: Option<TimeZone>, digits: Digits) -> String {
     let zone = tz.unwrap_or(TimeZone::Utc);
-    let (date, time) = zone.datetime_for(ns);
-    let text = datetime_string(date, time, digits, ShowCalendar::Never);
+    let (date, time) = zone.datetime_for(z, ns);
+    let text = datetime_string(date, time, digits, super::noniso::Calendar::Iso, ShowCalendar::Never);
     match tz {
         None => format!("{text}Z"),
-        Some(z) => format!("{text}{}", rounded_offset_string(z.offset_ns())),
+        Some(tz) => format!("{text}{}", rounded_offset_string(tz.offset_ns(z, ns))),
     }
 }
 
@@ -209,18 +210,20 @@ fn to_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if !valid_epoch_ns(rounded) {
         return vm.range_err("The instant is outside of the supported range");
     }
-    Ok(vm.str(&instant_string(rounded, tz, o.precision.digits)))
+    let text = instant_string(&vm.zones, rounded, tz, o.precision.digits);
+    Ok(vm.str(&text))
 }
 
 fn to_json(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let ns = this_instant(vm, this)?;
-    Ok(vm.str(&instant_string(ns, None, Digits::Auto)))
+    let text = instant_string(&vm.zones, ns, None, Digits::Auto);
+    Ok(vm.str(&text))
 }
 
 fn to_zoned_date_time_iso(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let ns = this_instant(vm, this)?;
     let tz = to_time_zone(vm, arg(args, 0))?;
-    Ok(create(vm, "TemporalZonedDateTimePrototype", TemporalData::Zoned(ns, tz)))
+    Ok(create(vm, "TemporalZonedDateTimePrototype", TemporalData::Zoned(ns, tz, super::noniso::Calendar::Iso)))
 }
 
 pub fn install(vm: &mut Vm, temporal: ObjId) {

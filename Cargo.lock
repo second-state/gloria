@@ -8,6 +8,7 @@ version = "0.0.1"
 dependencies = [
  "gloria-js",
  "gloria-locale-data",
+ "gloria-tzif",
 ]
 
 [[package]]
@@ -22,11 +23,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gloria-tzif"
+version = "0.0.1"
+dependencies = [
+ "gloria-js",
+]
+
+[[package]]
 name = "test262"
 version = "0.0.1"
 dependencies = [
  "gloria-js",
  "gloria-locale-data",
+ "gloria-tzif",
 ]
 
 [[patch.unused]]

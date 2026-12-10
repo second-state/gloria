@@ -166,6 +166,25 @@ Cost: the compiler must allocate registers, and the instructions are wider.
   a SyntaxError. Only a module that the host compiled has one (`ModuleData::HostSource`).
   A bytes module (`type: "bytes"`) gets the bytes without a decode step. Its default export is a Uint8Array on an
   immutable ArrayBuffer.
+- Time: the engine has no time zone rules and does not read the system clock without the host (`clock.rs`).
+  - `Engine::set_clock` gives the clock: the time now, and the identifier of the system time zone.
+    `Date` and `Temporal.Now` use it. The default is the system clock and `UTC`.
+  - `Engine::set_time_zone_data` gives the time zone data: the identifiers with their primary identifiers,
+    the UTC offset at an instant, and the next and previous transition. The times are seconds since the epoch.
+    The engine finds the gaps and the overlaps from the offsets. It ignores a transition that keeps the offset.
+  - Without time zone data, a named time zone reports "not implemented". `UTC` and the fixed offsets need no data.
+  - `Temporal` uses the definition of the proposal after its corrections of 2026: a difference on one date is a
+    time, `round` to the day always gives the start of a day, and the relative instant of a rounding is not
+    converted to a wall-clock time and back.
+- Calendars: `Temporal` has the calendars of ECMA-402 (`builtins/temporal/noniso.rs`). The engine has the rules.
+  - A calendar is two functions: the first day of a year, and the number of days in a month. The eras, the month
+    codes, and the arithmetic come from them. An object keeps an ISO 8601 date and the calendar.
+  - The Chinese, Dangi, and Umm al-Qura calendars use tables (`caldata.rs`, 2 kB). The tables are in the engine and
+    not in the host, because they are small and they do not change. `scripts/gen-calendar-tables.js` writes them.
+  - The Chinese and Dangi tables come from a calculation of the new moons and the solar terms, not from the ICU
+    library: the ICU library has errors in some years (the leap month of 1987). Three new moons from 2057 to 2097
+    are less than three minutes from midnight; the calculation cannot make sure of these dates.
+  - A Chinese or Dangi date outside of the table reports "not implemented". The engine does not use an approximation.
 - Realms: one engine can have more than one realm (`Vm::create_realm`). All realms use one heap and one GC.
   - `vm.realm` is the current realm. The other realms are parked in `vm.realms`. A parked realm holds its built-in objects,
     its global declaration table, its legacy RegExp values, and its module records. The GC treats all realms as roots.
@@ -231,7 +250,7 @@ Not now. This section says what the design keeps ready for it.
 
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
-- Temporal: named time zones and calendars other than `iso8601`.
+- Temporal: the Chinese and Dangi calendars outside of the years of their tables.
 - ArrayBuffer, typed arrays, DataView, and Atomics are implemented.
 - An agent is a second engine on its own thread. Each engine has its own heap. Two engines share only the bytes of a
   SharedArrayBuffer. The bytes and the waiter list of the buffer are behind a mutex (`builtins/shared.rs`).

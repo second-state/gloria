@@ -204,6 +204,8 @@ pub struct Vm {
     pub(crate) events: crate::builtins::atomics::Events,
     /// The locale data source of the host, and the state of `Intl`.
     pub intl: crate::builtins::intl::IntlState,
+    /// The clock and the time zone data of the host.
+    pub zones: crate::clock::Zones,
 }
 
 /// The kinds of a resource of a `using` declaration: `using`, `await using` with an async method, and
@@ -278,6 +280,7 @@ impl Vm {
             cross_construct: (usize::MAX, 0),
             events: Default::default(),
             intl: Default::default(),
+            zones: Default::default(),
         };
         crate::builtins::install(&mut vm);
         vm

@@ -41,6 +41,7 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 cargo test --workspace && cargo clippy --workspace
 scripts/get-test262.sh
 cargo run --release -p test262 -- --save        # run all tests and compare with the last report
+cargo run --release -p test262 -- --save --intl-temporal   # the same, and intl402/Temporal in a separate report
 ```
 
 The number of tests that change from pass to fail must be zero. If it is not zero, give the reason in the commit message.
@@ -49,19 +50,22 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 
 2026-12-10. The numbers are from `docs/test262-summary.md`.
 
-- Test262: 49079 of 49083 tests pass (99.99 %; the summary rounds this to 100.0 %). `intl402` and `staging` are not included.
+- Test262: 49081 of 49083 tests pass (99.996 %; the summary rounds this to 100.0 %). `staging` is not included.
+  The two tests that fail have a loop that is longer than the step limit of the runner.
+- `intl402`: 3147 of 3421 tests pass (92.0 %). The results are in `test262-results/intl402.txt`.
 - Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
   `with`, direct `eval`, mapped arguments objects, modules, `import()`, `using`, `await using`. `using` and `await using` declarations.
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
-- In work on a branch: time zone data and calendars.
 - `Intl` is done except `Intl.DateTimeFormat`, which is a shell (see `docs/js-engine-design.md`, section 6a).
   The engine has no locale data: the host gives it through `LocaleData`. The crate `gloria-locale-data` has
   generated CLDR tables for the test runner. The Intl numbers are in `docs/test262-intl-summary.md`
   (`cargo run --release -p test262 -- --intl-only --summary docs/test262-intl-summary.md`).
-- Temporal has only the `iso8601` calendar, `UTC`, and fixed offsets. A named time zone gives `Unsupported`:
-  the engine has no time zone database. `Temporal.Now` reads the system clock directly; it must become a host interface.
+- Temporal has the calendars of ECMA-402. The Chinese and Dangi calendars have a table for the years 1899 to 2100
+  and 1899 to 2050; a date outside of the table gives `Unsupported`. `toLocaleString` of Temporal is `toString`.
+- The host gives the clock and the time zone data (`Engine::set_clock`, `Engine::set_time_zone_data`).
+  Without time zone data, a named time zone gives `Unsupported`. `gloria-tzif` reads the TZif files of the system.
 - More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.
 - Only the test host can start an agent (`$262.agent`). A host has no interface for this.
 - `Array.fromAsync` is JavaScript source that the engine evaluates at start.
@@ -74,7 +78,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
 - The GC does not collect while a native function runs. Change this before the DOM is connected.
 - Symbols are not collected. Each class evaluation makes one symbol for each private name.
-- WeakRef and FinalizationRegistry hold their targets strongly. The local time zone of Date is UTC.
+- WeakRef and FinalizationRegistry hold their targets strongly.
 - The layout work, the DOM, and the host interfaces are not started.
 
 How the work is organized: a new built-in is one new file in `crates/gloria-js/src/builtins/`. It keeps its

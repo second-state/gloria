@@ -36,8 +36,8 @@ pub fn time_field(t: Time, i: usize) -> Value {
 pub fn to_time(vm: &mut Vm, item: Value, options: Value) -> JsResult<Time> {
     if item.is_object() {
         let t = match tdata(vm, item) {
-            Some(TemporalData::Time(t)) | Some(TemporalData::DateTime(_, t)) => Some(t),
-            Some(TemporalData::Zoned(ns, tz)) => Some(tz.datetime_for(ns).1),
+            Some(TemporalData::Time(t)) | Some(TemporalData::DateTime(_, t, _)) => Some(t),
+            Some(TemporalData::Zoned(ns, tz, _)) => Some(tz.datetime_for(&vm.zones, ns).1),
             _ => None,
         };
         if let Some(t) = t {
@@ -45,7 +45,7 @@ pub fn to_time(vm: &mut Vm, item: Value, options: Value) -> JsResult<Time> {
             overflow_reject(vm, opts)?;
             return Ok(t);
         }
-        let f = prepare(vm, item, TIME_FIELDS, None)?;
+        let f = prepare(vm, super::noniso::Calendar::Iso, item, TIME_FIELDS, None)?;
         let opts = options_object(vm, options)?;
         let reject = overflow_reject(vm, opts)?;
         return time_from_fields(vm, &f, reject);
@@ -129,10 +129,10 @@ fn subtract(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 fn with(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let t = this_time(vm, this)?;
     check_partial(vm, arg(args, 0))?;
-    let partial = prepare(vm, arg(args, 0), TIME_FIELDS, None)?;
+    let partial = prepare(vm, super::noniso::Calendar::Iso, arg(args, 0), TIME_FIELDS, None)?;
     let mut f = Fields::default();
     f.set_time(t);
-    f.merge(&partial);
+    f.merge(super::noniso::Calendar::Iso, &partial);
     let opts = options_object(vm, arg(args, 1))?;
     let reject = overflow_reject(vm, opts)?;
     let r = time_from_fields(vm, &f, reject)?;

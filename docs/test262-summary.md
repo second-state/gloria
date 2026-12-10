@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 15:16 UTC
+- Date: 2026-12-10 15:36 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -53,7 +53,7 @@
 | built-ins/StringIteratorPrototype | 7 | 7 | 100.0% |
 | built-ins/SuppressedError | 22 | 22 | 100.0% |
 | built-ins/Symbol | 98 | 98 | 100.0% |
-| built-ins/Temporal | 4625 | 4627 | 100.0% |
+| built-ins/Temporal | 4627 | 4627 | 100.0% |
 | built-ins/ThrowTypeError | 14 | 14 | 100.0% |
 | built-ins/TypedArray | 1453 | 1453 | 100.0% |
 | built-ins/TypedArrayConstructors | 744 | 744 | 100.0% |
@@ -101,4 +101,4 @@
 | language/statements | 9452 | 9452 | 100.0% |
 | language/types | 113 | 113 | 100.0% |
 | language/white-space | 67 | 67 | 100.0% |
-| **Total** | **49079** | **49083** | **100.0%** |
+| **Total** | **49081** | **49083** | **100.0%** |

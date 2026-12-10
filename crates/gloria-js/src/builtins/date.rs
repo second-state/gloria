@@ -1,6 +1,6 @@
 //! Date.
-//! The local time zone is always UTC (offset 0) for now. The engine has no interface to the time zone of the host.
-//! Thus the local methods and the UTC methods give the same result.
+//! The local time zone is the system time zone of the clock of the host (`clock.rs`). The default is UTC.
+//! A named time zone needs the time zone data of the host.
 //! The engine has no Intl. Thus each `toLocale*String` method returns the same text as the method without `Locale`.
 //! Not implemented: `Date.prototype.toTemporalInstant`.
 
@@ -154,21 +154,22 @@ fn time_clip(t: f64) -> f64 {
     to_int(t)
 }
 
-/// LocalTime. The local time zone is UTC, thus the offset is 0.
-fn local_time(t: f64) -> f64 {
-    t
+/// LocalTime: the time value plus the offset of the system time zone.
+fn local_time(vm: &mut Vm, t: f64) -> JsResult<f64> {
+    Ok(t + super::temporal::system_offset_ms(vm, t)?)
 }
 
-/// UTC. The local time zone is UTC, thus the offset is 0.
-fn utc(t: f64) -> f64 {
-    t
-}
-
-fn now() -> f64 {
-    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(d) => d.as_millis() as f64,
-        Err(e) => -(e.duration().as_millis() as f64),
+/// UTC: the time value of a local time in the system time zone.
+fn utc(vm: &mut Vm, t: f64) -> JsResult<f64> {
+    if !t.is_finite() {
+        return Ok(f64::NAN);
     }
+    super::temporal::system_utc_ms(vm, t)
+}
+
+/// The time now from the clock of the host, in milliseconds.
+fn now(vm: &Vm) -> f64 {
+    vm.zones.clock.now().div_euclid(1_000_000) as f64
 }
 
 // ---- Text formats ----
@@ -186,15 +187,22 @@ fn time_string(t: f64) -> String {
     format!("{:02}:{:02}:{:02} GMT", hour_from_time(t), min_from_time(t), sec_from_time(t))
 }
 
-/// TimeZoneString. The offset is always 0.
-const TIME_ZONE_STRING: &str = "+0000 (UTC)";
-
-fn to_date_string(tv: f64) -> String {
-    if tv.is_nan() {
-        return "Invalid Date".into();
+/// TimeZoneString: the offset of the local time `t` of the time value `tv`. The name is present only for UTC.
+fn time_zone_string(tv: f64, t: f64) -> String {
+    let minutes = ((t - tv) / MS_PER_MINUTE).round();
+    if minutes == 0.0 {
+        return "+0000 (UTC)".into();
     }
-    let t = local_time(tv);
-    format!("{} {}{}", date_string(t), time_string(t), TIME_ZONE_STRING)
+    let a = minutes.abs();
+    format!("{}{:02}{:02}", if minutes < 0.0 { '-' } else { '+' }, (a / 60.0).floor(), a % 60.0)
+}
+
+fn to_date_string(vm: &mut Vm, tv: f64) -> JsResult<String> {
+    if tv.is_nan() {
+        return Ok("Invalid Date".into());
+    }
+    let t = local_time(vm, tv)?;
+    Ok(format!("{} {}{}", date_string(t), time_string(t), time_zone_string(tv, t)))
 }
 
 fn utc_string(tv: f64) -> String {
@@ -277,7 +285,8 @@ fn days_in_month(y: f64, m: f64) -> f64 {
 }
 
 /// The Date Time String Format (the simplified ISO 8601 format of ECMA-262).
-fn parse_iso(s: &[u8]) -> Option<f64> {
+/// The second result is true for a local time: a form with a time and without an offset.
+fn parse_iso(s: &[u8]) -> Option<(f64, bool)> {
     let mut sc = Scanner { s, pos: 0 };
     let year = match sc.peek()? {
         sign @ (b'+' | b'-') => {
@@ -307,6 +316,7 @@ fn parse_iso(s: &[u8]) -> Option<f64> {
     }
     let (mut h, mut mi, mut sec, mut ms) = (0.0, 0.0, 0.0, 0.0);
     let mut offset = 0.0;
+    let mut local = false;
     if sc.eat(b'T') {
         h = sc.digits(2)?;
         if !sc.eat(b':') {
@@ -324,8 +334,9 @@ fn parse_iso(s: &[u8]) -> Option<f64> {
         if h > 24.0 || mi > 59.0 || sec > 59.0 || (h == 24.0 && (mi != 0.0 || sec != 0.0 || ms != 0.0)) {
             return None;
         }
-        // A date-time form without an offset is a local time. The local time zone is UTC.
+        // A date-time form without an offset is a local time.
         if !sc.eat(b'Z') {
+            local = !matches!(sc.peek(), Some(b'+' | b'-'));
             if let Some(sign @ (b'+' | b'-')) = sc.peek() {
                 sc.pos += 1;
                 let oh = sc.digits(2)?;
@@ -343,18 +354,20 @@ fn parse_iso(s: &[u8]) -> Option<f64> {
     if sc.pos != s.len() {
         return None;
     }
-    Some(make_date(make_day(year, month - 1.0, date), make_time(h, mi, sec, ms)) - offset)
+    Some((make_date(make_day(year, month - 1.0, date), make_time(h, mi, sec, ms)) - offset, local))
 }
 
 /// The formats of `toString` and `toUTCString`, and forms near them:
 /// `[Tue[,]] Feb 01 2022 [10:00[:00]] [GMT|UTC|Z][+0000] [(UTC)]` and `[Tue[,]] 01 Feb 2022 ...`.
-fn parse_legacy(s: &[u8]) -> Option<f64> {
+/// The second result is true for a local time: a form without `GMT`, `UTC`, `Z`, and an offset.
+fn parse_legacy(s: &[u8]) -> Option<(f64, bool)> {
     let mut sc = Scanner { s, pos: 0 };
     let mut month = None;
     let mut date = None;
     let mut year = None;
     let mut time = None;
     let mut offset = 0.0;
+    let mut local = true;
     loop {
         sc.skip_spaces();
         let Some(c) = sc.peek() else { break };
@@ -366,7 +379,9 @@ fn parse_legacy(s: &[u8]) -> Option<f64> {
                 }
             } else if WEEKDAYS.iter().any(|d| d.to_ascii_lowercase().as_bytes() == w) {
                 sc.eat(b',');
-            } else if !matches!(w.as_slice(), b"gmt" | b"utc" | b"z") {
+            } else if matches!(w.as_slice(), b"gmt" | b"utc" | b"z") {
+                local = false;
+            } else {
                 return None;
             }
         } else if c == b'(' {
@@ -379,6 +394,7 @@ fn parse_legacy(s: &[u8]) -> Option<f64> {
             let (v, n) = sc.number()?;
             let sign = if c == b'-' { -1.0 } else { 1.0 };
             if time.is_some() && n == 4 {
+                local = false;
                 offset = sign * ((v / 100.0).floor() * 60.0 + v % 100.0) * MS_PER_MINUTE;
             } else if time.is_none() && year.is_none() && date.is_some() && month.is_some() {
                 year = Some(sign * v);
@@ -408,16 +424,21 @@ fn parse_legacy(s: &[u8]) -> Option<f64> {
     if !(1.0..=31.0).contains(&date) {
         return None;
     }
-    Some(make_date(make_day(year, month, date), time.unwrap_or(0.0)) - offset)
+    Some((make_date(make_day(year, month, date), time.unwrap_or(0.0)) - offset, local))
 }
 
-fn parse_date(s: &[u16]) -> f64 {
+fn parse_date(vm: &mut Vm, s: &[u16]) -> JsResult<f64> {
     let s = numconv::trim(s);
     if s.iter().any(|c| *c > 0x7F) {
-        return f64::NAN;
+        return Ok(f64::NAN);
     }
     let bytes: Vec<u8> = s.iter().map(|c| *c as u8).collect();
-    time_clip(parse_iso(&bytes).or_else(|| parse_legacy(&bytes)).unwrap_or(f64::NAN))
+    let t = match parse_iso(&bytes).or_else(|| parse_legacy(&bytes)) {
+        Some((t, true)) => utc(vm, t)?,
+        Some((t, false)) => t,
+        None => f64::NAN,
+    };
+    Ok(time_clip(t))
 }
 
 // ---- The constructor and its functions ----
@@ -464,10 +485,11 @@ fn from_fields(f: [Option<f64>; 7]) -> f64 {
 fn date_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = vm.new_target;
     if nt.is_undefined() {
-        return Ok(vm.str(&to_date_string(now())));
+        let text = to_date_string(vm, now(vm))?;
+        return Ok(vm.str(&text));
     }
     let dv = match args.len() {
-        0 => now(),
+        0 => now(vm),
         1 => {
             let tv = match date_value(vm, args[0]) {
                 Some(t) => t,
@@ -476,7 +498,7 @@ fn date_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
                     match p.as_str() {
                         Some(s) => {
                             let d = vm.heap.str_data(s).clone();
-                            parse_date(&d)
+                            parse_date(vm, &d)?
                         }
                         None => vm.to_number(p)?,
                     }
@@ -484,19 +506,22 @@ fn date_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
             };
             time_clip(tv)
         }
-        _ => time_clip(utc(from_fields(numbers(vm, args, 0)?))),
+        _ => {
+            let local = from_fields(numbers(vm, args, 0)?);
+            time_clip(utc(vm, local)?)
+        }
     };
     let default = vm.realm.intrinsics["DatePrototype"];
     Ok(Value::obj(vm.create_from_ctor(nt, default, ObjectKind::Date(dv))?))
 }
 
-fn date_now(_vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    Ok(Value::num(now()))
+fn date_now(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(Value::num(now(vm)))
 }
 
 fn date_parse(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let s = vm.to_u16(arg(args, 0))?;
-    Ok(Value::num(parse_date(&s)))
+    Ok(Value::num(parse_date(vm, &s)?))
 }
 
 fn date_utc(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -513,7 +538,7 @@ macro_rules! getter {
             if t.is_nan() {
                 return Ok(Value::NAN);
             }
-            let t = if $local { local_time(t) } else { t };
+            let t = if $local { local_time(vm, t)? } else { t };
             let f: fn(f64) -> f64 = $f;
             Ok(Value::num(f(t)))
         }
@@ -537,7 +562,14 @@ getter!(get_utc_minutes, false, min_from_time);
 getter!(get_utc_month, false, month_from_time);
 getter!(get_utc_seconds, false, sec_from_time);
 getter!(get_year, true, |t| year_from_time(t) - 1900.0);
-getter!(get_timezone_offset, false, |t| (t - local_time(t)) / MS_PER_MINUTE);
+
+fn get_timezone_offset(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let t = this_time(vm, this)?;
+    if t.is_nan() {
+        return Ok(Value::NAN);
+    }
+    Ok(Value::num((t - local_time(vm, t)?) / MS_PER_MINUTE + 0.0))
+}
 
 fn get_time(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     Ok(Value::num(this_time(vm, this)?))
@@ -555,7 +587,7 @@ fn set_time_fields<const N: usize>(vm: &mut Vm, this: Value, args: &[Value], fir
     if t.is_nan() {
         return Ok(Value::NAN);
     }
-    let t = if local { local_time(t) } else { t };
+    let t = if local { local_time(vm, t)? } else { t };
     let mut f = [hour_from_time(t), min_from_time(t), sec_from_time(t), ms_from_time(t)];
     for (i, g) in given.iter().enumerate() {
         if let Some(g) = g {
@@ -563,7 +595,7 @@ fn set_time_fields<const N: usize>(vm: &mut Vm, this: Value, args: &[Value], fir
         }
     }
     let date = make_date(day(t), make_time(f[0], f[1], f[2], f[3]));
-    let u = time_clip(if local { utc(date) } else { date });
+    let u = time_clip(if local { utc(vm, date)? } else { date });
     Ok(set_this_time(vm, this, u))
 }
 
@@ -581,7 +613,7 @@ fn set_date_fields<const N: usize>(vm: &mut Vm, this: Value, args: &[Value], fir
         }
         t = 0.0;
     } else if local {
-        t = local_time(t);
+        t = local_time(vm, t)?;
     }
     let (m, d) = month_and_date(t);
     let mut f = [year_from_time(t), m, d];
@@ -591,7 +623,7 @@ fn set_date_fields<const N: usize>(vm: &mut Vm, this: Value, args: &[Value], fir
         }
     }
     let date = make_date(make_day(f[0], f[1], f[2]), time_within_day(t));
-    let u = time_clip(if local { utc(date) } else { date });
+    let u = time_clip(if local { utc(vm, date)? } else { date });
     Ok(set_this_time(vm, this, u))
 }
 
@@ -627,10 +659,11 @@ fn set_time(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 fn set_year(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let t = this_time(vm, this)?;
     let y = vm.to_number(arg(args, 0))?;
-    let t = if t.is_nan() { 0.0 } else { local_time(t) };
+    let t = if t.is_nan() { 0.0 } else { local_time(vm, t)? };
     let (m, d) = month_and_date(t);
     let date = make_date(make_day(make_full_year(y), m, d), time_within_day(t));
-    Ok(set_this_time(vm, this, time_clip(utc(date))))
+    let u = time_clip(utc(vm, date)?);
+    Ok(set_this_time(vm, this, u))
 }
 
 // ---- Conversions to text ----
@@ -639,17 +672,20 @@ macro_rules! to_text {
     ($name:ident, $f:expr) => {
         fn $name(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
             let tv = this_time(vm, this)?;
-            let f: fn(f64) -> String = $f;
-            let s = if tv.is_nan() { "Invalid Date".to_string() } else { f(tv) };
+            let f: fn(&mut Vm, f64) -> JsResult<String> = $f;
+            let s = if tv.is_nan() { "Invalid Date".to_string() } else { f(vm, tv)? };
             Ok(vm.str(&s))
         }
     };
 }
 
 to_text!(to_string, to_date_string);
-to_text!(to_date_string_method, |tv| date_string(local_time(tv)));
-to_text!(to_time_string, |tv| format!("{}{}", time_string(local_time(tv)), TIME_ZONE_STRING));
-to_text!(to_utc_string, utc_string);
+to_text!(to_date_string_method, |vm, tv| Ok(date_string(local_time(vm, tv)?)));
+to_text!(to_time_string, |vm, tv| {
+    let t = local_time(vm, tv)?;
+    Ok(format!("{}{}", time_string(t), time_zone_string(tv, t)))
+});
+to_text!(to_utc_string, |_, tv| Ok(utc_string(tv)));
 
 fn to_iso_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let tv = this_time(vm, this)?;

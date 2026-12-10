@@ -1,0 +1,10 @@
+[package]
+name = "gloria-tzif"
+description = "Time zone data for a host of the Gloria JS engine. It reads the TZif files of the operating system."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gloria-js = { path = "../gloria-js" }

@@ -1,9 +1,10 @@
 //! Temporal: dates and times for JavaScript.
 //!
 //! Limits of this implementation:
-//! - The only calendar is `iso8601`. Another calendar identifier gives a RangeError.
-//! - The time zones are `UTC` and the fixed offsets (`+01:00`). The engine has no time zone database.
-//!   A named time zone reports "not implemented". It never gives a wrong result.
+//! - The calendars are in `noniso.rs`. The Chinese and Dangi calendars have data for the years 1899 to 2100 and
+//!   1899 to 2050. A date outside of these years reports "not implemented".
+//! - The engine knows the time zones `UTC` and the fixed offsets (`+01:00`). The rules of a named time zone come
+//!   from the host (`clock.rs`). Without them a named time zone reports "not implemented". It never gives a wrong result.
 //! - `toLocaleString` gives the same text as `toString`.
 //!
 //! The records hold plain numbers. Totals of nanoseconds are `i128`, never `f64`.
@@ -15,11 +16,13 @@ macro_rules! fns {
     };
 }
 
+mod caldata;
 mod calendar;
 mod diff;
 mod duration;
 mod fields;
 mod instant;
+mod noniso;
 mod now;
 mod options;
 mod parse;
@@ -38,21 +41,22 @@ use crate::interp::{JsResult, Vm};
 use crate::value::*;
 
 use calendar::{IsoDate, Time};
+use noniso::Calendar;
 use timezone::TimeZone;
 
-/// The internal slots of a Temporal object. The calendar is always `iso8601`, thus it is not here.
+/// The internal slots of a Temporal object. A date is an ISO 8601 date. The calendar gives the fields of the date.
 #[derive(Clone, Copy)]
 pub enum TemporalData {
     /// Epoch nanoseconds.
     Instant(i128),
     /// Years, months, weeks, days, hours, minutes, seconds, milliseconds, microseconds, nanoseconds.
     Duration([f64; 10]),
-    Date(IsoDate),
+    Date(IsoDate, Calendar),
     Time(Time),
-    DateTime(IsoDate, Time),
-    YearMonth(IsoDate),
-    MonthDay(IsoDate),
-    Zoned(i128, TimeZone),
+    DateTime(IsoDate, Time, Calendar),
+    YearMonth(IsoDate, Calendar),
+    MonthDay(IsoDate, Calendar),
+    Zoned(i128, TimeZone, Calendar),
 }
 
 /// The result of a function that can give a RangeError. The text is the message.
@@ -61,6 +65,7 @@ type R<T> = Result<T, &'static str>;
 fn rg<T>(vm: &mut Vm, r: R<T>) -> JsResult<T> {
     match r {
         Ok(v) => Ok(v),
+        Err(noniso::NO_DATA) => vm.unsupported(noniso::NO_DATA),
         Err(m) => vm.range_err(m),
     }
 }
@@ -137,6 +142,30 @@ pub(crate) fn instant_from_epoch_ms(vm: &mut Vm, ms: f64) -> JsResult<Value> {
 /// ToTemporalDuration, for `Intl.DurationFormat`: the ten fields of a duration string or of a `Temporal.Duration`.
 pub(crate) fn duration_fields(vm: &mut Vm, item: Value) -> JsResult<[f64; 10]> {
     duration::to_duration(vm, item)
+}
+
+/// The UTC offset of the system time zone at a time value of `Date`, in milliseconds.
+pub(crate) fn system_offset_ms(vm: &mut Vm, t: f64) -> JsResult<f64> {
+    let tz = now::system_time_zone(vm)?;
+    Ok((tz.offset_ns(&vm.zones, t as i128 * 1_000_000) / 1_000_000) as f64)
+}
+
+/// The time value of a local time in the system time zone: the `UTC(t)` of ECMA-262. In a gap, the offset is
+/// the offset before the gap. In an overlap, the result is the first of the two instants.
+pub(crate) fn system_utc_ms(vm: &mut Vm, t: f64) -> JsResult<f64> {
+    let tz = now::system_time_zone(vm)?;
+    if !matches!(tz, TimeZone::Named(_)) {
+        return Ok(t - (tz.offset_ns(&vm.zones, 0) / 1_000_000) as f64);
+    }
+    // A local time this far from the limit cannot give a time value in the permitted range.
+    if !t.is_finite() || t.abs() > 8.64e15 + 2.0 * 86_400_000.0 {
+        return Ok(f64::NAN);
+    }
+    let (date, time) = calendar::datetime_from_epoch_ns(t.floor() as i128 * 1_000_000);
+    match tz.epoch_ns_for(&vm.zones, date, time, timezone::Disambiguation::Compatible) {
+        Ok(ns) => Ok(ns.div_euclid(1_000_000) as f64),
+        Err(_) => Ok(f64::NAN),
+    }
 }
 
 pub fn install(vm: &mut Vm) {
