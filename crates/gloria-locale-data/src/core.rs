@@ -96,6 +96,11 @@ fn words(text: &str) -> Vec<String> {
 
 /// The default numbering system of a locale. The locale can be any base name.
 pub fn numbering_system(locale: &str) -> String {
+    numbering(NUMBERING, locale)
+}
+
+/// The numbering system of a locale in a table of numbering systems.
+fn numbering(table: &'static [(&'static str, &'static str)], locale: &str) -> String {
     let (language, script, region) = split(locale);
     let mut names = vec![locale.to_string()];
     if let (Some(s), Some(r)) = (script, region) {
@@ -111,7 +116,7 @@ pub fn numbering_system(locale: &str) -> String {
     for name in names {
         let chain = chain(&name);
         if !chain.is_empty() {
-            return chain.iter().find_map(|l| find(NUMBERING, l)).unwrap_or("latn").to_string();
+            return chain.iter().find_map(|l| find(table, l)).unwrap_or("latn").to_string();
         }
     }
     "latn".to_string()
@@ -136,8 +141,14 @@ pub fn locale_info(locale: &str) -> LocaleInfo {
         day = day % 7 + 1;
     }
     days.sort();
+    // The default numbering system, then the native numbering system: a locale uses the two.
+    let mut numbering_systems = vec![numbering_system(locale)];
+    let native = numbering(NATIVE_NUMBERING, locale);
+    if !numbering_systems.contains(&native) {
+        numbering_systems.push(native);
+    }
     LocaleInfo {
-        numbering_systems: vec![numbering_system(locale)],
+        numbering_systems,
         calendars: words(by_region(CALENDARS)),
         collations: collations(locale),
         hour_cycles: words(hours),
@@ -193,7 +204,9 @@ mod tests {
         assert_eq!(us.hour_cycles[0], "h12");
         assert_eq!(locale_info("ar").right_to_left, Some(true));
         assert_eq!(locale_info("tlh").right_to_left, None);
-        assert_eq!(locale_info("ar-EG").numbering_systems[0], "arab");
+        assert_eq!(locale_info("ar-EG").numbering_systems, ["arab"]);
+        assert_eq!(locale_info("ar").numbering_systems, ["latn", "arab"]);
+        assert_eq!(locale_info("en").numbering_systems, ["latn"]);
         assert_eq!(locale_info("de").first_day, 1);
     }
 }
