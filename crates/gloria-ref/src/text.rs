@@ -70,6 +70,8 @@ pub struct CosmicText {
     widths: HashMap<(u32, u32), HashMap<String, f32>>,
     /// For each family name: true if the family has Han characters.
     han: HashMap<String, bool>,
+    /// The family for East Asian characters, if `from_files` found one.
+    cjk: Option<String>,
 }
 
 impl CosmicText {
@@ -82,6 +84,7 @@ impl CosmicText {
             ids: HashMap::new(),
             widths: HashMap::new(),
             han: HashMap::new(),
+            cjk: None,
         };
         // The generic families of cosmic-text are fonts that many systems do not have.
         let first = |text: &CosmicText, names: &[&str]| names.iter().find_map(|n| text.database_name(n));
@@ -99,6 +102,62 @@ impl CosmicText {
         }
         if let Some(name) = first(&text, &FANTASY) {
             text.fonts.db_mut().set_fantasy_family(name);
+        }
+        text
+    }
+
+    /// Loads only the given font files. The function does not read the fonts or the font configuration of the system.
+    ///
+    /// The generic families point to families of these files: `monospace` to the first monospaced family, `serif` to the
+    /// first family with "Serif", "Song", or "Ming" in its name, and the others to the first family of the first file.
+    /// East Asian characters use the first family that has Han characters. A file that is not a font is ignored.
+    pub fn from_files<P: AsRef<std::path::Path>>(files: &[P]) -> CosmicText {
+        let mut db = cosmic_text::fontdb::Database::new();
+        for file in files {
+            let _ = db.load_font_file(file);
+        }
+        let families: Vec<(String, bool)> = db
+            .faces()
+            .filter_map(|face| face.families.first().map(|(name, _)| (name.clone(), face.monospaced)))
+            .fold(Vec::new(), |mut list, item| {
+                if !list.iter().any(|(name, _)| *name == item.0) {
+                    list.push(item);
+                }
+                list
+            });
+        let default = families.first().map(|(name, _)| name.clone());
+        let serif = families
+            .iter()
+            .find(|(name, _)| ["Serif", "Song", "Ming"].iter().any(|part| name.contains(part)))
+            .map(|(name, _)| name.clone())
+            .or_else(|| default.clone());
+        let monospace = families.iter().find(|(_, mono)| *mono).map(|(name, _)| name.clone()).or_else(|| default.clone());
+        if let Some(name) = &default {
+            db.set_sans_serif_family(name.clone());
+            db.set_cursive_family(name.clone());
+            db.set_fantasy_family(name.clone());
+        }
+        if let Some(name) = serif {
+            db.set_serif_family(name);
+        }
+        if let Some(name) = monospace {
+            db.set_monospace_family(name);
+        }
+        let mut text = CosmicText {
+            fonts: FontSystem::new_with_locale_and_db("en-US".to_string(), db),
+            swash: SwashCache::new(),
+            selections: Vec::new(),
+            ids: HashMap::new(),
+            widths: HashMap::new(),
+            han: HashMap::new(),
+            cjk: None,
+        };
+        for (name, _) in &families {
+            let attrs = Attrs::new().family(Family::Name(name));
+            if text.family_has_han(name, &attrs) {
+                text.cjk = Some(name.clone());
+                break;
+            }
         }
         text
     }
@@ -128,9 +187,25 @@ impl CosmicText {
         has
     }
 
+    /// The weight of the face of the family that is nearest to the given weight.
+    /// cosmic-text goes to a different family if the selected family has no face near the weight. With this weight,
+    /// the text stays in the family: a device with one regular font then draws bold text in that font.
+    fn nearest_weight(&self, family: Family, weight: u16) -> u16 {
+        let db = self.fonts.db();
+        let name = db.family_name(&family);
+        db.faces()
+            .filter(|face| face.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+            .map(|face| face.weight.0)
+            .min_by_key(|w| w.abs_diff(weight))
+            .unwrap_or(weight)
+    }
+
     /// The family that draws East Asian characters when the selected family does not have them.
     /// The reference backend prefers the fonts for Simplified Chinese; it does not read the language of the element.
     fn cjk_family(&self, serif: bool) -> Option<String> {
+        if self.cjk.is_some() {
+            return self.cjk.clone();
+        }
         let names: &[&str] = if serif { &CJK_SERIF } else { &CJK_SANS };
         names.iter().chain(CJK_SANS.iter()).find_map(|n| self.database_name(n))
     }
@@ -169,7 +244,8 @@ impl CosmicText {
         if text.is_empty() || size.is_nan() || size <= 0.0 {
             return (Vec::new(), 0.0);
         }
-        let selection = Selection { family: selection.family.clone(), weight: selection.weight, italic: selection.italic };
+        let weight = self.nearest_weight(selection.family.as_family(), selection.weight);
+        let selection = Selection { family: selection.family.clone(), weight, italic: selection.italic };
         let attrs = selection.attrs();
         let mut list = AttrsList::new(&attrs);
         // The fallback of cosmic-text selects a font for each character and prefers an exact weight. Thus bold Chinese
@@ -181,7 +257,8 @@ impl CosmicText {
             family => self.cjk_family(matches!(family, FamilyOwned::Serif)),
         };
         if let Some(cjk) = &cjk {
-            let cjk_attrs = attrs.clone().family(Family::Name(cjk));
+            let cjk_weight = self.nearest_weight(Family::Name(cjk), selection.weight);
+            let cjk_attrs = attrs.clone().family(Family::Name(cjk)).weight(Weight(cjk_weight));
             let mut start = None;
             for (i, c) in text.char_indices() {
                 match (is_east_asian(c), start) {

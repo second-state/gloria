@@ -2,7 +2,8 @@
 
 use gloria_js::locale_data::LocaleInfo;
 
-#[path = "tables/core.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/core.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/core.rs")]
 mod tables;
 
 pub use tables::LOCALES;

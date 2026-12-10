@@ -9,7 +9,15 @@ publish.workspace = true
 [dependencies]
 gloria = { path = "../gloria" }
 # The data that the engine of a page gets from the host: the CLDR tables and the time zone files of the system.
-gloria-locale-data = { path = "../gloria-locale-data" }
+gloria-locale-data = { path = "../gloria-locale-data", default-features = false }
 gloria-tzif = { path = "../gloria-tzif" }
-cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+
+[features]
+default = ["fontconfig", "all-locales"]
+# Lets cosmic-text read the font configuration of the system. A device without fontconfig disables this
+# and loads its fonts with `CosmicText::from_files`.
+fontconfig = ["cosmic-text/fontconfig"]
+# The locale data of all locales. Without this feature the engine of a page gets English and Chinese only.
+all-locales = ["gloria-locale-data/all-locales"]

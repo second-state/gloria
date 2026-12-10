@@ -2,7 +2,8 @@
 
 use gloria_js::locale_data::*;
 
-#[path = "tables/relative.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/relative.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/relative.rs")]
 mod tables;
 
 use tables::RELATIVE_TIME;

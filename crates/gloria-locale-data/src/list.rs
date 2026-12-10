@@ -2,7 +2,8 @@
 
 use gloria_js::locale_data::*;
 
-#[path = "tables/list.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/list.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/list.rs")]
 mod tables;
 
 use tables::LIST_PATTERNS;

@@ -17,9 +17,11 @@ use gloria_js::locale_data::{DateTimeData, TimeZoneFormats, ZoneNameKind};
 
 use crate::core::chain;
 
-#[path = "tables/dates.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/dates.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/dates.rs")]
 mod dates;
-#[path = "tables/zones.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/zones.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/zones.rs")]
 mod zones;
 
 type Rows = &'static [(&'static str, &'static [(&'static str, &'static str)])];

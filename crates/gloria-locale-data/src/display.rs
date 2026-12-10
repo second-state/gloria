@@ -6,7 +6,8 @@
 
 use gloria_js::locale_data::*;
 
-#[path = "tables/display.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/display.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/display.rs")]
 mod tables;
 
 use tables::{NAMES, PATTERNS};

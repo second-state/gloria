@@ -12,7 +12,7 @@ use gloria_ref::{render_page, run_script, save_png, settle, CosmicText, FileNetw
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref PAGE.html [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS]";
+const USAGE: &str = "usage: gloria-ref PAGE.html [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
@@ -21,6 +21,7 @@ fn main() -> ExitCode {
     let (mut width, mut height, mut scale) = (480.0f32, 800.0f32, 1.0f32);
     // `--log` prints the console log of the page after the steps.
     let (mut dump, mut full, mut log) = (false, false, false);
+    let mut fonts: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = |name: &str| -> Option<f32> {
@@ -46,6 +47,8 @@ fn main() -> ExitCode {
             "--out" => out = args.next(),
             "--do" => steps = args.next(),
             "--log" => log = true,
+            // With `--font`, the command loads only these font files and not the fonts of the system.
+            "--font" => fonts.extend(args.next()),
             "--dump" => dump = true,
             "--full" => full = true,
             _ if arg.starts_with("--") => {
@@ -70,7 +73,7 @@ fn main() -> ExitCode {
 
     // The clock moves only with the `wait` step, so that two runs give the same pictures.
     let clock = ManualClock::new();
-    let text = SharedText::new(CosmicText::new());
+    let text = SharedText::new(if fonts.is_empty() { CosmicText::new() } else { CosmicText::from_files(&fonts) });
     let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(clock.clone()));
     let mut page = Page::new(hosts, Viewport { width, height, device_pixel_ratio: scale });
     page.set_engine_setup(gloria_ref::engine_setup());

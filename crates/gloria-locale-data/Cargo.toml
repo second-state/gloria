@@ -8,3 +8,9 @@ publish.workspace = true
 
 [dependencies]
 gloria-js = { path = "../gloria-js" }
+
+[features]
+# All locales of `scripts/locale_data/common.py` (5.5 MB of source text). Without this feature the crate has only
+# English and Chinese (0.5 MB), for a device.
+default = ["all-locales"]
+all-locales = []

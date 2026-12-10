@@ -4,7 +4,8 @@ use gloria_js::locale_data::*;
 
 use crate::core::chain;
 
-#[path = "tables/plural.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/plural.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/plural.rs")]
 mod tables;
 
 use tables::PLURALS;

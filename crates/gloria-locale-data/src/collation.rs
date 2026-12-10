@@ -6,7 +6,8 @@
 
 use gloria_js::locale_data::*;
 
-#[path = "tables/collation.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/collation.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/collation.rs")]
 mod tables;
 
 use tables::COLLATIONS;

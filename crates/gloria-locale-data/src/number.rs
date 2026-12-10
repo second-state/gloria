@@ -8,7 +8,8 @@ use gloria_js::locale_data::*;
 
 use crate::core::{self, chain};
 
-#[path = "tables/number.rs"]
+#[cfg_attr(feature = "all-locales", path = "tables/number.rs")]
+#[cfg_attr(not(feature = "all-locales"), path = "tables_en_zh/number.rs")]
 #[allow(clippy::type_complexity)]
 mod tables;
 
