@@ -1,5 +1,6 @@
 //! Built-in library. Each built-in function is a Rust function: `fn(&mut Vm, this, args) -> JsResult<Value>`.
 
+mod annexb;
 mod array;
 pub(crate) mod bigint;
 pub(crate) mod arraybuffer;
@@ -1326,6 +1327,7 @@ pub fn install(vm: &mut Vm) {
     array::install(vm);
     promise::install(vm);
     string::install(vm);
+    annexb::install(vm);
     number::install(vm);
     bigint::install(vm);
     collections::install(vm);
