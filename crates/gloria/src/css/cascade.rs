@@ -7,7 +7,8 @@ use super::values::Ctx;
 use crate::animate::{Animator, KeyframeSource};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
-use selectors::parser::Selector;
+use selectors::parser::{AncestorHashes, Combinator, Component, Selector};
+use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -17,12 +18,18 @@ pub enum Origin {
     Author,
 }
 
-struct ActiveRule<'a> {
-    selector: &'a Selector<Impl>,
+/// One selector of an active rule, with the data of the rule.
+struct Rule {
+    selector: Selector<Impl>,
+    /// The hashes of the ancestors that the selector needs.
+    hashes: AncestorHashes,
+    /// The style slot of the pseudo-element of the selector.
+    pseudo: Option<Pseudo>,
     specificity: u32,
+    /// The number of the rule in cascade order. All selectors of one rule have the same number.
     order: u32,
     origin: Origin,
-    declarations: &'a Rc<Vec<Declaration>>,
+    declarations: Rc<Vec<Declaration>>,
 }
 
 /// The style sheets of a page, in cascade order.
@@ -52,59 +59,158 @@ impl Stylist {
         self.sheets.push((origin, sheet));
     }
 
-    fn active_rules(&self) -> Vec<ActiveRule<'_>> {
-        let mut out = Vec::new();
-        let mut order = 0;
-        for (origin, sheet) in &self.sheets {
-            for rule in &sheet.rules {
-                order += 1;
-                if !rule.media.iter().all(|m| m.matches(&self.device)) {
-                    continue;
-                }
-                for selector in rule.selectors.slice() {
-                    out.push(ActiveRule {
-                        selector,
-                        specificity: selector.specificity(),
-                        order,
-                        origin: *origin,
-                        declarations: &rule.declarations,
-                    });
-                }
-            }
-        }
-        out
+    /// The rule set of the style sheets for the device.
+    pub(crate) fn rule_set(&self) -> RuleSet {
+        RuleSet::new(&self.sheets, self.device)
     }
 
     /// Computes the style of each element of the document and puts it into the style slot.
     pub fn style_document(&self, dom: &mut Dom) {
-        self.style_document_animated(dom, None);
+        self.rule_set().style_document(dom, None);
     }
+}
 
+/// The name of a class, of an id, or of an element as the key of an index. The key has no upper case letters:
+/// a document in quirks mode compares classes and ids without case, and an HTML element compares its name without case.
+/// Thus the index can give a selector that does not match, and it does not lose a selector that matches.
+fn index_key(name: &str) -> Cow<'_, str> {
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// The selectors of the active rules of a set of style sheets, with an index.
+///
+/// The index has each selector in one list. The list comes from the compound selector that matches the element
+/// itself (the rightmost one): the list of its id, or else of its first class, or else of its element name, or else
+/// the list `other`. An element can match only the selectors in the lists of its id, of its classes, and of its
+/// name, and the selectors in `other`.
+pub(crate) struct RuleSet {
+    rules: Vec<Rule>,
+    ids: HashMap<String, Vec<u32>>,
+    classes: HashMap<String, Vec<u32>>,
+    names: HashMap<String, Vec<u32>>,
+    other: Vec<u32>,
+    /// True for each pseudo-element that a selector has.
+    has_pseudo: [bool; Pseudo::COUNT],
     /// The `@keyframes` rules whose media queries match. The last rule with a name wins.
-    fn active_keyframes(&self) -> HashMap<&str, &Keyframes> {
-        let mut out = HashMap::new();
-        for (_, sheet) in &self.sheets {
+    keyframes: HashMap<String, Rc<Keyframes>>,
+    device: Device,
+}
+
+impl RuleSet {
+    pub(crate) fn new(sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> RuleSet {
+        let mut set = RuleSet {
+            rules: Vec::new(),
+            ids: HashMap::new(),
+            classes: HashMap::new(),
+            names: HashMap::new(),
+            other: Vec::new(),
+            has_pseudo: [false; Pseudo::COUNT],
+            keyframes: HashMap::new(),
+            device,
+        };
+        let mut order = 0;
+        for (origin, sheet) in sheets {
+            for rule in &sheet.rules {
+                order += 1;
+                if !rule.media.iter().all(|m| m.matches(&device)) {
+                    continue;
+                }
+                for selector in rule.selectors.slice() {
+                    let pseudo = match selector.pseudo_element() {
+                        None => None,
+                        Some(p) => match super::select::pseudo_slot(*p) {
+                            Some(slot) => Some(slot),
+                            // A pseudo-element without a style slot: the selector matches nothing.
+                            None => continue,
+                        },
+                    };
+                    if let Some(slot) = pseudo {
+                        set.has_pseudo[slot as usize] = true;
+                    }
+                    let index = set.rules.len() as u32;
+                    set.bucket(selector).push(index);
+                    set.rules.push(Rule {
+                        selector: selector.clone(),
+                        hashes: super::select::ancestor_hashes(selector),
+                        pseudo,
+                        specificity: selector.specificity(),
+                        order,
+                        origin: *origin,
+                        declarations: rule.declarations.clone(),
+                    });
+                }
+            }
             for k in &sheet.keyframes {
-                if k.media.iter().all(|m| m.matches(&self.device)) {
-                    out.insert(k.name.as_str(), &**k);
+                if k.media.iter().all(|m| m.matches(&device)) {
+                    set.keyframes.insert(k.name.clone(), k.clone());
                 }
             }
         }
-        out
+        set
     }
 
-    /// Computes the style of each element, as `style_document` does. For an element with a transition or an
-    /// animation, `animator` gets the style of the cascade and gives the style with the effects: that style goes
+    /// The list of the index for a selector.
+    fn bucket(&mut self, selector: &Selector<Impl>) -> &mut Vec<u32> {
+        let mut iter = selector.iter();
+        let (mut id, mut class, mut name) = (None, None, None);
+        loop {
+            for component in &mut iter {
+                match component {
+                    Component::ID(i) => id = id.or(Some(i)),
+                    Component::Class(c) => class = class.or(Some(c)),
+                    Component::LocalName(n) => name = name.or(Some(&n.lower_name)),
+                    _ => {}
+                }
+            }
+            // The compound selector of a pseudo-element is at the right of the compound selector of its element.
+            if id.is_some() || class.is_some() || name.is_some() || iter.next_sequence() != Some(Combinator::PseudoElement) {
+                break;
+            }
+        }
+        let key = |i: &super::select::Ident| index_key(&i.0).into_owned();
+        match (id, class, name) {
+            (Some(i), _, _) => self.ids.entry(key(i)).or_default(),
+            (None, Some(c), _) => self.classes.entry(key(c)).or_default(),
+            (None, None, Some(n)) => self.names.entry(key(n)).or_default(),
+            (None, None, None) => &mut self.other,
+        }
+    }
+
+    /// Puts the numbers of the selectors that can match an element into `out`, in cascade order.
+    fn candidates(&self, dom: &Dom, node: NodeId, out: &mut Vec<u32>) {
+        out.clear();
+        let Some(e) = dom.element(node) else { return };
+        if let Some(list) = e.id().and_then(|id| self.ids.get(&*index_key(id))) {
+            out.extend_from_slice(list);
+        }
+        for c in e.classes() {
+            if let Some(list) = self.classes.get(&*index_key(c)) {
+                out.extend_from_slice(list);
+            }
+        }
+        if let Some(list) = self.names.get(&*index_key(&e.name.local)) {
+            out.extend_from_slice(list);
+        }
+        out.extend_from_slice(&self.other);
+        // The same class two times gives a list two times.
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    /// Computes the style of each element, as `Stylist::style_document` does. For an element with a transition or
+    /// an animation, `animator` gets the style of the cascade and gives the style with the effects: that style goes
     /// into the style slot, and the children inherit from it.
-    pub(crate) fn style_document_animated(&self, dom: &mut Dom, mut animator: Option<&mut Animator>) {
-        let rules = self.active_rules();
+    pub(crate) fn style_document(&self, dom: &mut Dom, mut animator: Option<&mut Animator>) {
         if let Some(a) = animator.as_deref_mut() {
             a.begin_pass();
         }
         let mut cx = Cx {
             animator,
-            keyframes: self.active_keyframes(),
-            rules,
+            rules: self,
             matcher: Matcher::new(),
             ctx: Ctx {
                 em: 16.0,
@@ -114,13 +220,8 @@ impl Stylist {
             },
             initial: ComputedStyle::initial(),
             quirks: dom.quirks_mode() == QuirksMode::Quirks,
-            has_pseudo: [false; Pseudo::COUNT],
+            scratch: Vec::new(),
         };
-        for rule in &cx.rules {
-            if let Some(slot) = rule.selector.pseudo_element().and_then(|p| super::select::pseudo_slot(*p)) {
-                cx.has_pseudo[slot as usize] = true;
-            }
-        }
         let Some(root) = dom.root_element() else {
             return;
         };
@@ -135,17 +236,16 @@ impl Stylist {
 struct Cx<'a> {
     /// The transitions and the animations of the document, if the caller has them.
     animator: Option<&'a mut Animator>,
-    keyframes: HashMap<&'a str, &'a Keyframes>,
-    rules: Vec<ActiveRule<'a>>,
+    rules: &'a RuleSet,
     matcher: Matcher,
     ctx: Ctx,
     initial: ComputedStyle,
     quirks: bool,
-    /// True for each pseudo-element that a selector of an active rule has.
-    has_pseudo: [bool; Pseudo::COUNT],
+    /// The list of `RuleSet::candidates`. The context keeps it, so that each element does not allocate it.
+    scratch: Vec<u32>,
 }
 
-impl Cx<'_> {
+impl<'a> Cx<'a> {
     fn style_element(
         &mut self,
         dom: &mut Dom,
@@ -191,7 +291,7 @@ impl Cx<'_> {
             Pseudo::Scrollbar,
         ] {
             // Each pseudo-element has a style only on the boxes that use it.
-            let wanted = self.has_pseudo[pseudo as usize]
+            let wanted = self.rules.has_pseudo[pseudo as usize]
                 && match pseudo {
                     Pseudo::Before | Pseudo::After => style.display != Display::None,
                     Pseudo::Marker => style.display == Display::ListItem,
@@ -241,17 +341,24 @@ impl Cx<'_> {
             .children(node)
             .filter(|c| dom.kind(*c) == NodeKind::Element)
             .collect();
+        self.matcher.enter(dom, node);
         for c in children {
             self.style_element(dom, c, &style, Some(style.display));
         }
+        self.matcher.leave(dom, node);
     }
 
     /// The declarations that apply to the element (or to its pseudo-element), in cascade order.
-    fn collect(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>) -> Vec<Declaration> {
+    /// A declaration of a rule is a reference: the function does not copy it.
+    fn collect(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>) -> Vec<Cow<'a, Declaration>> {
         // The key is (level, specificity, order).
-        let mut matched: Vec<((u8, u32, u32), Declaration)> = Vec::new();
-        for rule in &self.rules {
-            if !self.matcher.matches(rule.selector, dom, node, pseudo) {
+        let mut matched: Vec<((u8, u32, u32), Cow<'a, Declaration>)> = Vec::new();
+        let rules: &'a RuleSet = self.rules;
+        let mut candidates = std::mem::take(&mut self.scratch);
+        rules.candidates(dom, node, &mut candidates);
+        for &i in &candidates {
+            let rule = &rules.rules[i as usize];
+            if rule.pseudo != pseudo || !self.matcher.matches_fast(&rule.selector, &rule.hashes, dom, node, pseudo) {
                 continue;
             }
             for d in rule.declarations.iter() {
@@ -261,17 +368,18 @@ impl Cx<'_> {
                     (Origin::Author, false) => AUTHOR,
                     (Origin::Author, true) => AUTHOR_IMPORTANT,
                 };
-                matched.push(((level, rule.specificity, rule.order), d.clone()));
+                matched.push(((level, rule.specificity, rule.order), Cow::Borrowed(d)));
             }
         }
+        self.scratch = candidates;
         if pseudo.is_none() {
             for d in presentational_hints(dom, node) {
-                matched.push(((HINT, 0, 0), d));
+                matched.push(((HINT, 0, 0), Cow::Owned(d)));
             }
             if let Some(text) = dom.attr(node, "style") {
                 for d in parse_style_attribute(text, self.quirks) {
                     let level = if d.important { ATTR_IMPORTANT } else { ATTR };
-                    matched.push(((level, 0, 0), d));
+                    matched.push(((level, 0, 0), Cow::Owned(d)));
                 }
             }
         }
@@ -281,7 +389,7 @@ impl Cx<'_> {
 
     fn compute(
         &self,
-        decls: &[Declaration],
+        decls: &[Cow<Declaration>],
         parent: &ComputedStyle,
         is_root: bool,
     ) -> ComputedStyle {
@@ -334,23 +442,23 @@ impl Cx<'_> {
 
     /// Applies the declarations that are not custom properties to a style, in order. `style` has its custom
     /// properties. Returns the longhands that the declarations set.
-    fn apply_declarations(&self, style: &mut ComputedStyle, decls: &[Declaration], parent: &ComputedStyle, is_root: bool) -> Vec<Prop> {
+    fn apply_declarations<D: Borrow<Declaration>>(&self, style: &mut ComputedStyle, decls: &[D], parent: &ComputedStyle, is_root: bool) -> Vec<Prop> {
         // Step 2: the declarations with `var()` become longhands.
-        let mut longhands: Vec<(Prop, PValue)> = Vec::new();
+        let mut longhands: Vec<(Prop, Cow<PValue>)> = Vec::new();
         for d in decls {
-            match &d.decl {
-                Decl::Longhand(p, v) => longhands.push((*p, v.clone())),
+            match &d.borrow().decl {
+                Decl::Longhand(p, v) => longhands.push((*p, Cow::Borrowed(v))),
                 Decl::WithVar(name, text) => {
                     let mut out = Vec::new();
                     let ok = substitute(text, &|n| style.custom.get(n).cloned())
                         .is_some_and(|t| parse_property_text(name, &t, &mut out).is_ok());
                     if ok {
-                        longhands.extend(out);
+                        longhands.extend(out.into_iter().map(|(p, v)| (p, Cow::Owned(v))));
                     } else {
                         // The declaration is not valid at computed-value time: the properties behave as `unset`.
                         let props = super::properties::shorthand(name)
                             .unwrap_or_else(|| Prop::from_name(name).into_iter().collect());
-                        longhands.extend(props.into_iter().map(|p| (p, PValue::Unset)));
+                        longhands.extend(props.into_iter().map(|p| (p, Cow::Owned(PValue::Unset))));
                     }
                 }
                 Decl::Custom(..) => {}
@@ -364,7 +472,7 @@ impl Cx<'_> {
             ctx.rem = self.initial.font_size;
         }
         for (p, v) in &longhands {
-            match (p, v) {
+            match (p, &**v) {
                 (Prop::FontSize, PValue::Value(sv)) => {
                     style.font_size = font_size(sv, parent.font_size, &ctx)
                 }
@@ -427,7 +535,7 @@ impl Cx<'_> {
 
 impl KeyframeSource for Cx<'_> {
     fn keyframes(&self, name: &str) -> Option<&Keyframes> {
-        self.keyframes.get(name).copied()
+        self.rules.keyframes.get(name).map(|k| &**k)
     }
 
     fn keyframe_style(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> (ComputedStyle, Vec<Prop>) {

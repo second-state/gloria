@@ -1027,8 +1027,16 @@ pub struct ComputedStyle {
 }
 
 impl ComputedStyle {
-    /// The initial value of each property.
+    /// The initial value of each property. The lists of the result are shared with each other result on the
+    /// thread: the function allocates nothing after the first call.
     pub fn initial() -> ComputedStyle {
+        thread_local! {
+            static INITIAL: ComputedStyle = ComputedStyle::new_initial();
+        }
+        INITIAL.with(ComputedStyle::clone)
+    }
+
+    fn new_initial() -> ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
             was_inline: false,

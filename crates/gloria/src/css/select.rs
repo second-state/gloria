@@ -10,7 +10,7 @@ use selectors::context::{
     MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
 };
 use selectors::matching::ElementSelectorFlags;
-use selectors::parser::{ParseRelative, SelectorParseErrorKind};
+use selectors::parser::{AncestorHashes, ParseRelative, SelectorParseErrorKind};
 use selectors::{OpaqueElement, SelectorImpl, SelectorList};
 use std::fmt;
 
@@ -412,7 +412,12 @@ impl<'a> selectors::Element for El<'a> {
     }
     fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {}
     fn is_link(&self) -> bool {
-        self.name_is(&["a", "area", "link"]) && self.dom.has_attr(self.id, "href")
+        // The matching code asks this question for each element on the way to an ancestor: the answer must be fast.
+        self.dom.element(self.id).is_some_and(|e| {
+            e.name.ns == html5ever::ns!(html)
+                && matches!(e.name.local, html5ever::local_name!("a") | html5ever::local_name!("area") | html5ever::local_name!("link"))
+                && e.attr("href").is_some()
+        })
     }
     fn is_html_slot_element(&self) -> bool {
         false
@@ -471,6 +476,16 @@ pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
 /// The state that one matching run keeps.
 pub struct Matcher {
     caches: SelectorCaches,
+    /// The names, the ids, and the classes of the ancestors of the element that the cascade matches now.
+    /// `matches_fast` uses it to reject a selector that needs an ancestor that the element does not have.
+    ancestors: BloomFilter,
+    /// The number of ancestors in the filter.
+    depth: usize,
+}
+
+/// The hashes of the ancestors that a selector needs (`Matcher::matches_fast`).
+pub(crate) fn ancestor_hashes(selector: &selectors::parser::Selector<Impl>) -> AncestorHashes {
+    AncestorHashes::new(selector, selectors::context::QuirksMode::NoQuirks)
 }
 
 impl Default for Matcher {
@@ -483,7 +498,46 @@ impl Matcher {
     pub fn new() -> Matcher {
         Matcher {
             caches: SelectorCaches::default(),
+            ancestors: BloomFilter::new(),
+            depth: 0,
         }
+    }
+
+    /// Calls `f` with each hash of an element that a selector can ask an ancestor for.
+    fn element_hashes(dom: &Dom, node: NodeId, f: &mut dyn FnMut(u32)) {
+        let Some(e) = dom.element(node) else { return };
+        f(e.name.local.precomputed_hash());
+        f(e.name.ns.precomputed_hash());
+        for name in e.id().into_iter().chain(e.classes().iter().map(String::as_str)) {
+            f(LocalName::from(name).precomputed_hash());
+        }
+    }
+
+    /// Tells the matcher that the cascade goes to the children of an element.
+    pub(crate) fn enter(&mut self, dom: &Dom, node: NodeId) {
+        Self::element_hashes(dom, node, &mut |h| self.ancestors.insert_hash(h));
+        self.depth += 1;
+    }
+
+    /// Tells the matcher that the cascade leaves the children of an element. The element did not change after `enter`.
+    pub(crate) fn leave(&mut self, dom: &Dom, node: NodeId) {
+        Self::element_hashes(dom, node, &mut |h| self.ancestors.remove_hash(h));
+        self.depth -= 1;
+    }
+
+    /// The same as `matches`, for the cascade: `enter` and `leave` gave the matcher the ancestors of `node`, and
+    /// `hashes` comes from `ancestor_hashes`. In quirks mode the function does not use the hashes, because
+    /// classes and ids match without case.
+    pub(crate) fn matches_fast(
+        &mut self,
+        selector: &selectors::parser::Selector<Impl>,
+        hashes: &AncestorHashes,
+        dom: &Dom,
+        node: NodeId,
+        pseudo: Option<Pseudo>,
+    ) -> bool {
+        let hashes = (dom.quirks_mode() != QuirksMode::Quirks).then_some(hashes);
+        self.matches_with(selector, hashes, dom, node, pseudo)
     }
 
     /// True if the selector matches the element. A selector with a pseudo-element matches only when `pseudo`
@@ -491,6 +545,17 @@ impl Matcher {
     pub fn matches(
         &mut self,
         selector: &selectors::parser::Selector<Impl>,
+        dom: &Dom,
+        node: NodeId,
+        pseudo: Option<Pseudo>,
+    ) -> bool {
+        self.matches_with(selector, None, dom, node, pseudo)
+    }
+
+    fn matches_with(
+        &mut self,
+        selector: &selectors::parser::Selector<Impl>,
+        hashes: Option<&AncestorHashes>,
         dom: &Dom,
         node: NodeId,
         pseudo: Option<Pseudo>,
@@ -517,7 +582,7 @@ impl Matcher {
         };
         let mut context = MatchingContext::new(
             mode,
-            None,
+            hashes.map(|_| &self.ancestors),
             &mut self.caches,
             quirks,
             NeedsSelectorFlags::No,
@@ -526,7 +591,7 @@ impl Matcher {
         selectors::matching::matches_selector(
             selector,
             0,
-            None,
+            hashes,
             &El { dom, id: node },
             &mut context,
         )

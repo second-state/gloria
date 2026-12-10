@@ -760,7 +760,7 @@ impl Core {
             }
             // The cascade gives each element with a transition or an animation to the animator.
             self.animator.sync(self.hosts.clock.now());
-            stylist.style_document_animated(dom, Some(&mut self.animator));
+            stylist.rule_set().style_document(dom, Some(&mut self.animator));
             // The background images of the computed styles.
             let mut wanted = Vec::new();
             for n in dom.descendants(dom.document()) {
