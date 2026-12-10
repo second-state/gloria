@@ -1,6 +1,7 @@
 //! Old built-ins that web pages still use, and newer additions to `Error`:
 //! `Object.prototype.__defineGetter__`, `__defineSetter__`, `__lookupGetter__`, `__lookupSetter__` (Annex B),
 //! `Error.isError`, and the `stack` accessor of `Error.prototype`.
+//! Also from Annex B: the HTML methods of `String.prototype`, `trimLeft`, `trimRight`, `escape`, and `unescape`.
 //!
 //! Known debt: the engine records no stack trace. The `stack` getter gives an empty string for each error object.
 
@@ -89,6 +90,132 @@ fn error_stack_set(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> 
         vm.put(this, key, args[0], true)?;
     }
     Ok(Value::UNDEFINED)
+}
+
+/// The HTML methods of `String.prototype` (Annex B.2.2): the name, the tag, and the attribute.
+const HTML_METHODS: [(&str, &str, &str); 13] = [
+    ("anchor", "a", "name"),
+    ("big", "big", ""),
+    ("blink", "blink", ""),
+    ("bold", "b", ""),
+    ("fixed", "tt", ""),
+    ("fontcolor", "font", "color"),
+    ("fontsize", "font", "size"),
+    ("italics", "i", ""),
+    ("link", "a", "href"),
+    ("small", "small", ""),
+    ("strike", "strike", ""),
+    ("sub", "sub", ""),
+    ("sup", "sup", ""),
+];
+
+/// CreateHTML for the method with the index `N` in `HTML_METHODS`.
+fn create_html<const N: usize>(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let (name, tag, attr) = HTML_METHODS[N];
+    if this.is_nullish() {
+        return vm.type_err(&format!("String.prototype.{name} called on null or undefined"));
+    }
+    let s = vm.to_u16(this)?;
+    let mut out: Vec<u16> = format!("<{tag}").encode_utf16().collect();
+    if !attr.is_empty() {
+        let v = vm.to_u16(arg(args, 0))?;
+        out.extend(format!(" {attr}=\"").encode_utf16());
+        for c in v.iter() {
+            if *c == b'"' as u16 {
+                out.extend("&quot;".encode_utf16());
+            } else {
+                out.push(*c);
+            }
+        }
+        out.push(b'"' as u16);
+    }
+    out.push(b'>' as u16);
+    out.extend_from_slice(&s);
+    out.extend(format!("</{tag}>").encode_utf16());
+    Ok(vm.heap.str_from_u16(&out))
+}
+
+/// `escape` (Annex B.2.1.1).
+fn global_escape(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let s = vm.to_u16(arg(args, 0))?;
+    let mut out = String::new();
+    for &c in s.iter() {
+        match c {
+            c if c < 128 && ((c as u8).is_ascii_alphanumeric() || b"@*_+-./".contains(&(c as u8))) => out.push(c as u8 as char),
+            c if c < 256 => out.push_str(&format!("%{c:02X}")),
+            c => out.push_str(&format!("%u{c:04X}")),
+        }
+    }
+    Ok(vm.str(&out))
+}
+
+/// `unescape` (Annex B.2.1.2).
+fn global_unescape(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let s = vm.to_u16(arg(args, 0))?;
+    let hex = |digits: &[u16]| -> Option<u16> {
+        let mut n = 0u32;
+        for d in digits {
+            n = n * 16 + char::from_u32(*d as u32)?.to_digit(16)?;
+        }
+        Some(n as u16)
+    };
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == b'%' as u16 {
+            if i + 6 <= s.len() && s[i + 1] == b'u' as u16 {
+                if let Some(c) = hex(&s[i + 2..i + 6]) {
+                    out.push(c);
+                    i += 6;
+                    continue;
+                }
+            }
+            if i + 3 <= s.len() {
+                if let Some(c) = hex(&s[i + 1..i + 3]) {
+                    out.push(c);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(s[i]);
+        i += 1;
+    }
+    Ok(vm.heap.str_from_u16(&out))
+}
+
+/// The Annex B additions to `String.prototype` and the global object. Call it after `String` is installed.
+pub fn install_strings(vm: &mut Vm) {
+    let proto = vm.realm.string_proto;
+    let funcs: [NativeFn; 13] = [
+        create_html::<0>,
+        create_html::<1>,
+        create_html::<2>,
+        create_html::<3>,
+        create_html::<4>,
+        create_html::<5>,
+        create_html::<6>,
+        create_html::<7>,
+        create_html::<8>,
+        create_html::<9>,
+        create_html::<10>,
+        create_html::<11>,
+        create_html::<12>,
+    ];
+    for (i, f) in funcs.into_iter().enumerate() {
+        let (name, _, attr) = HTML_METHODS[i];
+        vm.method(proto, name, if attr.is_empty() { 0 } else { 1 }, f);
+    }
+    // `trimLeft` and `trimRight` are the same function objects as `trimStart` and `trimEnd`.
+    for (old, new) in [("trimLeft", "trimStart"), ("trimRight", "trimEnd")] {
+        let k = vm.key(new);
+        if let Some(Prop::Data { value, .. }) = vm.get_own_prop(proto, k) {
+            vm.data(proto, old, value, WC);
+        }
+    }
+    let g = vm.realm.global;
+    vm.method(g, "escape", 1, global_escape);
+    vm.method(g, "unescape", 1, global_unescape);
 }
 
 /// `error` is the `Error` constructor.

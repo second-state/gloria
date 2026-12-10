@@ -1365,6 +1365,7 @@ pub fn install(vm: &mut Vm) {
     array::install(vm);
     promise::install(vm);
     string::install(vm);
+    legacy::install_strings(vm);
     number::install(vm);
     bigint::install(vm);
     collections::install(vm);

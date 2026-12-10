@@ -56,7 +56,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics.
 - In work on branches (one agent each): Temporal; `using` declarations.
-- Not started: `$262.createRealm`, ShadowRealm, `import.defer`, `import.source`, `$262.agent`.
+- Not started: `import.defer`, `import.source`, `$262.agent`.
+- More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.
 - `Array.fromAsync` is JavaScript source that the engine evaluates at start. `String.prototype.normalize` is not done:
   it needs the Unicode normalization tables.
 - The host loads module source with `Engine::set_module_loader`. The load is synchronous.
