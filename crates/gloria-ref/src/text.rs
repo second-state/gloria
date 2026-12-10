@@ -1,0 +1,344 @@
+//! The Text interface on cosmic-text, and the function that draws one run of text.
+
+use std::collections::HashMap;
+
+use cosmic_text::fontdb;
+use cosmic_text::{
+    Attrs, AttrsList, BufferLine, CacheKey, CacheKeyFlags, Command, Ellipsize, Family, FamilyOwned, FontSystem,
+    Hinting, LayoutGlyph, LineEnding, Shaping, Style, SwashCache, SwashContent, SwashImage, Weight, Wrap,
+};
+use gloria::geom::{Color, Point};
+use gloria::host::{FontId, FontMetrics, FontQuery, TextHost};
+use tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, Transform};
+
+/// The families that are the user interface font of an operating system. The first one that the database has is used.
+const SYSTEM_UI: [&str; 5] = [".AppleSystemUIFont", "System Font", ".SF NS", "Segoe UI", "Cantarell"];
+
+/// The families for each generic name, in order of preference. The first one that the database has is used.
+const SERIF: [&str; 6] = ["Times New Roman", "Times", "Georgia", "DejaVu Serif", "Noto Serif", "Liberation Serif"];
+const SANS_SERIF: [&str; 6] = ["Helvetica", "Arial", "DejaVu Sans", "Noto Sans", "Liberation Sans", "Open Sans"];
+const MONOSPACE: [&str; 6] = ["Menlo", "Monaco", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Courier New"];
+const CURSIVE: [&str; 3] = ["Apple Chancery", "Snell Roundhand", "Comic Sans MS"];
+const FANTASY: [&str; 2] = ["Papyrus", "Impact"];
+
+/// One font selection after the family is resolved.
+struct Selection {
+    family: FamilyOwned,
+    weight: u16,
+    italic: bool,
+}
+
+impl Selection {
+    fn attrs(&self) -> Attrs<'_> {
+        Attrs::new()
+            .family(self.family.as_family())
+            .weight(Weight(self.weight))
+            .style(if self.italic { Style::Italic } else { Style::Normal })
+            // Hinting moves the outlines to the pixel grid. Then the glyphs do not agree with the advances of layout.
+            .cache_key_flags(CacheKeyFlags::DISABLE_HINTING)
+    }
+}
+
+/// One run of text to draw. All lengths are CSS pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct TextRun<'a> {
+    /// The left end of the baseline.
+    pub origin: Point,
+    pub text: &'a str,
+    pub font: FontId,
+    pub size: f32,
+    pub color: Color,
+    /// The extra advance after each cluster.
+    pub letter_spacing: f32,
+    /// The extra advance after each space.
+    pub word_spacing: f32,
+}
+
+/// A `TextHost` that uses the fonts of the system. cosmic-text does the fallback for each character.
+pub struct CosmicText {
+    fonts: FontSystem,
+    swash: SwashCache,
+    selections: Vec<Selection>,
+    ids: HashMap<(Vec<String>, u16, bool), FontId>,
+    /// The key is the font and the bits of the size. The inner key is the text.
+    widths: HashMap<(u32, u32), HashMap<String, f32>>,
+}
+
+impl CosmicText {
+    /// Loads the fonts of the system. This reads each font file one time, thus make one `CosmicText` and keep it.
+    pub fn new() -> CosmicText {
+        let mut text = CosmicText {
+            fonts: FontSystem::new(),
+            swash: SwashCache::new(),
+            selections: Vec::new(),
+            ids: HashMap::new(),
+            widths: HashMap::new(),
+        };
+        // The generic families of cosmic-text are fonts that many systems do not have.
+        let first = |text: &CosmicText, names: &[&str]| names.iter().find_map(|n| text.database_name(n));
+        if let Some(name) = first(&text, &SERIF) {
+            text.fonts.db_mut().set_serif_family(name);
+        }
+        if let Some(name) = first(&text, &SANS_SERIF) {
+            text.fonts.db_mut().set_sans_serif_family(name);
+        }
+        if let Some(name) = first(&text, &MONOSPACE) {
+            text.fonts.db_mut().set_monospace_family(name);
+        }
+        if let Some(name) = first(&text, &CURSIVE) {
+            text.fonts.db_mut().set_cursive_family(name);
+        }
+        if let Some(name) = first(&text, &FANTASY) {
+            text.fonts.db_mut().set_fantasy_family(name);
+        }
+        text
+    }
+
+    /// The cosmic-text font system, for a host that adds fonts.
+    pub fn font_system(&mut self) -> &mut FontSystem {
+        &mut self.fonts
+    }
+
+    /// The name that the database has for a family. The comparison ignores the case of ASCII letters.
+    fn database_name(&self, name: &str) -> Option<String> {
+        self.fonts.db().faces().find_map(|face| {
+            face.families.iter().find(|(family, _)| family.eq_ignore_ascii_case(name)).map(|(family, _)| family.clone())
+        })
+    }
+
+    /// Selects the first family of the list that the database has. The result is sans-serif if there is none.
+    fn resolve(&self, families: &[String]) -> FamilyOwned {
+        for name in families {
+            let name = name.trim().trim_matches(|c| c == '"' || c == '\'');
+            match name.to_ascii_lowercase().as_str() {
+                "serif" => return FamilyOwned::Serif,
+                "sans-serif" | "ui-sans-serif" => return FamilyOwned::SansSerif,
+                "monospace" | "ui-monospace" => return FamilyOwned::Monospace,
+                "cursive" => return FamilyOwned::Cursive,
+                "fantasy" => return FamilyOwned::Fantasy,
+                "system-ui" | "-apple-system" | "blinkmacsystemfont" => {
+                    return match SYSTEM_UI.iter().find_map(|n| self.database_name(n)) {
+                        Some(real) => FamilyOwned::new(Family::Name(&real)),
+                        None => FamilyOwned::SansSerif,
+                    };
+                }
+                _ => {
+                    if let Some(real) = self.database_name(name) {
+                        return FamilyOwned::new(Family::Name(&real));
+                    }
+                }
+            }
+        }
+        FamilyOwned::SansSerif
+    }
+
+    /// Shapes the text on one line without wrapping. Returns the glyphs in visual order and the width of the line.
+    fn layout(&mut self, font: FontId, size: f32, text: &str) -> (Vec<LayoutGlyph>, f32) {
+        let Some(selection) = self.selections.get(font.0 as usize) else {
+            return (Vec::new(), 0.0);
+        };
+        if text.is_empty() || size.is_nan() || size <= 0.0 {
+            return (Vec::new(), 0.0);
+        }
+        let attrs = selection.attrs();
+        let mut line = BufferLine::new(text, LineEnding::None, AttrsList::new(&attrs), Shaping::Advanced);
+        let lines = line.layout(&mut self.fonts, size, None, Wrap::None, Ellipsize::None, None, 8, Hinting::Disabled);
+        let mut glyphs = Vec::new();
+        let mut width = 0.0f32;
+        for layout_line in lines {
+            // The sum of the advances includes the spaces at the end of the line.
+            width += layout_line.glyphs.iter().map(|g| g.w).sum::<f32>();
+            glyphs.extend(layout_line.glyphs.iter().cloned());
+        }
+        (glyphs, width)
+    }
+
+    /// Draws one run of text. `transform` maps CSS pixels to device pixels: it contains the device pixel ratio.
+    ///
+    /// If the transform is a translation with a uniform scale, swash makes the glyph images at the device size.
+    /// For other transforms the function fills the outlines of the glyphs: then a color glyph is not drawn.
+    pub fn draw_text(&mut self, pixmap: &mut Pixmap, clip: Option<&Mask>, transform: Transform, run: &TextRun) {
+        if run.color.a == 0 {
+            return;
+        }
+        let (glyphs, _) = self.layout(run.font, run.size, run.text);
+        let scale = transform.sx;
+        let images = transform.kx == 0.0 && transform.ky == 0.0 && scale > 0.0 && (scale - transform.sy).abs() < 1e-4;
+        // The device row of the baseline is an integer, thus horizontal stems of all glyphs are on the same rows.
+        let baseline = (run.origin.y * transform.sy + transform.ty).round();
+        let mut outlines = PathBuilder::new();
+        let mut extra = 0.0f32;
+        for (i, glyph) in glyphs.iter().enumerate() {
+            if images {
+                let offset = ((run.origin.x + extra) * scale + transform.tx, baseline);
+                let physical = glyph.physical(offset, scale);
+                if let Some(image) = self.swash.get_image(&mut self.fonts, physical.cache_key) {
+                    blend_glyph(pixmap, clip, image, physical.x, physical.y, run.color);
+                }
+            } else {
+                let (key, _, _) = CacheKey::new(
+                    glyph.font_id,
+                    glyph.glyph_id,
+                    glyph.font_size,
+                    (0.0, 0.0),
+                    glyph.font_weight,
+                    glyph.cache_key_flags,
+                );
+                let x = run.origin.x + extra + glyph.x + glyph.font_size * glyph.x_offset;
+                let y = run.origin.y + glyph.y - glyph.font_size * glyph.y_offset;
+                if let Some(commands) = self.swash.get_outline_commands(&mut self.fonts, key) {
+                    push_outline(&mut outlines, commands, x, y);
+                }
+            }
+            let cluster_ends = glyphs.get(i + 1).is_none_or(|next| next.start != glyph.start);
+            if cluster_ends {
+                extra += run.letter_spacing;
+                if matches!(run.text.get(glyph.start..glyph.end), Some(" " | "\u{a0}")) {
+                    extra += run.word_spacing;
+                }
+            }
+        }
+        if let Some(path) = outlines.finish() {
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(run.color.r, run.color.g, run.color.b, run.color.a);
+            pixmap.fill_path(&path, &paint, FillRule::Winding, transform, clip);
+        }
+    }
+}
+
+impl Default for CosmicText {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TextHost for CosmicText {
+    fn font(&mut self, query: &FontQuery) -> FontId {
+        let key = (query.families.to_vec(), query.weight, query.italic);
+        if let Some(id) = self.ids.get(&key) {
+            return *id;
+        }
+        let id = FontId(self.selections.len() as u32);
+        let family = self.resolve(query.families);
+        self.selections.push(Selection { family, weight: query.weight.clamp(1, 1000), italic: query.italic });
+        self.ids.insert(key, id);
+        id
+    }
+
+    fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics {
+        let fallback = FontMetrics { ascent: size * 0.8, descent: size * 0.2, line_gap: 0.0, x_height: size * 0.5 };
+        let Some(selection) = self.selections.get(font.0 as usize) else {
+            return fallback;
+        };
+        let weight = Weight(selection.weight);
+        let query = fontdb::Query {
+            families: &[selection.family.as_family()],
+            weight,
+            stretch: fontdb::Stretch::Normal,
+            style: if selection.italic { Style::Italic } else { Style::Normal },
+        };
+        let Some(id) = self.fonts.db().query(&query) else {
+            return fallback;
+        };
+        let Some(face) = self.fonts.get_font(id, weight) else {
+            return fallback;
+        };
+        let m = face.metrics();
+        if m.units_per_em == 0 || m.ascent.abs() + m.descent.abs() <= 0.0 {
+            return fallback;
+        }
+        let k = size / f32::from(m.units_per_em);
+        FontMetrics {
+            ascent: m.ascent.abs() * k,
+            descent: m.descent.abs() * k,
+            line_gap: m.leading.max(0.0) * k,
+            x_height: m.x_height.filter(|x| *x > 0.0).map_or(size * 0.5, |x| x * k),
+        }
+    }
+
+    fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
+        let key = (font.0, size.to_bits());
+        if let Some(width) = self.widths.get(&key).and_then(|texts| texts.get(text)) {
+            return *width;
+        }
+        let (_, width) = self.layout(font, size, text);
+        self.widths.entry(key).or_default().insert(text.to_string(), width);
+        width
+    }
+}
+
+/// Adds the outline of one glyph to the path. The outline has the y axis up. `x` and `y` are the pen position.
+fn push_outline(path: &mut PathBuilder, commands: &[Command], x: f32, y: f32) {
+    for command in commands {
+        match command {
+            Command::MoveTo(p) => path.move_to(x + p.x, y - p.y),
+            Command::LineTo(p) => path.line_to(x + p.x, y - p.y),
+            Command::QuadTo(c, p) => path.quad_to(x + c.x, y - c.y, x + p.x, y - p.y),
+            Command::CurveTo(c1, c2, p) => path.cubic_to(x + c1.x, y - c1.y, x + c2.x, y - c2.y, x + p.x, y - p.y),
+            Command::Close => path.close(),
+        }
+    }
+}
+
+/// `a * b / 255`, rounded.
+fn mul255(a: u32, b: u32) -> u32 {
+    let t = a * b + 128;
+    (t + (t >> 8)) >> 8
+}
+
+/// Blends one glyph image into the pixmap. `x` and `y` are the device position of the pen on the baseline.
+fn blend_glyph(pixmap: &mut Pixmap, clip: Option<&Mask>, image: &SwashImage, x: i32, y: i32, color: Color) {
+    let (width, height) = (pixmap.width() as i32, pixmap.height() as i32);
+    let left = x + image.placement.left;
+    let top = y - image.placement.top;
+    let (image_width, image_height) = (image.placement.width as i32, image.placement.height as i32);
+    let bytes = match image.content {
+        SwashContent::Mask => 1,
+        SwashContent::Color => 4,
+        SwashContent::SubpixelMask => return,
+    };
+    if image.data.len() < (image_width * image_height) as usize * bytes {
+        return;
+    }
+    let clip = clip.filter(|m| m.width() as i32 == width && m.height() as i32 == height).map(|m| m.data());
+    let data = pixmap.data_mut();
+    for row in 0..image_height {
+        let py = top + row;
+        if py < 0 || py >= height {
+            continue;
+        }
+        for column in 0..image_width {
+            let px = left + column;
+            if px < 0 || px >= width {
+                continue;
+            }
+            let pixel = (py * width + px) as usize;
+            let source = (row * image_width + column) as usize * bytes;
+            // The source color is not premultiplied.
+            let (r, g, b, mut alpha) = match image.content {
+                SwashContent::Mask => {
+                    (u32::from(color.r), u32::from(color.g), u32::from(color.b), u32::from(image.data[source]))
+                }
+                _ => (
+                    u32::from(image.data[source]),
+                    u32::from(image.data[source + 1]),
+                    u32::from(image.data[source + 2]),
+                    u32::from(image.data[source + 3]),
+                ),
+            };
+            alpha = mul255(alpha, u32::from(color.a));
+            if let Some(clip) = clip {
+                alpha = mul255(alpha, u32::from(clip[pixel]));
+            }
+            if alpha == 0 {
+                continue;
+            }
+            let target = &mut data[pixel * 4..pixel * 4 + 4];
+            let keep = 255 - alpha;
+            target[0] = (mul255(r, alpha) + mul255(u32::from(target[0]), keep)) as u8;
+            target[1] = (mul255(g, alpha) + mul255(u32::from(target[1]), keep)) as u8;
+            target[2] = (mul255(b, alpha) + mul255(u32::from(target[2]), keep)) as u8;
+            target[3] = (alpha + mul255(u32::from(target[3]), keep)) as u8;
+        }
+    }
+}
