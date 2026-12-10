@@ -86,6 +86,7 @@ enum Op {
 /// AtomicReadModifyWrite. The arithmetic is on the bytes. It wraps, thus the sign of the element type has no effect.
 fn modify(vm: &mut Vm, args: &[Value], op: Op) -> JsResult<Value> {
     let (d, len) = validate_int(vm, arg(args, 0), false)?;
+    check_mutable(vm, d.buffer)?;
     let i = access(vm, len, arg(args, 1))?;
     let (_, b) = operand(vm, &d, arg(args, 2))?;
     let p = revalidate(vm, &d, i)?;
@@ -123,6 +124,7 @@ fn atomics_xor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn atomics_compare_exchange(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let (d, len) = validate_int(vm, arg(args, 0), false)?;
+    check_mutable(vm, d.buffer)?;
     let i = access(vm, len, arg(args, 1))?;
     let (_, expected) = operand(vm, &d, arg(args, 2))?;
     let (_, replacement) = operand(vm, &d, arg(args, 3))?;
@@ -144,6 +146,7 @@ fn atomics_load(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn atomics_store(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let (d, len) = validate_int(vm, arg(args, 0), false)?;
+    check_mutable(vm, d.buffer)?;
     let i = access(vm, len, arg(args, 1))?;
     let (v, bits) = operand(vm, &d, arg(args, 2))?;
     let p = revalidate(vm, &d, i)?;

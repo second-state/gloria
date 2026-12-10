@@ -1,8 +1,10 @@
 //! ArrayBuffer and SharedArrayBuffer. Also the element types and the byte conversions that TypedArray, DataView, and Atomics use.
 //!
+//! An immutable ArrayBuffer (`transferToImmutable`, `sliceToImmutable`) is a buffer with a flag. Each operation that
+//! writes bytes checks the flag first.
+//!
 //! Known debt:
 //! - The engine has one thread. A SharedArrayBuffer is a buffer with a flag. No other agent can see its bytes.
-//! - The immutable ArrayBuffer proposal (`transferToImmutable`, `sliceToImmutable`) is not implemented.
 
 use std::rc::Rc;
 
@@ -22,6 +24,8 @@ pub struct BufferData {
     pub max_len: Option<usize>,
     pub detached: bool,
     pub shared: bool,
+    /// The bytes of an immutable buffer never change. The buffer cannot be detached or resized.
+    pub immutable: bool,
 }
 
 /// A view on a buffer: a TypedArray or a DataView. A DataView uses `Uint8` as its type, thus its length is in bytes.
@@ -303,7 +307,7 @@ pub fn alloc_buffer(vm: &mut Vm, proto: ObjId, len: f64, max: Option<f64>, share
     }
     let len = len as usize;
     vm.heap.allocated += len / 64;
-    let d = BufferData { data: vec![0; len], max_len: max.map(|m| m as usize), detached: false, shared };
+    let d = BufferData { data: vec![0; len], max_len: max.map(|m| m as usize), detached: false, shared, immutable: false };
     Ok(vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d))))
 }
 
@@ -311,6 +315,19 @@ pub fn alloc_buffer(vm: &mut Vm, proto: ObjId, len: f64, max: Option<f64>, share
 pub fn new_plain_buffer(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
     let proto = vm.realm.intrinsics["ArrayBufferPrototype"];
     alloc_buffer(vm, proto, len, None, false)
+}
+
+/// Whether the buffer of a view is immutable.
+pub fn is_immutable(heap: &Heap, buffer: ObjId) -> bool {
+    buf(heap, buffer).immutable
+}
+
+/// Throw a TypeError if the buffer is immutable. An operation that writes bytes calls this before it reads its arguments.
+pub fn check_mutable(vm: &mut Vm, buffer: ObjId) -> JsResult<()> {
+    if is_immutable(&vm.heap, buffer) {
+        return vm.type_err("The ArrayBuffer is immutable");
+    }
+    Ok(())
 }
 
 /// DetachArrayBuffer.
@@ -323,7 +340,7 @@ pub fn detach(vm: &mut Vm, o: ObjId) {
 /// The implementation of `$262.detachArrayBuffer`.
 pub fn host_detach(vm: &mut Vm, v: Value) -> JsResult<Value> {
     match buffer_of(&vm.heap, v) {
-        Some(o) if !buf(&vm.heap, o).shared => {
+        Some(o) if !buf(&vm.heap, o).shared && !buf(&vm.heap, o).immutable => {
             detach(vm, o);
             Ok(Value::NULL)
         }
@@ -415,6 +432,11 @@ fn ab_detached(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     Ok(Value::bool(buf(&vm.heap, o).detached))
 }
 
+fn ab_immutable(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let o = this_buffer(vm, this, false, "immutable")?;
+    Ok(Value::bool(buf(&vm.heap, o).immutable))
+}
+
 fn sab_byte_length(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let o = this_buffer(vm, this, true, "byteLength")?;
     Ok(Value::num(buf(&vm.heap, o).data.len() as f64))
@@ -459,6 +481,7 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value], shared: bool) -> JsResult<Val
     if buf(&vm.heap, n).detached {
         return vm.type_err("The new ArrayBuffer is detached");
     }
+    check_mutable(vm, n)?;
     if n == o {
         return vm.type_err("The species constructor returned the same buffer");
     }
@@ -519,6 +542,9 @@ fn transfer(vm: &mut Vm, this: Value, args: &[Value], preserve: bool, method: &s
     if b.detached {
         return vm.type_err("The ArrayBuffer is detached");
     }
+    if b.immutable {
+        return vm.type_err("The ArrayBuffer is immutable");
+    }
     let max = if preserve { b.max_len.map(|m| m as f64) } else { None };
     if max.is_some_and(|m| new_len > m) {
         return vm.range_err("The new length is larger than maxByteLength");
@@ -542,6 +568,45 @@ fn ab_transfer(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn ab_transfer_to_fixed_length(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     transfer(vm, this, args, false, "transferToFixedLength")
+}
+
+fn ab_transfer_to_immutable(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let new = transfer(vm, this, args, false, "transferToImmutable")?;
+    if let Some(n) = new.as_obj() {
+        buf_mut(&mut vm.heap, n).immutable = true;
+    }
+    Ok(new)
+}
+
+fn ab_slice_to_immutable(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = this_buffer(vm, this, false, "sliceToImmutable")?;
+    if buf(&vm.heap, o).detached {
+        return vm.type_err("The ArrayBuffer is detached");
+    }
+    let len = buf(&vm.heap, o).data.len() as f64;
+    let rel = |vm: &mut Vm, v: Value, default: f64| -> JsResult<f64> {
+        if v.is_undefined() {
+            return Ok(default);
+        }
+        let r = vm.to_integer(v)?;
+        Ok(if r < 0.0 { (len + r).max(0.0) } else { r.min(len) })
+    };
+    let first = rel(vm, arg(args, 0), 0.0)?;
+    let fin = rel(vm, arg(args, 1), len)?;
+    // The conversion of an argument can detach or resize the buffer.
+    if buf(&vm.heap, o).detached {
+        return vm.type_err("The ArrayBuffer is detached");
+    }
+    if (buf(&vm.heap, o).data.len() as f64) < fin {
+        return vm.range_err("The ArrayBuffer is now smaller than the end of the slice");
+    }
+    let (first, fin) = (first as usize, fin.max(first) as usize);
+    let bytes = buf(&vm.heap, o).data[first..fin].to_vec();
+    let n = new_plain_buffer(vm, 0.0)?;
+    let nb = buf_mut(&mut vm.heap, n);
+    nb.data = bytes;
+    nb.immutable = true;
+    Ok(Value::obj(n))
 }
 
 pub fn install(vm: &mut Vm) {
@@ -570,6 +635,9 @@ pub fn install(vm: &mut Vm) {
     vm.method(proto, "resize", 1, ab_resize);
     vm.method(proto, "transfer", 0, ab_transfer);
     vm.method(proto, "transferToFixedLength", 0, ab_transfer_to_fixed_length);
+    vm.getter(proto, "immutable", ab_immutable);
+    vm.method(proto, "transferToImmutable", 0, ab_transfer_to_immutable);
+    vm.method(proto, "sliceToImmutable", 2, ab_slice_to_immutable);
 
     let (_, proto) = base(vm, true, shared_array_buffer_ctor);
     vm.getter(proto, "byteLength", sab_byte_length);

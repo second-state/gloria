@@ -269,6 +269,7 @@ fn u8_from_hex(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn u8_set_from_base64(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let d = this_uint8(vm, this)?;
+    check_mutable(vm, d.buffer)?;
     let s = string_arg(vm, arg(args, 0))?;
     let (url, last) = decode_options(vm, arg(args, 1))?;
     let Some(len) = view_length(&vm.heap, &d) else { return vm.type_err("The typed array is detached or out of bounds") };
@@ -279,6 +280,7 @@ fn u8_set_from_base64(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Valu
 
 fn u8_set_from_hex(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let d = this_uint8(vm, this)?;
+    check_mutable(vm, d.buffer)?;
     let s = string_arg(vm, arg(args, 0))?;
     let Some(len) = view_length(&vm.heap, &d) else { return vm.type_err("The typed array is detached or out of bounds") };
     vm.tick((s.len() / 8) as u64)?;

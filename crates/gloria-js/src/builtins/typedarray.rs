@@ -62,7 +62,7 @@ fn valid(heap: &Heap, d: &ViewData, i: usize) -> bool {
 
 /// Write the bytes of an element at `i`. Do nothing if `i` is not a valid index now.
 pub fn write(heap: &mut Heap, d: &ViewData, i: usize, raw: [u8; 8]) -> bool {
-    if !valid(heap, d, i) {
+    if !valid(heap, d, i) || is_immutable(heap, d.buffer) {
         return false;
     }
     let (p, size) = (d.offset + i * d.ty.size(), d.ty.size());
@@ -94,7 +94,9 @@ fn set_element(vm: &mut Vm, d: &ViewData, i: Option<usize>, value: Value) -> JsR
 pub fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Option<Prop>> {
     let i = numeric_key(vm, key)?;
     let d = view(vm, o);
-    Some(i.and_then(|i| read(&mut vm.heap, &d, i)).map(|value| Prop::Data { value, flags: WEC }))
+    // An element on an immutable buffer is not writable and not configurable.
+    let flags = if is_immutable(&vm.heap, d.buffer) { ENUMERABLE } else { WEC };
+    Some(i.and_then(|i| read(&mut vm.heap, &d, i)).map(|value| Prop::Data { value, flags }))
 }
 
 /// Whether a numeric key is a valid index now. `None`: not a numeric key.
@@ -118,6 +120,9 @@ pub fn has(vm: &mut Vm, o: ObjId, key: PropKey) -> JsResult<Option<bool>> {
 pub fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value, receiver: Value) -> JsResult<Option<bool>> {
     let Some(i) = numeric_key(vm, key) else { return Ok(None) };
     let d = view(vm, o);
+    if is_immutable(&vm.heap, d.buffer) {
+        return Ok(Some(false));
+    }
     if receiver == Value::obj(o) {
         set_element(vm, &d, i, value)?;
         return Ok(Some(true));
@@ -133,6 +138,16 @@ pub fn define_own(vm: &mut Vm, o: ObjId, key: PropKey, desc: &PropDesc) -> JsRes
     let d = view(vm, o);
     if !i.is_some_and(|i| valid(&vm.heap, &d, i)) {
         return Ok(Some(false));
+    }
+    if is_immutable(&vm.heap, d.buffer) {
+        // Only a description that agrees with the element as it is now succeeds. It has no effect.
+        let same = match (desc.value, i.and_then(|i| read(&mut vm.heap, &d, i))) {
+            (Some(v), Some(cur)) => vm.same_value(v, cur),
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        let ok = same && desc.configurable != Some(true) && desc.enumerable != Some(false) && !desc.is_accessor() && desc.writable != Some(true);
+        return Ok(Some(ok));
     }
     if desc.configurable == Some(false) || desc.enumerable == Some(false) || desc.is_accessor() || desc.writable == Some(false) {
         return Ok(Some(false));
@@ -187,6 +202,13 @@ pub fn validate(vm: &mut Vm, v: Value) -> JsResult<(ObjId, ViewData, usize)> {
     }
 }
 
+/// ValidateTypedArray for a method that writes. An immutable buffer throws a TypeError.
+fn validate_write(vm: &mut Vm, v: Value) -> JsResult<(ObjId, ViewData, usize)> {
+    let r = validate(vm, v)?;
+    check_mutable(vm, r.1.buffer)?;
+    Ok(r)
+}
+
 /// `this` must be a typed array. It can be out of bounds.
 fn this_view(vm: &mut Vm, this: Value) -> JsResult<(ObjId, ViewData)> {
     match this.as_obj().and_then(|o| typed_array(&vm.heap, o).map(|d| (o, d))) {
@@ -234,9 +256,13 @@ fn create_same_type(vm: &mut Vm, ty: ElemType, len: usize) -> JsResult<(ObjId, V
 }
 
 /// TypedArrayCreateFromCtor.
+/// The caller writes elements into the result, unless the arguments start with a buffer (`subarray`).
 fn create_from_ctor(vm: &mut Vm, ctor: Value, args: &[Value]) -> JsResult<(ObjId, ViewData)> {
     let new = vm.construct(ctor, args, ctor)?;
     let (o, d, len) = validate(vm, new)?;
+    if args.len() == 1 {
+        check_mutable(vm, d.buffer)?;
+    }
     if let [n] = args {
         if n.as_num().is_some_and(|n| (len as f64) < n) {
             return vm.type_err("The new typed array is too short");
@@ -696,7 +722,7 @@ fn ta_entries(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
 // ---- Methods that write ----
 
 fn ta_copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let (_, d, len) = validate(vm, this)?;
+    let (_, d, len) = validate_write(vm, this)?;
     let lenf = len as f64;
     let to = rel_index(vm, arg(args, 0), lenf, 0.0)?;
     let from = rel_index(vm, arg(args, 1), lenf, 0.0)?;
@@ -730,7 +756,7 @@ fn ta_copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn ta_fill(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
-    let (_, d, len) = validate(vm, this)?;
+    let (_, d, len) = validate_write(vm, this)?;
     let value = to_raw(vm, d.ty, arg(args, 0))?;
     let lenf = len as f64;
     let start = rel_index(vm, arg(args, 1), lenf, 0.0)?;
@@ -777,7 +803,7 @@ fn ta_map(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn ta_reverse(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
-    let (_, d, len) = validate(vm, this)?;
+    let (_, d, len) = validate_write(vm, this)?;
     let size = d.ty.size();
     let data = &mut buf_mut(&mut vm.heap, d.buffer).data[d.offset..d.offset + len * size];
     for i in 0..len / 2 {
@@ -791,6 +817,7 @@ fn ta_reverse(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
 
 fn ta_set(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let (_, d) = this_view(vm, this)?;
+    check_mutable(vm, d.buffer)?;
     let offset = vm.to_integer(arg(args, 1))?;
     if offset < 0.0 {
         return vm.range_err("The offset is out of bounds");
@@ -924,7 +951,7 @@ fn check_comparefn(vm: &mut Vm, cmp: Value) -> JsResult<()> {
 
 fn ta_sort(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     check_comparefn(vm, arg(args, 0))?;
-    let (_, d, len) = validate(vm, this)?;
+    let (_, d, len) = validate_write(vm, this)?;
     let sorted = sorted_values(vm, &d, len, arg(args, 0))?;
     for (i, v) in sorted.into_iter().enumerate() {
         write_value(&mut vm.heap, &d, i, v);
