@@ -3,8 +3,9 @@
 //! The specification writes an iterator helper as a generator. This engine uses a state object (`IterHelperData`).
 //! `helper_step` does the work between two yields. `helper_close` does the work of a `return` at a yield.
 //!
+//! `chunks`, `windows`, `includes`, and `join` are proposals. Test262 has tests for them, thus they are installed.
+//!
 //! Known debts:
-//! - `Iterator.prototype.chunks`, `windows`, `includes`, and `join` are proposals that are not at stage 4. They are not installed.
 //! - A constructor does not get its fallback prototype from the realm of `new.target`.
 
 use super::arg;
@@ -36,6 +37,8 @@ pub enum HelperKind {
     FlatMap,
     Concat,
     Zip,
+    Chunks,
+    Windows,
 }
 
 const SHORTEST: u8 = 0;
@@ -53,7 +56,7 @@ pub struct IterHelperData {
     func: Value,
     /// The number of values that the callback got.
     counter: f64,
-    /// `take` and `drop`: the number of values that remain.
+    /// `take` and `drop`: the number of values that remain. `chunks` and `windows`: the size.
     remaining: f64,
     /// `flatMap`: the inner iterator.
     inner: Option<Rec>,
@@ -63,8 +66,9 @@ pub struct IterHelperData {
     index: usize,
     /// `Zip`: one flag for each record in `list`. `false` after the iterator finished or failed.
     open: Vec<bool>,
-    /// `Zip`: the value for a finished iterator in the "longest" mode.
+    /// `Zip`: the value for a finished iterator in the "longest" mode. `Chunks` and `Windows`: the buffer.
     padding: Vec<Value>,
+    /// `Zip`: the mode. `Windows`: 1 when the "allow-partial" option is set.
     mode: u8,
     /// `zipKeyed`: the key of each record in `list`. Property keys are not collected, thus the GC does not trace them.
     keys: Option<Vec<PropKey>>,
@@ -346,6 +350,43 @@ fn helper_step(vm: &mut Vm, o: ObjId) -> JsResult<Option<Value>> {
             }
         },
         HelperKind::Zip => zip_step(vm, o),
+        HelperKind::Chunks => loop {
+            vm.tick(4)?;
+            let Some(v) = vm.iter_step(it, next)? else {
+                let buf = std::mem::take(&mut hd(vm, o).padding);
+                if buf.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some(Value::obj(vm.new_array(buf))));
+            };
+            let d = hd(vm, o);
+            d.padding.push(v);
+            if d.padding.len() as f64 == d.remaining {
+                let buf = std::mem::take(&mut d.padding);
+                return Ok(Some(Value::obj(vm.new_array(buf))));
+            }
+        },
+        HelperKind::Windows => loop {
+            vm.tick(4)?;
+            let Some(v) = vm.iter_step(it, next)? else {
+                let d = hd(vm, o);
+                let partial = d.mode == 1 && !d.padding.is_empty() && (d.padding.len() as f64) < d.remaining;
+                let buf = std::mem::take(&mut d.padding);
+                if partial {
+                    return Ok(Some(Value::obj(vm.new_array(buf))));
+                }
+                return Ok(None);
+            };
+            let d = hd(vm, o);
+            if d.padding.len() as f64 == d.remaining {
+                d.padding.remove(0);
+            }
+            d.padding.push(v);
+            if d.padding.len() as f64 == d.remaining {
+                let buf = d.padding.clone();
+                return Ok(Some(Value::obj(vm.new_array(buf))));
+            }
+        },
         HelperKind::Wrap => unreachable!("a wrapped iterator is not a helper"),
     }
 }
@@ -412,7 +453,102 @@ fn iter_drop(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     with_limit(vm, this, args, HelperKind::Drop, "drop")
 }
 
+/// Check the size argument of `chunks` and `windows`. On an error, close the receiver.
+fn chunk_size(vm: &mut Vm, this: Value, v: Value, name: &str) -> JsResult<f64> {
+    if !this.is_object() {
+        return vm.type_err(&format!("Iterator.prototype.{name} called on non-object"));
+    }
+    let Some(n) = v.as_num().filter(|n| n.is_finite() && n.fract() == 0.0) else {
+        return bad_arg(vm, this, ErrorType::Type, "The size is not an integer");
+    };
+    if !(1.0..=4294967295.0).contains(&n) {
+        return bad_arg(vm, this, ErrorType::Range, "The size is not in the range from 1 to 4294967295");
+    }
+    Ok(n)
+}
+
+fn iter_chunks(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let n = chunk_size(vm, this, arg(args, 0), "chunks")?;
+    let next = vm.get_v(this, PropKey::Atom(vm.names.next))?;
+    let mut d = IterHelperData::new(HelperKind::Chunks, this, next);
+    d.remaining = n;
+    Ok(alloc_helper(vm, d))
+}
+
+fn iter_windows(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let n = chunk_size(vm, this, arg(args, 0), "windows")?;
+    let undersized = arg(args, 1);
+    let partial = match undersized.as_str().map(|s| vm.heap.str_to_rust(s)).as_deref() {
+        _ if undersized.is_undefined() => false,
+        Some("only-full") => false,
+        Some("allow-partial") => true,
+        _ => return bad_arg(vm, this, ErrorType::Type, "The second argument must be \"only-full\" or \"allow-partial\""),
+    };
+    let next = vm.get_v(this, PropKey::Atom(vm.names.next))?;
+    let mut d = IterHelperData::new(HelperKind::Windows, this, next);
+    d.remaining = n;
+    d.mode = partial as u8;
+    Ok(alloc_helper(vm, d))
+}
+
 // ---- Iterator.prototype methods that use all values ----
+
+fn iter_includes(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if !this.is_object() {
+        return vm.type_err("Iterator.prototype.includes called on non-object");
+    }
+    let (target, skip) = (arg(args, 0), arg(args, 1));
+    let mut skipped = 0.0;
+    if !skip.is_undefined() {
+        let Some(n) = skip.as_num().filter(|n| !n.is_nan() && (n.is_infinite() || n.fract() == 0.0)) else {
+            return bad_arg(vm, this, ErrorType::Type, "The number of skipped values is not an integer");
+        };
+        if n < 0.0 || (n.is_finite() && n > 9007199254740991.0) {
+            return bad_arg(vm, this, ErrorType::Range, "The number of skipped values is out of range");
+        }
+        skipped = n;
+    }
+    let next = vm.get_v(this, PropKey::Atom(vm.names.next))?;
+    while let Some(v) = vm.iter_step(this, next)? {
+        vm.tick(4)?;
+        if skipped > 0.0 {
+            if skipped.is_finite() {
+                skipped -= 1.0;
+            }
+        } else if vm.same_value_zero(v, target) {
+            vm.iter_close(this)?;
+            return Ok(Value::TRUE);
+        }
+    }
+    Ok(Value::FALSE)
+}
+
+fn iter_join(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if !this.is_object() {
+        return vm.type_err("Iterator.prototype.join called on non-object");
+    }
+    let sep: std::rc::Rc<[u16]> = if arg(args, 0).is_undefined() {
+        std::rc::Rc::from([b',' as u16])
+    } else {
+        let r = vm.to_u16(arg(args, 0));
+        close_on_err(vm, this, r)?
+    };
+    let next = vm.get_v(this, PropKey::Atom(vm.names.next))?;
+    let mut out: Vec<u16> = Vec::new();
+    let mut first = true;
+    while let Some(v) = vm.iter_step(this, next)? {
+        vm.tick(4)?;
+        if !first {
+            out.extend_from_slice(&sep);
+        }
+        first = false;
+        if !v.is_nullish() {
+            let r = vm.to_u16(v);
+            out.extend_from_slice(&close_on_err(vm, this, r)?);
+        }
+    }
+    Ok(vm.heap.str_from_u16(&out))
+}
 
 fn iter_to_array(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let next = direct(vm, this, None, "toArray")?;
@@ -681,9 +817,13 @@ fn iterator_zip_keyed(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Val
     let (mode, pad_opt) = zip_options(vm, arg(args, 1))?;
     let mut iters: Vec<Rec> = Vec::new();
     let mut keys = Vec::new();
-    for k in vm.own_keys(o) {
+    for k in vm.own_property_keys(o)? {
         vm.tick(4)?;
-        let Some(p) = vm.get_own_prop(o, k) else { continue };
+        let p = match vm.get_own_property(o, k) {
+            Ok(Some(p)) => p,
+            Ok(None) => continue,
+            Err(e) => return zip_abort(vm, None, &iters, e),
+        };
         if p.flags() & ENUMERABLE == 0 {
             continue;
         }
@@ -820,7 +960,11 @@ pub fn install(vm: &mut Vm) {
     vm.method(ctor, "zip", 1, iterator_zip);
     vm.method(ctor, "zipKeyed", 1, iterator_zip_keyed);
 
-    let methods: [(&str, u32, NativeFn); 11] = [
+    let methods: [(&str, u32, NativeFn); 15] = [
+        ("chunks", 1, iter_chunks),
+        ("windows", 1, iter_windows),
+        ("includes", 1, iter_includes),
+        ("join", 1, iter_join),
         ("map", 1, iter_map),
         ("filter", 1, iter_filter),
         ("take", 1, iter_take),
