@@ -121,6 +121,22 @@ pub trait Network {
 pub trait Clock {
     /// Monotonic time in milliseconds.
     fn now(&self) -> f64;
+    /// The time of day in seconds since 1970-01-01T00:00:00Z. The page uses it for the expiry of cookies.
+    /// The default reads the clock of the system.
+    fn unix_time(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+}
+
+/// The clipboard of the host. The page calls it for cut, copy, and paste in a text control.
+/// A page without a clipboard keeps the text in itself.
+pub trait Clipboard {
+    /// The text of the clipboard, or `None` if the clipboard has no text.
+    fn read_text(&mut self) -> Option<String>;
+    fn write_text(&mut self, text: &str);
 }
 
 /// A network that fails each request. Use it for pages that have no sub-resources.
@@ -223,5 +239,125 @@ impl TextHost for FixedText {
     }
     fn measure(&mut self, _font: FontId, size: f32, text: &str) -> f32 {
         text.chars().map(|c| FixedText::char_width(c, size)).sum()
+    }
+}
+
+/// A clock for tests. The test moves the time. All clones show the same time.
+#[derive(Clone, Default)]
+pub struct ManualClock(std::rc::Rc<std::cell::Cell<f64>>);
+
+impl ManualClock {
+    pub fn new() -> ManualClock {
+        ManualClock::default()
+    }
+    /// Moves the time forward by a number of milliseconds.
+    pub fn advance(&self, milliseconds: f64) {
+        self.0.set(self.0.get() + milliseconds);
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> f64 {
+        self.0.get()
+    }
+    /// 2026-01-01T00:00:00Z plus the time of the clock.
+    fn unix_time(&self) -> i64 {
+        1_767_225_600 + (self.0.get() / 1000.0) as i64
+    }
+}
+
+/// A response of a `ScriptedNetwork`.
+#[derive(Clone, Debug)]
+pub struct ScriptedResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// The request fails with this message. The other fields are not used.
+    pub error: Option<String>,
+}
+
+impl ScriptedResponse {
+    pub fn new(status: u16, content_type: &str, body: &[u8]) -> ScriptedResponse {
+        let headers = if content_type.is_empty() { Vec::new() } else { vec![("Content-Type".to_string(), content_type.to_string())] };
+        ScriptedResponse { status, headers, body: body.to_vec(), error: None }
+    }
+    /// A response with status 200 and an HTML document in UTF-8.
+    pub fn html(body: &str) -> ScriptedResponse {
+        ScriptedResponse::new(200, "text/html; charset=utf-8", body.as_bytes())
+    }
+    /// A redirect response with a `Location` header.
+    pub fn redirect(status: u16, location: &str) -> ScriptedResponse {
+        ScriptedResponse::new(status, "", b"").header("Location", location)
+    }
+    /// A request that fails.
+    pub fn error(message: &str) -> ScriptedResponse {
+        ScriptedResponse { status: 0, headers: Vec::new(), body: Vec::new(), error: Some(message.to_string()) }
+    }
+    /// Adds a header.
+    pub fn header(mut self, name: &str, value: &str) -> ScriptedResponse {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+}
+
+#[derive(Default)]
+struct Scripted {
+    responses: Vec<(String, String, ScriptedResponse)>,
+    requests: Vec<Request>,
+    events: std::collections::VecDeque<(RequestId, NetworkEvent)>,
+}
+
+/// A network in memory, for tests: a table from a method and a URL to a response. It records each request.
+/// It does not follow redirects: the page does. All clones share one table, so a test keeps a clone and gives
+/// the other one to the page.
+#[derive(Clone, Default)]
+pub struct ScriptedNetwork(std::rc::Rc<std::cell::RefCell<Scripted>>);
+
+impl ScriptedNetwork {
+    pub fn new() -> ScriptedNetwork {
+        ScriptedNetwork::default()
+    }
+
+    /// Sets the response for a method and a URL. The URL is compared without its fragment.
+    pub fn respond(&self, method: &str, url: &str, response: ScriptedResponse) {
+        let mut inner = self.0.borrow_mut();
+        inner.responses.retain(|(m, u, _)| !(m.eq_ignore_ascii_case(method) && u == url));
+        inner.responses.push((method.to_ascii_uppercase(), url.to_string(), response));
+    }
+
+    /// The requests that the page started, in order.
+    pub fn requests(&self) -> Vec<Request> {
+        self.0.borrow().requests.clone()
+    }
+
+    /// Returns the recorded requests and removes them from the record.
+    pub fn take_requests(&self) -> Vec<Request> {
+        std::mem::take(&mut self.0.borrow_mut().requests)
+    }
+}
+
+impl Network for ScriptedNetwork {
+    fn start(&mut self, id: RequestId, request: Request) {
+        let mut inner = self.0.borrow_mut();
+        let url = request.url.split('#').next().unwrap_or("").to_string();
+        let found = inner.responses.iter().find(|(m, u, _)| *m == request.method && *u == url).map(|(_, _, r)| r.clone());
+        match found {
+            Some(ScriptedResponse { error: Some(message), .. }) => inner.events.push_back((id, NetworkEvent::Error(message))),
+            Some(response) => {
+                inner.events.push_back((id, NetworkEvent::Response { status: response.status, headers: response.headers, url: request.url.clone() }));
+                if !response.body.is_empty() {
+                    inner.events.push_back((id, NetworkEvent::Data(response.body)));
+                }
+                inner.events.push_back((id, NetworkEvent::Done));
+            }
+            None => inner.events.push_back((id, NetworkEvent::Error(format!("no response for {} {}", request.method, request.url)))),
+        }
+        inner.requests.push(request);
+    }
+    fn cancel(&mut self, id: RequestId) {
+        self.0.borrow_mut().events.retain(|(event_id, _)| *event_id != id);
+    }
+    fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
+        self.0.borrow_mut().events.pop_front()
     }
 }

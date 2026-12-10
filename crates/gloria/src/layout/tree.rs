@@ -36,9 +36,11 @@ pub enum Control {
         cols: u32,
         rows: u32,
     },
-    /// A drop-down list. `options` has the labels of all options: the widest one gives the width.
+    /// A drop-down list (`rows` is 1) or a list box. `options` has the labels of all options: the widest one gives
+    /// the width.
     Select {
         options: Vec<String>,
+        rows: u32,
     },
     Button,
 }
@@ -476,51 +478,49 @@ impl Builder<'_> {
                     "range" => replaced(Replaced::Empty(129.0, 16.0)),
                     "color" => replaced(Replaced::Empty(44.0, 23.0)),
                     _ => {
+                        // The page paints the text of a text control (`crate::input::text`). The text child gives
+                        // the box its baseline: a zero-width space does this for an empty value.
                         let cols = self.attr_u32(node, "size", 20);
-                        if value.is_empty() {
-                            let mut placeholder = ComputedStyle::clone(style);
-                            placeholder.color = crate::geom::Color::rgb(117, 117, 117);
-                            let text = dom.attr(node, "placeholder").unwrap_or("");
-                            block_with_text(text, Control::TextInput { cols }, &Rc::new(placeholder))
-                        } else if ty == "password" {
-                            let bullets: String = value.chars().map(|_| '\u{2022}').collect();
-                            block_with_text(&bullets, Control::TextInput { cols }, style)
+                        let value = dom.control_value(node);
+                        let shown = if !value.is_empty() { value.as_str() } else { dom.attr(node, "placeholder").unwrap_or("") };
+                        let shown = if ty == "password" && !value.is_empty() {
+                            shown.chars().map(|_| '\u{2022}').collect()
+                        } else if shown.is_empty() {
+                            "\u{200B}".to_string()
                         } else {
-                            block_with_text(value, Control::TextInput { cols }, style)
-                        }
+                            shown.to_string()
+                        };
+                        block_with_text(&shown, Control::TextInput { cols }, style)
                     }
                 }
             }
             "textarea" => {
-                let text = dom.text_content(node);
-                let text = text.strip_prefix('\n').unwrap_or(&text);
+                // The page paints the text. The box has the height of its rows and the baseline of its first line:
+                // a zero-width space gives it that line.
                 let control =
                     Control::TextArea { cols: self.attr_u32(node, "cols", 20), rows: self.attr_u32(node, "rows", 2) };
-                if text.is_empty() {
-                    let mut placeholder = ComputedStyle::clone(style);
-                    placeholder.color = crate::geom::Color::rgb(117, 117, 117);
-                    block_with_text(dom.attr(node, "placeholder").unwrap_or(""), control, &Rc::new(placeholder))
-                } else {
-                    block_with_text(text, control, style)
-                }
+                block_with_text("\u{200B}", control, style)
             }
             "select" => {
-                let mut options = Vec::new();
-                let mut selected = None;
-                for n in dom.descendants(node) {
-                    if dom.is_html(n, "option") {
-                        let label = match dom.attr(n, "label") {
-                            Some(l) => l.to_string(),
-                            None => dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" "),
-                        };
-                        if selected.is_none() && dom.has_attr(n, "selected") {
-                            selected = Some(options.len());
-                        }
-                        options.push(label);
-                    }
+                let options: Vec<String> = dom
+                    .select_options(node)
+                    .into_iter()
+                    .map(|n| match dom.attr(n, "label") {
+                        Some(l) => l.to_string(),
+                        None => dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" "),
+                    })
+                    .collect();
+                let size = self.attr_u32(node, "size", 0);
+                if dom.has_attr(node, "multiple") || size > 1 {
+                    // A list box: the options are its children. It shows `size` rows.
+                    let rows = if size > 1 { size } else { 4 };
+                    let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
+                    b.control = Some(Control::Select { options, rows });
+                    b.children = self.children(node, style);
+                    return Some(b);
                 }
-                let shown = options.get(selected.unwrap_or(0)).cloned().unwrap_or_default();
-                block_with_text(&shown, Control::Select { options }, style)
+                let shown = dom.selected_index(node).and_then(|i| options.get(i).cloned()).unwrap_or_default();
+                block_with_text(&shown, Control::Select { options, rows: 1 }, style)
             }
             _ => None,
         }

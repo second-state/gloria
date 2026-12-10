@@ -5,11 +5,13 @@ use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
 use crate::dom::{Dom, ElementState, NodeId, QuirksMode};
 use crate::geom::{Point, Rect, Size};
-use crate::host::{Clock, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
+use crate::host::{Clock, Network, NetworkEvent, RequestId, ResourceKind, TextHost};
+use crate::input::InputState;
+use crate::navigate::{NavKind, NavRequest, NavState, PageEvent};
 use crate::layout::fragment::{self, Fragment};
 use crate::layout::tree::{self, ImageInfo, Resources};
 use crate::paint::build::{build, PaintInput};
-use crate::paint::{DisplayList, Image, ImageId};
+use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
 use crate::style::{BgImage, Cursor, PointerEvents, Position};
 use crate::url;
 use std::collections::HashMap;
@@ -39,6 +41,8 @@ pub struct Pump {
     pub next_timer: Option<f64>,
     /// True if a request is not complete.
     pub loading: bool,
+    /// True if `Page::text_input_state` changed in this call. The host shows, moves, or hides its on-screen keyboard.
+    pub text_input_changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,8 +89,14 @@ pub enum InputEvent {
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
-    /// Committed text from the keyboard or the input method.
+    /// Committed text from the keyboard or the input method. A key that makes a character sends this event:
+    /// `KeyDown` with `Key::Character` is only for shortcuts.
     Text(String),
+    /// The text that the input method composes now. It shows in the text control and it is not in the value.
+    /// `cursor` is the byte offset of the caret in the text. The accepted text comes as `Text`.
+    Composition { text: String, cursor: usize },
+    /// The input method ended the composition. The text of the composition goes away.
+    CompositionEnd,
 }
 
 /// One style sheet of the document, in document order. The sheets that it imports come before its own rules.
@@ -96,17 +106,32 @@ struct SheetSlot {
     imports: Vec<usize>,
 }
 
-enum Pending {
+pub(crate) enum Pending {
+    /// The document of a navigation. `crate::navigate` keeps its bytes and handles its events.
     Document,
     /// A style sheet for a slot. `media` applies to all its rules. `depth` is the number of `@import` steps.
     Sheet { slot: usize, media: Vec<Rc<MediaList>>, depth: u32 },
     Image,
 }
 
-struct Load {
-    what: Pending,
-    url: String,
-    data: Vec<u8>,
+impl Pending {
+    pub(crate) fn kind(&self) -> ResourceKind {
+        match self {
+            Pending::Document => ResourceKind::Document,
+            Pending::Sheet { .. } => ResourceKind::StyleSheet,
+            Pending::Image => ResourceKind::Image,
+        }
+    }
+}
+
+pub(crate) struct Load {
+    pub(crate) what: Pending,
+    pub(crate) url: String,
+    pub(crate) data: Vec<u8>,
+    /// The URL of the request that is open now. It differs from `url` after a redirect.
+    pub(crate) fetch_url: String,
+    /// The number of redirects that the page followed for this resource.
+    pub(crate) redirects: u32,
 }
 
 /// The state of the image of one URL.
@@ -127,32 +152,40 @@ struct Hit {
 const MAX_IMPORT_DEPTH: u32 = 8;
 
 pub struct Page {
-    hosts: Hosts,
-    viewport: Viewport,
-    dom: Dom,
-    url: String,
-    base_url: String,
-    title: String,
-    ua_sheet: Rc<Stylesheet>,
+    pub(crate) hosts: Hosts,
+    pub(crate) viewport: Viewport,
+    pub(crate) dom: Dom,
+    pub(crate) url: String,
+    pub(crate) base_url: String,
+    pub(crate) title: String,
+    pub(crate) ua_sheet: Rc<Stylesheet>,
     slots: Vec<SheetSlot>,
-    top_slots: Vec<usize>,
-    loads: HashMap<RequestId, Load>,
-    next_request: u32,
-    images: Vec<Image>,
+    pub(crate) top_slots: Vec<usize>,
+    pub(crate) loads: HashMap<RequestId, Load>,
+    pub(crate) next_request: u32,
+    pub(crate) images: Vec<Image>,
     image_urls: HashMap<String, ImageState>,
-    fragment: Option<Fragment>,
-    list: DisplayList,
-    content: Size,
-    scroll: Point,
-    scroll_offsets: HashMap<NodeId, Point>,
-    style_dirty: bool,
-    layout_dirty: bool,
-    paint_dirty: bool,
-    dirty: bool,
-    seen_version: u64,
-    hover: Option<NodeId>,
-    active: Option<NodeId>,
-    focus: Option<NodeId>,
+    pub(crate) fragment: Option<Fragment>,
+    pub(crate) list: DisplayList,
+    pub(crate) content: Size,
+    pub(crate) scroll: Point,
+    pub(crate) scroll_offsets: HashMap<NodeId, Point>,
+    pub(crate) style_dirty: bool,
+    pub(crate) layout_dirty: bool,
+    pub(crate) paint_dirty: bool,
+    pub(crate) dirty: bool,
+    pub(crate) seen_version: u64,
+    pub(crate) hover: Option<NodeId>,
+    pub(crate) active: Option<NodeId>,
+    pub(crate) focus: Option<NodeId>,
+    /// The state of user interaction: the composition, the caret, the list of a `select` (`crate::input`).
+    pub(crate) input: InputState,
+    /// The state of navigation: the cookies, the session history, the open document request (`crate::navigate`).
+    pub(crate) nav: NavState,
+    /// The events that the host did not take yet.
+    pub(crate) events: Vec<PageEvent>,
+    /// The display items of the text of the text controls, relative to the content box of each control.
+    pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
 }
 
 struct PageResources<'a> {
@@ -198,6 +231,10 @@ impl Page {
             hover: None,
             active: None,
             focus: None,
+            input: InputState::new(),
+            nav: NavState::new(),
+            events: Vec::new(),
+            control_items: HashMap::new(),
         }
     }
 
@@ -207,21 +244,33 @@ impl Page {
         }
     }
 
-    fn request(&mut self, url: &str, kind: ResourceKind, what: Pending) {
+    pub(crate) fn new_request_id(&mut self) -> RequestId {
         let id = RequestId(self.next_request);
         self.next_request += 1;
-        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new() });
-        self.hosts.network.start(id, Request::get(url, kind));
+        id
+    }
+
+    fn request(&mut self, url: &str, kind: ResourceKind, what: Pending) {
+        let id = self.new_request_id();
+        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0 });
+        let request = self.subresource_request(url, kind);
+        self.hosts.network.start(id, request);
     }
 
     /// Starts the request for a document. The page changes when the response is complete.
+    /// The page keeps its document and its other requests until then.
     pub fn navigate(&mut self, url: &str) {
-        self.cancel_loads();
-        self.request(url, ResourceKind::Document, Pending::Document);
+        self.start_navigation(NavRequest::get(url));
     }
 
     /// Parses a document now. The style sheets and the images load in `pump`.
+    /// The document becomes a new entry of the session history.
     pub fn load_html(&mut self, html: &str, base_url: &str) {
+        self.commit(html, base_url, NavKind::New, 200);
+    }
+
+    /// Replaces the document of the page. `crate::navigate` calls this function and then changes the session history.
+    pub(crate) fn install_document(&mut self, html: &str, base_url: &str) {
         self.cancel_loads();
         self.dom = Dom::new();
         crate::html::parse_document(html, &mut self.dom);
@@ -238,6 +287,7 @@ impl Page {
         self.active = None;
         self.focus = None;
         self.fragment = None;
+        self.control_items.clear();
 
         let nodes: Vec<NodeId> = self.dom.descendants(self.dom.document());
         // The first `base` element with an `href` gives the base URL.
@@ -338,7 +388,7 @@ impl Page {
         }
     }
 
-    fn install_image(&mut self, target: &str, bytes: &[u8]) {
+    pub(crate) fn install_image(&mut self, target: &str, bytes: &[u8]) {
         let state = match crate::image::decode(bytes) {
             Some(image) => {
                 let info = ImageInfo { id: ImageId(self.images.len() as u32), width: image.width, height: image.height };
@@ -353,12 +403,8 @@ impl Page {
 
     fn finish(&mut self, load: Load, ok: bool) {
         match load.what {
-            Pending::Document => {
-                if ok {
-                    let html = String::from_utf8_lossy(&load.data).into_owned();
-                    self.load_html(&html, &load.url);
-                }
-            }
+            // `crate::navigate` handles the events of a document request.
+            Pending::Document => {}
             Pending::Sheet { slot, media, depth } => {
                 if ok {
                     let css = String::from_utf8_lossy(&load.data).into_owned();
@@ -379,6 +425,9 @@ impl Page {
     /// Handles the network events that are ready, then updates style, layout, and the display list.
     pub fn pump(&mut self) -> Pump {
         while let Some((id, event)) = self.hosts.network.poll() {
+            // Navigation sees each event first: it keeps the events of a document request, stores cookies, and
+            // follows the redirects of sub-resources.
+            let Some(event) = self.network_event(id, event) else { continue };
             match event {
                 NetworkEvent::Response { status, url, .. } => {
                     if let Some(load) = self.loads.get_mut(&id) {
@@ -411,8 +460,19 @@ impl Page {
                 }
             }
         }
-        let needs_paint = self.update();
-        Pump { needs_paint, next_timer: None, loading: self.is_loading() }
+        self.nav_before_update();
+        self.input_before_update();
+        let mut needs_paint = self.update();
+        // These steps need the layout. They can move the focus and scroll the page: then the stages run again.
+        self.input_after_update();
+        self.nav_after_update();
+        needs_paint |= self.update();
+        let text_input_changed = self.update_text_input();
+        let next_timer = match (self.input_next_timer(), self.nav_next_timer()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -485,6 +545,7 @@ impl Page {
         }
         if self.paint_dirty {
             self.paint_dirty = false;
+            self.control_items = self.paint_controls();
             self.list = match &self.fragment {
                 Some(f) => {
                     let base = &self.base_url;
@@ -502,11 +563,16 @@ impl Page {
                         scroll: self.scroll,
                         scroll_offsets: &self.scroll_offsets,
                         viewport: Size::new(self.viewport.width, self.viewport.height),
+                        controls: &self.control_items,
                     };
                     build(f, &input)
                 }
                 None => DisplayList::default(),
             };
+            // The list of a `select` and the validation message are above the document.
+            let mut overlay = Vec::new();
+            self.paint_overlay(&mut overlay);
+            self.list.items.extend(overlay);
             self.dirty = true;
             return true;
         }
@@ -675,7 +741,7 @@ impl Page {
     }
 
     /// The element at a point, or the parent element of the text at the point.
-    fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
+    pub(crate) fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
         let n = self.hit_test(x, y)?;
         if self.dom.is_element(n) {
             Some(n)
@@ -684,7 +750,7 @@ impl Page {
         }
     }
 
-    fn set_chain(&mut self, from: Option<NodeId>, state: ElementState, on: bool) {
+    pub(crate) fn set_chain(&mut self, from: Option<NodeId>, state: ElementState, on: bool) {
         let mut cur = from;
         while let Some(n) = cur {
             self.dom.set_state(n, state, on);
@@ -692,7 +758,7 @@ impl Page {
         }
     }
 
-    fn set_hover(&mut self, to: Option<NodeId>) {
+    pub(crate) fn set_hover(&mut self, to: Option<NodeId>) {
         if self.hover != to {
             self.set_chain(self.hover, ElementState::HOVER, false);
             self.set_chain(to, ElementState::HOVER, true);
@@ -700,40 +766,12 @@ impl Page {
         }
     }
 
-    fn click(&mut self, target: NodeId) {
-        if !self.dom.is_html(target, "input") || self.dom.state(target).contains(ElementState::DISABLED) {
+    /// Scrolls the deepest scroll container at the point that can move in the direction, or the viewport.
+    pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+        // The open list of a `select` and the text of a text control scroll first.
+        if self.popup_wheel(x, y, dy) || self.wheel_text(x, y, dx, dy) {
             return;
         }
-        match self.dom.attr(target, "type") {
-            Some("checkbox") => {
-                let on = self.dom.state(target).contains(ElementState::CHECKED);
-                self.dom.set_state(target, ElementState::CHECKED, !on);
-            }
-            Some("radio") => {
-                // The other radio buttons with the same name in the document become unchecked.
-                if let Some(name) = self.dom.attr(target, "name").map(str::to_string) {
-                    let others: Vec<NodeId> = self
-                        .dom
-                        .descendants(self.dom.document())
-                        .into_iter()
-                        .filter(|n| {
-                            self.dom.is_html(*n, "input")
-                                && self.dom.attr(*n, "type") == Some("radio")
-                                && self.dom.attr(*n, "name") == Some(name.as_str())
-                        })
-                        .collect();
-                    for n in others {
-                        self.dom.set_state(n, ElementState::CHECKED, false);
-                    }
-                }
-                self.dom.set_state(target, ElementState::CHECKED, true);
-            }
-            _ => {}
-        }
-    }
-
-    /// Scrolls the deepest scroll container at the point that can move in the direction, or the viewport.
-    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
         let path = self.hit_path(x, y);
         for hit in path.iter().rev() {
             let (Some(node), Some(max)) = (hit.node, hit.max_scroll) else { continue };
@@ -750,61 +788,25 @@ impl Page {
 
     /// Handles one input event. The changes show after the next `pump`.
     pub fn handle_event(&mut self, event: InputEvent) {
-        match event {
-            InputEvent::PointerMove { x, y } => {
-                let to = self.element_at(x, y);
-                self.set_hover(to);
-            }
-            InputEvent::PointerLeave => self.set_hover(None),
-            InputEvent::PointerDown { x, y, button } => {
-                let to = self.element_at(x, y);
-                self.set_hover(to);
-                if button != PointerButton::Primary {
-                    return;
-                }
-                self.set_chain(self.active, ElementState::ACTIVE, false);
-                self.set_chain(to, ElementState::ACTIVE, true);
-                self.active = to;
-                if self.focus != to {
-                    if let Some(old) = self.focus {
-                        self.dom.set_state(old, ElementState::FOCUS, false);
-                    }
-                    if let Some(new) = to {
-                        self.dom.set_state(new, ElementState::FOCUS, true);
-                    }
-                    self.focus = to;
-                }
-            }
-            InputEvent::PointerUp { x, y, button } => {
-                if button != PointerButton::Primary {
-                    return;
-                }
-                let to = self.element_at(x, y);
-                let pressed = self.active.take();
-                self.set_chain(pressed, ElementState::ACTIVE, false);
-                if let (Some(a), Some(b)) = (pressed, to) {
-                    if a == b {
-                        self.click(a);
-                    }
-                }
-            }
-            InputEvent::Wheel { x, y, dx, dy } => self.wheel(x, y, dx, dy),
-            InputEvent::KeyDown { key, .. } => {
-                let line = 40.0;
-                let page = (self.viewport.height * 0.9).max(line);
-                match key {
-                    Key::ArrowUp => self.scroll_by(0.0, -line),
-                    Key::ArrowDown => self.scroll_by(0.0, line),
-                    Key::ArrowLeft => self.scroll_by(-line, 0.0),
-                    Key::ArrowRight => self.scroll_by(line, 0.0),
-                    Key::PageUp => self.scroll_by(0.0, -page),
-                    Key::PageDown | Key::Space => self.scroll_by(0.0, page),
-                    Key::Home => self.scroll_to(self.scroll.x, 0.0),
-                    Key::End => self.scroll_to(self.scroll.x, f32::MAX),
-                    _ => {}
-                }
-            }
-            InputEvent::KeyUp { .. } | InputEvent::Text(_) => {}
+        // The DOM events of the input event come here. The default actions run only if no listener cancels the event.
+        self.default_event(event);
+    }
+
+    /// The default action of a key that no element used: the viewport scrolls. Returns true if the key is a scroll key.
+    pub(crate) fn scroll_key(&mut self, key: &Key) -> bool {
+        let line = 40.0;
+        let page = (self.viewport.height * 0.9).max(line);
+        match key {
+            Key::ArrowUp => self.scroll_by(0.0, -line),
+            Key::ArrowDown => self.scroll_by(0.0, line),
+            Key::ArrowLeft => self.scroll_by(-line, 0.0),
+            Key::ArrowRight => self.scroll_by(line, 0.0),
+            Key::PageUp => self.scroll_by(0.0, -page),
+            Key::PageDown | Key::Space => self.scroll_by(0.0, page),
+            Key::Home => self.scroll_to(self.scroll.x, 0.0),
+            Key::End => self.scroll_to(self.scroll.x, f32::MAX),
+            _ => return false,
         }
+        true
     }
 }

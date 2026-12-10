@@ -344,7 +344,7 @@ impl<'a> LayoutCx<'a> {
         let mut frag = self.make_box(b, content, dims, role);
         let (ox, mut oy) = (dims.content_x(), dims.content_y());
         // The content of a button and of a one-line text field is in the middle of the box.
-        if matches!(b.control, Some(Control::Button | Control::TextInput { .. } | Control::Select { .. })) && content.height > flow.height {
+        if matches!(b.control, Some(Control::Button | Control::TextInput { .. } | Control::Select { rows: 1, .. })) && content.height > flow.height {
             oy += (content.height - flow.height) / 2.0;
         }
         let first = flow.first_baseline.map(|v| v + oy);
@@ -358,7 +358,7 @@ impl<'a> LayoutCx<'a> {
         if let Some(bf) = frag.as_box_mut() {
             bf.first_baseline = first;
             bf.last_baseline = last;
-            if matches!(b.control, Some(Control::Select { .. })) {
+            if matches!(b.control, Some(Control::Select { rows: 1, .. })) {
                 bf.content = BoxContent::SelectArrow;
             }
         }

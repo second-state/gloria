@@ -1,0 +1,852 @@
+//! Navigation and loading: requests for documents, redirects, cookies, the decoding of a response, the kinds of
+//! documents, error pages, the session history, and the events for the host.
+//!
+//! Redirects: the page follows a redirect itself when a response has a redirect status and a `Location` header.
+//! A host that follows redirects in its `Network` gives the last response with the last URL: the page trusts
+//! that URL. Then the host must also process the `Set-Cookie` headers of the hops that the page does not see.
+
+use crate::dom::{ElementState, NodeId};
+use crate::forms::ValidationProblem;
+use crate::geom::Point;
+use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
+use crate::net::cookie::{CookieJar, RequestContext};
+use crate::net::encoding::{self, Encoding, EncodingLookup};
+use crate::net::http;
+use crate::net::url::{percent_decode_to_string, Url};
+use crate::page::{Load, Page, Pending};
+
+/// What the page tells the host. `Page::take_events` returns the events in the order in which they occurred.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PageEvent {
+    /// The page sent the request for a document.
+    NavigationStarted { url: String },
+    /// A response sent the navigation to another URL.
+    Redirected { from: String, to: String },
+    /// The page shows a new document. `status` is the status of the response, or 0 without a response.
+    NavigationCommitted { url: String, status: u16 },
+    /// The navigation ended and the page keeps its document: the response has no content, or the page cannot
+    /// show its content.
+    NavigationAborted { url: String },
+    /// `Page::url` changed: a new document, or a new fragment in the same document.
+    UrlChanged { url: String },
+    TitleChanged { title: String },
+    /// The document and its style sheets and images are complete.
+    LoadFinished { url: String },
+    /// The request for a document failed. The page shows an error page.
+    LoadFailed { url: String, error: String },
+    /// The response is not a document that the page can show. The host can save it.
+    UnsupportedContent { url: String, content_type: String },
+    /// The user activated a link with a scheme that the page does not load (`mailto:`, `tel:`, and others).
+    OpenUrlRequest { url: String },
+    /// The document has an encoding without a decoder. The page decoded it as windows-1252.
+    UnsupportedEncoding { url: String, encoding: String },
+    /// `Page::text_input_state` changed.
+    TextInputChanged,
+    /// A form submission stopped because a control is not valid.
+    ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
+}
+
+/// The settings of the requests of a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavSettings {
+    /// The value of the `User-Agent` header. An empty text sends no header.
+    pub user_agent: String,
+    /// The value of the `Accept-Language` header. An empty text sends no header.
+    pub accept_language: String,
+    /// The largest number of redirects of one request.
+    pub max_redirects: u32,
+}
+
+impl Default for NavSettings {
+    fn default() -> Self {
+        NavSettings { user_agent: format!("Mozilla/5.0 Gloria/{}", env!("CARGO_PKG_VERSION")), accept_language: "en".to_string(), max_redirects: 20 }
+    }
+}
+
+/// A request for a document.
+#[derive(Clone, Debug)]
+pub struct NavRequest {
+    pub url: String,
+    pub method: String,
+    pub body: Vec<u8>,
+    /// The value of the `Content-Type` header of the body.
+    pub content_type: Option<String>,
+}
+
+impl NavRequest {
+    pub fn get(url: &str) -> NavRequest {
+        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None }
+    }
+}
+
+/// What a navigation does to the session history.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NavKind {
+    /// A new entry after the current one. The entries after it go away.
+    New,
+    /// The current entry gets a new document.
+    Reload,
+    /// The entry with this index becomes the current one.
+    Traverse(usize),
+}
+
+/// A navigation that waits for its response.
+pub(crate) struct PendingNav {
+    id: RequestId,
+    kind: NavKind,
+    request: NavRequest,
+    /// The URL of the document that started the navigation, for `Referer` and `Origin`.
+    initiator: String,
+    redirects: u32,
+    status: u16,
+    headers: Vec<(String, String)>,
+    data: Vec<u8>,
+}
+
+/// One entry of the session history.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HistoryEntry {
+    pub url: String,
+    pub scroll: Point,
+    /// The number of the document. Two entries with one number differ only in the fragment.
+    pub document: u64,
+}
+
+pub(crate) struct NavState {
+    pub settings: NavSettings,
+    pub cookies: CookieJar,
+    pub entries: Vec<HistoryEntry>,
+    pub index: usize,
+    document: u64,
+    pending: Option<PendingNav>,
+    /// The time of the Clock and the URL of a `Refresh`.
+    refresh: Option<(f64, String)>,
+    /// The scroll offset that a history entry gets back after the layout.
+    restore_scroll: Option<Point>,
+    /// The page scrolls to the target of the fragment after the layout.
+    scroll_to_target: bool,
+    target: Option<NodeId>,
+    /// The page sends `LoadFinished` when no request is open.
+    finish: bool,
+    seed: u64,
+}
+
+impl NavState {
+    pub fn new() -> NavState {
+        NavState {
+            settings: NavSettings::default(),
+            cookies: CookieJar::new(),
+            entries: Vec::new(),
+            index: 0,
+            document: 0,
+            pending: None,
+            refresh: None,
+            restore_scroll: None,
+            scroll_to_target: false,
+            target: None,
+            finish: false,
+            seed: 0,
+        }
+    }
+
+    /// A number for the boundary of a multipart body. It is not a secret.
+    pub fn random(&mut self) -> u32 {
+        if self.seed == 0 {
+            let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+            self.seed = time | 1;
+        }
+        // xorshift64.
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 16) as u32
+    }
+}
+
+/// Resolves a URL reference against a base URL with the URL Standard. A base that is not a URL (a path of a
+/// local file) uses the small resolver of `crate::url`.
+pub fn resolve(base: &str, reference: &str) -> String {
+    match Url::parse(base, None).and_then(|b| Url::parse(reference, Some(&b))) {
+        Ok(url) => url.href(),
+        Err(_) => match Url::parse(reference, None) {
+            Ok(url) => url.href(),
+            Err(_) => crate::url::resolve(base, reference),
+        },
+    }
+}
+
+fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+fn fragment_of(url: &str) -> Option<&str> {
+    url.split_once('#').map(|(_, f)| f)
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).collect()
+}
+
+/// The predicate for public suffixes. Gloria has no list: no domain is a public suffix.
+fn no_public_suffix(_: &str) -> bool {
+    false
+}
+
+fn same_site(a: &Url, b: &Url) -> bool {
+    a.origin().same_site(&b.origin(), &no_public_suffix)
+}
+
+/// The value of the `Referer` header for a request from one URL to another, with the policy
+/// `strict-origin-when-cross-origin`: the full URL to the same origin, only the origin to another origin, and
+/// nothing from HTTPS to HTTP.
+pub fn referrer_for(from: &str, to: &Url) -> Option<String> {
+    let mut from = Url::parse(from, None).ok()?;
+    if !matches!(from.scheme(), "http" | "https") {
+        return None;
+    }
+    if from.scheme() == "https" && to.scheme() != "https" {
+        return None;
+    }
+    if from.origin().same_origin(&to.origin()) {
+        from.set_username("");
+        from.set_password("");
+        Some(from.serialize(true))
+    } else {
+        Some(format!("{}/", from.origin().serialize()))
+    }
+}
+
+/// The text of a document and how the page decoded it.
+pub struct Decoded {
+    pub text: String,
+    /// The name of an encoding that the document asked for and that has no decoder.
+    pub unsupported: Option<String>,
+}
+
+/// Decodes the bytes of a document or of a style sheet. This is the only place where bytes become text: a decoder
+/// with data tables (GBK, Big5, Shift_JIS, and the others) connects here.
+///
+/// The order: a byte order mark, the `charset` of `Content-Type`, the `<meta>` prescan (for a document), then
+/// UTF-8 if the bytes are valid UTF-8, then windows-1252. An encoding without a decoder gives windows-1252.
+pub fn decode_bytes(bytes: &[u8], charset: Option<&str>, prescan: bool) -> Decoded {
+    if let Some((found, length)) = encoding::sniff_bom(bytes) {
+        return Decoded { text: encoding::decode_without_bom_handling(&bytes[length..], found), unsupported: None };
+    }
+    let lookup = charset
+        .and_then(encoding::encoding_for_label)
+        .or_else(|| if prescan { encoding::prescan_meta_charset(bytes) } else { None });
+    match lookup {
+        Some(EncodingLookup::Supported(found)) => Decoded { text: encoding::decode_without_bom_handling(bytes, found), unsupported: None },
+        Some(EncodingLookup::NotSupported(name)) => Decoded {
+            text: encoding::decode_without_bom_handling(bytes, Encoding::Windows1252),
+            unsupported: Some(name.to_string()),
+        },
+        None => match encoding::utf8_decode_without_bom_or_fail(bytes) {
+            Some(text) => Decoded { text, unsupported: None },
+            None => Decoded { text: encoding::decode_without_bom_handling(bytes, Encoding::Windows1252), unsupported: None },
+        },
+    }
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The last segment of the path of a URL, for the title of a document that has none.
+fn file_name(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(path)
+}
+
+fn error_page(url: &str, heading: &str, detail: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>{heading}</title>\
+         <style>body{{font-family:sans-serif;margin:32px 24px;color:#202124}}h1{{font-size:20px}}\
+         p{{color:#5f6368;line-height:1.5;overflow-wrap:anywhere}}</style></head>\
+         <body><h1>{heading}</h1><p>{}</p><p>{}</p></body></html>",
+        escape_html(url),
+        escape_html(detail)
+    )
+}
+
+fn is_image_bytes(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+}
+
+impl Page {
+    /// The events since the last call, in order.
+    pub fn take_events(&mut self) -> Vec<PageEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The cookies of the page. The host saves them with `CookieJar::serialize`.
+    pub fn cookies(&self) -> &CookieJar {
+        &self.nav.cookies
+    }
+
+    pub fn cookies_mut(&mut self) -> &mut CookieJar {
+        &mut self.nav.cookies
+    }
+
+    /// Gives the page its cookies, for example the result of `CookieJar::deserialize`.
+    pub fn set_cookies(&mut self, cookies: CookieJar) {
+        self.nav.cookies = cookies;
+    }
+
+    pub fn settings(&self) -> &NavSettings {
+        &self.nav.settings
+    }
+
+    pub fn settings_mut(&mut self) -> &mut NavSettings {
+        &mut self.nav.settings
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.nav.index > 0 && !self.nav.entries.is_empty()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.nav.index + 1 < self.nav.entries.len()
+    }
+
+    /// Goes to the entry before the current one in the session history. The values of form controls do not come back.
+    pub fn go_back(&mut self) {
+        if self.can_go_back() {
+            self.traverse(self.nav.index - 1);
+        }
+    }
+
+    pub fn go_forward(&mut self) {
+        if self.can_go_forward() {
+            self.traverse(self.nav.index + 1);
+        }
+    }
+
+    /// Loads the document of the current entry again, with a `GET` request.
+    pub fn reload(&mut self) {
+        if !self.url.is_empty() {
+            let url = self.url.clone();
+            self.navigate_with(NavRequest::get(&url), NavKind::Reload);
+        }
+    }
+
+    /// Stops the navigation that waits for its response. The page keeps its document.
+    pub fn stop(&mut self) {
+        self.cancel_navigation();
+    }
+
+    /// The URLs of the session history, and the index of the current entry.
+    pub fn history(&self) -> (Vec<&str>, usize) {
+        (self.nav.entries.iter().map(|e| e.url.as_str()).collect(), self.nav.index)
+    }
+
+    fn traverse(&mut self, index: usize) {
+        let entry = self.nav.entries[index].clone();
+        if entry.document == self.nav.document && self.nav.entries[self.nav.index].document == entry.document {
+            // The entry is another fragment of the document that the page shows.
+            self.save_scroll();
+            self.nav.index = index;
+            self.set_url(&entry.url);
+            self.set_target(fragment_of(&entry.url).map(str::to_string));
+            self.nav.scroll_to_target = false;
+            self.nav.restore_scroll = Some(entry.scroll);
+            self.paint_dirty = true;
+        } else {
+            self.navigate_with(NavRequest::get(&entry.url), NavKind::Traverse(index));
+        }
+    }
+
+    fn save_scroll(&mut self) {
+        let scroll = self.scroll;
+        if let Some(entry) = self.nav.entries.get_mut(self.nav.index) {
+            entry.scroll = scroll;
+        }
+    }
+
+    fn set_url(&mut self, url: &str) {
+        if self.url != url {
+            // Without a `base` element the base URL is the URL of the document.
+            if self.base_url == self.url {
+                self.base_url = url.to_string();
+            }
+            self.url = url.to_string();
+            self.events.push(PageEvent::UrlChanged { url: url.to_string() });
+        }
+    }
+
+    /// Makes the element that a fragment names the target (`:target`): the element with that `id`, or the `a`
+    /// element with that `name`.
+    fn set_target(&mut self, fragment: Option<String>) {
+        if let Some(old) = self.nav.target.take() {
+            self.dom.set_state(old, ElementState::TARGET, false);
+        }
+        let Some(fragment) = fragment.filter(|f| !f.is_empty()) else { return };
+        let decoded = percent_decode_to_string(&fragment);
+        let dom = &self.dom;
+        let nodes = dom.descendants(dom.document());
+        let by_id = |text: &str| nodes.iter().copied().find(|n| dom.element(*n).is_some_and(|e| e.id() == Some(text)));
+        let by_name = |text: &str| nodes.iter().copied().find(|n| dom.is_html(*n, "a") && dom.attr(*n, "name") == Some(text));
+        let target = by_id(&fragment).or_else(|| by_id(&decoded)).or_else(|| by_name(&fragment)).or_else(|| by_name(&decoded));
+        if let Some(n) = target {
+            self.dom.set_state(n, ElementState::TARGET, true);
+            self.nav.target = Some(n);
+        }
+    }
+
+    /// The activation behavior of a link (`a` or `area` with `href`): the page navigates to the URL.
+    /// The `download` attribute and the `target` attribute are not read: the link opens in this page.
+    pub fn follow_link(&mut self, link: NodeId) {
+        let Some(href) = self.dom.attr(link, "href") else { return };
+        let url = resolve(&self.base_url, href.trim());
+        self.start_navigation(NavRequest::get(&url));
+    }
+
+    /// Starts a navigation that makes a new entry of the session history. A URL that differs from the URL of the
+    /// document only in its fragment scrolls the document and loads nothing.
+    pub(crate) fn start_navigation(&mut self, request: NavRequest) {
+        self.navigate_with(request, NavKind::New);
+    }
+
+    pub(crate) fn navigate_with(&mut self, request: NavRequest, kind: NavKind) {
+        let url = request.url.clone();
+        let scheme = Url::parse(&url, None).ok().map(|u| u.scheme().to_string());
+        match scheme.as_deref() {
+            // A `javascript:` URL runs a script in the document. The script side of the page adds this.
+            Some("javascript") => return,
+            Some("http" | "https" | "file" | "data" | "about") | None => {}
+            Some(_) => {
+                self.events.push(PageEvent::OpenUrlRequest { url });
+                return;
+            }
+        }
+        let is_get = request.method.eq_ignore_ascii_case("GET");
+        if kind == NavKind::New && is_get && !self.nav.entries.is_empty() && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.url) {
+            self.cancel_navigation();
+            self.save_scroll();
+            let document = self.nav.document;
+            self.nav.entries.truncate(self.nav.index + 1);
+            self.nav.entries.push(HistoryEntry { url: url.clone(), scroll: Point::default(), document });
+            self.nav.index = self.nav.entries.len() - 1;
+            self.set_url(&url);
+            self.set_target(fragment_of(&url).map(str::to_string));
+            self.nav.scroll_to_target = true;
+            self.nav.restore_scroll = None;
+            return;
+        }
+        self.cancel_navigation();
+        self.events.push(PageEvent::NavigationStarted { url: url.clone() });
+        let initiator = self.url.clone();
+        let mut pending = PendingNav { id: RequestId(0), kind, request, initiator, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new() };
+        match scheme.as_deref() {
+            Some("about") => {
+                pending.status = 200;
+                pending.headers.push(("content-type".to_string(), "text/html;charset=utf-8".to_string()));
+                self.document_done(pending);
+            }
+            Some("data") => {
+                match Url::parse(&url, None).ok().and_then(|u| http::process_data_url(&u)) {
+                    Some(data) => {
+                        pending.status = 200;
+                        pending.headers.push(("content-type".to_string(), data.mime_type.serialize()));
+                        pending.data = data.body;
+                        self.document_done(pending);
+                    }
+                    None => self.fail_navigation(pending, "the data URL is not valid"),
+                }
+            }
+            _ => self.fetch_document(pending),
+        }
+    }
+
+    /// Stops the navigation that waits for its response, and a `Refresh` that waits for its time.
+    fn cancel_navigation(&mut self) {
+        self.nav.refresh = None;
+        if let Some(pending) = self.nav.pending.take() {
+            self.hosts.network.cancel(pending.id);
+            self.loads.remove(&pending.id);
+        }
+    }
+
+    /// The headers that each request has.
+    fn common_headers(&self, accept: &str) -> Vec<(String, String)> {
+        let mut headers = vec![("Accept".to_string(), accept.to_string())];
+        let settings = &self.nav.settings;
+        if !settings.accept_language.is_empty() {
+            headers.push(("Accept-Language".to_string(), settings.accept_language.clone()));
+        }
+        if !settings.user_agent.is_empty() {
+            headers.push(("User-Agent".to_string(), settings.user_agent.clone()));
+        }
+        headers
+    }
+
+    fn fetch_document(&mut self, mut pending: PendingNav) {
+        let request = &pending.request;
+        let mut headers = self.common_headers("text/html,application/xhtml+xml,application/xml;q=0.9,image/png,image/jpeg,*/*;q=0.8");
+        let has_body = !request.method.eq_ignore_ascii_case("GET") && !request.method.eq_ignore_ascii_case("HEAD");
+        if has_body {
+            if let Some(content_type) = &request.content_type {
+                headers.push(("Content-Type".to_string(), content_type.clone()));
+            }
+        }
+        if let Ok(target) = Url::parse(&request.url, None) {
+            let initiator = Url::parse(&pending.initiator, None).ok();
+            if has_body {
+                let origin = initiator.as_ref().filter(|i| matches!(i.scheme(), "http" | "https")).map_or("null".to_string(), |i| i.origin().serialize());
+                headers.push(("Origin".to_string(), origin));
+            }
+            if let Some(referrer) = referrer_for(&pending.initiator, &target) {
+                headers.push(("Referer".to_string(), referrer));
+            }
+            if matches!(target.scheme(), "http" | "https") {
+                // A navigation from the address bar or from `load_html` has no initiator: it is a same-site request.
+                let context = RequestContext {
+                    same_site: initiator.as_ref().is_none_or(|i| !matches!(i.scheme(), "http" | "https") || same_site(i, &target)),
+                    top_level_navigation: true,
+                    method: &request.method,
+                };
+                let now = self.hosts.clock.unix_time();
+                if let Some(cookie) = self.nav.cookies.cookie_header(&target, &context, now) {
+                    headers.push(("Cookie".to_string(), cookie));
+                }
+            }
+        }
+        let id = self.new_request_id();
+        pending.id = id;
+        let body = if has_body { request.body.clone() } else { Vec::new() };
+        let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
+        // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
+        self.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0 });
+        self.nav.pending = Some(pending);
+        self.hosts.network.start(id, network_request);
+    }
+
+    /// The request for a style sheet or an image of the document, with `Referer` and cookies.
+    pub(crate) fn subresource_request(&mut self, url: &str, kind: ResourceKind) -> Request {
+        let accept = match kind {
+            ResourceKind::StyleSheet => "text/css,*/*;q=0.1",
+            ResourceKind::Image => "image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5",
+            _ => "*/*",
+        };
+        let mut headers = self.common_headers(accept);
+        if let Ok(target) = Url::parse(url, None) {
+            if let Some(referrer) = referrer_for(&self.url, &target) {
+                headers.push(("Referer".to_string(), referrer));
+            }
+            if matches!(target.scheme(), "http" | "https") {
+                let document = Url::parse(&self.url, None).ok();
+                let context = RequestContext {
+                    same_site: document.as_ref().is_some_and(|d| same_site(d, &target)),
+                    top_level_navigation: false,
+                    method: "GET",
+                };
+                let now = self.hosts.clock.unix_time();
+                if let Some(cookie) = self.nav.cookies.cookie_header(&target, &context, now) {
+                    headers.push(("Cookie".to_string(), cookie));
+                }
+            }
+        }
+        Request { url: url.to_string(), method: "GET".to_string(), headers, body: Vec::new(), kind }
+    }
+
+    /// Stores the cookies of the `Set-Cookie` headers of a response.
+    fn store_cookies(&mut self, url: &str, headers: &[(String, String)], top_level: bool) {
+        let Ok(target) = Url::parse(url, None) else { return };
+        let same = top_level || Url::parse(&self.url, None).is_ok_and(|d| same_site(&d, &target));
+        let context = RequestContext { same_site: same, top_level_navigation: top_level, method: "GET" };
+        let now = self.hosts.clock.unix_time();
+        for value in header_values(headers, "set-cookie") {
+            self.nav.cookies.set_from_header(value, &target, &context, now, &no_public_suffix);
+        }
+    }
+
+    /// The location of a redirect response, or `None` if the response is not a redirect.
+    fn redirect_target(status: u16, headers: &[(String, String)], url: &str) -> Option<Result<String, String>> {
+        if !http::is_redirect_status(status) {
+            return None;
+        }
+        let location = header(headers, "location")?;
+        let Ok(base) = Url::parse(url, None) else { return Some(Err("the URL of the redirect is not valid".to_string())) };
+        Some(match http::parse_location(location, &base, base.fragment()) {
+            Ok(to) => Ok(to.href()),
+            Err(_) => Err(format!("the location of the redirect is not valid: {location}")),
+        })
+    }
+
+    /// Handles a network event before the page does. The result is the event if the page must handle it.
+    /// The events of a document request stay here. A redirect of a style sheet or of an image starts a new request.
+    pub(crate) fn network_event(&mut self, id: RequestId, event: NetworkEvent) -> Option<NetworkEvent> {
+        if self.nav.pending.as_ref().is_some_and(|p| p.id == id) {
+            self.document_event(event);
+            return None;
+        }
+        if let NetworkEvent::Response { status, headers, url } = &event {
+            let Some(load) = self.loads.get(&id) else { return Some(event) };
+            let from = if url.is_empty() { load.fetch_url.clone() } else { url.clone() };
+            let (redirects, kind) = (load.redirects, load.what.kind());
+            self.store_cookies(&from, headers, false);
+            if let Some(Ok(to)) = Self::redirect_target(*status, headers, &from) {
+                if redirects < self.nav.settings.max_redirects {
+                    self.hosts.network.cancel(id);
+                    let mut load = self.loads.remove(&id)?;
+                    load.redirects += 1;
+                    load.fetch_url = to.clone();
+                    load.data.clear();
+                    let request = self.subresource_request(&to, kind);
+                    let new_id = self.new_request_id();
+                    self.loads.insert(new_id, load);
+                    self.hosts.network.start(new_id, request);
+                    return None;
+                }
+            }
+        }
+        Some(event)
+    }
+
+    fn document_event(&mut self, event: NetworkEvent) {
+        let Some(mut pending) = self.nav.pending.take() else { return };
+        match event {
+            NetworkEvent::Response { status, headers, url } => {
+                if !url.is_empty() && url != pending.request.url {
+                    // The host followed a redirect.
+                    self.events.push(PageEvent::Redirected { from: pending.request.url.clone(), to: url.clone() });
+                    pending.request.url = url;
+                }
+                self.store_cookies(&pending.request.url.clone(), &headers, true);
+                match Self::redirect_target(status, &headers, &pending.request.url) {
+                    Some(Ok(to)) => {
+                        self.hosts.network.cancel(pending.id);
+                        self.loads.remove(&pending.id);
+                        if pending.redirects >= self.nav.settings.max_redirects {
+                            self.fail_navigation(pending, "there are too many redirects");
+                            return;
+                        }
+                        pending.redirects += 1;
+                        if http::redirect_changes_method_to_get(status, &pending.request.method) {
+                            pending.request.method = "GET".to_string();
+                            pending.request.body.clear();
+                            pending.request.content_type = None;
+                        }
+                        self.events.push(PageEvent::Redirected { from: pending.request.url.clone(), to: to.clone() });
+                        pending.request.url = to;
+                        self.fetch_document(pending);
+                    }
+                    Some(Err(error)) => {
+                        self.hosts.network.cancel(pending.id);
+                        self.loads.remove(&pending.id);
+                        self.fail_navigation(pending, &error);
+                    }
+                    None => {
+                        pending.status = status;
+                        pending.headers = headers;
+                        self.nav.pending = Some(pending);
+                    }
+                }
+            }
+            NetworkEvent::Data(bytes) => {
+                pending.data.extend_from_slice(&bytes);
+                self.nav.pending = Some(pending);
+            }
+            NetworkEvent::Done => {
+                self.loads.remove(&pending.id);
+                self.document_done(pending);
+            }
+            NetworkEvent::Error(error) => {
+                self.loads.remove(&pending.id);
+                self.fail_navigation(pending, &error);
+            }
+        }
+    }
+
+    /// Shows an error page for a navigation that has no response.
+    fn fail_navigation(&mut self, pending: PendingNav, error: &str) {
+        let url = pending.request.url.clone();
+        self.events.push(PageEvent::LoadFailed { url: url.clone(), error: error.to_string() });
+        let html = error_page(&url, "This page did not load", error);
+        self.commit(&html, &url, pending.kind, 0);
+    }
+
+    /// Selects what the page shows for a complete response.
+    fn document_done(&mut self, pending: PendingNav) {
+        let url = pending.request.url.clone();
+        let status = pending.status;
+        if matches!(status, 204 | 205) {
+            self.events.push(PageEvent::NavigationAborted { url });
+            return;
+        }
+        let mime = http::extract_mime_type(&header_values(&pending.headers, "content-type"));
+        let essence = mime.as_ref().map(|m| m.essence()).unwrap_or_default();
+        let charset = mime.as_ref().and_then(|m| m.charset()).map(str::to_string);
+        let data = &pending.data;
+        let is_image = mime.as_ref().map_or(is_image_bytes(data), |m| m.is_image());
+        let is_html = essence.is_empty() || essence == "text/html" || essence == "application/xhtml+xml";
+        let is_text = essence.starts_with("text/") || mime.as_ref().is_some_and(|m| m.is_json() || m.is_javascript() || m.is_xml());
+
+        if status >= 400 && data.is_empty() {
+            // An error status with a body shows the body. Without a body the page shows its own text.
+            let html = error_page(&url, &format!("HTTP error {status}"), "The server sent no page for this error.");
+            self.commit(&html, &url, pending.kind, status);
+        } else if is_image {
+            let name = escape_html(file_name(&url));
+            let html = format!(
+                "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>{name}</title></head>\
+                 <body style=\"margin:0;background:#0e0e0e;text-align:center\"><img src=\"{}\" alt=\"{name}\" style=\"max-width:100%\"></body></html>",
+                escape_html(&url)
+            );
+            self.commit(&html, &url, pending.kind, status);
+            // The bytes of the image are here: the page does not ask for them again.
+            let request = self.loads.iter().find(|(_, l)| matches!(l.what, Pending::Image) && l.url == url).map(|(id, _)| *id);
+            if let Some(id) = request {
+                self.hosts.network.cancel(id);
+                self.loads.remove(&id);
+            }
+            self.install_image(&url, &pending.data);
+        } else if is_html {
+            let decoded = decode_bytes(data, charset.as_deref(), true);
+            if let Some(name) = decoded.unsupported {
+                self.events.push(PageEvent::UnsupportedEncoding { url: url.clone(), encoding: name });
+            }
+            self.commit(&decoded.text, &url, pending.kind, status);
+        } else if is_text {
+            let decoded = decode_bytes(data, charset.as_deref(), false);
+            if let Some(name) = decoded.unsupported {
+                self.events.push(PageEvent::UnsupportedEncoding { url: url.clone(), encoding: name });
+            }
+            let html = format!(
+                "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\"><title>{}</title></head>\
+                 <body><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{}</pre></body></html>",
+                escape_html(file_name(&url)),
+                escape_html(&decoded.text)
+            );
+            self.commit(&html, &url, pending.kind, status);
+        } else {
+            self.events.push(PageEvent::UnsupportedContent { url: url.clone(), content_type: essence });
+            self.events.push(PageEvent::NavigationAborted { url });
+            return;
+        }
+        // The `Refresh` header. A `meta` element of the document does not replace it.
+        if let Some(refresh) = header(&pending.headers, "refresh").and_then(http::parse_refresh) {
+            self.schedule_refresh(&refresh);
+        }
+    }
+
+    fn schedule_refresh(&mut self, refresh: &http::Refresh) {
+        let target = match &refresh.url {
+            Some(reference) => resolve(&self.url, reference),
+            None => self.url.clone(),
+        };
+        let due = self.hosts.clock.now() + refresh.delay_seconds.min(86_400 * 365) as f64 * 1000.0;
+        self.nav.refresh = Some((due, target));
+    }
+
+    /// Makes a document the document of the page, and changes the session history.
+    pub(crate) fn commit(&mut self, html: &str, url: &str, kind: NavKind, status: u16) {
+        self.cancel_navigation();
+        self.save_scroll();
+        let old_scroll = self.scroll;
+        let old_title = std::mem::take(&mut self.title);
+        let old_url = self.url.clone();
+        self.install_document(html, url);
+        self.input.reset();
+        self.input.autofocus = true;
+        self.nav.target = None;
+        self.nav.document += 1;
+        let document = self.nav.document;
+        self.nav.restore_scroll = None;
+        match kind {
+            NavKind::Traverse(index) if index < self.nav.entries.len() => {
+                self.nav.index = index;
+                self.nav.entries[index].document = document;
+                self.nav.entries[index].url = url.to_string();
+                self.nav.restore_scroll = Some(self.nav.entries[index].scroll);
+            }
+            NavKind::Reload if !self.nav.entries.is_empty() => {
+                let entry = &mut self.nav.entries[self.nav.index];
+                entry.document = document;
+                entry.url = url.to_string();
+                self.nav.restore_scroll = Some(old_scroll);
+            }
+            _ => {
+                if !self.nav.entries.is_empty() {
+                    self.nav.entries.truncate(self.nav.index + 1);
+                }
+                self.nav.entries.push(HistoryEntry { url: url.to_string(), scroll: Point::default(), document });
+                self.nav.index = self.nav.entries.len() - 1;
+            }
+        }
+        self.events.push(PageEvent::NavigationCommitted { url: url.to_string(), status });
+        if old_url != url {
+            self.events.push(PageEvent::UrlChanged { url: url.to_string() });
+        }
+        if old_title != self.title {
+            self.events.push(PageEvent::TitleChanged { title: self.title.clone() });
+        }
+        self.nav.finish = true;
+        if let Some(fragment) = fragment_of(url) {
+            self.set_target(Some(fragment.to_string()));
+            self.nav.scroll_to_target = self.nav.restore_scroll.is_none();
+        }
+        // `<meta http-equiv="refresh">`: the first one in the document.
+        let dom = &self.dom;
+        let meta = dom
+            .descendants(dom.document())
+            .into_iter()
+            .filter(|n| dom.is_html(*n, "meta") && dom.attr(*n, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")))
+            .find_map(|n| dom.attr(n, "content").and_then(http::parse_refresh));
+        if let Some(refresh) = meta {
+            self.schedule_refresh(&refresh);
+        }
+    }
+
+    /// The work of `pump` before style and layout: a `Refresh` whose time came starts its navigation.
+    pub(crate) fn nav_before_update(&mut self) {
+        if let Some((due, _)) = &self.nav.refresh {
+            if self.hosts.clock.now() >= *due {
+                let (_, url) = self.nav.refresh.take().unwrap_or_default();
+                // A refresh of the same URL loads the document again and makes no new history entry.
+                let kind = if url == self.url { NavKind::Reload } else { NavKind::New };
+                self.navigate_with(NavRequest::get(&url), kind);
+            }
+        }
+    }
+
+    /// The work of `pump` after style and layout: the scroll to the target of the fragment, the scroll offset of
+    /// a history entry, and the `LoadFinished` event.
+    pub(crate) fn nav_after_update(&mut self) {
+        if self.fragment.is_none() {
+            return;
+        }
+        if std::mem::take(&mut self.nav.scroll_to_target) {
+            match self.nav.target.and_then(|n| self.dom.layout_rect(n)) {
+                Some(rect) => self.scroll_to(self.scroll.x, rect.y),
+                // An empty fragment and `#top` name the top of the document.
+                None => {
+                    if matches!(fragment_of(&self.url), Some("" | "top")) {
+                        self.scroll_to(self.scroll.x, 0.0);
+                    }
+                }
+            }
+        }
+        if let Some(to) = self.nav.restore_scroll {
+            self.scroll_to(to.x, to.y);
+            // An image that loads later can make the page longer: the offset stays until the load is complete.
+            if self.loads.is_empty() {
+                self.nav.restore_scroll = None;
+            }
+        }
+        if self.nav.finish && self.loads.is_empty() && self.nav.pending.is_none() {
+            self.nav.finish = false;
+            self.events.push(PageEvent::LoadFinished { url: self.url.clone() });
+        }
+    }
+
+    /// The time of a `Refresh` that waits.
+    pub(crate) fn nav_next_timer(&self) -> Option<f64> {
+        self.nav.refresh.as_ref().map(|(due, _)| *due)
+    }
+}

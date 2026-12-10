@@ -35,4 +35,4 @@ viewport <anon> 0,0 400x300
               text "short" 5,85.33 33.33x13.33
           control <textarea#ta> 93,70 72.67x32.67
             line 96,73 66.67x13.33
-              text "hi" 96,73 13.33x13.33
+              text "\u{200b}" 96,73 0x13.33

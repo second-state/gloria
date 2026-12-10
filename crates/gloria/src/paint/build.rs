@@ -21,6 +21,9 @@ pub struct PaintInput<'a> {
     /// The scroll offsets of the scroll containers.
     pub scroll_offsets: &'a HashMap<NodeId, Point>,
     pub viewport: GSize,
+    /// The display items of the text of the text controls, relative to the content box of each control.
+    /// The builder paints them in place of the children of the box (see `crate::input::text`).
+    pub controls: &'a HashMap<NodeId, Vec<DisplayItem>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -269,6 +272,20 @@ impl<'a> Builder<'a> {
 
     /// Paints the children of `f` for one phase. `pos` is the page position of `f`.
     fn children(&mut self, f: &Fragment, pos: Point, phase: Phase) {
+        if let Some((b, items)) = f.as_box().and_then(|b| Some((b, self.input.controls.get(&b.node?)?))) {
+            // A text control: its text, its selection, and its caret come from the page, not from its children.
+            if phase == Phase::Inline && b.style.visibility == Visibility::Visible {
+                let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+                let padding_box = border_box.inset(&b.border);
+                let content = padding_box.inset(&b.padding);
+                self.push_clip(padding_box, border_radii(&b.style, &border_box).shrink(&b.border));
+                for item in items {
+                    self.items.push(crate::input::text::translate(item, content.x, content.y));
+                }
+                self.pop_clip();
+            }
+            return;
+        }
         if f.children.is_empty() {
             return;
         }
