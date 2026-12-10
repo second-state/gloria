@@ -21,6 +21,8 @@ pub struct StrId(pub u32);
 pub struct SymId(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct CellId(pub u32);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BigId(pub u32);
 
 /// A JS value. `==` compares the bits, not JS equality.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -79,6 +81,10 @@ impl Value {
     #[inline]
     pub fn sym(id: SymId) -> Value {
         Value((TAG_SYM << 48) | id.0 as u64)
+    }
+    #[inline]
+    pub fn big(id: BigId) -> Value {
+        Value((TAG_BIG << 48) | id.0 as u64)
     }
     #[inline]
     pub fn cell(id: CellId) -> Value {
@@ -185,6 +191,14 @@ impl Value {
         }
     }
     #[inline]
+    pub fn as_big(self) -> Option<BigId> {
+        if self.is_bigint() {
+            Some(BigId(self.0 as u32))
+        } else {
+            None
+        }
+    }
+    #[inline]
     pub fn as_cell(self) -> Option<CellId> {
         if self.tag() == TAG_SPECIAL && self.0 & CELL_BIT != 0 {
             Some(CellId(self.0 as u32))
@@ -212,6 +226,8 @@ impl fmt::Debug for Value {
             write!(f, "str#{}", s.0)
         } else if let Some(s) = self.as_sym() {
             write!(f, "sym#{}", s.0)
+        } else if let Some(b) = self.as_big() {
+            write!(f, "bigint#{}", b.0)
         } else if let Some(c) = self.as_cell() {
             write!(f, "cell#{}", c.0)
         } else {

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ast::BinaryOp;
+use crate::builtins::bigint::UnaryKind;
 use crate::bytecode::*;
 use crate::heap::*;
 use crate::ops::PropDesc;
@@ -682,6 +683,7 @@ impl Vm {
                     Instr::LoadInt { dst, v } => reg!(dst) = Value::int(v),
                     Instr::LoadNum { dst, idx } => reg!(dst) = Value::num(proto.nums[idx as usize]),
                     Instr::LoadStr { dst, atom } => reg!(dst) = self.heap.atom_value(atom),
+                    Instr::LoadBigInt { dst, idx } => reg!(dst) = self.heap.alloc_bigint(proto.bigints[idx as usize].clone()),
                     Instr::LoadUndef { dst } => reg!(dst) = Value::UNDEFINED,
                     Instr::LoadNull { dst } => reg!(dst) = Value::NULL,
                     Instr::LoadBool { dst, v } => reg!(dst) = Value::bool(v),
@@ -805,31 +807,47 @@ impl Vm {
                         reg!(dst) = tri!(self.binary(op, x, y));
                     }
                     Instr::Neg { dst, src } => {
-                        let n = tri!(self.to_number(reg!(src)));
-                        reg!(dst) = Value::num(-n);
+                        let v = reg!(src);
+                        reg!(dst) = match v.as_num() {
+                            Some(n) => Value::num(-n),
+                            None => tri!(self.unary_slow(UnaryKind::Neg, v)),
+                        };
                     }
-                    Instr::ToNumber { dst, src } | Instr::ToNumeric { dst, src } => {
+                    Instr::ToNumber { dst, src } => {
                         let v = reg!(src);
                         reg!(dst) = if v.is_number() { v } else { Value::num(tri!(self.to_number(v))) };
                     }
+                    Instr::ToNumeric { dst, src } => {
+                        let v = reg!(src);
+                        reg!(dst) = if v.is_number() { v } else { tri!(self.to_numeric(v)) };
+                    }
                     Instr::Not { dst, src } => reg!(dst) = Value::bool(!self.to_boolean(reg!(src))),
                     Instr::BitNot { dst, src } => {
-                        let n = tri!(self.to_number(reg!(src)));
-                        reg!(dst) = Value::int(!crate::numconv::to_int32(n));
+                        let v = reg!(src);
+                        reg!(dst) = match v.as_num() {
+                            Some(n) => Value::int(!crate::numconv::to_int32(n)),
+                            None => tri!(self.unary_slow(UnaryKind::BitNot, v)),
+                        };
                     }
                     Instr::Typeof { dst, src } => reg!(dst) = self.typeof_value(reg!(src)),
                     Instr::Inc { dst, src } => {
                         let v = reg!(src);
                         reg!(dst) = match v.as_int().and_then(|i| i.checked_add(1)) {
                             Some(i) => Value::int(i),
-                            None => Value::num(tri!(self.to_number(v)) + 1.0),
+                            None => match v.as_num() {
+                                Some(n) => Value::num(n + 1.0),
+                                None => tri!(self.unary_slow(UnaryKind::Inc, v)),
+                            },
                         };
                     }
                     Instr::Dec { dst, src } => {
                         let v = reg!(src);
                         reg!(dst) = match v.as_int().and_then(|i| i.checked_sub(1)) {
                             Some(i) => Value::int(i),
-                            None => Value::num(tri!(self.to_number(v)) - 1.0),
+                            None => match v.as_num() {
+                                Some(n) => Value::num(n - 1.0),
+                                None => tri!(self.unary_slow(UnaryKind::Dec, v)),
+                            },
                         };
                     }
                     Instr::ToString { dst, src } => reg!(dst) = tri!(self.to_str(reg!(src))),

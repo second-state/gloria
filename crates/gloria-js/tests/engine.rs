@@ -43,6 +43,29 @@ fn generators() {
 }
 
 #[test]
+fn bigint() {
+    assert_eq!(eval("typeof 1n"), "bigint");
+    assert_eq!(eval("2n ** 100n"), "1267650600228229401496703205376");
+    assert_eq!(eval("(-7n / 2n) + ',' + (-7n % 2n) + ',' + (-5n >> 1n) + ',' + (~5n) + ',' + (-2n & 0xffn)"), "-3,-1,-3,-6,254");
+    assert_eq!(eval("var x = 0xffffffffffffffffn; x++; x.toString(16)"), "10000000000000000");
+    assert_eq!(eval("[1n == 1, 1n === 1, 2n > 1.5, 1n < '2', 0n == '', 1n == true, Object.is(3n, 3n), !!0n].join()"), "true,false,true,true,true,true,true,false");
+    assert_eq!(eval("try { 1n + 1 } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("try { +1n } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("try { 1n / 0n } catch (e) { e instanceof RangeError }"), "true");
+    assert_eq!(eval("try { new BigInt(1) } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("try { BigInt(1.5) } catch (e) { e instanceof RangeError }"), "true");
+    assert_eq!(eval("try { BigInt('1x') } catch (e) { e instanceof SyntaxError }"), "true");
+    assert_eq!(eval("BigInt.asIntN(8, 255n) + ',' + BigInt.asUintN(8, -1n) + ',' + Number(2n ** 64n) + ',' + BigInt(1e21)"), "-1,255,18446744073709552000,1000000000000000000000");
+    assert_eq!(eval("var o = Object(5n); typeof o + ',' + (o + 1n) + ',' + Object.prototype.toString.call(o)"), "object,6,[object BigInt]");
+    assert_eq!(eval("var m = new Map([[10n ** 30n, 'a']]); m.get(10n ** 30n) + new Set([1n, 1n, 1]).size + [1n].includes(1n)"), "a2true");
+    assert_eq!(eval("var o = {}; o[1n] = 'x'; o['1'] + `${12n}`"), "x12");
+    assert_eq!(eval("try { JSON.stringify(1n) } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("try { Math.abs(1n) } catch (e) { e instanceof TypeError }"), "true");
+    // The values stay correct after many collections.
+    assert_eq!(eval("var keep = 10n ** 20n; var a = 0n; for (var i = 0; i < 300000; i++) a = a + 1n; a + keep"), "100000000000000300000");
+}
+
+#[test]
 fn not_done_is_unsupported_not_syntax_error() {
     let r = Engine::new().eval_script("with ({}) {}");
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");

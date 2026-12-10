@@ -373,6 +373,8 @@ impl Vm {
             Some(self.realm.boolean_proto)
         } else if v.is_symbol() {
             Some(self.realm.symbol_proto)
+        } else if v.is_bigint() {
+            self.realm.intrinsics.get("BigIntPrototype").copied()
         } else {
             None
         }
@@ -609,6 +611,9 @@ impl Vm {
         if let Some(s) = v.as_str() {
             return !self.heap.str_data(s).is_empty();
         }
+        if let Some(b) = v.as_big() {
+            return !self.heap.bigint(b).is_zero();
+        }
         !v.is_nullish() && !v.is_empty()
     }
 
@@ -657,6 +662,9 @@ impl Vm {
         }
         if v.is_symbol() {
             return self.type_err("Cannot convert a Symbol value to a number");
+        }
+        if v.is_bigint() {
+            return self.type_err("Cannot convert a BigInt value to a number");
         }
         let p = self.to_primitive(v, "number")?;
         self.to_number(p)
@@ -707,6 +715,10 @@ impl Vm {
         if v.is_symbol() {
             return self.type_err("Cannot convert a Symbol value to a string");
         }
+        if let Some(b) = v.as_big() {
+            let s = self.heap.bigint(b).to_string_radix(10);
+            return Ok(self.heap.str_from(&s));
+        }
         let p = self.to_primitive(v, "string")?;
         self.to_str(p)
     }
@@ -752,6 +764,8 @@ impl Vm {
             (self.realm.boolean_proto, ObjectKind::Boolean(b))
         } else if let Some(s) = v.as_sym() {
             (self.realm.symbol_proto, ObjectKind::Symbol(s))
+        } else if let Some(b) = v.as_big() {
+            (self.realm.intrinsics["BigIntPrototype"], ObjectKind::BigInt(b))
         } else {
             return self.type_err("Cannot convert undefined or null to object");
         };
@@ -795,7 +809,7 @@ impl Vm {
         if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
             return self.str_eq(x, y);
         }
-        a == b
+        a == b || self.bigint_same(a, b)
     }
 
     pub fn same_value(&self, a: Value, b: Value) -> bool {
@@ -803,7 +817,7 @@ impl Vm {
             return self.str_eq(x, y);
         }
         // One number has only one bit pattern. NaN also has only one. The bit patterns of +0 and -0 are different.
-        a == b
+        a == b || self.bigint_same(a, b)
     }
 
     pub fn same_value_zero(&self, a: Value, b: Value) -> bool {
@@ -822,6 +836,9 @@ impl Vm {
         }
         if a.is_nullish() || b.is_nullish() {
             return Ok(false);
+        }
+        if a.is_bigint() || b.is_bigint() {
+            return self.bigint_loose_equals(a, b);
         }
         if a.is_number() && b.is_string() {
             let n = self.to_number(b)?;
@@ -882,6 +899,9 @@ impl Vm {
         if let (Some(x), Some(y)) = (pa.as_str(), pb.as_str()) {
             return Ok(Some(self.heap.str_data(x)[..] < self.heap.str_data(y)[..]));
         }
+        if pa.is_bigint() || pb.is_bigint() {
+            return self.bigint_less_than(pa, pb);
+        }
         let x = self.to_number(pa)?;
         let y = self.to_number(pb)?;
         if x.is_nan() || y.is_nan() {
@@ -941,13 +961,25 @@ impl Vm {
                     let sb = self.to_str(pb)?;
                     return self.concat(sa, sb);
                 }
+                if pa.is_bigint() || pb.is_bigint() {
+                    let (na, nb) = (self.to_numeric(pa)?, self.to_numeric(pb)?);
+                    return self.bigint_binary(op, na, nb);
+                }
                 let x = self.to_number(pa)?;
                 let y = self.to_number(pb)?;
                 Value::num(x + y)
             }
             Sub | Mul | Div | Mod | Exp => {
-                let x = self.to_number(a)?;
-                let y = self.to_number(b)?;
+                let (x, y) = match (a.as_num(), b.as_num()) {
+                    (Some(x), Some(y)) => (x, y),
+                    _ => {
+                        let (na, nb) = (self.to_numeric(a)?, self.to_numeric(b)?);
+                        match (na.as_num(), nb.as_num()) {
+                            (Some(x), Some(y)) => (x, y),
+                            _ => return self.bigint_binary(op, na, nb),
+                        }
+                    }
+                };
                 Value::num(match op {
                     Sub => x - y,
                     Mul => x * y,
@@ -957,8 +989,16 @@ impl Vm {
                 })
             }
             Shl | Shr | UShr | BitAnd | BitOr | BitXor => {
-                let x = self.to_int32(a)?;
-                let y = self.to_int32(b)?;
+                let (x, y) = match (a.as_int(), b.as_int()) {
+                    (Some(x), Some(y)) => (x, y),
+                    _ => {
+                        let (na, nb) = (self.to_numeric(a)?, self.to_numeric(b)?);
+                        match (na.as_num(), nb.as_num()) {
+                            (Some(x), Some(y)) => (numconv::to_int32(x), numconv::to_int32(y)),
+                            _ => return self.bigint_binary(op, na, nb),
+                        }
+                    }
+                };
                 match op {
                     Shl => Value::int(x.wrapping_shl(y as u32 & 31)),
                     Shr => Value::int(x >> (y as u32 & 31)),

@@ -7,7 +7,6 @@
 //!   Reason: the engine has no job queue, and a WeakRef must keep its target until the current job ends.
 //! - `FinalizationRegistry.prototype.cleanupSome` (a proposal) is not installed.
 //! - A constructor does not get its fallback prototype from the realm of `new.target`.
-//! - The engine has no BigInt. When it gets one, `MapData::hash` and `MapData::find` must compare a BigInt by its content.
 
 use std::hash::{BuildHasher, Hasher};
 
@@ -95,11 +94,13 @@ impl MapData {
     }
 
     /// The hash agrees with SameValueZero for a key from `norm`.
-    /// A number has only one bit pattern. A string is hashed by its content. An object or a symbol is hashed by its index.
+    /// A number has only one bit pattern. A string or a BigInt is hashed by its content. An object or a symbol is hashed by its index.
     fn hash(&self, heap: &Heap, key: Value) -> u64 {
-        let h = match key.as_str() {
-            Some(s) => heap.str_data(s).iter().fold(0xCBF2_9CE4_8422_2325, |h: u64, c| (h ^ *c as u64).wrapping_mul(0x0100_0000_01B3)),
-            None => key.bits(),
+        let h = match (key.as_str(), key.as_big()) {
+            (Some(s), _) => heap.str_data(s).iter().fold(0xCBF2_9CE4_8422_2325, |h: u64, c| (h ^ *c as u64).wrapping_mul(0x0100_0000_01B3)),
+            // The low bits and the size are sufficient: `find` compares the full content.
+            (_, Some(b)) => heap.bigint(b).to_u64_wrapping() ^ ((heap.bigint(b).len() as u64) << 48) ^ 0xB161_0000_0000_0000,
+            _ => key.bits(),
         };
         mix(h ^ self.seed)
     }
@@ -115,7 +116,7 @@ impl MapData {
                 return (h, None);
             }
             let e = &self.entries[n as usize - 1];
-            if e.hash == h && (e.key == key || same_string(heap, e.key, key)) {
+            if e.hash == h && (e.key == key || same_string(heap, e.key, key) || same_bigint(heap, e.key, key)) {
                 return (h, Some(n as usize - 1));
             }
             b = (b + 1) & mask;
@@ -245,6 +246,13 @@ impl MapData {
 fn same_string(heap: &Heap, a: Value, b: Value) -> bool {
     match (a.as_str(), b.as_str()) {
         (Some(x), Some(y)) => heap.str_data(x) == heap.str_data(y),
+        _ => false,
+    }
+}
+
+fn same_bigint(heap: &Heap, a: Value, b: Value) -> bool {
+    match (a.as_big(), b.as_big()) {
+        (Some(x), Some(y)) => heap.bigint(x) == heap.bigint(y),
         _ => false,
     }
 }

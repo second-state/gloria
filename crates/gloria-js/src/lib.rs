@@ -3,6 +3,7 @@
 //! The public interface is on this page. The design is in docs/js-engine-design.md.
 
 pub mod ast;
+pub mod bigint;
 pub mod builtins;
 pub mod bytecode;
 pub mod compiler;
