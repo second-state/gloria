@@ -118,6 +118,9 @@ enum Ctl {
     Handler,
     /// The finalizer, and the number of scopes that were open at the `try` statement.
     Finally(Rc<Vec<Stmt>>, usize),
+    /// A scope with `using` declarations. `base` is the first of its six registers (see `dispose_begin`).
+    /// `is_async` is true if the scope has an `await using` declaration.
+    Dispose { base: Reg, is_async: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -288,6 +291,27 @@ fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
     }
 }
 
+fn lkind(kind: VarKind) -> LKind {
+    if kind.is_const() {
+        LKind::Const
+    } else {
+        LKind::Let
+    }
+}
+
+/// Does the statement list contain a `using` declaration directly? The value is true if one of them is `await using`.
+fn using_in(stmts: &[Stmt]) -> Option<bool> {
+    let mut found = None;
+    for s in stmts {
+        if let Stmt::VarDecl(d) = s {
+            if d.kind.is_using() {
+                found = Some(found == Some(true) || d.kind == VarKind::AwaitUsing);
+            }
+        }
+    }
+    found
+}
+
 fn as_function_decl(s: &Stmt) -> Option<&Rc<Function>> {
     match s {
         Stmt::Function(f) => Some(f),
@@ -362,6 +386,7 @@ impl<'h> Compiler<'h> {
             | Instr::PushHandler { target, .. } => *target = to,
             Instr::ForInNext { done, .. } | Instr::IterNext { done, .. } | Instr::IterUnpack { done, .. } => *done = to,
             Instr::IterCloseAsyncStart { skip, .. } => *skip = to,
+            Instr::DisposeStep { done, .. } => *done = to,
             Instr::DynHas { found, .. } | Instr::WithHas { found, .. } => *found = to,
             other => unreachable!("patched instruction is not a jump: {other:?}"),
         }
@@ -1007,7 +1032,7 @@ impl<'h> Compiler<'h> {
                 Stmt::VarDecl(d) if d.kind != VarKind::Var => {
                     let mut names = Vec::new();
                     d.decls.iter().for_each(|d| pattern_names(&d.target, &mut names));
-                    let k = if d.kind == VarKind::Const { LKind::Const } else { LKind::Let };
+                    let k = lkind(d.kind);
                     names.iter().for_each(|n| add(n, ModuleBinding::Lexical, k));
                 }
                 Stmt::Class(c) => add(c.name.as_ref().unwrap(), ModuleBinding::Lexical, LKind::Let),
@@ -1056,7 +1081,7 @@ impl<'h> Compiler<'h> {
         if m.has_tla {
             self.emit(Instr::GenStart);
         }
-        self.stmts(body)?;
+        self.stmts_disposing(body)?;
         let mk = self.mark();
         let t = self.alloc()?;
         self.emit(Instr::LoadUndef { dst: t });
@@ -1331,7 +1356,7 @@ impl<'h> Compiler<'h> {
             self.emit(Instr::GenStart);
         }
         self.declare_block(&f.body, true)?;
-        self.stmts(&f.body)?;
+        self.stmts_disposing(&f.body)?;
 
         // The return at the end.
         let m = self.mark();
@@ -1381,7 +1406,7 @@ impl<'h> Compiler<'h> {
                             let name = self.atom(n);
                             self.emit(Instr::DeclGlobalLex { name, is_const: d.kind == VarKind::Const });
                         } else {
-                            self.declare_init(n, if d.kind == VarKind::Const { LKind::Const } else { LKind::Let }, true)?;
+                            self.declare_init(n, lkind(d.kind), true)?;
                         }
                     }
                 }
@@ -1456,9 +1481,62 @@ impl<'h> Compiler<'h> {
     fn block(&mut self, stmts: &[Stmt]) -> R<()> {
         self.push_scope();
         self.declare_block(stmts, false)?;
-        self.stmts(stmts)?;
+        self.stmts_disposing(stmts)?;
         self.pop_scope();
         Ok(())
+    }
+
+    /// Compile a statement list. If it has `using` declarations, dispose the resources at each exit.
+    fn stmts_disposing(&mut self, stmts: &[Stmt]) -> R<()> {
+        let Some(is_async) = using_in(stmts) else { return self.stmts(stmts) };
+        let d = self.dispose_begin(is_async)?;
+        self.stmts(stmts)?;
+        self.dispose_end(d);
+        Ok(())
+    }
+
+    /// Start a scope that has `using` declarations. It uses six registers from `base`: the array of resources,
+    /// the error in flight (or a hole), the flags, the error of the last await (or a hole), and two registers for an await.
+    /// A handler is active until `dispose_end`. Return `base` and the position of the handler instruction.
+    fn dispose_begin(&mut self, is_async: bool) -> R<(Reg, usize)> {
+        let base = self.alloc()?;
+        for _ in 0..5 {
+            self.alloc()?;
+        }
+        self.emit(Instr::NewArray { dst: base });
+        self.emit(Instr::LoadEmpty { dst: base + 1 });
+        self.emit(Instr::LoadInt { dst: base + 2, v: 0 });
+        self.emit(Instr::LoadEmpty { dst: base + 3 });
+        let h = self.emit(Instr::PushHandler { target: 0, dst: base + 1 });
+        self.fs().ctl.push(Ctl::Dispose { base, is_async });
+        Ok((base, h))
+    }
+
+    /// End the scope of `dispose_begin`: dispose the resources on the normal path and on the error path.
+    fn dispose_end(&mut self, (base, h): (Reg, usize)) {
+        let Some(Ctl::Dispose { is_async, .. }) = self.fs().ctl.pop() else { unreachable!() };
+        self.emit(Instr::PopHandler);
+        self.emit_dispose(base, is_async);
+        let end = self.jmp();
+        // The error is in `base + 1`. The last `DisposeStep` throws it again, or the error that replaces it.
+        self.patch_here(h);
+        self.emit_dispose(base, is_async);
+        self.patch_here(end);
+    }
+
+    /// DisposeResources for the scope with the registers at `base`. If the result is an error, the code throws it.
+    fn emit_dispose(&mut self, base: Reg, is_async: bool) {
+        let val = base + 4;
+        let top = self.here();
+        let step = self.emit(Instr::DisposeStep { base, val, done: 0 });
+        if is_async {
+            // `DisposeStep` continues here only when it needs an await of `val`. A rejection goes to `base + 3`.
+            self.emit(Instr::PushHandler { target: top as u32, dst: base + 3 });
+            self.emit_await(val);
+            self.emit(Instr::PopHandler);
+            self.jmp_to(top);
+        }
+        self.patch_here(step);
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<()> {
@@ -1562,6 +1640,11 @@ impl<'h> Compiler<'h> {
                     self.iter_close(iter, false)?;
                 }
                 Ctl::Target { .. } => {}
+                Ctl::Dispose { base, is_async } => {
+                    let (base, is_async) = (*base, *is_async);
+                    self.emit(Instr::PopHandler);
+                    self.emit_dispose(base, is_async);
+                }
             }
         }
         Ok(())
@@ -1695,12 +1778,16 @@ impl<'h> Compiler<'h> {
             Stmt::For { init, test, update, body } => {
                 self.push_scope();
                 let mut loop_vars: Vec<Name> = Vec::new();
+                let mut dispose = None;
                 match init {
                     Some(ForInit::VarDecl(d)) => {
+                        if d.kind.is_using() {
+                            dispose = Some(self.dispose_begin(d.kind == VarKind::AwaitUsing)?);
+                        }
                         if d.kind != VarKind::Var {
                             d.decls.iter().for_each(|d| pattern_names(&d.target, &mut loop_vars));
                             for n in &loop_vars {
-                                self.declare_init(n, if d.kind == VarKind::Const { LKind::Const } else { LKind::Let }, true)?;
+                                self.declare_init(n, lkind(d.kind), true)?;
                             }
                         }
                         self.var_decl(d)?;
@@ -1743,6 +1830,9 @@ impl<'h> Compiler<'h> {
                 self.end_target(Some(cont))?;
                 if let Some(e) = exit {
                     self.patch_here(e);
+                }
+                if let Some(d) = dispose {
+                    self.dispose_end(d);
                 }
                 self.pop_scope();
             }
@@ -1849,6 +1939,9 @@ impl<'h> Compiler<'h> {
                 (Pattern::Ident(n), Some(init)) => {
                     let t = self.alloc()?;
                     self.expr_named(init, t, n)?;
+                    if d.kind.is_using() {
+                        self.using_add(t, d.kind == VarKind::AwaitUsing)?;
+                    }
                     self.bind_name(n, t, mode)?;
                 }
                 (Pattern::Ident(n), None) => {
@@ -1870,6 +1963,16 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// Add the value of a `using` declaration to the resources of the innermost scope that has such declarations.
+    fn using_add(&mut self, src: Reg, is_await: bool) -> R<()> {
+        let Some(Ctl::Dispose { base, .. }) = self.fs().ctl.iter().rev().find(|c| matches!(c, Ctl::Dispose { .. })) else {
+            return Err("internal error: a using declaration has no scope".into());
+        };
+        let stack = *base;
+        self.emit(Instr::UsingAdd { stack, src, is_await });
+        Ok(())
+    }
+
     fn for_in_of(&mut self, left: &ForTarget, right: &Expr, body: &Stmt, labels: Vec<Name>, of_kind: u8) -> R<()> {
         // 0 is for-in, 1 is for-of, 2 is for-await-of.
         let is_of = of_kind != 0;
@@ -1880,7 +1983,7 @@ impl<'h> Compiler<'h> {
         if let ForTarget::Decl { kind, target, init } = left {
             if *kind != VarKind::Var {
                 pattern_names(target, &mut names);
-                let k = if *kind == VarKind::Const { LKind::Const } else { LKind::Let };
+                let k = lkind(*kind);
                 lex_kind = Some(k);
                 for n in &names {
                     self.declare_init(n, k, true)?;
@@ -1946,13 +2049,22 @@ impl<'h> Compiler<'h> {
                 }
             }
         }
+        // A `using` declaration in the head: each iteration disposes its value.
+        let mut dispose = None;
         match left {
             ForTarget::Decl { kind, target, .. } => {
+                if kind.is_using() {
+                    dispose = Some(self.dispose_begin(*kind == VarKind::AwaitUsing)?);
+                    self.using_add(v, *kind == VarKind::AwaitUsing)?;
+                }
                 self.bind_pattern(target, v, if *kind == VarKind::Var { Bind::Assign } else { Bind::Lex })?;
             }
             ForTarget::Pattern(p) => self.bind_pattern(p, v, Bind::Assign)?,
         }
         self.stmt(body)?;
+        if let Some(d) = dispose {
+            self.dispose_end(d);
+        }
         if is_of {
             self.fs().ctl.pop();
             self.emit(Instr::PopHandler);
@@ -2002,7 +2114,7 @@ impl<'h> Compiler<'h> {
                 self.bind_pattern(p, exc2, Bind::Lex)?;
             }
             self.declare_block(&h.body, false)?;
-            self.stmts(&h.body)?;
+            self.stmts_disposing(&h.body)?;
             self.pop_scope();
             self.patch_here(over);
         } else {

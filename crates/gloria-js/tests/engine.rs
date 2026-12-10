@@ -67,7 +67,7 @@ fn bigint() {
 
 #[test]
 fn not_done_is_unsupported_not_syntax_error() {
-    let r = Engine::new().eval_script("{ using x = null; }");
+    let r = Engine::new().eval_script("@dec class C {}");
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
 }
 

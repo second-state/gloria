@@ -136,6 +136,10 @@ Cost: the compiler must allocate registers, and the instructions are wider.
     A hidden variable in a box holds each object. Thus closures and eval code get it as an upvalue.
   - A name that the compiler does not find before the lookup crosses a dynamic scope uses a slow path: `WithHas` or `DynHas` for each object, in order, then `DynGet` or `DynSet`, or the static location.
   - A sloppy function with simple parameters has a mapped arguments object. Its parameters are in boxes. The object refers to the boxes.
+- `using` and `await using`: a scope with such declarations has an array of resources in a register.
+  `UsingAdd` adds the value and its dispose method. The compiler treats the scope as a `try` with a finalizer:
+  each exit runs `DisposeStep`. `DisposeStep` calls the methods, last first, and makes a `SuppressedError` from a second error.
+  It stops when a method needs an await. The await is bytecode, then `DisposeStep` runs again.
 - Modules: all top-level bindings of a module are in boxes. The body of a module is a function. It gets the boxes as upvalues.
   An import of a name is an upvalue that points at the box of the module that declares the name. Thus an import is a live binding.
   A module namespace object holds the box of each export.

@@ -1749,11 +1749,28 @@ fn statements() {
 fn not_done_yet() {
     assert!(matches!(parse_module("import defer * as a from 'm'"), Err(ParseError::Unsupported(_))));
     assert!(matches!(parse_module("import source a from 'm'"), Err(ParseError::Unsupported(_))));
-    unsupported("using a = b");
-    unsupported("{ using a = b, c = d }");
-    unsupported("async function f() { await using a = b }");
-    unsupported("for (using a of b) ;");
-    unsupported("async function f() { for (await using a of b) ; }");
+    unsupported("@a class C {}");
+}
+
+#[test]
+fn using_declarations() {
+    ok("{ using a = b, c = d }");
+    ok("function f() { using a = b }");
+    ok("async function f() { await using a = b }");
+    ok("for (using a of b) ; for (using a = b;;) ; for (using of = b;;) ;");
+    ok("async function f() { for (await using a of b) ; for (await using of of b) ; }");
+    ok("class C { static { using a = b } }");
+    assert!(parse_module("using a = b; await using c = d").is_ok());
+    bad("using a = b");
+    bad("{ using a }");
+    bad("{ using {a} = b }");
+    bad("{ using a = b, {c} = d }");
+    bad("{ using let = b }");
+    bad("{ using a = b; var a }");
+    bad("for (using a in b) ;");
+    bad("switch (a) { case 0: using b = c }");
+    bad("if (a) using b = c");
+    bad("function f() { await using a = b }");
     ok("using; using = 1; using\na; using.a; using(a); for (using of a) ; for (using in a) ; for (using;;) ; using in a; using instanceof a");
     ok("async function f() { await using; await using\na; }");
 }

@@ -64,6 +64,20 @@ pub enum VarKind {
     Var,
     Let,
     Const,
+    /// `using x = ...`. The binding is constant. The end of the scope disposes the value.
+    Using,
+    /// `await using x = ...`.
+    AwaitUsing,
+}
+
+impl VarKind {
+    /// The binding cannot be assigned.
+    pub fn is_const(self) -> bool {
+        !matches!(self, VarKind::Var | VarKind::Let)
+    }
+    pub fn is_using(self) -> bool {
+        matches!(self, VarKind::Using | VarKind::AwaitUsing)
+    }
 }
 
 #[derive(Debug, Clone)]

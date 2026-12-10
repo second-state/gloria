@@ -283,16 +283,18 @@ impl<'a> Parser<'a> {
             Kw::Using if ctx == Ctx::List => {
                 let pk = self.peek();
                 if pk.kind == Tk::Ident && !pk.kw.is_reserved() && !pk.nl_before {
-                    return self.unsupported("using declarations");
+                    return self.parse_using(VarKind::Using, start);
                 }
                 self.parse_expr_stmt()
             }
             Kw::Await if self.f.await_kw && ctx == Ctx::List => {
                 let pk = self.peek();
-                if pk.is_kw(Kw::Using) && !pk.nl_before {
+                if pk.is_kw(Kw::Using) && !pk.nl_before && !pk.escaped {
                     let pk2 = self.peek2();
                     if pk2.kind == Tk::Ident && !pk2.kw.is_reserved() && !pk2.nl_before {
-                        return self.unsupported("await using declarations");
+                        self.note_top_level_await();
+                        self.next()?;
+                        return self.parse_using(VarKind::AwaitUsing, start);
                     }
                 }
                 self.parse_expr_stmt()
@@ -361,6 +363,37 @@ impl<'a> Parser<'a> {
         Ok(Stmt::VarDecl(VarDecl { kind, decls }))
     }
 
+    /// A `using` or `await using` declaration as a statement. The current token is `using`.
+    fn parse_using(&mut self, kind: VarKind, start: u32) -> R<Stmt> {
+        if self.scopes.len() == 1 && self.module.is_none() {
+            return self.err(start, "a `using` declaration is not permitted at the top level of a script");
+        }
+        self.next()?;
+        let decls = self.parse_using_declarators()?;
+        self.check_inits(kind, &decls, start)?;
+        self.declare_decls(kind, &decls, start, false)?;
+        self.semicolon()?;
+        Ok(Stmt::VarDecl(VarDecl { kind, decls }))
+    }
+
+    /// The declarators after `using`. Each target is an identifier. This does not check for absent initializers and does not declare the names.
+    fn parse_using_declarators(&mut self) -> R<Vec<Declarator>> {
+        let mut decls = Vec::new();
+        loop {
+            let pos = self.tok.start;
+            let name = self.binding_ident()?;
+            if &*name == "let" {
+                return self.err(pos, "`let` is not permitted as a name in a `using` declaration");
+            }
+            let init = if self.eat(Tk::Assign)? { Some(self.parse_assign(None)?) } else { None };
+            decls.push(Declarator { target: Pattern::Ident(name), init });
+            if !self.eat(Tk::Comma)? {
+                break;
+            }
+        }
+        Ok(decls)
+    }
+
     /// The declarators after `var`, `let` or `const`. This does not check for absent initializers and does not declare the names.
     fn parse_declarators(&mut self, kind: VarKind) -> R<Vec<Declarator>> {
         let mut decls = Vec::new();
@@ -390,12 +423,15 @@ impl<'a> Parser<'a> {
         Ok(decls)
     }
 
-    /// A pattern and a `const` must have an initializer.
+    /// A pattern, a `const` and a `using` must have an initializer.
     fn check_inits(&self, kind: VarKind, decls: &[Declarator], pos: u32) -> R<()> {
         for d in decls {
             if d.init.is_none() {
                 if !matches!(d.target, Pattern::Ident(_)) {
                     return self.err(pos, "a destructuring declaration must have an initializer");
+                }
+                if kind.is_using() {
+                    return self.err(pos, "a `using` declaration must have an initializer");
                 }
                 if kind == VarKind::Const {
                     return self.err(pos, "a `const` declaration must have an initializer");
@@ -524,20 +560,14 @@ impl<'a> Parser<'a> {
         } else if starts_let && self.let_starts_decl(&self.peek()) {
             self.next()?;
             ForHead::Decl(VarKind::Let, self.parse_declarators(VarKind::Let)?)
-        } else {
-            if self.is_kw(Kw::Using)
-                || (self.is_kw(Kw::Await) && self.f.await_kw && self.peek().is_kw(Kw::Using))
-            {
-                let pk = if self.is_kw(Kw::Using) {
-                    self.peek()
-                } else {
-                    self.peek2()
-                };
-                let of = self.is_kw(Kw::Using) && pk.is_kw(Kw::Of);
-                if pk.kind == Tk::Ident && !pk.kw.is_reserved() && !of && !pk.nl_before {
-                    return self.unsupported("using declarations");
-                }
+        } else if let Some(kind) = self.for_using_kind() {
+            if kind == VarKind::AwaitUsing {
+                self.note_top_level_await();
+                self.next()?;
             }
+            self.next()?;
+            ForHead::Decl(kind, self.parse_using_declarators()?)
+        } else {
             ForHead::Expr(self.parse_expression(Some(&mut cover))?)
         };
         self.allow_in = old_in;
@@ -552,6 +582,9 @@ impl<'a> Parser<'a> {
                             init_pos,
                             "the head of `for-in` and `for-of` can declare only one name",
                         );
+                    }
+                    if is_in && kind.is_using() {
+                        return self.err(init_pos, "a `using` declaration is not permitted in the head of `for-in`");
                     }
                     self.declare_decls(kind, &decls, init_pos, is_of)?;
                     let Some(d) = decls.pop() else {
@@ -655,6 +688,27 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The head of a `for` statement starts with a `using` or `await using` declaration.
+    fn for_using_kind(&self) -> Option<VarKind> {
+        if self.tok.escaped {
+            return None;
+        }
+        let name = |t: &Token| t.kind == Tk::Ident && !t.kw.is_reserved() && !t.nl_before;
+        if self.is_kw(Kw::Using) {
+            let pk = self.peek();
+            // `for (using of x)` is a `for-of` loop on the variable `using`. `for (using of = x;;)` declares `of`.
+            let of = pk.is_kw(Kw::Of) && self.peek2().kind != Tk::Assign;
+            return (name(&pk) && !of).then_some(VarKind::Using);
+        }
+        if self.is_kw(Kw::Await) && self.f.await_kw {
+            let pk = self.peek();
+            if pk.is_kw(Kw::Using) && !pk.nl_before && !pk.escaped && name(&self.peek2()) {
+                return Some(VarKind::AwaitUsing);
+            }
+        }
+        None
+    }
+
     fn parse_switch(&mut self) -> R<Stmt> {
         self.next()?;
         let disc = self.parse_paren_expr()?;
@@ -679,7 +733,12 @@ impl<'a> Parser<'a> {
             self.expect(Tk::Colon)?;
             let mut body = Vec::new();
             while !(self.is(Tk::RBrace) || self.is_kw(Kw::Case) || self.is_kw(Kw::Default)) {
-                body.push(self.parse_statement(Ctx::List)?);
+                let pos = self.tok.start;
+                let stmt = self.parse_statement(Ctx::List)?;
+                if matches!(&stmt, Stmt::VarDecl(d) if d.kind.is_using()) {
+                    return self.err(pos, "a `using` declaration is not permitted directly in a `case` clause");
+                }
+                body.push(stmt);
             }
             cases.push(SwitchCase { test, body });
         }

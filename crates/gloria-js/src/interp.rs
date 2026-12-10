@@ -147,6 +147,28 @@ pub struct Vm {
     pub modules: crate::module::Modules,
 }
 
+/// The kinds of a resource of a `using` declaration: `using`, `await using` with an async method, and
+/// `await using` with only a sync method.
+const USING_SYNC: i32 = 0;
+const USING_ASYNC: i32 = 1;
+const USING_SYNC_AS_ASYNC: i32 = 2;
+/// The flags of `DisposeStep`: an await is necessary, and an await occurred.
+const DISPOSE_NEEDS_AWAIT: i32 = 1;
+const DISPOSE_HAS_AWAITED: i32 = 2;
+
+enum DisposeNext {
+    /// Await this value, then continue.
+    Await(Value),
+    Done,
+    Throw(Value),
+}
+
+struct DisposeResult {
+    err: Value,
+    flags: i32,
+    next: DisposeNext,
+}
+
 impl Vm {
     pub fn new() -> Vm {
         let mut heap = Heap::new();
@@ -1649,6 +1671,22 @@ impl Vm {
                             tri!(r);
                         }
                     }
+                    Instr::UsingAdd { stack, src, is_await } => {
+                        let (st, v) = (reg!(stack), reg!(src));
+                        tri!(self.using_add(st, v, is_await));
+                    }
+                    Instr::DisposeStep { base: b, val, done } => {
+                        let (st, err, flags, rej) = (reg!(b), reg!(b + 1), reg!(b + 2), reg!(b + 3));
+                        let r = self.dispose_step(st, err, flags.as_int().unwrap_or(0), rej);
+                        reg!(b + 1) = r.err;
+                        reg!(b + 2) = Value::int(r.flags);
+                        reg!(b + 3) = Value::EMPTY;
+                        match r.next {
+                            DisposeNext::Await(v) => reg!(val) = v,
+                            DisposeNext::Done => pc = done as usize,
+                            DisposeNext::Throw(e) => throw!(e),
+                        }
+                    }
                     Instr::GetTemplate { dst, cooked, raw, idx } => {
                         let key = (proto.id, idx);
                         reg!(dst) = match self.templates.get(&key) {
@@ -1669,6 +1707,100 @@ impl Vm {
     }
 
     // ---- Helpers for instructions ----
+
+    /// AddDisposableResource for a `using` declaration. `stack` is the array of resources.
+    /// One resource is three elements: the value, the dispose method, and the kind (a `USING_*` constant).
+    fn using_add(&mut self, stack: Value, v: Value, is_await: bool) -> JsResult<()> {
+        use crate::builtins::disposable::get_method;
+        let (method, kind) = if v.is_nullish() {
+            if !is_await {
+                return Ok(());
+            }
+            (Value::UNDEFINED, USING_ASYNC)
+        } else if !v.is_object() {
+            return self.type_err("The value of a using declaration must be an object, null, or undefined");
+        } else {
+            let dispose = PropKey::Symbol(self.realm.sym_dispose);
+            let mut found = (Value::UNDEFINED, USING_SYNC);
+            if is_await {
+                found = (get_method(self, v, PropKey::Symbol(self.realm.sym_async_dispose))?, USING_ASYNC);
+                if found.0.is_undefined() {
+                    found = (get_method(self, v, dispose)?, USING_SYNC_AS_ASYNC);
+                }
+            } else {
+                found.0 = get_method(self, v, dispose)?;
+            }
+            if found.0.is_undefined() {
+                return self.type_err("The value of a using declaration has no dispose method");
+            }
+            found
+        };
+        if let Some(ObjectKind::Array(d)) = stack.as_obj().map(|o| &mut self.heap.obj_mut(o).kind) {
+            d.elems.extend([v, method, Value::int(kind)]);
+            d.length = d.elems.len() as u32;
+        }
+        Ok(())
+    }
+
+    /// DisposeResources for the `using` declarations of a scope. Dispose resources, last first, until one needs an await.
+    /// `err` is the error in flight, or a hole. `rej` is the error of the last await, or a hole.
+    fn dispose_step(&mut self, stack: Value, err: Value, mut flags: i32, rej: Value) -> DisposeResult {
+        use crate::builtins::disposable::add_error;
+        let mut err = (!err.is_empty()).then_some(err);
+        if !rej.is_empty() {
+            err = Some(add_error(self, err, rej));
+        }
+        let hole = |e: Option<Value>| e.unwrap_or(Value::EMPTY);
+        loop {
+            let pending = flags & DISPOSE_NEEDS_AWAIT != 0 && flags & DISPOSE_HAS_AWAITED == 0;
+            let top = match stack.as_obj().map(|o| &self.heap.obj(o).kind) {
+                Some(ObjectKind::Array(d)) if d.elems.len() >= 3 => {
+                    let n = d.elems.len();
+                    Some((d.elems[n - 3], d.elems[n - 2], d.elems[n - 1].as_int().unwrap_or(USING_SYNC)))
+                }
+                _ => None,
+            };
+            // An `await using` of `null` or `undefined` needs one await, before the next sync resource or at the end.
+            if pending && top.is_none_or(|t| t.2 == USING_SYNC) {
+                flags &= !DISPOSE_NEEDS_AWAIT;
+                return DisposeResult { err: hole(err), flags, next: DisposeNext::Await(Value::UNDEFINED) };
+            }
+            let Some((value, method, kind)) = top else {
+                return match err {
+                    Some(e) => DisposeResult { err: e, flags, next: DisposeNext::Throw(e) },
+                    None => DisposeResult { err: Value::EMPTY, flags, next: DisposeNext::Done },
+                };
+            };
+            if let Some(ObjectKind::Array(d)) = stack.as_obj().map(|o| &mut self.heap.obj_mut(o).kind) {
+                d.elems.truncate(d.elems.len() - 3);
+                d.length = d.elems.len() as u32;
+            }
+            if method.is_undefined() {
+                flags |= DISPOSE_NEEDS_AWAIT;
+                continue;
+            }
+            match self.call(method, value, &[]) {
+                Ok(v) if kind == USING_SYNC => {
+                    let _ = v;
+                }
+                Ok(v) => {
+                    flags |= DISPOSE_HAS_AWAITED;
+                    // The result of a sync method is not awaited. Only the await occurs.
+                    let v = if kind == USING_ASYNC { v } else { Value::UNDEFINED };
+                    return DisposeResult { err: hole(err), flags, next: DisposeNext::Await(v) };
+                }
+                Err(e) if self.fatal.is_some() => return DisposeResult { err: hole(err), flags, next: DisposeNext::Throw(e) },
+                Err(e) => {
+                    err = Some(add_error(self, err, e));
+                    if kind == USING_SYNC_AS_ASYNC {
+                        // The error of a sync method becomes a rejected promise. Thus the await occurs.
+                        flags |= DISPOSE_HAS_AWAITED;
+                        return DisposeResult { err: hole(err), flags, next: DisposeNext::Await(Value::UNDEFINED) };
+                    }
+                }
+            }
+        }
+    }
 
     pub fn new_array(&mut self, elems: Vec<Value>) -> ObjId {
         let length = elems.len() as u32;

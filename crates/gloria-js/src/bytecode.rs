@@ -242,6 +242,12 @@ pub enum Instr {
     ImportCall { dst: Reg, spec: Reg, has_options: bool, referrer: Atom },
     /// `import.meta` of the module with the name `module`.
     ImportMeta { dst: Reg, module: Atom },
+    /// A `using` declaration: add the value `src` to the array of resources `stack`. With `is_await`, the declaration is `await using`.
+    UsingAdd { stack: Reg, src: Reg, is_await: bool },
+    /// DisposeResources. `base` is the array of resources, `base+1` the error in flight (or a hole), `base+2` the flags,
+    /// `base+3` the error of the last await (or a hole). Dispose resources until one needs an await: then `val` gets the
+    /// value to await, and the next instruction runs. When no resource remains: throw the error, or jump to `done`.
+    DisposeStep { base: Reg, val: Reg, done: u32 },
     /// Template object: the two arrays `cooked` and `raw`. It is created only once for each site and stored in `templates[idx]` of the function.
     GetTemplate { dst: Reg, cooked: Reg, raw: Reg, idx: u32 },
 }
