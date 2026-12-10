@@ -29,7 +29,9 @@ fn find_sub(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     if needle.len() > hay.len() {
         return None;
     }
-    (from..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
+    // Compare the first code unit before the slices: most positions do not match it.
+    let first = needle[0];
+    (from..=hay.len() - needle.len()).find(|&i| hay[i] == first && &hay[i..i + needle.len()] == needle)
 }
 
 fn string_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -206,7 +208,7 @@ fn string_last_index_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Va
     }
     let mut i = start.min(s.len() - needle.len()) as isize;
     while i >= 0 {
-        if s[i as usize..i as usize + needle.len()] == needle[..] {
+        if needle.first().is_none_or(|c| *c == s[i as usize]) && s[i as usize..i as usize + needle.len()] == needle[..] {
             return Ok(Value::num(i as f64));
         }
         i -= 1;
@@ -314,6 +316,12 @@ pub(crate) fn map_case(vm: &mut Vm, this: Value, upper: bool) -> JsResult<Value>
     let mut i = 0;
     let mut buf = [0u16; 2];
     while i < s.len() {
+        if s[i] < 0x80 {
+            let c = s[i] as u8;
+            out.push(if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() } as u16);
+            i += 1;
+            continue;
+        }
         let (cp, n) = code_point_at(&s, i);
         match char::from_u32(cp) {
             Some(c) => {
