@@ -1,0 +1,96 @@
+//! Layout tests: each page in `tests/pages` has a layout tree dump next to it.
+//!
+//! The Text interface is `FixedText`: each character is 0.5 em wide (1 em for wide characters), so the dumps
+//! do not depend on the fonts of the machine. `GLORIA_BLESS=1 cargo test -p gloria --test layout` writes the dumps.
+
+use gloria::host::{FixedText, NoNetwork, StdClock};
+use gloria::page::{Hosts, InputEvent, Page, PointerButton, Viewport};
+use std::path::PathBuf;
+
+fn page(html: &str) -> Page {
+    let hosts = Hosts { text: Box::new(FixedText::new()), network: Box::new(NoNetwork::new()), clock: Box::new(StdClock::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    page.load_html(html, "about:blank");
+    page.pump();
+    page
+}
+
+#[test]
+fn pages_match_their_dumps() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    let bless = std::env::var_os("GLORIA_BLESS").is_some();
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("the directory of the pages")
+        .map(|e| e.expect("a directory entry").path())
+        .filter(|p| p.extension().is_some_and(|e| e == "html"))
+        .collect();
+    names.sort();
+    assert!(names.len() >= 10, "the pages are missing");
+    let mut failed = Vec::new();
+    for path in names {
+        let html = std::fs::read_to_string(&path).expect("the page");
+        let dump = page(&html).dump_layout();
+        let expected_path = path.with_extension("txt");
+        if bless {
+            std::fs::write(&expected_path, &dump).expect("write the dump");
+            continue;
+        }
+        let expected = std::fs::read_to_string(&expected_path).unwrap_or_default();
+        if expected != dump {
+            eprintln!("--- {} ---\n{dump}", path.display());
+            failed.push(path.file_name().expect("a file name").to_string_lossy().into_owned());
+        }
+    }
+    assert!(failed.is_empty(), "the layout changed for: {failed:?}");
+}
+
+#[test]
+fn display_list_has_the_paint_order() {
+    use gloria::paint::DisplayItem;
+    let p = page(
+        "<style>body{margin:0;background:#eee} #a{width:50px;height:50px;background:#f00;position:relative;z-index:2}
+         #b{width:50px;height:50px;background:#00f;margin-top:-20px}</style><div id=a></div><div id=b>hi</div>",
+    );
+    let list = p.display_list();
+    assert_eq!(list.background, gloria::geom::Color::rgb(0xee, 0xee, 0xee));
+    let kinds: Vec<String> = list
+        .items
+        .iter()
+        .map(|i| match i {
+            DisplayItem::Rect { color, .. } => format!("rect {:02x}{:02x}{:02x}", color.r, color.g, color.b),
+            DisplayItem::Text { text, .. } => format!("text {text}"),
+            _ => "other".to_string(),
+        })
+        .collect();
+    // The box with `z-index` is painted after the text of the box that follows it in the tree.
+    assert_eq!(kinds, ["rect eeeeee", "rect 0000ff", "text hi", "rect ff0000"]);
+}
+
+#[test]
+fn input_events_change_the_page() {
+    let mut p = page(
+        "<style>body{margin:0} a:hover{color:red} #tall{height:1000px}</style>
+         <input type=checkbox id=c style='margin:0;width:20px;height:20px;display:block'><a href=x id=l>link</a><div id=tall></div>",
+    );
+    let dom = p.dom();
+    let c = dom.descendants(dom.document()).into_iter().find(|n| dom.attr(*n, "id") == Some("c")).expect("the checkbox");
+    assert_eq!(p.hit_test(5.0, 5.0), Some(c));
+    assert!(p.dump_layout().contains("replaced <input#c> 0,0 20x20"));
+    p.handle_event(InputEvent::PointerDown { x: 5.0, y: 5.0, button: PointerButton::Primary });
+    p.handle_event(InputEvent::PointerUp { x: 5.0, y: 5.0, button: PointerButton::Primary });
+    assert!(p.pump().needs_paint);
+    assert!(p.dom().state(c).contains(gloria::dom::ElementState::CHECKED));
+
+    assert_eq!(p.cursor_at(5.0, 25.0), gloria::style::Cursor::Pointer);
+    p.handle_event(InputEvent::PointerMove { x: 5.0, y: 25.0 });
+    p.pump();
+    let dom = p.dom();
+    let l = dom.descendants(dom.document()).into_iter().find(|n| dom.attr(*n, "id") == Some("l")).expect("the link");
+    assert_eq!(dom.style(l).expect("a style").color, gloria::geom::Color::rgb(255, 0, 0));
+
+    assert!(p.content_size().height > 1000.0);
+    p.handle_event(InputEvent::Wheel { x: 5.0, y: 5.0, dx: 0.0, dy: 120.0 });
+    assert_eq!(p.scroll_offset().y, 120.0);
+    assert!(p.pump().needs_paint);
+    assert_eq!(p.hit_test(5.0, 5.0).and_then(|n| p.dom().attr(n, "id").map(str::to_string)), Some("tall".to_string()));
+}

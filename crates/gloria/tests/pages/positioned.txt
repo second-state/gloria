@@ -1,0 +1,14 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,10 400x130
+    block <body> 0,10 400x130
+      block <div#rel> 10,10 210x110
+        line 15,15 200x12
+          text "ab" 15,16 10x10
+        block <div#abs> 175,55 30x40
+        block <div#fill> 25,20 170x10
+        block <div#auto> 15,65 30x12
+          line 15,65 30x12
+            text "shrink" 15,66 30x10
+        block <div#center> 105,55 20x20
+      block <div#r2> 5,127 400x10
+  block <div#fix> 380,0 20x20

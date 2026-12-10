@@ -61,9 +61,6 @@ img, video, canvas, iframe, embed, object, svg { display: inline-block; }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial;
   border-color: gray; }
-table, td, th { white-space: normal; line-height: normal; font-weight: normal; font-size: medium; font-style: normal;
-  text-align: start; }
-html:not(:root) table { }
 caption { display: table-caption; text-align: -webkit-center; }
 colgroup { display: table-column-group; }
 col { display: table-column; }
@@ -111,3 +108,9 @@ label { cursor: default; }
 option { white-space: nowrap; padding: 0 2px; }
 optgroup { font-weight: bold; }
 "#;
+
+/// The rules of the user agent that apply only to a document in quirks mode.
+pub const QUIRKS_CSS: &str = "
+table { white-space: normal; line-height: normal; font-weight: normal; font-size: medium; font-style: normal;
+  text-align: start; }
+";

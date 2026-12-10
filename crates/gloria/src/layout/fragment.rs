@@ -1,0 +1,174 @@
+//! The fragment tree: the result of layout.
+
+use crate::dom::{Dom, NodeId};
+use crate::geom::{Edges, Rect};
+use crate::host::FontId;
+use crate::paint::ImageId;
+use crate::style::{ComputedStyle, ListStyleType};
+use std::fmt::Write;
+use std::rc::Rc;
+
+/// One fragment. `rect` is the border box. Its position is relative to the border box of the parent fragment.
+#[derive(Clone, Debug)]
+pub struct Fragment {
+    pub rect: Rect,
+    pub kind: FragKind,
+    pub children: Vec<Fragment>,
+}
+
+#[derive(Clone, Debug)]
+pub enum FragKind {
+    Box(Box<BoxFrag>),
+    /// A line box. Its children are the inline content of one line.
+    Line,
+    Text(Box<TextFrag>),
+}
+
+/// What a box fragment shows in its content box, apart from its children.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoxContent {
+    None,
+    Image(ImageId),
+    /// A check box (`radio` false) or a radio button (`radio` true).
+    Check { radio: bool, checked: bool },
+    /// The arrow of a `select`.
+    SelectArrow,
+    /// A bullet of a list item.
+    Bullet(ListStyleType),
+}
+
+#[derive(Clone, Debug)]
+pub struct BoxFrag {
+    pub style: Rc<ComputedStyle>,
+    pub node: Option<NodeId>,
+    pub border: Edges,
+    pub padding: Edges,
+    pub content: BoxContent,
+    /// True for a fragment of an inline box.
+    pub inline: bool,
+    /// The distance from the top border edge to the first baseline, if the box has one.
+    pub first_baseline: Option<f32>,
+    pub last_baseline: Option<f32>,
+    /// The scrollable overflow rectangle, relative to the border box of this fragment.
+    pub overflow: Rect,
+    /// A short name for the layout tree dump: `flex`, `table`, `cell`, and so on.
+    pub role: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct TextFrag {
+    pub text: String,
+    pub style: Rc<ComputedStyle>,
+    pub node: Option<NodeId>,
+    pub font: FontId,
+    /// The distance from the top of the fragment to the baseline.
+    pub ascent: f32,
+    /// Space added after each space character, on top of `word-spacing` (for `text-align: justify`).
+    pub justify: f32,
+}
+
+impl Fragment {
+    pub fn new_box(rect: Rect, frag: BoxFrag) -> Fragment {
+        Fragment { rect, kind: FragKind::Box(Box::new(frag)), children: Vec::new() }
+    }
+
+    pub fn as_box(&self) -> Option<&BoxFrag> {
+        match &self.kind {
+            FragKind::Box(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub fn as_box_mut(&mut self) -> Option<&mut BoxFrag> {
+        match &mut self.kind {
+            FragKind::Box(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The scrollable overflow of this fragment, relative to its own border box.
+    pub fn overflow(&self) -> Rect {
+        match &self.kind {
+            FragKind::Box(b) => b.overflow,
+            _ => Rect::new(0.0, 0.0, self.rect.width, self.rect.height),
+        }
+    }
+
+    /// The padding box, relative to the border box.
+    pub fn padding_box(&self) -> Rect {
+        let own = Rect::new(0.0, 0.0, self.rect.width, self.rect.height);
+        match &self.kind {
+            FragKind::Box(b) => own.inset(&b.border),
+            _ => own,
+        }
+    }
+
+    /// Computes the scrollable overflow of each box fragment below this fragment.
+    pub fn compute_overflow(&mut self) -> Rect {
+        let own = Rect::new(0.0, 0.0, self.rect.width, self.rect.height);
+        let mut all = own;
+        for c in &mut self.children {
+            let o = c.compute_overflow();
+            if o.width > 0.0 || o.height > 0.0 {
+                all = all.union(&o.translate(c.rect.x, c.rect.y));
+            }
+        }
+        if let FragKind::Box(b) = &mut self.kind {
+            b.overflow = all;
+            if b.style.clips_overflow() {
+                return own;
+            }
+        }
+        all
+    }
+}
+
+fn num(v: f32) -> String {
+    let r = (v * 100.0).round() / 100.0;
+    if r == r.trunc() {
+        format!("{}", r as i64)
+    } else {
+        format!("{r}")
+    }
+}
+
+/// Prints the fragment tree as text. Each line has the kind, the name, and the border box in page coordinates.
+pub fn dump(root: &Fragment, dom: &Dom) -> String {
+    let mut out = String::new();
+    dump_into(root, dom, 0.0, 0.0, 0, &mut out);
+    out
+}
+
+fn dump_into(f: &Fragment, dom: &Dom, ox: f32, oy: f32, depth: usize, out: &mut String) {
+    let x = ox + f.rect.x;
+    let y = oy + f.rect.y;
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+    let pos = format!("{},{} {}x{}", num(x), num(y), num(f.rect.width), num(f.rect.height));
+    match &f.kind {
+        FragKind::Box(b) => {
+            let name = match b.node {
+                Some(n) => {
+                    let mut s = dom.local_name(n).map(|l| l.to_string()).unwrap_or_default();
+                    if let Some(id) = dom.attr(n, "id") {
+                        s.push('#');
+                        s.push_str(id);
+                    }
+                    s
+                }
+                None => "anon".to_string(),
+            };
+            let _ = writeln!(out, "{} <{}> {}", b.role, name, pos);
+        }
+        FragKind::Line => {
+            let _ = writeln!(out, "line {pos}");
+        }
+        FragKind::Text(t) => {
+            let _ = writeln!(out, "text {:?} {}", t.text, pos);
+        }
+    }
+    for c in &f.children {
+        dump_into(c, dom, x, y, depth + 1, out);
+    }
+}

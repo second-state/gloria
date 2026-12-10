@@ -1,1 +1,690 @@
-//! Builds the display list.
+//! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
+
+use super::{BorderStyle, DisplayItem, DisplayList, LinearGradient};
+use crate::css::values::CssColor;
+use crate::dom::{Dom, NodeId};
+use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
+use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
+use crate::layout::tree::ImageInfo;
+use crate::style::*;
+use std::collections::HashMap;
+
+/// What the builder needs from the page.
+pub struct PaintInput<'a> {
+    pub dom: &'a Dom,
+    /// The decoded image for the absolute URL of a background image.
+    pub background: &'a dyn Fn(&str) -> Option<ImageInfo>,
+    /// The size of a decoded image.
+    pub image_size: &'a dyn Fn(super::ImageId) -> Option<(u32, u32)>,
+    /// The scroll offset of the viewport.
+    pub scroll: Point,
+    /// The scroll offsets of the scroll containers.
+    pub scroll_offsets: &'a HashMap<NodeId, Point>,
+    pub viewport: GSize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// The backgrounds and borders of block-level boxes in flow.
+    Block,
+    Float,
+    /// Text, inline boxes, and atomic inlines.
+    Inline,
+}
+
+/// A positioned box or a stacking context that its parent stacking context paints in z order.
+struct Entry<'f> {
+    frag: &'f Fragment,
+    /// The page position of the origin of the parent fragment.
+    off: Point,
+    clips: Vec<(Rect, Radii)>,
+    z: i32,
+    /// True if the box makes a stacking context.
+    real: bool,
+}
+
+struct Builder<'a> {
+    input: &'a PaintInput<'a>,
+    items: Vec<DisplayItem>,
+}
+
+/// Builds the display list of a page. `root` is the fragment of the viewport.
+pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
+    let mut b = Builder { input, items: Vec::new() };
+    b.context(root, Point::default(), true);
+    DisplayList { items: b.items, background: canvas_color(root, input.dom) }
+}
+
+/// The background of the canvas: the background color of the root element, or of `body` if the root has none.
+fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
+    let Some(html) = root.children.first().and_then(|f| f.as_box()) else { return Color::WHITE };
+    let color = html.style.background_color.resolve(html.style.color);
+    if !color.is_transparent() {
+        return color;
+    }
+    let body = dom
+        .root_element()
+        .and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body")))
+        .and_then(|b| dom.style(b))
+        .map(|s| s.background_color.resolve(s.color));
+    match body {
+        Some(c) if !c.is_transparent() => c,
+        _ => Color::WHITE,
+    }
+}
+
+fn is_separate(b: &BoxFrag) -> bool {
+    b.style.is_positioned() || b.style.is_stacking_context()
+}
+
+/// The radii of the border box. A percentage is a fraction of the size of the box. Radii that overlap get smaller.
+fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
+    let get = |v: &[crate::css::values::LP; 2]| (v[0].resolve(rect.width).max(0.0), v[1].resolve(rect.height).max(0.0));
+    let mut radii = [
+        get(&style.border_top_left_radius),
+        get(&style.border_top_right_radius),
+        get(&style.border_bottom_right_radius),
+        get(&style.border_bottom_left_radius),
+    ];
+    if radii.iter().all(|r| r.0 == 0.0 || r.1 == 0.0) {
+        return Radii::ZERO;
+    }
+    let mut f = 1.0f32;
+    let mut limit = |sum: f32, side: f32| {
+        if sum > side && sum > 0.0 {
+            f = f.min(side / sum);
+        }
+    };
+    limit(radii[0].0 + radii[1].0, rect.width);
+    limit(radii[3].0 + radii[2].0, rect.width);
+    limit(radii[0].1 + radii[3].1, rect.height);
+    limit(radii[1].1 + radii[2].1, rect.height);
+    for r in &mut radii {
+        r.0 *= f;
+        r.1 *= f;
+    }
+    Radii(radii)
+}
+
+/// The matrix of a `transform` list for a box at `rect` (page coordinates).
+fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
+    fn mul(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
+        [
+            a[0] * b[0] + a[2] * b[1],
+            a[1] * b[0] + a[3] * b[1],
+            a[0] * b[2] + a[2] * b[3],
+            a[1] * b[2] + a[3] * b[3],
+            a[0] * b[4] + a[2] * b[5] + a[4],
+            a[1] * b[4] + a[3] * b[5] + a[5],
+        ]
+    }
+    let ox = rect.x + style.transform_origin[0].resolve(rect.width);
+    let oy = rect.y + style.transform_origin[1].resolve(rect.height);
+    let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
+    for op in style.transform.iter() {
+        let t = match op {
+            TransformOp::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(rect.width), y.resolve(rect.height)],
+            TransformOp::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
+            TransformOp::Rotate(deg) => {
+                let (s, c) = deg.to_radians().sin_cos();
+                [c, s, -s, c, 0.0, 0.0]
+            }
+            TransformOp::Skew(x, y) => [1.0, y.to_radians().tan(), x.to_radians().tan(), 1.0, 0.0, 0.0],
+            TransformOp::Matrix(m) => *m,
+        };
+        m = mul(m, t);
+    }
+    mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy])
+}
+
+impl<'a> Builder<'a> {
+    fn push_clip(&mut self, rect: Rect, radii: Radii) {
+        self.items.push(DisplayItem::PushClip { rect, radii });
+    }
+
+    /// Ends a clip. A clip without items is removed from the list.
+    fn pop_clip(&mut self) {
+        if matches!(self.items.last(), Some(DisplayItem::PushClip { .. })) {
+            self.items.pop();
+        } else {
+            self.items.push(DisplayItem::PopClip);
+        }
+    }
+
+    fn scroll_of(&self, f: &Fragment) -> Point {
+        match f.as_box() {
+            Some(b) if b.role == "viewport" => self.input.scroll,
+            Some(b) => b.node.and_then(|n| self.input.scroll_offsets.get(&n)).copied().unwrap_or_default(),
+            None => Point::default(),
+        }
+    }
+
+    /// The clip of a box for its content, in page coordinates: the padding box.
+    fn clip_of(&self, f: &Fragment, pos: Point) -> Option<(Rect, Radii)> {
+        let b = f.as_box()?;
+        if !b.style.clips_overflow() || b.inline {
+            return None;
+        }
+        let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+        let radii = border_radii(&b.style, &border_box).shrink(&b.border);
+        Some((border_box.inset(&b.border), radii))
+    }
+
+    /// Paints a stacking context, or a box that paints as one (a float, an atomic inline, a positioned box).
+    /// `off` is the page position of the origin of the parent fragment.
+    fn context(&mut self, f: &Fragment, off: Point, real: bool) {
+        let pos = Point::new(off.x + f.rect.x, off.y + f.rect.y);
+        let Some(b) = f.as_box() else {
+            self.children(f, pos, Phase::Inline);
+            return;
+        };
+        let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+        let style = &b.style;
+        if style.opacity <= 0.0 {
+            return;
+        }
+        let group = real && b.role != "viewport";
+        let has_transform = group && style.has_transform();
+        let has_opacity = group && style.opacity < 1.0;
+        if has_transform {
+            self.items.push(DisplayItem::PushTransform { matrix: transform_matrix(style, &rect) });
+        }
+        if has_opacity {
+            let o = b.overflow.translate(pos.x, pos.y);
+            self.items.push(DisplayItem::PushOpacity { opacity: style.opacity, bounds: o.union(&rect) });
+        }
+
+        let mut entries: Vec<Entry> = Vec::new();
+        if real {
+            let mut clips = Vec::new();
+            self.collect(f, pos, &mut clips, &mut entries);
+            // A stable sort keeps the tree order of boxes with the same `z-index`.
+            entries.sort_by_key(|e| e.z);
+        }
+        self.decorations(f, pos);
+        let split = entries.partition_point(|e| e.z < 0);
+        let (negative, rest) = entries.split_at(split);
+        for e in negative {
+            self.entry(e);
+        }
+        self.children(f, pos, Phase::Block);
+        self.children(f, pos, Phase::Float);
+        self.children(f, pos, Phase::Inline);
+        self.outline(f, pos);
+        for e in rest {
+            self.entry(e);
+        }
+
+        if has_opacity {
+            self.items.push(DisplayItem::PopOpacity);
+        }
+        if has_transform {
+            self.items.push(DisplayItem::PopTransform);
+        }
+    }
+
+    fn entry(&mut self, e: &Entry) {
+        for (rect, radii) in &e.clips {
+            self.push_clip(*rect, *radii);
+        }
+        self.context(e.frag, e.off, e.real);
+        for _ in &e.clips {
+            self.pop_clip();
+        }
+    }
+
+    /// Finds the positioned boxes and the stacking contexts below `f` that the stacking context of `f` paints.
+    fn collect<'f>(&self, f: &'f Fragment, pos: Point, clips: &mut Vec<(Rect, Radii)>, out: &mut Vec<Entry<'f>>) {
+        let clip = self.clip_of(f, pos);
+        if let Some(c) = clip {
+            clips.push(c);
+        }
+        let scroll = self.scroll_of(f);
+        let viewport = f.as_box().is_some_and(|b| b.role == "viewport");
+        let child_off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
+        for c in &f.children {
+            match c.as_box() {
+                Some(b) if is_separate(b) => {
+                    // A fixed box does not scroll with the viewport.
+                    let fixed = viewport && b.style.position == Position::Fixed;
+                    let off = if fixed { pos } else { child_off };
+                    let real = b.style.is_stacking_context();
+                    out.push(Entry { frag: c, off, clips: clips.clone(), z: b.style.z_index.unwrap_or(0), real });
+                    if !real {
+                        // The positioned boxes inside a positioned box without `z-index` belong to this context.
+                        let cpos = Point::new(off.x + c.rect.x, off.y + c.rect.y);
+                        self.collect(c, cpos, clips, out);
+                    }
+                }
+                _ => {
+                    let cpos = Point::new(child_off.x + c.rect.x, child_off.y + c.rect.y);
+                    self.collect(c, cpos, clips, out);
+                }
+            }
+        }
+        if clip.is_some() {
+            clips.pop();
+        }
+    }
+
+    /// Paints the children of `f` for one phase. `pos` is the page position of `f`.
+    fn children(&mut self, f: &Fragment, pos: Point, phase: Phase) {
+        if f.children.is_empty() {
+            return;
+        }
+        let clip = self.clip_of(f, pos);
+        if let Some((rect, radii)) = clip {
+            self.push_clip(rect, radii);
+        }
+        let scroll = self.scroll_of(f);
+        let off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
+        for c in &f.children {
+            let cpos = Point::new(off.x + c.rect.x, off.y + c.rect.y);
+            match &c.kind {
+                FragKind::Line => {
+                    if phase == Phase::Inline {
+                        self.inline(c, cpos);
+                    }
+                }
+                FragKind::Text(t) => {
+                    if phase == Phase::Inline {
+                        self.text(c, t, cpos);
+                    }
+                }
+                FragKind::Box(b) => {
+                    if is_separate(b) {
+                        continue;
+                    }
+                    if b.style.is_floating() {
+                        if phase == Phase::Float {
+                            self.context(c, off, false);
+                        }
+                    } else {
+                        if phase == Phase::Block {
+                            self.decorations(c, cpos);
+                        }
+                        self.children(c, cpos, phase);
+                        if phase == Phase::Inline {
+                            self.outline(c, cpos);
+                        }
+                    }
+                }
+            }
+        }
+        if clip.is_some() {
+            self.pop_clip();
+        }
+    }
+
+    /// Paints the content of a line box or of an inline box.
+    fn inline(&mut self, f: &Fragment, pos: Point) {
+        for c in &f.children {
+            let cpos = Point::new(pos.x + c.rect.x, pos.y + c.rect.y);
+            match &c.kind {
+                FragKind::Text(t) => self.text(c, t, cpos),
+                FragKind::Line => self.inline(c, cpos),
+                FragKind::Box(b) => {
+                    if is_separate(b) {
+                        continue;
+                    }
+                    if b.inline {
+                        self.decorations(c, cpos);
+                        self.inline(c, cpos);
+                        self.outline(c, cpos);
+                    } else {
+                        self.context(c, pos, false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text(&mut self, f: &Fragment, t: &TextFrag, pos: Point) {
+        let style = &t.style;
+        if style.visibility != Visibility::Visible || t.text.is_empty() {
+            return;
+        }
+        let baseline = pos.y + t.ascent;
+        if !t.text.chars().all(|c| c == ' ') {
+            self.items.push(DisplayItem::Text {
+                origin: Point::new(pos.x, baseline),
+                text: t.text.clone(),
+                font: t.font,
+                size: style.font_size,
+                color: style.color,
+                letter_spacing: style.letter_spacing,
+                word_spacing: style.word_spacing + t.justify,
+                width: f.rect.width,
+            });
+        }
+        let lines = style.decor_lines.0;
+        if lines != 0 {
+            let thickness = (style.font_size / 16.0).max(1.0).round();
+            let mut line = |y: f32| {
+                self.items.push(DisplayItem::Line {
+                    from: Point::new(pos.x, y),
+                    to: Point::new(pos.x + f.rect.width, y),
+                    width: thickness,
+                    color: style.decor_color,
+                    style: BorderStyle::Solid,
+                });
+            };
+            if lines & DecorLines::UNDERLINE != 0 {
+                line((baseline + style.font_size * 0.12).round() + thickness / 2.0);
+            }
+            if lines & DecorLines::OVERLINE != 0 {
+                line(pos.y + thickness / 2.0);
+            }
+            if lines & DecorLines::LINE_THROUGH != 0 {
+                line((baseline - style.font_size * 0.28).round() + thickness / 2.0);
+            }
+        }
+    }
+
+    fn outline(&mut self, f: &Fragment, pos: Point) {
+        let Some(b) = f.as_box() else { return };
+        let style = &b.style;
+        if !style.outline_style.is_visible() || style.outline_width <= 0.0 || style.visibility != Visibility::Visible {
+            return;
+        }
+        let w = style.outline_width;
+        let grow = w + style.outline_offset;
+        let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+        let rect = Rect::new(pos.x - grow, pos.y - grow, f.rect.width + 2.0 * grow, f.rect.height + 2.0 * grow);
+        let color = style.outline_color.resolve(style.color);
+        let inner = border_radii(style, &border_box);
+        let radii = if inner.is_zero() { Radii::ZERO } else { Radii(inner.0.map(|r| (r.0 + grow, r.1 + grow))) };
+        self.items.push(DisplayItem::Border {
+            rect,
+            widths: Edges::new(w, w, w, w),
+            colors: [color; 4],
+            styles: [style.outline_style; 4],
+            radii,
+        });
+    }
+
+    /// Paints the shadows, the background, the borders, and the replaced content of one box.
+    fn decorations(&mut self, f: &Fragment, pos: Point) {
+        let Some(b) = f.as_box() else { return };
+        let style = &b.style;
+        if style.visibility != Visibility::Visible || b.role == "viewport" {
+            return;
+        }
+        let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+        let radii = border_radii(style, &rect);
+        for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
+            self.items.push(DisplayItem::Shadow {
+                rect,
+                radii,
+                offset: Point::new(s.x, s.y),
+                blur: s.blur,
+                spread: s.spread,
+                color: s.color.resolve(style.color),
+                inset: false,
+            });
+        }
+        let bg = style.background_color.resolve(style.color);
+        if !bg.is_transparent() && !rect.is_empty() {
+            self.items.push(DisplayItem::Rect { rect, color: bg, radii });
+        }
+        let padding_box = rect.inset(&b.border);
+        match &style.background_image {
+            BgImage::None => {}
+            BgImage::Gradient(g) => self.gradient(g, style, rect, radii),
+            BgImage::Url(url) => {
+                if let Some(info) = (self.input.background)(url) {
+                    self.background_image(info, style, rect, padding_box, radii);
+                }
+            }
+        }
+        for s in style.box_shadow.iter().rev().filter(|s| s.inset) {
+            self.items.push(DisplayItem::Shadow {
+                rect: padding_box,
+                radii: radii.shrink(&b.border),
+                offset: Point::new(s.x, s.y),
+                blur: s.blur,
+                spread: s.spread,
+                color: s.color.resolve(style.color),
+                inset: true,
+            });
+        }
+        if !b.border.is_zero() {
+            let c = |v: CssColor| v.resolve(style.color);
+            self.items.push(DisplayItem::Border {
+                rect,
+                widths: b.border,
+                colors: [
+                    c(style.border_top_color),
+                    c(style.border_right_color),
+                    c(style.border_bottom_color),
+                    c(style.border_left_color),
+                ],
+                styles: [
+                    if b.border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
+                    if b.border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
+                    if b.border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
+                    if b.border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
+                ],
+                radii,
+            });
+        }
+        let content_box = padding_box.inset(&b.padding);
+        match &b.content {
+            BoxContent::None => {}
+            BoxContent::Image(id) => {
+                let Some((iw, ih)) = (self.input.image_size)(*id) else { return };
+                self.replaced_image(*id, iw as f32, ih as f32, style, content_box, radii.shrink(&b.border).shrink(&b.padding));
+            }
+            BoxContent::Check { radio, checked } => {
+                if !*checked {
+                    return;
+                }
+                let white = Color::WHITE;
+                if *radio {
+                    let d = (rect.width.min(rect.height) * 0.4).max(2.0);
+                    let dot = Rect::new(rect.x + (rect.width - d) / 2.0, rect.y + (rect.height - d) / 2.0, d, d);
+                    self.items.push(DisplayItem::Rect { rect: dot, color: white, radii: Radii([(d / 2.0, d / 2.0); 4]) });
+                } else {
+                    // The check mark: two lines.
+                    let (w, h) = (rect.width, rect.height);
+                    let p = |fx: f32, fy: f32| Point::new(rect.x + w * fx, rect.y + h * fy);
+                    let width = (w / 7.0).max(1.5);
+                    for (from, to) in [(p(0.22, 0.52), p(0.42, 0.72)), (p(0.42, 0.72), p(0.78, 0.28))] {
+                        self.items.push(DisplayItem::Line { from, to, width, color: white, style: BorderStyle::Solid });
+                    }
+                }
+            }
+            BoxContent::SelectArrow => {
+                // A small arrow at the right side of the padding box.
+                let size = (style.font_size * 0.3).max(3.0);
+                let cx = padding_box.right() - 10.0;
+                let cy = padding_box.y + padding_box.height / 2.0;
+                let color = style.color;
+                let width = 1.5;
+                let top = cy - size * 0.3;
+                let bottom = cy + size * 0.4;
+                for (from, to) in [
+                    (Point::new(cx - size * 0.7, top), Point::new(cx, bottom)),
+                    (Point::new(cx, bottom), Point::new(cx + size * 0.7, top)),
+                ] {
+                    self.items.push(DisplayItem::Line { from, to, width, color, style: BorderStyle::Solid });
+                }
+            }
+            BoxContent::Bullet(ty) => {
+                let color = style.color;
+                let r = rect.width / 2.0;
+                match ty {
+                    ListStyleType::Circle => self.items.push(DisplayItem::Border {
+                        rect,
+                        widths: Edges::new(1.0, 1.0, 1.0, 1.0),
+                        colors: [color; 4],
+                        styles: [BorderStyle::Solid; 4],
+                        radii: Radii([(r, r); 4]),
+                    }),
+                    ListStyleType::Square => self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }),
+                    _ => self.items.push(DisplayItem::Rect { rect, color, radii: Radii([(r, r); 4]) }),
+                }
+            }
+        }
+    }
+
+    fn replaced_image(&mut self, id: super::ImageId, iw: f32, ih: f32, style: &ComputedStyle, content: Rect, radii: Radii) {
+        if iw <= 0.0 || ih <= 0.0 || content.is_empty() {
+            return;
+        }
+        let whole = Rect::new(0.0, 0.0, iw, ih);
+        let scale = match style.object_fit {
+            ObjectFit::Fill => {
+                self.items.push(DisplayItem::Image { rect: content, image: id, source: whole, radii });
+                return;
+            }
+            ObjectFit::Contain => (content.width / iw).min(content.height / ih),
+            ObjectFit::Cover => (content.width / iw).max(content.height / ih),
+            ObjectFit::None => 1.0,
+            ObjectFit::ScaleDown => (content.width / iw).min(content.height / ih).min(1.0),
+        };
+        let (w, h) = (iw * scale, ih * scale);
+        let dest = Rect::new(content.x + (content.width - w) / 2.0, content.y + (content.height - h) / 2.0, w, h);
+        // The part of the image outside the content box is not drawn.
+        self.push_clip(content, radii);
+        self.items.push(DisplayItem::Image { rect: dest, image: id, source: whole, radii: Radii::ZERO });
+        self.pop_clip();
+    }
+
+    fn background_image(&mut self, info: ImageInfo, style: &ComputedStyle, border_box: Rect, area: Rect, radii: Radii) {
+        let (iw, ih) = (info.width as f32, info.height as f32);
+        if iw <= 0.0 || ih <= 0.0 || area.is_empty() {
+            return;
+        }
+        let (w, h) = match style.background_size {
+            BgSize::Cover => {
+                let s = (area.width / iw).max(area.height / ih);
+                (iw * s, ih * s)
+            }
+            BgSize::Contain => {
+                let s = (area.width / iw).min(area.height / ih);
+                (iw * s, ih * s)
+            }
+            BgSize::Explicit(sw, sh) => {
+                match (sw.resolve(Some(area.width)), sh.resolve(Some(area.height))) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (w, w * ih / iw),
+                    (None, Some(h)) => (h * iw / ih, h),
+                    (None, None) => (iw, ih),
+                }
+            }
+        };
+        if w < 0.5 || h < 0.5 {
+            return;
+        }
+        let x0 = area.x + style.background_position[0].percent * (area.width - w) + style.background_position[0].px;
+        let y0 = area.y + style.background_position[1].percent * (area.height - h) + style.background_position[1].px;
+        let (repeat_x, repeat_y) = match style.background_repeat {
+            BgRepeat::Repeat => (true, true),
+            BgRepeat::RepeatX => (true, false),
+            BgRepeat::RepeatY => (false, true),
+            BgRepeat::NoRepeat => (false, false),
+        };
+        let start = |origin: f32, size: f32, min: f32, repeat: bool| {
+            if repeat {
+                origin - ((origin - min) / size).ceil() * size
+            } else {
+                origin
+            }
+        };
+        let source = Rect::new(0.0, 0.0, iw, ih);
+        self.push_clip(border_box, radii);
+        let mut count = 0;
+        let mut y = start(y0, h, border_box.y, repeat_y);
+        'rows: while y < border_box.bottom() {
+            let mut x = start(x0, w, border_box.x, repeat_x);
+            while x < border_box.right() {
+                self.items.push(DisplayItem::Image { rect: Rect::new(x, y, w, h), image: info.id, source, radii: Radii::ZERO });
+                count += 1;
+                // A page cannot make a list without a limit with a very small tile.
+                if count >= 4096 {
+                    break 'rows;
+                }
+                if !repeat_x {
+                    break;
+                }
+                x += w;
+            }
+            if !repeat_y {
+                break;
+            }
+            y += h;
+        }
+        self.pop_clip();
+    }
+
+    fn gradient(&mut self, g: &Gradient, style: &ComputedStyle, rect: Rect, radii: Radii) {
+        if rect.is_empty() {
+            return;
+        }
+        let (w, h) = (rect.width, rect.height);
+        // The direction as a unit vector. An angle of 0 points up and grows clockwise.
+        let (dx, dy) = match g.angle {
+            GradientAngle::Degrees(deg) => {
+                let (s, c) = deg.to_radians().sin_cos();
+                (s, -c)
+            }
+            GradientAngle::Corner(x, y) => {
+                // The line goes to the corner so that the middle color line joins the two other corners.
+                let (vx, vy) = (x * h, y * w);
+                let len = (vx * vx + vy * vy).sqrt();
+                if len == 0.0 {
+                    (0.0, 1.0)
+                } else if x == 0.0 || y == 0.0 {
+                    (x, y)
+                } else {
+                    (vx / len, vy / len)
+                }
+            }
+        };
+        let length = (w * dx).abs() + (h * dy).abs();
+        let center = Point::new(rect.x + w / 2.0, rect.y + h / 2.0);
+        let start = Point::new(center.x - dx * length / 2.0, center.y - dy * length / 2.0);
+        let end = Point::new(center.x + dx * length / 2.0, center.y + dy * length / 2.0);
+        // The positions of the stops as fractions of the line.
+        let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0 };
+        let n = g.stops.len();
+        let mut pos: Vec<Option<f32>> = g
+            .stops
+            .iter()
+            .map(|(_, p)| p.as_ref().map(|l| if length > 0.0 { l.to_px(&ctx, length) / length } else { 0.0 }))
+            .collect();
+        if pos[0].is_none() {
+            pos[0] = Some(0.0);
+        }
+        if pos[n - 1].is_none() {
+            pos[n - 1] = Some(1.0);
+        }
+        // A stop cannot be before the stop that precedes it. A stop without a position is spaced between its neighbors.
+        let mut max = f32::NEG_INFINITY;
+        for p in pos.iter_mut().flatten() {
+            *p = p.max(max);
+            max = *p;
+        }
+        let mut i = 0;
+        while i < n {
+            if pos[i].is_none() {
+                let before = pos[i - 1].unwrap_or(0.0);
+                let mut j = i;
+                while pos[j].is_none() {
+                    j += 1;
+                }
+                let after = pos[j].unwrap_or(1.0);
+                #[allow(clippy::needless_range_loop)] // The index is part of the value.
+                for k in i..j {
+                    pos[k] = Some(before + (after - before) * (k - i + 1) as f32 / (j - i + 1) as f32);
+                }
+                i = j;
+            }
+            i += 1;
+        }
+        let stops: Vec<(f32, Color)> =
+            g.stops.iter().zip(pos).map(|((c, _), p)| (p.unwrap_or(0.0), c.resolve(style.color))).collect();
+        self.items.push(DisplayItem::Gradient { rect, radii, gradient: LinearGradient { start, end, stops } });
+    }
+}

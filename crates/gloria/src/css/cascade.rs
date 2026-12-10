@@ -353,6 +353,8 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
     }
     let flex_item = matches!(parent_display, Some(Display::Flex | Display::InlineFlex));
     if is_root || style.is_out_of_flow() || style.float != Float::None || flex_item {
+        style.was_inline =
+            matches!(style.display, Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineTable);
         style.display = match style.display {
             Display::Inline | Display::InlineBlock | Display::Contents if is_root => Display::Block,
             Display::Inline | Display::InlineBlock => Display::Block,

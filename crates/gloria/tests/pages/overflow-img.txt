@@ -1,0 +1,14 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x79
+    block <body> 0,0 400x79
+      block <div#s> 0,0 102x42
+        block <div#in> 1,1 150x100
+      block <div#im> 0,42 400x24
+        line 0,42 400x24
+          replaced <img#i1> 0,42 40x20
+          replaced <img#i2> 40,42 50x24
+          block <img#i3> 90,42 20x12
+            line 90,42 20x12
+              text "text" 90,43 20x10
+      block <div#mm> 0,66 500x5
+      block <div#mx> 0,71 100x8

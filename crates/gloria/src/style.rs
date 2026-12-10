@@ -45,7 +45,7 @@ keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
 keywords!(TextAlign {
-    Start = "start", Left = "left", Right = "right", Center = "center" | "-webkit-center" | "-moz-center",
+    Start = "start", Left = "left", Right = "right", Center = "center", WebkitCenter = "-webkit-center" | "-moz-center",
     Justify = "justify", End = "end",
 });
 keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
@@ -498,6 +498,9 @@ impl FromSv for DecorLines {
 #[derive(Clone, Debug)]
 pub struct ComputedStyle {
     pub display: Display,
+    /// True if `display` was inline-level before the box became a block (CSS 2.2 section 9.7).
+    /// The static position of such a box is in the line.
+    pub was_inline: bool,
     pub position: Position,
     pub float: Float,
     pub clear: Clear,
@@ -609,6 +612,7 @@ impl ComputedStyle {
     pub fn initial() -> ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
+            was_inline: false,
             position: Position::Static,
             float: Float::None,
             clear: Clear::None,

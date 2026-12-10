@@ -1,0 +1,11 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,10 400x143
+    block <body> 0,10 400x143
+      block <div#a> 0,10 400x10
+      block <div#b> 0,50 400x10
+      block <div#c> 0,85 400x5
+        block <div#d> 0,85 400x5
+      block <div#e> 0,97 400x0
+      block <div#f> 0,99 400x5
+      block <div#g> 150,124 100x6
+      block <div#h> 40,133 200x20

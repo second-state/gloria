@@ -320,6 +320,26 @@ pub struct Stylesheet {
     pub font_faces: Vec<FontFace>,
 }
 
+impl Stylesheet {
+    /// Makes the URLs of the sheet absolute: the `@import` rules and the `background-image` values.
+    /// A URL in a declaration with `var()` stays as written.
+    pub fn resolve_urls(&mut self, base: &str) {
+        use crate::css::properties::{Decl, PValue, Sv};
+        use crate::style::BgImage;
+        for import in &mut self.imports {
+            import.url = crate::url::resolve(base, &import.url);
+        }
+        for rule in &mut self.rules {
+            let Some(decls) = Rc::get_mut(&mut rule.declarations) else { continue };
+            for d in decls {
+                if let Decl::Longhand(_, PValue::Value(Sv::Image(BgImage::Url(u)))) = &mut d.decl {
+                    *u = crate::url::resolve(base, u);
+                }
+            }
+        }
+    }
+}
+
 struct DeclParser {
     quirk: bool,
 }
