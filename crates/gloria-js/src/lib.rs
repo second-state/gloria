@@ -9,6 +9,7 @@ pub mod bytecode;
 pub mod clock;
 pub mod compiler;
 pub mod heap;
+pub mod host;
 pub mod interp;
 pub mod lexer;
 pub mod module;
@@ -27,6 +28,11 @@ use std::fmt;
 pub use builtins::intl::data as locale_data;
 pub use builtins::intl::data::LocaleData;
 pub use clock::{Clock, TimeZoneData, TimeZoneName};
+pub use heap::{GcMark, HostObject, NativeFn, ObjectKind, PropKey, Tracer};
+pub use host::{Handle, HostHooks};
+pub use interp::{JsResult, Vm};
+pub use ops::Prop;
+pub use value::{ObjId, Value};
 pub use module::{ModuleData, ModuleLoader};
 
 /// The reason an execution failed.
@@ -70,6 +76,46 @@ impl Default for Engine {
 impl Engine {
     pub fn new() -> Engine {
         Engine { vm: interp::Vm::new() }
+    }
+
+    /// The VM. The host uses it to define its classes and objects (see `host`). The native functions of the host
+    /// get the same VM as their first argument.
+    pub fn vm(&mut self) -> &mut Vm {
+        &mut self.vm
+    }
+
+    /// Make `v` a root. The host holds a JavaScript value between two calls into the engine only as a handle.
+    pub fn root(&mut self, v: Value) -> Handle {
+        self.vm.root(v)
+    }
+
+    /// Release a handle.
+    pub fn unroot(&mut self, handle: Handle) {
+        self.vm.unroot(handle)
+    }
+
+    /// The value of a handle.
+    pub fn value(&self, handle: Handle) -> Value {
+        self.vm.handle_value(handle)
+    }
+
+    /// Call a function from the host: an event listener or a timer callback, for example. A full collection can
+    /// run before the call. The arguments are roots during the call. The result is not a root: make a handle for
+    /// it before the next call into the engine. This function does not run the queued jobs.
+    pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, EngineError> {
+        let mut held = vec![f, this];
+        held.extend_from_slice(args);
+        self.vm.host_safepoint(&held);
+        self.vm.steps = 0;
+        self.vm.fatal = None;
+        self.vm.clear_kept_objects();
+        self.vm.call(f, this, args).map_err(|v| {
+            if let Some(f) = self.vm.fatal.take() {
+                return f;
+            }
+            let (name, message) = self.vm.error_info(v);
+            EngineError::Thrown { name, message }
+        })
     }
 
     /// Set the step limit. 0 means no limit. Each `eval_*` call restarts the count.

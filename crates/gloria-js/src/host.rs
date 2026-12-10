@@ -1,0 +1,202 @@
+//! The interface for host objects: objects of the host (a DOM node, for example) that are in the heap of the engine.
+//! See docs/js-engine-design.md, section 2a.
+
+use std::any::Any;
+
+use crate::heap::*;
+use crate::interp::{JsResult, Vm};
+use crate::ops::Prop;
+use crate::value::*;
+
+pub type GetOwnHook = fn(&mut Vm, ObjId, PropKey) -> Option<Prop>;
+pub type SetHook = fn(&mut Vm, ObjId, PropKey, Value) -> JsResult<Option<bool>>;
+pub type DeleteHook = fn(&mut Vm, ObjId, PropKey) -> JsResult<Option<bool>>;
+pub type OwnKeysHook = fn(&mut Vm, ObjId) -> Vec<PropKey>;
+
+/// The exotic behavior of a host object: properties that the host calculates (`list[0]`, `element.dataset.x`).
+/// Each function is optional. An object without hooks is an ordinary object with host data.
+///
+/// A hook gets the VM and the object. It reads the host data with `Vm::host_data`.
+/// An ordinary own property with the same key comes first: the engine calls a hook only for a key that is not
+/// in the shape of the object. `Object.defineProperty` has no hook.
+pub struct HostHooks {
+    /// `[[GetOwnProperty]]` for a key that the host calculates. `None` means that the host has no such property.
+    /// `[[Get]]`, `[[HasProperty]]`, and `Object.getOwnPropertyDescriptor` use it. It must not run a script.
+    pub get_own: Option<GetOwnHook>,
+    /// `[[Set]]` when the object is on the prototype chain of the receiver, the receiver included.
+    /// `Ok(None)` means that the host does not handle the key: the ordinary steps continue.
+    /// `Ok(Some(false))` means that the write failed (a TypeError in strict code).
+    pub set: Option<SetHook>,
+    /// `[[Delete]]`. `Ok(None)` means that the host does not handle the key.
+    pub delete: Option<DeleteHook>,
+    /// The keys of the properties that the host calculates. They come before the ordinary keys. The host gives
+    /// the index keys first, in increasing order.
+    pub own_keys: Option<OwnKeysHook>,
+}
+
+impl HostHooks {
+    /// No hooks. Use it with the struct update syntax: `HostHooks { get_own: Some(f), ..HostHooks::NONE }`.
+    pub const NONE: HostHooks = HostHooks { get_own: None, set: None, delete: None, own_keys: None };
+}
+
+/// A root that the host holds. While the handle exists, the GC keeps the value.
+/// The host gets the value with `Vm::handle_value` and releases the handle with `Vm::unroot`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Handle(u32);
+
+/// The table of the handles.
+#[derive(Default)]
+pub(crate) struct Handles {
+    values: Vec<Value>,
+    free: Vec<u32>,
+}
+
+impl Handles {
+    pub(crate) fn trace(&self, roots: &mut Vec<Value>) {
+        roots.extend_from_slice(&self.values);
+    }
+}
+
+impl Vm {
+    // ---- Handles ----
+
+    /// Make `v` a root. The host must call `unroot` when it does not use the handle any more.
+    pub fn root(&mut self, v: Value) -> Handle {
+        let h = &mut self.handles;
+        match h.free.pop() {
+            Some(i) => {
+                h.values[i as usize] = v;
+                Handle(i)
+            }
+            None => {
+                h.values.push(v);
+                Handle((h.values.len() - 1) as u32)
+            }
+        }
+    }
+
+    /// Release a handle. The handle must not be used after this call: a later `root` can give the same handle again.
+    pub fn unroot(&mut self, handle: Handle) {
+        let h = &mut self.handles;
+        if let Some(v) = h.values.get_mut(handle.0 as usize) {
+            if !v.is_empty() {
+                *v = Value::EMPTY;
+                h.free.push(handle.0);
+            }
+        }
+    }
+
+    /// The value of a handle. A released handle gives `undefined`.
+    pub fn handle_value(&self, handle: Handle) -> Value {
+        match self.handles.values.get(handle.0 as usize) {
+            Some(v) if !v.is_empty() => *v,
+            _ => Value::UNDEFINED,
+        }
+    }
+
+    // ---- Host objects ----
+
+    /// Make a host object: an object with `proto` as its prototype that owns `data`.
+    /// The GC calls `data.trace`. The sweep phase drops `data`.
+    pub fn new_host_object(&mut self, proto: ObjId, data: Box<dyn HostObject>) -> ObjId {
+        self.heap.alloc_object(Value::obj(proto), ObjectKind::Host(data))
+    }
+
+    /// The host data of `v`, if `v` is a host object with data of the type `T`.
+    pub fn host_data<T: HostObject>(&self, v: Value) -> Option<&T> {
+        match &self.heap.obj(v.as_obj()?).kind {
+            ObjectKind::Host(h) => (h.as_ref() as &dyn Any).downcast_ref(),
+            _ => None,
+        }
+    }
+
+    /// The same, for a change of the host data.
+    pub fn host_data_mut<T: HostObject>(&mut self, v: Value) -> Option<&mut T> {
+        match &mut self.heap.obj_mut(v.as_obj()?).kind {
+            ObjectKind::Host(h) => (h.as_mut() as &mut dyn Any).downcast_mut(),
+            _ => None,
+        }
+    }
+
+    /// The check at the start of a native method of a host class: `this` must be a host object with data of
+    /// the type `T`. If not, throw a TypeError.
+    pub fn check_host_this<T: HostObject>(&mut self, this: Value) -> JsResult<ObjId> {
+        match self.host_data::<T>(this) {
+            Some(_) => Ok(this.as_obj().unwrap()),
+            None => self.type_err("Illegal invocation"),
+        }
+    }
+
+    /// Define an accessor property with native functions. Without `set`, the property is read-only.
+    pub fn accessor(&mut self, obj: ObjId, name: &str, get: NativeFn, set: Option<NativeFn>) {
+        let g = Value::obj(self.make_native(&format!("get {name}"), 0, get, false));
+        let s = match set {
+            Some(f) => Value::obj(self.make_native(&format!("set {name}"), 1, f, false)),
+            None => Value::UNDEFINED,
+        };
+        let k = self.key(name);
+        self.heap.add_prop(obj, k, ENUMERABLE | CONFIGURABLE | ACCESSOR, g, s);
+    }
+
+    // ---- Host state ----
+
+    /// Give the engine one value of the host. The native functions of the host get it with `host_state`.
+    /// The GC does not look into it: a JavaScript value in it must be a `Handle`.
+    pub fn set_host_state(&mut self, state: Box<dyn Any>) {
+        self.host_state = Some(state);
+    }
+
+    pub fn host_state<T: Any>(&self) -> Option<&T> {
+        self.host_state.as_ref()?.downcast_ref()
+    }
+
+    pub fn host_state_mut<T: Any>(&mut self) -> Option<&mut T> {
+        self.host_state.as_mut()?.downcast_mut()
+    }
+
+    // ---- The hooks. `ops.rs` calls them. ----
+
+    fn host_hooks(&self, o: ObjId) -> Option<&'static HostHooks> {
+        match &self.heap.obj(o).kind {
+            ObjectKind::Host(h) => h.hooks(),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_host(&self, o: ObjId) -> bool {
+        matches!(self.heap.obj(o).kind, ObjectKind::Host(_))
+    }
+
+    pub(crate) fn host_get_own(&mut self, o: ObjId, key: PropKey) -> Option<Prop> {
+        (self.host_hooks(o)?.get_own?)(self, o, key)
+    }
+
+    pub(crate) fn host_set(&mut self, o: ObjId, key: PropKey, value: Value) -> JsResult<Option<bool>> {
+        // An ordinary own property comes first.
+        if self.heap.lookup(o, key).is_some() {
+            return Ok(None);
+        }
+        match self.host_hooks(o).and_then(|h| h.set) {
+            Some(f) => f(self, o, key, value),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn host_delete(&mut self, o: ObjId, key: PropKey) -> JsResult<Option<bool>> {
+        if self.heap.lookup(o, key).is_some() {
+            return Ok(None);
+        }
+        match self.host_hooks(o).and_then(|h| h.delete) {
+            Some(f) => f(self, o, key),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn host_own_keys(&mut self, o: ObjId) -> Vec<PropKey> {
+        match self.host_hooks(o).and_then(|h| h.own_keys) {
+            Some(f) => f(self, o),
+            None => Vec::new(),
+        }
+    }
+}

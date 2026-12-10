@@ -145,6 +145,8 @@ fn the_stress_mode_finds_a_lost_value() {
 fn a_collection_runs_while_a_native_function_runs() {
     // All the work is in a callback of `forEach`. Before, no collection occurred there.
     let mut e = Engine::new();
+    // The usual threshold, also when the environment sets the stress mode.
+    e.set_gc_stress(0);
     let before = e.heap_size();
     let src = "[0].forEach(function () { for (var i = 0; i < 200000; i++) [1, 2, 3].forEach(function (x) { return { x: x }; }); })";
     e.eval_script(src).unwrap();
@@ -156,6 +158,7 @@ fn a_collection_runs_while_a_native_function_runs() {
 fn a_long_loop_in_a_native_function_does_not_keep_garbage() {
     // The loop is in `forEach`. Each callback run is short. The safepoint of `forEach` frees the garbage of all runs.
     let mut e = Engine::new();
+    e.set_gc_stress(0);
     let src = "var a = []; a.length = 300000; a.fill(0); 0";
     e.eval_script(src).unwrap();
     let before = e.heap_size();
@@ -216,9 +219,9 @@ fn a_finalization_registry_calls_the_callback_in_a_job() {
     let mut e = engine();
     let src = "var log = []; var token = {};\n\
                var fr = new FinalizationRegistry(function (held) { log.push(held); });\n\
-               var live = {};\n\
-               (function () { fr.register({}, 'a'); fr.register({}, 'b', token); fr.register(live, 'live'); fr.register({}, 'c', live); })();\n\
-               fr.unregister(token)";
+               var live = {}; var b = {};\n\
+               (function () { fr.register({}, 'a'); fr.register(b, 'b', token); fr.register(live, 'live'); fr.register({}, 'c', live); })();\n\
+               var removed = fr.unregister(token); b = null; removed";
     assert_eq!(eval(&mut e, src), "true");
     e.gc();
     // The callback does not run in the collection. It runs in a job.

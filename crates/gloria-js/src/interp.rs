@@ -236,6 +236,10 @@ pub struct Vm {
     pub intl: crate::builtins::intl::IntlState,
     /// The clock and the time zone data of the host.
     pub zones: crate::clock::Zones,
+    /// The roots that the host holds (`Vm::root`).
+    pub(crate) handles: crate::host::Handles,
+    /// One value of the host for its native functions (`Vm::set_host_state`).
+    pub(crate) host_state: Option<Box<dyn std::any::Any>>,
 }
 
 /// The kinds of a resource of a `using` declaration: `using`, `await using` with an async method, and
@@ -314,6 +318,8 @@ impl Vm {
             events: Default::default(),
             intl: Default::default(),
             zones: Default::default(),
+            handles: Default::default(),
+            host_state: None,
         };
         crate::builtins::install(&mut vm);
         vm
@@ -904,6 +910,15 @@ impl Vm {
         }
     }
 
+    /// A safepoint for the host, between two calls into the engine: a full collection if one is due.
+    /// `held` has the values that the host holds and that are not in a handle. Inside a native function this
+    /// function does nothing.
+    pub fn host_safepoint(&mut self, held: &[Value]) {
+        if self.native_depth == 0 && (self.heap.gc_due() || self.gc_request > 0) {
+            self.gc_with(held);
+        }
+    }
+
     /// Collect at a safepoint of the interpreter. If no native function runs, this is a full collection. If not,
     /// the collection frees only items that were allocated after the innermost run of the interpreter started.
     fn gc_with(&mut self, extra: &[Value]) -> usize {
@@ -959,6 +974,7 @@ impl Vm {
         }
         self.realm.trace(&mut roots);
         roots.extend(self.kept_alive.values().copied());
+        self.handles.trace(&mut roots);
         roots.extend(self.intl.symbols().map(Value::sym));
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
         for p in self.realms.iter().flatten() {

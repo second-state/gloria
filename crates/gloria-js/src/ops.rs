@@ -107,7 +107,7 @@ impl Vm {
             _ => {}
         }
         let obj = self.heap.obj(o);
-        let Some((slot, flags)) = self.heap.shape_lookup(obj.shape, key) else { return self.sloppy_function_prop(o, key) };
+        let Some((slot, flags)) = self.heap.shape_lookup(obj.shape, key) else { return self.unshaped_own_prop(o, key) };
         Some(if flags & ACCESSOR != 0 {
             Prop::Accessor { get: obj.slots[slot as usize], set: obj.slots[slot as usize + 1], flags }
         } else {
@@ -180,6 +180,15 @@ impl Vm {
         let name = self.heap.atom_data(a);
         let is = |text: &str| name.len() == text.len() && name.iter().zip(text.bytes()).all(|(x, y)| *x == y as u16);
         (is("caller") || is("arguments")).then_some(Prop::Data { value: Value::UNDEFINED, flags: 0 })
+    }
+
+    /// An own property that is not in the shape: a property that a host object calculates, or a property of
+    /// a sloppy function. Only a lookup that finds nothing in the shape comes here.
+    fn unshaped_own_prop(&mut self, o: ObjId, key: PropKey) -> Option<Prop> {
+        if self.is_host(o) {
+            return self.host_get_own(o, key);
+        }
+        self.sloppy_function_prop(o, key)
     }
 
     /// Where an own property is stored: in the contiguous part of the array, or in the shape.
@@ -549,6 +558,7 @@ impl Vm {
         loop {
             if self.is_proxy(cur) { return proxy::set(self, cur, key, value, receiver); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::set(self, cur, key, value, receiver)? { return Ok(r); } }
+            if self.is_host(cur) { if let Some(r) = self.host_set(cur, key, value)? { return Ok(r); } }
             if matches!(self.heap.obj(cur).kind, ObjectKind::Namespace { .. }) {
                 return Ok(false);
             }
@@ -656,6 +666,7 @@ impl Vm {
     pub fn delete(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
         if self.is_proxy(o) { return proxy::delete(self, o, key); }
         if self.is_typed_array(o) { if let Some(r) = typedarray::delete(self, o, key)? { return Ok(r); } }
+        if self.is_host(o) { if let Some(r) = self.host_delete(o, key)? { return Ok(r); } }
         self.namespace_key(o, key)?;
         let Some(cur) = self.get_own_prop(o, key) else { return Ok(true) };
         if cur.flags() & CONFIGURABLE == 0 {
@@ -706,6 +717,15 @@ impl Vm {
     /// Own keys: the indices from smallest to largest, then the strings (in insertion order), then the symbols.
     pub fn own_keys(&mut self, o: ObjId) -> Vec<PropKey> {
         if self.is_typed_array(o) { return typedarray::own_keys(self, o); }
+        if self.is_host(o) {
+            let mut out = self.host_own_keys(o);
+            out.extend(self.ordinary_own_keys(o));
+            return out;
+        }
+        self.ordinary_own_keys(o)
+    }
+
+    fn ordinary_own_keys(&mut self, o: ObjId) -> Vec<PropKey> {
         let obj = self.heap.obj(o);
         let mut idx: Vec<u32> = Vec::new();
         let mut strs: Vec<PropKey> = Vec::new();

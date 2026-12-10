@@ -167,8 +167,10 @@ pub struct SymbolData {
 pub trait HostObject: Any {
     /// GC calls this when it marks. Report each value that this object references to `tracer`.
     fn trace(&self, tracer: &mut Tracer);
-    fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// The exotic behavior of the object. The default is none: an ordinary object with host data.
+    fn hooks(&self) -> Option<&'static crate::host::HostHooks> {
+        None
+    }
 }
 
 /// The work list for marking.
