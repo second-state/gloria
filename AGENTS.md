@@ -78,10 +78,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
   `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
-- The GC does not collect while a native function runs. Change this before the DOM is connected.
-- Symbols are not collected. Each class evaluation makes one symbol for each private name.
-- WeakRef and FinalizationRegistry hold their targets strongly.
-- The layout work, the DOM, and the host interfaces are not started.
+- The GC collects while a native function runs: such a collection frees only the items that are younger than the
+  innermost interpreter run that Rust code started (`docs/js-engine-design.md`, section 2). A native function
+  without `Vm::safepoint` in its loop keeps the garbage of its callbacks until it returns (`sort`, for example).
+- `GLORIA_GC_STRESS=1` makes each safepoint collect. Test262, `intl402`, and `cargo test` pass with it
+  (`tests/engine.rs` needs minutes; use `--release`).
+- WeakMap and WeakSet are ephemeron tables. WeakRef and FinalizationRegistry are weak. Symbols are collected.
+  Interned property names and shapes are not collected.
+- The interface for host objects is done (`docs/js-engine-design.md`, section 2a; `crates/gloria-js/src/host.rs`;
+  the example is `crates/gloria-js/tests/host.rs`): host data in the heap with `trace`, host classes, host state,
+  handles, and hooks for calculated properties. No host uses it yet. `Object.defineProperty` has no hook.
+- The layout work, the DOM, and the other host interfaces are not started.
 
 How the work is organized: a new built-in is one new file in `crates/gloria-js/src/builtins/`. It keeps its
 prototypes in `vm.realm.intrinsics`. It adds `ObjectKind` variants in `heap.rs`. An exotic object adds one dispatch

@@ -42,28 +42,196 @@ Reasons:
 - The heap has areas: objects, strings, BigInts, and the boxes of closure variables. Each area is an array. A reference is an index into the array.
 - There is only one GC. It is mark and sweep. It does not move objects. A swept cell goes to a free list. The next allocation uses the free list first.
 - When the GC runs: after the allocated amount is more than a threshold, the GC runs at a **safepoint**.
-  A safepoint is a function call or a backward jump in the interpreter.
+  A safepoint is a function call or a backward jump in the interpreter, the end of an interpreter run that
+  Rust code started, or a call of `Vm::safepoint` in a native function.
 - Roots: the register stack, the call frames, the global object, the table of built-in objects.
-- The tables of symbols and property names are not collected now (see section 7).
+- The interned property names and the shapes are not collected now (see section 7).
+
+### Weak references and symbols
+
+- **WeakMap and WeakSet** are ephemeron tables. The mark phase does not trace their entries. After the work list
+  is empty, the value of each entry with a live key becomes live. This repeats until nothing changes.
+  Then the GC removes the entries with a dead key.
+- **WeakRef**: the GC does not trace the target. After the mark phase it sets a dead target to `undefined`.
+  The constructor and `deref` add the target to a list of roots (KeepDuringJob). The list is cleared after each
+  job, and when `Engine::eval_script`, `Engine::eval_module`, or `Engine::run_jobs` starts.
+- **FinalizationRegistry**: the GC does not trace the targets and the unregister tokens. After the mark phase it
+  moves the held value of each dead target to the cleanup list of the registry. The VM then queues one cleanup
+  job for the registry. The job calls the callback with each held value. A callback never runs in a collection.
+  The job ignores an error of the callback. `cleanupSome` is not installed.
+- The GC clears the WeakRef objects and the FinalizationRegistry cells with the same marks.
+- **Symbols** are in a heap area and are collected. The roots are the well-known symbols and the registered
+  symbols (`Symbol.for`). An object keeps the symbols that are its property keys (the mark phase looks at each
+  shape one time) and the private names of its private elements. A shape is not collected: a transition for a
+  dead symbol can stay in the shape tree. This is correct, because a new symbol with the same index gets a shape
+  that says the same as a new shape.
+- `$262.gc()` of the test host asks for a collection (`Vm::request_gc`), because a native function cannot collect.
+  The next safepoint of the interpreter collects the young items. A full collection follows when no native
+  function is active (between jobs, or at the next safepoint of the script). `Engine::gc` is a full collection.
+
+### Collections while a native function runs
+
+A native function holds values in Rust local variables. The GC cannot see them. The engine has several hundred
+native functions, and they read values directly from the heap. Thus the design does not record what a native
+function holds. It uses the order of allocation.
+
+- **Rule:** when Rust code starts a run of the interpreter (`Vm::run_nested`: a callback, a getter, a generator
+  step, a promise job), the VM records a **mark**: the current point in the order of allocation.
+  A collection at a safepoint of this run frees only items that are younger than the mark.
+  All older items stay, also when no root refers to them. The mark phase traces them, because they can refer
+  to young items.
+- **Why this is safe:** at such a safepoint, each Rust frame below the run is stopped in a call. It got all its
+  values before the run started. Thus each value that it holds is older than the mark. This is true for a value
+  that it allocated, a value that it read from the heap, an argument, and a result of an earlier call.
+  The rule needs no knowledge of the native function. The interpreter itself holds nothing at a safepoint.
+- **Data:** each heap area has a list of the items that were allocated after the last full collection, in order.
+  A mark (`GcMark`) is a length of each list. A collection of the young items removes the freed items from the lists.
+  A full collection clears the lists.
+- **Full collection:** a collection is full only if no native function runs (`native_depth == 0`).
+- **The end of a run** is a safepoint too, with the result of the run as a root. After this point the Rust code
+  that gets the result can read all live values.
+- **The count:** `Heap::allocated` is the amount that no collection examined. A collection with a mark sets it back
+  to its value at the mark. A collection is due when the amount after the applicable mark is more than the
+  threshold. Thus a collection that can free only little does not delay a collection that can free much.
+- **A long loop in a native function:** the garbage of an earlier callback is older than the mark of the next
+  callback. Thus the rule alone keeps it until the native function returns. A native function with a long loop
+  takes a mark before the loop (`Vm::gc_mark`) and calls `Vm::safepoint(mark, held)` in the loop.
+  `held` has each value that the function got after the mark and that it uses later. This is the only place
+  where a native function declares what it holds. The array methods with a callback do this (`each`, `reduce`,
+  `find` in `builtins/array.rs`). A native function without a safepoint is safe, but its garbage stays until
+  it returns to a run of the interpreter.
+- **Rejected:** a list of temporary roots with each value that goes into native code. It is not complete: a native
+  function also reads values directly from the heap (`sort` copies the elements to a Rust vector, and the
+  comparator can remove them from the array). A write barrier on each heap write, or a handle for each local
+  variable, changes each native function.
+- **Stress mode:** `GLORIA_GC_STRESS=N` (or `Engine::set_gc_stress(N)`) makes a collection due after an allocated
+  amount of N. With `N = 1`, each safepoint that follows an allocation collects. A use of a freed item stops the
+  process (`reference to a collected slot`). `tests/gc.rs` has a native function that loses a value on purpose.
 
 Later direction: a generational GC. Objects do not move. Thus the first step is "sticky mark bits", which does not change references.
 
-### The interface for host objects
+## 2a. The interface for host objects
 
-The host (the browser) puts its data into the heap as an object. The interface is a trait:
+The host (the browser) puts its objects into the heap of the engine. A node of the DOM tree is one JavaScript
+object that owns host data. There is no second heap, no reference count, and no wrapper table. The test
+`crates/gloria-js/tests/host.rs` is a complete example: a tree of nodes with `parentNode`, `childNodes`,
+`appendChild`, and event listeners. The names below are public in the crate root (`gloria_js::...`).
+
+### Host data
 
 ```rust
 pub trait HostObject: Any {
-    /// The GC calls this during the mark phase. The host object reports each value that it refers to.
-    fn trace(&self, tracer: &mut Tracer);
+    /// The GC calls this in the mark phase. Report each value that the object refers to.
+    fn trace(&self, tracer: &mut Tracer);          // tracer.mark(value)
+    /// The exotic behavior. The default is none.
+    fn hooks(&self) -> Option<&'static HostHooks> { None }
+}
+
+impl Vm {
+    pub fn new_host_object(&mut self, proto: ObjId, data: Box<dyn HostObject>) -> ObjId;
+    pub fn host_data<T: HostObject>(&self, v: Value) -> Option<&T>;
+    pub fn host_data_mut<T: HostObject>(&mut self, v: Value) -> Option<&mut T>;
+    pub fn check_host_this<T: HostObject>(&mut self, this: Value) -> JsResult<ObjId>;   // TypeError if not a T
 }
 ```
 
-- A node of the DOM tree is a JavaScript object with a `HostObject`. The node reports its child nodes and its event handlers in `trace`.
-- Thus the one GC collects a cycle between a node and a handler. Reference counts and a second heap are not necessary.
-- Planned: a hook to intercept property access (for example `NodeList[i]`).
-- Planned: persistent handles. The host registers as a root an object that it holds and that JavaScript does not refer to.
-- Finalization: the sweep phase drops the host object. `Drop` must not touch the heap.
+- The host data holds `Value`s: other nodes, wrappers, listeners. `trace` reports them. Thus the GC collects a
+  cycle between nodes and JavaScript objects, and it keeps each node that a live node or a live script value refers to.
+- `host_data` is a safe downcast (`Any`). It gives `None` for a value that is not a host object of the type `T`.
+- The sweep phase drops the host data. `Drop` cannot touch the heap. It can release resources of the host.
+- A host object has ordinary properties too (an expando property of a script).
+
+### Host classes
+
+A class is a prototype object with native functions. A native function is
+`fn(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value>` (`NativeFn`). The `Err` holds the thrown value.
+
+```rust
+impl Vm {
+    pub fn new_object(&mut self) -> ObjId;
+    pub fn method(&mut self, obj: ObjId, name: &str, length: u32, func: NativeFn) -> Value;
+    pub fn accessor(&mut self, obj: ObjId, name: &str, get: NativeFn, set: Option<NativeFn>);
+    pub fn data(&mut self, obj: ObjId, name: &str, v: Value, flags: u8);
+    pub fn make_ctor(&mut self, name: &str, length: u32, func: NativeFn, proto: ObjId) -> ObjId;  // a global constructor
+    pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult<Value>;
+    pub fn get(&mut self, o: ObjId, key: PropKey, receiver: Value) -> JsResult<Value>;
+    pub fn str(&mut self, s: &str) -> Value;
+    pub fn type_err<T>(&mut self, msg: &str) -> JsResult<T>;
+}
+```
+
+A method starts with `vm.check_host_this::<Node>(this)?`. Then it reads and writes the host data with
+`host_data` and `host_data_mut`. The global object is `vm.realm.global`.
+
+### Host state
+
+```rust
+impl Vm {
+    pub fn set_host_state(&mut self, state: Box<dyn Any>);
+    pub fn host_state<T: Any>(&self) -> Option<&T>;
+    pub fn host_state_mut<T: Any>(&mut self) -> Option<&mut T>;
+}
+```
+
+The engine holds one value of the host. The native functions of the host read it (the prototypes of the classes,
+the document). The GC does not look into it. Thus a JavaScript value in the host state is a `Handle`.
+
+### Handles
+
+```rust
+impl Engine {                                   // the same functions are on Vm: root, unroot, handle_value
+    pub fn root(&mut self, v: Value) -> Handle;
+    pub fn unroot(&mut self, handle: Handle);
+    pub fn value(&self, handle: Handle) -> Value;
+    pub fn vm(&mut self) -> &mut Vm;
+    pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, EngineError>;
+    pub fn gc(&mut self) -> usize;
+}
+```
+
+The rules for a `Value` in a Rust variable of the host:
+
+- **In a native function** (the engine called the host): no rule. The function can hold values in local variables
+  during calls into the engine (see "Collections while a native function runs" in section 2).
+  If it has a long loop, it uses `Vm::gc_mark` and `Vm::safepoint`.
+- **Outside of a native function** (the host calls the engine): a full collection can run in `Engine::eval_script`,
+  `eval_module`, `run_jobs`, `call`, `gc`, `Vm::eval_source`, and `Vm::host_safepoint`. A value that the host
+  uses after one of these calls must be a handle, or a live object must refer to it. `Engine::call` keeps its
+  arguments. Its result is not a root. `Vm::call`, the functions that allocate, and the functions that define
+  properties do not run a full collection.
+- A handle is a root until `unroot`. The host must release it: a handle that refers to a node keeps the node.
+
+### Exotic behavior
+
+```rust
+pub struct HostHooks {                          // HostHooks::NONE has no hooks
+    pub get_own: Option<fn(&mut Vm, ObjId, PropKey) -> Option<Prop>>,
+    pub set: Option<fn(&mut Vm, ObjId, PropKey, Value) -> JsResult<Option<bool>>>,
+    pub delete: Option<fn(&mut Vm, ObjId, PropKey) -> JsResult<Option<bool>>>,
+    pub own_keys: Option<fn(&mut Vm, ObjId) -> Vec<PropKey>>,
+}
+```
+
+- The hooks are for properties that the host calculates: `list[0]`, `collection.name`, `element.dataset.x`,
+  `element.style.color`. `HostObject::hooks` gives a static table. A hook gets the VM and the object, not the
+  host data: it reads the data with `host_data`. It can allocate (a string for `dataset.x`).
+- `get_own` gives the property for a key (`Prop::Data { value, flags }`). `[[Get]]`, `in`, `hasOwnProperty`, and
+  `Object.getOwnPropertyDescriptor` use it. `set` and `delete` return `Ok(None)` for a key that the host does not
+  handle. `own_keys` gives the calculated keys. They come before the ordinary keys.
+- **An ordinary own property comes first.** The engine calls a hook only when the key is not in the shape of
+  the object. Thus the fast paths and the inline caches of ordinary properties stay correct, and an ordinary
+  object pays nothing: `get_own` is in the path of a lookup that found nothing, `own_keys`, `set`, and `delete`
+  add one comparison of the object kind in the slow path.
+- Limits: `Object.defineProperty` has no hook (it can make an ordinary property that hides a calculated one).
+  `get_own` must not run a script. A named getter that hides a property of the prototype chain needs no more
+  work: an own property always comes before the prototype.
+
+### Not done
+
+- A host object is not callable and is not a constructor. A constructor of a host class is a native function
+  (`make_ctor`) that makes the host object.
+- The engine has no table from a host pointer to its object. The host keeps the `Value` of a node in the host data
+  of the nodes that refer to it, or in a handle.
 
 ## 3. Object shapes and inline caches
 
@@ -257,7 +425,7 @@ Not now. This section says what the design keeps ready for it.
 
 ## 7. Not done
 
-- Symbols and interned property names are not collected.
+- Interned property names and shapes are not collected. Each object with a dictionary shape adds one shape.
 - String concatenation copies the full string. There are no ropes.
 - Temporal: the Chinese and Dangi calendars outside of the years of their tables.
 - ArrayBuffer, typed arrays, DataView, and Atomics are implemented.
@@ -273,10 +441,11 @@ Not now. This section says what the design keeps ready for it.
 ### Differences from this design on 2026-12-10
 
 - Inline caches are not implemented. Shapes and the transition tree are implemented.
-- The GC runs only at a safepoint and only when no native function runs.
-  Reason: a native function holds values in Rust local variables. The GC cannot see them. Later, native functions need a method to register roots.
+- A native function without a safepoint in its loop keeps the garbage of its callbacks until it returns
+  (see "Collections while a native function runs" in section 2). `sort`, the typed array methods, `Map.prototype.forEach`,
+  and `String.prototype.replace` with a function are examples.
 - Generators: on a yield, the engine copies the registers and the handlers of the frame into the generator object. On a resume, it copies them back to the stack. There is no second stack.
-- The host object interface is `HostObject::trace(&self, &mut Tracer)`. It is in the heap. Nothing uses it yet.
+- The host object interface is in section 2a. No host uses it yet: `tests/host.rs` is the example.
 
 ## 8. Choices with two good answers (confirmed)
 

@@ -595,8 +595,11 @@ fn each(vm: &mut Vm, this: Value, args: &[Value], mode: Each) -> JsResult<Value>
     };
     let mut k = 0.0;
     let mut to = 0.0;
+    let mark = vm.gc_mark();
     while k < len {
         vm.tick(2)?;
+        // No value of the last step is in use here.
+        vm.safepoint(mark, &[]);
         if has_i(vm, o, k)? {
             let v = get_i(vm, o, k)?;
             let r = vm.call(f, t, &[v, Value::num(k), Value::obj(o)])?;
@@ -675,8 +678,10 @@ fn reduce(vm: &mut Vm, this: Value, args: &[Value], right: bool) -> JsResult<Val
         }
     }
     let Some(mut acc) = acc else { return vm.type_err("Reduce of empty array with no initial value") };
+    let mark = vm.gc_mark();
     while in_range(k) {
         vm.tick(2)?;
+        vm.safepoint(mark, &[acc]);
         if has_i(vm, o, k)? {
             let v = get_i(vm, o, k)?;
             acc = vm.call(f, Value::UNDEFINED, &[acc, v, Value::num(k), Value::obj(o)])?;
@@ -699,8 +704,10 @@ fn find(vm: &mut Vm, this: Value, args: &[Value], from_end: bool, want_index: bo
     let len = len_of(vm, o)?;
     let f = callback(vm, arg(args, 0))?;
     let mut k = if from_end { len - 1.0 } else { 0.0 };
+    let mark = vm.gc_mark();
     while k >= 0.0 && k < len {
         vm.tick(2)?;
+        vm.safepoint(mark, &[]);
         let v = get_i(vm, o, k)?;
         let r = vm.call(f, arg(args, 1), &[v, Value::num(k), Value::obj(o)])?;
         if vm.to_boolean(r) {

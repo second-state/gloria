@@ -1007,7 +1007,7 @@ fn this_symbol(vm: &mut Vm, this: Value) -> JsResult<SymId> {
 
 fn symbol_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let s = this_symbol(vm, this)?;
-    let d = vm.heap.symbols[s.0 as usize].description.clone();
+    let d = vm.heap.symbol(s).description.clone();
     let d = d.map(|d| String::from_utf16_lossy(&d)).unwrap_or_default();
     Ok(vm.str(&format!("Symbol({d})")))
 }
@@ -1018,7 +1018,7 @@ fn symbol_proto_value_of(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<
 
 fn symbol_proto_description(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let s = this_symbol(vm, this)?;
-    Ok(match vm.heap.symbols[s.0 as usize].description.clone() {
+    Ok(match vm.heap.symbol(s).description.clone() {
         Some(d) => vm.heap.str_from_u16(&d),
         None => Value::UNDEFINED,
     })
@@ -1152,8 +1152,8 @@ fn host_print(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn host_gc(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    // The heap does not collect while a native function runs (see design section 2), so this is only a placeholder.
-    let _ = vm;
+    // A native function cannot collect directly (see design section 2). The next safepoints collect.
+    vm.request_gc();
     Ok(Value::UNDEFINED)
 }
 

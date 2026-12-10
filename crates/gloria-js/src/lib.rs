@@ -9,6 +9,7 @@ pub mod bytecode;
 pub mod clock;
 pub mod compiler;
 pub mod heap;
+pub mod host;
 pub mod interp;
 pub mod lexer;
 pub mod module;
@@ -27,6 +28,11 @@ use std::fmt;
 pub use builtins::intl::data as locale_data;
 pub use builtins::intl::data::LocaleData;
 pub use clock::{Clock, TimeZoneData, TimeZoneName};
+pub use heap::{GcMark, HostObject, NativeFn, ObjectKind, PropKey, Tracer};
+pub use host::{Handle, HostHooks};
+pub use interp::{JsResult, Vm};
+pub use ops::Prop;
+pub use value::{ObjId, Value};
 pub use module::{ModuleData, ModuleLoader};
 
 /// The reason an execution failed.
@@ -72,9 +78,78 @@ impl Engine {
         Engine { vm: interp::Vm::new() }
     }
 
+    /// The VM. The host uses it to define its classes and objects (see `host`). The native functions of the host
+    /// get the same VM as their first argument.
+    pub fn vm(&mut self) -> &mut Vm {
+        &mut self.vm
+    }
+
+    /// Make `v` a root. The host holds a JavaScript value between two calls into the engine only as a handle.
+    pub fn root(&mut self, v: Value) -> Handle {
+        self.vm.root(v)
+    }
+
+    /// Release a handle.
+    pub fn unroot(&mut self, handle: Handle) {
+        self.vm.unroot(handle)
+    }
+
+    /// The value of a handle.
+    pub fn value(&self, handle: Handle) -> Value {
+        self.vm.handle_value(handle)
+    }
+
+    /// Call a function from the host: an event listener or a timer callback, for example. A full collection can
+    /// run before the call. The arguments are roots during the call. The result is not a root: make a handle for
+    /// it before the next call into the engine. This function does not run the queued jobs.
+    pub fn call(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, EngineError> {
+        let mut held = vec![f, this];
+        held.extend_from_slice(args);
+        self.vm.host_safepoint(&held);
+        self.vm.steps = 0;
+        self.vm.fatal = None;
+        self.vm.clear_kept_objects();
+        self.vm.call(f, this, args).map_err(|v| {
+            if let Some(f) = self.vm.fatal.take() {
+                return f;
+            }
+            let (name, message) = self.vm.error_info(v);
+            EngineError::Thrown { name, message }
+        })
+    }
+
     /// Set the step limit. 0 means no limit. Each `eval_*` call restarts the count.
     pub fn set_step_limit(&mut self, steps: u64) {
         self.vm.step_limit = steps;
+    }
+
+    /// The stress mode of the GC, for tests. A collection becomes due after each allocated amount of `interval`
+    /// (an object counts as 2). With 1, each safepoint that follows an allocation collects. 0 sets the usual threshold.
+    /// The environment variable `GLORIA_GC_STRESS` sets the same value for all engines of the process.
+    pub fn set_gc_stress(&mut self, interval: usize) {
+        self.vm.heap.gc_threshold = if interval == 0 { heap::GC_THRESHOLD } else { interval - 1 };
+    }
+
+    /// Collect now. Return the number of heap items that the collection freed.
+    pub fn gc(&mut self) -> usize {
+        self.vm.gc()
+    }
+
+    /// The number of live items in the heap: objects, strings, boxes, and BigInt values.
+    pub fn heap_size(&self) -> usize {
+        let h = &self.vm.heap;
+        h.objects.live() + h.strings.live() + h.cells.live() + h.bigints.live()
+    }
+
+    /// The largest number of heap items that were live at the same time (the size of the heap areas).
+    pub fn heap_peak(&self) -> usize {
+        let h = &self.vm.heap;
+        h.objects.capacity() + h.strings.capacity() + h.cells.capacity() + h.bigints.capacity()
+    }
+
+    /// The number of collections.
+    pub fn gc_count(&self) -> usize {
+        self.vm.heap.gc_count
     }
 
     /// Install the host objects for tests: `print` and `$262`. The text from `print` goes to `take_output`.
@@ -92,6 +167,8 @@ impl Engine {
         };
         let proto = compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(EngineError::Unsupported)?;
         self.vm.steps = 0;
+        // No script runs now. The targets that a WeakRef gave to the last script are not kept any more.
+        self.vm.clear_kept_objects();
         self.vm.fatal = None;
         match self.vm.run_program(proto) {
             Ok(v) => Ok(self.vm.to_rust_string(v).unwrap_or_else(|_| "<value>".into())),
@@ -149,6 +226,7 @@ impl Engine {
         };
         self.vm.steps = 0;
         self.vm.fatal = None;
+        self.vm.clear_kept_objects();
         let vm = &mut self.vm;
         let result = module::add_source_record(vm, name, &parsed, source).and_then(|m| {
             module::load_graph(vm, m)?;

@@ -90,6 +90,13 @@ pub(crate) fn arg(args: &[Value], i: usize) -> Value {
     args.get(i).copied().unwrap_or(Value::UNDEFINED)
 }
 
+impl IntlState {
+    /// The symbols that the state holds. The GC keeps them.
+    pub(crate) fn symbols(&self) -> impl Iterator<Item = SymId> + '_ {
+        self.fallback_symbols.values().copied()
+    }
+}
+
 /// %IntlLegacyConstructedSymbol% of the current realm. The engine makes it at the first use.
 pub(crate) fn fallback_symbol(vm: &mut Vm) -> SymId {
     let realm = vm.heap.realm_id;

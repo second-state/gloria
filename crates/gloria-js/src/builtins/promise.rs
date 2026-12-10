@@ -13,6 +13,8 @@ type Cap = (Value, Value, Value);
 pub enum Job {
     Reaction { reaction: PromiseReaction, arg: Value },
     Thenable { promise: Value, thenable: Value, then: Value },
+    /// The cleanup job of a FinalizationRegistry.
+    Cleanup { registry: ObjId },
 }
 
 impl Job {
@@ -23,6 +25,7 @@ impl Job {
                 out.push(*arg);
             }
             Job::Thenable { promise, thenable, then } => out.extend([*promise, *thenable, *then]),
+            Job::Cleanup { registry } => out.push(Value::obj(*registry)),
         }
     }
 }
@@ -276,6 +279,7 @@ fn run_job(vm: &mut Vm, job: Job) -> JsResult<()> {
                 }
             }
         }
+        Job::Cleanup { registry } => super::collections::run_cleanup_job(vm, registry),
     }
     if vm.fatal.is_some() {
         return Err(Value::EMPTY);
@@ -285,8 +289,11 @@ fn run_job(vm: &mut Vm, job: Job) -> JsResult<()> {
 
 /// Run promise jobs until the queue is empty.
 pub fn run_jobs(vm: &mut Vm) -> JsResult<()> {
+    // The script that ran before the jobs is complete. Its WeakRef targets are not kept any more.
+    vm.clear_kept_objects();
+    vm.maybe_gc();
     while let Some(job) = vm.jobs.pop_front() {
-        // A job holds values in Rust local variables. Thus the GC must not run during a job.
+        // A job holds values in Rust local variables. Thus a full collection must not run during a job.
         vm.native_depth += 1;
         let r = run_job(vm, job);
         vm.native_depth -= 1;
@@ -294,6 +301,7 @@ pub fn run_jobs(vm: &mut Vm) -> JsResult<()> {
             vm.jobs.clear();
             return r;
         }
+        vm.clear_kept_objects();
         vm.maybe_gc();
     }
     Ok(())
