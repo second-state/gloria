@@ -39,7 +39,9 @@ Gloria uses only these third-party crates:
 ## 4. The JIT
 
 - The JIT is a baseline JIT. It uses Cranelift.
+- The JIT is not in work. The owner decided on 2026-12-11: do it later, or not at all. The rules below stay for that time.
 - The JIT is the last step. The interpreter comes first.
+- The embedder runs Gloria in a program of its own. That program must bring its own copy of Cranelift for a JIT.
 - The JIT has a switch. The default is off. The interpreter must be complete and correct without the JIT.
   - The switch is a Cargo feature. It is a compile-time switch. There is no run-time switch.
     Without the feature, the JIT and Cranelift are not in the build. A device that does not use the JIT does not pay for the code size.
