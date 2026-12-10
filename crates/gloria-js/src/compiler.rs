@@ -95,6 +95,8 @@ struct Fs {
     is_arrow: bool,
     is_generator: bool,
     is_async: bool,
+    /// The iterator registers of the `for await` loops that are open now.
+    async_iters: Vec<Reg>,
     is_derived: bool,
     /// Top level of a script: `let`, `const`, and class go into the global declaration table. `var` and functions go into the global object.
     lex_global: bool,
@@ -189,6 +191,7 @@ impl<'h> Compiler<'h> {
             is_arrow: false,
             is_generator: false,
             is_async: false,
+            async_iters: Vec::new(),
             is_derived: false,
             lex_global: false,
             var_global: false,
@@ -218,7 +221,8 @@ impl<'h> Compiler<'h> {
             | Instr::JmpNotUndef { target, .. }
             | Instr::JmpResumeNext { target, .. }
             | Instr::PushHandler { target, .. } => *target = to,
-            Instr::ForInNext { done, .. } | Instr::IterNext { done, .. } => *done = to,
+            Instr::ForInNext { done, .. } | Instr::IterNext { done, .. } | Instr::IterUnpack { done, .. } => *done = to,
+            Instr::IterCloseAsyncStart { skip, .. } => *skip = to,
             other => unreachable!("patched instruction is not a jump: {other:?}"),
         }
     }
@@ -511,9 +515,6 @@ impl<'h> Compiler<'h> {
 
     /// Compile a function. Return its index in `protos` of the outer function.
     fn function(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<u32> {
-        if f.is_async && f.is_generator {
-            return Err("async generators".into());
-        }
         let captured = scope::captured_names(f);
         let mut fs = self.new_fs(captured, f.strict);
         let is_arrow = f.kind == FunctionKind::Arrow;
@@ -816,6 +817,36 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// Emit an await of the value in `val`. The register after `val` must be free: the resume mode goes there.
+    fn emit_await(&mut self, val: Reg) {
+        self.emit(Instr::Yield { dst: val, src: val, kind: 2 });
+        // The engine resumes an await with next (0) or throw (2) only.
+        let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
+        self.patch_here(j);
+    }
+
+    /// Close the iterator of a loop. A `for await` loop awaits the result of the return method.
+    fn iter_close(&mut self, iter: Reg, suppress: bool) -> R<()> {
+        if !self.fs().async_iters.contains(&iter) {
+            self.emit(Instr::IterClose { iter, suppress });
+            return Ok(());
+        }
+        let m = self.mark();
+        let t = self.alloc()?;
+        self.alloc()?;
+        let skip = self.emit(Instr::IterCloseAsyncStart { dst: t, iter, skip: 0, suppress });
+        if suppress {
+            // The original error wins. Ignore a rejection.
+            self.emit(Instr::Yield { dst: t, src: t, kind: 2 });
+        } else {
+            self.emit_await(t);
+            self.emit(Instr::ThrowIfNotObject { src: t });
+        }
+        self.patch_here(skip);
+        self.release(m);
+        Ok(())
+    }
+
     fn push_loop(&mut self, labels: Vec<Name>, iter: Option<Reg>) {
         self.fs().ctl.push(Ctl::Target { labels, is_loop: true, plain_break: true, breaks: Vec::new(), continues: Vec::new(), iter });
     }
@@ -839,7 +870,7 @@ impl<'h> Compiler<'h> {
                 }
                 Ctl::Target { iter: Some(r), .. } => {
                     let iter = *r;
-                    self.emit(Instr::IterClose { iter, suppress: false });
+                    self.iter_close(iter, false)?;
                 }
                 Ctl::Target { .. } => {}
             }
@@ -866,7 +897,7 @@ impl<'h> Compiler<'h> {
         if !is_continue {
             if let Ctl::Target { iter: Some(r), .. } = &self.fs().ctl[idx] {
                 let iter = *r;
-                self.emit(Instr::IterClose { iter, suppress: false });
+                self.iter_close(iter, false)?;
             }
         }
         let j = self.jmp();
@@ -1018,12 +1049,12 @@ impl<'h> Compiler<'h> {
                 }
                 self.pop_scope();
             }
-            Stmt::ForIn { left, right, body } => self.for_in_of(left, right, body, labels, false)?,
+            Stmt::ForIn { left, right, body } => self.for_in_of(left, right, body, labels, 0)?,
             Stmt::ForOf { left, right, body, is_await } => {
-                if *is_await {
-                    return Err("for await".into());
+                if *is_await && !self.fs().is_async {
+                    return Err("for await outside an async function".into());
                 }
-                self.for_in_of(left, right, body, labels, true)?
+                self.for_in_of(left, right, body, labels, if *is_await { 2 } else { 1 })?
             }
             Stmt::Return(e) => {
                 let t = self.alloc()?;
@@ -1032,6 +1063,10 @@ impl<'h> Compiler<'h> {
                     None => {
                         self.emit(Instr::LoadUndef { dst: t });
                     }
+                }
+                if e.is_some() && self.fs().is_async && self.fs().is_generator {
+                    self.alloc()?;
+                    self.emit_await(t);
                 }
                 self.unwind_ctl(0)?;
                 self.emit_return(t)?;
@@ -1121,7 +1156,10 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
-    fn for_in_of(&mut self, left: &ForTarget, right: &Expr, body: &Stmt, labels: Vec<Name>, is_of: bool) -> R<()> {
+    fn for_in_of(&mut self, left: &ForTarget, right: &Expr, body: &Stmt, labels: Vec<Name>, of_kind: u8) -> R<()> {
+        // 0 is for-in, 1 is for-of, 2 is for-await-of.
+        let is_of = of_kind != 0;
+        let is_await = of_kind == 2;
         self.push_scope();
         let mut names: Vec<Name> = Vec::new();
         let mut lex_kind = None;
@@ -1151,7 +1189,10 @@ impl<'h> Compiler<'h> {
             let m = self.mark();
             let src = self.alloc()?;
             self.expr(right, src)?;
-            if is_of {
+            if is_await {
+                self.emit(Instr::GetAsyncIterator { iter, src });
+                self.fs().async_iters.push(iter);
+            } else if is_of {
                 self.emit(Instr::GetIterator { iter, src });
             } else {
                 self.emit(Instr::ForInPrep { dst: iter, src });
@@ -1159,7 +1200,20 @@ impl<'h> Compiler<'h> {
             self.release(m);
         }
         let top = self.here();
-        let next = if is_of { self.emit(Instr::IterNext { dst: v, iter, done: 0 }) } else { self.emit(Instr::ForInNext { dst: v, iter, done: 0 }) };
+        let next = if is_await {
+            let m = self.mark();
+            let t = self.alloc()?;
+            self.alloc()?;
+            self.emit(Instr::IterCallNext { dst: t, iter });
+            self.emit_await(t);
+            let j = self.emit(Instr::IterUnpack { dst: v, src: t, done: 0 });
+            self.release(m);
+            j
+        } else if is_of {
+            self.emit(Instr::IterNext { dst: v, iter, done: 0 })
+        } else {
+            self.emit(Instr::ForInNext { dst: v, iter, done: 0 })
+        };
         self.push_loop(labels, if is_of { Some(iter) } else { None });
         let mut handler = None;
         if is_of {
@@ -1193,12 +1247,15 @@ impl<'h> Compiler<'h> {
         self.jmp_to(top);
         if let Some(h) = handler {
             self.patch_here(h);
-            self.emit(Instr::IterClose { iter, suppress: true });
+            self.iter_close(iter, true)?;
             self.emit(Instr::Throw { src: exc });
         }
         // The handler is already popped before continue jumps here, so its target is after PopHandler.
         self.end_target(Some(cont))?;
         self.patch_here(next);
+        if is_await {
+            self.fs().async_iters.pop();
+        }
         self.pop_scope();
         Ok(())
     }
@@ -1793,7 +1850,43 @@ impl<'h> Compiler<'h> {
                 if !self.fs().is_generator {
                     return Err("internal error: yield is not in a generator".into());
                 }
-                if *delegate {
+                if *delegate && self.fs().is_async {
+                    let iter = self.alloc()?;
+                    self.alloc()?;
+                    self.alloc()?;
+                    let val = self.alloc()?;
+                    let mode = self.alloc()?;
+                    let smode = self.alloc()?;
+                    let c = self.alloc()?;
+                    let t = self.alloc()?;
+                    self.expr(arg.as_ref().unwrap(), val)?;
+                    self.emit(Instr::GetAsyncIterator { iter, src: val });
+                    self.emit(Instr::LoadUndef { dst: val });
+                    self.emit(Instr::LoadInt { dst: mode, v: 0 });
+                    let top = self.here();
+                    self.emit(Instr::Move { dst: smode, src: mode });
+                    self.emit(Instr::YieldStarCall { iter, val });
+                    self.emit(Instr::LoadInt { dst: c, v: 2 });
+                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+                    let ret_await = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+                    self.emit_await(val);
+                    self.emit(Instr::YieldStarCheck { val, smode });
+                    self.emit(Instr::LoadInt { dst: c, v: 1 });
+                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+                    let done = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+                    self.emit(Instr::LoadInt { dst: c, v: 2 });
+                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+                    let ret = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+                    self.emit(Instr::Yield { dst: val, src: val, kind: 0 });
+                    self.jmp_to(top);
+                    self.patch_here(ret_await);
+                    self.emit_await(val);
+                    self.patch_here(ret);
+                    self.unwind_ctl(0)?;
+                    self.emit_return(val)?;
+                    self.patch_here(done);
+                    self.emit(Instr::Move { dst, src: val });
+                } else if *delegate {
                     let iter = self.alloc()?;
                     self.alloc()?;
                     self.alloc()?;
@@ -1813,7 +1906,7 @@ impl<'h> Compiler<'h> {
                     self.emit(Instr::LoadInt { dst: c, v: 2 });
                     self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
                     let ret = self.emit(Instr::JmpTrue { cond: t, target: 0 });
-                    self.emit(Instr::Yield { dst: val, src: val, raw: true });
+                    self.emit(Instr::Yield { dst: val, src: val, kind: 1 });
                     self.jmp_to(top);
                     self.patch_here(ret);
                     self.unwind_ctl(0)?;
@@ -1829,7 +1922,10 @@ impl<'h> Compiler<'h> {
                             self.emit(Instr::LoadUndef { dst: val });
                         }
                     }
-                    self.emit(Instr::Yield { dst: val, src: val, raw: false });
+                    if self.fs().is_async {
+                        self.emit_await(val);
+                    }
+                    self.emit(Instr::Yield { dst: val, src: val, kind: 0 });
                     let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
                     self.unwind_ctl(0)?;
                     self.emit_return(val)?;
@@ -1844,7 +1940,7 @@ impl<'h> Compiler<'h> {
                 let val = self.alloc()?;
                 self.alloc()?;
                 self.expr(arg, val)?;
-                self.emit(Instr::Yield { dst: val, src: val, raw: false });
+                self.emit(Instr::Yield { dst: val, src: val, kind: 2 });
                 // The engine resumes an await with next (0) or throw (2) only.
                 let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
                 self.patch_here(j);

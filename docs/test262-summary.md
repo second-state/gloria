@@ -1,24 +1,24 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:15 UTC
+- Date: 2026-12-10 13:20 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
 |---|---:|---:|---:|
 | annexB/built-ins | 45 | 241 | 18.7% |
-| annexB/language | 337 | 845 | 39.9% |
+| annexB/language | 338 | 845 | 40.0% |
 | built-ins/AbstractModuleSource | 0 | 8 | 0.0% |
 | built-ins/AggregateError | 22 | 25 | 88.0% |
 | built-ins/Array | 2205 | 3089 | 71.4% |
 | built-ins/ArrayBuffer | 0 | 221 | 0.0% |
 | built-ins/ArrayIteratorPrototype | 17 | 28 | 60.7% |
 | built-ins/AsyncDisposableStack | 0 | 104 | 0.0% |
-| built-ins/AsyncFromSyncIteratorPrototype | 0 | 38 | 0.0% |
-| built-ins/AsyncFunction | 10 | 18 | 55.6% |
-| built-ins/AsyncGeneratorFunction | 0 | 23 | 0.0% |
-| built-ins/AsyncGeneratorPrototype | 0 | 48 | 0.0% |
-| built-ins/AsyncIteratorPrototype | 0 | 13 | 0.0% |
+| built-ins/AsyncFromSyncIteratorPrototype | 37 | 38 | 97.4% |
+| built-ins/AsyncFunction | 11 | 18 | 61.1% |
+| built-ins/AsyncGeneratorFunction | 11 | 23 | 47.8% |
+| built-ins/AsyncGeneratorPrototype | 48 | 48 | 100.0% |
+| built-ins/AsyncIteratorPrototype | 3 | 13 | 23.1% |
 | built-ins/Atomics | 0 | 387 | 0.0% |
 | built-ins/BigInt | 0 | 77 | 0.0% |
 | built-ins/Boolean | 50 | 51 | 98.0% |
@@ -28,7 +28,7 @@
 | built-ins/Error | 45 | 93 | 48.4% |
 | built-ins/FinalizationRegistry | 46 | 47 | 97.9% |
 | built-ins/Function | 385 | 509 | 75.6% |
-| built-ins/GeneratorFunction | 10 | 23 | 43.5% |
+| built-ins/GeneratorFunction | 11 | 23 | 47.8% |
 | built-ins/GeneratorPrototype | 61 | 61 | 100.0% |
 | built-ins/Infinity | 6 | 6 | 100.0% |
 | built-ins/Iterator | 16 | 684 | 2.3% |
@@ -39,7 +39,7 @@
 | built-ins/NaN | 6 | 6 | 100.0% |
 | built-ins/NativeErrors | 88 | 94 | 93.6% |
 | built-ins/Number | 307 | 340 | 90.3% |
-| built-ins/Object | 3054 | 3411 | 89.5% |
+| built-ins/Object | 3055 | 3411 | 89.6% |
 | built-ins/Promise | 637 | 732 | 87.0% |
 | built-ins/Proxy | 0 | 311 | 0.0% |
 | built-ins/Reflect | 143 | 153 | 93.5% |
@@ -72,17 +72,17 @@
 | built-ins/parseFloat | 54 | 54 | 100.0% |
 | built-ins/parseInt | 55 | 55 | 100.0% |
 | built-ins/undefined | 8 | 8 | 100.0% |
-| harness | 99 | 117 | 84.6% |
-| language/arguments-object | 122 | 263 | 46.4% |
+| harness | 100 | 117 | 85.5% |
+| language/arguments-object | 162 | 263 | 61.6% |
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
-| language/comments | 49 | 52 | 94.2% |
+| language/comments | 50 | 52 | 96.2% |
 | language/computed-property-names | 44 | 48 | 91.7% |
-| language/destructuring | 15 | 19 | 78.9% |
+| language/destructuring | 17 | 19 | 89.5% |
 | language/directive-prologue | 58 | 62 | 93.5% |
 | language/eval-code | 153 | 347 | 44.1% |
 | language/export | 0 | 3 | 0.0% |
-| language/expressions | 6856 | 11240 | 61.0% |
+| language/expressions | 8159 | 11240 | 72.6% |
 | language/function-code | 216 | 217 | 99.5% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
 | language/global-code | 36 | 42 | 85.7% |
@@ -95,10 +95,10 @@
 | language/module-code | 1 | 599 | 0.2% |
 | language/punctuators | 11 | 11 | 100.0% |
 | language/reserved-words | 26 | 27 | 96.3% |
-| language/rest-parameters | 19 | 21 | 90.5% |
+| language/rest-parameters | 20 | 21 | 95.2% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 64 | 80 | 80.0% |
-| language/statements | 5205 | 9452 | 55.1% |
+| language/statements | 7124 | 9452 | 75.4% |
 | language/types | 109 | 113 | 96.5% |
 | language/white-space | 42 | 67 | 62.7% |
-| **Total** | **24615** | **49083** | **50.1%** |
+| **Total** | **27985** | **49083** | **57.0%** |

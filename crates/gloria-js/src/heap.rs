@@ -175,7 +175,8 @@ pub struct GenState {
     pub status: GenStatus,
     pub frame: Option<Box<SavedFrame>>,
     /// The last value that was yielded is already a result object (`yield*`).
-    pub yielded_raw: bool,
+    /// The kind of the last yield: 0 yield, 1 yield of a result object, 2 await.
+    pub yield_kind: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -185,6 +186,15 @@ pub struct PromiseReaction {
     pub is_reject: bool,
     /// `undefined` means "pass the value on".
     pub handler: Value,
+}
+
+pub struct AsyncGenData {
+    /// The hidden generator object that holds the suspended frame.
+    pub inner: ObjId,
+    /// 0 suspended at start, 1 suspended at a yield, 2 executing, 3 awaiting a return, 4 completed.
+    pub state: u8,
+    /// The requests: (mode, value, promise capability).
+    pub queue: std::collections::VecDeque<(i32, Value, (Value, Value, Value))>,
 }
 
 pub struct PromiseData {
@@ -214,6 +224,9 @@ pub enum ObjectKind {
     /// A native function with captured values. The function reads them through `Vm::callee_data`.
     NativeClosure { func: NativeFn, data: Vec<Value> },
     Promise(Box<PromiseData>),
+    AsyncGenerator(Box<AsyncGenData>),
+    /// An async iterator that wraps a sync iterator: the iterator and its next method.
+    AsyncFromSyncIter { iter: Value, next: Value },
     Bound { target: Value, this: Value, args: Vec<Value> },
     Error,
     Boolean(bool),
@@ -764,6 +777,13 @@ impl Heap {
                 }
             }
             ObjectKind::NativeClosure { data, .. } => t.work.extend_from_slice(data),
+            ObjectKind::AsyncGenerator(a) => {
+                t.work.push(Value::obj(a.inner));
+                for (_, v, (p, r, j)) in a.queue.iter() {
+                    t.work.extend([*v, *p, *r, *j]);
+                }
+            }
+            ObjectKind::AsyncFromSyncIter { iter, next } => t.work.extend([*iter, *next]),
             ObjectKind::Promise(p) => {
                 t.work.push(p.result);
                 for r in p.fulfill.iter().chain(p.reject.iter()) {

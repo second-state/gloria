@@ -238,7 +238,10 @@ impl Vm {
 
     fn make_closure(&mut self, p: Rc<FunctionProto>, upvalues: Rc<[CellId]>, home: Value) -> ObjId {
         let (length, name, is_ctor, class, is_gen) = (p.length, p.name, p.is_ctor, p.is_class_ctor, p.is_generator);
-        let fp = if is_gen {
+        let is_agen = is_gen && p.is_async;
+        let fp = if is_agen {
+            self.realm.intrinsics.get("AsyncGeneratorFunctionPrototype").copied().unwrap_or(self.realm.function_proto)
+        } else if is_gen {
             self.realm.generator_function_proto
         } else if p.is_async {
             self.realm.intrinsics.get("AsyncFunctionPrototype").copied().unwrap_or(self.realm.function_proto)
@@ -253,7 +256,8 @@ impl Vm {
         let n = self.heap.atom_value(name);
         self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
         if is_gen {
-            let proto = self.heap.alloc_object(Value::obj(self.realm.generator_proto), ObjectKind::Ordinary);
+            let gp = if is_agen { self.realm.intrinsics.get("AsyncGeneratorPrototype").copied().unwrap_or(self.realm.generator_proto) } else { self.realm.generator_proto };
+            let proto = self.heap.alloc_object(Value::obj(gp), ObjectKind::Ordinary);
             self.heap.add_prop(f, PropKey::Atom(self.names.prototype), WRITABLE, Value::obj(proto), Value::UNDEFINED);
         }
         if is_ctor && !class {
@@ -529,12 +533,12 @@ impl Vm {
                 _ => Err(val),
             };
         }
-        let (v, done, raw) = self.gen_resume_raw(gen, mode, val)?;
-        Ok(if raw && !done { v } else { self.iter_result(v, done) })
+        let (v, done, kind) = self.gen_resume_raw(gen, mode, val)?;
+        Ok(if kind == 1 && !done { v } else { self.iter_result(v, done) })
     }
 
-    /// Resume a suspended frame. The caller checked the status. Return (value, done, raw).
-    pub(crate) fn gen_resume_raw(&mut self, gen: ObjId, mode: i32, val: Value) -> JsResult<(Value, bool, bool)> {
+    /// Resume a suspended frame. The caller checked the status. Return (value, done, kind of yield).
+    pub(crate) fn gen_resume_raw(&mut self, gen: ObjId, mode: i32, val: Value) -> JsResult<(Value, bool, u8)> {
         let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
         if self.frames.len() >= MAX_FRAMES {
             return self.range_err("Maximum call stack size exceeded");
@@ -573,10 +577,36 @@ impl Vm {
         let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
         if g.status == GenStatus::Running {
             g.status = GenStatus::Done;
-            return Ok((r?, true, false));
+            return Ok((r?, true, 0));
         }
-        let raw = g.yielded_raw;
-        Ok((r?, false, raw))
+        let kind = g.yield_kind;
+        Ok((r?, false, kind))
+    }
+
+    /// The call half of `yield*` in an async generator. Return (value, 0) after a call, or (received, 2) if
+    /// the mode is return and the iterator has no return method.
+    fn yield_star_call(&mut self, it: Value, next: Value, received: Value, mode: i32) -> JsResult<(Value, i32)> {
+        let res = match mode {
+            0 => self.call(next, it, &[received])?,
+            2 => {
+                let k = self.heap.atom("throw");
+                let m = self.get_v(it, PropKey::Atom(k))?;
+                if m.is_nullish() {
+                    // Debt: the specification awaits the result of the return method here.
+                    self.iter_close(it)?;
+                    return self.type_err("The iterator does not provide a 'throw' method");
+                }
+                self.call(m, it, &[received])?
+            }
+            _ => {
+                let m = self.get_v(it, PropKey::Atom(self.names.return_))?;
+                if m.is_nullish() {
+                    return Ok((received, 2));
+                }
+                self.call(m, it, &[received])?
+            }
+        };
+        Ok((res, 0))
     }
 
     /// One step of `yield*`. Return (value, result): 0 means yield this result object, 1 means the inner iterator finished, 2 means return.
@@ -1159,13 +1189,16 @@ impl Vm {
                     Instr::GenStart => {
                         let func = self.frames[fi].func.unwrap();
                         let p = if proto.is_generator { tri!(self.get(func, PropKey::Atom(self.names.prototype), Value::obj(func))) } else { Value::UNDEFINED };
-                        let p = if p.is_object() { p } else { Value::obj(self.realm.generator_proto) };
+                        let user_proto = p;
+                        let p = if p.is_object() && !proto.is_async { p } else { Value::obj(self.realm.generator_proto) };
                         let is_entry = self.frames[fi].is_entry;
                         let ret_dst = self.frames[fi].ret_dst;
                         let saved = self.save_frame(pc, None);
-                        let g = self.heap.alloc_object(p, ObjectKind::Generator(Box::new(GenState { status: GenStatus::Start, frame: Some(saved), yielded_raw: false })));
+                        let g = self.heap.alloc_object(p, ObjectKind::Generator(Box::new(GenState { status: GenStatus::Start, frame: Some(saved), yield_kind: 0 })));
                         let mut result = Value::obj(g);
-                        if proto.is_async {
+                        if proto.is_async && proto.is_generator {
+                            result = crate::builtins::promise::new_async_generator(self, g, user_proto);
+                        } else if proto.is_async {
                             // An async function: run it to the first `await` now. The caller gets the promise.
                             match crate::builtins::promise::async_start(self, g) {
                                 Ok(p) => result = p,
@@ -1181,14 +1214,14 @@ impl Vm {
                         self.stack[ret_dst] = result;
                         continue 'outer;
                     }
-                    Instr::Yield { dst, src, raw } => {
+                    Instr::Yield { dst, src, kind } => {
                         let v = reg!(src);
                         let gen = self.frames[fi].gen.expect("yield is not in a generator frame");
                         let saved = self.save_frame(pc, Some(dst));
                         if let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind {
                             g.status = GenStatus::Yielded;
                             g.frame = Some(saved);
-                            g.yielded_raw = raw;
+                            g.yield_kind = kind;
                         }
                         return Ok(v);
                     }
@@ -1293,6 +1326,72 @@ impl Vm {
                                 throw!(e);
                             }
                         }
+                    }
+                    Instr::GetAsyncIterator { iter, src } => {
+                        let s = reg!(src);
+                        let (it, next) = tri!(crate::builtins::promise::get_async_iterator(self, s));
+                        reg!(iter) = it;
+                        reg!(iter + 1) = next;
+                        reg!(iter + 2) = Value::FALSE;
+                    }
+                    Instr::IterCallNext { dst, iter } => {
+                        let (it, next) = (reg!(iter), reg!(iter + 1));
+                        reg!(dst) = tri!(self.call(next, it, &[]));
+                    }
+                    Instr::IterUnpack { dst, src, done } => {
+                        let res = reg!(src);
+                        let Some(r) = res.as_obj() else { throw!(self.make_error(ErrorType::Type, "Iterator result is not an object")) };
+                        let d = tri!(self.get(r, PropKey::Atom(self.names.done), res));
+                        if self.to_boolean(d) {
+                            reg!(dst) = Value::UNDEFINED;
+                            pc = done as usize;
+                        } else {
+                            reg!(dst) = tri!(self.get(r, PropKey::Atom(self.names.value), res));
+                        }
+                    }
+                    Instr::IterCloseAsyncStart { dst, iter, skip, suppress } => {
+                        let it = reg!(iter);
+                        let r = match self.get_v(it, PropKey::Atom(self.names.return_)) {
+                            Ok(m) if m.is_nullish() => Ok(None),
+                            Ok(m) => self.call(m, it, &[]).map(Some),
+                            Err(e) => Err(e),
+                        };
+                        match r {
+                            Ok(Some(v)) => reg!(dst) = v,
+                            Ok(None) => pc = skip as usize,
+                            Err(e) => {
+                                if self.fatal.is_some() || !suppress {
+                                    throw!(e);
+                                }
+                                pc = skip as usize;
+                            }
+                        }
+                    }
+                    Instr::ThrowIfNotObject { src } => {
+                        if !reg!(src).is_object() {
+                            throw!(self.make_error(ErrorType::Type, "Iterator result is not an object"));
+                        }
+                    }
+                    Instr::YieldStarCall { iter, val } => {
+                        let (it, next, recv) = (reg!(iter), reg!(iter + 1), reg!(val));
+                        let mode = reg!(val + 1).as_int().unwrap_or(0);
+                        let (v, r) = tri!(self.yield_star_call(it, next, recv, mode));
+                        reg!(val) = v;
+                        reg!(val + 1) = Value::int(r);
+                    }
+                    Instr::YieldStarCheck { val, smode } => {
+                        let res = reg!(val);
+                        let Some(r) = res.as_obj() else { throw!(self.make_error(ErrorType::Type, "Iterator result is not an object")) };
+                        let d = tri!(self.get(r, PropKey::Atom(self.names.done), res));
+                        let v = tri!(self.get(r, PropKey::Atom(self.names.value), res));
+                        reg!(val) = v;
+                        reg!(val + 1) = Value::int(if !self.to_boolean(d) {
+                            0
+                        } else if reg!(smode).as_int() == Some(1) {
+                            2
+                        } else {
+                            1
+                        });
                     }
                     Instr::IterClose { iter, suppress } => {
                         let it = reg!(iter);

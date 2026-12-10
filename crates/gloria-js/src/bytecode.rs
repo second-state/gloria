@@ -147,8 +147,27 @@ pub enum Instr {
     /// After all arguments of a generator function are ready: create the generator object, store the frame in it, and return the object to the caller.
     GenStart,
     /// Yield `src` and store the frame in the generator. After resume: `dst` is the sent value. `dst+1` is the resume mode
-    /// (0 is next, 1 is return, 2 is throw). With `raw`, the yielded value is already a result object. Do not wrap it again.
-    Yield { dst: Reg, src: Reg, raw: bool },
+    /// (0 is next, 1 is return, 2 is throw). `kind`: 0 is a yield; 1 is a yield of a result object
+    /// (do not wrap it again); 2 is an await.
+    Yield { dst: Reg, src: Reg, kind: u8 },
+    /// `yield*` in an async generator, first half. In: `val` is the received value, `val+1` is the resume mode.
+    /// Call next, throw, or return of the inner iterator. Out: `val` is the call result and `val+1` is 0.
+    /// If the mode is return and there is no return method: `val` stays and `val+1` is 2.
+    YieldStarCall { iter: Reg, val: Reg },
+    /// `yield*` in an async generator, second half. In: `val` is the awaited result, `smode` is the mode of the call.
+    /// Out `val+1`: 0 is "yield `val`" (the value of the result), 1 is "the inner iterator is done, `val` is its value",
+    /// 2 is "return `val`".
+    YieldStarCheck { val: Reg, smode: Reg },
+    /// Get the async iterator of `src`. If there is none, wrap the sync iterator.
+    GetAsyncIterator { iter: Reg, src: Reg },
+    /// Call next of the iterator. `dst` gets the result (a promise, usually).
+    IterCallNext { dst: Reg, iter: Reg },
+    /// Read an awaited iterator result. If it is done, jump to `done`. If not, `dst` gets the value.
+    IterUnpack { dst: Reg, src: Reg, done: u32 },
+    /// Start to close an async iterator: call its return method. `dst` gets the result.
+    /// Jump to `skip` if there is no return method, or, with `suppress`, if an error occurs.
+    IterCloseAsyncStart { dst: Reg, iter: Reg, skip: u32, suppress: bool },
+    ThrowIfNotObject { src: Reg },
     /// After a yield, check the resume mode: for next, jump to `target`. For throw, throw `val`. For return, continue (the return code follows).
     JmpResumeNext { val: Reg, target: u32 },
     /// One step of `yield*`. On entry, `val` is the sent value and `val+1` is the resume mode.

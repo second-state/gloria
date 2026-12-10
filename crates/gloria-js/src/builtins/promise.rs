@@ -149,7 +149,7 @@ fn resolve_promise(vm: &mut Vm, p: ObjId, resolution: Value) -> JsResult<()> {
 
 fn resolve_fn(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let d = vm.callee_data();
-    if (vm.cell_get(d[1]) == Value::TRUE) {
+    if vm.cell_get(d[1]) == Value::TRUE {
         return Ok(Value::UNDEFINED);
     }
     vm.cell_set(d[1], Value::TRUE);
@@ -159,7 +159,7 @@ fn resolve_fn(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn reject_fn(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let d = vm.callee_data();
-    if (vm.cell_get(d[1]) == Value::TRUE) {
+    if vm.cell_get(d[1]) == Value::TRUE {
         return Ok(Value::UNDEFINED);
     }
     vm.cell_set(d[1], Value::TRUE);
@@ -348,6 +348,325 @@ fn async_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> 
     Ok(Value::UNDEFINED)
 }
 
+// ---- Async generators ----
+
+/// Create the async generator object. `inner` holds the suspended frame.
+pub fn new_async_generator(vm: &mut Vm, inner: ObjId, proto: Value) -> Value {
+    let proto = if proto.is_object() { proto } else { Value::obj(vm.realm.intrinsics["AsyncGeneratorPrototype"]) };
+    let data = AsyncGenData { inner, state: 0, queue: std::collections::VecDeque::new() };
+    Value::obj(vm.heap.alloc_object(proto, ObjectKind::AsyncGenerator(Box::new(data))))
+}
+
+fn agdata(vm: &mut Vm, ag: ObjId) -> &mut AsyncGenData {
+    match &mut vm.heap.obj_mut(ag).kind {
+        ObjectKind::AsyncGenerator(d) => d,
+        _ => unreachable!("not an async generator"),
+    }
+}
+
+/// Settle the first request and remove it.
+fn agen_settle(vm: &mut Vm, ag: ObjId, state: u8, value: Value, done: Option<bool>) -> JsResult<()> {
+    let d = agdata(vm, ag);
+    d.state = state;
+    let Some((_, _, cap)) = d.queue.pop_front() else { return Ok(()) };
+    match done {
+        Some(done) => {
+            let r = vm.iter_result(value, done);
+            vm.call(cap.1, Value::UNDEFINED, &[r])?;
+        }
+        None => {
+            vm.call(cap.2, Value::UNDEFINED, &[value])?;
+        }
+    }
+    Ok(())
+}
+
+fn agen_then(vm: &mut Vm, ag: ObjId, awaited: Value, ok: i32, err: i32) {
+    let on_f = vm.make_native_closure("", 1, agen_callback, vec![Value::obj(ag), Value::int(ok)]);
+    let on_r = vm.make_native_closure("", 1, agen_callback, vec![Value::obj(ag), Value::int(err)]);
+    perform_then(vm, awaited.as_obj().unwrap(), on_f, on_r, None);
+}
+
+/// Run the frame of the generator. Return `true` if the caller must look at the queue again.
+fn agen_run(vm: &mut Vm, ag: ObjId, mut mode: i32, mut val: Value) -> JsResult<bool> {
+    let inner = {
+        let d = agdata(vm, ag);
+        d.state = 2;
+        d.inner
+    };
+    loop {
+        match vm.gen_resume_raw(inner, mode, val) {
+            Err(e) => {
+                if vm.fatal.is_some() {
+                    return Err(e);
+                }
+                agen_settle(vm, ag, 4, e, None)?;
+                return Ok(true);
+            }
+            Ok((v, true, _)) => {
+                agen_settle(vm, ag, 4, v, Some(true))?;
+                return Ok(true);
+            }
+            Ok((v, false, 2)) => {
+                let c = promise_ctor_value(vm);
+                match promise_resolve(vm, c, v) {
+                    Err(e) => {
+                        if vm.fatal.is_some() {
+                            return Err(e);
+                        }
+                        mode = 2;
+                        val = e;
+                    }
+                    Ok(awaited) => {
+                        agen_then(vm, ag, awaited, 0, 1);
+                        return Ok(false);
+                    }
+                }
+            }
+            Ok((v, false, _)) => {
+                agen_settle(vm, ag, 1, v, Some(false))?;
+                return Ok(true);
+            }
+        }
+    }
+}
+
+/// Handle the requests in the queue until the generator must wait.
+fn agen_drain(vm: &mut Vm, ag: ObjId) -> JsResult<()> {
+    loop {
+        vm.tick(1)?;
+        let (state, front) = {
+            let d = agdata(vm, ag);
+            (d.state, d.queue.front().copied())
+        };
+        let Some((mode, val, _)) = front else { return Ok(()) };
+        match state {
+            2 | 3 => return Ok(()),
+            0 if mode != 0 => agdata(vm, ag).state = 4,
+            4 => match mode {
+                0 => agen_settle(vm, ag, 4, Value::UNDEFINED, Some(true))?,
+                2 => agen_settle(vm, ag, 4, val, None)?,
+                _ => {
+                    agdata(vm, ag).state = 3;
+                    let c = promise_ctor_value(vm);
+                    match promise_resolve(vm, c, val) {
+                        Err(e) => {
+                            if vm.fatal.is_some() {
+                                return Err(e);
+                            }
+                            agen_settle(vm, ag, 4, e, None)?;
+                        }
+                        Ok(awaited) => {
+                            agen_then(vm, ag, awaited, 3, 4);
+                            return Ok(());
+                        }
+                    }
+                }
+            },
+            1 if mode == 1 => {
+                // A return request at a yield: await the value first, then resume the frame.
+                agdata(vm, ag).state = 2;
+                let c = promise_ctor_value(vm);
+                match promise_resolve(vm, c, val) {
+                    Err(e) => {
+                        if vm.fatal.is_some() {
+                            return Err(e);
+                        }
+                        if !agen_run(vm, ag, 2, e)? {
+                            return Ok(());
+                        }
+                    }
+                    Ok(awaited) => {
+                        agen_then(vm, ag, awaited, 2, 1);
+                        return Ok(());
+                    }
+                }
+            }
+            _ => {
+                if !agen_run(vm, ag, mode, val)? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// A promise reaction of an async generator. Data: the generator, the action.
+/// Actions: 0 and 1 resume the frame with next and throw. 2 resumes it with return.
+/// 3 and 4 finish a return request of a completed generator.
+fn agen_callback(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let d = vm.callee_data();
+    let ag = d[0].as_obj().unwrap();
+    let v = arg(args, 0);
+    let again = match d[1].as_int().unwrap() {
+        0 => agen_run(vm, ag, 0, v)?,
+        1 => agen_run(vm, ag, 2, v)?,
+        2 => agen_run(vm, ag, 1, v)?,
+        3 => {
+            agen_settle(vm, ag, 4, v, Some(true))?;
+            true
+        }
+        _ => {
+            agen_settle(vm, ag, 4, v, None)?;
+            true
+        }
+    };
+    if again {
+        agen_drain(vm, ag)?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
+fn agen_enqueue(vm: &mut Vm, this: Value, mode: i32, val: Value) -> JsResult<Value> {
+    let c = promise_ctor_value(vm);
+    let cap = new_capability(vm, c)?;
+    let ag = match this.as_obj() {
+        Some(o) if matches!(vm.heap.obj(o).kind, ObjectKind::AsyncGenerator(_)) => o,
+        _ => {
+            let e = vm.make_error(crate::interp::ErrorType::Type, "not an async generator object");
+            vm.call(cap.2, Value::UNDEFINED, &[e])?;
+            return Ok(cap.0);
+        }
+    };
+    let d = agdata(vm, ag);
+    d.queue.push_back((mode, val, cap));
+    if d.state != 2 && d.state != 3 {
+        agen_drain(vm, ag)?;
+    }
+    Ok(cap.0)
+}
+
+fn agen_next(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    agen_enqueue(vm, this, 0, arg(args, 0))
+}
+fn agen_return(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    agen_enqueue(vm, this, 1, arg(args, 0))
+}
+fn agen_throw(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    agen_enqueue(vm, this, 2, arg(args, 0))
+}
+
+// ---- Async iterators ----
+
+/// GetIterator with the async hint. Return the iterator and its next method.
+pub fn get_async_iterator(vm: &mut Vm, src: Value) -> JsResult<(Value, Value)> {
+    let m = vm.get_v(src, PropKey::Symbol(vm.realm.sym_async_iterator))?;
+    if m.is_nullish() {
+        let (it, next) = vm.get_iterator(src)?;
+        let proto = vm.realm.intrinsics["AsyncFromSyncIteratorPrototype"];
+        let o = vm.heap.alloc_object(Value::obj(proto), ObjectKind::AsyncFromSyncIter { iter: it, next });
+        let next = vm.get(o, PropKey::Atom(vm.names.next), Value::obj(o))?;
+        return Ok((Value::obj(o), next));
+    }
+    let it = vm.call(m, src, &[])?;
+    if !it.is_object() {
+        return vm.type_err("Result of the Symbol.asyncIterator method is not an object");
+    }
+    let next = vm.get_v(it, PropKey::Atom(vm.names.next))?;
+    Ok((it, next))
+}
+
+fn afs_unwrap(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let done = vm.callee_data()[0] == Value::TRUE;
+    Ok(vm.iter_result(arg(args, 0), done))
+}
+
+fn afs_close_and_throw(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let it = vm.callee_data()[0];
+    let _ = vm.iter_close(it);
+    if vm.fatal.is_some() {
+        return Err(Value::EMPTY);
+    }
+    Err(arg(args, 0))
+}
+
+/// The methods of %AsyncFromSyncIteratorPrototype%. `mode`: 0 next, 1 return, 2 throw.
+fn afs_step(vm: &mut Vm, this: Value, args: &[Value], mode: i32) -> JsResult<Value> {
+    let c = promise_ctor_value(vm);
+    let cap = new_capability(vm, c)?;
+    let (it, next) = match this.as_obj().map(|o| &vm.heap.obj(o).kind) {
+        Some(ObjectKind::AsyncFromSyncIter { iter, next }) => (*iter, *next),
+        _ => {
+            let e = vm.make_error(crate::interp::ErrorType::Type, "not an async-from-sync iterator");
+            vm.call(cap.2, Value::UNDEFINED, &[e])?;
+            return Ok(cap.0);
+        }
+    };
+    let r = (|| -> JsResult<Option<(Value, bool)>> {
+        let res = match mode {
+            0 => vm.call(next, it, args)?,
+            1 => {
+                let m = vm.get_v(it, PropKey::Atom(vm.names.return_))?;
+                if m.is_nullish() {
+                    return Ok(None);
+                }
+                vm.call(m, it, args)?
+            }
+            _ => {
+                let k = vm.key("throw");
+                let m = vm.get_v(it, k)?;
+                if m.is_nullish() {
+                    let _ = vm.iter_close(it);
+                    return vm.type_err("The iterator does not provide a 'throw' method");
+                }
+                vm.call(m, it, args)?
+            }
+        };
+        let Some(ro) = res.as_obj() else { return vm.type_err("Iterator result is not an object") };
+        let d = vm.get(ro, PropKey::Atom(vm.names.done), res)?;
+        let done = vm.to_boolean(d);
+        let v = vm.get(ro, PropKey::Atom(vm.names.value), res)?;
+        Ok(Some((v, done)))
+    })();
+    let (value, done) = match r {
+        Ok(Some(x)) => x,
+        Ok(None) => {
+            let r = vm.iter_result(arg(args, 0), true);
+            vm.call(cap.1, Value::UNDEFINED, &[r])?;
+            return Ok(cap.0);
+        }
+        Err(e) => {
+            if vm.fatal.is_some() {
+                return Err(e);
+            }
+            vm.call(cap.2, Value::UNDEFINED, &[e])?;
+            return Ok(cap.0);
+        }
+    };
+    let close_on_rejection = mode != 1 && !done;
+    let wrapper = match promise_resolve(vm, c, value) {
+        Ok(w) => w,
+        Err(e) => {
+            if vm.fatal.is_some() {
+                return Err(e);
+            }
+            if close_on_rejection {
+                let _ = vm.iter_close(it);
+            }
+            vm.call(cap.2, Value::UNDEFINED, &[e])?;
+            return Ok(cap.0);
+        }
+    };
+    let on_f = vm.make_native_closure("", 1, afs_unwrap, vec![Value::bool(done)]);
+    let on_r = if close_on_rejection { vm.make_native_closure("", 1, afs_close_and_throw, vec![it]) } else { Value::UNDEFINED };
+    perform_then(vm, wrapper.as_obj().unwrap(), on_f, on_r, Some(cap));
+    Ok(cap.0)
+}
+
+fn afs_next(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    afs_step(vm, this, args, 0)
+}
+fn afs_return(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    afs_step(vm, this, args, 1)
+}
+fn afs_throw(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    afs_step(vm, this, args, 2)
+}
+
+fn return_this(_vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(this)
+}
+
 // ---- Promise: constructor and prototype ----
 
 fn promise_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -511,7 +830,7 @@ fn comb_finish(vm: &mut Vm, kind: Comb, remaining: Value, values: Value, settle_
 /// The element function. Data: called, index, values, settle function, remaining, kind, is_reject.
 fn comb_element(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let d = vm.callee_data();
-    if (vm.cell_get(d[0]) == Value::TRUE) {
+    if vm.cell_get(d[0]) == Value::TRUE {
         return Ok(Value::UNDEFINED);
     }
     vm.cell_set(d[0], Value::TRUE);
@@ -696,4 +1015,31 @@ pub fn install(vm: &mut Vm) {
     let tag = vm.str("AsyncFunction");
     vm.heap.add_prop(afp, PropKey::Symbol(tag_sym), CONFIGURABLE, tag, Value::UNDEFINED);
     vm.realm.intrinsics.insert("AsyncFunctionPrototype", afp);
+
+    // %AsyncIteratorPrototype%, async generators, and the wrapper for sync iterators.
+    let aip = vm.heap.alloc_object(Value::obj(object_proto), ObjectKind::Ordinary);
+    let async_iterator = vm.realm.sym_async_iterator;
+    vm.method_sym(aip, async_iterator, "[Symbol.asyncIterator]", 0, return_this, WC);
+    vm.realm.intrinsics.insert("AsyncIteratorPrototype", aip);
+
+    let agp = vm.heap.alloc_object(Value::obj(aip), ObjectKind::Ordinary);
+    vm.method(agp, "next", 1, agen_next);
+    vm.method(agp, "return", 1, agen_return);
+    vm.method(agp, "throw", 1, agen_throw);
+    let tag = vm.str("AsyncGenerator");
+    vm.heap.add_prop(agp, PropKey::Symbol(tag_sym), CONFIGURABLE, tag, Value::UNDEFINED);
+    vm.realm.intrinsics.insert("AsyncGeneratorPrototype", agp);
+
+    let agfp = vm.heap.alloc_object(Value::obj(function_proto), ObjectKind::Ordinary);
+    let tag = vm.str("AsyncGeneratorFunction");
+    vm.heap.add_prop(agfp, PropKey::Symbol(tag_sym), CONFIGURABLE, tag, Value::UNDEFINED);
+    vm.heap.add_prop(agfp, PropKey::Atom(vm.names.prototype), CONFIGURABLE, Value::obj(agp), Value::UNDEFINED);
+    vm.heap.add_prop(agp, PropKey::Atom(vm.names.constructor), CONFIGURABLE, Value::obj(agfp), Value::UNDEFINED);
+    vm.realm.intrinsics.insert("AsyncGeneratorFunctionPrototype", agfp);
+
+    let afsp = vm.heap.alloc_object(Value::obj(aip), ObjectKind::Ordinary);
+    vm.method(afsp, "next", 1, afs_next);
+    vm.method(afsp, "return", 1, afs_return);
+    vm.method(afsp, "throw", 1, afs_throw);
+    vm.realm.intrinsics.insert("AsyncFromSyncIteratorPrototype", afsp);
 }
