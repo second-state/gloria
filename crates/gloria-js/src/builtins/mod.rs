@@ -71,6 +71,7 @@ pub fn bootstrap(heap: &mut Heap) -> Realm {
         string_iter_proto,
         generator_proto,
         generator_function_proto,
+        intrinsics: std::collections::HashMap::new(),
         array_iter_next: Value::UNDEFINED,
         array_values: Value::UNDEFINED,
         thrower: Value::UNDEFINED,

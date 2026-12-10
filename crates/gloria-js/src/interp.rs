@@ -83,6 +83,9 @@ pub struct Realm {
     pub string_iter_proto: ObjId,
     pub generator_proto: ObjId,
     pub generator_function_proto: ObjId,
+    /// Other built-in objects that the engine needs later, by name (for example "MapPrototype").
+    /// The GC treats all of them as roots. A new built-in registers here and does not change this struct.
+    pub intrinsics: HashMap<&'static str, ObjId>,
     pub array_iter_next: Value,
     pub array_values: Value,
     pub thrower: Value,
@@ -457,6 +460,7 @@ impl Vm {
             roots.push(Value::obj(o));
         }
         roots.extend(r.error_protos.iter().map(|o| Value::obj(*o)));
+        roots.extend(r.intrinsics.values().map(|o| Value::obj(*o)));
         roots.extend([r.array_iter_next, r.array_values, r.thrower]);
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
         roots.extend(self.templates.values().copied());
