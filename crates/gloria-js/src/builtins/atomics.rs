@@ -3,7 +3,6 @@
 //! Known debt:
 //! - `Atomics.wait` cannot block. It returns "not-equal" or "timed-out" immediately. A wait without a timeout reports "not implemented".
 //! - `Atomics.waitAsync` reports "not implemented".
-//! - The engine has no BigInt. The constructors of the 64-bit integer arrays report "not implemented".
 
 use super::arg;
 use super::arraybuffer::*;
@@ -44,13 +43,34 @@ fn revalidate(vm: &mut Vm, d: &ViewData, i: usize) -> JsResult<usize> {
     }
 }
 
-fn load_at(vm: &Vm, d: &ViewData, p: usize) -> f64 {
-    decode(d.ty, &buf(&vm.heap, d.buffer).data[p..p + d.ty.size()])
+/// The bytes of the element at position `p`, as an integer without a sign.
+fn load_bits(vm: &Vm, d: &ViewData, p: usize) -> u64 {
+    let mut bytes = [0u8; 8];
+    let size = d.ty.size();
+    bytes[..size].copy_from_slice(&buf(&vm.heap, d.buffer).data[p..p + size]);
+    u64::from_le_bytes(bytes)
 }
 
-fn store_at(vm: &mut Vm, d: &ViewData, p: usize, n: f64) {
+fn store_bits(vm: &mut Vm, d: &ViewData, p: usize, bits: u64) {
     let size = d.ty.size();
-    buf_mut(&mut vm.heap, d.buffer).data[p..p + size].copy_from_slice(&encode(d.ty, n)[..size]);
+    buf_mut(&mut vm.heap, d.buffer).data[p..p + size].copy_from_slice(&bits.to_le_bytes()[..size]);
+}
+
+/// The value of an element from its bytes.
+fn value_of(vm: &mut Vm, d: &ViewData, bits: u64) -> Value {
+    from_raw(&mut vm.heap, d.ty, &bits.to_le_bytes())
+}
+
+/// Convert an operand: ToBigInt for a BigInt array, ToIntegerOrInfinity for the other arrays.
+/// The result has the converted value and the bytes that go into the element.
+fn operand(vm: &mut Vm, d: &ViewData, v: Value) -> JsResult<(Value, u64)> {
+    if d.ty.is_bigint() {
+        let b = vm.to_bigint(v)?;
+        return Ok((b, vm.big(b).to_u64_wrapping()));
+    }
+    let n = vm.to_integer(v)?;
+    let mask = u64::MAX >> (64 - 8 * d.ty.size());
+    Ok((Value::num(n), u64::from_le_bytes(encode(d.ty, n)) & mask))
 }
 
 #[derive(Clone, Copy)]
@@ -63,26 +83,23 @@ enum Op {
     Xor,
 }
 
-/// AtomicReadModifyWrite.
+/// AtomicReadModifyWrite. The arithmetic is on the bytes. It wraps, thus the sign of the element type has no effect.
 fn modify(vm: &mut Vm, args: &[Value], op: Op) -> JsResult<Value> {
     let (d, len) = validate_int(vm, arg(args, 0), false)?;
     let i = access(vm, len, arg(args, 1))?;
-    let v = vm.to_integer(arg(args, 2))?;
+    let (_, b) = operand(vm, &d, arg(args, 2))?;
     let p = revalidate(vm, &d, i)?;
-    let old = load_at(vm, &d, p);
-    // The value after the conversion to the element type. Both operands are then small integers.
-    let v = decode(d.ty, &encode(d.ty, v));
-    let (a, b) = (old as i64, v as i64);
+    let a = load_bits(vm, &d, p);
     let new = match op {
-        Op::Add => a + b,
+        Op::Add => a.wrapping_add(b),
         Op::And => a & b,
         Op::Exchange => b,
         Op::Or => a | b,
-        Op::Sub => a - b,
+        Op::Sub => a.wrapping_sub(b),
         Op::Xor => a ^ b,
     };
-    store_at(vm, &d, p, new as f64);
-    Ok(Value::num(old))
+    store_bits(vm, &d, p, new);
+    Ok(value_of(vm, &d, a))
 }
 
 fn atomics_add(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -107,30 +124,31 @@ fn atomics_xor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 fn atomics_compare_exchange(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let (d, len) = validate_int(vm, arg(args, 0), false)?;
     let i = access(vm, len, arg(args, 1))?;
-    let expected = vm.to_integer(arg(args, 2))?;
-    let replacement = vm.to_integer(arg(args, 3))?;
+    let (_, expected) = operand(vm, &d, arg(args, 2))?;
+    let (_, replacement) = operand(vm, &d, arg(args, 3))?;
     let p = revalidate(vm, &d, i)?;
-    let old = load_at(vm, &d, p);
-    if old == decode(d.ty, &encode(d.ty, expected)) {
-        store_at(vm, &d, p, replacement);
+    let old = load_bits(vm, &d, p);
+    if old == expected {
+        store_bits(vm, &d, p, replacement);
     }
-    Ok(Value::num(old))
+    Ok(value_of(vm, &d, old))
 }
 
 fn atomics_load(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let (d, len) = validate_int(vm, arg(args, 0), false)?;
     let i = access(vm, len, arg(args, 1))?;
     let p = revalidate(vm, &d, i)?;
-    Ok(Value::num(load_at(vm, &d, p)))
+    let bits = load_bits(vm, &d, p);
+    Ok(value_of(vm, &d, bits))
 }
 
 fn atomics_store(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let (d, len) = validate_int(vm, arg(args, 0), false)?;
     let i = access(vm, len, arg(args, 1))?;
-    let v = vm.to_integer(arg(args, 2))?;
+    let (v, bits) = operand(vm, &d, arg(args, 2))?;
     let p = revalidate(vm, &d, i)?;
-    store_at(vm, &d, p, v);
-    Ok(Value::num(v))
+    store_bits(vm, &d, p, bits);
+    Ok(v)
 }
 
 fn atomics_is_lock_free(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -154,10 +172,15 @@ fn atomics_wait(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         return vm.type_err("Atomics.wait requires a shared typed array");
     }
     let i = access(vm, len, arg(args, 1))?;
-    let v = vm.to_int32(arg(args, 2))?;
+    let v = if d.ty.is_bigint() {
+        let b = vm.to_bigint(arg(args, 2))?;
+        vm.big(b).to_u64_wrapping()
+    } else {
+        vm.to_int32(arg(args, 2))? as u32 as u64
+    };
     let t = vm.to_number(arg(args, 3))?;
     let p = revalidate(vm, &d, i)?;
-    if load_at(vm, &d, p) != v as f64 {
+    if load_bits(vm, &d, p) != v {
         return Ok(vm.str("not-equal"));
     }
     if t.is_nan() || t == f64::INFINITY {

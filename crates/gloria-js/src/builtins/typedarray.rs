@@ -4,7 +4,6 @@
 //! Each function returns `None` when the key is not a numeric key. Then the ordinary operation continues.
 //!
 //! Known debt:
-//! - The engine has no BigInt. `BigInt64Array` and `BigUint64Array` exist, but their constructors report "not implemented".
 //! - `[[PreventExtensions]]` is ordinary. The specification rejects it for a view that tracks the length of its buffer.
 
 use std::cmp::Ordering;
@@ -49,24 +48,38 @@ fn numeric_key(vm: &Vm, key: PropKey) -> Option<Option<usize>> {
 }
 
 /// Read element `i`. `None` if `i` is not a valid index now.
-pub fn read(heap: &Heap, d: &ViewData, i: usize) -> Option<Value> {
-    let len = view_length(heap, d)?;
-    if i >= len {
+pub fn read(heap: &mut Heap, d: &ViewData, i: usize) -> Option<Value> {
+    if !valid(heap, d, i) {
         return None;
     }
     let (p, size) = (d.offset + i * d.ty.size(), d.ty.size());
-    Some(Value::num(decode(d.ty, &buf(heap, d.buffer).data[p..p + size])))
+    let mut bytes = [0u8; 8];
+    bytes[..size].copy_from_slice(&buf(heap, d.buffer).data[p..p + size]);
+    Some(from_raw(heap, d.ty, &bytes))
 }
 
-/// Write element `i`. Do nothing if `i` is not a valid index now.
-pub fn write(heap: &mut Heap, d: &ViewData, i: usize, n: f64) -> bool {
-    if view_length(heap, d).is_none_or(|len| i >= len) {
+/// IsValidIntegerIndex.
+fn valid(heap: &Heap, d: &ViewData, i: usize) -> bool {
+    view_length(heap, d).is_some_and(|len| i < len)
+}
+
+/// Write the bytes of an element at `i`. Do nothing if `i` is not a valid index now.
+pub fn write(heap: &mut Heap, d: &ViewData, i: usize, raw: [u8; 8]) -> bool {
+    if !valid(heap, d, i) {
         return false;
     }
     let (p, size) = (d.offset + i * d.ty.size(), d.ty.size());
-    buf_mut(heap, d.buffer).data[p..p + size].copy_from_slice(&encode(d.ty, n)[..size]);
+    buf_mut(heap, d.buffer).data[p..p + size].copy_from_slice(&raw[..size]);
     true
 }
+
+/// Write a value that already has the content type of the view.
+fn write_value(heap: &mut Heap, d: &ViewData, i: usize, v: Value) -> bool {
+    let raw = raw_of(heap, d.ty, v);
+    write(heap, d, i, raw)
+}
+
+const MIXED: &str = "Cannot mix BigInt and other types, use explicit conversions";
 
 fn view(vm: &Vm, o: ObjId) -> ViewData {
     typed_array(&vm.heap, o).expect("the caller checked that the object is a typed array")
@@ -74,17 +87,24 @@ fn view(vm: &Vm, o: ObjId) -> ViewData {
 
 /// TypedArraySetElement: convert the value first, then write if the index is valid.
 fn set_element(vm: &mut Vm, d: &ViewData, i: Option<usize>, value: Value) -> JsResult<()> {
-    let n = vm.to_number(value)?;
+    let raw = to_raw(vm, d.ty, value)?;
     if let Some(i) = i {
-        write(&mut vm.heap, d, i, n);
+        write(&mut vm.heap, d, i, raw);
     }
     Ok(())
 }
 
-pub fn get_own(vm: &Vm, o: ObjId, key: PropKey) -> Option<Option<Prop>> {
+pub fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Option<Prop>> {
     let i = numeric_key(vm, key)?;
     let d = view(vm, o);
-    Some(i.and_then(|i| read(&vm.heap, &d, i)).map(|value| Prop::Data { value, flags: WEC }))
+    Some(i.and_then(|i| read(&mut vm.heap, &d, i)).map(|value| Prop::Data { value, flags: WEC }))
+}
+
+/// Whether a numeric key is a valid index now. `None`: not a numeric key.
+fn has_own(vm: &Vm, o: ObjId, key: PropKey) -> Option<bool> {
+    let i = numeric_key(vm, key)?;
+    let d = view(vm, o);
+    Some(i.is_some_and(|i| valid(&vm.heap, &d, i)))
 }
 
 pub fn get(vm: &mut Vm, o: ObjId, key: PropKey, _receiver: Value) -> JsResult<Option<Value>> {
@@ -95,7 +115,7 @@ pub fn get(vm: &mut Vm, o: ObjId, key: PropKey, _receiver: Value) -> JsResult<Op
 }
 
 pub fn has(vm: &mut Vm, o: ObjId, key: PropKey) -> JsResult<Option<bool>> {
-    Ok(get_own(vm, o, key).map(|p| p.is_some()))
+    Ok(has_own(vm, o, key))
 }
 
 pub fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value, receiver: Value) -> JsResult<Option<bool>> {
@@ -105,7 +125,7 @@ pub fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value, receiver: Value) -
         set_element(vm, &d, i, value)?;
         return Ok(Some(true));
     }
-    if i.and_then(|i| read(&vm.heap, &d, i)).is_none() {
+    if !i.is_some_and(|i| valid(&vm.heap, &d, i)) {
         return Ok(Some(true));
     }
     Ok(None)
@@ -114,7 +134,7 @@ pub fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value, receiver: Value) -
 pub fn define_own(vm: &mut Vm, o: ObjId, key: PropKey, desc: &PropDesc) -> JsResult<Option<bool>> {
     let Some(i) = numeric_key(vm, key) else { return Ok(None) };
     let d = view(vm, o);
-    if i.and_then(|i| read(&vm.heap, &d, i)).is_none() {
+    if !i.is_some_and(|i| valid(&vm.heap, &d, i)) {
         return Ok(Some(false));
     }
     if desc.configurable == Some(false) || desc.enumerable == Some(false) || desc.is_accessor() || desc.writable == Some(false) {
@@ -127,7 +147,7 @@ pub fn define_own(vm: &mut Vm, o: ObjId, key: PropKey, desc: &PropDesc) -> JsRes
 }
 
 pub fn delete(vm: &mut Vm, o: ObjId, key: PropKey) -> JsResult<Option<bool>> {
-    Ok(get_own(vm, o, key).map(|p| p.is_none()))
+    Ok(has_own(vm, o, key).map(|h| !h))
 }
 
 pub fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
@@ -170,8 +190,8 @@ fn this_view(vm: &mut Vm, this: Value) -> JsResult<(ObjId, ViewData)> {
     }
 }
 
-fn elem(vm: &Vm, d: &ViewData, i: usize) -> Value {
-    read(&vm.heap, d, i).unwrap_or(Value::UNDEFINED)
+fn elem(vm: &mut Vm, d: &ViewData, i: usize) -> Value {
+    read(&mut vm.heap, d, i).unwrap_or(Value::UNDEFINED)
 }
 
 fn callback(vm: &mut Vm, v: Value) -> JsResult<Value> {
@@ -224,7 +244,11 @@ fn create_from_ctor(vm: &mut Vm, ctor: Value, args: &[Value]) -> JsResult<(ObjId
 fn species_create(vm: &mut Vm, o: ObjId, ty: ElemType, args: &[Value]) -> JsResult<(ObjId, ViewData)> {
     let default = Value::obj(vm.realm.intrinsics[ty.name()]);
     let ctor = vm.species_constructor(o, default)?;
-    create_from_ctor(vm, ctor, args)
+    let (new, d) = create_from_ctor(vm, ctor, args)?;
+    if d.ty.is_bigint() != ty.is_bigint() {
+        return vm.type_err(MIXED);
+    }
+    Ok((new, d))
 }
 
 /// IteratorToList with a method that the caller already read.
@@ -306,9 +330,10 @@ fn copy_elements(vm: &mut Vm, dst: &ViewData, dst_start: usize, src: &ViewData, 
         let p = dst.offset + dst_start * size;
         buf_mut(&mut vm.heap, dst.buffer).data[p..p + len * size].copy_from_slice(&bytes);
     } else {
+        // The caller checked that the two views have the same content type. Thus no conversion can throw.
         let values: Vec<Value> = (0..len).map(|i| elem(vm, src, i)).collect();
         for (i, v) in values.into_iter().enumerate() {
-            write(&mut vm.heap, dst, dst_start + i, v.as_num().unwrap_or(f64::NAN));
+            write_value(&mut vm.heap, dst, dst_start + i, v);
         }
     }
 }
@@ -318,9 +343,6 @@ fn ctor<const T: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<V
     let nt = vm.new_target;
     if nt.is_undefined() {
         return vm.type_err(&format!("Constructor {} requires 'new'", ty.name()));
-    }
-    if ty.is_bigint() {
-        return vm.unsupported(ty.name());
     }
     let default = vm.realm.intrinsics[ty.proto_name()];
     let first = arg(args, 0);
@@ -333,6 +355,9 @@ fn ctor<const T: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<V
     if let Some(sd) = typed_array(&vm.heap, src) {
         let Some(len) = view_length(&vm.heap, &sd) else { return vm.type_err("The source typed array is detached or out of bounds") };
         let o = create_with_len(vm, ty, proto, len as f64)?;
+        if sd.ty.is_bigint() != ty.is_bigint() {
+            return vm.type_err(MIXED);
+        }
         let d = view(vm, o);
         copy_elements(vm, &d, 0, &sd, len);
         return Ok(Value::obj(o));
@@ -562,7 +587,8 @@ fn ta_includes(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let mut k = if n >= 0.0 { n } else { (len as f64 + n).max(0.0) };
     while k < len as f64 {
         vm.tick(1)?;
-        if vm.same_value_zero(elem(vm, &d, k as usize), arg(args, 0)) {
+        let v = elem(vm, &d, k as usize);
+        if vm.same_value_zero(v, arg(args, 0)) {
             return Ok(Value::TRUE);
         }
         k += 1.0;
@@ -579,7 +605,7 @@ fn ta_index_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let mut k = if n >= 0.0 { n } else { (len as f64 + n).max(0.0) };
     while k < len as f64 {
         vm.tick(1)?;
-        if let Some(v) = read(&vm.heap, &d, k as usize) {
+        if let Some(v) = read(&mut vm.heap, &d, k as usize) {
             if vm.strict_equals(v, arg(args, 0)) {
                 return Ok(Value::num(k));
             }
@@ -599,7 +625,7 @@ fn ta_last_index_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value>
     let mut k = if n >= 0.0 { n.min(len - 1.0) } else { len + n };
     while k >= 0.0 {
         vm.tick(1)?;
-        if let Some(v) = read(&vm.heap, &d, k as usize) {
+        if let Some(v) = read(&mut vm.heap, &d, k as usize) {
             if vm.strict_equals(v, arg(args, 0)) {
                 return Ok(Value::num(k));
             }
@@ -618,7 +644,7 @@ fn ta_join(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         if k > 0 {
             out.extend_from_slice(&sep);
         }
-        if let Some(v) = read(&vm.heap, &d, k) {
+        if let Some(v) = read(&mut vm.heap, &d, k) {
             out.extend_from_slice(&vm.to_u16(v)?);
         }
         if out.len() > (1 << 29) {
@@ -637,7 +663,7 @@ fn ta_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Va
         if k > 0 {
             out.push(b',' as u16);
         }
-        if let Some(v) = read(&vm.heap, &d, k) {
+        if let Some(v) = read(&mut vm.heap, &d, k) {
             let f = vm.get_v(v, key)?;
             let s = vm.call(f, v, &[])?;
             out.extend_from_slice(&vm.to_u16(s)?);
@@ -700,7 +726,7 @@ fn ta_copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn ta_fill(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let (_, d, len) = validate(vm, this)?;
-    let value = vm.to_number(arg(args, 0))?;
+    let value = to_raw(vm, d.ty, arg(args, 0))?;
     let lenf = len as f64;
     let start = rel_index(vm, arg(args, 1), lenf, 0.0)?;
     let end = rel_index(vm, arg(args, 2), lenf, lenf)?;
@@ -769,6 +795,9 @@ fn ta_set(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if let Some(sd) = source.as_obj().and_then(|o| typed_array(&vm.heap, o)) {
         let Some(target_len) = view_length(&vm.heap, &d) else { return vm.type_err(oob) };
         let Some(src_len) = view_length(&vm.heap, &sd) else { return vm.type_err(oob) };
+        if sd.ty.is_bigint() != d.ty.is_bigint() {
+            return vm.type_err(MIXED);
+        }
         if src_len as f64 + offset > target_len as f64 {
             return vm.range_err("The offset is out of bounds");
         }
@@ -838,6 +867,9 @@ fn compare(vm: &mut Vm, cmp: Value, a: Value, b: Value) -> JsResult<Ordering> {
             Ordering::Equal
         });
     }
+    if a.is_bigint() && b.is_bigint() {
+        return Ok(vm.big(a).cmp(&vm.big(b)));
+    }
     let (x, y) = (a.as_num().unwrap_or(f64::NAN), b.as_num().unwrap_or(f64::NAN));
     Ok(match (x.is_nan(), y.is_nan()) {
         (true, true) => Ordering::Equal,
@@ -890,7 +922,7 @@ fn ta_sort(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let (_, d, len) = validate(vm, this)?;
     let sorted = sorted_values(vm, &d, len, arg(args, 0))?;
     for (i, v) in sorted.into_iter().enumerate() {
-        write(&mut vm.heap, &d, i, v.as_num().unwrap_or(f64::NAN));
+        write_value(&mut vm.heap, &d, i, v);
     }
     Ok(this)
 }
@@ -925,7 +957,7 @@ fn ta_to_sorted(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let (a, ad) = create_same_type(vm, d.ty, len)?;
     let sorted = sorted_values(vm, &d, len, arg(args, 0))?;
     for (i, v) in sorted.into_iter().enumerate() {
-        write(&mut vm.heap, &ad, i, v.as_num().unwrap_or(f64::NAN));
+        write_value(&mut vm.heap, &ad, i, v);
     }
     Ok(Value::obj(a))
 }
@@ -934,14 +966,20 @@ fn ta_with(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let (_, d, len) = validate(vm, this)?;
     let r = vm.to_integer(arg(args, 0))?;
     let index = if r >= 0.0 { r } else { len as f64 + r };
-    let value = vm.to_number(arg(args, 1))?;
+    let value = to_raw(vm, d.ty, arg(args, 1))?;
     if index < 0.0 || view_length(&vm.heap, &d).is_none_or(|l| index >= l as f64) {
         return vm.range_err("Invalid typed array index");
     }
     let (a, ad) = create_same_type(vm, d.ty, len)?;
     for k in 0..len {
-        let v = if k as f64 == index { value } else { elem(vm, &d, k).as_num().unwrap_or(f64::NAN) };
-        write(&mut vm.heap, &ad, k, v);
+        // An element that is out of bounds now reads as `undefined`. Its conversion throws for a BigInt type.
+        let raw = if k as f64 == index {
+            value
+        } else {
+            let v = elem(vm, &d, k);
+            to_raw(vm, d.ty, v)?
+        };
+        write(&mut vm.heap, &ad, k, raw);
     }
     Ok(Value::obj(a))
 }

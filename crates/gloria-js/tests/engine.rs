@@ -122,7 +122,13 @@ fn resizable_and_detached_buffers() {
 }
 
 #[test]
-fn bigint_typed_arrays_are_unsupported() {
-    let r = Engine::new().eval_script("new BigInt64Array(1)");
-    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+fn bigint_typed_arrays() {
+    assert_eq!(eval("var a = new BigInt64Array([1n, -2n, 2n ** 63n]); a[1] = 2n ** 64n + 5n; a.join() + '|' + typeof a[0]"), "1,5,-9223372036854775808|bigint");
+    assert_eq!(eval("var a = new BigUint64Array(2); a[0] = -1n; a.fill(7n, 1); a.join()"), "18446744073709551615,7");
+    assert_eq!(eval("try { new BigInt64Array(1)[0] = 1 } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("try { new BigInt64Array(new Int8Array(1)) } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("try { new Int8Array(1).set(new BigInt64Array(1)) } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("var a = new BigInt64Array([3n, -1n, 2n]); a.sort().join() + a.includes(2n) + a.indexOf(3n) + a.includes(2)"), "-1,2,3true2false");
+    assert_eq!(eval("var v = new DataView(new ArrayBuffer(8)); v.setBigInt64(0, -2n); v.getBigUint64(0) + ',' + v.getBigInt64(0, true) + ',' + v.getUint8(7)"), "18446744073709551614,-72057594037927937,254");
+    assert_eq!(eval("var a = new BigInt64Array(1); Atomics.add(a, 0, 2n ** 63n - 1n); Atomics.add(a, 0, 2n) + ',' + Atomics.load(a, 0) + ',' + Atomics.compareExchange(a, 0, -(2n ** 63n) + 1n, 4n) + ',' + a[0]"), "9223372036854775807,-9223372036854775807,-9223372036854775807,4");
 }

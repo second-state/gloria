@@ -2,10 +2,12 @@
 //!
 //! Known debt:
 //! - The engine has one thread. A SharedArrayBuffer is a buffer with a flag. No other agent can see its bytes.
-//! - The engine has no BigInt. The 64-bit integer element types have a name and a size, but no conversion.
 //! - The immutable ArrayBuffer proposal (`transferToImmutable`, `sliceToImmutable`) is not implemented.
 
+use std::rc::Rc;
+
 use super::arg;
+use crate::bigint::BigInt;
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
 use crate::value::*;
@@ -178,7 +180,7 @@ pub fn encode(ty: ElemType, n: f64) -> [u8; 8] {
         ElemType::Float16 => out[..2].copy_from_slice(&f64_to_f16_bits(n).to_le_bytes()),
         ElemType::Float32 => out[..4].copy_from_slice(&(n as f32).to_le_bytes()),
         ElemType::Float64 => out = n.to_le_bytes(),
-        // The constructors of these types report "not implemented". Thus no element of these types exists.
+        // `to_raw` converts the elements of these types. A number is never their value.
         ElemType::BigInt64 | ElemType::BigUint64 => {}
     }
     out
@@ -197,6 +199,33 @@ pub fn decode(ty: ElemType, b: &[u8]) -> f64 {
         ElemType::Float32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
         ElemType::Float64 => f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
         ElemType::BigInt64 | ElemType::BigUint64 => 0.0,
+    }
+}
+
+/// Convert a value to the bytes of an element: ToBigInt for a BigInt type, ToNumber for the other types.
+pub fn to_raw(vm: &mut Vm, ty: ElemType, v: Value) -> JsResult<[u8; 8]> {
+    if ty.is_bigint() {
+        let b = vm.to_bigint(v)?;
+        return Ok(vm.big(b).to_u64_wrapping().to_le_bytes());
+    }
+    Ok(encode(ty, vm.to_number(v)?))
+}
+
+/// The bytes of a value that already has the content type of `ty`: a BigInt for a BigInt type, a number for the other types.
+pub fn raw_of(heap: &Heap, ty: ElemType, v: Value) -> [u8; 8] {
+    match v.as_big() {
+        Some(b) if ty.is_bigint() => heap.bigint(b).to_u64_wrapping().to_le_bytes(),
+        _ => encode(ty, v.as_num().unwrap_or(f64::NAN)),
+    }
+}
+
+/// RawBytesToNumeric, little-endian. `b` has at least `ty.size()` bytes. The result is a BigInt for a BigInt type.
+pub fn from_raw(heap: &mut Heap, ty: ElemType, b: &[u8]) -> Value {
+    let wide = |b: &[u8]| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+    match ty {
+        ElemType::BigInt64 => heap.alloc_bigint(Rc::new(BigInt::from_i64(wide(b) as i64))),
+        ElemType::BigUint64 => heap.alloc_bigint(Rc::new(BigInt::from_u64(wide(b)))),
+        _ => Value::num(decode(ty, b)),
     }
 }
 

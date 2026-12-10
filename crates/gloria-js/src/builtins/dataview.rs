@@ -1,6 +1,4 @@
 //! DataView.
-//!
-//! Known debt: the engine has no BigInt. `getBigInt64`, `getBigUint64`, `setBigInt64`, and `setBigUint64` report "not implemented".
 
 use super::arg;
 use super::arraybuffer::*;
@@ -88,16 +86,13 @@ fn get_value<const T: usize>(vm: &mut Vm, this: Value, args: &[Value]) -> JsResu
     let index = vm.to_index(arg(args, 0))?;
     let little = vm.to_boolean(arg(args, 1));
     let p = position(vm, &d, index, ty)?;
-    if ty.is_bigint() {
-        return vm.unsupported("DataView with BigInt");
-    }
     let mut bytes = [0u8; 8];
     let size = ty.size();
     bytes[..size].copy_from_slice(&buf(&vm.heap, d.buffer).data[p..p + size]);
     if !little {
         bytes[..size].reverse();
     }
-    Ok(Value::num(decode(ty, &bytes)))
+    Ok(from_raw(&mut vm.heap, ty, &bytes))
 }
 
 /// SetViewValue. `T` is an index into `ElemType::ALL`.
@@ -105,13 +100,9 @@ fn set_value<const T: usize>(vm: &mut Vm, this: Value, args: &[Value]) -> JsResu
     let ty = ElemType::ALL[T];
     let d = this_view(vm, this, "set")?;
     let index = vm.to_index(arg(args, 0))?;
-    if ty.is_bigint() {
-        return vm.unsupported("DataView with BigInt");
-    }
-    let n = vm.to_number(arg(args, 1))?;
+    let mut bytes = to_raw(vm, ty, arg(args, 1))?;
     let little = vm.to_boolean(arg(args, 2));
     let p = position(vm, &d, index, ty)?;
-    let mut bytes = encode(ty, n);
     let size = ty.size();
     if !little {
         bytes[..size].reverse();
