@@ -942,6 +942,8 @@ impl Vm {
             "symbol"
         } else if v.is_bigint() {
             "bigint"
+        } else if self.is_html_dda(v) {
+            "undefined"
         } else if self.is_callable(v) {
             "function"
         } else {

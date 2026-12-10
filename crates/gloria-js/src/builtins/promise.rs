@@ -612,7 +612,7 @@ fn afs_step(vm: &mut Vm, this: Value, args: &[Value], mode: i32) -> JsResult<Val
                 let k = vm.key("throw");
                 let m = vm.get_v(it, k)?;
                 if m.is_nullish() {
-                    let _ = vm.iter_close(it);
+                    vm.iter_close(it)?;
                     return vm.type_err("The iterator does not provide a 'throw' method");
                 }
                 vm.call(m, it, args)?
@@ -775,18 +775,19 @@ fn promise_try(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if !this.is_object() {
         return vm.type_err("Promise.try called on a value that is not an object");
     }
-    let cap = new_capability(vm, this)?;
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
+    // A promise that the callback returns is the result when its constructor is the receiver. It gets no wrapper.
     match vm.call(arg(args, 0), Value::UNDEFINED, rest) {
-        Ok(v) => vm.call(cap.1, Value::UNDEFINED, &[v])?,
+        Ok(v) => promise_resolve(vm, this, v),
         Err(e) => {
             if vm.fatal.is_some() {
                 return Err(e);
             }
-            vm.call(cap.2, Value::UNDEFINED, &[e])?
+            let cap = new_capability(vm, this)?;
+            vm.call(cap.2, Value::UNDEFINED, &[e])?;
+            Ok(cap.0)
         }
-    };
-    Ok(cap.0)
+    }
 }
 
 fn species_getter(_vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
@@ -944,6 +945,115 @@ fn promise_race(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     combinator(vm, this, args, Comb::Race)
 }
 
+// ---- allKeyed, allSettledKeyed ----
+
+/// Decrease the counter. When it is zero, make the result object and resolve the result promise.
+/// `keys` and `values` are arrays with the same length.
+fn keyed_finish(vm: &mut Vm, remaining: Value, keys: Value, values: Value, resolve: Value) -> JsResult<()> {
+    let n = vm.cell_get(remaining).as_int().unwrap_or(0) - 1;
+    vm.cell_set(remaining, Value::int(n));
+    if n != 0 {
+        return Ok(());
+    }
+    let elems = |vm: &Vm, a: Value| match &vm.heap.obj(a.as_obj().unwrap()).kind {
+        ObjectKind::Array(a) => a.elems.clone(),
+        _ => Vec::new(),
+    };
+    let (ks, vs) = (elems(vm, keys), elems(vm, values));
+    let out = vm.heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
+    for (k, v) in ks.into_iter().zip(vs) {
+        let k = vm.to_key(k)?;
+        vm.define_data(out, k, v, WRITABLE | ENUMERABLE | CONFIGURABLE)?;
+    }
+    vm.call(resolve, Value::UNDEFINED, &[Value::obj(out)])?;
+    Ok(())
+}
+
+/// The element function. Data: called, index, values, keys, resolve function, remaining, settled, is_reject.
+fn keyed_element(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let d = vm.callee_data();
+    if vm.cell_get(d[0]) == Value::TRUE {
+        return Ok(Value::UNDEFINED);
+    }
+    vm.cell_set(d[0], Value::TRUE);
+    let x = arg(args, 0);
+    let stored = if d[6] == Value::TRUE {
+        let is_reject = d[7] == Value::TRUE;
+        let o = vm.new_object();
+        let wec = WRITABLE | ENUMERABLE | CONFIGURABLE;
+        let s = vm.str(if is_reject { "rejected" } else { "fulfilled" });
+        vm.data(o, "status", s, wec);
+        vm.data(o, if is_reject { "reason" } else { "value" }, x, wec);
+        Value::obj(o)
+    } else {
+        x
+    };
+    arr_set(vm, d[2], d[1].as_int().unwrap() as usize, stored);
+    keyed_finish(vm, d[5], d[3], d[2], d[4])?;
+    Ok(Value::UNDEFINED)
+}
+
+fn keyed_body(vm: &mut Vm, c: Value, cap: Cap, promises: Value, settled: bool) -> JsResult<Value> {
+    let k = vm.key("resolve");
+    let promise_resolve_fn = vm.get_v(c, k)?;
+    if !vm.is_callable(promise_resolve_fn) {
+        return vm.type_err("Promise resolve is not a function");
+    }
+    let Some(o) = promises.as_obj() else { return vm.type_err("The argument is not an object") };
+    let keys = Value::obj(vm.new_array(Vec::new()));
+    let values = Value::obj(vm.new_array(Vec::new()));
+    let remaining = vm.new_cell(Value::int(1));
+    let mut index = 0usize;
+    for key in vm.own_property_keys(o)? {
+        vm.tick(4)?;
+        let Some(p) = vm.get_own_property(o, key)? else { continue };
+        if p.flags() & ENUMERABLE == 0 {
+            continue;
+        }
+        let value = vm.get(o, key, promises)?;
+        let kv = vm.heap.key_to_value(key);
+        arr_set(vm, keys, index, kv);
+        arr_set(vm, values, index, Value::UNDEFINED);
+        let next_promise = vm.call(promise_resolve_fn, c, &[value])?;
+        let called = vm.new_cell(Value::FALSE);
+        let mut data = vec![called, Value::int(index as i32), values, keys, cap.1, remaining, Value::bool(settled), Value::FALSE];
+        let on_fulfilled = vm.make_native_closure("", 1, keyed_element, data.clone());
+        let on_rejected = if settled {
+            data[7] = Value::TRUE;
+            vm.make_native_closure("", 1, keyed_element, data)
+        } else {
+            cap.2
+        };
+        let n = vm.cell_get(remaining).as_int().unwrap_or(0) + 1;
+        vm.cell_set(remaining, Value::int(n));
+        vm.invoke(next_promise, "then", &[on_fulfilled, on_rejected])?;
+        index += 1;
+    }
+    keyed_finish(vm, remaining, keys, values, cap.1)?;
+    Ok(cap.0)
+}
+
+fn keyed(vm: &mut Vm, this: Value, args: &[Value], settled: bool) -> JsResult<Value> {
+    let cap = new_capability(vm, this)?;
+    match keyed_body(vm, this, cap, arg(args, 0), settled) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            if vm.fatal.is_some() {
+                return Err(e);
+            }
+            vm.call(cap.2, Value::UNDEFINED, &[e])?;
+            Ok(cap.0)
+        }
+    }
+}
+
+fn promise_all_keyed(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    keyed(vm, this, args, false)
+}
+fn promise_all_settled_keyed(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    keyed(vm, this, args, true)
+}
+
 // ---- AggregateError ----
 
 fn aggregate_error_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -996,6 +1106,8 @@ pub fn install(vm: &mut Vm) {
     vm.method(ctor, "allSettled", 1, promise_all_settled);
     vm.method(ctor, "any", 1, promise_any);
     vm.method(ctor, "race", 1, promise_race);
+    vm.method(ctor, "allKeyed", 1, promise_all_keyed);
+    vm.method(ctor, "allSettledKeyed", 1, promise_all_settled_keyed);
     let getter = Value::obj(vm.make_native("get [Symbol.species]", 0, species_getter, false));
     let species = vm.realm.sym_species;
     vm.heap.add_prop(ctor, PropKey::Symbol(species), CONFIGURABLE | ACCESSOR, getter, Value::UNDEFINED);

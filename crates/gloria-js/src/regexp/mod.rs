@@ -41,6 +41,22 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
+/// Whether a code point has a Unicode property. `name` is a text that `\p{...}` accepts. An unknown name gives `false`.
+/// The case conversion of strings uses this for `Cased` and `Case_Ignorable`.
+pub(crate) fn has_property(name: &str, c: u32) -> bool {
+    let Ok(i) = tables::PROPERTIES.binary_search_by_key(&name, |(n, _)| n) else { return false };
+    let ranges = tables::PROPERTIES[i].1;
+    ranges.binary_search_by(|&(lo, hi)| {
+        if c < lo {
+            std::cmp::Ordering::Greater
+        } else if c > hi {
+            std::cmp::Ordering::Less
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    }).is_ok()
+}
+
 /// The flags of a regular expression.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Flags {

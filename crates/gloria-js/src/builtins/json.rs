@@ -404,6 +404,12 @@ fn serialize_property(vm: &mut Vm, st: &mut State, holder: ObjId, key: PropKey) 
             ObjectKind::String(_) => value = vm.to_str(value)?,
             ObjectKind::Boolean(b) => value = Value::bool(b),
             ObjectKind::BigInt(b) => value = Value::big(b),
+            ObjectKind::RawJson => {
+                let k = vm.key("rawJSON");
+                let text = vm.get(o, k, value)?;
+                st.out.extend_from_slice(&vm.to_u16(text)?);
+                return Ok(true);
+            }
             _ => {}
         }
     }
@@ -562,11 +568,41 @@ fn json_stringify(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> 
     Ok(vm.heap.str_from_u16(&st.out))
 }
 
+// ---- JSON.rawJSON and JSON.isRawJSON ----
+
+fn json_raw_json(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let text = vm.to_str(arg(args, 0))?;
+    let src = vm.to_u16(text)?;
+    let is_space = |c: u16| matches!(c, 0x09 | 0x0A | 0x0D | 0x20);
+    let (Some(&first), Some(&last)) = (src.first(), src.last()) else {
+        return vm.throw(ErrorType::Syntax, "JSON.rawJSON: the text is empty");
+    };
+    if is_space(first) || is_space(last) {
+        return vm.throw(ErrorType::Syntax, "JSON.rawJSON: the text starts or ends with white space");
+    }
+    // The text must be the JSON text of a primitive value.
+    if first == b'{' as u16 || first == b'[' as u16 {
+        return vm.throw(ErrorType::Syntax, "JSON.rawJSON: the text is an object or an array");
+    }
+    parse_text(vm, &src)?;
+    let o = vm.heap.alloc_object(Value::NULL, ObjectKind::RawJson);
+    let k = vm.key("rawJSON");
+    vm.heap.add_prop(o, k, ENUMERABLE, text, Value::UNDEFINED);
+    vm.heap.obj_mut(o).extensible = false;
+    Ok(Value::obj(o))
+}
+
+fn json_is_raw_json(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(arg(args, 0).as_obj().is_some_and(|o| matches!(vm.heap.obj(o).kind, ObjectKind::RawJson))))
+}
+
 pub fn install(vm: &mut Vm) {
     let g = vm.realm.global;
     let j = vm.new_object();
     vm.method(j, "parse", 2, json_parse);
     vm.method(j, "stringify", 3, json_stringify);
+    vm.method(j, "rawJSON", 1, json_raw_json);
+    vm.method(j, "isRawJSON", 1, json_is_raw_json);
     let tag = vm.str("JSON");
     vm.heap.add_prop(j, PropKey::Symbol(vm.realm.sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
     vm.data(g, "JSON", Value::obj(j), WC);

@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 14:40 UTC
+- Date: 2026-12-10 14:46 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -10,29 +10,29 @@
 | annexB/language | 845 | 845 | 100.0% |
 | built-ins/AbstractModuleSource | 8 | 8 | 100.0% |
 | built-ins/AggregateError | 25 | 25 | 100.0% |
-| built-ins/Array | 3088 | 3089 | 100.0% |
-| built-ins/ArrayBuffer | 194 | 221 | 87.8% |
-| built-ins/ArrayIteratorPrototype | 27 | 28 | 96.4% |
+| built-ins/Array | 3089 | 3089 | 100.0% |
+| built-ins/ArrayBuffer | 221 | 221 | 100.0% |
+| built-ins/ArrayIteratorPrototype | 28 | 28 | 100.0% |
 | built-ins/AsyncDisposableStack | 104 | 104 | 100.0% |
-| built-ins/AsyncFromSyncIteratorPrototype | 37 | 38 | 97.4% |
+| built-ins/AsyncFromSyncIteratorPrototype | 38 | 38 | 100.0% |
 | built-ins/AsyncFunction | 18 | 18 | 100.0% |
 | built-ins/AsyncGeneratorFunction | 23 | 23 | 100.0% |
 | built-ins/AsyncGeneratorPrototype | 48 | 48 | 100.0% |
 | built-ins/AsyncIteratorPrototype | 13 | 13 | 100.0% |
-| built-ins/Atomics | 378 | 387 | 97.7% |
+| built-ins/Atomics | 387 | 387 | 100.0% |
 | built-ins/BigInt | 77 | 77 | 100.0% |
 | built-ins/Boolean | 51 | 51 | 100.0% |
-| built-ins/DataView | 549 | 560 | 98.0% |
+| built-ins/DataView | 560 | 560 | 100.0% |
 | built-ins/Date | 610 | 610 | 100.0% |
 | built-ins/DisposableStack | 93 | 93 | 100.0% |
 | built-ins/Error | 93 | 93 | 100.0% |
 | built-ins/FinalizationRegistry | 47 | 47 | 100.0% |
-| built-ins/Function | 508 | 509 | 99.8% |
+| built-ins/Function | 509 | 509 | 100.0% |
 | built-ins/GeneratorFunction | 23 | 23 | 100.0% |
 | built-ins/GeneratorPrototype | 61 | 61 | 100.0% |
 | built-ins/Infinity | 6 | 6 | 100.0% |
-| built-ins/Iterator | 552 | 684 | 80.7% |
-| built-ins/JSON | 150 | 166 | 90.4% |
+| built-ins/Iterator | 684 | 684 | 100.0% |
+| built-ins/JSON | 166 | 166 | 100.0% |
 | built-ins/Map | 204 | 204 | 100.0% |
 | built-ins/MapIteratorPrototype | 11 | 11 | 100.0% |
 | built-ins/Math | 327 | 327 | 100.0% |
@@ -40,7 +40,7 @@
 | built-ins/NativeErrors | 94 | 94 | 100.0% |
 | built-ins/Number | 340 | 340 | 100.0% |
 | built-ins/Object | 3411 | 3411 | 100.0% |
-| built-ins/Promise | 643 | 732 | 87.8% |
+| built-ins/Promise | 732 | 732 | 100.0% |
 | built-ins/Proxy | 311 | 311 | 100.0% |
 | built-ins/Reflect | 153 | 153 | 100.0% |
 | built-ins/RegExp | 1879 | 1879 | 100.0% |
@@ -49,15 +49,15 @@
 | built-ins/SetIteratorPrototype | 11 | 11 | 100.0% |
 | built-ins/ShadowRealm | 64 | 64 | 100.0% |
 | built-ins/SharedArrayBuffer | 104 | 104 | 100.0% |
-| built-ins/String | 1208 | 1223 | 98.8% |
+| built-ins/String | 1223 | 1223 | 100.0% |
 | built-ins/StringIteratorPrototype | 7 | 7 | 100.0% |
 | built-ins/SuppressedError | 22 | 22 | 100.0% |
 | built-ins/Symbol | 98 | 98 | 100.0% |
 | built-ins/Temporal | 4625 | 4627 | 100.0% |
-| built-ins/ThrowTypeError | 13 | 14 | 92.9% |
-| built-ins/TypedArray | 1444 | 1453 | 99.4% |
-| built-ins/TypedArrayConstructors | 736 | 744 | 98.9% |
-| built-ins/Uint8Array | 68 | 70 | 97.1% |
+| built-ins/ThrowTypeError | 14 | 14 | 100.0% |
+| built-ins/TypedArray | 1453 | 1453 | 100.0% |
+| built-ins/TypedArrayConstructors | 744 | 744 | 100.0% |
+| built-ins/Uint8Array | 70 | 70 | 100.0% |
 | built-ins/WeakMap | 141 | 141 | 100.0% |
 | built-ins/WeakRef | 29 | 29 | 100.0% |
 | built-ins/WeakSet | 85 | 85 | 100.0% |
@@ -101,4 +101,4 @@
 | language/statements | 9435 | 9452 | 99.8% |
 | language/types | 113 | 113 | 100.0% |
 | language/white-space | 67 | 67 | 100.0% |
-| **Total** | **48715** | **49083** | **99.3%** |
+| **Total** | **49038** | **49083** | **99.9%** |

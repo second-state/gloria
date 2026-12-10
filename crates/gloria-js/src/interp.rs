@@ -675,6 +675,10 @@ impl Vm {
             let p = self.get(nt, PropKey::Atom(self.names.prototype), new_target)?;
             match p.as_obj() {
                 Some(p) => proto = p,
+                // GetFunctionRealm throws for a revoked proxy.
+                None if matches!(self.heap.obj(nt).kind, ObjectKind::Proxy { handler, .. } if handler.is_null()) => {
+                    return self.type_err("The proxy is revoked");
+                }
                 None => proto = self.default_proto_for(new_target, default)?,
             }
         }
@@ -1824,10 +1828,10 @@ impl Vm {
                             tri!(self.init_fields(this, fields));
                         }
                     }
-                    Instr::CreateArguments { dst } => {
+                    Instr::CreateArguments { dst, unmapped } => {
                         let args = self.frames[fi].args.clone();
                         let func = self.frames[fi].func;
-                        reg!(dst) = Value::obj(self.create_arguments(&args, func, proto.strict));
+                        reg!(dst) = Value::obj(self.create_arguments(&args, func, unmapped));
                     }
                     Instr::CreateRest { dst, start } => {
                         let args = &self.frames[fi].args;

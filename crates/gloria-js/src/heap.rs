@@ -290,6 +290,8 @@ pub enum ObjectKind {
     HtmlDda,
     /// A ShadowRealm object: the id of its realm.
     ShadowRealm(u16),
+    /// The object that `JSON.rawJSON` makes. Its `rawJSON` property holds the text.
+    RawJson,
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -895,7 +897,7 @@ impl Heap {
             ObjectKind::DisposableStack(d) => d.trace(&mut t.work),
             ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
-            ObjectKind::RegExp(_) | ObjectKind::Temporal(_) => {}
+            ObjectKind::RegExp(_) | ObjectKind::Temporal(_) | ObjectKind::RawJson => {}
             ObjectKind::Namespace { exports, .. } => {
                 for (_, c) in exports {
                     t.work.push(Value::cell(*c));

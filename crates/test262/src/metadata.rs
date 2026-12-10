@@ -97,7 +97,8 @@ pub fn parse(source: &str) -> Metadata {
     let mut phase = None;
     let mut type_name = None;
 
-    for raw in body[..end].lines() {
+    // A test file can use a lone carriage return as its line terminator.
+    for raw in body[..end].split(['\n', '\r']) {
         if let Current::Inline(key, mut text) = current {
             text.push_str(raw);
             if raw.contains(']') {

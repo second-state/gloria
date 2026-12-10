@@ -99,6 +99,7 @@ fn get_value<const T: usize>(vm: &mut Vm, this: Value, args: &[Value]) -> JsResu
 fn set_value<const T: usize>(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let ty = ElemType::ALL[T];
     let d = this_view(vm, this, "set")?;
+    check_mutable(vm, d.buffer)?;
     let index = vm.to_index(arg(args, 0))?;
     let mut bytes = to_raw(vm, ty, arg(args, 1))?;
     let little = vm.to_boolean(arg(args, 2));
