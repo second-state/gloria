@@ -440,7 +440,7 @@ Not now. This section says what the design keeps ready for it.
 
 ### Differences from this design on 2026-12-10
 
-- Inline caches are not implemented. Shapes and the transition tree are implemented.
+- Inline caches are implemented for `GetNamed`, `SetNamed`, `GetGlobal`, and `SetGlobal` (`ic.rs`). An accessor property, `in`, and `instanceof` have no cache.
 - A native function without a safepoint in its loop keeps the garbage of its callbacks until it returns
   (see "Collections while a native function runs" in section 2). `sort`, the typed array methods, `Map.prototype.forEach`,
   and `String.prototype.replace` with a function are examples.

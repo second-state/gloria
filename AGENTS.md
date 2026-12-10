@@ -78,7 +78,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
   decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
   `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
-- Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
+- Inline caches are implemented for named properties and global variables (`ic.rs`). The numbers are in `docs/performance.md`.
 - The GC collects while a native function runs: such a collection frees only the items that are younger than the
   innermost interpreter run that Rust code started (`docs/js-engine-design.md`, section 2). A native function
   without `Vm::safepoint` in its loop keeps the garbage of its callbacks until it returns (`sort`, for example).
@@ -89,10 +89,23 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The interface for host objects is done (`docs/js-engine-design.md`, section 2a; `crates/gloria-js/src/host.rs`;
   the example is `crates/gloria-js/tests/host.rs`): host data in the heap with `trace`, host classes, host state,
   handles, and hooks for calculated properties. No host uses it yet. `Object.defineProperty` has no hook.
-- The browser half has the static pipeline without JavaScript: HTML, the DOM tree, CSS, layout, the display list, and the page
-  (`crates/gloria`), and the reference backend (`crates/gloria-ref`). The design and the list of what is not implemented are in
-  `docs/browser-design.md`. The DOM tree is not in the heap of the engine, and the page does not call the engine.
+- The browser half has HTML, the DOM tree, CSS, layout, the display list, and the page (`crates/gloria`), and the reference
+  backend (`crates/gloria-ref`). The design and the list of what is not implemented are in `docs/browser-design.md`.
+- The engine is connected to the page. The nodes of the DOM tree are host objects in the heap of the engine
+  (`dom.rs`; `Dom` is `gloria_js::Vm`, and the tree API is the trait `DomTree`). Each document has its own engine.
+  The bindings are in `crates/gloria/src/js/` (native functions and `prelude.js`). The page runs scripts, timers, and
+  DOM events as tasks (`Page::task` in `page.rs`); `page::Core` is the state that native functions reach.
+  `gloria` has no locale data: the host gives it with `Page::set_engine_setup` (`gloria_ref::engine_setup`).
+  The tests are `crates/gloria/tests/dom_*.rs`. Not implemented: `fetch`, `XMLHttpRequest`, `URL`, storage, `document.cookie`.
   `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
+- User interaction without scripts is done: the focus, text editing with composition, the other form controls, validation,
+  form submission, navigation with cookies and redirects, and the session history (`crates/gloria/src/input/`, `forms.rs`,
+  `navigate.rs`; `docs/browser-design.md`, sections 8, 9, and 12). The default actions are functions of `Page`
+  (`activate`, `default_key_action`, `submit_form`, `follow_link`): `handle_event` dispatches the DOM events first, and it
+  calls them if no listener canceled the event.
+  `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
+  `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
+  `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
 
 How the work is organized: a new built-in is one new file in `crates/gloria-js/src/builtins/`. It keeps its
 prototypes in `vm.realm.intrinsics`. It adds `ObjectKind` variants in `heap.rs`. An exotic object adds one dispatch

@@ -87,7 +87,7 @@ impl Vm {
                     }
                 }
                 PropKey::Atom(n) if n == self.names.length => {
-                    let len = self.heap.str_data(*s).len();
+                    let len = self.heap.str_len(*s);
                     return Some(Prop::Data { value: Value::int(len as i32), flags: 0 });
                 }
                 _ => {}
@@ -391,6 +391,22 @@ impl Vm {
             self.heap.add_prop(o, key, flags, value, Value::UNDEFINED);
             return Ok(());
         }
+        // Fast path: an element in the contiguous part of an array, or a new element at its end.
+        if let (ObjectKind::Array(a), PropKey::Index(i), WEC) = (&obj.kind, key, flags) {
+            let (i, n) = (i as usize, a.elems.len());
+            let at_end = i == n && a.length as usize == n && a.length_writable && obj.extensible && !self.heap.shape(obj.shape).has_index;
+            if at_end || a.elems.get(i).is_some_and(|v| !v.is_empty()) {
+                if let ObjectKind::Array(a) = &mut self.heap.obj_mut(o).kind {
+                    if at_end {
+                        a.elems.push(value);
+                        a.length += 1;
+                    } else {
+                        a.elems[i] = value;
+                    }
+                }
+                return Ok(());
+            }
+        }
         if !self.define_own(o, key, &PropDesc::data(value, flags))? {
             return self.type_err("Cannot define property");
         }
@@ -522,7 +538,7 @@ impl Vm {
         }
         if let Some(s) = v.as_str() {
             match key {
-                PropKey::Atom(n) if n == self.names.length => return Ok(Value::int(self.heap.str_data(s).len() as i32)),
+                PropKey::Atom(n) if n == self.names.length => return Ok(Value::int(self.heap.str_len(s) as i32)),
                 PropKey::Index(i) => {
                     let d = self.heap.str_data(s);
                     if (i as usize) < d.len() {
@@ -636,7 +652,7 @@ impl Vm {
                     if target.is_string() {
                         let s = target.as_str().unwrap();
                         let own = match key {
-                            PropKey::Index(i) => (i as usize) < self.heap.str_data(s).len(),
+                            PropKey::Index(i) => (i as usize) < self.heap.str_len(s),
                             PropKey::Atom(n) => n == self.names.length,
                             _ => false,
                         };
@@ -776,7 +792,7 @@ impl Vm {
             return !(n == 0.0 || n.is_nan());
         }
         if let Some(s) = v.as_str() {
-            return !self.heap.str_data(s).is_empty();
+            return self.heap.str_len(s) != 0;
         }
         if let Some(b) = v.as_big() {
             return !self.heap.bigint(b).is_zero();
@@ -873,7 +889,23 @@ impl Vm {
             return Ok(v);
         }
         if let Some(i) = v.as_int() {
-            return Ok(self.heap.str_from(&i.to_string()));
+            // Write the digits from the end of a buffer on the stack.
+            let mut buf = [0u16; 11];
+            let mut at = buf.len();
+            let mut n = i.unsigned_abs();
+            loop {
+                at -= 1;
+                buf[at] = b'0' as u16 + (n % 10) as u16;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            if i < 0 {
+                at -= 1;
+                buf[at] = b'-' as u16;
+            }
+            return Ok(self.heap.str_from_u16(&buf[at..]));
         }
         if let Some(n) = v.as_num() {
             return Ok(self.heap.str_from(&numconv::number_to_string(n)));
@@ -1047,21 +1079,18 @@ impl Vm {
     // ---- Operators ----
 
     pub fn concat(&mut self, a: Value, b: Value) -> JsResult<Value> {
-        let (x, y) = (self.heap.str_data(a.as_str().unwrap()).clone(), self.heap.str_data(b.as_str().unwrap()).clone());
-        if x.is_empty() {
+        let (sa, sb) = (a.as_str().unwrap(), b.as_str().unwrap());
+        let (x, y) = (self.heap.str_len(sa), self.heap.str_len(sb));
+        if x == 0 {
             return Ok(b);
         }
-        if y.is_empty() {
+        if y == 0 {
             return Ok(a);
         }
-        if x.len() + y.len() > (1 << 29) {
+        if x + y > (1 << 29) {
             return self.range_err("Invalid string length");
         }
-        self.tick(((x.len() + y.len()) / 64) as u64)?;
-        let mut v = Vec::with_capacity(x.len() + y.len());
-        v.extend_from_slice(&x);
-        v.extend_from_slice(&y);
-        Ok(Value::str(self.heap.alloc_str(Rc::from(v))))
+        Ok(Value::str(self.heap.concat_str(sa, sb)))
     }
 
     /// The abstract less-than comparison. `None` means "undefined" (a NaN is present).
@@ -1202,6 +1231,85 @@ impl Vm {
             Instanceof => Value::bool(self.instance_of(a, b)?),
         })
     }
+}
+
+/// A binary operator on two numbers. `None` if a side is not a number or the operator is not for numbers.
+/// The function needs no heap, thus the fast loop of the interpreter can call it.
+#[inline(always)]
+pub(crate) fn num_binary(op: BinaryOp, a: Value, b: Value) -> Option<Value> {
+    use BinaryOp::*;
+    if let (Some(i), Some(j)) = (a.as_int(), b.as_int()) {
+        return Some(match op {
+            Add => match i.checked_add(j) {
+                Some(r) => Value::int(r),
+                None => Value::num(i as f64 + j as f64),
+            },
+            Sub => match i.checked_sub(j) {
+                Some(r) => Value::int(r),
+                None => Value::num(i as f64 - j as f64),
+            },
+            Mul => match i.checked_mul(j) {
+                Some(r) if r != 0 || (i >= 0 && j >= 0) => Value::int(r),
+                _ => Value::num(i as f64 * j as f64),
+            },
+            Div => Value::num(i as f64 / j as f64),
+            Mod if i >= 0 && j > 0 => Value::int(i % j),
+            Mod => Value::num(js_rem(i as f64, j as f64)),
+            Exp => Value::num(js_pow(i as f64, j as f64)),
+            Shl => Value::int(i.wrapping_shl(j as u32 & 31)),
+            Shr => Value::int(i >> (j as u32 & 31)),
+            UShr => Value::num(((i as u32) >> (j as u32 & 31)) as f64),
+            BitAnd => Value::int(i & j),
+            BitOr => Value::int(i | j),
+            BitXor => Value::int(i ^ j),
+            Eq | StrictEq => Value::bool(i == j),
+            Ne | StrictNe => Value::bool(i != j),
+            Lt => Value::bool(i < j),
+            Le => Value::bool(i <= j),
+            Gt => Value::bool(i > j),
+            Ge => Value::bool(i >= j),
+            In | Instanceof => return None,
+        });
+    }
+    let (x, y) = (a.as_num()?, b.as_num()?);
+    Some(match op {
+        Add => Value::num(x + y),
+        Sub => Value::num(x - y),
+        Mul => Value::num(x * y),
+        Div => Value::num(x / y),
+        Mod => Value::num(js_rem(x, y)),
+        Exp => Value::num(js_pow(x, y)),
+        Shl => Value::int(numconv::to_int32(x).wrapping_shl(numconv::to_int32(y) as u32 & 31)),
+        Shr => Value::int(numconv::to_int32(x) >> (numconv::to_int32(y) as u32 & 31)),
+        UShr => Value::num(((numconv::to_int32(x) as u32) >> (numconv::to_int32(y) as u32 & 31)) as f64),
+        BitAnd => Value::int(numconv::to_int32(x) & numconv::to_int32(y)),
+        BitOr => Value::int(numconv::to_int32(x) | numconv::to_int32(y)),
+        BitXor => Value::int(numconv::to_int32(x) ^ numconv::to_int32(y)),
+        Eq | StrictEq => Value::bool(x == y),
+        Ne | StrictNe => Value::bool(x != y),
+        Lt => Value::bool(x < y),
+        Le => Value::bool(x <= y),
+        Gt => Value::bool(x > y),
+        Ge => Value::bool(x >= y),
+        In | Instanceof => return None,
+    })
+}
+
+/// A binary operator that needs no heap: two numbers, or `===` and `!==` of two values that are the same value
+/// or that have different types. `None` for all other operands.
+#[inline(always)]
+pub(crate) fn simple_binary(op: BinaryOp, a: Value, b: Value) -> Option<Value> {
+    if let Some(v) = num_binary(op, a, b) {
+        return Some(v);
+    }
+    if !matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe) || a.is_number() || b.is_number() {
+        return None;
+    }
+    // Two strings and two BigInts with different ids can have the same content.
+    if a != b && ((a.is_string() && b.is_string()) || (a.as_big().is_some() && b.as_big().is_some())) {
+        return None;
+    }
+    Some(Value::bool((a == b) == (op == BinaryOp::StrictEq)))
 }
 
 pub fn js_rem(x: f64, y: f64) -> f64 {

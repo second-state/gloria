@@ -1,27 +1,31 @@
 //! The embedding API: a page that a host loads, pumps, and paints.
 //!
-//! The page owns the engine. The engine owns the heap with the DOM tree. The state that the native functions of the
-//! bindings need (`Core`: the host interfaces, the style sheets, the layout, the timers) is in the host state of the
-//! VM, so that a native function can reach it. Each document gets a new engine.
+//! The page owns the engine of its document (`Page::dom`). The engine owns the heap with the DOM tree.
+//! The state that the native functions of the bindings need is `Core`: the host interfaces, the style sheets, the
+//! layout, the timers, and the console log. The page holds it (`Page::c`). While a script runs, it is in the host
+//! state of the VM, so that a native function can reach it. Each document gets a new engine.
 
 use crate::css::cascade::{Origin, Stylist};
 use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
-use crate::dom::{self, Dom, DomTree, ElementState, NodeId, QuirksMode, ReadyState};
+use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, QuirksMode, ReadyState};
 use crate::geom::{Point, Rect, Size};
 use crate::host::{Clock, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
 use crate::html::{DocumentParser, ParseStep};
+use crate::input::InputState;
 use crate::js;
 use crate::layout::fragment::{self, Fragment};
 use crate::layout::tree::{self, ImageInfo, Resources};
+use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::Url;
 use crate::paint::build::{build, PaintInput};
-use crate::paint::{DisplayList, Image, ImageId};
+use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
 use crate::style::{BgImage, Cursor, PointerEvents, Position};
 use gloria_js::heap::WEC;
 use gloria_js::{Engine, EngineError, Handle, JsResult, Value, Vm};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 /// The size of the viewport in CSS pixels, and the number of device pixels for one CSS pixel.
@@ -32,25 +36,22 @@ pub struct Viewport {
     pub device_pixel_ratio: f32,
 }
 
-/// A function that gives a new engine its host data (see `Hosts::engine`).
-pub type EngineSetup = Box<dyn FnMut(&mut Engine)>;
-
 /// The interfaces that the host implements.
 pub struct Hosts {
     pub text: Box<dyn TextHost>,
     pub network: Box<dyn Network>,
     pub clock: Box<dyn Clock>,
-    /// The page calls this function for each new engine (one for each document). The host gives the engine its locale
-    /// data, its wall clock, and its time zone data here (`Engine::set_locale_data`, `set_clock`, `set_time_zone_data`).
-    pub engine: Option<EngineSetup>,
 }
 
 impl Hosts {
-    /// The interfaces without a setup function for the engine: `Intl` has only the root locale, and the time zone is UTC.
     pub fn new(text: Box<dyn TextHost>, network: Box<dyn Network>, clock: Box<dyn Clock>) -> Hosts {
-        Hosts { text, network, clock, engine: None }
+        Hosts { text, network, clock }
     }
 }
+
+/// A function that gives a new engine its host data: the locale data, the wall clock, and the time zone data
+/// (`Engine::set_locale_data`, `Engine::set_clock`, `Engine::set_time_zone_data`).
+pub type EngineSetup = Box<dyn FnMut(&mut Engine)>;
 
 /// The dialogs of `alert`, `confirm`, and `prompt`. The host shows them. Without a host, `confirm` gives false and
 /// `prompt` gives null.
@@ -70,6 +71,8 @@ pub struct Pump {
     pub next_timer: Option<f64>,
     /// True if a request is not complete.
     pub loading: bool,
+    /// True if `Page::text_input_state` changed in this call. The host shows, moves, or hides its on-screen keyboard.
+    pub text_input_changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,8 +131,14 @@ pub enum InputEvent {
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
-    /// Committed text from the keyboard or the input method.
+    /// Committed text from the keyboard or the input method. A key that makes a character sends this event:
+    /// `KeyDown` with `Key::Character` is only for shortcuts.
     Text(String),
+    /// The text that the input method composes now. It shows in the text control and it is not in the value.
+    /// `cursor` is the byte offset of the caret in the text. The accepted text comes as `Text`.
+    Composition { text: String, cursor: usize },
+    /// The input method ended the composition. The text of the composition goes away.
+    CompositionEnd,
 }
 
 /// One field of the init dictionary of a DOM event.
@@ -206,6 +215,15 @@ impl DomEvent {
             .with("altKey", EventField::Bool(modifiers.alt))
             .with("metaKey", EventField::Bool(modifiers.meta))
     }
+
+    /// An `input` event or a `beforeinput` event of text that the user typed.
+    pub fn input(kind: &str, data: Option<&str>, input_type: &str, cancelable: bool) -> DomEvent {
+        let e = DomEvent::new(kind, true, cancelable).interface("InputEvent").with("composed", EventField::Bool(true)).with("inputType", EventField::Text(input_type.to_string()));
+        match data {
+            Some(d) => e.with("data", EventField::Text(d.to_string())),
+            None => e,
+        }
+    }
 }
 
 /// The level of a line of the console log.
@@ -240,7 +258,8 @@ struct DocSheet {
     slot: usize,
 }
 
-enum Pending {
+pub(crate) enum Pending {
+    /// The document of a navigation. `crate::navigate` keeps its bytes and handles its events.
     Document,
     /// A style sheet for a slot. `media` applies to all its rules. `depth` is the number of `@import` steps.
     Sheet { slot: usize, media: Vec<Rc<MediaList>>, depth: u32 },
@@ -249,10 +268,25 @@ enum Pending {
     Script(usize),
 }
 
-struct Load {
-    what: Pending,
-    url: String,
-    data: Vec<u8>,
+impl Pending {
+    pub(crate) fn kind(&self) -> ResourceKind {
+        match self {
+            Pending::Document => ResourceKind::Document,
+            Pending::Sheet { .. } => ResourceKind::StyleSheet,
+            Pending::Image => ResourceKind::Image,
+            Pending::Script(_) => ResourceKind::Script,
+        }
+    }
+}
+
+pub(crate) struct Load {
+    pub(crate) what: Pending,
+    pub(crate) url: String,
+    pub(crate) data: Vec<u8>,
+    /// The URL of the request that is open now. It differs from `url` after a redirect.
+    pub(crate) fetch_url: String,
+    /// The number of redirects that the page followed for this resource.
+    pub(crate) redirects: u32,
 }
 
 /// The state of the image of one URL.
@@ -277,6 +311,21 @@ pub(crate) struct Timer {
     pub nesting: u32,
 }
 
+/// A thing that a script asked for and that the page does after the current task.
+pub(crate) enum Action {
+    /// The activation behavior of an element that got a `click` event that no listener canceled.
+    Activate(NodeId),
+    /// `form.submit()` (`request` is false) and `form.requestSubmit()`.
+    Submit { form: NodeId, submitter: Option<NodeId>, request: bool },
+    /// `location.href = url`, `location.assign(url)`, and `location.replace(url)`.
+    Navigate { url: String, replace: bool },
+    Reload,
+    /// `history.go(delta)`.
+    Traverse(i32),
+    /// `reportValidity()` of a control that is not valid: the page shows the message.
+    ReportValidity(NodeId, String),
+}
+
 /// The largest number of `@import` steps from a sheet of the document.
 const MAX_IMPORT_DEPTH: u32 = 8;
 
@@ -285,38 +334,65 @@ pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
 
 type Task = Box<dyn FnOnce(&mut Vm) -> JsResult<Value>>;
 
-/// The state of the page without the engine. It is in the host state of the VM (`DomState::page`).
-pub(crate) struct Core {
-    text: Box<dyn TextHost>,
+/// The network of the host. The module loader of the engine has a second handle to it.
+#[derive(Clone)]
+pub(crate) struct SharedNetwork {
     network: Rc<RefCell<Box<dyn Network>>>,
-    /// The network events that a synchronous load of a module read for other requests.
+    /// The events that a synchronous load of a module read for other requests.
     backlog: Rc<RefCell<VecDeque<(RequestId, NetworkEvent)>>>,
-    clock: Box<dyn Clock>,
-    engine_setup: Option<EngineSetup>,
+}
+
+impl SharedNetwork {
+    pub(crate) fn start(&mut self, id: RequestId, request: Request) {
+        self.network.borrow_mut().start(id, request);
+    }
+    pub(crate) fn cancel(&mut self, id: RequestId) {
+        self.backlog.borrow_mut().retain(|(i, _)| *i != id);
+        self.network.borrow_mut().cancel(id);
+    }
+    pub(crate) fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
+        let next = self.backlog.borrow_mut().pop_front();
+        next.or_else(|| self.network.borrow_mut().poll())
+    }
+}
+
+pub(crate) struct CoreHosts {
+    pub(crate) text: Box<dyn TextHost>,
+    pub(crate) network: SharedNetwork,
+    pub(crate) clock: Box<dyn Clock>,
+}
+
+/// The state of the page that the native functions of the bindings use. See the comment of the module.
+pub(crate) struct Core {
+    pub(crate) hosts: CoreHosts,
     pub(crate) dialogs: Option<Box<dyn Dialogs>>,
     pub(crate) viewport: Viewport,
     pub(crate) url: String,
     pub(crate) base_url: String,
-    title: String,
+    pub(crate) title: String,
     ua_sheet: Rc<Stylesheet>,
     quirks: bool,
     slots: Vec<SheetSlot>,
     top_slots: Vec<usize>,
     doc_sheets: Vec<DocSheet>,
-    loads: HashMap<RequestId, Load>,
+    pub(crate) loads: HashMap<RequestId, Load>,
+    /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
+    outbox: Vec<(RequestId, String, ResourceKind)>,
     next_request: Rc<Cell<u32>>,
-    images: Vec<Image>,
+    pub(crate) images: Vec<Image>,
     image_urls: HashMap<String, ImageState>,
-    fragment: Option<Fragment>,
-    list: DisplayList,
-    content: Size,
+    pub(crate) fragment: Option<Fragment>,
+    pub(crate) list: DisplayList,
+    pub(crate) content: Size,
     pub(crate) scroll: Point,
-    style_dirty: bool,
-    layout_dirty: bool,
-    paint_dirty: bool,
-    dirty: bool,
+    pub(crate) style_dirty: bool,
+    pub(crate) layout_dirty: bool,
+    pub(crate) paint_dirty: bool,
+    pub(crate) dirty: bool,
     /// The version of the tree that the style, the layout, and the fragment tree come from.
     seen_version: Option<u64>,
+    seen_tree: Option<u64>,
+    pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     // Scripts.
     pub(crate) log: Vec<LogEntry>,
     pub(crate) timers: Vec<Timer>,
@@ -329,11 +405,12 @@ pub(crate) struct Core {
     /// A script of the parser runs now: `document.write` adds text for the parser.
     pub(crate) parsing: bool,
     pub(crate) written: Vec<String>,
-    /// The elements whose default action of a click waits for the page.
-    pub(crate) activations: Vec<NodeId>,
+    pub(crate) actions: VecDeque<Action>,
     /// The `script` elements that a script put into the document and that the page must load or run.
     pub(crate) dynamic_scripts: Vec<NodeId>,
     pub(crate) task: Option<Task>,
+    /// The number of entries of the session history. The page writes it before each task.
+    pub(crate) history_length: usize,
 }
 
 struct PageResources<'a> {
@@ -350,35 +427,6 @@ impl Resources for PageResources<'_> {
     }
 }
 
-/// Resolves a reference against a base URL (URL Standard). A reference that does not parse stays as it is.
-pub(crate) fn resolve(base: &str, reference: &str) -> String {
-    if let Ok(u) = Url::parse(reference, None) {
-        return u.href();
-    }
-    if let Ok(b) = Url::parse(base, None) {
-        return Url::parse(reference, Some(&b)).map_or_else(|_| reference.to_string(), |u| u.href());
-    }
-    // The base is a path of the file system (a host that reads files gives one). Resolve the path of the reference.
-    let end = reference.find(['?', '#']).unwrap_or(reference.len());
-    let (path, rest) = reference.split_at(end);
-    if path.is_empty() {
-        return format!("{}{rest}", &base[..base.find(if rest.starts_with('?') { ['?', '#'] } else { ['#', '#'] }).unwrap_or(base.len())]);
-    }
-    let base_path = &base[..base.find(['?', '#']).unwrap_or(base.len())];
-    let joined = if path.starts_with('/') { path.to_string() } else { format!("{}{path}", &base_path[..base_path.rfind('/').map_or(0, |i| i + 1)]) };
-    let mut out: Vec<&str> = Vec::new();
-    for segment in joined.split('/') {
-        match segment {
-            "." => {}
-            ".." if out.last().is_some_and(|s| !s.is_empty() && *s != "..") => {
-                out.pop();
-            }
-            s => out.push(s),
-        }
-    }
-    format!("{}{rest}", out.join("/"))
-}
-
 /// The bytes of a `data:` URL.
 fn data_url(url: &str) -> Option<Vec<u8>> {
     if !url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
@@ -389,66 +437,31 @@ fn data_url(url: &str) -> Option<Vec<u8>> {
 }
 
 impl Core {
+    /// The time of `performance.now()`.
     pub(crate) fn now(&self) -> f64 {
-        self.clock.now() - self.time_origin
+        self.hosts.clock.now() - self.time_origin
     }
 
     pub(crate) fn clock_now(&self) -> f64 {
-        self.clock.now()
+        self.hosts.clock.now()
     }
 
-    fn request(&mut self, url: &str, kind: ResourceKind, what: Pending) {
+    pub(crate) fn new_request_id(&mut self) -> RequestId {
         let id = RequestId(self.next_request.get());
         self.next_request.set(id.0 + 1);
-        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new() });
-        self.network.borrow_mut().start(id, Request::get(url, kind));
+        id
+    }
+
+    fn request(&mut self, url: &str, what: Pending) {
+        let id = self.new_request_id();
+        self.outbox.push((id, url.to_string(), what.kind()));
+        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0 });
     }
 
     fn cancel_loads(&mut self) {
+        self.outbox.clear();
         for (id, _) in self.loads.drain() {
-            self.network.borrow_mut().cancel(id);
-        }
-    }
-
-    /// The next load that is complete, and true if it has a body.
-    fn poll(&mut self) -> Option<(Load, bool)> {
-        loop {
-            let next = self.backlog.borrow_mut().pop_front();
-            let (id, event) = match next {
-                Some(e) => e,
-                None => self.network.borrow_mut().poll()?,
-            };
-            match event {
-                NetworkEvent::Response { status, url, .. } => {
-                    if let Some(load) = self.loads.get_mut(&id) {
-                        // The URL after redirects is the base of the resource. Images keep the URL that the page asked for.
-                        if !matches!(load.what, Pending::Image) && !url.is_empty() {
-                            load.url = url;
-                        }
-                        if !(200..300).contains(&status) && status != 0 {
-                            self.network.borrow_mut().cancel(id);
-                            if let Some(load) = self.loads.remove(&id) {
-                                return Some((load, false));
-                            }
-                        }
-                    }
-                }
-                NetworkEvent::Data(bytes) => {
-                    if let Some(load) = self.loads.get_mut(&id) {
-                        load.data.extend_from_slice(&bytes);
-                    }
-                }
-                NetworkEvent::Done => {
-                    if let Some(load) = self.loads.remove(&id) {
-                        return Some((load, true));
-                    }
-                }
-                NetworkEvent::Error(_) => {
-                    if let Some(load) = self.loads.remove(&id) {
-                        return Some((load, false));
-                    }
-                }
-            }
+            self.hosts.network.cancel(id);
         }
     }
 
@@ -466,7 +479,7 @@ impl Core {
             let css = String::from_utf8_lossy(&bytes).into_owned();
             self.install_sheet(slot, &css, "", media, depth);
         } else {
-            self.request(target, ResourceKind::StyleSheet, Pending::Sheet { slot, media, depth });
+            self.request(target, Pending::Sheet { slot, media, depth });
         }
     }
 
@@ -498,11 +511,11 @@ impl Core {
             self.install_image(target, &bytes);
         } else {
             self.image_urls.insert(target.to_string(), ImageState::Loading);
-            self.request(target, ResourceKind::Image, Pending::Image);
+            self.request(target, Pending::Image);
         }
     }
 
-    fn install_image(&mut self, target: &str, bytes: &[u8]) {
+    pub(crate) fn install_image(&mut self, target: &str, bytes: &[u8]) {
         let state = match crate::image::decode(bytes) {
             Some(image) => {
                 let info = ImageInfo { id: ImageId(self.images.len() as u32), width: image.width, height: image.height };
@@ -549,6 +562,7 @@ impl Core {
     fn collect(&mut self, dom: &Dom) {
         let nodes: Vec<NodeId> = dom.descendants(dom.document());
         self.quirks = dom.quirks_mode() == QuirksMode::Quirks;
+        // Without a `base` element the base URL is the URL of the document.
         self.base_url = self.url.clone();
         // The first `base` element with an `href` gives the base URL.
         if let Some(href) = nodes.iter().find(|n| dom.is_html(**n, "base") && dom.has_attr(**n, "href")).and_then(|n| dom.attr(*n, "href")) {
@@ -558,8 +572,10 @@ impl Core {
         let old = std::mem::take(&mut self.doc_sheets);
         self.top_slots.clear();
         let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim).unwrap_or("").to_string();
+        let mut has_title = false;
         for &n in &nodes {
-            if dom.is_html(n, "title") && self.title.is_empty() {
+            if dom.is_html(n, "title") && !has_title {
+                has_title = true;
                 self.title = dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" ");
             } else if dom.is_html(n, "style") || dom.is_html(n, "link") {
                 let media = media_of(n);
@@ -605,6 +621,7 @@ impl Core {
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
         if self.seen_version != Some(dom.version()) {
             self.seen_version = Some(dom.version());
+            self.seen_tree = Some(dom.tree_version());
             self.collect(dom);
             self.style_dirty = true;
         }
@@ -640,7 +657,7 @@ impl Core {
             self.layout_dirty = false;
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls };
             let size = Size::new(self.viewport.width, self.viewport.height);
-            self.fragment = tree::build(dom, &resources).map(|root| crate::layout::layout_document(&root, self.text.as_mut(), size));
+            self.fragment = tree::build(dom, &resources).map(|root| crate::layout::layout_document(&root, self.hosts.text.as_mut(), size));
             if let Some(f) = &self.fragment {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 crate::layout::store_rects(dom, f);
@@ -652,38 +669,6 @@ impl Core {
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.paint_dirty = true;
         }
-    }
-
-    /// Runs the stages that are not current. Returns true if the display list changed.
-    fn update(&mut self, dom: &mut Dom) -> bool {
-        self.update_layout(dom);
-        if !self.paint_dirty {
-            return false;
-        }
-        self.paint_dirty = false;
-        self.list = match &self.fragment {
-            Some(f) => {
-                let base = &self.base_url;
-                let urls = &self.image_urls;
-                let images = &self.images;
-                let background = |u: &str| match urls.get(&resolve(base, u)) {
-                    Some(ImageState::Ready(info)) => Some(*info),
-                    _ => None,
-                };
-                let image_size = |id: ImageId| images.get(id.0 as usize).map(|i| (i.width, i.height));
-                let input = PaintInput {
-                    dom,
-                    background: &background,
-                    image_size: &image_size,
-                    scroll: self.scroll,
-                    viewport: Size::new(self.viewport.width, self.viewport.height),
-                };
-                build(f, &input)
-            }
-            None => DisplayList::default(),
-        };
-        self.dirty = true;
-        true
     }
 
     pub(crate) fn scroll_to(&mut self, x: f32, y: f32) {
@@ -704,9 +689,10 @@ impl Core {
         self.content
     }
 
-    /// True if the fragment tree comes from the current tree. If not, its node handles can be out of date.
-    fn layout_is_current(&self, dom: &Dom) -> bool {
-        self.seen_version == Some(dom.version())
+    /// The fragment tree, if it comes from the current tree. A fragment tree of an older tree can have handles of
+    /// nodes that the GC collected.
+    pub(crate) fn current_fragment(&self, dom: &Dom) -> Option<&Fragment> {
+        self.fragment.as_ref().filter(|_| self.seen_tree == Some(dom.tree_version()))
     }
 
     /// The boxes at a point of the viewport, from the viewport box to the deepest box.
@@ -752,7 +738,7 @@ impl Core {
             false
         }
         let mut out = Vec::new();
-        if let Some(f) = self.fragment.as_ref().filter(|_| self.layout_is_current(dom)) {
+        if let Some(f) = self.current_fragment(dom) {
             if !walk(self, dom, f, Point::default(), x, y, true, &mut out) {
                 out.clear();
             }
@@ -764,9 +750,46 @@ impl Core {
         self.hit_path(dom, x, y).iter().rev().find_map(|h| h.node)
     }
 
-    /// Calls a dialog of the host.
     pub(crate) fn log(&mut self, level: LogLevel, text: String) {
         self.log.push(LogEntry { level, text });
+    }
+}
+
+/// The engine of the document. It is a `Dom` (`Deref`), so the code of the page reads the tree as `self.dom`.
+pub(crate) struct Doc(Option<Box<Engine>>);
+
+impl Doc {
+    pub(crate) fn engine(&mut self) -> &mut Engine {
+        self.0.as_deref_mut().expect("the page has the engine")
+    }
+}
+
+impl Deref for Doc {
+    type Target = Dom;
+    fn deref(&self) -> &Dom {
+        self.0.as_deref().expect("the page has the engine").vm_ref()
+    }
+}
+
+impl DerefMut for Doc {
+    fn deref_mut(&mut self) -> &mut Dom {
+        self.engine().vm()
+    }
+}
+
+/// A value that the page holds, and that it lends to the VM while a script runs.
+pub(crate) struct Lent<T>(Option<Box<T>>);
+
+impl<T> Deref for Lent<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_deref().expect("the page holds its state")
+    }
+}
+
+impl<T> DerefMut for Lent<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_deref_mut().expect("the page holds its state")
     }
 }
 
@@ -809,10 +832,12 @@ enum Phase {
 }
 
 pub struct Page {
-    /// The engine. It is `None` only while the HTML parser holds it during a step.
-    engine: Option<Box<Engine>>,
+    /// The engine with the document.
+    pub(crate) dom: Doc,
+    pub(crate) c: Lent<Core>,
     /// The function that runs a closure of Rust as a native function (see `task`).
     trampoline: Handle,
+    engine_setup: Option<EngineSetup>,
     step_budget: u64,
     parser: Option<DocumentParser>,
     phase: Phase,
@@ -820,19 +845,24 @@ pub struct Page {
     /// The script that the parser waits for.
     waiting: Option<usize>,
     deferred: VecDeque<usize>,
-    /// The element that was under the pointer when the primary button went down.
-    pressed: bool,
+    /// More than zero while the page handles an input event or runs a task. A navigation that replaces the
+    /// document at once (`about:`, `data:`, `javascript:`) waits until the count is zero.
+    busy: u32,
+    later: Vec<(NavRequest, NavKind)>,
+    /// The state of user interaction: the caret, the selection drag, the list of a `select` (see `crate::input`).
+    pub(crate) input: InputState,
+    /// The session history, the cookies, and the navigation that waits for its response (see `crate::navigate`).
+    pub(crate) nav: NavState,
+    /// The events for the host that `take_events` returns.
+    pub(crate) events: Vec<PageEvent>,
 }
 
 impl Page {
     pub fn new(hosts: Hosts, viewport: Viewport) -> Page {
         let time_origin = hosts.clock.now();
+        let network = SharedNetwork { network: Rc::new(RefCell::new(hosts.network)), backlog: Rc::new(RefCell::new(VecDeque::new())) };
         let core = Core {
-            text: hosts.text,
-            network: Rc::new(RefCell::new(hosts.network)),
-            backlog: Rc::new(RefCell::new(VecDeque::new())),
-            clock: hosts.clock,
-            engine_setup: hosts.engine,
+            hosts: CoreHosts { text: hosts.text, network, clock: hosts.clock },
             dialogs: None,
             viewport,
             url: String::new(),
@@ -844,6 +874,7 @@ impl Page {
             top_slots: Vec::new(),
             doc_sheets: Vec::new(),
             loads: HashMap::new(),
+            outbox: Vec::new(),
             next_request: Rc::new(Cell::new(1)),
             images: Vec::new(),
             image_urls: HashMap::new(),
@@ -856,6 +887,8 @@ impl Page {
             paint_dirty: false,
             dirty: false,
             seen_version: None,
+            seen_tree: None,
+            control_items: HashMap::new(),
             log: Vec::new(),
             timers: Vec::new(),
             next_timer_id: 1,
@@ -864,83 +897,112 @@ impl Page {
             time_origin,
             parsing: false,
             written: Vec::new(),
-            activations: Vec::new(),
+            actions: VecDeque::new(),
             dynamic_scripts: Vec::new(),
             task: None,
+            history_length: 0,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
-        let (engine, trampoline) = new_engine(Box::new(core), step_budget);
+        let mut engine_setup = None;
+        let (engine, trampoline) = new_engine(&core, &mut engine_setup, step_budget);
         Page {
-            engine: Some(engine),
+            dom: Doc(Some(engine)),
+            c: Lent(Some(Box::new(core))),
             trampoline,
+            engine_setup,
             step_budget,
             parser: None,
             phase: Phase::Complete,
             scripts: Vec::new(),
             waiting: None,
             deferred: VecDeque::new(),
-            pressed: false,
+            busy: 0,
+            later: Vec::new(),
+            input: InputState::new(),
+            nav: NavState::new(),
+            events: Vec::new(),
         }
     }
 
-    fn engine(&self) -> &Engine {
-        self.engine.as_deref().expect("the page has the engine")
-    }
-
-    fn engine_mut(&mut self) -> &mut Engine {
-        self.engine.as_deref_mut().expect("the page has the engine")
-    }
-
-    fn core(&self) -> &Core {
-        dom::state(self.engine().vm_ref()).page.as_deref().expect("the VM has the state of the page")
-    }
-
-    fn core_mut(&mut self) -> &mut Core {
-        dom::state_mut(self.engine_mut().vm()).page.as_deref_mut().expect("the VM has the state of the page")
-    }
-
-    /// Runs a function with the VM and the state of the page. The function must not run a script.
-    fn with_core<T>(&mut self, f: impl FnOnce(&mut Vm, &mut Core) -> T) -> T {
-        js::with_core(self.engine_mut().vm(), f).expect("the VM has the state of the page")
+    /// Sets the function that gives each engine its host data. The page makes one engine for each document.
+    /// The function runs now for the current engine, and for each engine that the page makes later.
+    pub fn set_engine_setup(&mut self, mut setup: EngineSetup) {
+        setup(self.dom.engine());
+        self.engine_setup = Some(setup);
     }
 
     /// Sets the dialogs of `alert`, `confirm`, and `prompt`.
     pub fn set_dialogs(&mut self, dialogs: Box<dyn Dialogs>) {
-        self.core_mut().dialogs = Some(dialogs);
+        self.c.dialogs = Some(dialogs);
     }
 
     /// Sets the number of interpreter steps that one task can use (one script, one callback of a timer, one event).
     /// A task that uses more steps stops, and the console log gets an error. 0 means no limit.
     pub fn set_step_budget(&mut self, steps: u64) {
         self.step_budget = steps;
-        self.engine_mut().set_step_limit(steps);
+        self.dom.engine().set_step_limit(steps);
     }
 
     /// Takes the lines of the console log.
     pub fn take_log(&mut self) -> Vec<LogEntry> {
-        std::mem::take(&mut self.core_mut().log)
+        std::mem::take(&mut self.c.log)
     }
 
     // ---- Tasks ----
 
+    /// The nodes that the page holds outside of the heap. The GC must keep them while a script runs.
+    fn held_nodes(&self) -> Vec<NodeId> {
+        let mut held: Vec<NodeId> = self.scripts.iter().filter(|s| !matches!(s.state, ScriptState::Done)).map(|s| s.node).collect();
+        held.extend(self.input.nodes());
+        held.extend(self.nav.target);
+        for action in &self.c.actions {
+            match action {
+                Action::Activate(n) | Action::ReportValidity(n, _) => held.push(*n),
+                Action::Submit { form, submitter, .. } => {
+                    held.push(*form);
+                    held.extend(*submitter);
+                }
+                Action::Navigate { .. } | Action::Reload | Action::Traverse(_) => {}
+            }
+        }
+        held.extend(self.c.dynamic_scripts.iter().copied());
+        held
+    }
+
+    fn lend(&mut self) {
+        let held = self.held_nodes();
+        self.dom.document_data_mut().pinned.extend(held);
+        self.c.history_length = self.nav.entries.len();
+        let core = self.c.0.take().expect("the page holds its state: a task does not start in a task");
+        dom::state_mut(&mut self.dom).page = Some(core);
+    }
+
+    fn take_back(&mut self) {
+        self.c.0 = dom::state_mut(&mut self.dom).page.take();
+    }
+
     /// Runs Rust code that uses JavaScript values as one task: the code runs as a native function, so the GC keeps
-    /// the values that it holds. After the task, the microtasks run.
+    /// the values that it holds. The microtasks run at the end of the task.
     /// Returns the result of the function, or `None` if the task stopped with an error.
-    fn task<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static) -> Option<T> {
+    pub(crate) fn task<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static) -> Option<T> {
         let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
         let slot = out.clone();
-        self.core_mut().task = Some(Box::new(move |vm| {
-            *slot.borrow_mut() = Some(f(vm)?);
+        self.c.task = Some(Box::new(move |vm| {
+            let v = f(vm)?;
+            *slot.borrow_mut() = Some(v);
+            gloria_js::builtins::promise::run_jobs(vm)?;
             Ok(Value::UNDEFINED)
         }));
+        self.busy += 1;
+        self.lend();
         let handle = self.trampoline;
-        let engine = self.engine_mut();
+        let engine = self.dom.engine();
         let trampoline = engine.value(handle);
         let result = engine.call(trampoline, Value::UNDEFINED, &[]);
+        self.take_back();
         self.task_error(result.err());
-        let jobs = self.engine_mut().run_jobs();
-        self.task_error(jobs.err());
         self.after_task();
+        self.busy -= 1;
         let r = out.borrow_mut().take();
         r
     }
@@ -951,28 +1013,91 @@ impl Page {
             Some(EngineError::StepLimit) => "A script used more steps than the budget of a task. The page stopped it.".to_string(),
             Some(e) => e.to_string(),
         };
-        self.core_mut().log(LogLevel::Error, text);
+        self.c.log(LogLevel::Error, text);
     }
 
-    /// The work after each task: the scripts that a script put into the document, and the default actions.
+    /// The work after each task: the requests, the focus, the scripts that a script put into the document, and the
+    /// things that the script asked the page to do.
     fn after_task(&mut self) {
-        let dynamic = std::mem::take(&mut self.core_mut().dynamic_scripts);
-        for node in dynamic {
-            self.start_script(node, false);
+        // A script can remove a node that the page holds. The page forgets it before the GC can collect it.
+        self.forget_removed_nodes();
+        self.dom.document_data_mut().pinned.clear();
+        self.sync_focus();
+        self.flush_requests();
+        while let Some(node) = self.c.dynamic_scripts.pop() {
+            if self.dom.is_connected(node) {
+                self.start_script(node, false);
+            }
         }
-        let activations = std::mem::take(&mut self.core_mut().activations);
-        for node in activations {
-            // ==== default action ====
-            // The element got a click that no listener canceled. The default actions of a click (the navigation of a
-            // link, the submission of a form, the click of a label) start here. The node is pinned: it is valid.
-            self.default_action(node);
+        while let Some(action) = self.c.actions.pop_front() {
+            match action {
+                // ==== default action ====
+                // The element got a `click` event that no listener canceled: its activation behavior runs.
+                Action::Activate(n) => self.activate(n),
+                Action::Submit { form, submitter, request: true } => self.submit_form(form, submitter),
+                Action::Submit { form, submitter, request: false } => self.submit_now(form, submitter),
+                Action::Navigate { url, replace } => {
+                    let url = resolve(&self.c.base_url, &url);
+                    self.navigate_with(NavRequest::get(&url), if replace { NavKind::Reload } else { NavKind::New });
+                }
+                Action::Reload => self.reload(),
+                Action::Traverse(delta) => self.traverse_by(delta),
+                Action::ReportValidity(node, message) => self.show_validation(node, message),
+            }
         }
-        let dom = self.engine_mut().vm();
-        dom.document_data_mut().pinned.clear();
     }
 
-    /// The default action of a click on an element. Check boxes and radio buttons change in the dispatch itself.
-    fn default_action(&mut self, _node: NodeId) {}
+    fn forget_removed_nodes(&mut self) {
+        let dom: &Dom = &self.dom;
+        let gone = |n: &NodeId| !dom.is_connected(*n);
+        let (focus, hover, active) = {
+            let d = dom.document_data();
+            (d.focus.filter(gone), d.hover.filter(gone), d.active.filter(gone))
+        };
+        self.input.forget(&gone);
+        if self.nav.target.as_ref().is_some_and(gone) {
+            self.nav.target = None;
+        }
+        self.c.actions.retain(|a| match a {
+            Action::Activate(n) | Action::ReportValidity(n, _) => !gone(n),
+            Action::Submit { form, .. } => !gone(form),
+            _ => true,
+        });
+        for a in self.c.actions.iter_mut() {
+            if let Action::Submit { submitter, .. } = a {
+                *submitter = submitter.filter(|s| !gone(s));
+            }
+        }
+        self.c.dynamic_scripts.retain(|n| !gone(n));
+        if focus.is_some() || hover.is_some() || active.is_some() {
+            // The focus fixup of the HTML Standard: the document has no focused element. No event fires.
+            for (n, state) in [(focus, ElementState::FOCUS), (focus, ElementState::FOCUS_VISIBLE), (hover, ElementState::HOVER), (active, ElementState::ACTIVE)] {
+                if let Some(n) = n {
+                    self.dom.set_state(n, state, false);
+                }
+            }
+            let d = self.dom.document_data_mut();
+            if focus.is_some() {
+                d.focus = None;
+            }
+            if hover.is_some() {
+                d.hover = None;
+            }
+            if active.is_some() {
+                d.active = None;
+            }
+        }
+    }
+
+    /// Gives the network the requests that the document asked for.
+    fn flush_requests(&mut self) {
+        for (id, url, kind) in std::mem::take(&mut self.c.outbox) {
+            if self.c.loads.contains_key(&id) {
+                let request = self.subresource_request(&url, kind);
+                self.c.hosts.network.start(id, request);
+            }
+        }
+    }
 
     /// Runs a script of the host as one task. The result is the completion value as text, or the error.
     pub fn eval(&mut self, source: &str) -> Result<String, String> {
@@ -992,13 +1117,14 @@ impl Page {
 
     /// Collects the heap now. A host does not need this function. The tests of the GC use it.
     pub fn gc(&mut self) -> usize {
-        self.engine_mut().gc()
+        self.dom.engine().gc()
     }
 
     /// Dispatches a DOM event at a node of the document. Returns true if no listener canceled the event.
     ///
     /// All events of the page go through this function. The default action of the event belongs to the caller:
-    /// it runs the default action when the result is true.
+    /// it runs the default action when the result is true. The activation behavior of a `click` is an exception:
+    /// the page runs it after the event (see `after_task`).
     pub fn dispatch_event(&mut self, target: NodeId, event: DomEvent) -> bool {
         self.dispatch_at(Some(target), event)
     }
@@ -1010,7 +1136,7 @@ impl Page {
 
     fn dispatch_at(&mut self, target: Option<NodeId>, event: DomEvent) -> bool {
         if let Some(n) = target {
-            self.engine_mut().vm().document_data_mut().pinned.push(n);
+            self.dom.document_data_mut().pinned.push(n);
         }
         self.task(move |vm| {
             let target = target.map_or(Value::obj(vm.realm.global), NodeId::value);
@@ -1029,21 +1155,64 @@ impl Page {
         .unwrap_or(true)
     }
 
+    /// Dispatches a `click` event at an element, as a key or a label does. The activation behavior runs after it.
+    pub(crate) fn click_element(&mut self, node: NodeId) {
+        self.dispatch_event(node, DomEvent::pointer("PointerEvent", "click", 0.0, 0.0, PointerButton::Primary, false));
+    }
+
+    /// Dispatches the `input` event and the `change` event of a control that the user changed in one step.
+    pub(crate) fn fire_input_change(&mut self, node: NodeId) {
+        self.dispatch_event(node, DomEvent::new("input", true, false));
+        if self.dom.is_connected(node) {
+            self.dispatch_event(node, DomEvent::new("change", true, false));
+        }
+    }
+
     // ---- Loading ----
 
     /// Starts the request for a document. The page changes when the response is complete.
+    /// The page keeps its document and its other requests until then.
     pub fn navigate(&mut self, url: &str) {
-        self.core_mut().cancel_loads();
-        self.core_mut().request(url, ResourceKind::Document, Pending::Document);
+        self.start_navigation(NavRequest::get(url));
     }
 
     /// Parses a document now. The parser stops at a script that must load. The style sheets, the images, and the
-    /// scripts load in `pump`.
+    /// scripts load in `pump`. The document becomes a new entry of the session history.
     pub fn load_html(&mut self, html: &str, base_url: &str) {
-        // The new document gets a new engine. The state of the page moves to it.
-        let mut core = dom::state_mut(self.engine_mut().vm()).page.take().expect("the VM has the state of the page");
+        self.commit(html, base_url, NavKind::New, 200);
+    }
+
+    /// True if the page must keep a navigation for later (see `Page::busy`). Then the page keeps it.
+    pub(crate) fn defer_navigation(&mut self, request: &NavRequest, kind: NavKind) -> bool {
+        if self.busy == 0 {
+            return false;
+        }
+        self.later.push((request.clone(), kind));
+        true
+    }
+
+    fn run_later(&mut self) {
+        if self.busy == 0 {
+            for (request, kind) in std::mem::take(&mut self.later) {
+                self.navigate_with(request, kind);
+            }
+        }
+    }
+
+    /// Runs the script of a `javascript:` URL in the document.
+    pub(crate) fn run_javascript_url(&mut self, url: &str) {
+        let code = url.get("javascript:".len()..).unwrap_or("");
+        let code = crate::net::url::percent_decode_to_string(code);
+        if let Err(message) = self.eval(&code) {
+            self.c.log(LogLevel::Error, format!("Uncaught {message}"));
+        }
+    }
+
+    /// Replaces the document of the page. `crate::navigate` calls this function and then changes the session history.
+    /// The old document goes away with its engine: its timers, its listeners, and its global object.
+    pub(crate) fn install_document(&mut self, html: &str, base_url: &str) {
+        let core = &mut *self.c;
         core.cancel_loads();
-        core.backlog.borrow_mut().clear();
         core.url = base_url.to_string();
         core.base_url = base_url.to_string();
         core.title.clear();
@@ -1055,30 +1224,40 @@ impl Page {
         core.scroll = Point::default();
         core.fragment = None;
         core.seen_version = None;
+        core.seen_tree = None;
+        core.control_items.clear();
         core.timers.clear();
         core.frame_requested = false;
         core.written.clear();
-        core.activations.clear();
+        core.actions.clear();
         core.dynamic_scripts.clear();
-        core.time_origin = core.clock.now();
-        let (engine, trampoline) = new_engine(core, self.step_budget);
-        self.engine = Some(engine);
-        self.trampoline = trampoline;
+        core.time_origin = core.hosts.clock.now();
         self.scripts.clear();
         self.deferred.clear();
         self.waiting = None;
-        self.pressed = false;
+        self.later.clear();
+        // The state of the interaction has nodes of the old document.
+        self.input.reset();
+        self.nav.target = None;
 
-        let mut parser = DocumentParser::new(self.engine());
+        let (engine, trampoline) = new_engine(&self.c, &mut self.engine_setup, self.step_budget);
+        self.dom = Doc(Some(engine));
+        self.trampoline = trampoline;
+        let mut parser = DocumentParser::new(self.dom.engine());
         parser.push(html);
         self.parser = Some(parser);
         self.phase = Phase::Parsing;
         self.advance();
+        // The title and the style sheets of the part of the document that is parsed.
+        self.c.update_layout(&mut self.dom);
+        self.c.style_dirty = true;
+        self.flush_requests();
     }
 
-    /// True if the element is a script that the page runs: a classic script or a module. The result is `Some(true)` for a module.
+    /// The kind of a script element: `Some(true)` for a module, `Some(false)` for a classic script, and `None` for
+    /// an element that the page does not run.
     fn script_kind(&self, node: NodeId) -> Option<bool> {
-        let dom = self.engine().vm_ref();
+        let dom: &Dom = &self.dom;
         let ty = dom.attr(node, "type").map(|t| t.trim().to_ascii_lowercase());
         match ty.as_deref() {
             Some("module") => Some(true),
@@ -1091,14 +1270,12 @@ impl Page {
     /// Starts a script element: it runs now, or the page asks for its file. `parser` says that the HTML parser made
     /// the element. Returns the index of a script that the parser must wait for.
     fn start_script(&mut self, node: NodeId, parser: bool) -> Option<usize> {
-        let dom = self.engine_mut().vm();
-        if dom.kind(node) != dom::NodeKind::Element || (parser && js::node::slot(dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE) {
+        if self.dom.kind(node) != NodeKind::Element || js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE {
             return None;
         }
         let module = self.script_kind(node)?;
-        let dom = self.engine_mut().vm();
-        js::node::set_slot(dom, node.value(), js::node::SLOT_STARTED, Value::TRUE);
-        dom.document_data_mut().parser_nodes.push(node);
+        js::node::set_slot(&mut self.dom, node.value(), js::node::SLOT_STARTED, Value::TRUE);
+        let dom: &Dom = &self.dom;
         let src = dom.attr(node, "src").map(str::to_string);
         let (defer, is_async) = (dom.has_attr(node, "defer"), dom.has_attr(node, "async"));
         let mode = match (&src, parser) {
@@ -1112,17 +1289,18 @@ impl Page {
         let index = self.scripts.len();
         match src {
             None => {
-                let text = self.engine().vm_ref().text_content(node);
-                let url = self.core().url.clone();
+                let text = self.dom.text_content(node);
+                let url = self.c.url.clone();
                 self.scripts.push(Script { node, module, mode, url, state: ScriptState::Ready(text) });
             }
             Some(src) => {
-                let url = resolve(&self.core().base_url, &src);
+                let url = resolve(&self.c.base_url, &src);
                 let state = match data_url(&url) {
                     Some(bytes) => ScriptState::Ready(String::from_utf8_lossy(&bytes).into_owned()),
                     None if src.is_empty() => ScriptState::Failed,
                     None => {
-                        self.core_mut().request(&url, ResourceKind::Script, Pending::Script(index));
+                        self.c.request(&url, Pending::Script(index));
+                        self.flush_requests();
                         ScriptState::Loading
                     }
                 };
@@ -1140,15 +1318,11 @@ impl Page {
                 None
             }
             ScriptMode::Async => {
-                self.run_script_if_ready(index);
+                if !matches!(self.scripts[index].state, ScriptState::Loading) {
+                    self.run_script(index, false);
+                }
                 None
             }
-        }
-    }
-
-    fn run_script_if_ready(&mut self, index: usize) {
-        if !matches!(self.scripts[index].state, ScriptState::Loading) {
-            self.run_script(index, false);
         }
     }
 
@@ -1157,24 +1331,29 @@ impl Page {
         let script = &mut self.scripts[index];
         let (node, module, url) = (script.node, script.module, script.url.clone());
         let state = std::mem::replace(&mut script.state, ScriptState::Done);
-        let external = self.engine().vm_ref().has_attr(node, "src");
+        let external = self.dom.has_attr(node, "src");
         let text = match state {
             ScriptState::Ready(text) => text,
             ScriptState::Failed => {
-                self.core_mut().log(LogLevel::Error, format!("The script {url} did not load."));
+                self.c.log(LogLevel::Error, format!("The script {url} did not load."));
                 self.dispatch_event(node, DomEvent::new("error", false, false));
                 return;
             }
             ScriptState::Loading | ScriptState::Done => return,
         };
-        self.engine_mut().set_script_name(&url);
-        self.engine_mut().vm().document_data_mut().current_script = if module { None } else { Some(node) };
-        self.core_mut().parsing = parser;
+        self.dom.engine().set_script_name(&url);
+        self.dom.document_data_mut().current_script = if module { None } else { Some(node) };
+        self.dom.document_data_mut().pinned.push(node);
+        self.c.parsing = parser;
         if module {
             // A module runs at the top level of the engine. The engine runs the jobs of the module.
-            let result = self.engine_mut().eval_module(&text, &url);
+            self.busy += 1;
+            self.lend();
+            let result = self.dom.engine().eval_module(&text, &url);
+            self.take_back();
             self.task_error(result.err());
             self.after_task();
+            self.busy -= 1;
         } else {
             self.task(move |vm| {
                 if let Err(e) = vm.eval_source(&text, false) {
@@ -1183,14 +1362,14 @@ impl Page {
                 Ok(())
             });
         }
-        self.core_mut().parsing = false;
-        self.engine_mut().vm().document_data_mut().current_script = None;
+        self.c.parsing = false;
+        self.dom.document_data_mut().current_script = None;
         // The text of `document.write` goes to the place where the parser reads next.
-        let written = std::mem::take(&mut self.core_mut().written).concat();
+        let written = std::mem::take(&mut self.c.written).concat();
         if let Some(p) = &mut self.parser {
             p.push_front(&written);
         }
-        if external {
+        if external && self.dom.is_connected(node) {
             self.dispatch_event(node, DomEvent::new("load", false, false));
         }
     }
@@ -1207,22 +1386,24 @@ impl Page {
             }
             match self.phase {
                 Phase::Parsing => {
-                    let mut parser = self.parser.take().expect("the document has a parser");
-                    let engine = self.engine.take().expect("the page has the engine");
+                    let Some(mut parser) = self.parser.take() else {
+                        self.phase = Phase::Complete;
+                        continue;
+                    };
+                    let engine = self.dom.0.take().expect("the page has the engine");
                     let (engine, step) = parser.step(engine);
-                    self.engine = Some(engine);
                     match step {
                         ParseStep::Script(node) => {
+                            self.dom.0 = Some(engine);
                             self.parser = Some(parser);
                             self.waiting = self.start_script(node, true);
                         }
                         ParseStep::Input => {
-                            let engine = self.engine.take().expect("the page has the engine");
-                            self.engine = Some(parser.end(engine));
-                            let dom = self.engine_mut().vm();
-                            dom.document_data_mut().ready_state = ReadyState::Interactive;
+                            self.dom.0 = Some(parser.end(engine));
+                            self.dom.document_data_mut().ready_state = ReadyState::Interactive;
                             self.phase = Phase::Deferred;
-                            self.dispatch_event(self.engine().vm_ref().document(), DomEvent::new("readystatechange", false, false));
+                            let document = self.dom.document();
+                            self.dispatch_event(document, DomEvent::new("readystatechange", false, false));
                         }
                     }
                 }
@@ -1235,21 +1416,21 @@ impl Page {
                     None => {
                         self.phase = Phase::Settling;
                         // The parser holds no nodes any more.
-                        self.engine_mut().vm().document_data_mut().parser_nodes.clear();
-                        let document = self.engine().vm_ref().document();
+                        self.dom.document_data_mut().parser_nodes.clear();
+                        let document = self.dom.document();
                         self.dispatch_event(document, DomEvent::new("DOMContentLoaded", true, false));
                     }
                 },
                 Phase::Settling => {
                     // The style can name more resources (a background image): compute it before the test.
-                    self.with_core(|vm, core| core.update_layout(vm));
-                    if self.is_loading() {
+                    self.c.update_layout(&mut self.dom);
+                    self.flush_requests();
+                    if !self.c.loads.is_empty() {
                         return;
                     }
                     self.phase = Phase::Complete;
-                    let dom = self.engine_mut().vm();
-                    dom.document_data_mut().ready_state = ReadyState::Complete;
-                    let document = dom.document();
+                    self.dom.document_data_mut().ready_state = ReadyState::Complete;
+                    let document = self.dom.document();
                     self.dispatch_event(document, DomEvent::new("readystatechange", false, false));
                     self.dispatch_window_event(DomEvent::new("load", false, false));
                     self.dispatch_window_event(DomEvent::new("pageshow", false, false));
@@ -1261,12 +1442,8 @@ impl Page {
 
     fn finish(&mut self, load: Load, ok: bool) {
         match load.what {
-            Pending::Document => {
-                if ok {
-                    let html = String::from_utf8_lossy(&load.data).into_owned();
-                    self.load_html(&html, &load.url);
-                }
-            }
+            // `crate::navigate` handles the events of a document request.
+            Pending::Document => {}
             Pending::Script(index) => {
                 let Some(script) = self.scripts.get_mut(index) else { return };
                 script.url = load.url;
@@ -1275,41 +1452,86 @@ impl Page {
                     self.run_script(index, false);
                 }
             }
-            Pending::Sheet { .. } | Pending::Image => self.core_mut().finish(load, ok),
+            Pending::Sheet { .. } | Pending::Image => self.c.finish(load, ok),
         }
     }
 
     /// Handles the network events that are ready, runs the timers that are due and the animation frame callbacks,
     /// then updates style, layout, and the display list one time.
     pub fn pump(&mut self) -> Pump {
-        while let Some((load, ok)) = self.core_mut().poll() {
-            self.finish(load, ok);
+        self.run_later();
+        self.flush_requests();
+        while let Some((id, event)) = self.c.hosts.network.poll() {
+            // Navigation sees each event first: it keeps the events of a document request, stores cookies, and
+            // follows the redirects of sub-resources.
+            let Some(event) = self.network_event(id, event) else { continue };
+            match event {
+                NetworkEvent::Response { status, url, .. } => {
+                    if let Some(load) = self.c.loads.get_mut(&id) {
+                        // The URL after redirects is the base of the resource. Images keep the URL that the page asked for.
+                        if !matches!(load.what, Pending::Image) && !url.is_empty() {
+                            load.url = url;
+                        }
+                        if !(200..300).contains(&status) && status != 0 {
+                            self.c.hosts.network.cancel(id);
+                            if let Some(load) = self.c.loads.remove(&id) {
+                                self.finish(load, false);
+                            }
+                        }
+                    }
+                }
+                NetworkEvent::Data(bytes) => {
+                    if let Some(load) = self.c.loads.get_mut(&id) {
+                        load.data.extend_from_slice(&bytes);
+                    }
+                }
+                NetworkEvent::Done => {
+                    if let Some(load) = self.c.loads.remove(&id) {
+                        self.finish(load, true);
+                    }
+                }
+                NetworkEvent::Error(_) => {
+                    if let Some(load) = self.c.loads.remove(&id) {
+                        self.finish(load, false);
+                    }
+                }
+            }
+            self.flush_requests();
         }
         self.advance();
         self.run_timers();
-        if std::mem::take(&mut self.core_mut().frame_requested) {
+        // The animation frame callbacks run before style and layout.
+        if std::mem::take(&mut self.c.frame_requested) {
             self.task(|vm| {
                 let now = Value::num(js::core(vm).map_or(0.0, |c| c.now()));
                 js::hook(vm, "runFrame", &[now])?;
                 Ok(())
             });
         }
-        let needs_paint = self.with_core(|vm, core| core.update(vm));
-        // A load can end in the update (an image of a `data:` URL): the load event can be due now.
+        self.run_later();
+        self.nav_before_update();
+        self.input_before_update();
+        let mut needs_paint = self.update();
+        // These steps need the layout. They can move the focus and scroll the page: then the stages run again.
+        self.input_after_update();
+        // A load can end in the update (an image of a `data:` URL): the `load` event can be due now.
         self.advance();
-        let core = self.core();
-        let next_timer = if core.frame_requested { Some(core.clock_now()) } else { core.timers.iter().map(|t| t.due).reduce(f64::min) };
-        Pump { needs_paint, next_timer, loading: self.is_loading() }
+        self.nav_after_update();
+        needs_paint |= self.update();
+        let text_input_changed = self.update_text_input();
+        let script_timer = if self.c.frame_requested { Some(self.c.clock_now()) } else { self.c.timers.iter().map(|t| t.due).reduce(f64::min) };
+        let next_timer = [self.input_next_timer(), self.nav_next_timer(), script_timer].into_iter().flatten().reduce(f64::min);
+        Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
     /// Runs the timers that are due at the start of the call, in the order of their times.
     fn run_timers(&mut self) {
-        let now = self.core().clock_now();
-        let mut due: Vec<(f64, u32)> = self.core().timers.iter().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
+        let now = self.c.clock_now();
+        let mut due: Vec<(f64, u32)> = self.c.timers.iter().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
         due.sort_by(|a, b| a.partial_cmp(b).expect("a time is a number"));
         for (_, id) in due {
             // An earlier callback can clear this timer.
-            let core = self.core_mut();
+            let core = &mut *self.c;
             let Some(at) = core.timers.iter().position(|t| t.id == id) else { continue };
             let nesting = core.timers[at].nesting;
             match core.timers[at].repeat {
@@ -1330,40 +1552,88 @@ impl Page {
                 js::hook(vm, "runTimer", &[Value::num(id as f64)])?;
                 Ok(())
             });
-            self.core_mut().timer_nesting = 0;
+            self.c.timer_nesting = 0;
         }
     }
 
-    /// True if a request is not complete or the parser waits for a script.
+    /// True if a request is not complete.
     pub fn is_loading(&self) -> bool {
-        !self.core().loads.is_empty() || self.waiting.is_some()
+        !self.c.loads.is_empty()
+    }
+
+    /// Runs the stages that are not current. Returns true if the display list changed.
+    fn update(&mut self) -> bool {
+        let old_title = self.c.title.clone();
+        self.c.update_layout(&mut self.dom);
+        self.flush_requests();
+        if old_title != self.c.title {
+            self.events.push(PageEvent::TitleChanged { title: self.c.title.clone() });
+        }
+        if !self.c.paint_dirty {
+            return false;
+        }
+        self.c.paint_dirty = false;
+        self.c.control_items = self.paint_controls();
+        let core = &mut *self.c;
+        core.list = match &core.fragment {
+            Some(f) => {
+                let base = &core.base_url;
+                let urls = &core.image_urls;
+                let images = &core.images;
+                let background = |u: &str| match urls.get(&resolve(base, u)) {
+                    Some(ImageState::Ready(info)) => Some(*info),
+                    _ => None,
+                };
+                let image_size = |id: ImageId| images.get(id.0 as usize).map(|i| (i.width, i.height));
+                let input = PaintInput {
+                    dom: &self.dom,
+                    background: &background,
+                    image_size: &image_size,
+                    scroll: core.scroll,
+                    viewport: Size::new(core.viewport.width, core.viewport.height),
+                    controls: &core.control_items,
+                };
+                build(f, &input)
+            }
+            None => DisplayList::default(),
+        };
+        // The list of a `select` and the validation message are above the document.
+        let mut overlay = Vec::new();
+        self.paint_overlay(&mut overlay);
+        self.c.list.items.extend(overlay);
+        self.c.dirty = true;
+        true
+    }
+
+    /// Makes the style and the layout current now. The hit test needs the layout of the current tree.
+    pub(crate) fn update_layout(&mut self) {
+        self.c.update_layout(&mut self.dom);
+        self.flush_requests();
     }
 
     /// The display list of the last `pump`. Its coordinates are CSS pixels in the viewport.
     pub fn display_list(&self) -> &DisplayList {
-        &self.core().list
+        &self.c.list
     }
 
     /// The region of the viewport that changed since the last call. It is the full viewport after each change.
     pub fn take_dirty(&mut self) -> Option<Rect> {
-        let core = self.core_mut();
-        if std::mem::take(&mut core.dirty) {
-            Some(Rect::new(0.0, 0.0, core.viewport.width, core.viewport.height))
+        if std::mem::take(&mut self.c.dirty) {
+            Some(Rect::new(0.0, 0.0, self.c.viewport.width, self.c.viewport.height))
         } else {
             None
         }
     }
 
     pub fn image(&self, id: ImageId) -> Option<&Image> {
-        self.core().images.get(id.0 as usize)
+        self.c.images.get(id.0 as usize)
     }
 
     pub fn set_viewport(&mut self, viewport: Viewport) {
-        let core = self.core_mut();
-        if viewport != core.viewport {
-            core.viewport = viewport;
+        if viewport != self.c.viewport {
+            self.c.viewport = viewport;
             // Media queries and viewport units read the viewport.
-            core.style_dirty = true;
+            self.c.style_dirty = true;
             if self.phase == Phase::Complete {
                 self.dispatch_window_event(DomEvent::new("resize", false, false));
             }
@@ -1371,60 +1641,59 @@ impl Page {
     }
 
     pub fn viewport(&self) -> Viewport {
-        self.core().viewport
+        self.c.viewport
     }
 
     pub fn scroll_offset(&self) -> Point {
-        self.core().scroll
+        self.c.scroll
     }
 
     pub fn scroll_to(&mut self, x: f32, y: f32) {
-        let before = self.core().scroll;
-        self.core_mut().scroll_to(x, y);
-        if self.core().scroll != before {
-            let document = self.engine().vm_ref().document();
+        let before = self.c.scroll;
+        self.c.scroll_to(x, y);
+        if self.c.scroll != before {
+            let document = self.dom.document();
             self.dispatch_event(document, DomEvent::new("scroll", true, false));
         }
     }
 
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
-        let s = self.core().scroll;
-        self.scroll_to(s.x + dx, s.y + dy);
+        self.scroll_to(self.c.scroll.x + dx, self.c.scroll.y + dy);
     }
 
     /// The size of the scrollable area of the page.
     pub fn content_size(&self) -> Size {
-        self.core().content
+        self.c.content
     }
 
     pub fn title(&self) -> &str {
-        &self.core().title
+        &self.c.title
     }
 
     pub fn url(&self) -> &str {
-        &self.core().url
+        &self.c.url
     }
 
     pub fn dom(&self) -> &Dom {
-        self.engine().vm_ref()
+        &self.dom
     }
 
     /// The layout tree as text, for tests.
     pub fn dump_layout(&self) -> String {
-        match &self.core().fragment {
-            Some(f) if self.core().layout_is_current(self.dom()) => fragment::dump(f, self.dom()),
-            _ => String::new(),
+        match self.c.current_fragment(&self.dom) {
+            Some(f) => fragment::dump(f, &self.dom),
+            None => String::new(),
         }
     }
 
-    /// The deepest node at a point of the viewport. The result is `None` when the tree changed after the last `pump`.
+    /// The deepest node at a point of the viewport. The result is `None` when the tree changed after the last layout.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
-        self.core().hit_test(self.dom(), x, y)
+        self.c.hit_test(&self.dom, x, y)
     }
 
     /// The cursor for a point of the viewport. `cursor: auto` gives the cursor of a link, of a text field, or the default.
     pub fn cursor_at(&self, x: f32, y: f32) -> Cursor {
-        let dom = self.dom();
+        let dom: &Dom = &self.dom;
         let Some(mut n) = self.hit_test(x, y) else { return Cursor::Default };
         if !dom.is_element(n) {
             match dom.parent_element(n) {
@@ -1457,43 +1726,46 @@ impl Page {
     }
 
     /// The element at a point, or the parent element of the text at the point.
-    fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
+    pub(crate) fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
         let n = self.hit_test(x, y)?;
-        if self.dom().is_element(n) {
+        if self.dom.is_element(n) {
             Some(n)
         } else {
-            self.dom().parent_element(n)
+            self.dom.parent_element(n)
         }
     }
 
-    fn set_chain(&mut self, from: Option<NodeId>, state: ElementState, on: bool) {
-        let dom = self.engine_mut().vm();
-        let mut cur = from.filter(|n| dom.is_connected(*n));
+    pub(crate) fn set_chain(&mut self, from: Option<NodeId>, state: ElementState, on: bool) {
+        let mut cur = from;
         while let Some(n) = cur {
-            dom.set_state(n, state, on);
-            cur = dom.parent_element(n);
+            self.dom.set_state(n, state, on);
+            cur = self.dom.parent_element(n);
         }
     }
 
-    fn set_hover(&mut self, to: Option<NodeId>) {
-        let old = self.dom().document_data().hover;
+    pub(crate) fn set_hover(&mut self, to: Option<NodeId>) {
+        let old = self.dom.document_data().hover;
         if old != to {
             self.set_chain(old, ElementState::HOVER, false);
             self.set_chain(to, ElementState::HOVER, true);
-            self.engine_mut().vm().document_data_mut().hover = to;
+            self.dom.document_data_mut().hover = to;
         }
     }
 
     /// Scrolls the deepest scroll container at the point that can move in the direction, or the viewport.
-    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
-        let path = self.core().hit_path(self.dom(), x, y);
+    pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+        // The open list of a `select` and the text of a text control scroll first.
+        if self.popup_wheel(x, y, dy) || self.wheel_text(x, y, dx, dy) {
+            return;
+        }
+        let path = self.c.hit_path(&self.dom, x, y);
         for hit in path.iter().rev() {
             let (Some(node), Some(max)) = (hit.node, hit.max_scroll) else { continue };
-            let old = self.dom().scroll_offset(node);
+            let old = self.dom.scroll_offset(node);
             let new = Point::new((old.x + dx).clamp(0.0, max.x), (old.y + dy).clamp(0.0, max.y));
             if new != old {
-                self.engine_mut().vm().set_scroll_offset(node, new);
-                self.core_mut().mark_paint();
+                self.dom.set_scroll_offset(node, new);
+                self.c.paint_dirty = true;
                 self.dispatch_event(node, DomEvent::new("scroll", false, false));
                 return;
             }
@@ -1503,86 +1775,80 @@ impl Page {
 
     /// The element that gets the events of the keyboard: the element with the focus, or the body.
     fn key_target(&self) -> Option<NodeId> {
-        let dom = self.dom();
-        dom.document_data().focus.filter(|f| dom.is_connected(*f)).or_else(|| {
+        let dom: &Dom = &self.dom;
+        dom.document_data().focus.or_else(|| {
             let root = dom.root_element()?;
             dom.children(root).find(|c| dom.is_html(*c, "body")).or(Some(root))
         })
     }
 
-    /// Handles one input event: it dispatches the DOM events, then it does the default action.
-    /// The changes show after the next `pump`.
+    /// Handles one input event: the page dispatches the DOM events, and then it does the default action if no
+    /// listener canceled the event. The changes show after the next `pump`.
     pub fn handle_event(&mut self, event: InputEvent) {
+        self.run_later();
+        self.busy += 1;
         // The hit test needs the layout of the current tree.
-        self.with_core(|vm, core| core.update_layout(vm));
+        self.update_layout();
         match event {
             InputEvent::PointerMove { x, y } => {
-                let to = self.element_at(x, y);
-                self.set_hover(to);
-                if let Some(t) = to {
-                    let pressed = self.pressed;
+                if let Some(t) = self.element_at(x, y) {
+                    let pressed = self.dom.document_data().active.is_some();
                     self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointermove", x, y, PointerButton::Primary, pressed));
-                    if self.dom().is_connected(t) {
-                        self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mousemove", x, y, PointerButton::Primary, pressed));
-                    }
+                    self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mousemove", x, y, PointerButton::Primary, pressed));
+                    self.update_layout();
                 }
+                // ==== default action ====
+                self.pointer_move_default(x, y);
             }
             InputEvent::PointerLeave => self.set_hover(None),
             InputEvent::PointerDown { x, y, button } => {
-                let to = self.element_at(x, y);
-                self.set_hover(to);
-                let Some(t) = to else { return };
-                if button == PointerButton::Primary {
-                    let old = self.dom().document_data().active;
+                let go = match self.element_at(x, y) {
+                    Some(t) => {
+                        self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointerdown", x, y, button, true));
+                        let go = self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mousedown", x, y, button, true));
+                        self.update_layout();
+                        go
+                    }
+                    None => true,
+                };
+                // ==== default action ====
+                if go {
+                    self.pointer_down_default(x, y, button);
+                } else if button == PointerButton::Primary {
+                    // A canceled `mousedown` stops the move of the focus and the selection. The `click` comes.
+                    let to = self.element_at(x, y);
+                    let old = self.dom.document_data().active;
                     self.set_chain(old, ElementState::ACTIVE, false);
                     self.set_chain(to, ElementState::ACTIVE, true);
-                    self.engine_mut().vm().document_data_mut().active = to;
-                    self.pressed = true;
-                }
-                self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointerdown", x, y, button, true));
-                let go = !self.dom().is_connected(t) || self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mousedown", x, y, button, true));
-                // ==== default action ==== (pointer down: the focus moves; the caret and the selection start here)
-                if go && button == PointerButton::Primary {
-                    let dom = self.dom();
-                    let mut focus = Some(t).filter(|n| dom.is_connected(*n));
-                    while let Some(f) = focus.filter(|f| !js::events::focusable(dom, *f)) {
-                        focus = dom.parent_element(f);
-                    }
-                    self.task(move |vm| js::events::set_focus(vm, focus, true));
+                    self.dom.document_data_mut().active = to;
                 }
             }
             InputEvent::PointerUp { x, y, button } => {
-                let to = self.element_at(x, y);
-                let pressed = if button == PointerButton::Primary {
-                    self.pressed = false;
-                    let p = self.dom().document_data().active;
-                    self.set_chain(p, ElementState::ACTIVE, false);
-                    self.engine_mut().vm().document_data_mut().active = None;
-                    p
-                } else {
-                    None
-                };
-                let Some(t) = to else { return };
-                self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointerup", x, y, button, false));
-                if self.dom().is_connected(t) {
+                if let Some(t) = self.element_at(x, y) {
+                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointerup", x, y, button, false));
                     self.dispatch_event(t, DomEvent::pointer("MouseEvent", "mouseup", x, y, button, false));
+                    self.update_layout();
                 }
-                if pressed == Some(t) && self.dom().is_connected(t) {
-                    // The default action of the click is in `after_task` ("default action").
-                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "click", x, y, button, false));
+                // ==== default action ====
+                // The result is the element that the pointer clicked. The activation behavior runs after the
+                // `click` event, if no listener canceled it (`after_task`).
+                if let Some(target) = self.pointer_up_default(x, y, button) {
+                    self.dispatch_event(target, DomEvent::pointer("PointerEvent", "click", x, y, button, false));
                 }
             }
             InputEvent::Wheel { x, y, dx, dy } => {
                 let go = match self.element_at(x, y) {
-                    Some(t) => self.dispatch_event(
-                        t,
-                        DomEvent::pointer("WheelEvent", "wheel", x, y, PointerButton::Primary, false)
+                    Some(t) => {
+                        let event = DomEvent::pointer("WheelEvent", "wheel", x, y, PointerButton::Primary, false)
                             .with("deltaX", EventField::Number(dx as f64))
-                            .with("deltaY", EventField::Number(dy as f64)),
-                    ),
+                            .with("deltaY", EventField::Number(dy as f64));
+                        let go = self.dispatch_event(t, event);
+                        self.update_layout();
+                        go
+                    }
                     None => true,
                 };
-                // ==== default action ==== (wheel: scroll)
+                // ==== default action ====
                 if go {
                     self.wheel(x, y, dx, dy);
                 }
@@ -1592,23 +1858,10 @@ impl Page {
                     Some(t) => self.dispatch_event(t, DomEvent::keyboard("keydown", &key, modifiers)),
                     None => true,
                 };
-                // ==== default action ==== (key down: scroll; text editing and the move of the focus start here)
-                if !go {
-                    return;
-                }
-                let line = 40.0;
-                let page = (self.core().viewport.height * 0.9).max(line);
-                let x = self.core().scroll.x;
-                match key {
-                    Key::ArrowUp => self.scroll_by(0.0, -line),
-                    Key::ArrowDown => self.scroll_by(0.0, line),
-                    Key::ArrowLeft => self.scroll_by(-line, 0.0),
-                    Key::ArrowRight => self.scroll_by(line, 0.0),
-                    Key::PageUp => self.scroll_by(0.0, -page),
-                    Key::PageDown | Key::Space => self.scroll_by(0.0, page),
-                    Key::Home => self.scroll_to(x, 0.0),
-                    Key::End => self.scroll_to(x, f32::MAX),
-                    _ => {}
+                // ==== default action ====
+                if go {
+                    self.update_layout();
+                    self.default_key_action(&key, modifiers);
                 }
             }
             InputEvent::KeyUp { key, modifiers } => {
@@ -1617,49 +1870,56 @@ impl Page {
                 }
             }
             InputEvent::Text(text) => {
-                // ==== default action ==== (text: the text goes into the control with the focus)
-                // This is the smallest form of text input: the text goes to the end of the value. The caret, the
-                // selection, and the keys that delete belong to the text editing code.
-                let dom = self.dom();
-                let Some(t) = dom.document_data().focus.filter(|f| dom.is_connected(*f)) else { return };
-                let editable = dom.is_html(t, "textarea")
-                    || (dom.is_html(t, "input")
-                        && matches!(dom.attr(t, "type").unwrap_or("text"), "text" | "password" | "email" | "search" | "tel" | "url" | "number"));
-                if !editable || dom.state(t).contains(ElementState::DISABLED) || dom.has_attr(t, "readonly") {
-                    return;
-                }
-                let input = |kind: &str, cancelable: bool| {
-                    DomEvent::new(kind, true, cancelable)
-                        .interface("InputEvent")
-                        .with("data", EventField::Text(text.clone()))
-                        .with("inputType", EventField::Text("insertText".to_string()))
+                let go = match self.editable_focus() {
+                    Some(t) => self.dispatch_event(t, DomEvent::input("beforeinput", Some(&text), "insertText", true)),
+                    None => true,
                 };
-                if !self.dispatch_event(t, input("beforeinput", true)) || !self.dom().is_connected(t) {
-                    return;
+                // ==== default action ==== (the `input` event comes from the editing code)
+                if go {
+                    self.insert_text(&text);
                 }
-                let dom = self.engine_mut().vm();
-                let value = dom.control_value(t) + &text;
-                dom.set_control_value(t, &value);
-                self.dispatch_event(t, input("input", false));
             }
+            InputEvent::Composition { text, cursor } => self.set_composition(&text, cursor),
+            InputEvent::CompositionEnd => self.end_composition(),
         }
+        self.busy -= 1;
+        self.run_later();
+    }
+
+    /// The default action of a key that no element used: the viewport scrolls. Returns true if the key is a scroll key.
+    pub(crate) fn scroll_key(&mut self, key: &Key) -> bool {
+        let line = 40.0;
+        let page = (self.c.viewport.height * 0.9).max(line);
+        let x = self.c.scroll.x;
+        match key {
+            Key::ArrowUp => self.scroll_by(0.0, -line),
+            Key::ArrowDown => self.scroll_by(0.0, line),
+            Key::ArrowLeft => self.scroll_by(-line, 0.0),
+            Key::ArrowRight => self.scroll_by(line, 0.0),
+            Key::PageUp => self.scroll_by(0.0, -page),
+            Key::PageDown | Key::Space => self.scroll_by(0.0, page),
+            Key::Home => self.scroll_to(x, 0.0),
+            Key::End => self.scroll_to(x, f32::MAX),
+            _ => return false,
+        }
+        true
     }
 }
 
 /// Reads one file through the Network interface and waits for it. The module loader of the engine is synchronous.
 /// A network that does not answer in its `poll` gives an error.
-fn fetch_now(network: &RefCell<Box<dyn Network>>, backlog: &RefCell<VecDeque<(RequestId, NetworkEvent)>>, next: &Cell<u32>, url: &str) -> Result<Vec<u8>, String> {
+fn fetch_now(shared: &SharedNetwork, next: &Cell<u32>, url: &str) -> Result<Vec<u8>, String> {
     if let Some(bytes) = data_url(url) {
         return Ok(bytes);
     }
     let id = RequestId(next.get());
     next.set(id.0 + 1);
-    let mut network = network.borrow_mut();
+    let mut network = shared.network.borrow_mut();
     network.start(id, Request::get(url, ResourceKind::Script));
     let mut data = Vec::new();
     while let Some((got, event)) = network.poll() {
         if got != id {
-            backlog.borrow_mut().push_back((got, event));
+            shared.backlog.borrow_mut().push_back((got, event));
             continue;
         }
         match event {
@@ -1677,21 +1937,20 @@ fn fetch_now(network: &RefCell<Box<dyn Network>>, backlog: &RefCell<VecDeque<(Re
     Err(format!("the module {url} is not ready: the network did not answer at once"))
 }
 
-/// Makes the engine of a document: the DOM tree, the bindings, and the state of the page.
-fn new_engine(mut core: Box<Core>, step_budget: u64) -> (Box<Engine>, Handle) {
+/// Makes the engine of a document: the DOM tree and the bindings.
+fn new_engine(core: &Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> (Box<Engine>, Handle) {
     let mut engine = Box::new(Engine::new());
-    if let Some(setup) = &mut core.engine_setup {
+    if let Some(setup) = setup {
         setup(&mut engine);
     }
-    let (network, backlog, next) = (core.network.clone(), core.backlog.clone(), core.next_request.clone());
+    let (network, next) = (core.hosts.network.clone(), core.next_request.clone());
     engine.set_module_loader(Box::new(move |specifier, referrer| {
         let url = resolve(referrer, specifier);
-        let bytes = fetch_now(&network, &backlog, &next, &url)?;
+        let bytes = fetch_now(&network, &next, &url)?;
         Ok((url, gloria_js::ModuleData::Bytes(bytes)))
     }));
     let vm = engine.vm();
     dom::install(vm);
-    dom::state_mut(vm).page = Some(core);
     js::install(vm);
     let trampoline = js::window::trampoline(vm);
     let trampoline = vm.root(trampoline);

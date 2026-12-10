@@ -265,18 +265,7 @@ impl<'a> El<'a> {
         if !self.is_form_control() {
             return false;
         }
-        if self.dom.state(self.id).contains(ElementState::DISABLED) {
-            return true;
-        }
-        // A control in a disabled `fieldset` is disabled.
-        let mut p = self.dom.parent_element(self.id);
-        while let Some(n) = p {
-            if self.dom.is_html(n, "fieldset") && self.dom.has_attr(n, "disabled") {
-                return true;
-            }
-            p = self.dom.parent_element(n);
-        }
-        false
+        crate::forms::is_disabled(self.dom, self.id)
     }
 }
 
@@ -367,7 +356,8 @@ impl<'a> selectors::Element for El<'a> {
         match pc {
             PseudoClass::Hover => state.contains(ElementState::HOVER),
             PseudoClass::Active => state.contains(ElementState::ACTIVE),
-            PseudoClass::Focus | PseudoClass::FocusVisible => state.contains(ElementState::FOCUS),
+            PseudoClass::Focus => state.contains(ElementState::FOCUS),
+            PseudoClass::FocusVisible => state.contains(ElementState::FOCUS_VISIBLE),
             PseudoClass::FocusWithin => {
                 state.contains(ElementState::FOCUS)
                     || self
@@ -378,12 +368,13 @@ impl<'a> selectors::Element for El<'a> {
             }
             PseudoClass::Checked => {
                 (self.name_is(&["input"]) && state.contains(ElementState::CHECKED))
-                    || (self.name_is(&["option"]) && self.dom.selected(self.id))
+                    || (self.name_is(&["option"]) && self.dom.option_selected(self.id))
             }
             PseudoClass::Disabled => self.disabled(),
             PseudoClass::Enabled => self.is_form_control() && !self.disabled(),
             PseudoClass::Link | PseudoClass::AnyLink => self.is_link(),
-            PseudoClass::Visited | PseudoClass::Target | PseudoClass::Indeterminate => false,
+            PseudoClass::Target => state.contains(ElementState::TARGET),
+            PseudoClass::Visited | PseudoClass::Indeterminate => false,
             PseudoClass::Required => {
                 self.name_is(&["input", "select", "textarea"]) && attr("required")
             }
@@ -399,7 +390,7 @@ impl<'a> selectors::Element for El<'a> {
             PseudoClass::PlaceholderShown => {
                 self.name_is(&["input", "textarea"])
                     && attr("placeholder")
-                    && self.dom.attr(self.id, "value").is_none_or(str::is_empty)
+                    && self.dom.control_value(self.id).is_empty()
             }
             PseudoClass::Default => {
                 (self.name_is(&["input"]) && attr("checked"))

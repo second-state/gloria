@@ -502,3 +502,60 @@ fn lone_surrogate_in_evaluated_source() {
     assert_eq!(eval(&format!("{s} new Function('return \"' + fffd + hi + '\"')().charCodeAt(0).toString(16)")), "fffd");
     assert_eq!(eval(&format!("{s} try {{ eval('var a' + hi) }} catch (e) {{ e.name }}")), "SyntaxError");
 }
+
+#[test]
+fn a_string_that_grows_in_a_loop_is_a_rope() {
+    // A deep rope: the code units are made without recursion.
+    assert_eq!(eval("var s = ''; for (var i = 0; i < 300000; i++) s += 'abcdefghij'[i % 10]; s.length + s.slice(299990) + s.charAt(12345)"), "300000abcdefghijf");
+    // The GC runs while the string is a rope: the parts must stay alive.
+    assert_eq!(
+        eval("var s = 'start-0123456789-0123456789'; for (var i = 0; i < 2000; i++) { s += 'part' + i + ';'; var junk = []; for (var j = 0; j < 200; j++) junk.push({j: j}); }
+              s.length + ',' + s.indexOf('part1999;') + ',' + s.slice(0, 8) + ',' + (s === s.slice(0))"),
+        "16917,16908,start-01,true"
+    );
+    // A rope on the left and on the right, and a rope as a property key.
+    assert_eq!(eval("var a = 'x'.repeat(20) + 'y'.repeat(20), b = a + a, o = {}; o[b] = 1; (b + b).length + ',' + Object.keys(o)[0].length + ',' + (b in o)"), "160,80,true");
+}
+
+/// The compiler writes `x++` and `x += v` directly to the register of a local variable.
+#[test]
+fn update_and_compound_assignment_of_a_local_variable() {
+    let eval = |src: &str| Engine::new().eval_script(src).unwrap();
+    assert_eq!(eval("function f() { var x = 1; x += (x = 5); return x } f()"), "6");
+    assert_eq!(eval("function f() { var x = '3'; var y = x++; return typeof y + y + x } f()"), "number34");
+    assert_eq!(eval("function f() { var x = 2n; x++; ++x; x--; return String(x) } f()"), "3");
+    assert_eq!(eval("function f() { var x = 1; var y = (x++, x++) + ++x; return y * 10 + x } f()"), "64");
+    assert_eq!(eval("function f() { var x = {valueOf() { return 4 }}; x -= 1; return x } f()"), "3");
+    assert_eq!(eval("function f() { const x = 1; try { x++ } catch (e) { return e.name + x } } f()"), "TypeError1");
+    assert_eq!(eval("function f() { try { x += 1 } catch (e) { return e.name } let x = 1 } f()"), "ReferenceError");
+    assert_eq!(eval("function f(a) { arguments[0] = 10; a += 1; return a } f(1)"), "11");
+    assert_eq!(eval("function f(c) { var x = 0; c && x++; c || x--; return x } '' + f(true) + f(false)"), "1-1");
+    assert_eq!(eval("var n = 0; for (;;) { if (++n > 3) break } n"), "4");
+}
+
+/// `a[i] = v` adds an element directly only if no other object can take part in the write.
+#[test]
+fn a_new_array_element_obeys_the_prototype_chain() {
+    let eval = |src: &str| Engine::new().eval_script(src).unwrap();
+    assert_eq!(eval("var a = []; for (var i = 0; i < 5; i++) a[i] = i; a.length + ':' + a.join()"), "5:0,1,2,3,4");
+    // A setter and a read-only property on the prototypes.
+    assert_eq!(eval("var hit = 0; Object.defineProperty(Array.prototype, 2, {set(v) { hit = v }, configurable: true});
+                     var a = [0, 1]; a[2] = 7; var r = hit + ':' + a.length; delete Array.prototype[2]; r"), "7:2");
+    assert_eq!(eval("Object.defineProperty(Object.prototype, 1, {value: 'ro', configurable: true});
+                     var a = [0]; a[1] = 7; var r = a.length + ':' + a[1]; delete Object.prototype[1]; r"), "1:ro");
+    assert_eq!(eval("var hit = 0; var p = []; Object.defineProperty(p, 0, {set(v) { hit = v }});
+                     var a = []; Object.setPrototypeOf(a, p); a[0] = 3; hit + ':' + a.length"), "3:0");
+    assert_eq!(eval("var hit = 0; var a = []; Object.setPrototypeOf(a, new Proxy([], {set(t, k, v) { hit = k + v; return true }})); a[0] = 3; hit + ':' + a.length"), "03:0");
+    // A hole, with and without a property of the same index on the prototype.
+    assert_eq!(eval("var a = [0, , 2]; a[1] = 1; a.join()"), "0,1,2");
+    assert_eq!(eval("var hit = 0; var a = [0, , 2]; Object.defineProperty(Array.prototype, 1, {set(v) { hit = v }, configurable: true});
+                     a[1] = 5; var r = hit + ':' + (1 in a ? 'own' : 'hole') + Object.hasOwn(a, 1); delete Array.prototype[1]; r"), "5:ownfalse");
+    // Arrays that cannot get the element.
+    assert_eq!(eval("var a = Object.freeze([0]); a[1] = 1; a.length"), "1");
+    assert_eq!(eval("'use strict'; var a = Object.preventExtensions([0]); try { a[1] = 1 } catch (e) { e.name + a.length }"), "TypeError1");
+    assert_eq!(eval("'use strict'; var a = [0]; Object.defineProperty(a, 'length', {writable: false}); try { a[1] = 1 } catch (e) { e.name + a.length }"), "TypeError1");
+    assert_eq!(eval("var a = [0]; Object.defineProperty(a, 1, {value: 9, writable: false, configurable: true}); a[1] = 1; a[2] = 2; a.join()"), "0,9,2");
+    // A sparse array and an array subclass.
+    assert_eq!(eval("var a = []; a[100000] = 1; a[0] = 2; a[1] = 3; a.length + ':' + a[0] + a[1]"), "100001:23");
+    assert_eq!(eval("class A extends Array {} var a = new A(); a[0] = 1; a[1] = 2; a.length + ':' + (a instanceof A)"), "2:true");
+}

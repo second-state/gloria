@@ -323,12 +323,14 @@ impl<'a> LayoutCx<'a> {
             Some(Control::TextArea { cols, rows }) => {
                 (Some(*cols as f32 * self.measure(style, "0")), Some(*rows as f32 * line))
             }
-            Some(Control::Select { options }) => {
+            Some(Control::Select { options, rows }) => {
                 let mut w = 0.0f32;
                 for o in options {
                     w = w.max(self.measure(style, o));
                 }
-                (Some(w.ceil()), Some(line))
+                // The options of a list box have a padding of 2 pixels at each side.
+                let pad = if *rows > 1 { 4.0 } else { 0.0 };
+                (Some(w.ceil() + pad), Some(*rows as f32 * line))
             }
             Some(Control::Button) => (None, None),
             None => (None, None),

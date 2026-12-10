@@ -4,12 +4,15 @@
 
 pub mod css;
 pub mod dom;
+pub mod forms;
 pub mod geom;
 pub mod host;
 pub mod html;
 pub mod image;
 pub mod js;
+pub mod input;
 pub mod layout;
+pub mod navigate;
 pub mod net;
 pub mod paint;
 pub mod page;

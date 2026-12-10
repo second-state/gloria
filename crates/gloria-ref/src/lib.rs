@@ -6,6 +6,7 @@
 
 mod net;
 mod raster;
+mod script;
 mod text;
 
 use std::cell::RefCell;
@@ -15,11 +16,32 @@ use std::rc::Rc;
 use gloria::host::{FontId, FontMetrics, FontQuery, Glyph, TextHost};
 use gloria::page::Page;
 
+/// The network and the clock for tests are in `gloria`, so that the tests of `gloria` can use them.
+pub use gloria::host::{ManualClock, ScriptedNetwork, ScriptedResponse};
 pub use net::FileNetwork;
+pub use script::{run_script, settle};
 pub use raster::render;
 pub use text::{CosmicText, TextRun};
 
 /// Writes a picture to a PNG file.
+/// The host data of the engine of a page: the locale data of CLDR, the time zone files of the system, and a wall
+/// clock with the time zone of the system. Give the result to `Page::set_engine_setup`.
+pub fn engine_setup() -> gloria::page::EngineSetup {
+    Box::new(|engine| {
+        engine.set_locale_data(Box::new(gloria_locale_data::Cldr));
+        let zones = gloria_tzif::ZoneInfo::system();
+        engine.set_clock(Box::new(gloria_tzif::LocalClock::new(zones.as_ref())));
+        if let Some(zones) = zones {
+            engine.set_time_zone_data(Box::new(zones));
+        }
+    })
+}
+
+/// The lines of the console log of a page, with the level before a line that is not a plain log line.
+pub fn log_lines(page: &mut Page) -> Vec<String> {
+    page.take_log().into_iter().map(|e| if e.level == gloria::page::LogLevel::Log { e.text } else { format!("[{:?}] {}", e.level, e.text) }).collect()
+}
+
 pub fn save_png(pixmap: &tiny_skia::Pixmap, path: &Path) -> std::io::Result<()> {
     let bytes = pixmap.encode_png().map_err(|error| std::io::Error::other(error.to_string()))?;
     std::fs::write(path, bytes)

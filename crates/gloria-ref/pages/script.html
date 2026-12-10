@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A page that a script builds</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { margin: 24px; max-width: 520px; }
+  h1 { font-size: 24px; margin: 0 0 12px; }
+  .card { border: 1px solid #c8ccd4; border-radius: 8px; padding: 16px; margin-bottom: 16px; background: #fff; }
+  .card.on { background: #e7f6ec; border-color: #2e8b57; }
+  label { display: block; margin-bottom: 6px; font-weight: bold; }
+  input { font-size: 16px; padding: 6px 8px; border: 2px solid #8a93a3; border-radius: 4px; width: 240px; }
+  input.bad { border-color: #c62828; background: #fdecea; }
+  input.good { border-color: #2e8b57; }
+  .note { margin: 8px 0 0; font-size: 14px; color: #c62828; min-height: 18px; }
+  .note.good { color: #2e8b57; }
+  button { font-size: 16px; padding: 6px 14px; border: 1px solid #1a56b8; border-radius: 4px; background: #2468d8; color: #fff; }
+  ul { margin: 8px 0 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<script>
+  // The script makes all the content of the page.
+  const make = (name, props = {}, ...children) => {
+    const el = Object.assign(document.createElement(name), props);
+    el.append(...children);
+    return el;
+  };
+  const field = make('input', { id: 'code', name: 'code', type: 'text', placeholder: '6 digits', autocomplete: 'off' });
+  const note = make('p', { className: 'note', id: 'note' });
+  const list = make('ul', { id: 'facts' });
+  const state = make('p', { id: 'state' }, 'The card is off.');
+  const toggle = make('button', { id: 'toggle', type: 'button' }, 'Change the card');
+  const card = make('div', { className: 'card', id: 'card' }, state, toggle);
+  document.body.append(
+    make('h1', {}, 'A page that a script builds'),
+    make('div', { className: 'card' }, make('label', { htmlFor: 'code' }, 'Access code'), field, note),
+    card,
+    make('div', { className: 'card' }, make('strong', {}, 'What the script found'), list),
+  );
+
+  // The script checks the field at each `input` event.
+  field.addEventListener('input', () => {
+    const ok = /^\d{6}$/.test(field.value);
+    field.classList.toggle('bad', !ok && field.value !== '');
+    field.classList.toggle('good', ok);
+    note.classList.toggle('good', ok);
+    note.textContent = field.value === '' ? '' : ok ? 'The access code has the correct form.' : `The access code has 6 digits. You typed ${field.value.length} characters.`;
+    console.log('input:', field.value, ok ? 'valid' : 'not valid');
+  });
+
+  // A click changes a class.
+  let count = 0;
+  toggle.addEventListener('click', () => {
+    const on = card.classList.toggle('on');
+    count += 1;
+    state.textContent = `The card is ${on ? 'on' : 'off'}. Clicks: ${count}.`;
+    console.log('click:', card.className);
+  });
+
+  const facts = [
+    `The viewport is ${innerWidth} by ${innerHeight} CSS pixels.`,
+    `The first card is ${Math.round(document.querySelector('.card').getBoundingClientRect().width)} pixels wide.`,
+    `1234567.891 in German: ${new Intl.NumberFormat('de-DE').format(1234567.891)}.`,
+  ];
+  for (const text of facts) list.append(make('li', {}, text));
+  document.addEventListener('DOMContentLoaded', () => console.log('ready:', document.querySelectorAll('.card').length, 'cards'));
+</script>
+</body>
+</html>

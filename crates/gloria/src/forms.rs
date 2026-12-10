@@ -1,0 +1,447 @@
+//! Forms: the form owner, disabled controls, radio button groups, the entry list, constraint validation, reset,
+//! and submission.
+//!
+//! HTML Standard, section 4.10. Not implemented: the `pattern` and `step` attributes, `dirname`, files in a
+//! file control (the entry of a file control is an empty file), and the `dialog` method.
+
+use crate::page::{DomEvent, EventField};
+use crate::dom::{DomTree, Dom, NodeId};
+use crate::input::edit::utf16_len;
+use crate::navigate::{NavRequest, PageEvent};
+use crate::net::form::{build_submission, generate_boundary, Entry, FormEnctype, FormMethod};
+use crate::net::url::{serialize_urlencoded, Url};
+use crate::page::Page;
+
+/// The type of an `input` element in lowercase. An element without the attribute has the type `text`.
+pub fn input_type(dom: &Dom, n: NodeId) -> String {
+    dom.attr(n, "type").unwrap_or("text").trim().to_ascii_lowercase()
+}
+
+fn is_input_of(dom: &Dom, n: NodeId, types: &[&str]) -> bool {
+    dom.is_html(n, "input") && types.contains(&input_type(dom, n).as_str())
+}
+
+pub fn is_checkbox(dom: &Dom, n: NodeId) -> bool {
+    is_input_of(dom, n, &["checkbox"])
+}
+
+pub fn is_radio(dom: &Dom, n: NodeId) -> bool {
+    is_input_of(dom, n, &["radio"])
+}
+
+/// True for a `button` element, and for an `input` of the types `submit`, `image`, `reset`, and `button`.
+pub fn is_button(dom: &Dom, n: NodeId) -> bool {
+    dom.is_html(n, "button") || is_input_of(dom, n, &["submit", "image", "reset", "button"])
+}
+
+/// True for a button that submits its form.
+pub fn is_submit_button(dom: &Dom, n: NodeId) -> bool {
+    if dom.is_html(n, "button") {
+        !matches!(dom.attr(n, "type").map(|t| t.trim().to_ascii_lowercase()).as_deref(), Some("reset" | "button"))
+    } else {
+        is_input_of(dom, n, &["submit", "image"])
+    }
+}
+
+/// True for a form control that is disabled: it has the `disabled` attribute, or it is in a disabled `fieldset`
+/// and not in the first `legend` of that `fieldset`. An `option` is disabled also if its `optgroup` is disabled.
+pub fn is_disabled(dom: &Dom, n: NodeId) -> bool {
+    if dom.is_html(n, "option") || dom.is_html(n, "optgroup") {
+        return dom.has_attr(n, "disabled")
+            || (dom.is_html(n, "option") && dom.parent_element(n).is_some_and(|p| dom.is_html(p, "optgroup") && dom.has_attr(p, "disabled")));
+    }
+    if !["button", "input", "select", "textarea", "fieldset"].iter().any(|name| dom.is_html(n, name)) {
+        return false;
+    }
+    if dom.has_attr(n, "disabled") {
+        return true;
+    }
+    let mut child = n;
+    while let Some(p) = dom.parent_element(child) {
+        if dom.is_html(p, "fieldset") && dom.has_attr(p, "disabled") {
+            let first_legend = dom.children(p).find(|c| dom.is_html(*c, "legend"));
+            if first_legend != Some(child) {
+                return true;
+            }
+        }
+        child = p;
+    }
+    false
+}
+
+fn element_by_id(dom: &Dom, id: &str) -> Option<NodeId> {
+    dom.descendants(dom.document()).into_iter().find(|n| dom.element(*n).is_some_and(|e| e.id() == Some(id)))
+}
+
+/// The form owner of a control: the form that the `form` attribute names, or the nearest `form` ancestor.
+pub fn form_owner(dom: &Dom, n: NodeId) -> Option<NodeId> {
+    if let Some(id) = dom.attr(n, "form") {
+        return element_by_id(dom, id).filter(|f| dom.is_html(*f, "form"));
+    }
+    let mut cur = dom.parent_element(n);
+    while let Some(p) = cur {
+        if dom.is_html(p, "form") {
+            return Some(p);
+        }
+        cur = dom.parent_element(p);
+    }
+    None
+}
+
+/// The submittable elements of a form in tree order: `button`, `input`, `select`, `textarea`.
+pub fn form_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
+    dom.descendants(dom.document())
+        .into_iter()
+        .filter(|n| ["button", "input", "select", "textarea"].iter().any(|name| dom.is_html(*n, name)) && form_owner(dom, *n) == Some(form))
+        .collect()
+}
+
+/// The radio button group of a radio button: the radio buttons with the same name and the same form owner.
+/// A radio button without a name is alone in its group.
+pub fn radio_group(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let name = dom.attr(n, "name").unwrap_or("");
+    if name.is_empty() {
+        return vec![n];
+    }
+    let owner = form_owner(dom, n);
+    dom.descendants(dom.document())
+        .into_iter()
+        .filter(|r| is_radio(dom, *r) && dom.attr(*r, "name") == Some(name) && form_owner(dom, *r) == owner)
+        .collect()
+}
+
+/// The default button of a form: its first submit button in tree order.
+pub fn default_button(dom: &Dom, form: NodeId) -> Option<NodeId> {
+    form_controls(dom, form).into_iter().find(|n| is_submit_button(dom, *n))
+}
+
+fn has_datalist_ancestor(dom: &Dom, n: NodeId) -> bool {
+    let mut cur = dom.parent_element(n);
+    while let Some(p) = cur {
+        if dom.is_html(p, "datalist") {
+            return true;
+        }
+        cur = dom.parent_element(p);
+    }
+    false
+}
+
+/// Constructs the entry list of a form (HTML Standard, section 4.10.21.4). `submitter` is the button that submits
+/// the form. `point` is the place of the click in an image button.
+pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>, point: (i32, i32)) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for n in form_controls(dom, form) {
+        if has_datalist_ancestor(dom, n) || is_disabled(dom, n) {
+            continue;
+        }
+        if is_button(dom, n) && Some(n) != submitter {
+            continue;
+        }
+        if (is_checkbox(dom, n) || is_radio(dom, n)) && !dom.checked(n) {
+            continue;
+        }
+        let name = dom.attr(n, "name").unwrap_or("");
+        if is_input_of(dom, n, &["image"]) {
+            let prefix = if name.is_empty() { String::new() } else { format!("{name}.") };
+            out.push(Entry::text(&format!("{prefix}x"), &point.0.to_string()));
+            out.push(Entry::text(&format!("{prefix}y"), &point.1.to_string()));
+            continue;
+        }
+        if name.is_empty() {
+            continue;
+        }
+        if dom.is_html(n, "select") {
+            for o in dom.select_options(n) {
+                if dom.option_selected(o) && !is_disabled(dom, o) {
+                    out.push(Entry::text(name, &dom.control_value(o)));
+                }
+            }
+            // A drop-down list without a selected option submits the option that it shows.
+            if !dom.select_options(n).iter().any(|o| dom.option_selected(*o)) {
+                if let Some(o) = dom.selected_index(n).and_then(|i| dom.select_options(n).get(i).copied()).filter(|o| !is_disabled(dom, *o)) {
+                    out.push(Entry::text(name, &dom.control_value(o)));
+                }
+            }
+        } else if is_checkbox(dom, n) || is_radio(dom, n) {
+            out.push(Entry::text(name, dom.attr(n, "value").unwrap_or("on")));
+        } else if is_input_of(dom, n, &["file"]) {
+            // No file is selected: the entry is an empty file.
+            out.push(Entry::file(name, "", "application/octet-stream", &[]));
+        } else {
+            out.push(Entry::text(name, &dom.control_value(n)));
+        }
+    }
+    out
+}
+
+/// Why a control does not satisfy its constraints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValidationProblem {
+    ValueMissing,
+    TypeMismatch,
+    BadInput,
+    TooShort,
+    TooLong,
+    RangeUnderflow,
+    RangeOverflow,
+    /// A script gave the control a message with `setCustomValidity`.
+    CustomError,
+}
+
+/// A valid floating-point number of HTML.
+fn parse_number(text: &str) -> Option<f64> {
+    let ok = !text.is_empty()
+        && text.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+        && !text.starts_with('+')
+        && !text.ends_with('.');
+    text.parse::<f64>().ok().filter(|v| ok && v.is_finite())
+}
+
+/// A valid email address of HTML (section 4.10.5.1.5).
+fn is_email(text: &str) -> bool {
+    let Some((local, domain)) = text.rsplit_once('@') else { return false };
+    let atext = |c: char| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c);
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    !local.is_empty() && local.chars().all(atext) && domain.split('.').all(label)
+}
+
+/// Checks the constraints of one control. The result is the problem and a message for the user, or `None` if
+/// the control is valid or if it is barred from constraint validation.
+pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
+    let is_select = dom.is_html(n, "select");
+    let is_textarea = dom.is_html(n, "textarea");
+    if !(is_select || is_textarea || dom.is_html(n, "input")) || is_disabled(dom, n) || has_datalist_ancestor(dom, n) {
+        return None;
+    }
+    let ty = if is_select || is_textarea { String::new() } else { input_type(dom, n) };
+    if matches!(ty.as_str(), "hidden" | "button" | "reset" | "submit" | "image") || (!is_select && dom.has_attr(n, "readonly")) {
+        return None;
+    }
+    let problem = |p: ValidationProblem, message: &str| Some((p, message.to_string()));
+    if let Some(message) = dom.custom_validity(n) {
+        return problem(ValidationProblem::CustomError, message);
+    }
+    let required = dom.has_attr(n, "required");
+    if is_select {
+        let options = dom.select_options(n);
+        let chosen: Vec<NodeId> = options.iter().copied().filter(|o| dom.option_selected(*o)).collect();
+        let shown = dom.selected_index(n).and_then(|i| options.get(i).copied());
+        // The first option with an empty value is the placeholder label option of a drop-down list.
+        let only_placeholder = !dom.has_attr(n, "multiple") && shown == options.first().copied() && shown.is_some_and(|o| dom.control_value(o).is_empty());
+        if required && ((chosen.is_empty() && shown.is_none()) || only_placeholder) {
+            return problem(ValidationProblem::ValueMissing, "Select an item in the list.");
+        }
+        return None;
+    }
+    match ty.as_str() {
+        "checkbox" => {
+            if required && !dom.checked(n) {
+                return problem(ValidationProblem::ValueMissing, "Check this box to continue.");
+            }
+            return None;
+        }
+        "radio" => {
+            let group = radio_group(dom, n);
+            if group.iter().any(|r| dom.has_attr(*r, "required")) && !group.iter().any(|r| dom.checked(*r)) {
+                return problem(ValidationProblem::ValueMissing, "Select one of these options.");
+            }
+            return None;
+        }
+        "file" | "range" | "color" => return None,
+        _ => {}
+    }
+    let value = dom.control_value(n);
+    if value.is_empty() {
+        return if required { problem(ValidationProblem::ValueMissing, "Fill in this field.") } else { None };
+    }
+    match ty.as_str() {
+        "email" => {
+            let valid = if dom.has_attr(n, "multiple") { value.split(',').all(|part| is_email(part.trim())) } else { is_email(&value) };
+            if !valid {
+                return problem(ValidationProblem::TypeMismatch, "Enter an email address.");
+            }
+        }
+        "url" => {
+            if Url::parse(value.trim(), None).is_err() {
+                return problem(ValidationProblem::TypeMismatch, "Enter a URL.");
+            }
+        }
+        "number" => {
+            let Some(number) = parse_number(value.trim()) else {
+                return problem(ValidationProblem::BadInput, "Enter a number.");
+            };
+            let limit = |name: &str| dom.attr(n, name).and_then(|v| parse_number(v.trim()));
+            if let Some(min) = limit("min").filter(|min| number < *min) {
+                return Some((ValidationProblem::RangeUnderflow, format!("The value must be {min} or more.")));
+            }
+            if let Some(max) = limit("max").filter(|max| number > *max) {
+                return Some((ValidationProblem::RangeOverflow, format!("The value must be {max} or less.")));
+            }
+        }
+        _ => {}
+    }
+    // The length limits apply only to a value that the user changed.
+    if dom.has_changed_value(n) && matches!(ty.as_str(), "" | "text" | "search" | "tel" | "url" | "email" | "password") {
+        let length = utf16_len(&value);
+        let limit = |name: &str| dom.attr(n, name).and_then(|v| v.trim().parse::<usize>().ok());
+        if let Some(min) = limit("minlength").filter(|min| length < *min) {
+            return Some((ValidationProblem::TooShort, format!("Use {min} characters or more. The text has {length} now.")));
+        }
+        if let Some(max) = limit("maxlength").filter(|max| length > *max) {
+            return Some((ValidationProblem::TooLong, format!("Use {max} characters or less. The text has {length} now.")));
+        }
+    }
+    None
+}
+
+/// The first control of a form that is not valid, with its problem and a message.
+pub fn first_invalid(dom: &Dom, form: NodeId) -> Option<(NodeId, ValidationProblem, String)> {
+    form_controls(dom, form).into_iter().find_map(|n| validate(dom, n).map(|(p, m)| (n, p, m)))
+}
+
+/// Resets the controls of a form: each value, checkedness, and selectedness comes from the content again.
+pub fn reset(dom: &mut Dom, form: NodeId) {
+    for n in form_controls(dom, form) {
+        if is_checkbox(dom, n) || is_radio(dom, n) {
+            let on = dom.has_attr(n, "checked");
+            dom.set_checked(n, on);
+        } else if dom.is_html(n, "select") {
+            for o in dom.select_options(n) {
+                dom.reset_control_value(o);
+            }
+        } else {
+            dom.reset_control_value(n);
+            dom.set_selection(n, 0, 0);
+        }
+    }
+}
+
+impl Page {
+    /// The control that stopped the last form submission, and the message for the user. The page paints the message
+    /// below the control until the next key or pointer press.
+    pub fn validation_message(&self) -> Option<(NodeId, &str)> {
+        self.input.validation.as_ref().map(|(n, m)| (*n, m.as_str()))
+    }
+
+    pub(crate) fn clear_validation(&mut self) {
+        if self.input.validation.take().is_some() {
+            self.c.paint_dirty = true;
+        }
+    }
+
+    /// Resets a form. This is the activation behavior of a reset button.
+    pub fn reset_form(&mut self, form: NodeId) {
+        // A listener of the `reset` event can cancel the reset.
+        if !self.dispatch_event(form, DomEvent::new("reset", true, true)) || !self.dom.is_connected(form) {
+            return;
+        }
+        reset(&mut self.dom, form);
+        self.input.composition = None;
+        self.c.paint_dirty = true;
+    }
+
+    /// Implicit submission: the Enter key in a one-line text control submits the form. The default button does it.
+    /// A form without a submit button submits only if it has one text control.
+    pub(crate) fn implicit_submission(&mut self, control: NodeId) {
+        let Some(form) = form_owner(&self.dom, control) else { return };
+        match default_button(&self.dom, form) {
+            Some(button) => {
+                if !is_disabled(&self.dom, button) {
+                    // The `click` event of the button fires. Its activation behavior submits the form.
+                    self.click_element(button);
+                }
+            }
+            None => {
+                let fields = form_controls(&self.dom, form)
+                    .into_iter()
+                    .filter(|n| crate::input::text_control_kind(&self.dom, *n).is_some() && !self.dom.is_html(*n, "textarea"))
+                    .count();
+                if fields <= 1 {
+                    self.submit_form(form, None);
+                }
+            }
+        }
+    }
+
+    /// Submits a form: validates the controls, constructs the entry list, and navigates the page.
+    /// `submitter` is the button that the user activated. If a control is not valid, the page does not navigate:
+    /// the control gets the focus and `validation_message` gives the message.
+    pub fn submit_form(&mut self, form: NodeId, submitter: Option<NodeId>) {
+        let dom = &self.dom;
+        let no_validate = dom.has_attr(form, "novalidate") || submitter.is_some_and(|s| dom.has_attr(s, "formnovalidate"));
+        if !no_validate {
+            if let Some((node, problem, message)) = first_invalid(dom, form) {
+                // A listener of the `invalid` event can cancel the message of the page. The form does not submit.
+                if self.dispatch_event(node, DomEvent::new("invalid", false, true)) && self.dom.is_connected(node) {
+                    self.events.push(PageEvent::ValidationFailed { node, problem, message: message.clone() });
+                    self.show_validation(node, message);
+                }
+                return;
+            }
+        }
+        // A listener of the `submit` event can cancel the submission.
+        let event = DomEvent::new("submit", true, true).interface("SubmitEvent").with("submitter", EventField::Node(submitter));
+        if !self.dispatch_event(form, event) || !self.dom.is_connected(form) {
+            return;
+        }
+        let submitter = submitter.filter(|s| self.dom.is_connected(*s));
+        self.submit_now(form, submitter);
+    }
+
+    /// Gives a control the focus and shows a validation message below it.
+    pub(crate) fn show_validation(&mut self, node: NodeId, message: String) {
+        self.focus_element(Some(node), true);
+        self.input.validation = Some((node, message));
+        self.c.paint_dirty = true;
+    }
+
+    /// Submits a form without validation and without a `submit` event: constructs the entry list and navigates
+    /// the page. `form.submit()` of a script does this.
+    pub(crate) fn submit_now(&mut self, form: NodeId, submitter: Option<NodeId>) {
+
+        // The place of the click in an image button, relative to its box.
+        let point = submitter
+            .and_then(|s| self.box_of(s))
+            .zip(self.input.last_down)
+            .map(|(geom, (_, at, _))| ((at.x - geom.rect.x).round() as i32, (at.y - geom.rect.y).round() as i32))
+            .filter(|(x, y)| *x >= 0 && *y >= 0)
+            .unwrap_or((0, 0));
+        let dom = &self.dom;
+        let entries = entry_list(dom, form, submitter, point);
+        let attr = |own: &str, of_form: &str| submitter.and_then(|s| dom.attr(s, own)).or_else(|| dom.attr(form, of_form));
+        let action = attr("formaction", "action").map(str::trim).filter(|a| !a.is_empty());
+        let action = match action {
+            Some(a) => crate::navigate::resolve(&self.c.base_url, a),
+            None => self.c.url.clone(),
+        };
+        let method = attr("formmethod", "method").and_then(FormMethod::from_attribute).unwrap_or(FormMethod::Get);
+        let enctype = FormEnctype::from_attribute(attr("formenctype", "enctype").unwrap_or(""));
+
+        let request = match Url::parse(&action, None) {
+            Ok(url) => {
+                let boundary = generate_boundary(&mut || self.nav.random());
+                let submission = build_submission(&url, method, enctype, &entries, &boundary);
+                let mut request = NavRequest::get(&submission.url.href());
+                if let Some(body) = submission.body {
+                    request.method = "POST".to_string();
+                    request.content_type = Some(body.content_type);
+                    request.body = body.bytes;
+                }
+                request
+            }
+            // A path of a local file is not a URL: the entries go into a query, and the reference backend reads the file.
+            Err(_) => {
+                let pairs = crate::net::form::name_value_pairs(&entries);
+                let path = action.split(['?', '#']).next().unwrap_or("");
+                NavRequest::get(&format!("{path}?{}", serialize_urlencoded(&pairs)))
+            }
+        };
+        self.start_navigation(request);
+    }
+}

@@ -54,3 +54,30 @@ fn chinese_page() {
     assert_eq!(pixel(&pixmap, 240, 4), (0xb7, 0x28, 0x2e));
     assert!(page.content_size().height > 800.0);
 }
+
+#[test]
+fn a_script_signs_in_on_the_login_page() {
+    use gloria_ref::{run_script, settle, ManualClock};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("login.html");
+    let text = SharedText::new(CosmicText::new());
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    page.navigate(&format!("file://{}", path.to_str().expect("a path in UTF-8")));
+    settle(&mut page);
+    let before = render_page(&page, &text);
+    run_script(&mut page, &text, &clock, "click 240,238; type li@example.com").expect("the steps");
+    let after = render_page(&page, &text);
+    // The focus ring is at the left edge of the email field, and the text is in the field.
+    assert_ne!(pixel(&before, 84, 238), pixel(&after, 84, 238));
+    assert_eq!(page.text_input_state().map(|s| s.value), Some("li@example.com".to_string()));
+    // The caret shows, and it does not show after half of its period.
+    run_script(&mut page, &text, &clock, "wait 530").expect("the steps");
+    assert_ne!(after.data(), render_page(&page, &text).data());
+
+    run_script(&mut page, &text, &clock, "key Tab; type secret12; key Enter").expect("the steps");
+    assert_eq!(page.title(), "You are connected");
+    run_script(&mut page, &text, &clock, "back").expect("the steps");
+    assert_eq!(page.title(), "Sign in to the network");
+    assert!(run_script(&mut page, &text, &clock, "jump 1,2").is_err());
+}

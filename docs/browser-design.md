@@ -1,7 +1,7 @@
 # The design of the browser half of Gloria
 
 Status: written on 2026-12-11. This page describes the static pipeline: HTML to DOM tree to style to layout to
-display list to picture. The static pipeline does not run JavaScript. Section 12 says what is implemented.
+display list to picture. The page runs the scripts of a document in the engine `gloria-js`. Section 12 says what is implemented.
 Section 13 lists the choices that are open.
 
 The decisions in [design.md](design.md) apply. The terms are in [CONTEXT.md](../CONTEXT.md).
@@ -16,7 +16,8 @@ The decisions in [design.md](design.md) apply. The terms are in [CONTEXT.md](../
 
 `precomputed-hash` has one trait. The `selectors` crate needs it for the names in selectors, and it is in the tree of `selectors` in any case.
 
-`gloria` depends on `gloria-js`. The static pipeline does not call the engine in this round.
+`gloria` depends on `gloria-js`: the DOM tree is in the heap of the engine, and the page runs scripts in it.
+`gloria` does not depend on the crates with data (`gloria-locale-data`, `gloria-tzif`): the host gives the data (section 9).
 
 The modules of `gloria`:
 
@@ -175,7 +176,7 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
 - `html::parse_document(text, &mut Dom)` runs html5ever with a `TreeSink` that calls the DOM tree API.
 - html5ever decodes character references and reports the quirks mode. `Dom::quirks_mode()` returns it.
 - The content of a `<template>` is a separate `Fragment` node. Style and layout do not read it.
-- A `<script>` element is parsed and stored. It does not run in this round.
+- The parser stops at a `<script>` element (`DocumentParser::step`). The page runs the script and continues the parse (section 9, "Scripts").
 - The page finds the `<title>` element, the `<style>` elements, the `<link rel=stylesheet>` elements, and `<base href>` after the parse.
 - The input is a `&str`. The decoding of bytes (the `charset`) is not implemented: the page reads bytes as UTF-8.
 
@@ -458,8 +459,22 @@ pub trait Clock {
 ```
 
 The page owns the timer queue. `Page::pump` runs the timers that are due and returns the time of the next timer. The host sleeps until
-that time or until an input or network event comes. In this round nothing makes a timer, because scripts do not run.
-The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the page will pass one host object to both.
+that time or until an input or network event comes. The timers of scripts, the animation frames, the caret, and a refresh make timers.
+The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the host sets it in the engine setup (section 9).
+
+### What the interaction adds to the host interfaces
+
+- `Clock::unix_time` gives the wall time in seconds. Cookies use it. It has a default implementation.
+- `Clipboard` is an interface that a host can give with `Page::set_clipboard`: `read_text` and `write_text`.
+  Without it, the page keeps the text of a copy in the page, so copy and paste work in one page.
+- The page makes timers now: the caret of a text control changes each 530 ms, and a `Refresh` waits for its time.
+  `Pump::next_timer` gives the next of these times.
+- The page follows redirects itself. A host that follows redirects gives the last URL in `NetworkEvent::Response`; the page
+  uses that URL as the URL of the document. The page puts `Cookie`, `Referer`, `Origin`, `User-Agent`, `Accept`, and
+  `Accept-Language` into a request. The host must not add cookies of its own.
+- `host::ScriptedNetwork`, `host::ScriptedResponse`, and `host::ManualClock` are a network and a clock in memory for tests.
+  They are in `gloria` and not in `gloria-ref`, because the tests of `gloria` use them and `gloria` does not depend on `gloria-ref`.
+  `gloria-ref` exports them again.
 
 ## 9. The embedding API
 
@@ -507,9 +522,147 @@ pub enum InputEvent {
 ```
 
 - Touch is a pointer: a touch down is `PointerDown` with `PointerButton::Primary`. Multi-touch is not in this round.
-- In this round `handle_event` does these things: hover and active state, focus on pointer down, the toggle of a checkbox or a radio button,
-  and scrolling by wheel and by the keys Page Up, Page Down, Home, End, and the arrows. Text input into a control and DOM events come with the engine.
+- `handle_event` dispatches the DOM events of the input, and then it does the default action of the event if no listener
+  canceled it (see "Scripts" and "Interaction and navigation").
 - The dirty region is the full viewport after each change in this round.
+
+### Interaction and navigation
+
+```rust
+impl Page {
+    // The on-screen keyboard.
+    pub fn text_input_state(&self) -> Option<TextInputState>;    // `Some` while an editable text control has the focus
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>);
+    // The focus.
+    pub fn focused(&self) -> Option<NodeId>;
+    pub fn focus_element(&mut self, node: Option<NodeId>, ring: bool);
+    pub fn focus_next(&mut self, backward: bool) -> bool;
+    // The default actions. The DOM event dispatch calls them after the listeners of an event.
+    pub fn activate(&mut self, target: NodeId);                  // the activation behavior of the nearest ancestor that has one
+    pub fn default_key_action(&mut self, key: &Key, modifiers: Modifiers) -> bool;
+    pub fn submit_form(&mut self, form: NodeId, submitter: Option<NodeId>);
+    pub fn reset_form(&mut self, form: NodeId);
+    pub fn follow_link(&mut self, link: NodeId);
+    pub fn insert_text(&mut self, text: &str);
+    pub fn select_all(&mut self) -> bool; pub fn copy(&mut self) -> bool;   // false: no text control has the focus
+    pub fn cut(&mut self) -> bool; pub fn paste(&mut self) -> bool;
+    pub fn set_text_selection(&mut self, node: NodeId, anchor: usize, focus: usize);
+    pub fn validation_message(&self) -> Option<(NodeId, &str)>;
+    // Navigation.
+    pub fn take_events(&mut self) -> Vec<PageEvent>;             // the events since the last call
+    pub fn can_go_back(&self) -> bool; pub fn can_go_forward(&self) -> bool;
+    pub fn go_back(&mut self); pub fn go_forward(&mut self); pub fn reload(&mut self); pub fn stop(&mut self);
+    pub fn history(&self) -> (Vec<&str>, usize);                 // the URLs and the index of the current entry
+    pub fn cookies(&self) -> &CookieJar; pub fn cookies_mut(&mut self) -> &mut CookieJar;
+    pub fn set_cookies(&mut self, cookies: CookieJar);           // a host that keeps cookies between two runs
+    pub fn settings(&self) -> &NavSettings; pub fn settings_mut(&mut self) -> &mut NavSettings;
+}
+
+pub struct TextInputState {
+    pub node: NodeId,
+    pub rect: Rect,                      // the border box of the control in the viewport
+    pub caret: Rect,                     // the caret in the viewport; the host keeps it above its keyboard
+    pub kind: TextInputKind,             // Text, Password, Email, Number, Tel, Url, Search, Multiline
+    pub enter_key_hint: EnterKeyHint,    // Enter, Done, Go, Next, Previous, Search, Send
+    pub value: String,
+    pub selection: (usize, usize),       // anchor and focus, byte offsets in `value`
+}
+
+pub struct NavSettings { pub user_agent: String, pub accept_language: String, pub max_redirects: u32 }
+
+#[non_exhaustive]
+pub enum PageEvent {
+    NavigationStarted { url: String },
+    Redirected { from: String, to: String },
+    NavigationCommitted { url: String, status: u16 },            // status 0: an error page of the engine
+    NavigationAborted { url: String },                           // 204, 205, `stop`, or content that has no document
+    UrlChanged { url: String },
+    TitleChanged { title: String },
+    LoadFinished { url: String },
+    LoadFailed { url: String, error: String },
+    UnsupportedContent { url: String, content_type: String },    // the host can download the URL
+    OpenUrlRequest { url: String },                              // a scheme that the page does not load, for example `mailto:`
+    UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
+    TextInputChanged,                                            // read `text_input_state` again
+    ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
+}
+```
+
+- `Pump` has the field `text_input_changed`. It is true when the result of `text_input_state` is not the result of the
+  pump before. The event `TextInputChanged` says the same thing.
+- `InputEvent` has `Composition { text, cursor }` and `CompositionEnd` for an input method. The composition shows in the
+  control with a line under it and is not in the value. `Text` commits text and ends a composition.
+- The modules: `input` (the focus, the edit operations, the layout and paint of the text of a control, the other controls),
+  `forms` (the form owner, the entry list, the validation, reset), and `navigate` (requests, redirects, cookies, decoding,
+  the session history, the events).
+- The page lays out and paints the text of a text control itself (`input::text`): it needs the place of each byte offset
+  for the caret, the selection, and the hit test, and the text scrolls in the control. The layout tree keeps one text child
+  in the control only for the baseline. The display list builder does not paint the children of such a control; it puts
+  the items of the page into the clip of the padding box.
+- The drop-down list of a `select` and the message of the validation are items that the page adds at the end of the
+  display list, in viewport coordinates. The host draws nothing of its own for them.
+- `navigate::decode_bytes` is the only function that makes text from the bytes of a document. It has UTF-8, UTF-16, and
+  windows-1252. A decoder with data tables (GBK, Big5, Shift_JIS) connects there.
+
+### Scripts
+
+The page runs the scripts of its document in the engine of the document. A host does not call the engine.
+
+```rust
+impl Page {
+    /// Gives each engine its host data. The page makes one engine for each document.
+    pub fn set_engine_setup(&mut self, setup: Box<dyn FnMut(&mut gloria_js::Engine)>);
+    pub fn set_dialogs(&mut self, dialogs: Box<dyn Dialogs>);     // alert, confirm, prompt
+    pub fn set_step_budget(&mut self, steps: u64);                // for one task; 0 is no limit
+    pub fn take_log(&mut self) -> Vec<LogEntry>;                  // the console, and the errors of the page
+    pub fn eval(&mut self, source: &str) -> Result<String, String>;
+    pub fn dispatch_event(&mut self, target: NodeId, event: DomEvent) -> bool;
+    pub fn dispatch_window_event(&mut self, event: DomEvent) -> bool;
+    pub fn gc(&mut self) -> usize;                                // for tests
+}
+```
+
+- **Engine setup.** `gloria` has no locale data and no time zone data. The host gives them in the setup function
+  (`Engine::set_locale_data`, `Engine::set_clock`, `Engine::set_time_zone_data`). `gloria_ref::engine_setup()` uses
+  `gloria-locale-data` and `gloria-tzif`. Without the setup, `Intl` has only the root locale and a named time zone gives an error.
+- **A task** is one script, one callback of a timer, one dispatch of an event from the page, or one `eval`. The page runs
+  the microtasks at the end of each task and after each listener that the page called. A task that uses more steps than
+  the budget stops. The console log gets an error line (`LogLevel::Error`), and the page continues with the next task.
+- **The order of scripts.** The parser stops at a classic script without `defer` and `async`, and it runs the script
+  before it parses more. A script with `src` loads through `Network` (`ResourceKind::Script`). `defer` scripts and module
+  scripts run after the parse, in document order. `async` scripts run when their load is complete. A script that a script
+  puts into the document runs at once if it is inline. Then come `readystatechange`, `DOMContentLoaded`, and, when the
+  style sheets, the images, and the scripts are complete, `load` and `pageshow`.
+- **Modules.** The module loader reads a file through `Network` and waits for it in `poll`. A network that does not answer
+  in the same `poll` gives an error for the module.
+- **Timers.** `setTimeout` and `setInterval` use `Clock`. `pump` runs the timers that are due, in the order of their times,
+  and then the callbacks of `requestAnimationFrame`, before style and layout. `Pump::next_timer` includes them. A timer
+  that is nested more than 5 levels has a delay of 4 ms or more.
+- **Events before default actions.** `handle_event` dispatches the DOM events first. A listener that calls
+  `preventDefault` stops the default action:
+
+  | Input | DOM events | Default action |
+  |---|---|---|
+  | pointer move | `pointermove`, `mousemove` | the hover state, the selection drag |
+  | pointer down | `pointerdown`, `mousedown` | the focus (`blur`, `focusout`, `focus`, `focusin`), the selection, the list of a `select` |
+  | pointer up | `pointerup`, `mouseup`, then `click` | `Page::activate` after `click`: a link, a button, a label, `details` |
+  | wheel | `wheel` | the scroll |
+  | key down | `keydown` | `default_key_action`: Tab, the keys of a control, implicit submission, the scroll |
+  | key up | `keyup` | none |
+  | text | `beforeinput` | the text goes into the control; then `input` |
+
+  A check box and a radio button change before the `click` listeners run, and a canceled `click` puts the old state back.
+  After the `click` they get `input` and `change`. A text control gets `change` before its `blur`. A form gets `reset`
+  (cancelable), `invalid` on the first control that is not valid, and `submit` (cancelable) before the page makes the request.
+- **Functions of a script call the page.** `click()` dispatches a `click` with its activation behavior. `focus()` and
+  `blur()` move the focus of the page. `select()`, `setSelectionRange()`, `selectionStart`, and `selectionEnd` use the
+  selection of the text control (in UTF-16 code units). `form.reset()` uses `forms::reset`. `checkValidity()`,
+  `reportValidity()`, `validity`, and `setCustomValidity()` use `forms::validate`; `reportValidity()` shows the message of
+  the page. `form.submit()`, `form.requestSubmit()`, `location.href`, `location.assign()`, `location.replace()`,
+  `location.reload()`, and `history.go()` do their work after the current task ends. A `javascript:` URL runs as one
+  task in the document, and the page does not navigate.
+- **A new document** gets a new engine with a new global object. The timers, the listeners, and all objects of the old
+  document go away with the old engine.
 
 ## 10. The reference backend
 
@@ -521,6 +674,12 @@ pub enum InputEvent {
 - `gloria_ref::load_page` loads a document and pumps the page until no request is open. `gloria_ref::render_page` draws the viewport.
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
+- `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
+  `compose TEXT`, `key NAME`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
+  The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
+- The command loads the page with a `file:` URL through `FileNetwork`. `FileNetwork` ignores the method and the query of a
+  request, so a form of a local page can submit to a local file.
 
 ## 11. Stable and not stable
 
@@ -530,7 +689,9 @@ Nothing is stable before the first host uses it. The order of expected change, f
 |---|---|
 | The `TextHost`, `Network`, `Clock` traits | Expected to stay. `shape` and the `Glyph` type can change when the display list carries glyphs. |
 | `DisplayItem` | New variants will come (filters, glyph runs). A host must ignore the variants that it does not know. The enum is `#[non_exhaustive]`. |
-| `Page` | Functions will be added (the engine, events, history). `Hosts` will get the locale data. |
+| `Page` | Functions will be added. `DomEvent`, `LogEntry`, and `set_engine_setup` are new and can change. |
+| `PageEvent`, `TextInputState` | New variants and fields will come. `PageEvent` is `#[non_exhaustive]`. |
+| The default action functions of `Page` | Their names stay. The DOM event dispatch will call them; a host calls `handle_event`. |
 | The DOM tree API | The signatures stay. The storage moves into the heap. |
 | The modules `css`, `style`, `layout` | Internal. They are public only for tests and tools. |
 | The layout tree dump | It changes when layout changes. Only the tests of this repository read it. |
@@ -556,8 +717,8 @@ Implemented:
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
-- Scripts, DOM events, text input into a control, form submission, the selection, navigation by a click on a link, history.
-- Character encodings other than UTF-8.
+- The selection of text outside of a text control.
+- Character encodings other than UTF-8, UTF-16, and windows-1252.
 - Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
 - Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
@@ -577,7 +738,84 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Selector matching tests each rule against each element. There is no rule hash and no style sharing.
 - A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
 - The hit test uses the tree order, not `z-index`.
-- `Pump::next_timer` is always `None`: the page has no timers before the engine is connected.
+
+### Scripts and the DOM bindings
+
+The bindings are native functions on the prototypes of the node classes (`crates/gloria/src/js/*.rs`) and JavaScript
+source that the engine evaluates when it makes a document (`js/prelude.js`). The state that a native function needs
+from the page is `page::Core`; it is in the host state of the VM while a task runs.
+
+The tests: `crates/gloria/tests/dom_*.rs` (`dom_heap`, `dom_smoke`, `dom_scripts`, `dom_interaction`) and
+`crates/gloria-ref/tests/script_page.rs`. All tests of `gloria` and `gloria-ref` pass with `GLORIA_GC_STRESS=1`.
+
+Implemented:
+
+- `EventTarget`, `Event` and its subclasses (`CustomEvent`, `UIEvent`, `MouseEvent`, `PointerEvent`, `WheelEvent`,
+  `KeyboardEvent`, `InputEvent`, `FocusEvent`, `SubmitEvent`, `ErrorEvent`), capture and bubble, `once`, `passive`,
+  `signal`, `on*` properties and `on*` attributes, `AbortController`, `AbortSignal`.
+- `Node`, `Document`, `DocumentFragment`, `Element`, `HTMLElement` and one class for each HTML element, `Text`, `Comment`,
+  `CharacterData`, `Attr`, `DOMTokenList`, `NodeList`, `HTMLCollection` (live), `NamedNodeMap`, `DOMStringMap`
+  (`dataset`), `DOMRect`, `DOMException`, `MutationObserver`.
+- `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `textContent`, `innerText`, `querySelector`, `querySelectorAll`,
+  `matches`, `closest`, `getElementById`, `getElementsBy*`, the reflected attributes, `style` (inline declarations),
+  `getComputedStyle`, `classList`, the form control properties (`value`, `checked`, `selected`, `selectedIndex`, `form`,
+  `elements`, `validity`).
+- Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `scrollTo`,
+  `scrollIntoView`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
+- `window`: timers, `requestAnimationFrame`, `queueMicrotask`, `console`, `alert`, `confirm`, `prompt`, `location`,
+  `history` (`length`, `go`, `back`, `forward`), `navigator`, `performance.now`, `atob`, `btoa`, `structuredClone`.
+- `document.write` while the parser runs a script, `document.currentScript`, `document.readyState`, `activeElement`.
+
+Not implemented:
+
+- `fetch`, `XMLHttpRequest`, `WebSocket`, `URL`, `URLSearchParams`, `FormData`, `Blob`, `localStorage`, `sessionStorage`,
+  `document.cookie`, `history.pushState`, `postMessage`, workers, Shadow DOM, custom elements, `Range`, `Selection`,
+  `TreeWalker`, `IntersectionObserver`, `ResizeObserver`, `CSSStyleSheet`, canvas, and `contenteditable`.
+- `document.write` adds its text after the current script: the script does not see the new nodes before it ends.
+- A script of a document that the page parses now reads `history.length` without the entry of that document.
+- The `pattern` attribute is checked only by `validity` of a script. The validation of a submission does not read it.
+- The `input` event of a deletion has the input type `insertText`.
+- A `beforeunload` event and an `unload` event do not fire. `hashchange` and `popstate` do not fire.
+- The loader of modules is synchronous. Import maps and `import.meta.url` of an inline module are not set up.
+- The message of an error has no line number.
+- One engine has one document: `iframe` has no document, and `window.open` does nothing.
+
+### Interaction, forms, and navigation
+
+The tests: `crates/gloria/tests/interaction_*.rs` (59 tests with `FixedText`, `ScriptedNetwork`, and `ManualClock`), the unit
+tests of `input/edit.rs`, and the script test in `crates/gloria-ref/tests/pages.rs`.
+
+Implemented:
+
+- The focus: the focusable areas, the order of Tab and Shift+Tab with `tabindex`, the focus by a pointer press on the nearest
+  focusable ancestor, `autofocus`, labels (`for` and nesting), `:focus`, `:focus-visible`, `:focus-within`, a focus ring in
+  the user agent sheet, and the scroll of the viewport that shows the element.
+- Text controls: committed text, composition, the caret by grapheme cluster and by word, Home and End, lines in a text area,
+  the selection by Shift and by a drag, a word by two presses and all by three presses, select all, Backspace and Delete,
+  copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a
+  one-line field, vertical scroll in a text area, a caret that blinks, and Enter as implicit submission.
+- Other controls: check boxes, radio groups with arrow keys, buttons, `select` as a drop-down list and as a list box,
+  `details` and `summary`, `disabled` on a control and on a `fieldset`.
+- Validation: `required`, `minlength`, `maxlength`, `min`, `max`, and the types `email`, `url`, and `number`; a message at
+  the first control that is not valid; `novalidate` and `formnovalidate`.
+- Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the
+  `form` attribute, image buttons, reset.
+- Navigation: links, fragments with `:target`, cookies on documents and sub-resources, redirects (301, 302, 303, 307, 308),
+  the `Refresh` header and `<meta http-equiv=refresh>`, text and image responses, error pages, the session history with
+  scroll offsets.
+
+Not implemented:
+
+- `pattern` and `step`. Undo. `text-align` in a text control. Labels of `optgroup` in the drop-down list.
+- A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
+- Editors for the types `range`, `color`, `date`, `time`, and `file`: `range`, `color`, and `file` are boxes without input, and the
+  date and time types are text fields. `contenteditable`.
+- The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
+  pairs, and Hangul are handled; the full table of UAX 29 is not there.
+- `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
+- Reload and history traversal of an entry that came from a POST send a GET. The values of a form are not restored.
+- The public suffix list: a cookie for a public suffix is not rejected.
+- The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.
 
 ## 13. Open choices
 

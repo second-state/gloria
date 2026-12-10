@@ -319,6 +319,96 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(vm.str(&text))
 }
 
+/// The offset in UTF-16 code units of a byte offset of a string.
+fn to_utf16(text: &str, byte: usize) -> usize {
+    let mut at = byte.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    text[..at].encode_utf16().count()
+}
+
+/// The byte offset of an offset in UTF-16 code units.
+fn from_utf16(text: &str, units: usize) -> usize {
+    let mut seen = 0;
+    for (i, c) in text.char_indices() {
+        if seen >= units {
+            return i;
+        }
+        seen += c.len_utf16();
+    }
+    text.len()
+}
+
+/// `$.page(what, ...)`: the functions of forms and of navigation. They call the code of the page that the user
+/// interaction calls. A change of the document of the page waits until the task ends (`Action`).
+fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    use crate::dom::DomTree;
+    use crate::page::Action;
+    let what = string(vm, arg(args, 0))?;
+    let action = match what.as_str() {
+        "validate" => {
+            let el = super::this_el(vm, arg(args, 1))?;
+            return Ok(match crate::forms::validate(vm, el) {
+                Some((problem, message)) => {
+                    let name = vm.str(&format!("{problem:?}"));
+                    let message = vm.str(&message);
+                    Value::obj(vm.new_array(vec![name, message]))
+                }
+                None => Value::NULL,
+            });
+        }
+        "resetForm" => {
+            let form = super::this_el(vm, arg(args, 1))?;
+            crate::forms::reset(vm, form);
+            return Ok(Value::UNDEFINED);
+        }
+        "selection" => {
+            let el = super::this_el(vm, arg(args, 1))?;
+            let value = vm.control_value(el);
+            let (a, b) = vm.selection(el);
+            let list = [Value::num(to_utf16(&value, a.min(b)) as f64), Value::num(to_utf16(&value, a.max(b)) as f64)];
+            return Ok(Value::obj(vm.new_array(list.to_vec())));
+        }
+        "setSelection" => {
+            let el = super::this_el(vm, arg(args, 1))?;
+            let value = vm.control_value(el);
+            let unit = |vm: &mut Vm, v: Value| -> gloria_js::JsResult<usize> {
+                let n = vm.to_number(v)?;
+                Ok(if n.is_nan() || n < 0.0 { 0 } else { n.min(u32::MAX as f64) as usize })
+            };
+            let (start, end) = (unit(vm, arg(args, 2))?, unit(vm, arg(args, 3))?);
+            let (start, end) = (from_utf16(&value, start), from_utf16(&value, end));
+            vm.set_selection(el, start.min(end), end);
+            if let Some(c) = core(vm) {
+                c.mark_paint();
+            }
+            return Ok(Value::UNDEFINED);
+        }
+        "historyLength" => return Ok(Value::num(core(vm).map_or(1, |c| c.history_length.max(1)) as f64)),
+        "submit" => {
+            let form = super::this_el(vm, arg(args, 1))?;
+            let submitter = super::opt_node_arg(vm, arg(args, 2))?;
+            Action::Submit { form, submitter, request: vm.to_boolean(arg(args, 3)) }
+        }
+        "reportValidity" => {
+            let el = super::this_el(vm, arg(args, 1))?;
+            Action::ReportValidity(el, string(vm, arg(args, 2))?)
+        }
+        "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)) },
+        "reload" => Action::Reload,
+        "go" => {
+            let delta = vm.to_number(arg(args, 1))?;
+            Action::Traverse(if delta.is_finite() { delta as i32 } else { 0 })
+        }
+        _ => return Ok(Value::UNDEFINED),
+    };
+    if let Some(c) = core(vm) {
+        c.actions.push_back(action);
+    }
+    Ok(Value::UNDEFINED)
+}
+
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("setTimer", 2, set_timer),
@@ -338,6 +428,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("url", 1, url),
         ("documentURL", 0, document_url),
         ("innerText", 1, inner_text),
+        ("page", 1, page),
     ];
     for (name, length, func) in list {
         vm.method(internal, name, *length, *func);

@@ -1087,9 +1087,9 @@ fn internal_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             vm.str(&v)
         }
         "checked" => Value::bool(vm.checked(el)),
-        "selected" => Value::bool(vm.selected(el)),
+        "selected" => Value::bool(vm.option_selected(el)),
         "form" => nv(vm.form_owner(el)),
-        "dirty" => Value::bool(vm.control_dirty(el)),
+        "dirty" => Value::bool(vm.has_changed_value(el)),
         _ => Value::UNDEFINED,
     })
 }
@@ -1118,16 +1118,19 @@ fn internal_set_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                     cur
                 };
                 if let Some(s) = select.filter(|s| !vm.has_attr(*s, "multiple")) {
-                    for o in vm.descendants(s) {
-                        if vm.is_html(o, "option") && vm.selected(o) {
-                            vm.set_selected(o, false);
+                    for o in vm.select_options(s) {
+                        if vm.option_selected(o) {
+                            vm.set_option_selected(o, false);
                         }
                     }
                 }
             }
-            vm.set_selected(el, on);
+            vm.set_option_selected(el, on);
         }
-        "reset" => vm.reset_control(el),
+        "customValidity" => {
+            let v = string_or_empty(vm, arg(args, 2))?;
+            vm.set_custom_validity(el, &v);
+        }
         _ => {}
     }
     Ok(Value::UNDEFINED)

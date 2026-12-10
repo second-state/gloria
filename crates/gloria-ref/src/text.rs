@@ -17,6 +17,12 @@ const SYSTEM_UI: [&str; 5] = [".AppleSystemUIFont", "System Font", ".SF NS", "Se
 /// The families for each generic name, in order of preference. The first one that the database has is used.
 const SERIF: [&str; 6] = ["Times New Roman", "Times", "Georgia", "DejaVu Serif", "Noto Serif", "Liberation Serif"];
 const SANS_SERIF: [&str; 6] = ["Helvetica", "Arial", "DejaVu Sans", "Noto Sans", "Liberation Sans", "Open Sans"];
+/// The families for Han characters, kana, and Hangul, in order of preference. See `CosmicText::cjk_family`.
+const CJK_SANS: [&str; 8] = [
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei",
+    "WenQuanYi Micro Hei", "Droid Sans Fallback",
+];
+const CJK_SERIF: [&str; 5] = ["Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", "SimSun"];
 const MONOSPACE: [&str; 6] = ["Menlo", "Monaco", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Courier New"];
 const CURSIVE: [&str; 3] = ["Apple Chancery", "Snell Roundhand", "Comic Sans MS"];
 const FANTASY: [&str; 2] = ["Papyrus", "Impact"];
@@ -62,6 +68,8 @@ pub struct CosmicText {
     ids: HashMap<(Vec<String>, u16, bool), FontId>,
     /// The key is the font and the bits of the size. The inner key is the text.
     widths: HashMap<(u32, u32), HashMap<String, f32>>,
+    /// For each family name: true if the family has Han characters.
+    han: HashMap<String, bool>,
 }
 
 impl CosmicText {
@@ -73,6 +81,7 @@ impl CosmicText {
             selections: Vec::new(),
             ids: HashMap::new(),
             widths: HashMap::new(),
+            han: HashMap::new(),
         };
         // The generic families of cosmic-text are fonts that many systems do not have.
         let first = |text: &CosmicText, names: &[&str]| names.iter().find_map(|n| text.database_name(n));
@@ -104,6 +113,26 @@ impl CosmicText {
         self.fonts.db().faces().find_map(|face| {
             face.families.iter().find(|(family, _)| family.eq_ignore_ascii_case(name)).map(|(family, _)| family.clone())
         })
+    }
+
+    /// True if a face of the family draws a common Han character without fallback.
+    fn family_has_han(&mut self, name: &str, attrs: &Attrs) -> bool {
+        if let Some(&known) = self.han.get(name) {
+            return known;
+        }
+        let mut line = BufferLine::new("\u{4E2D}", LineEnding::None, AttrsList::new(attrs), Shaping::Advanced);
+        let lines = line.layout(&mut self.fonts, 16.0, None, Wrap::None, Ellipsize::None, None, 8, Hinting::Disabled);
+        let face = lines.first().and_then(|l| l.glyphs.first()).map(|g| g.font_id);
+        let has = face.and_then(|id| self.fonts.db().face(id)).is_some_and(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)));
+        self.han.insert(name.to_string(), has);
+        has
+    }
+
+    /// The family that draws East Asian characters when the selected family does not have them.
+    /// The reference backend prefers the fonts for Simplified Chinese; it does not read the language of the element.
+    fn cjk_family(&self, serif: bool) -> Option<String> {
+        let names: &[&str] = if serif { &CJK_SERIF } else { &CJK_SANS };
+        names.iter().chain(CJK_SANS.iter()).find_map(|n| self.database_name(n))
     }
 
     /// Selects the first family of the list that the database has. The result is sans-serif if there is none.
@@ -140,8 +169,35 @@ impl CosmicText {
         if text.is_empty() || size.is_nan() || size <= 0.0 {
             return (Vec::new(), 0.0);
         }
+        let selection = Selection { family: selection.family.clone(), weight: selection.weight, italic: selection.italic };
         let attrs = selection.attrs();
-        let mut line = BufferLine::new(text, LineEnding::None, AttrsList::new(&attrs), Shaping::Advanced);
+        let mut list = AttrsList::new(&attrs);
+        // The fallback of cosmic-text selects a font for each character and prefers an exact weight. Thus bold Chinese
+        // text can come from two fonts of different designs. One named family for all East Asian characters prevents this:
+        // the database then selects the nearest weight in that family.
+        let cjk = match &selection.family {
+            // A family that the author named, and that has Han characters, draws them itself.
+            FamilyOwned::Name(name) if self.family_has_han(name, &attrs) => None,
+            family => self.cjk_family(matches!(family, FamilyOwned::Serif)),
+        };
+        if let Some(cjk) = &cjk {
+            let cjk_attrs = attrs.clone().family(Family::Name(cjk));
+            let mut start = None;
+            for (i, c) in text.char_indices() {
+                match (is_east_asian(c), start) {
+                    (true, None) => start = Some(i),
+                    (false, Some(from)) => {
+                        list.add_span(from..i, &cjk_attrs);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(from) = start {
+                list.add_span(from..text.len(), &cjk_attrs);
+            }
+        }
+        let mut line = BufferLine::new(text, LineEnding::None, list, Shaping::Advanced);
         let lines = line.layout(&mut self.fonts, size, None, Wrap::None, Ellipsize::None, None, 8, Hinting::Disabled);
         let mut glyphs = Vec::new();
         let mut width = 0.0f32;
@@ -341,4 +397,11 @@ fn blend_glyph(pixmap: &mut Pixmap, clip: Option<&Mask>, image: &SwashImage, x: 
             target[3] = (alpha + mul255(u32::from(target[3]), keep)) as u8;
         }
     }
+}
+
+/// True for the characters that `CosmicText::cjk_family` draws: Han, kana, Hangul, and their punctuation and full-width forms.
+fn is_east_asian(c: char) -> bool {
+    matches!(c as u32,
+        0x2E80..=0x303F | 0x3040..=0x30FF | 0x3100..=0x312F | 0x3130..=0x318F | 0x31A0..=0x31FF | 0x3200..=0x4DBF
+        | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x323AF)
 }

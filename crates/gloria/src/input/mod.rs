@@ -1,0 +1,507 @@
+//! User interaction: the focus, text editing, and the default actions of pointer and key events.
+//!
+//! The functions with `default` in their name are the default actions. `Page::handle_event` calls them after the
+//! DOM events of the input event, and only if no listener cancels the event.
+//!
+//! - [`edit`]: the boundaries in a text and the edit operations on a value. It has no layout.
+//! - [`text`]: the lines, the caret, and the display items of the text of a control.
+//! - `focus`: the focusable areas, sequential focus navigation, labels, and the state for the on-screen keyboard.
+//! - `editing`: the edit operations of the page on the control that has the focus.
+//! - `controls`: the activation of check boxes, buttons, `select`, and `details`, and the overlay of the page.
+
+pub mod edit;
+pub mod text;
+
+mod controls;
+mod editing;
+pub(crate) mod focus;
+
+pub use focus::{is_focusable, labeled_control, sequential_focus_order};
+
+use crate::dom::{DomTree, Dom, NodeId};
+use crate::geom::{Edges, Point, Rect};
+use crate::host::Clipboard;
+use crate::layout::fragment::Fragment;
+use crate::page::{Key, Modifiers, Page, PointerButton};
+use crate::paint::DisplayItem;
+use crate::style::Position;
+use std::collections::HashMap;
+
+/// The kind of a text control. The host selects the layout of its on-screen keyboard from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextInputKind {
+    Text,
+    Password,
+    Email,
+    Number,
+    Tel,
+    Url,
+    Search,
+    /// A `textarea`: the Enter key makes a new line.
+    Multiline,
+}
+
+/// What the Enter key of the on-screen keyboard shows (the `enterkeyhint` attribute, or a default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnterKeyHint {
+    Enter,
+    Done,
+    Go,
+    Next,
+    Previous,
+    Search,
+    Send,
+}
+
+/// The text control that has the focus and that the user can edit. The host shows its on-screen keyboard for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextInputState {
+    pub node: NodeId,
+    /// The border box of the control in the viewport.
+    pub rect: Rect,
+    /// The caret in the viewport. An input method puts its candidate window near it.
+    pub caret: Rect,
+    pub kind: TextInputKind,
+    pub enter_key_hint: EnterKeyHint,
+    pub value: String,
+    /// The start and the end of the selection, as byte offsets in `value`.
+    pub selection: (usize, usize),
+}
+
+/// A composition of the input method: text that shows in the control and that is not in the value.
+pub(crate) struct Composition {
+    pub node: NodeId,
+    pub text: String,
+    /// The byte offset of the caret in `text`.
+    pub cursor: usize,
+}
+
+/// A selection that the pointer makes while the primary button is down.
+pub(crate) struct Drag {
+    pub node: NodeId,
+    /// The range that the selection always has: one place, or the word of a double click.
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The open list of a drop-down `select`.
+pub(crate) struct Popup {
+    pub select: NodeId,
+    /// The index of the option that shows as selected in the list.
+    pub highlighted: Option<usize>,
+    pub scroll: f32,
+    /// True while the primary button is down in the list.
+    pub pressed: bool,
+}
+
+/// The state of the page for user interaction.
+pub(crate) struct InputState {
+    pub composition: Option<Composition>,
+    /// The time at which the caret started a period in which it shows.
+    pub blink_start: f64,
+    pub caret_on: bool,
+    /// The scroll offsets of the text of the text controls.
+    pub scrolls: HashMap<NodeId, Point>,
+    /// The next paint scrolls the text of the control with the focus so that the caret shows.
+    pub reveal_caret: bool,
+    /// The next layout scrolls the page so that the element with the focus shows.
+    pub reveal_focus: bool,
+    pub drag: Option<Drag>,
+    /// The time, the place, and the count of the last press of the primary button.
+    pub last_down: Option<(f64, Point, u32)>,
+    /// The horizontal place that the caret keeps while it moves up and down.
+    pub column: Option<f32>,
+    pub popup: Option<Popup>,
+    /// The control that failed the validation of a form submission, and the message for the user.
+    pub validation: Option<(NodeId, String)>,
+    pub clipboard: Option<Box<dyn Clipboard>>,
+    /// The text of cut and copy when the host gives no clipboard.
+    pub own_clipboard: String,
+    /// The state that the host saw last.
+    pub text_input: Option<TextInputState>,
+    /// The document asks for the focus of its first `autofocus` element after the first layout.
+    pub autofocus: bool,
+    /// The element with the focus for which the page did its work (see `Page::sync_focus`).
+    pub focus_seen: Option<NodeId>,
+    /// The value of the text control with the focus when it got the focus, or at its last `change` event.
+    pub focus_value: Option<String>,
+}
+
+impl InputState {
+    pub fn new() -> InputState {
+        InputState {
+            composition: None,
+            blink_start: 0.0,
+            caret_on: false,
+            scrolls: HashMap::new(),
+            reveal_caret: false,
+            reveal_focus: false,
+            drag: None,
+            last_down: None,
+            column: None,
+            popup: None,
+            validation: None,
+            clipboard: None,
+            own_clipboard: String::new(),
+            text_input: None,
+            autofocus: false,
+            focus_seen: None,
+            focus_value: None,
+        }
+    }
+
+    /// The nodes that the state holds. The GC keeps them while a script runs.
+    pub fn nodes(&self) -> Vec<NodeId> {
+        let mut out: Vec<NodeId> = self.scrolls.keys().copied().collect();
+        out.extend(self.composition.as_ref().map(|c| c.node));
+        out.extend(self.drag.as_ref().map(|d| d.node));
+        out.extend(self.popup.as_ref().map(|p| p.select));
+        out.extend(self.validation.as_ref().map(|v| v.0));
+        out.extend(self.focus_seen);
+        out
+    }
+
+    /// Forgets the nodes that a script removed from the document.
+    pub fn forget(&mut self, gone: &dyn Fn(&NodeId) -> bool) {
+        self.scrolls.retain(|n, _| !gone(n));
+        if self.composition.as_ref().is_some_and(|c| gone(&c.node)) {
+            self.composition = None;
+        }
+        if self.drag.as_ref().is_some_and(|d| gone(&d.node)) {
+            self.drag = None;
+        }
+        if self.popup.as_ref().is_some_and(|p| gone(&p.select)) {
+            self.popup = None;
+        }
+        if self.validation.as_ref().is_some_and(|v| gone(&v.0)) {
+            self.validation = None;
+        }
+        if self.focus_seen.as_ref().is_some_and(gone) {
+            self.focus_seen = None;
+            self.focus_value = None;
+        }
+    }
+
+    /// Clears the state that belongs to one document. The clipboard stays.
+    pub fn reset(&mut self) {
+        let clipboard = self.clipboard.take();
+        let own = std::mem::take(&mut self.own_clipboard);
+        let text_input = self.text_input.take();
+        *self = InputState::new();
+        self.clipboard = clipboard;
+        self.own_clipboard = own;
+        // The host learns that the text control went away from the difference to this state.
+        self.text_input = text_input;
+    }
+}
+
+/// The time in milliseconds for which the caret shows, and for which it does not show.
+const BLINK: f64 = 530.0;
+/// The largest time in milliseconds and the largest distance in pixels between the two presses of a double click.
+const DOUBLE_CLICK_TIME: f64 = 500.0;
+const DOUBLE_CLICK_DISTANCE: f32 = 6.0;
+
+/// The kind of the text control of an element, or `None` if the element is not a text control.
+/// The date and time types are text controls: Gloria has no pickers for them.
+pub fn text_control_kind(dom: &Dom, n: NodeId) -> Option<TextInputKind> {
+    if dom.is_html(n, "textarea") {
+        return Some(TextInputKind::Multiline);
+    }
+    if !dom.is_html(n, "input") {
+        return None;
+    }
+    let ty = dom.attr(n, "type").unwrap_or("text").to_ascii_lowercase();
+    Some(match ty.as_str() {
+        "checkbox" | "radio" | "submit" | "reset" | "button" | "image" | "file" | "range" | "color" | "hidden" => return None,
+        "password" => TextInputKind::Password,
+        "email" => TextInputKind::Email,
+        "number" => TextInputKind::Number,
+        "tel" => TextInputKind::Tel,
+        "url" => TextInputKind::Url,
+        "search" => TextInputKind::Search,
+        _ => TextInputKind::Text,
+    })
+}
+
+/// Reads the name of a key with its modifiers, for example `Tab`, `Shift+Tab`, `Ctrl+a`, `ArrowLeft`, `Left`.
+/// Tests and the command of the reference backend use this function.
+pub fn parse_key(text: &str) -> Option<(Key, Modifiers)> {
+    let mut modifiers = Modifiers::default();
+    let mut parts: Vec<&str> = text.split('+').collect();
+    // `Ctrl++` is the plus key with a modifier.
+    let name = match parts.pop()? {
+        "" if text.ends_with('+') => {
+            parts.pop();
+            "+"
+        }
+        name => name,
+    };
+    for part in parts {
+        match part.to_ascii_lowercase().as_str() {
+            "shift" => modifiers.shift = true,
+            "ctrl" | "control" => modifiers.ctrl = true,
+            "alt" | "option" => modifiers.alt = true,
+            "meta" | "cmd" | "command" => modifiers.meta = true,
+            _ => return None,
+        }
+    }
+    let key = match name.to_ascii_lowercase().as_str() {
+        "up" | "arrowup" => Key::ArrowUp,
+        "down" | "arrowdown" => Key::ArrowDown,
+        "left" | "arrowleft" => Key::ArrowLeft,
+        "right" | "arrowright" => Key::ArrowRight,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "tab" => Key::Tab,
+        "enter" | "return" => Key::Enter,
+        "escape" | "esc" => Key::Escape,
+        "backspace" => Key::Backspace,
+        "delete" | "del" => Key::Delete,
+        "space" => Key::Space,
+        _ => {
+            let mut chars = name.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Key::Character(c),
+                _ => Key::Other(name.to_string()),
+            }
+        }
+    };
+    Some((key, modifiers))
+}
+
+/// The box of an element on the screen.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BoxGeom {
+    /// The border box in the viewport, after all scroll offsets.
+    pub rect: Rect,
+    pub border: Edges,
+    pub padding: Edges,
+}
+
+impl BoxGeom {
+    pub fn content(&self) -> Rect {
+        self.rect.inset(&self.border).inset(&self.padding)
+    }
+}
+
+impl Page {
+    /// The first box of each element, in the coordinates of the viewport.
+    pub(crate) fn boxes(&self) -> HashMap<NodeId, BoxGeom> {
+        fn walk(page: &Page, f: &Fragment, off: Point, top: bool, out: &mut HashMap<NodeId, BoxGeom>) {
+            let pos = Point::new(off.x + f.rect.x, off.y + f.rect.y);
+            let mut scroll = Point::default();
+            if let Some(b) = f.as_box() {
+                if let Some(n) = b.node {
+                    let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+                    out.entry(n).or_insert(BoxGeom { rect, border: b.border, padding: b.padding });
+                }
+                scroll = if b.role == "viewport" {
+                    page.c.scroll
+                } else {
+                    b.node.map(|n| page.dom.scroll_offset(n)).unwrap_or_default()
+                };
+            }
+            for c in &f.children {
+                // A fixed box does not scroll with the viewport.
+                let fixed = top && c.as_box().is_some_and(|cb| cb.style.position == Position::Fixed);
+                let child_off = if fixed { pos } else { Point::new(pos.x - scroll.x, pos.y - scroll.y) };
+                walk(page, c, child_off, false, out);
+            }
+        }
+        let mut out = HashMap::new();
+        if let Some(f) = self.c.current_fragment(&self.dom) {
+            walk(self, f, Point::default(), true, &mut out);
+        }
+        out
+    }
+
+    /// The box of one element in the viewport.
+    pub(crate) fn box_of(&self, node: NodeId) -> Option<BoxGeom> {
+        self.boxes().get(&node).copied()
+    }
+
+    /// Gives the page a clipboard. Without one, cut, copy, and paste work only inside the page.
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.input.clipboard = Some(clipboard);
+    }
+
+    /// The nearest ancestor of two elements that contains both, or one of them if it contains the other.
+    fn common_ancestor(&self, a: NodeId, b: NodeId) -> Option<NodeId> {
+        let mut chain = Vec::new();
+        let mut cur = Some(a);
+        while let Some(n) = cur {
+            chain.push(n);
+            cur = self.dom.parent_element(n);
+        }
+        let mut cur = Some(b);
+        while let Some(n) = cur {
+            if chain.contains(&n) {
+                return Some(n);
+            }
+            cur = self.dom.parent_element(n);
+        }
+        None
+    }
+
+    /// The default action of a pointer move: the hover state, the selection that the pointer drags, and the
+    /// highlight in the list of a `select`.
+    pub fn pointer_move_default(&mut self, x: f32, y: f32) {
+        if self.popup_pointer_move(x, y) {
+            return;
+        }
+        let to = self.element_at(x, y);
+        self.set_hover(to);
+        if self.input.drag.is_some() {
+            self.drag_selection(x, y);
+        }
+    }
+
+    /// The default action of a pointer press: the active state, the focus, the caret, and the list of a `select`.
+    pub fn pointer_down_default(&mut self, x: f32, y: f32, button: PointerButton) {
+        if self.popup_pointer_down(x, y) {
+            return;
+        }
+        self.clear_validation();
+        let to = self.element_at(x, y);
+        self.set_hover(to);
+        if button != PointerButton::Primary {
+            return;
+        }
+        self.set_chain(self.dom.document_data().active, crate::dom::ElementState::ACTIVE, false);
+        self.set_chain(to, crate::dom::ElementState::ACTIVE, true);
+        self.dom.document_data_mut().active = to;
+
+        // The count of the presses at one place: 2 selects a word, 3 selects all.
+        let now = self.c.hosts.clock.now();
+        let count = match self.input.last_down {
+            Some((time, at, count))
+                if now - time <= DOUBLE_CLICK_TIME && (at.x - x).abs() <= DOUBLE_CLICK_DISTANCE && (at.y - y).abs() <= DOUBLE_CLICK_DISTANCE =>
+            {
+                count % 3 + 1
+            }
+            _ => 1,
+        };
+        self.input.last_down = Some((now, Point::new(x, y), count));
+
+        let target = to.and_then(|n| self.focus_target(n));
+        // A press on a label moves the focus when the click activates the label, not before.
+        let on_label = target.is_none() && to.is_some_and(|n| self.label_of(n).is_some());
+        if !on_label {
+            let ring = target.is_some_and(|n| text_control_kind(&self.dom, n).is_some());
+            self.focus_element(target, ring);
+        }
+        if let Some(n) = target {
+            if text_control_kind(&self.dom, n).is_some() {
+                self.begin_selection(n, x, y, count);
+            }
+        }
+        if let Some(n) = to {
+            self.control_pointer_down(n);
+        }
+    }
+
+    /// The default action of a pointer release. The result is the element that the pointer clicked: the page
+    /// dispatches the `click` event to it and then calls `activate`.
+    pub fn pointer_up_default(&mut self, x: f32, y: f32, button: PointerButton) -> Option<NodeId> {
+        if button != PointerButton::Primary {
+            return None;
+        }
+        self.input.drag = None;
+        let pressed = self.dom.document_data_mut().active.take();
+        self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
+        if self.popup_pointer_up(x, y) {
+            return None;
+        }
+        let to = self.element_at(x, y);
+        self.common_ancestor(pressed?, to?)
+    }
+
+    /// The default action of a key press. Returns true if the page used the key.
+    pub fn default_key_action(&mut self, key: &Key, modifiers: Modifiers) -> bool {
+        if self.popup_key(key) {
+            return true;
+        }
+        self.clear_validation();
+        if *key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
+            return self.focus_next(modifiers.shift);
+        }
+        if let Some(n) = self.dom.document_data().focus {
+            if !crate::forms::is_disabled(&self.dom, n) {
+                let used = if text_control_kind(&self.dom, n).is_some() {
+                    self.text_key(n, key, modifiers)
+                } else {
+                    self.control_key(n, key, modifiers)
+                };
+                if used {
+                    return true;
+                }
+            }
+        }
+        self.scroll_key(key)
+    }
+
+    /// The work of `pump` before style and layout: the caret changes between shown and not shown.
+    pub(crate) fn input_before_update(&mut self) {
+        let on = match self.editable_focus() {
+            Some(_) => (((self.c.hosts.clock.now() - self.input.blink_start) / BLINK).floor() as i64) % 2 == 0,
+            None => false,
+        };
+        if on != self.input.caret_on {
+            self.input.caret_on = on;
+            self.c.paint_dirty = true;
+        }
+    }
+
+    /// The work of `pump` after style and layout: `autofocus`, and the scroll that shows the element with the focus.
+    pub(crate) fn input_after_update(&mut self) {
+        if self.input.autofocus && self.c.fragment.is_some() {
+            self.input.autofocus = false;
+            let first = self
+                .dom
+                .descendants(self.dom.document())
+                .into_iter()
+                .find(|n| self.dom.has_attr(*n, "autofocus") && is_focusable(&self.dom, *n));
+            if let Some(n) = first.filter(|_| self.dom.document_data().focus.is_none()) {
+                self.focus_element(Some(n), true);
+            }
+        }
+        if self.input.reveal_focus && self.c.fragment.is_some() {
+            self.input.reveal_focus = false;
+            if let Some(rect) = self.dom.document_data().focus.and_then(|n| self.dom.layout_rect(n)) {
+                self.scroll_rect_into_view(rect);
+            }
+        }
+    }
+
+    /// Scrolls the viewport by the smallest distance that shows a rectangle of the page.
+    pub(crate) fn scroll_rect_into_view(&mut self, rect: Rect) {
+        let margin = 8.0;
+        let (w, h) = (self.c.viewport.width, self.c.viewport.height);
+        let axis = |start: f32, size: f32, scroll: f32, view: f32| {
+            if start - margin < scroll || size + 2.0 * margin > view {
+                start - margin
+            } else if start + size + margin > scroll + view {
+                start + size + margin - view
+            } else {
+                scroll
+            }
+        };
+        let to = Point::new(axis(rect.x, rect.width, self.c.scroll.x, w), axis(rect.y, rect.height, self.c.scroll.y, h));
+        self.scroll_to(to.x, to.y);
+    }
+
+    /// The time of the next change of the caret, if a caret shows.
+    pub(crate) fn input_next_timer(&self) -> Option<f64> {
+        self.editable_focus()?;
+        let now = self.c.hosts.clock.now();
+        let periods = ((now - self.input.blink_start) / BLINK).floor() + 1.0;
+        Some(self.input.blink_start + periods * BLINK)
+    }
+
+    /// Makes the display items of the text controls. `update` calls this before it builds the display list.
+    pub(crate) fn paint_controls(&mut self) -> HashMap<NodeId, Vec<DisplayItem>> {
+        self.paint_text_controls()
+    }
+}

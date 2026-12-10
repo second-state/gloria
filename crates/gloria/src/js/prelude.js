@@ -690,50 +690,44 @@
   // Form controls.
   const formOwner = { get form() { return $.control(this, 'form'); } };
   const labels = (el) => [...doc.querySelectorAll('label')].filter((l) => l.control === el);
-  const validity = (el) => {
+  // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
+  const problems = { ValueMissing: 'valueMissing', TypeMismatch: 'typeMismatch', BadInput: 'badInput', TooShort: 'tooShort', TooLong: 'tooLong',
+    RangeUnderflow: 'rangeUnderflow', RangeOverflow: 'rangeOverflow', CustomError: 'customError' };
+  const check = (el) => {
     const v = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
-      rangeOverflow: false, stepMismatch: false, badInput: false, customError: ($.slot(el, 8) || '') !== '' };
-    const name = el.localName, type = name === 'input' ? el.type : name;
-    const barred = $.attr(el, 'disabled') !== null || $.attr(el, 'readonly') !== null || ['hidden', 'button', 'reset', 'submit', 'image'].includes(type) || name === 'button';
-    if (!barred) {
-      const value = type === 'checkbox' || type === 'radio' ? '' : String(el.value);
-      if ($.attr(el, 'required') !== null) {
-        if (type === 'checkbox') v.valueMissing = !el.checked;
-        else if (type === 'radio') v.valueMissing = !(el.checked || [...doc.querySelectorAll('input[type=radio]')].some((r) => r.name === el.name && r.form === el.form && r.checked));
-        else v.valueMissing = value === '';
-      }
-      if (value !== '' && (name === 'input' || name === 'textarea')) {
-        const max = el.maxLength, min = el.minLength;
-        v.tooLong = max >= 0 && value.length > max && $.control(el, 'dirty');
-        v.tooShort = min >= 0 && value.length < min && $.control(el, 'dirty');
-        if (type === 'email') v.typeMismatch = !/^[^\s@]+@[^\s@]+$/.test(value);
-        if (type === 'url') v.typeMismatch = !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value);
-        const pattern = name === 'input' ? $.attr(el, 'pattern') : null;
-        if (pattern !== null) {
-          try { v.patternMismatch = !new RegExp(`^(?:${pattern})$`, 'v').test(value); } catch { /* A pattern that does not compile matches. */ }
-        }
-        if (type === 'number' || type === 'range') {
-          const n = Number(value), lo = parseFloat($.attr(el, 'min') ?? ''), hi = parseFloat($.attr(el, 'max') ?? '');
-          v.badInput = Number.isNaN(n);
-          v.rangeUnderflow = !Number.isNaN(lo) && n < lo;
-          v.rangeOverflow = !Number.isNaN(hi) && n > hi;
-        }
+      rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
+    let message = '';
+    const found = el.localName === 'button' ? null : $.page('validate', el);
+    if (found) {
+      v[problems[found[0]]] = true;
+      message = found[1];
+    } else if (el.localName === 'input' && $.attr(el, 'disabled') === null && $.attr(el, 'readonly') === null) {
+      const pattern = $.attr(el, 'pattern'), value = String(el.value);
+      if (pattern !== null && value !== '' && ['text', 'search', 'url', 'tel', 'email', 'password'].includes(el.type)) {
+        try { v.patternMismatch = !new RegExp(`^(?:${pattern})$`, 'v').test(value); } catch { /* A pattern that does not compile matches. */ }
+        if (v.patternMismatch) message = 'Match the requested format.';
       }
     }
     v.valid = !Object.keys(v).some((k) => v[k]);
-    return Object.freeze(v);
+    return [Object.freeze(v), message];
   };
+  const validity = (el) => check(el)[0];
   const validation = {
     get willValidate() { return $.attr(this, 'disabled') === null && $.attr(this, 'readonly') === null; },
     get validity() { return validity(this); },
-    get validationMessage() { const v = validity(this); return v.valid ? '' : v.customError ? $.slot(this, 8) : v.valueMissing ? 'Fill in this field.' : 'The value is not valid.'; },
-    setCustomValidity(message) { $.attr(this, 'id'); $.setSlot(this, 8, String(message)); },
+    get validationMessage() { return check(this)[1]; },
+    setCustomValidity(message) { $.setControl(this, 'customValidity', String(message)); },
     checkValidity() {
       if (validity(this).valid) return true;
       dispatch.call(this, new Event('invalid', { cancelable: true }));
       return false;
     },
-    reportValidity() { return this.checkValidity(); },
+    reportValidity() {
+      const [v, message] = check(this);
+      if (v.valid) return true;
+      if (dispatch.call(this, new Event('invalid', { cancelable: true }))) $.page('reportValidity', this, message);
+      return false;
+    },
     get labels() { $.attr(this, 'id'); return labels(this); },
   };
   for (const name of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLButtonElement']) {
@@ -743,12 +737,12 @@
   for (const name of ['HTMLLabelElement', 'HTMLFieldSetElement', 'HTMLOptionElement']) mix(P(name), formOwner);
 
   const selection = {
-    select() { $.attr(this, 'id'); },
-    setSelectionRange() { $.attr(this, 'id'); },
-    get selectionStart() { return this.value.length; },
-    set selectionStart(v) { $.attr(this, 'id'); },
-    get selectionEnd() { return this.value.length; },
-    set selectionEnd(v) { $.attr(this, 'id'); },
+    select() { $.page('setSelection', this, 0, this.value.length); },
+    setSelectionRange(start, end) { $.page('setSelection', this, start, end); },
+    get selectionStart() { return $.page('selection', this)[0]; },
+    set selectionStart(v) { $.page('setSelection', this, v, Math.max(v, this.selectionEnd)); },
+    get selectionEnd() { return $.page('selection', this)[1]; },
+    set selectionEnd(v) { $.page('setSelection', this, Math.min(v, this.selectionStart), v); },
   };
   mix(P('HTMLInputElement'), selection);
   mix(P('HTMLTextAreaElement'), selection);
@@ -849,19 +843,20 @@
     get elements() { return $.collection(this, 'formElements'); },
     get length() { return $.collection(this, 'formElements').length; },
     checkValidity() { return [...this.elements].map((e) => (e.checkValidity ? e.checkValidity() : true)).every(Boolean); },
-    reportValidity() { return this.checkValidity(); },
-    // The submission of a form is a navigation. The page does not navigate from a script: the function does nothing.
-    submit() { $.attr(this, 'id'); },
+    reportValidity() {
+      const bad = [...this.elements].filter((e) => e.checkValidity && !e.checkValidity());
+      if (bad.length > 0) $.page('reportValidity', bad[0], bad[0].validationMessage);
+      return bad.length === 0;
+    },
+    // The page submits the form after the current task (`Page::submit_now`, `Page::submit_form`).
+    submit() { $.page('submit', this, null, false); },
     requestSubmit(submitter = null) {
-      if ($.attr(this, 'novalidate') === null && !this.checkValidity()) return;
-      if (dispatch.call(this, new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter }))) this.submit();
+      if (submitter !== null && (!(submitter instanceof win.HTMLElement) || submitter.form !== this)) throw new TypeError('The submitter is not a submit button of this form');
+      $.page('submit', this, submitter, true);
     },
     reset() {
       if (!dispatch.call(this, new Event('reset', { bubbles: true, cancelable: true }))) return;
-      for (const el of [...this.elements]) {
-        $.setControl(el, 'reset');
-        if (el.localName === 'select') for (const o of [...optionsOf(el)]) $.setControl(o, 'reset');
-      }
+      $.page('resetForm', this);
     },
   });
   Object.defineProperty(P('HTMLFormElement'), Symbol.iterator, { value() { return items(this.elements); }, writable: true, configurable: true });
@@ -906,23 +901,38 @@
 
   // ---- Location ----
 
-  const warnNavigation = () => $.log('warn', 'A script asked for a navigation. The page does not navigate from a script.');
+  // The page navigates after the current task (`Page::navigate_with`).
+  const go = (url, replace = false) => $.page('navigate', String(url), replace);
   class Location {
     constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
-    assign() { warnNavigation(); }
-    replace() { warnNavigation(); }
-    reload() { warnNavigation(); }
+    assign(url) { go(url); }
+    replace(url) { go(url, true); }
+    reload() { $.page('reload'); }
     toString() { return this.href; }
   }
   urlParts.forEach((part, i) => Object.defineProperty(Location.prototype, part, {
     get() { const u = $.url(); return u ? u[i] : i === 0 ? $.documentURL() : ''; },
-    set() { warnNavigation(); },
+    set(v) {
+      if (part === 'href') return go(v);
+      if (part === 'hash') return go(this.href.split('#')[0] + '#' + String(v).replace(/^#/, ''));
+      try { const u = new win.URL(this.href); u[part] = v; go(u.href); } catch { $.log('warn', `A script set location.${part}. The page cannot change this part of the URL.`); }
+    },
     enumerable: true,
     configurable: true,
   }));
+  class History {
+    constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
+    get length() { return $.page('historyLength'); }
+    get state() { return null; }
+    go(delta = 0) { $.page('go', Math.trunc(Number(delta)) || 0); }
+    back() { $.page('go', -1); }
+    forward() { $.page('go', 1); }
+  }
+  expose('History', History);
+  Object.defineProperty(win, 'history', { value: new History(secret), enumerable: true, configurable: true });
   const location = new Location(secret);
   expose('Location', Location);
-  Object.defineProperty(win, 'location', { get() { return location; }, set() { warnNavigation(); }, enumerable: true, configurable: false });
+  Object.defineProperty(win, 'location', { get() { return location; }, set(v) { go(v); }, enumerable: true, configurable: false });
 
   // ---- Document ----
 
@@ -931,7 +941,7 @@
   mix(P('Document'), {
     get defaultView() { return win; },
     get location() { return location; },
-    set location(v) { warnNavigation(); },
+    set location(v) { go(v); },
     get URL() { return location.href; },
     get documentURI() { return location.href; },
     get domain() { return location.hostname; },

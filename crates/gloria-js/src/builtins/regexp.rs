@@ -95,7 +95,7 @@ fn advance_index(s: &[u16], index: f64, unicode: bool) -> f64 {
 }
 
 fn last_index_key(vm: &mut Vm) -> PropKey {
-    vm.key("lastIndex")
+    PropKey::Atom(vm.names.last_index)
 }
 
 fn set_last_index(vm: &mut Vm, o: ObjId, v: f64) -> JsResult<()> {
@@ -190,7 +190,7 @@ fn regexp_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         let k = vm.key("source");
         let p = vm.get_v(pattern, k)?;
         let f = if flags.is_undefined() {
-            let k = vm.key("flags");
+            let k = PropKey::Atom(vm.names.flags);
             vm.get_v(pattern, k)?
         } else {
             flags
@@ -297,11 +297,11 @@ fn builtin_exec(vm: &mut Vm, o: ObjId, sv: Value) -> JsResult<Value> {
     let values: Vec<Value> = caps.iter().map(|c| substr(vm, &s, *c)).collect();
     let groups = groups_object(vm, &regex, &values);
     let a = vm.new_array(values);
-    let k = vm.key("index");
+    let k = PropKey::Atom(vm.names.index);
     vm.heap.add_prop(a, k, WEC, Value::num(start as f64), Value::UNDEFINED);
-    let k = vm.key("input");
+    let k = PropKey::Atom(vm.names.input);
     vm.heap.add_prop(a, k, WEC, sv, Value::UNDEFINED);
-    let k = vm.key("groups");
+    let k = PropKey::Atom(vm.names.groups);
     vm.heap.add_prop(a, k, WEC, groups, Value::UNDEFINED);
     if f.has_indices {
         let mut pairs = Vec::with_capacity(caps.len());
@@ -313,7 +313,7 @@ fn builtin_exec(vm: &mut Vm, o: ObjId, sv: Value) -> JsResult<Value> {
         }
         let groups = groups_object(vm, &regex, &pairs);
         let ia = vm.new_array(pairs);
-        let k = vm.key("groups");
+        let k = PropKey::Atom(vm.names.groups);
         vm.heap.add_prop(ia, k, WEC, groups, Value::UNDEFINED);
         let k = vm.key("indices");
         vm.heap.add_prop(a, k, WEC, Value::obj(ia), Value::UNDEFINED);
@@ -333,7 +333,7 @@ fn builtin_exec(vm: &mut Vm, o: ObjId, sv: Value) -> JsResult<Value> {
 /// RegExpExec (22.2.7.1). `sv` is a string value. The result is an object or `null`.
 fn regexp_exec(vm: &mut Vm, r: ObjId, sv: Value) -> JsResult<Value> {
     let rv = Value::obj(r);
-    let k = vm.key("exec");
+    let k = PropKey::Atom(vm.names.exec);
     let exec = vm.get(r, k, rv)?;
     if vm.is_callable(exec) {
         // The built-in `exec` on a RegExp object: call it directly.
@@ -371,7 +371,7 @@ fn regexp_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
     let k = vm.key("source");
     let src = vm.get(r, k, this)?;
     let src = vm.to_u16(src)?;
-    let k = vm.key("flags");
+    let k = PropKey::Atom(vm.names.flags);
     let flags = vm.get(r, k, this)?;
     let flags = vm.to_u16(flags)?;
     let mut out = vec![b'/' as u16];
@@ -473,7 +473,7 @@ fn species_get(_vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
 
 /// Read `flags` and convert it to a string.
 fn flags_of(vm: &mut Vm, r: ObjId) -> JsResult<Rc<[u16]>> {
-    let k = vm.key("flags");
+    let k = PropKey::Atom(vm.names.flags);
     let f = vm.get(r, k, Value::obj(r))?;
     vm.to_u16(f)
 }
@@ -692,7 +692,7 @@ fn regexp_replace(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         let n_caps = (length_of(vm, result)? - 1.0).max(0.0);
         let matched = match_str(vm, result)?;
         let matched = vm.heap.str_data(matched.as_str().unwrap()).clone();
-        let k = vm.key("index");
+        let k = PropKey::Atom(vm.names.index);
         let pos = vm.get_v(result, k)?;
         let position = vm.to_integer(pos)?.clamp(0.0, s.len() as f64) as usize;
         let mut captures = Vec::new();
@@ -707,7 +707,7 @@ fn regexp_replace(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
             captures.push(cap);
             n += 1.0;
         }
-        let k = vm.key("groups");
+        let k = PropKey::Atom(vm.names.groups);
         let mut named = vm.get_v(result, k)?;
         let mut replacement = Vec::new();
         if functional {
@@ -755,7 +755,7 @@ fn regexp_search(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if result.is_null() {
         return Ok(Value::int(-1));
     }
-    let k = vm.key("index");
+    let k = PropKey::Atom(vm.names.index);
     vm.get_v(result, k)
 }
 

@@ -327,13 +327,13 @@ impl Stylesheet {
         use crate::css::properties::{Decl, PValue, Sv};
         use crate::style::BgImage;
         for import in &mut self.imports {
-            import.url = crate::page::resolve(base, &import.url);
+            import.url = crate::navigate::resolve(base, &import.url);
         }
         for rule in &mut self.rules {
             let Some(decls) = Rc::get_mut(&mut rule.declarations) else { continue };
             for d in decls {
                 if let Decl::Longhand(_, PValue::Value(Sv::Image(BgImage::Url(u)))) = &mut d.decl {
-                    *u = crate::page::resolve(base, u);
+                    *u = crate::navigate::resolve(base, u);
                 }
             }
         }

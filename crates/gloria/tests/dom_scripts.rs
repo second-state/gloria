@@ -1,0 +1,189 @@
+//! Scripts in a page: the order of the scripts, of the timers, and of the listeners of an event; live collections;
+//! the GC with nodes; and the step budget of a task.
+
+mod common;
+
+use common::{empty, harness, Harness, ORIGIN};
+use gloria::host::ScriptedResponse;
+use gloria::page::{DomEvent, LogLevel};
+
+fn log(h: &mut Harness) -> Vec<String> {
+    h.page.take_log().into_iter().map(|e| format!("{}{}", if e.level == LogLevel::Error { "ERROR " } else { "" }, e.text)).collect()
+}
+
+fn script(text: &str) -> ScriptedResponse {
+    ScriptedResponse::html(text).header("Content-Type", "text/javascript")
+}
+
+#[test]
+fn the_scripts_run_in_the_order_of_the_standard() {
+    let mut h = empty();
+    let url = |name: &str| format!("{ORIGIN}/{name}");
+    h.net.respond(
+        "GET",
+        &url("page"),
+        ScriptedResponse::html(
+            r#"<!doctype html><body>
+            <script src="defer.js" defer></script>
+            <script type=module>import { name } from './dep.js'; console.log('module', name, document.readyState);</script>
+            <script>console.log('inline 1', document.readyState, document.currentScript !== null);</script>
+            <script src="block.js"></script>
+            <script>console.log('inline 2', typeof fromBlock, document.getElementById('late') === null);</script>
+            <script src="missing.js" onerror="console.log('error event')"></script>
+            <script>
+              document.addEventListener('DOMContentLoaded', () => console.log('DOMContentLoaded'));
+              addEventListener('load', () => console.log('load'));
+              const s = document.createElement('script');
+              s.textContent = "console.log('made by a script')";
+              document.body.append(s);
+              console.log('after append');
+              document.write('<p id=written>written</p>');
+              console.log('written', document.getElementById('written') !== null);
+            </script>
+            <p id=late></p>"#,
+        ),
+    );
+    h.net.respond("GET", &url("defer.js"), script("console.log('defer', document.readyState, document.getElementById('late') !== null);"));
+    h.net.respond("GET", &url("block.js"), script("var fromBlock = 1; console.log('block', document.currentScript.src.endsWith('block.js'));"));
+    h.net.respond("GET", &url("dep.js"), script("export const name = 'dep';"));
+    h.page.navigate(&url("page"));
+    h.settle();
+    assert_eq!(
+        log(&mut h),
+        [
+            "inline 1 loading true",
+            "block true",
+            "inline 2 number true",
+            "ERROR The script http://portal.test/missing.js did not load.",
+            "error event",
+            "made by a script",
+            "after append",
+            "written false",
+            "defer interactive true",
+            "module dep interactive",
+            "DOMContentLoaded",
+            "load",
+        ]
+    );
+}
+
+#[test]
+fn the_timers_and_the_microtasks_run_in_order() {
+    let mut h = harness(
+        r#"<script>
+          setTimeout(() => console.log('b 10'), 10);
+          setTimeout(() => { console.log('a 0'); Promise.resolve().then(() => console.log('micro of a')); }, 0);
+          setTimeout(() => console.log('c 10'), 10);
+          const gone = setTimeout(() => console.log('never'), 5);
+          clearTimeout(gone);
+          let n = 0;
+          const every = setInterval(() => { console.log('interval', ++n); if (n === 2) clearInterval(every); }, 20);
+          requestAnimationFrame((t) => console.log('frame', typeof t));
+          queueMicrotask(() => console.log('micro'));
+          console.log('sync');
+        </script>"#,
+    );
+    assert_eq!(log(&mut h), ["sync", "micro", "a 0", "micro of a", "frame number"]);
+    h.clock.advance(10.0);
+    assert!(h.page.pump().next_timer.is_some());
+    assert_eq!(log(&mut h), ["b 10", "c 10"]);
+    h.clock.advance(100.0);
+    h.settle();
+    h.clock.advance(100.0);
+    h.settle();
+    assert_eq!(log(&mut h), ["interval 1", "interval 2"]);
+    assert_eq!(h.page.pump().next_timer, None);
+}
+
+#[test]
+fn an_event_goes_down_and_up_the_tree() {
+    let mut h = harness(
+        r#"<div id=outer><p id=inner onclick="console.log('attribute', event.type, this.id)">x</p></div>
+        <script>
+          const outer = document.getElementById('outer'), inner = document.getElementById('inner');
+          const say = (name) => (e) => console.log(name, e.eventPhase, e.target.id, e.currentTarget === window ? 'window' : e.currentTarget.nodeName);
+          window.addEventListener('click', say('window capture'), true);
+          outer.addEventListener('click', say('outer capture'), { capture: true });
+          inner.addEventListener('click', say('inner'));
+          inner.addEventListener('click', say('once'), { once: true });
+          outer.addEventListener('click', say('outer bubble'));
+          document.addEventListener('click', (e) => { console.log('document stops'); e.stopPropagation(); });
+          window.addEventListener('click', say('window bubble'));
+          outer.addEventListener('ping', (e) => { console.log('ping', e.detail, e.cancelable); e.preventDefault(); });
+          console.log('result', inner.dispatchEvent(new CustomEvent('ping', { bubbles: true, cancelable: true, detail: 7 })));
+        </script>"#,
+    );
+    assert_eq!(log(&mut h), ["ping 7 true", "result false"]);
+    let inner = h.id("inner");
+    for _ in 0..2 {
+        assert!(h.page.dispatch_event(inner, DomEvent::new("click", true, true)));
+    }
+    let first = ["window capture 1 inner window", "outer capture 1 inner DIV", "attribute click inner", "inner 2 inner P", "once 2 inner P", "outer bubble 3 inner DIV", "document stops"];
+    let second = first.iter().copied().filter(|l| !l.starts_with("once"));
+    assert_eq!(log(&mut h), first.iter().copied().chain(second).collect::<Vec<_>>());
+}
+
+#[test]
+fn collections_are_live_and_nodes_keep_their_identity() {
+    let mut h = harness("<ul id=list><li class=a>1</li><li>2</li></ul><form id=f><input name=q></form>");
+    let r = h.page.eval(
+        r#"const list = document.getElementById('list');
+        const kids = list.children, all = list.childNodes, byTag = document.getElementsByTagName('li'), byClass = document.getElementsByClassName('a');
+        const fixed = document.querySelectorAll('li');
+        const before = [kids.length, all.length, byTag.length, byClass.length, fixed.length].join();
+        const li = document.createElement('li');
+        li.className = 'a';
+        li.mark = 'kept';
+        list.append(li);
+        list.firstElementChild.remove();
+        [before, kids.length, byTag.length, byClass.length, fixed.length, kids[1] === li, list.lastChild.mark, list.children === kids,
+          document.forms[0].elements.q === document.querySelector('input'), list.classList === list.classList].join()"#,
+    );
+    assert_eq!(r.as_deref(), Ok("2,2,2,1,2,2,2,1,2,true,kept,true,true,true"));
+}
+
+#[test]
+fn the_gc_collects_the_nodes_that_nothing_holds() {
+    let mut h = harness("<div id=keep></div>");
+    h.page.gc();
+    let run = |h: &mut Harness, code: &str| h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"));
+    // 500 trees that only a local variable held. Each has a listener that holds its node (a cycle).
+    run(
+        &mut h,
+        r#"globalThis.refs = [];
+        for (let i = 0; i < 500; i++) {
+          const d = document.createElement('div');
+          d.innerHTML = '<span><b>x</b></span>';
+          d.addEventListener('click', () => d.remove());
+          refs.push(new WeakRef(d), new WeakRef(d.firstChild.firstChild));
+        }
+        globalThis.held = document.createElement('section');
+        held.expando = { n: 42 };
+        held.append(document.createElement('i'));
+        let child = document.createElement('em');
+        child.mark = 'in the tree';
+        document.getElementById('keep').append(child);
+        refs.push(new WeakRef(held), new WeakRef(child));
+        child = null;
+        0"#,
+    );
+    h.page.gc();
+    assert_eq!(h.page.gc(), 0);
+    assert_eq!(run(&mut h, "refs.filter((r) => r.deref() === undefined).length + ' of ' + refs.length"), "1000 of 1002");
+    // A node that a variable holds stays, with its children. A node in the document keeps its wrapper.
+    assert_eq!(run(&mut h, "[held.expando.n, held.firstChild.localName, document.getElementById('keep').firstChild.mark].join()"), "42,i,in the tree");
+    // A node that leaves the document and that nothing holds goes away.
+    run(&mut h, "document.getElementById('keep').firstChild.remove(); held = null; 0");
+    h.page.gc();
+    assert_eq!(run(&mut h, "refs.filter((r) => r.deref() === undefined).length"), "1002");
+}
+
+#[test]
+fn a_task_that_is_too_long_stops() {
+    let mut h = harness("<p id=p>before</p><script>setTimeout(() => { for (;;) {} }, 0); setTimeout(() => { document.getElementById('p').textContent = 'after'; console.log('next task'); }, 1);</script>");
+    h.page.set_step_budget(100_000);
+    h.clock.advance(5.0);
+    h.settle();
+    assert_eq!(log(&mut h), ["ERROR A script used more steps than the budget of a task. The page stopped it.", "next task"]);
+    assert!(h.texts().contains(&"after".to_string()));
+}

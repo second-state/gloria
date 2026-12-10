@@ -8,5 +8,8 @@ publish.workspace = true
 
 [dependencies]
 gloria = { path = "../gloria" }
+# The data that the engine of a page gets from the host: the CLDR tables and the time zone files of the system.
+gloria-locale-data = { path = "../gloria-locale-data" }
+gloria-tzif = { path = "../gloria-tzif" }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }

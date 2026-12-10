@@ -452,8 +452,9 @@ fn call_handler(vm: &mut Vm, l: &Listener, current: Value, event: Value, kind: &
 
 /// True if a click on the element does something by default.
 fn has_activation(vm: &Vm, n: NodeId) -> bool {
-    vm.is_html(n, "input") || vm.is_html(n, "button") || vm.is_html(n, "label") || vm.is_html(n, "summary")
+    ["input", "button", "select", "textarea", "option", "label"].iter().any(|t| vm.is_html(n, t))
         || ((vm.is_html(n, "a") || vm.is_html(n, "area")) && vm.has_attr(n, "href"))
+        || crate::input::focus::is_details_summary(vm, n)
 }
 
 fn check_kind(vm: &Vm, n: NodeId) -> Option<bool> {
@@ -503,14 +504,10 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
     if let Some(a) = activation {
         if let Some(radio) = check_kind(vm, a) {
             let was = vm.checked(a);
-            let other = if radio {
-                let (name, form) = (vm.attr(a, "name").map(str::to_string), vm.form_owner(a));
-                vm.descendants(vm.root_of(a)).into_iter().find(|o| {
-                    *o != a && check_kind(vm, *o) == Some(true) && vm.checked(*o) && name.is_some() && vm.attr(*o, "name") == name.as_deref() && vm.form_owner(*o) == form
-                })
-            } else {
-                None
-            };
+            let other = if radio { crate::forms::radio_group(vm, a).into_iter().find(|o| *o != a && vm.checked(*o)) } else { None };
+            if let Some(o) = other {
+                vm.set_checked(o, false);
+            }
             vm.set_checked(a, if radio { true } else { !was });
             undo = Some((was, other));
         }
@@ -555,7 +552,7 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                 if !vm.state(a).contains(ElementState::DISABLED) {
                     vm.document_data_mut().pinned.push(a);
                     if let Some(c) = core(vm) {
-                        c.activations.push(a);
+                        c.actions.push_back(crate::page::Action::Activate(a));
                     }
                 }
             }

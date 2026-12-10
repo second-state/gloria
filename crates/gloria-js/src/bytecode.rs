@@ -86,8 +86,9 @@ pub enum Instr {
     MapArgument { args: Reg, index: u16, boxr: Reg },
 
     // Globals.
-    GetGlobal { dst: Reg, name: Atom },
-    SetGlobal { name: Atom, src: Reg },
+    /// `ic` is the index of the cache cell of the instruction in `FunctionProto::caches` (see `ic.rs`).
+    GetGlobal { dst: Reg, name: Atom, ic: u16 },
+    SetGlobal { name: Atom, src: Reg, ic: u16 },
     /// Put in `dst` whether the global scope has a binding with this name.
     HasGlobal { dst: Reg, name: Atom },
     /// `SetGlobal` in strict code. Throw a ReferenceError if `had` is false: `HasGlobal` did not find the binding
@@ -124,6 +125,12 @@ pub enum Instr {
     Jmp { target: u32 },
     JmpTrue { cond: Reg, target: u32 },
     JmpFalse { cond: Reg, target: u32 },
+    /// Jump if the comparison `a op b` is false. The compiler makes it for the test of `if`, of a loop, and of `?:`.
+    CmpJmpFalse { op: BinaryOp, a: Reg, b: Reg, target: u32 },
+    /// `CmpJmpFalse` where the right operand is the int `imm`.
+    CmpJmpFalseI { op: BinaryOp, a: Reg, imm: i16, target: u32 },
+    /// `Bin` where the right operand is the int `imm`.
+    BinI { op: BinaryOp, dst: Reg, a: Reg, imm: i32 },
     JmpNullish { src: Reg, target: u32 },
     JmpNotUndef { src: Reg, target: u32 },
 
@@ -134,8 +141,11 @@ pub enum Instr {
     ArrayPushHole { arr: Reg },
     /// Add all values that `src` iterates to the end of the array.
     ArraySpread { arr: Reg, src: Reg },
-    GetNamed { dst: Reg, obj: Reg, name: Atom },
-    SetNamed { obj: Reg, name: Atom, src: Reg },
+    /// `ic` is the index of the cache cell of the instruction in `FunctionProto::caches` (see `ic.rs`).
+    GetNamed { dst: Reg, obj: Reg, name: Atom, ic: u16 },
+    SetNamed { obj: Reg, name: Atom, src: Reg, ic: u16 },
+    /// `obj.length`. The compiler makes it from `GetNamed`: the length of an array or a string is not in a shape.
+    GetLength { dst: Reg, obj: Reg },
     GetIndexed { dst: Reg, obj: Reg, key: Reg },
     SetIndexed { obj: Reg, key: Reg, src: Reg },
     /// `a: 1` in an object literal: define an own property. Do not call a setter.
@@ -279,6 +289,8 @@ pub struct UpvalDesc {
 #[derive(Debug)]
 pub struct FunctionProto {
     pub code: Vec<Instr>,
+    /// The inline cache cells of the instructions. See `ic.rs`. The interpreter changes them while the function runs.
+    pub caches: Box<[std::cell::Cell<crate::ic::IcEntry>]>,
     pub nums: Vec<f64>,
     /// The values of the BigInt literals.
     pub bigints: Vec<Rc<crate::bigint::BigInt>>,
