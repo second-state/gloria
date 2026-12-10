@@ -6,6 +6,8 @@
 //!
 //! - [`url`]: the WHATWG URL Standard.
 //! - [`cookie`]: RFC 6265bis (cookies).
+//! - [`form`]: the form submission encodings of the HTML Standard.
 
 pub mod cookie;
+pub mod form;
 pub mod url;
