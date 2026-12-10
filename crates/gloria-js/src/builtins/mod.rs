@@ -1,6 +1,7 @@
 //! Built-in library. Each built-in function is a Rust function: `fn(&mut Vm, this, args) -> JsResult<Value>`.
 
 mod array;
+pub(crate) mod collections;
 mod number;
 pub mod promise;
 mod string;
@@ -1187,4 +1188,5 @@ pub fn install(vm: &mut Vm) {
     promise::install(vm);
     string::install(vm);
     number::install(vm);
+    collections::install(vm);
 }

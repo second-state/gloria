@@ -5,6 +5,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::builtins::collections::{CollIter, FinRegData, MapData};
 use crate::bytecode::FunctionProto;
 use crate::value::{CellId, ObjId, StrId, SymId, Value};
 
@@ -108,6 +109,8 @@ pub trait HostObject: Any {
 /// The work list for marking.
 pub struct Tracer {
     pub(crate) work: Vec<Value>,
+    /// The WeakMap and WeakSet objects that the mark phase found. Their entries are ephemerons.
+    pub(crate) weak: Vec<ObjId>,
 }
 
 impl Tracer {
@@ -224,6 +227,17 @@ pub enum ObjectKind {
     /// String iterator: the string, the index of the current code unit.
     StringIter { target: Value, index: u32 },
     Host(Box<dyn HostObject>),
+    Map(Box<MapData>),
+    Set(Box<MapData>),
+    /// The GC holds the keys weakly. See `Heap::collect`.
+    WeakMap(Box<MapData>),
+    WeakSet(Box<MapData>),
+    MapIter(CollIter),
+    SetIter(CollIter),
+    /// Known debt: the reference is strong. The target is never collected before the WeakRef.
+    WeakRef(Value),
+    /// Known debt: the references are strong. The cleanup callback never runs.
+    FinalizationRegistry(Box<FinRegData>),
 }
 
 pub struct Object {
@@ -655,27 +669,61 @@ impl Heap {
 
     /// Mark and sweep. `roots` are the roots that the caller collected. Return the number of items collected.
     pub fn collect(&mut self, roots: Vec<Value>) -> usize {
-        let mut tracer = Tracer { work: roots };
+        let mut tracer = Tracer { work: roots, weak: Vec::new() };
         for sid in &self.atom_strs {
             self.strings.mark(sid.0);
         }
-        while let Some(v) = tracer.work.pop() {
-            if let Some(o) = v.as_obj() {
-                if self.objects.mark(o.0) {
-                    self.trace_object(o, &mut tracer);
+        loop {
+            while let Some(v) = tracer.work.pop() {
+                if let Some(o) = v.as_obj() {
+                    if self.objects.mark(o.0) {
+                        self.trace_object(o, &mut tracer);
+                    }
+                } else if let Some(s) = v.as_str() {
+                    self.strings.mark(s.0);
+                } else if let Some(c) = v.as_cell() {
+                    if self.cells.mark(c.0) {
+                        tracer.work.push(*self.cells.get(c.0));
+                    }
                 }
-            } else if let Some(s) = v.as_str() {
-                self.strings.mark(s.0);
-            } else if let Some(c) = v.as_cell() {
-                if self.cells.mark(c.0) {
-                    tracer.work.push(*self.cells.get(c.0));
+            }
+            // Ephemerons: the value of a weak entry is live only if its key is live.
+            // A value that becomes live can make more keys live. Thus repeat until nothing changes.
+            for o in &tracer.weak {
+                if let ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) = &self.obj(*o).kind {
+                    for (k, v) in m.iter() {
+                        if self.is_marked(k) && !self.is_marked(v) {
+                            tracer.work.push(v);
+                        }
+                    }
                 }
+            }
+            if tracer.work.is_empty() {
+                break;
+            }
+        }
+        // Remove the weak entries whose key is not live.
+        let Arena { items, marks, .. } = &mut self.objects;
+        for o in &tracer.weak {
+            if let Some(Object { kind: ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m), .. }) = &mut items[o.0 as usize] {
+                m.retain_keys(|k| k.as_obj().is_none_or(|k| marks[k.0 as usize]));
             }
         }
         let freed = self.objects.sweep() + self.strings.sweep() + self.cells.sweep();
         self.allocated = 0;
         self.gc_count += 1;
         freed
+    }
+
+    /// Whether the mark phase reached this value. A value that is not in the heap is always live. Symbols are not collected.
+    fn is_marked(&self, v: Value) -> bool {
+        if let Some(o) = v.as_obj() {
+            self.objects.marks[o.0 as usize]
+        } else if let Some(s) = v.as_str() {
+            self.strings.marks[s.0 as usize]
+        } else {
+            true
+        }
     }
 
     fn trace_object(&self, o: ObjId, t: &mut Tracer) {
@@ -721,6 +769,16 @@ impl Heap {
                 }
             }
             ObjectKind::Host(h) => h.trace(t),
+            ObjectKind::Map(m) | ObjectKind::Set(m) => {
+                for (k, v) in m.iter() {
+                    t.work.push(k);
+                    t.work.push(v);
+                }
+            }
+            ObjectKind::WeakMap(_) | ObjectKind::WeakSet(_) => t.weak.push(o),
+            ObjectKind::MapIter(i) | ObjectKind::SetIter(i) => t.work.push(i.target),
+            ObjectKind::WeakRef(v) => t.work.push(*v),
+            ObjectKind::FinalizationRegistry(r) => r.trace(t),
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error
