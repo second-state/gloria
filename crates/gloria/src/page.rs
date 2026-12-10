@@ -491,6 +491,8 @@ frame_core! {
     dynamic_scripts: Vec<NodeId> = Vec::new(),
     fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
     referrer: String = String::new(),
+    encoding: &'static str = "UTF-8",
+    next_encoding: Option<&'static str> = None,
     nav_state: Option<String> = None,
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
@@ -2058,9 +2060,10 @@ impl Page {
             // `crate::navigate` handles the events of a document request.
             Pending::Document => {}
             Pending::Script(index) => {
+                let encoding = self.c.encoding;
                 let Some(script) = self.c.scripts.get_mut(index) else { return };
                 script.url = load.url;
-                script.state = if ok { ScriptState::Ready(crate::navigate::decode_subresource(&load.data, self.c.encoding)) } else { ScriptState::Failed };
+                script.state = if ok { ScriptState::Ready(crate::navigate::decode_subresource(&load.data, encoding)) } else { ScriptState::Failed };
                 if script.mode == ScriptMode::Async {
                     self.run_script(index, false);
                 }

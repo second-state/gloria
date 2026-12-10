@@ -499,3 +499,14 @@ fn a_document_in_a_legacy_encoding_uses_it_for_its_resources_and_its_forms() {
     // A character that GBK does not have becomes a numeric character reference.
     assert_eq!(String::from_utf8_lossy(&post.body), "q=%D6%D0%26%23128512%3B");
 }
+
+#[test]
+fn a_frame_has_its_own_encoding() {
+    let mut h = empty();
+    h.net.respond("GET", &url("/"), ScriptedResponse::html("<title>t</title><iframe src=/inner></iframe>"));
+    h.net.respond("GET", &url("/inner"), ScriptedResponse::new(200, "text/html; charset=gbk", b"<title>\xD6\xD0</title>"));
+    h.page.navigate(&url("/"));
+    h.settle();
+    let script = "const d = document.querySelector('iframe').contentDocument; d.characterSet + ' ' + d.title + ' ' + document.characterSet";
+    assert_eq!(h.page.eval(script).unwrap(), "GBK 中 UTF-8");
+}
