@@ -140,7 +140,8 @@ pub enum Expr {
     Null,
     /// A string of decimal digits without the final `n`. Hexadecimal and other radixes are already converted to decimal.
     BigInt(Rc<str>),
-    Regex { pattern: JsStr, flags: JsStr },
+    /// `compiled` is the pattern that the parser compiled to find early errors.
+    Regex { pattern: JsStr, flags: JsStr, compiled: Rc<crate::regexp::Regex> },
     /// A template without a tag. `quasis.len() == exprs.len() + 1`.
     Template { quasis: Vec<JsStr>, exprs: Vec<Expr> },
     /// A tagged template. In `cooked`, a part with an invalid escape is `None`.

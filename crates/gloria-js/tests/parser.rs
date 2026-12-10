@@ -165,7 +165,7 @@ fn expr(e: &Expr) -> String {
         Expr::Bool(b) => format!("{b}"),
         Expr::Null => "null".into(),
         Expr::BigInt(d) => format!("{d}n"),
-        Expr::Regex { pattern, flags } => format!("/{}/{}", s16(pattern), s16(flags)),
+        Expr::Regex { pattern, flags, .. } => format!("/{}/{}", s16(pattern), s16(flags)),
         Expr::Template { quasis, exprs } => {
             format!(
                 "(template [{}] {})",

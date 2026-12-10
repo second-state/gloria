@@ -1,9 +1,11 @@
 //! String and the string iterator.
-//! Not implemented: the methods that use regular expressions (`match`, `search`, `replace` and `split` with a regular expression), and `normalize`.
+//! The methods `match`, `matchAll`, `replace`, `replaceAll`, `search`, and `split` call the method of the argument with the well-known symbol.
+//! Not implemented: `normalize`.
 
 use std::rc::Rc;
 
 use super::arg;
+use super::regexp::{get_method, get_substitution, is_regexp, regexp_create};
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
 use crate::numconv::is_js_whitespace;
@@ -186,6 +188,9 @@ fn string_last_index_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Va
 
 fn string_includes(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
+    if is_regexp(vm, arg(args, 0))? {
+        return vm.type_err("The first argument of String.prototype.includes must not be a regular expression");
+    }
     let needle = vm.to_u16(arg(args, 0))?;
     let pos = vm.to_integer(arg(args, 1))?.clamp(0.0, s.len() as f64) as usize;
     Ok(Value::bool(find_sub(&s, &needle, pos).is_some()))
@@ -193,6 +198,9 @@ fn string_includes(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> 
 
 fn string_starts_with(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
+    if is_regexp(vm, arg(args, 0))? {
+        return vm.type_err("The first argument of String.prototype.startsWith must not be a regular expression");
+    }
     let needle = vm.to_u16(arg(args, 0))?;
     let pos = vm.to_integer(arg(args, 1))?.clamp(0.0, s.len() as f64) as usize;
     Ok(Value::bool(s[pos..].starts_with(&needle)))
@@ -200,6 +208,9 @@ fn string_starts_with(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Valu
 
 fn string_ends_with(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
+    if is_regexp(vm, arg(args, 0))? {
+        return vm.type_err("The first argument of String.prototype.endsWith must not be a regular expression");
+    }
     let needle = vm.to_u16(arg(args, 0))?;
     let end = if arg(args, 1).is_undefined() { s.len() } else { vm.to_integer(arg(args, 1))?.clamp(0.0, s.len() as f64) as usize };
     Ok(Value::bool(s[..end].ends_with(&needle)))
@@ -359,6 +370,12 @@ fn string_pad_end(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn string_split(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if this.is_nullish() {
+        return vm.type_err("String.prototype.split called on null or undefined");
+    }
+    if let Some(r) = symbol_method(vm, arg(args, 0), vm.realm.sym_split, &[this, arg(args, 1)])? {
+        return Ok(r);
+    }
     let s = this_str(vm, this)?;
     let limit = if arg(args, 1).is_undefined() { u32::MAX } else { vm.to_uint32(arg(args, 1))? };
     let sep_v = arg(args, 0);
@@ -389,36 +406,83 @@ fn string_split(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::obj(vm.new_array(parts)))
 }
 
-/// Expand `$&`, `$$`, `` $` ``, and `$'` in the replacement string.
-fn expand_replacement(tpl: &[u16], s: &[u16], pos: usize, matched: &[u16], out: &mut Vec<u16>) {
-    let mut i = 0;
-    while i < tpl.len() {
-        if tpl[i] == b'$' as u16 && i + 1 < tpl.len() {
-            let c = tpl[i + 1];
-            if c == b'$' as u16 {
-                out.push(c);
-            } else if c == b'&' as u16 {
-                out.extend_from_slice(matched);
-            } else if c == b'`' as u16 {
-                out.extend_from_slice(&s[..pos]);
-            } else if c == b'\'' as u16 {
-                out.extend_from_slice(&s[pos + matched.len()..]);
-            } else {
-                out.push(tpl[i]);
-                i += 1;
-                continue;
-            }
-            i += 2;
-        } else {
-            out.push(tpl[i]);
-            i += 1;
+/// If `v` is an object and it has a method with the key `sym`, call the method with `v` as `this`.
+/// Step 2 of `match`, `replace`, `search`, and `split`.
+fn symbol_method(vm: &mut Vm, v: Value, sym: SymId, args: &[Value]) -> JsResult<Option<Value>> {
+    if !v.is_object() {
+        return Ok(None);
+    }
+    let f = get_method(vm, v, PropKey::Symbol(sym))?;
+    if f.is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(vm.call(f, v, args)?))
+}
+
+/// `matchAll` and `replaceAll` throw a TypeError for a regular expression without the g flag.
+fn require_global(vm: &mut Vm, v: Value, what: &str) -> JsResult<()> {
+    if v.is_object() && is_regexp(vm, v)? {
+        let k = vm.key("flags");
+        let flags = vm.get_v(v, k)?;
+        if flags.is_nullish() {
+            return vm.type_err(&format!("{what}: the flags of the regular expression are null or undefined"));
+        }
+        if !vm.to_u16(flags)?.contains(&(b'g' as u16)) {
+            return vm.type_err(&format!("{what} must be called with a global RegExp"));
         }
     }
+    Ok(())
+}
+
+/// The last steps of `match`, `matchAll`, and `search`: create a RegExp and call its method with the key `sym`.
+fn invoke_regexp(vm: &mut Vm, this: Value, pattern: Value, flags: Value, sym: SymId) -> JsResult<Value> {
+    let s = vm.to_str(this)?;
+    let rx = regexp_create(vm, pattern, flags)?;
+    let f = vm.get_v(rx, PropKey::Symbol(sym))?;
+    vm.call(f, rx, &[s])
+}
+
+fn string_match(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if this.is_nullish() {
+        return vm.type_err("String.prototype.match called on null or undefined");
+    }
+    if let Some(r) = symbol_method(vm, arg(args, 0), vm.realm.sym_match, &[this])? {
+        return Ok(r);
+    }
+    invoke_regexp(vm, this, arg(args, 0), Value::UNDEFINED, vm.realm.sym_match)
+}
+
+fn string_match_all(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if this.is_nullish() {
+        return vm.type_err("String.prototype.matchAll called on null or undefined");
+    }
+    require_global(vm, arg(args, 0), "String.prototype.matchAll")?;
+    if let Some(r) = symbol_method(vm, arg(args, 0), vm.realm.sym_match_all, &[this])? {
+        return Ok(r);
+    }
+    let g = vm.str("g");
+    invoke_regexp(vm, this, arg(args, 0), g, vm.realm.sym_match_all)
+}
+
+fn string_search(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if this.is_nullish() {
+        return vm.type_err("String.prototype.search called on null or undefined");
+    }
+    if let Some(r) = symbol_method(vm, arg(args, 0), vm.realm.sym_search, &[this])? {
+        return Ok(r);
+    }
+    invoke_regexp(vm, this, arg(args, 0), Value::UNDEFINED, vm.realm.sym_search)
 }
 
 fn replace_impl(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> JsResult<Value> {
     if this.is_nullish() {
         return vm.type_err("String.prototype.replace called on null or undefined");
+    }
+    if all {
+        require_global(vm, arg(args, 0), "String.prototype.replaceAll")?;
+    }
+    if let Some(r) = symbol_method(vm, arg(args, 0), vm.realm.sym_replace, &[this, arg(args, 1)])? {
+        return Ok(r);
     }
     let s = vm.to_u16(this)?;
     let pat = vm.to_u16(arg(args, 0))?;
@@ -437,7 +501,7 @@ fn replace_impl(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> JsResult
             let r = vm.call(rep, Value::UNDEFINED, &[m, Value::num(pos as f64), whole])?;
             out.extend_from_slice(&vm.to_u16(r)?);
         } else {
-            expand_replacement(&rep_str, &s, pos, &pat, &mut out);
+            get_substitution(vm, &pat, &s, pos, &[], Value::UNDEFINED, &rep_str, &mut out)?;
         }
         start = pos + pat.len();
         search_from = if pat.is_empty() { pos + 1 } else { start };
@@ -523,6 +587,9 @@ pub fn install(vm: &mut Vm) {
         ("padStart", 1, string_pad_start),
         ("padEnd", 1, string_pad_end),
         ("split", 2, string_split),
+        ("match", 1, string_match),
+        ("matchAll", 1, string_match_all),
+        ("search", 1, string_search),
         ("replace", 2, string_replace),
         ("replaceAll", 2, string_replace_all),
         ("localeCompare", 1, string_locale_compare),

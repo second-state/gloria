@@ -13,6 +13,7 @@ mod json;
 mod number;
 pub mod promise;
 pub(crate) mod proxy;
+pub(crate) mod regexp;
 mod string;
 pub(crate) mod typedarray;
 mod uint8array;
@@ -71,6 +72,11 @@ pub fn bootstrap(heap: &mut Heap) -> Realm {
         sym_async_iterator: sym("asyncIterator"),
         sym_dispose: sym("dispose"),
         sym_async_dispose: sym("asyncDispose"),
+        sym_match: sym("match"),
+        sym_match_all: sym("matchAll"),
+        sym_replace: sym("replace"),
+        sym_search: sym("search"),
+        sym_split: sym("split"),
         global,
         object_proto,
         function_proto,
@@ -641,6 +647,7 @@ fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
         ObjectKind::Number(_) => "Number",
         ObjectKind::String(_) => "String",
         ObjectKind::Date(_) => "Date",
+        ObjectKind::RegExp(_) => "RegExp",
         ObjectKind::Proxy { .. } => "",
         _ => "Object",
     };
@@ -751,6 +758,9 @@ fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResu
         ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => {
             let n = vm.get(o, PropKey::Atom(vm.names.name), this)?;
             let n = if n.is_string() { vm.to_rust_string(n)? } else { String::new() };
+            // A name such as `get $&` is not a PropertyName. The NativeFunction syntax does not permit it.
+            let last = n.rsplit(' ').next().unwrap_or("");
+            let n = if last.starts_with('[') || last.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') { n } else { String::new() };
             Ok(vm.str(&format!("function {n}() {{ [native code] }}")))
         }
         ObjectKind::Proxy { callable: true, .. } => Ok(vm.str("function () { [native code] }")),
@@ -1069,6 +1079,11 @@ pub fn install(vm: &mut Vm) {
         ("asyncIterator", r.sym_async_iterator),
         ("dispose", r.sym_dispose),
         ("asyncDispose", r.sym_async_dispose),
+        ("match", r.sym_match),
+        ("matchAll", r.sym_match_all),
+        ("replace", r.sym_replace),
+        ("search", r.sym_search),
+        ("split", r.sym_split),
     ];
 
     // Global values and functions.
@@ -1236,4 +1251,5 @@ pub fn install(vm: &mut Vm) {
     uint8array::install(vm);
     dataview::install(vm);
     atomics::install(vm);
+    regexp::install(vm);
 }
