@@ -79,7 +79,7 @@ impl Vm {
     }
 }
 
-fn promise_ctor_value(vm: &Vm) -> Value {
+pub(crate) fn promise_ctor_value(vm: &Vm) -> Value {
     Value::obj(vm.realm.intrinsics["Promise"])
 }
 
@@ -184,7 +184,7 @@ fn cap_executor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::UNDEFINED)
 }
 
-fn new_capability(vm: &mut Vm, c: Value) -> JsResult<Cap> {
+pub(crate) fn new_capability(vm: &mut Vm, c: Value) -> JsResult<Cap> {
     if c == promise_ctor_value(vm) {
         let p = new_promise(vm);
         let (res, rej) = create_resolving_functions(vm, p);
@@ -203,7 +203,7 @@ fn new_capability(vm: &mut Vm, c: Value) -> JsResult<Cap> {
     Ok((p, res, rej))
 }
 
-fn perform_then(vm: &mut Vm, p: ObjId, on_fulfilled: Value, on_rejected: Value, cap: Option<Cap>) {
+pub(crate) fn perform_then(vm: &mut Vm, p: ObjId, on_fulfilled: Value, on_rejected: Value, cap: Option<Cap>) {
     let f = if vm.is_callable(on_fulfilled) { on_fulfilled } else { Value::UNDEFINED };
     let r = if vm.is_callable(on_rejected) { on_rejected } else { Value::UNDEFINED };
     let fr = PromiseReaction { cap, is_reject: false, handler: f };
@@ -226,7 +226,7 @@ fn perform_then(vm: &mut Vm, p: ObjId, on_fulfilled: Value, on_rejected: Value, 
     }
 }
 
-fn promise_resolve(vm: &mut Vm, c: Value, x: Value) -> JsResult<Value> {
+pub(crate) fn promise_resolve(vm: &mut Vm, c: Value, x: Value) -> JsResult<Value> {
     if let Some(xo) = is_promise(vm, x) {
         let ctor = vm.get(xo, PropKey::Atom(vm.names.constructor), x)?;
         if vm.same_value(ctor, c) {

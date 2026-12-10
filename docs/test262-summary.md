@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:27 UTC
+- Date: 2026-12-10 13:33 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -13,25 +13,25 @@
 | built-ins/Array | 2629 | 3089 | 85.1% |
 | built-ins/ArrayBuffer | 0 | 221 | 0.0% |
 | built-ins/ArrayIteratorPrototype | 17 | 28 | 60.7% |
-| built-ins/AsyncDisposableStack | 0 | 104 | 0.0% |
+| built-ins/AsyncDisposableStack | 101 | 104 | 97.1% |
 | built-ins/AsyncFromSyncIteratorPrototype | 37 | 38 | 97.4% |
 | built-ins/AsyncFunction | 11 | 18 | 61.1% |
 | built-ins/AsyncGeneratorFunction | 11 | 23 | 47.8% |
 | built-ins/AsyncGeneratorPrototype | 48 | 48 | 100.0% |
-| built-ins/AsyncIteratorPrototype | 4 | 13 | 30.8% |
+| built-ins/AsyncIteratorPrototype | 13 | 13 | 100.0% |
 | built-ins/Atomics | 0 | 387 | 0.0% |
 | built-ins/BigInt | 76 | 77 | 98.7% |
 | built-ins/Boolean | 50 | 51 | 98.0% |
 | built-ins/DataView | 0 | 560 | 0.0% |
 | built-ins/Date | 595 | 610 | 97.5% |
-| built-ins/DisposableStack | 0 | 93 | 0.0% |
+| built-ins/DisposableStack | 91 | 93 | 97.8% |
 | built-ins/Error | 46 | 93 | 49.5% |
 | built-ins/FinalizationRegistry | 46 | 47 | 97.9% |
 | built-ins/Function | 387 | 509 | 76.0% |
 | built-ins/GeneratorFunction | 11 | 23 | 47.8% |
 | built-ins/GeneratorPrototype | 61 | 61 | 100.0% |
 | built-ins/Infinity | 6 | 6 | 100.0% |
-| built-ins/Iterator | 18 | 684 | 2.6% |
+| built-ins/Iterator | 548 | 684 | 80.1% |
 | built-ins/JSON | 147 | 166 | 88.6% |
 | built-ins/Map | 202 | 204 | 99.0% |
 | built-ins/MapIteratorPrototype | 11 | 11 | 100.0% |
@@ -39,7 +39,7 @@
 | built-ins/NaN | 6 | 6 | 100.0% |
 | built-ins/NativeErrors | 88 | 94 | 93.6% |
 | built-ins/Number | 309 | 340 | 90.9% |
-| built-ins/Object | 3235 | 3411 | 94.8% |
+| built-ins/Object | 3239 | 3411 | 95.0% |
 | built-ins/Promise | 642 | 732 | 87.7% |
 | built-ins/Proxy | 257 | 311 | 82.6% |
 | built-ins/Reflect | 153 | 153 | 100.0% |
@@ -51,8 +51,8 @@
 | built-ins/SharedArrayBuffer | 0 | 104 | 0.0% |
 | built-ins/String | 980 | 1223 | 80.1% |
 | built-ins/StringIteratorPrototype | 7 | 7 | 100.0% |
-| built-ins/SuppressedError | 0 | 22 | 0.0% |
-| built-ins/Symbol | 70 | 98 | 71.4% |
+| built-ins/SuppressedError | 21 | 22 | 95.5% |
+| built-ins/Symbol | 74 | 98 | 75.5% |
 | built-ins/Temporal | 0 | 4627 | 0.0% |
 | built-ins/ThrowTypeError | 8 | 14 | 57.1% |
 | built-ins/TypedArray | 0 | 1453 | 0.0% |
@@ -101,4 +101,4 @@
 | language/statements | 8807 | 9452 | 93.2% |
 | language/types | 110 | 113 | 97.3% |
 | language/white-space | 42 | 67 | 62.7% |
-| **Total** | **32729** | **49083** | **66.7%** |
+| **Total** | **33489** | **49083** | **68.2%** |

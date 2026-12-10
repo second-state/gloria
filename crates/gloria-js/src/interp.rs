@@ -98,6 +98,8 @@ pub struct Realm {
     pub sym_is_concat_spreadable: SymId,
     pub sym_unscopables: SymId,
     pub sym_async_iterator: SymId,
+    pub sym_dispose: SymId,
+    pub sym_async_dispose: SymId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

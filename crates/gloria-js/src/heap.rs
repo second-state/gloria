@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::builtins::collections::{CollIter, FinRegData, MapData};
+use crate::builtins::disposable::DisposableData;
+use crate::builtins::iterator::IterHelperData;
 use crate::bytecode::FunctionProto;
 use crate::bigint::BigInt;
 use crate::value::{BigId, CellId, ObjId, StrId, SymId, Value};
@@ -258,6 +260,10 @@ pub enum ObjectKind {
     FinalizationRegistry(Box<FinRegData>),
     /// A proxy. After revocation, `target` and `handler` are `null`. `callable` and `ctor` are the state of the target at creation.
     Proxy { target: Value, handler: Value, callable: bool, ctor: bool },
+    /// An iterator helper, or the object that `Iterator.from` makes.
+    IterHelper(Box<IterHelperData>),
+    /// A DisposableStack or an AsyncDisposableStack.
+    DisposableStack(Box<DisposableData>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -844,6 +850,8 @@ impl Heap {
             ObjectKind::WeakRef(v) => t.work.push(*v),
             ObjectKind::FinalizationRegistry(r) => r.trace(t),
             ObjectKind::Proxy { target, handler, .. } => t.work.extend([*target, *handler]),
+            ObjectKind::IterHelper(d) => d.trace(&mut t.work),
+            ObjectKind::DisposableStack(d) => d.trace(&mut t.work),
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error

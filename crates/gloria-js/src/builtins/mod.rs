@@ -4,6 +4,8 @@ mod array;
 pub(crate) mod bigint;
 pub(crate) mod collections;
 mod date;
+pub(crate) mod disposable;
+pub(crate) mod iterator;
 mod json;
 mod number;
 pub mod promise;
@@ -62,6 +64,8 @@ pub fn bootstrap(heap: &mut Heap) -> Realm {
         sym_is_concat_spreadable: sym("isConcatSpreadable"),
         sym_unscopables: sym("unscopables"),
         sym_async_iterator: sym("asyncIterator"),
+        sym_dispose: sym("dispose"),
+        sym_async_dispose: sym("asyncDispose"),
         global,
         object_proto,
         function_proto,
@@ -1057,6 +1061,8 @@ pub fn install(vm: &mut Vm) {
         ("isConcatSpreadable", r.sym_is_concat_spreadable),
         ("unscopables", r.sym_unscopables),
         ("asyncIterator", r.sym_async_iterator),
+        ("dispose", r.sym_dispose),
+        ("asyncDispose", r.sym_async_dispose),
     ];
 
     // Global values and functions.
@@ -1217,4 +1223,6 @@ pub fn install(vm: &mut Vm) {
     json::install(vm);
     date::install(vm);
     proxy::install(vm);
+    iterator::install(vm);
+    disposable::install(vm);
 }
