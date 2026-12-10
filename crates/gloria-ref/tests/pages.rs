@@ -316,3 +316,25 @@ fn images_page() {
         assert!(!page.is_loading());
     }
 }
+
+#[test]
+fn frames_page() {
+    use gloria::dom::DomTree;
+    let (page, pixmap) = render("frames.html");
+    assert!(!page.is_loading());
+    let dom = page.dom();
+    let note = dom.descendants(dom.document()).into_iter().find(|n| dom.attr(*n, "id") == Some("note")).expect("the note");
+    assert_eq!(dom.text_content(note), "The page has 3 frames. The second frame has 1 frame.");
+    // The first frame: its content box starts at (20, 72). The red bar is 40 pixels high, and the canvas of the
+    // document is yellow below it. The document is longer than the frame: the page is below the frame.
+    assert_eq!(pixel(&pixmap, 100, 80), (0xc6, 0x28, 0x28));
+    assert_eq!(pixel(&pixmap, 100, 170), (0xff, 0xd5, 0x4f));
+    assert_eq!(pixel(&pixmap, 100, 186), (0x1f, 0x3a, 0x5f));
+    assert_eq!(pixel(&pixmap, 100, 196), (0xf4, 0xf1, 0xea));
+    // The second frame has a frame with a purple canvas at (30, 218).
+    assert_eq!(pixel(&pixmap, 100, 240), (0x6a, 0x1b, 0x9a));
+    assert_eq!(pixel(&pixmap, 300, 240), (0xbb, 0xde, 0xfb));
+    // The third frame: the bar of the script, and the page shows through the canvas of the frame.
+    assert_eq!(pixel(&pixmap, 100, 350), (0x2e, 0x7d, 0x32));
+    assert_eq!(pixel(&pixmap, 300, 350), (0xf4, 0xf1, 0xea));
+}
