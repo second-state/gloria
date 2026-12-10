@@ -6,6 +6,7 @@
 
 mod net;
 mod raster;
+mod script;
 mod text;
 
 use std::cell::RefCell;
@@ -15,7 +16,10 @@ use std::rc::Rc;
 use gloria::host::{FontId, FontMetrics, FontQuery, Glyph, TextHost};
 use gloria::page::Page;
 
+/// The network and the clock for tests are in `gloria`, so that the tests of `gloria` can use them.
+pub use gloria::host::{ManualClock, ScriptedNetwork, ScriptedResponse};
 pub use net::FileNetwork;
+pub use script::{run_script, settle};
 pub use raster::render;
 pub use text::{CosmicText, TextRun};
 

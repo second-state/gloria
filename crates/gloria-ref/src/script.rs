@@ -1,0 +1,113 @@
+//! A script of input steps for a page. The development command and tests use it to operate a page without a window.
+//!
+//! The steps have `;` or a line break between them:
+//!
+//! - `click X,Y`, `dblclick X,Y`, `down X,Y`, `up X,Y`, `move X,Y`: the primary button of the pointer.
+//! - `drag X,Y X,Y`: a press at the first place, a move, and a release at the second place.
+//! - `type TEXT`: committed text. The text is the rest of the step, so it cannot contain `;`.
+//! - `compose TEXT`: the text that an input method composes. `compose` without text ends the composition.
+//! - `key NAME`: a key with its modifiers, for example `Tab`, `Shift+Tab`, `Ctrl+a`, `Enter`.
+//! - `wheel X,Y DY`: the wheel at a place. A positive number scrolls down.
+//! - `wait MS`: moves the clock.
+//! - `back`, `forward`, `reload`: the session history.
+//! - `shot FILE.png`: paints the viewport to a file.
+
+use std::path::Path;
+
+use gloria::host::ManualClock;
+use gloria::input::parse_key;
+use gloria::page::{InputEvent, Page, PointerButton};
+
+use crate::{render_page, save_png, SharedText};
+
+/// Pumps a page until no request is open and the display list is current.
+pub fn settle(page: &mut Page) {
+    for _ in 0..64 {
+        let pump = page.pump();
+        if !pump.loading && !pump.needs_paint {
+            break;
+        }
+    }
+}
+
+fn point(text: Option<&str>, step: &str) -> Result<(f32, f32), String> {
+    let parsed = text.and_then(|t| t.split_once(',')).and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
+    parsed.ok_or_else(|| format!("`{step}` needs a place X,Y"))
+}
+
+fn number(text: Option<&str>, step: &str) -> Result<f64, String> {
+    text.and_then(|t| t.parse().ok()).ok_or_else(|| format!("`{step}` needs a number"))
+}
+
+/// Runs the steps of a script. `clock` must be the clock of the page. `text` is the Text interface of the page.
+pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, script: &str) -> Result<(), String> {
+    for step in script.split([';', '\n']).map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('#')) {
+        let (name, rest) = step.split_once(char::is_whitespace).map_or((step, ""), |(n, r)| (n, r.trim_start()));
+        let mut words = rest.split_ascii_whitespace();
+        let press = |page: &mut Page, (x, y): (f32, f32)| {
+            page.handle_event(InputEvent::PointerMove { x, y });
+            page.handle_event(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+            settle(page);
+        };
+        let release = |page: &mut Page, (x, y): (f32, f32)| {
+            page.handle_event(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+            settle(page);
+        };
+        match name {
+            "click" | "dblclick" => {
+                let at = point(words.next(), step)?;
+                // A click is not the second press of a double click of the step before it.
+                clock.advance(1000.0);
+                press(page, at);
+                release(page, at);
+                if name == "dblclick" {
+                    clock.advance(100.0);
+                    press(page, at);
+                    release(page, at);
+                }
+            }
+            "down" => {
+                clock.advance(1000.0);
+                press(page, point(words.next(), step)?);
+            }
+            "up" => release(page, point(words.next(), step)?),
+            "move" => {
+                let (x, y) = point(words.next(), step)?;
+                page.handle_event(InputEvent::PointerMove { x, y });
+            }
+            "drag" => {
+                let from = point(words.next(), step)?;
+                let (x, y) = point(words.next(), step)?;
+                clock.advance(1000.0);
+                press(page, from);
+                page.handle_event(InputEvent::PointerMove { x, y });
+                release(page, (x, y));
+            }
+            "type" => page.handle_event(InputEvent::Text(rest.to_string())),
+            "compose" if rest.is_empty() => page.handle_event(InputEvent::CompositionEnd),
+            "compose" => page.handle_event(InputEvent::Composition { text: rest.to_string(), cursor: rest.len() }),
+            "key" => {
+                let (key, modifiers) = parse_key(rest).ok_or_else(|| format!("`{step}` does not name a key"))?;
+                page.handle_event(InputEvent::KeyDown { key: key.clone(), modifiers });
+                page.handle_event(InputEvent::KeyUp { key, modifiers });
+            }
+            "wheel" => {
+                let (x, y) = point(words.next(), step)?;
+                let dy = number(words.next(), step)? as f32;
+                page.handle_event(InputEvent::Wheel { x, y, dx: 0.0, dy });
+            }
+            "wait" => clock.advance(number(words.next(), step)?),
+            "back" => page.go_back(),
+            "forward" => page.go_forward(),
+            "reload" => page.reload(),
+            "shot" => {
+                settle(page);
+                let pixmap = render_page(page, text);
+                save_png(&pixmap, Path::new(rest)).map_err(|error| format!("{rest}: {error}"))?;
+            }
+            _ => return Err(format!("`{step}` is not a step")),
+        }
+        settle(page);
+    }
+    Ok(())
+}
