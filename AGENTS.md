@@ -52,7 +52,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 
 - Test262: 49081 of 49083 tests pass (99.996 %; the summary rounds this to 100.0 %). `staging` is not included.
   The two tests that fail have a loop that is longer than the step limit of the runner.
-- `intl402`: 3421 of 3421 tests pass. Git ignores `test262-results/`; the committed numbers are in the two summaries in `docs/`.
+- `intl402`: 3409 of 3421 tests pass. The 12 tests that fail need a Chinese or Dangi year that is not in the table. Git ignores `test262-results/`; the committed numbers are in the two summaries in `docs/`.
 - Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
   `with`, direct `eval`, mapped arguments objects, modules, `import()`, `using`, `await using`,
   auto-accessors. Decorators: the syntax and the calls are done; a decorator that returns a replacement,
