@@ -1250,10 +1250,17 @@ impl Vm {
                             Instr::SetIndexed { obj, key, src } => {
                                 let (Some(id), Some(i)) = (r!(obj).as_obj(), r!(key).as_int()) else { break };
                                 let v = r!(src);
+                                if i < 0 {
+                                    break;
+                                }
                                 let ObjectKind::Array(a) = &mut heap.obj_mut(id).kind else { break };
                                 match a.elems.get_mut(i as usize) {
-                                    Some(e) if i >= 0 && !e.is_empty() => *e = v,
-                                    _ => break,
+                                    Some(e) if !e.is_empty() => *e = v,
+                                    _ => {
+                                        if !heap.array_add_elem(id, i as u32, v) {
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                             _ => break,
@@ -1703,6 +1710,9 @@ impl Vm {
                                     a.elems[i as usize] = v;
                                     continue;
                                 }
+                            }
+                            if i >= 0 && self.heap.array_add_elem(id, i as u32, v) {
+                                continue;
                             }
                         }
                         if o.is_nullish() {

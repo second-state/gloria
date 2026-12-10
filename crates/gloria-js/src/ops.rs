@@ -853,7 +853,23 @@ impl Vm {
             return Ok(v);
         }
         if let Some(i) = v.as_int() {
-            return Ok(self.heap.str_from(&i.to_string()));
+            // Write the digits from the end of a buffer on the stack.
+            let mut buf = [0u16; 11];
+            let mut at = buf.len();
+            let mut n = i.unsigned_abs();
+            loop {
+                at -= 1;
+                buf[at] = b'0' as u16 + (n % 10) as u16;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            if i < 0 {
+                at -= 1;
+                buf[at] = b'-' as u16;
+            }
+            return Ok(self.heap.str_from_u16(&buf[at..]));
         }
         if let Some(n) = v.as_num() {
             return Ok(self.heap.str_from(&numconv::number_to_string(n)));

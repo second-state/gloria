@@ -398,6 +398,8 @@ pub struct Shape {
     pub dict: Option<Box<Dict>>,
     /// An inline cache holds this dictionary shape. A property that is removed or changed starts a new epoch.
     pub(crate) ic_cached: bool,
+    /// A property with an index key is, or was, in the shape. The fast path that adds an element to an array uses it.
+    pub(crate) has_index: bool,
 }
 
 const TABLE_MIN: u32 = 8;
@@ -476,10 +478,9 @@ impl Heap {
     pub fn concat_str(&mut self, a: StrId, b: StrId) -> StrId {
         let (la, lb) = (self.str_len(a), self.str_len(b));
         if la + lb < ROPE_MIN {
-            let mut v = Vec::with_capacity(la + lb);
-            v.extend_from_slice(self.str_data(a));
-            v.extend_from_slice(self.str_data(b));
-            return self.alloc_str(Rc::from(v));
+            // The iterator knows its length, thus `collect` allocates one time.
+            let data: Rc<[u16]> = self.str_data(a).iter().chain(self.str_data(b).iter()).copied().collect();
+            return self.alloc_str(data);
         }
         self.allocated += 1;
         StrId(self.strings.alloc(JsString { data: Default::default(), rope: std::cell::Cell::new(Some((a, b))), len: la + lb, key: None }))
@@ -511,7 +512,8 @@ impl Heap {
         Rc::from(out)
     }
     pub fn str_from(&mut self, s: &str) -> Value {
-        let data: Rc<[u16]> = s.encode_utf16().collect();
+        // For ASCII, the iterator knows its length, thus `collect` allocates one time.
+        let data: Rc<[u16]> = if s.is_ascii() { s.bytes().map(u16::from).collect() } else { s.encode_utf16().collect() };
         Value::str(self.alloc_str(data))
     }
     pub fn str_from_u16(&mut self, s: &[u16]) -> Value {
@@ -643,6 +645,7 @@ impl Heap {
             table: None,
             dict: None,
             ic_cached: false,
+            has_index: false,
         });
         self.roots_by_proto.insert(proto.bits(), id);
         id
@@ -729,6 +732,7 @@ impl Heap {
             None
         };
         let proto = parent.proto;
+        let has_index = parent.has_index || matches!(key, PropKey::Index(_));
         let new = self.push_shape(Shape {
             parent: Some(id),
             proto,
@@ -741,6 +745,7 @@ impl Heap {
             table,
             dict: None,
             ic_cached: false,
+            has_index,
         });
         self.shapes[id.0 as usize].transitions.insert((key, flags), new);
         new
@@ -755,7 +760,7 @@ impl Heap {
         let mut table = FastMap::default();
         let mut order = Vec::new();
         let mut s = self.shape(sid);
-        let (proto, slot_count, len) = (s.proto, s.slot_count, s.len);
+        let (proto, slot_count, len, has_index) = (s.proto, s.slot_count, s.len, s.has_index);
         while s.len > 0 {
             table.insert(s.key, (s.slot, s.flags));
             order.push(s.key);
@@ -774,6 +779,7 @@ impl Heap {
             table: None,
             dict: Some(Box::new(Dict { table, order })),
             ic_cached: false,
+            has_index,
         });
         self.objects.get_mut(o.0).shape = new;
     }
@@ -794,6 +800,41 @@ impl Heap {
         self.objects.get_mut(o.0)
     }
     #[inline]
+    /// `a[i] = v` where the array `o` has no element `i`: add the element, if this is all that [[Set]] does.
+    /// That is: the index is in or at the end of the contiguous part, the array can get the element, and no
+    /// object on the prototype chain can have a property with an index key. Return false if nothing was done.
+    pub(crate) fn array_add_elem(&mut self, o: ObjId, i: u32, v: Value) -> bool {
+        let ob = self.obj(o);
+        let ObjectKind::Array(a) = &ob.kind else { return false };
+        let (i, n) = (i as usize, a.elems.len());
+        let free = if i < n { a.elems[i].is_empty() } else { i == n && a.length as usize == n && a.length_writable };
+        let shape = self.shape(ob.shape);
+        if !free || !ob.extensible || shape.has_index {
+            return false;
+        }
+        let mut proto = shape.proto;
+        while let Some(p) = proto.as_obj() {
+            let po = self.obj(p);
+            let shape = self.shape(po.shape);
+            let plain = match &po.kind {
+                ObjectKind::Ordinary => true,
+                ObjectKind::Array(pa) => pa.elems.is_empty(),
+                _ => false,
+            };
+            if !plain || shape.has_index {
+                return false;
+            }
+            proto = shape.proto;
+        }
+        let ObjectKind::Array(a) = &mut self.obj_mut(o).kind else { return false };
+        if i < n {
+            a.elems[i] = v;
+        } else {
+            a.elems.push(v);
+            a.length += 1;
+        }
+        true
+    }
     pub fn proto_of(&self, o: ObjId) -> Value {
         self.shape(self.obj(o).shape).proto
     }
@@ -844,6 +885,7 @@ impl Heap {
             let slot = s.slot_count;
             s.slot_count += if flags & ACCESSOR != 0 { 2 } else { 1 };
             s.len += 1;
+            s.has_index |= matches!(key, PropKey::Index(_));
             let d = s.dict.as_mut().unwrap();
             d.table.insert(key, (slot, flags));
             d.order.push(key);
