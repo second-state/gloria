@@ -154,6 +154,14 @@ impl Vm {
         self.host_state.as_mut()?.downcast_mut()
     }
 
+    // ---- Modules ----
+
+    /// Makes `import.meta` of each module have the property `url` with the name of the module. A host whose
+    /// module names are URLs (a browser) turns this on.
+    pub fn set_import_meta_url(&mut self, on: bool) {
+        self.import_meta_url = on;
+    }
+
     // ---- Promises ----
 
     /// Makes the engine keep each promise that is rejected while it has no handler. The host reads them with

@@ -783,6 +783,11 @@ Implemented:
     events only), and the response types `text`, `json`, `arraybuffer`, `blob`.
   - `navigator.sendBeacon`, `onLine`, `language`, `languages`, `cookieEnabled`; `document.cookie`.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
+- Loading (the tests are `tests/dom_loading.rs`): `load` and `error` at a `link` with a style sheet and at an
+  `img`, also for elements that a script inserts; `new Image()`, `img.complete`, `naturalWidth`, `naturalHeight`,
+  `img.decode()`; `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
+  content of a `template` is inert; module scripts with static imports, JSON modules, `import()`, and
+  `import.meta.url`. The page asks for the file of a module one time.
 - The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
   `localStorage` and `sessionStorage` (for each origin, with a quota of 5 MiB of UTF-16 code units),
   `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange`, the setters of `location`,
@@ -808,9 +813,16 @@ Not implemented:
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
 - The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
-- The loader of modules is synchronous. Import maps and `import.meta.url` of an inline module are not set up.
+- The loader of modules is synchronous: the page waits in `Network::poll` for the file of a module (at most 10
+  seconds), as it does for a synchronous `XMLHttpRequest`. The request of a module has no cookies and no
+  `Referer`, and the page does not follow its redirects. Import maps are not implemented.
+- An image loads when a script sets `img.src` (also for `new Image()`), or when the element is in the document.
+  `setAttribute('src', ...)` on an image that is not in the document does not start a load. `srcset` is not read.
+- A `link` element with a style sheet in a `data:` URL gets no `load` event.
 - The message of an error has no line number: `PageEvent::ScriptError` has the URL of the script and `line: None`.
-- One engine has one document: `iframe` has no document. `window.open` gives the URL to the host
+- One engine has one document: `iframe` has no document. It is an empty box that gets a `load` event, so that a
+  script that waits for the frame goes on; `contentWindow` and `contentDocument` are not there, and the page
+  does not ask for the URL of the frame. `window.open` gives the URL to the host
   (`PageEvent::OpenUrlRequest`) and returns `null`.
 
 ### The global object: implemented, or absent on purpose

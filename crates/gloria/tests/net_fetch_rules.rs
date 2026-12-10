@@ -43,7 +43,7 @@ fn json(body: &str) -> ScriptedResponse {
 }
 
 fn page() -> Harness {
-    let mut h = harness("<!doctype html><title>t</title><body></body>");
+    let h = harness("<!doctype html><title>t</title><body></body>");
     h.net.take_requests();
     h
 }

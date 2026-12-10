@@ -341,7 +341,7 @@ of each request. The host only moves the header lines. Section 8 says how to sav
 
 **Errors.** `Error(text)` is for a request without a response: DNS, connection, TLS, a time limit of the host.
 The text is for a person: the error page of the engine shows it. For a document the page sends
-`PageEvent::LoadFailed` and shows an error page. A sub-resource that fails is not shown.
+`PageEvent::LoadFailed` and shows an error page. A sub-resource that fails is not shown; its element gets an `error` event.
 An HTTP error status (404, 500) is not an `Error`: it is a `Response`.
 The host has the time limits of connections. The page has no time limit of its own.
 
@@ -355,7 +355,7 @@ a response that the other origin did not permit. The host does none of this: it 
 The page follows the redirects of these requests also. `Page::is_loading` is true while such a request is open.
 `data:` and `blob:` URLs do not go to the host.
 
-A synchronous `XMLHttpRequest` blocks the page: the page calls `Network::poll` in a loop until the request ends.
+A synchronous `XMLHttpRequest` and the file of a module script (`<script type=module>`, `import`) block the page: the page calls `Network::poll` in a loop until the request ends.
 For this, `poll` must make progress without a return to the loop of the host (a host that fills a channel from an
 I/O thread does). The loop ends after `NavSettings::sync_request_limit_ms` (default 10000) or after the `timeout`
 of the request; the script then gets an exception. The page keeps the events of other requests for the next `pump`.

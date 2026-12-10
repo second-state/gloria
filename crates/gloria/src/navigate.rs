@@ -692,7 +692,7 @@ impl Page {
         let body = if has_body { request.body.clone() } else { Vec::new() };
         let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0 });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0 });
         self.nav.pending = Some(pending);
         self.c.hosts.network.start(id, network_request);
     }

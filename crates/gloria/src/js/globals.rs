@@ -5,6 +5,7 @@ use std::hash::{BuildHasher, Hasher};
 
 use super::{arg, core, string, R};
 use crate::page::LogLevel;
+use crate::dom::DomTree;
 use gloria_js::{ObjId, Value, Vm};
 
 /// `$.scriptError(message, url)`: an error of a script that no code of the page handled. The console log gets the
@@ -61,8 +62,24 @@ fn observing(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
+/// `$.image(what, el)`. `load`: a script set the `src` of the image, so the page loads it and sends `load` or
+/// `error` to the element. `info`: `[complete, naturalWidth, naturalHeight]`.
+fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let what = string(vm, arg(args, 0))?;
+    let el = super::this_el(vm, arg(args, 1))?;
+    let src = vm.attr(el, "src").unwrap_or("").trim().to_string();
+    let Some(c) = core(vm) else { return Ok(Value::UNDEFINED) };
+    if what == "load" {
+        c.script_image(el, &src);
+        return Ok(Value::UNDEFINED);
+    }
+    let (complete, width, height) = c.image_facts(&src);
+    let values = vec![Value::bool(complete), Value::num(width as f64), Value::num(height as f64)];
+    Ok(Value::obj(vm.new_array(values)))
+}
+
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("scriptError", 2, script_error), ("cssSupports", 2, css_supports), ("randomBytes", 1, random_bytes), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 2, script_error), ("cssSupports", 2, css_supports), ("randomBytes", 1, random_bytes), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

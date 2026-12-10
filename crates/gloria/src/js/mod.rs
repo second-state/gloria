@@ -361,6 +361,7 @@ pub fn install(vm: &mut Vm) {
     net::install_internal(vm, internal);
     globals::install_internal(vm, internal);
     vm.track_rejections(true);
+    vm.set_import_meta_url(true);
     state::install_internal(vm, internal);
     // The native functions that the prelude calls at its start need the state of the bindings.
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, observing: false, names: (u64::MAX, Vec::new()) }));

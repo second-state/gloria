@@ -1053,7 +1053,8 @@ pub fn enter_active_referrer(vm: &mut Vm) -> Atom {
     std::mem::replace(&mut vm.heap.referrer, active)
 }
 
-/// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties.
+/// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties,
+/// or the property `url` if the host asked for it (`Vm::set_import_meta_url`).
 pub fn import_meta(vm: &mut Vm, module: Atom) -> JsResult<Value> {
     let name: Rc<str> = vm.heap.atom_to_rust(module).into();
     let Some(&m) = vm.modules.by_name.get(&(name, ModuleType::JavaScript)) else {
@@ -1063,6 +1064,11 @@ pub fn import_meta(vm: &mut Vm, module: Atom) -> JsResult<Value> {
         return Ok(Value::obj(o));
     }
     let o = vm.heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
+    if vm.import_meta_url {
+        let text = vm.heap.atom_to_rust(module);
+        let url = vm.str(&text);
+        vm.data(o, "url", url, WEC);
+    }
     rec(vm, m).meta = Some(o);
     Ok(Value::obj(o))
 }

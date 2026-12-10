@@ -188,7 +188,7 @@ fn net_wait(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let mut out = Vec::new();
     let mut timed_out = false;
     while let Some(c) = core(vm) {
-        if!c.fetches.contains_key(&id) {
+        if !c.fetches.contains_key(&id) {
             break;
         }
         let limit = if limit > 0.0 { limit } else { c.settings.sync_request_limit_ms as f64 };
