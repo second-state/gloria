@@ -154,6 +154,29 @@ impl Vm {
         self.host_state.as_mut()?.downcast_mut()
     }
 
+    // ---- Bytes ----
+
+    /// Make an ArrayBuffer that has a copy of the bytes. A host gives the bytes of a file or of a network response
+    /// to a script with this function.
+    pub fn new_array_buffer(&mut self, bytes: &[u8]) -> JsResult<ObjId> {
+        let o = crate::builtins::arraybuffer::new_plain_buffer(self, bytes.len() as f64)?;
+        crate::builtins::arraybuffer::buf_mut(&mut self.heap, o).write(0, bytes);
+        Ok(o)
+    }
+
+    /// A copy of the bytes of an ArrayBuffer or of a SharedArrayBuffer. The result is `None` if the value is not
+    /// such an object. A detached buffer has no bytes.
+    pub fn array_buffer_bytes(&self, v: Value) -> Option<Vec<u8>> {
+        let o = crate::builtins::arraybuffer::buffer_of(&self.heap, v)?;
+        let b = crate::builtins::arraybuffer::buf(&self.heap, o);
+        if b.detached {
+            return Some(Vec::new());
+        }
+        let mut out = vec![0; b.len()];
+        b.read(0, &mut out);
+        Some(out)
+    }
+
     // ---- The hooks. `ops.rs` calls them. ----
 
     fn host_hooks(&self, o: ObjId) -> Option<&'static HostHooks> {

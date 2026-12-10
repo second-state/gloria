@@ -13,7 +13,7 @@ use crate::net::cookie::{CookieJar, RequestContext};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
 use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url};
-use crate::page::{Load, Page, Pending};
+use crate::page::{Core, Load, Page, Pending};
 
 /// What the page tells the host. `Page::take_events` returns the events in the order in which they occurred.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,11 +56,14 @@ pub struct NavSettings {
     pub accept_language: String,
     /// The largest number of redirects of one request.
     pub max_redirects: u32,
+    /// The longest time in milliseconds that a synchronous `XMLHttpRequest` without a `timeout` waits for the
+    /// network. The page does nothing else during this time.
+    pub sync_request_limit_ms: u32,
 }
 
 impl Default for NavSettings {
     fn default() -> Self {
-        NavSettings { user_agent: format!("Mozilla/5.0 Gloria/{}", env!("CARGO_PKG_VERSION")), accept_language: "en".to_string(), max_redirects: 20 }
+        NavSettings { user_agent: format!("Mozilla/5.0 Gloria/{}", env!("CARGO_PKG_VERSION")), accept_language: "en".to_string(), max_redirects: 20, sync_request_limit_ms: 10_000 }
     }
 }
 
@@ -114,8 +117,6 @@ pub(crate) struct HistoryEntry {
 }
 
 pub(crate) struct NavState {
-    pub settings: NavSettings,
-    pub cookies: CookieJar,
     pub entries: Vec<HistoryEntry>,
     pub index: usize,
     document: u64,
@@ -135,8 +136,6 @@ pub(crate) struct NavState {
 impl NavState {
     pub fn new() -> NavState {
         NavState {
-            settings: NavSettings::default(),
-            cookies: CookieJar::new(),
             entries: Vec::new(),
             index: 0,
             document: 0,
@@ -208,7 +207,7 @@ fn fragment_of(url: &str) -> Option<&str> {
     url.split_once('#').map(|(_, f)| f)
 }
 
-fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+pub(crate) fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
@@ -217,11 +216,11 @@ fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str
 }
 
 /// The predicate for public suffixes. Gloria has no list: no domain is a public suffix.
-fn no_public_suffix(_: &str) -> bool {
+pub(crate) fn no_public_suffix(_: &str) -> bool {
     false
 }
 
-fn same_site(a: &Url, b: &Url) -> bool {
+pub(crate) fn same_site(a: &Url, b: &Url) -> bool {
     a.origin().same_site(&b.origin(), &no_public_suffix)
 }
 
@@ -302,6 +301,43 @@ fn is_image_bytes(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
 }
 
+impl Core {
+    /// The headers that each request has.
+    pub(crate) fn common_headers(&self, accept: &str) -> Vec<(String, String)> {
+        let mut headers = vec![("Accept".to_string(), accept.to_string())];
+        let settings = &self.settings;
+        if !settings.accept_language.is_empty() {
+            headers.push(("Accept-Language".to_string(), settings.accept_language.clone()));
+        }
+        if !settings.user_agent.is_empty() {
+            headers.push(("User-Agent".to_string(), settings.user_agent.clone()));
+        }
+        headers
+    }
+
+    /// Stores the cookies of the `Set-Cookie` headers of a response.
+    pub(crate) fn store_cookies(&mut self, url: &str, headers: &[(String, String)], top_level: bool) {
+        let Ok(target) = Url::parse(url, None) else { return };
+        let same = top_level || Url::parse(&self.url, None).is_ok_and(|d| same_site(&d, &target));
+        let context = RequestContext { same_site: same, top_level_navigation: top_level, method: "GET" };
+        let now = self.hosts.clock.unix_time();
+        for value in header_values(headers, "set-cookie") {
+            self.cookies.set_from_header(value, &target, &context, now, &no_public_suffix);
+        }
+    }
+
+    /// The value of the `Cookie` header for a request of the document to a URL, or `None`.
+    pub(crate) fn cookie_header_for(&mut self, target: &Url, method: &str) -> Option<String> {
+        if !matches!(target.scheme(), "http" | "https") {
+            return None;
+        }
+        let document = Url::parse(&self.url, None).ok();
+        let context = RequestContext { same_site: document.as_ref().is_some_and(|d| same_site(d, target)), top_level_navigation: false, method };
+        let now = self.hosts.clock.unix_time();
+        self.cookies.cookie_header(target, &context, now)
+    }
+}
+
 impl Page {
     /// The events since the last call, in order.
     pub fn take_events(&mut self) -> Vec<PageEvent> {
@@ -310,24 +346,24 @@ impl Page {
 
     /// The cookies of the page. The host saves them with `CookieJar::serialize`.
     pub fn cookies(&self) -> &CookieJar {
-        &self.nav.cookies
+        &self.c.cookies
     }
 
     pub fn cookies_mut(&mut self) -> &mut CookieJar {
-        &mut self.nav.cookies
+        &mut self.c.cookies
     }
 
     /// Gives the page its cookies, for example the result of `CookieJar::deserialize`.
     pub fn set_cookies(&mut self, cookies: CookieJar) {
-        self.nav.cookies = cookies;
+        self.c.cookies = cookies;
     }
 
     pub fn settings(&self) -> &NavSettings {
-        &self.nav.settings
+        &self.c.settings
     }
 
     pub fn settings_mut(&mut self) -> &mut NavSettings {
-        &mut self.nav.settings
+        &mut self.c.settings
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -517,15 +553,7 @@ impl Page {
 
     /// The headers that each request has.
     fn common_headers(&self, accept: &str) -> Vec<(String, String)> {
-        let mut headers = vec![("Accept".to_string(), accept.to_string())];
-        let settings = &self.nav.settings;
-        if !settings.accept_language.is_empty() {
-            headers.push(("Accept-Language".to_string(), settings.accept_language.clone()));
-        }
-        if !settings.user_agent.is_empty() {
-            headers.push(("User-Agent".to_string(), settings.user_agent.clone()));
-        }
-        headers
+        self.c.common_headers(accept)
     }
 
     fn fetch_document(&mut self, mut pending: PendingNav) {
@@ -554,7 +582,7 @@ impl Page {
                     method: &request.method,
                 };
                 let now = self.c.hosts.clock.unix_time();
-                if let Some(cookie) = self.nav.cookies.cookie_header(&target, &context, now) {
+                if let Some(cookie) = self.c.cookies.cookie_header(&target, &context, now) {
                     headers.push(("Cookie".to_string(), cookie));
                 }
             }
@@ -589,7 +617,7 @@ impl Page {
                     method: "GET",
                 };
                 let now = self.c.hosts.clock.unix_time();
-                if let Some(cookie) = self.nav.cookies.cookie_header(&target, &context, now) {
+                if let Some(cookie) = self.c.cookies.cookie_header(&target, &context, now) {
                     headers.push(("Cookie".to_string(), cookie));
                 }
             }
@@ -599,13 +627,7 @@ impl Page {
 
     /// Stores the cookies of the `Set-Cookie` headers of a response.
     fn store_cookies(&mut self, url: &str, headers: &[(String, String)], top_level: bool) {
-        let Ok(target) = Url::parse(url, None) else { return };
-        let same = top_level || Url::parse(&self.c.url, None).is_ok_and(|d| same_site(&d, &target));
-        let context = RequestContext { same_site: same, top_level_navigation: top_level, method: "GET" };
-        let now = self.c.hosts.clock.unix_time();
-        for value in header_values(headers, "set-cookie") {
-            self.nav.cookies.set_from_header(value, &target, &context, now, &no_public_suffix);
-        }
+        self.c.store_cookies(url, headers, top_level);
     }
 
     /// The location of a redirect response, or `None` if the response is not a redirect.
@@ -628,13 +650,25 @@ impl Page {
             self.document_event(event);
             return None;
         }
+        if self.c.fetches.contains_key(&id) {
+            // A request of a script (`fetch`, `XMLHttpRequest`): the event is one task of the script.
+            if let Some(out) = self.c.fetch_event(id, event) {
+                self.task(move |vm| {
+                    let mut args = vec![gloria_js::Value::num(id.0 as f64)];
+                    args.extend(crate::js::net::out_values(vm, out)?);
+                    crate::js::hook(vm, "netEvent", &args)?;
+                    Ok(())
+                });
+            }
+            return None;
+        }
         if let NetworkEvent::Response { status, headers, url } = &event {
             let Some(load) = self.c.loads.get(&id) else { return Some(event) };
             let from = if url.is_empty() { load.fetch_url.clone() } else { url.clone() };
             let (redirects, kind) = (load.redirects, load.what.kind());
             self.store_cookies(&from, headers, false);
             if let Some(Ok(to)) = Self::redirect_target(*status, headers, &from) {
-                if redirects < self.nav.settings.max_redirects {
+                if redirects < self.c.settings.max_redirects {
                     self.c.hosts.network.cancel(id);
                     let mut load = self.c.loads.remove(&id)?;
                     load.redirects += 1;
@@ -665,7 +699,7 @@ impl Page {
                     Some(Ok(to)) => {
                         self.c.hosts.network.cancel(pending.id);
                         self.c.loads.remove(&pending.id);
-                        if pending.redirects >= self.nav.settings.max_redirects {
+                        if pending.redirects >= self.c.settings.max_redirects {
                             self.fail_navigation(pending, "there are too many redirects");
                             return;
                         }

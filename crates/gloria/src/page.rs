@@ -358,6 +358,14 @@ impl SharedNetwork {
         let next = self.backlog.borrow_mut().pop_front();
         next.or_else(|| self.network.borrow_mut().poll())
     }
+    /// The next event of the host. The events that `keep` got stay where they are.
+    pub(crate) fn poll_fresh(&mut self) -> Option<(RequestId, NetworkEvent)> {
+        self.network.borrow_mut().poll()
+    }
+    /// Keeps an event for the next `poll`. A synchronous wait for one request reads the events of the others.
+    pub(crate) fn keep(&mut self, id: RequestId, event: NetworkEvent) {
+        self.backlog.borrow_mut().push_back((id, event));
+    }
 }
 
 pub(crate) struct CoreHosts {
@@ -415,6 +423,16 @@ pub(crate) struct Core {
     pub(crate) task: Option<Task>,
     /// The number of entries of the session history. The page writes it before each task.
     pub(crate) history_length: usize,
+    /// The cookies of the page. Scripts read them (`document.cookie`, `fetch`), so they are here.
+    pub(crate) cookies: crate::net::cookie::CookieJar,
+    pub(crate) settings: crate::navigate::NavSettings,
+    /// The requests of scripts (`fetch`, `XMLHttpRequest`). They are not in `loads`: the `load` event does not wait for them.
+    pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
+    /// The `blob:` URLs of the document: the bytes and the MIME type.
+    pub(crate) blobs: HashMap<String, (Vec<u8>, String)>,
+    /// `navigator.onLine`.
+    pub(crate) online: bool,
+    pub(crate) seed: u64,
 }
 
 struct PageResources<'a> {
@@ -905,6 +923,12 @@ impl Page {
             dynamic_scripts: Vec::new(),
             task: None,
             history_length: 0,
+            cookies: crate::net::cookie::CookieJar::new(),
+            settings: crate::navigate::NavSettings::default(),
+            fetches: HashMap::new(),
+            blobs: HashMap::new(),
+            online: true,
+            seed: 0,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
@@ -1217,6 +1241,7 @@ impl Page {
     pub(crate) fn install_document(&mut self, html: &str, base_url: &str) {
         let core = &mut *self.c;
         core.cancel_loads();
+        core.cancel_fetches();
         core.url = base_url.to_string();
         core.base_url = base_url.to_string();
         core.title.clear();
@@ -1560,9 +1585,18 @@ impl Page {
         }
     }
 
-    /// True if a request is not complete.
+    /// True if a request is not complete: a request of the document, or a request of a script.
     pub fn is_loading(&self) -> bool {
-        !self.c.loads.is_empty()
+        !self.c.loads.is_empty() || !self.c.fetches.is_empty()
+    }
+
+    /// Tells the page if the device has a network. A change dispatches `online` or `offline` at the window.
+    /// The value is `navigator.onLine`. The page does not stop requests while the value is false.
+    pub fn set_online(&mut self, online: bool) {
+        if self.c.online != online {
+            self.c.online = online;
+            self.dispatch_window_event(DomEvent::new(if online { "online" } else { "offline" }, false, false));
+        }
     }
 
     /// Runs the stages that are not current. Returns true if the display list changed.

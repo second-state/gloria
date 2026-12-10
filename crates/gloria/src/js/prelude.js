@@ -1341,5 +1341,7 @@
   expose('screen', screen);
   expose('name', '');
 
+  // The values that the other parts of the bindings use (`net.js`).
+  hooks.shared = { secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
   return hooks;
 })
