@@ -387,7 +387,7 @@ fn serialize_property(vm: &mut Vm, st: &mut State, holder: ObjId, key: PropKey) 
     vm.tick(1)?;
     let mut value = vm.get(holder, key, Value::obj(holder))?;
     if value.is_object() || value.is_bigint() {
-        let k = vm.key("toJSON");
+        let k = PropKey::Atom(vm.names.to_json);
         let to_json = vm.get_v(value, k)?;
         if vm.is_callable(to_json) {
             let name = vm.heap.key_to_value(key);

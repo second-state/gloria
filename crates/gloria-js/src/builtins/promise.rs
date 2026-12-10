@@ -134,7 +134,7 @@ pub(crate) fn resolve_promise(vm: &mut Vm, p: ObjId, resolution: Value) -> JsRes
         settle(vm, p, 1, resolution);
         return Ok(());
     };
-    let k = vm.key("then");
+    let k = PropKey::Atom(vm.names.then);
     let then = match vm.get(ro, k, resolution) {
         Ok(t) => t,
         Err(e) => {

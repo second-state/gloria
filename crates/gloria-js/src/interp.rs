@@ -66,6 +66,13 @@ pub struct Names {
     pub empty: Atom,
     pub cause: Atom,
     pub index: Atom,
+    pub last_index: Atom,
+    pub input: Atom,
+    pub groups: Atom,
+    pub exec: Atom,
+    pub flags: Atom,
+    pub to_json: Atom,
+    pub then: Atom,
 }
 
 /// Built-in objects and symbols.
@@ -88,7 +95,7 @@ pub struct Realm {
     pub generator_function_proto: ObjId,
     /// Other built-in objects that the engine needs later, by name (for example "MapPrototype").
     /// The GC treats all of them as roots. A new built-in registers here and does not change this struct.
-    pub intrinsics: HashMap<&'static str, ObjId>,
+    pub intrinsics: crate::heap::FastMap<&'static str, ObjId>,
     pub array_iter_next: Value,
     pub array_values: Value,
     pub thrower: Value,
@@ -259,6 +266,13 @@ impl Vm {
             empty: heap.atom(""),
             cause: heap.atom("cause"),
             index: heap.atom("index"),
+            last_index: heap.atom("lastIndex"),
+            input: heap.atom("input"),
+            groups: heap.atom("groups"),
+            exec: heap.atom("exec"),
+            flags: heap.atom("flags"),
+            to_json: heap.atom("toJSON"),
+            then: heap.atom("then"),
         };
         let realm = crate::builtins::bootstrap(&mut heap, None);
         let mut vm = Vm {

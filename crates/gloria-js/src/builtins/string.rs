@@ -480,7 +480,7 @@ fn symbol_method(vm: &mut Vm, v: Value, sym: SymId, args: &[Value]) -> JsResult<
 /// `matchAll` and `replaceAll` throw a TypeError for a regular expression without the g flag.
 fn require_global(vm: &mut Vm, v: Value, what: &str) -> JsResult<()> {
     if v.is_object() && is_regexp(vm, v)? {
-        let k = vm.key("flags");
+        let k = PropKey::Atom(vm.names.flags);
         let flags = vm.get_v(v, k)?;
         if flags.is_nullish() {
             return vm.type_err(&format!("{what}: the flags of the regular expression are null or undefined"));
