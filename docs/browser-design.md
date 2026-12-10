@@ -1001,7 +1001,15 @@ Not implemented:
 - The page shows one document: `iframe` has no document. It is an empty box that gets a `load` event, so that a
   script that waits for the frame goes on; `contentWindow` and `contentDocument` are not there, and the page
   does not ask for the URL of the frame. Section 9 has the design of frames.
-- Not implemented, and not defined: `customElements`, Shadow DOM (`attachShadow`),
+- Custom elements (`js/custom.js`; the tests are `tests/dom_custom_elements.rs`): `customElements.define`, `get`,
+  `getName`, `whenDefined`, and `upgrade` for autonomous custom elements, `new` of a defined class, and the
+  reactions `connectedCallback`, `disconnectedCallback`, and `attributeChangedCallback` with
+  `observedAttributes`. A reaction runs before the function of the DOM that caused it returns
+  (`node::record` calls the prelude). The parser does not run a script, so the page upgrades the elements of
+  the parser before each script and at the end of the parse (`Page::upgrade_custom_elements`).
+  Not implemented: a customized built-in element (`extends` gives a `NotSupportedError`), `adoptedCallback`
+  (the page does not call it), form-associated custom elements, `ElementInternals`, and the pseudo-class `:defined`.
+- Not implemented, and not defined: Shadow DOM (`attachShadow`),
   `element.animate`. `window.open` gives the URL to the host
   (`PageEvent::OpenUrlRequest`) and returns `null`.
 
@@ -1015,7 +1023,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction` | `ShadowRoot`, `attachShadow`, `customElements`, `element.animate` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry` | `ShadowRoot`, `attachShadow`, `element.animate` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |

@@ -48,14 +48,22 @@ pub(crate) fn record(
     attr: Option<&str>,
     old: Option<&str>,
 ) -> JsResult<()> {
-    if !js(vm).observing {
+    let (observing, custom) = (js(vm).observing, js(vm).custom);
+    if !observing && !custom {
         return Ok(());
     }
     let kind = vm.str(kind);
     let added = Value::obj(vm.new_array(added.iter().map(|n| n.value()).collect()));
     let removed = Value::obj(vm.new_array(removed.iter().map(|n| n.value()).collect()));
     let (attr, old) = (opt_str(vm, attr), opt_str(vm, old));
-    hook(vm, "mutation", &[kind, target.value(), added, removed, nv(prev), nv(next), attr, old])?;
+    let args = [kind, target.value(), added, removed, nv(prev), nv(next), attr, old];
+    if observing {
+        hook(vm, "mutation", &args)?;
+    }
+    // The reactions of custom elements run before the function of the DOM returns to the script.
+    if custom {
+        hook(vm, "customReaction", &args)?;
+    }
     Ok(())
 }
 
@@ -1249,6 +1257,12 @@ fn internal_set_observing(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
+/// `$.setCustom()`: the document has the definition of a custom element.
+fn internal_set_custom(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    super::js_mut(vm).custom = true;
+    Ok(Value::UNDEFINED)
+}
+
 /// `$.templateContent(el)`.
 fn internal_template_content(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
@@ -1390,6 +1404,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("setControl", 3, internal_set_control),
         ("descendants", 1, internal_descendants),
         ("setObserving", 1, internal_set_observing),
+        ("setCustom", 0, internal_set_custom),
         ("templateContent", 1, internal_template_content),
         ("parseFragment", 2, parse_fragment),
     ];

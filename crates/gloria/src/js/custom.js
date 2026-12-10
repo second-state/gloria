@@ -1,0 +1,216 @@
+// Custom elements: `customElements` and the reactions of autonomous custom elements.
+//
+// The value of the file is a function. `$` has the internal functions of Rust, `hooks` has the functions that
+// Rust calls, and `S` has the values that the prelude shares.
+(function ($, hooks, S) {
+  'use strict';
+  const win = globalThis;
+  const { secret, expose, mix, fail, isNode } = S;
+  const doc = win.document;
+  const P = (name) => win[name].prototype;
+  const createElement = P('Document').createElement, cloneNode = P('Node').cloneNode;
+  const getAttribute = P('Element').getAttribute;
+  const report = (e) => hooks.reportError(e);
+
+  // The definitions, by name and by constructor.
+  const byName = new Map(), byConstructor = new Map();
+  // The promises of `whenDefined` for the names that have no definition.
+  const waiting = new Map();
+  // The definition of each custom element. The value is `null` for an element whose constructor failed.
+  const state = new WeakMap();
+  // The elements that an upgrade constructs now, with their definitions. `super()` of the constructor takes the
+  // element at the top; the item is `null` after that.
+  const construction = [];
+  let defining = false;
+
+  const NAME = /^[a-z][-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌‍‿⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\u{10000}-\u{EFFFF}]*-[-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌‍‿⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\u{10000}-\u{EFFFF}]*$/u;
+  const RESERVED = ['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'];
+  const valid = (name) => NAME.test(name) && !RESERVED.includes(name);
+  const HTML = 'http://www.w3.org/1999/xhtml';
+
+  // True for a node in a document that the page shows.
+  const shown = (n) => n.isConnected && $.isShown(n.ownerDocument || n);
+  // The elements of a subtree, in the order of the tree.
+  const elements = (root) => (root.nodeType === 1 ? [root] : []).concat($.descendants(root).filter((n) => n.nodeType === 1));
+
+  // Calls a reaction. An error goes to the error handler of the window, not to the script that changed the tree.
+  const react = (el, callback, args) => {
+    if (callback === undefined) return;
+    try {
+      Reflect.apply(callback, el, args);
+    } catch (e) {
+      report(e);
+    }
+  };
+
+  function upgrade(el) {
+    if (state.has(el) || el.namespaceURI !== HTML) return;
+    const def = byName.get(el.localName);
+    if (def === undefined) return;
+    // An element whose constructor fails is not constructed again.
+    state.set(el, null);
+    construction.push({ def, el });
+    try {
+      const result = Reflect.construct(def.ctor, []);
+      if (result !== el) throw new TypeError('The constructor of the custom element returned a different object');
+    } catch (e) {
+      report(e);
+      return;
+    } finally {
+      construction.pop();
+    }
+    state.set(el, def);
+    if (def.attributeChanged !== undefined) {
+      for (const attr of [...el.attributes]) {
+        if (def.observed.has(attr.name)) react(el, def.attributeChanged, [attr.name, null, attr.value, null]);
+      }
+    }
+    if (shown(el)) react(el, def.connected, []);
+  }
+
+  // `super()` in the constructor of a custom element.
+  hooks.constructElement = (newTarget) => {
+    const def = byConstructor.get(newTarget);
+    if (def === undefined) throw new TypeError('Illegal constructor');
+    let proto = newTarget.prototype;
+    if (proto === null || (typeof proto !== 'object' && typeof proto !== 'function')) proto = P('HTMLElement');
+    const top = construction[construction.length - 1];
+    if (top === undefined || top.def !== def) {
+      // `new C()` of a script.
+      const el = createElement.call(doc, def.name);
+      Object.setPrototypeOf(el, proto);
+      state.set(el, def);
+      return el;
+    }
+    if (top.el === null) throw new TypeError('The custom element is constructed already');
+    const el = top.el;
+    top.el = null;
+    Object.setPrototypeOf(el, proto);
+    return el;
+  };
+
+  // A change of the tree (`node::record` of Rust).
+  hooks.customReaction = (kind, target, added, removed, prev, next, attr, old) => {
+    if (kind === 'attributes') {
+      const def = state.get(target);
+      if (def && def.observed.has(attr)) react(target, def.attributeChanged, [attr, old, getAttribute.call(target, attr), null]);
+      return;
+    }
+    // The removed nodes were children of the target, and the added nodes are its children.
+    if (kind !== 'childList' || !shown(target)) return;
+    for (const n of removed) {
+      for (const el of elements(n)) {
+        const def = state.get(el);
+        if (def) react(el, def.disconnected, []);
+      }
+    }
+    for (const n of added) {
+      for (const el of elements(n)) {
+        // A reaction of an element before this one can move this one out of the document.
+        if (!shown(el)) continue;
+        const def = state.get(el);
+        if (def) react(el, def.connected, []);
+        else upgrade(el);
+      }
+    }
+  };
+
+  // The elements that the parser made (`Page::upgrade_custom_elements`).
+  hooks.upgradeDocument = () => {
+    for (const el of elements(doc)) upgrade(el);
+  };
+
+  class CustomElementRegistry {
+    constructor(key) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+    }
+    define(name, ctor, options) {
+      name = String(name);
+      if (typeof ctor !== 'function' || ctor.prototype === undefined || !Reflect.ownKeys(ctor).includes('prototype')) throw new TypeError('The second argument is not a constructor');
+      try {
+        Reflect.construct(Object, [], ctor);
+      } catch (e) {
+        throw new TypeError('The second argument is not a constructor');
+      }
+      if (!valid(name)) fail('SyntaxError', `'${name}' is not a valid name of a custom element`);
+      if (byName.has(name)) fail('NotSupportedError', `The name '${name}' has a definition already`);
+      if (byConstructor.has(ctor)) fail('NotSupportedError', 'The constructor has a definition already');
+      if (options !== undefined && options !== null && options.extends !== undefined) fail('NotSupportedError', 'A customized built-in element is not implemented');
+      if (defining) fail('NotSupportedError', 'A definition is in progress');
+      defining = true;
+      let def;
+      try {
+        const proto = ctor.prototype;
+        if (proto === null || (typeof proto !== 'object' && typeof proto !== 'function')) throw new TypeError('The prototype of the constructor is not an object');
+        const callback = (key) => {
+          const f = proto[key];
+          if (f !== undefined && typeof f !== 'function') throw new TypeError(`${key} is not a function`);
+          return f;
+        };
+        def = { name, ctor, connected: callback('connectedCallback'), disconnected: callback('disconnectedCallback'), adopted: callback('adoptedCallback'), attributeChanged: callback('attributeChangedCallback'), observed: new Set() };
+        if (def.attributeChanged !== undefined) {
+          const list = ctor.observedAttributes;
+          if (list !== undefined) def.observed = new Set([...list].map(String));
+        }
+      } finally {
+        defining = false;
+      }
+      byName.set(name, def);
+      byConstructor.set(ctor, def);
+      $.setCustom();
+      for (const el of elements(doc)) upgrade(el);
+      const w = waiting.get(name);
+      if (w !== undefined) {
+        waiting.delete(name);
+        w.resolve(ctor);
+      }
+    }
+    get(name) {
+      return byName.get(String(name))?.ctor;
+    }
+    getName(ctor) {
+      return byConstructor.get(ctor)?.name ?? null;
+    }
+    whenDefined(name) {
+      name = String(name);
+      if (!valid(name)) return Promise.reject(new DOMException(`'${name}' is not a valid name of a custom element`, 'SyntaxError'));
+      const def = byName.get(name);
+      if (def !== undefined) return Promise.resolve(def.ctor);
+      let w = waiting.get(name);
+      if (w === undefined) {
+        w = {};
+        w.promise = new Promise((resolve) => {
+          w.resolve = resolve;
+        });
+        waiting.set(name, w);
+      }
+      return w.promise;
+    }
+    upgrade(root) {
+      if (!isNode(root)) throw new TypeError('The argument is not a Node');
+      for (const el of elements(root)) upgrade(el);
+    }
+  }
+  Object.defineProperty(CustomElementRegistry.prototype, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true });
+  expose('CustomElementRegistry', CustomElementRegistry);
+  const registry = new CustomElementRegistry(secret);
+  Object.defineProperty(win, 'customElements', { get: () => registry, enumerable: true, configurable: true });
+
+  // An element that a script makes is upgraded at once.
+  mix(P('Document'), {
+    createElement(name) {
+      const el = createElement.call(this, name, arguments[1]);
+      if (byName.size !== 0 && $.isShown(this)) upgrade(el);
+      return el;
+    },
+  });
+  mix(P('Node'), {
+    cloneNode() {
+      const copy = cloneNode.call(this, arguments[0]);
+      if (byName.size !== 0 && $.isShown(copy.ownerDocument || copy)) {
+        for (const el of elements(copy)) upgrade(el);
+      }
+      return copy;
+    },
+  });
+});

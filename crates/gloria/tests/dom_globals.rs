@@ -27,6 +27,7 @@ const FUNCTIONS: &str = "
     XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
+    CustomElementRegistry customElements.define customElements.whenDefined
     MutationObserver IntersectionObserver ResizeObserver
     Image Option
     URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
@@ -61,7 +62,7 @@ const FUNCTIONS: &str = "
 /// Expressions that must have the type `object` and not be null.
 const OBJECTS: &str = "
     window self globalThis top parent frames document navigator screen location history performance console
-    localStorage sessionStorage crypto crypto.subtle CSS
+    localStorage sessionStorage crypto crypto.subtle CSS customElements
     document.documentElement document.head document.body document.defaultView
     document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
@@ -96,7 +97,7 @@ const ABSENT: &str = "
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent CompositionEvent ontouchstart document.ontouchstart
     document.styleSheets
-    customElements Audio visualViewport screen.orientation
+    Audio visualViewport screen.orientation
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
     crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey
     document.createElement('video').canPlayType document.all

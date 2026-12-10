@@ -27,7 +27,7 @@ pub(crate) type R = JsResult<Value>;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("documents.js", include_str!("documents.js"))];
+const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js"))];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
 const INTERFACES: &[(&str, &str)] = &[
@@ -160,6 +160,8 @@ pub struct Js {
     hooks: ObjId,
     /// True if a `MutationObserver` observes a node. Then each change makes a record.
     pub(crate) observing: bool,
+    /// True if the document has the definition of a custom element. Then each change of the tree calls the prelude.
+    pub(crate) custom: bool,
     /// The names that are properties of the document, and the version of the tree that they come from.
     pub(crate) names: (u64, Vec<String>),
 }
@@ -303,6 +305,16 @@ fn illegal_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     vm.type_err("Illegal constructor")
 }
 
+/// `new HTMLElement()`. Only the constructor of a custom element can call it, with `super()`. The prelude finds
+/// the definition of `new.target` and gives the element (`custom.js`).
+fn html_element_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let nt = vm.new_target;
+    if nt.is_undefined() || !js(vm).custom {
+        return vm.type_err("Illegal constructor");
+    }
+    hook(vm, "constructElement", &[nt])
+}
+
 /// `new EventTarget()`. A class of the prelude that extends `EventTarget` gets its host data here.
 fn event_target_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     if vm.new_target.is_undefined() {
@@ -324,6 +336,7 @@ pub fn install(vm: &mut Vm) {
         let func: NativeFn = match *name {
             "EventTarget" => event_target_constructor,
             "Event" => events::event_constructor,
+            "HTMLElement" => html_element_constructor,
             "Text" | "Comment" | "DocumentFragment" => node::node_constructor,
             _ => illegal_constructor,
         };
@@ -369,7 +382,7 @@ pub fn install(vm: &mut Vm) {
     vm.set_import_meta_url(true);
     state::install_internal(vm, internal);
     // The native functions that the prelude calls at its start need the state of the bindings.
-    dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, observing: false, names: (u64::MAX, Vec::new()) }));
+    dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
     let hooks = match vm.eval_source(PRELUDE, false).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
         Ok(h) => h.as_obj().expect("the prelude returns an object"),
         Err(e) => {

@@ -112,6 +112,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `template` elements. Each node knows its owner document; `DomTree::is_connected` is true only in the document
   that the page shows. `Range` and `Selection` are in `js/documents.js`. `document.write` gives its text to the
   parser in the call (`html::DocumentParser`, `docs/browser-design.md`, section 4).
+  Autonomous custom elements are in `js/custom.js`. Shadow DOM is not implemented: `attachShadow` is not defined.
   An `iframe` is an empty box. `docs/browser-design.md`, section 9 "Frames", has the design and the same-origin rule;
   do that work in the order that the design gives.
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host

@@ -1558,6 +1558,14 @@ impl Page {
     }
 
     /// Runs a script whose text is ready. A script that did not load gets an `error` event.
+    /// Upgrades the custom elements that the parser made. The parser does not run a script, so the page does this
+    /// before each script and at the end of the parse.
+    fn upgrade_custom_elements(&mut self) {
+        if js::js(&self.dom).custom {
+            self.task(|vm| js::hook(vm, "upgradeDocument", &[]).map(|_| ()));
+        }
+    }
+
     fn run_script(&mut self, index: usize, parser: bool) {
         let script = &mut self.scripts[index];
         let (node, module, url, line) = (script.node, script.module, script.url.clone(), script.line);
@@ -1572,6 +1580,7 @@ impl Page {
             }
             ScriptState::Loading | ScriptState::Done => return,
         };
+        self.upgrade_custom_elements();
         self.dom.engine().set_script_origin(&url, line, 0);
         self.dom.document_data_mut().current_script = if module { None } else { Some(node) };
         self.dom.document_data_mut().pinned.push(node);
@@ -1644,6 +1653,7 @@ impl Page {
                         ParseStep::Input => {
                             parser.end(&mut self.dom);
                             self.c.spare_vm = Some(parser.into_spare());
+                            self.upgrade_custom_elements();
                             self.dom.document_data_mut().ready_state = ReadyState::Interactive;
                             self.phase = Phase::Deferred;
                             let document = self.dom.document();
