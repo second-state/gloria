@@ -165,6 +165,12 @@ impl<'a> Parser<'a> {
                         }
                     }
                 };
+                // `(a) = function () {}` does not give the name `a` to the function. A name in parentheses
+                // is an expression target, not a name target.
+                let target = match target {
+                    Pattern::Ident(n) if self.src.as_bytes()[start as usize] == b'(' => Pattern::Expr(Box::new(Expr::Ident(n))),
+                    t => t,
+                };
                 // The left side is now a pattern. Its records are not useful any more.
                 c.paren_assign = None;
                 c.trailing_comma = None;

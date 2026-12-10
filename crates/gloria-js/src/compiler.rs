@@ -1466,14 +1466,15 @@ impl<'h> Compiler<'h> {
                 _ => {}
             }
         }
+        // A `var` with the name of the function expression is a new variable. It hides the name.
         for v in &vars {
-            if self.find_in_scope(top, 0, v).is_none() {
+            if self.find_in_scope(top, 0, v).is_none_or(|l| l.kind == LKind::FuncName) {
                 self.declare_init(v, LKind::Var, false)?;
             }
         }
         if !f.strict {
             for v in &block_funcs {
-                if self.find_in_scope(top, 0, v).is_none() && !lexical.contains(v) {
+                if self.find_in_scope(top, 0, v).is_none_or(|l| l.kind == LKind::FuncName) && !lexical.contains(v) {
                     self.declare_init(v, LKind::Var, false)?;
                 }
             }
@@ -1970,6 +1971,13 @@ impl<'h> Compiler<'h> {
                     }
                     None => {}
                 }
+                // Each iteration has its own copy of the loop variables. The first copy is made after the
+                // initializer: a closure from the initializer keeps the variables of the initializer.
+                let lvl = self.funcs.len() - 1;
+                let boxed: Vec<u16> = loop_vars.iter().filter_map(|n| self.find_local(lvl, n)).filter(|l| l.boxed).map(|l| l.reg).collect();
+                for reg in &boxed {
+                    self.emit(Instr::CopyBox { reg: *reg });
+                }
                 let top = self.here();
                 let mut exit = None;
                 if let Some(t) = test {
@@ -1981,14 +1989,8 @@ impl<'h> Compiler<'h> {
                 self.push_loop(labels, None);
                 self.stmt(body)?;
                 let cont = self.here();
-                let lvl = self.funcs.len() - 1;
-                for n in &loop_vars {
-                    if let Some(l) = self.find_local(lvl, n) {
-                        if l.boxed {
-                            let reg = l.reg;
-                            self.emit(Instr::CopyBox { reg });
-                        }
-                    }
+                for reg in &boxed {
+                    self.emit(Instr::CopyBox { reg: *reg });
                 }
                 if let Some(u) = update {
                     let m = self.mark();
@@ -2106,6 +2108,13 @@ impl<'h> Compiler<'h> {
         for decl in &d.decls {
             let m = self.mark();
             match (&decl.target, &decl.init) {
+                (Pattern::Ident(n), Some(init)) if mode == Bind::Assign && !self.dyn_scopes(n).is_empty() => {
+                    // Find the scope before the initializer is evaluated.
+                    let r = self.var_ref(n)?;
+                    let t = self.alloc()?;
+                    self.expr_named(init, t, n)?;
+                    self.ref_set(&r, t)?;
+                }
                 (Pattern::Ident(n), Some(init)) => {
                     let t = self.alloc()?;
                     self.expr_named(init, t, n)?;
@@ -2325,6 +2334,16 @@ impl<'h> Compiler<'h> {
         Ok(r)
     }
 
+    /// The reference of a destructuring target that is evaluated before the value is read: an expression, or a
+    /// name that a dynamic scope can hold.
+    fn early_ref(&mut self, target: &Pattern, mode: Bind) -> R<Option<Ref>> {
+        Ok(match target {
+            Pattern::Expr(e) => Some(self.prepare_ref_expr(e)?),
+            Pattern::Ident(n) if mode == Bind::Assign && !self.dyn_scopes(n).is_empty() => Some(self.var_ref(n)?),
+            _ => None,
+        })
+    }
+
     fn bind_pattern(&mut self, p: &Pattern, src: Reg, mode: Bind) -> R<()> {
         let m = self.mark();
         match p {
@@ -2346,8 +2365,8 @@ impl<'h> Compiler<'h> {
                     let m2 = self.mark();
                     // Evaluate the assignment target first, then get the next value.
                     let target_ref = match el {
-                        Some(PatElem { target: Pattern::Expr(e), .. }) => Some(self.prepare_ref_expr(e)?),
-                        _ => None,
+                        Some(el) => self.early_ref(&el.target, mode)?,
+                        None => None,
                     };
                     self.emit(Instr::LoadUndef { dst: v });
                     let skip = self.emit(Instr::JmpTrue { cond: done, target: 0 });
@@ -2372,10 +2391,7 @@ impl<'h> Compiler<'h> {
                 }
                 if let Some(r) = rest {
                     let m2 = self.mark();
-                    let target_ref = match &**r {
-                        Pattern::Expr(e) => Some(self.prepare_ref_expr(e)?),
-                        _ => None,
-                    };
+                    let target_ref = self.early_ref(r, mode)?;
                     let arr = self.alloc()?;
                     self.emit(Instr::NewArray { dst: arr });
                     let top = self.here();
@@ -2419,10 +2435,7 @@ impl<'h> Compiler<'h> {
                     if let Some(a) = excluded {
                         self.emit(Instr::ArrayPush { arr: a, src: key });
                     }
-                    let target_ref = match &pr.target {
-                        Pattern::Expr(e) => Some(self.prepare_ref_expr(e)?),
-                        _ => None,
-                    };
+                    let target_ref = self.early_ref(&pr.target, mode)?;
                     let v = self.alloc()?;
                     self.emit(Instr::GetIndexed { dst: v, obj: src, key });
                     if let Some(d) = &pr.default {
@@ -2440,10 +2453,7 @@ impl<'h> Compiler<'h> {
                     self.release(m2);
                 }
                 if let Some(r) = rest {
-                    let target_ref = match &**r {
-                        Pattern::Expr(e) => Some(self.prepare_ref_expr(e)?),
-                        _ => None,
-                    };
+                    let target_ref = self.early_ref(r, mode)?;
                     let o = self.alloc()?;
                     self.emit(Instr::CopyRest { dst: o, src, excluded: excluded.unwrap() });
                     match target_ref {
@@ -3220,9 +3230,33 @@ impl<'h> Compiler<'h> {
                             return Ok(());
                         }
                     }
+                    if let Some(had) = self.global_ref_check(n, value)? {
+                        let t = self.alloc()?;
+                        self.expr_named(value, t, n)?;
+                        let name = self.atom(n);
+                        self.emit(Instr::SetGlobalChecked { name, src: t, had });
+                        self.emit(Instr::Move { dst, src: t });
+                        return Ok(());
+                    }
                     let t = self.alloc()?;
                     self.expr_named(value, t, n)?;
                     self.store_var(n, t)?;
+                    self.emit(Instr::Move { dst, src: t });
+                }
+                Pattern::Expr(e) if matches!(&**e, Expr::Ident(_)) => {
+                    // A name in parentheses. The value does not get the name.
+                    let Expr::Ident(n) = &**e else { unreachable!() };
+                    let r = self.var_ref(n)?;
+                    let had = if matches!(r, Ref::Var(_)) { self.global_ref_check(n, value)? } else { None };
+                    let t = self.alloc()?;
+                    self.expr(value, t)?;
+                    match had {
+                        Some(had) => {
+                            let name = self.atom(n);
+                            self.emit(Instr::SetGlobalChecked { name, src: t, had });
+                        }
+                        None => self.ref_set(&r, t)?,
+                    }
                     self.emit(Instr::Move { dst, src: t });
                 }
                 Pattern::Expr(e) => {
@@ -3265,6 +3299,20 @@ impl<'h> Compiler<'h> {
             }
         }
         Ok(())
+    }
+
+    /// For `name = value` in strict code, where `name` is a global: the assignment throws a ReferenceError if the
+    /// binding does not exist before the value is evaluated, also if the evaluation makes the binding.
+    /// Thus emit the test now and return its register. A value that cannot make a binding needs no test.
+    fn global_ref_check(&mut self, name: &str, value: &Expr) -> R<Option<Reg>> {
+        let inert = matches!(value, Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::Function(_));
+        if inert || !self.fs().strict || self.fs().param_tdz.iter().any(|n| &**n == name) || !matches!(self.resolve(name)?, Loc::Global) {
+            return Ok(None);
+        }
+        let had = self.alloc()?;
+        let name = self.atom(name);
+        self.emit(Instr::HasGlobal { dst: had, name });
+        Ok(Some(had))
     }
 
     /// Put the called value in `base` and `this` in `this` (it must be `base+1`).

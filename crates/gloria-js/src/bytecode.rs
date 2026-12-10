@@ -88,6 +88,11 @@ pub enum Instr {
     // Globals.
     GetGlobal { dst: Reg, name: Atom },
     SetGlobal { name: Atom, src: Reg },
+    /// Put in `dst` whether the global scope has a binding with this name.
+    HasGlobal { dst: Reg, name: Atom },
+    /// `SetGlobal` in strict code. Throw a ReferenceError if `had` is false: `HasGlobal` did not find the binding
+    /// before the value was evaluated.
+    SetGlobalChecked { name: Atom, src: Reg, had: Reg },
     TypeofGlobal { dst: Reg, name: Atom },
     DeleteGlobal { dst: Reg, name: Atom },
     DeclGlobalVar { name: Atom },

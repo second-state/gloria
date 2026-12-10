@@ -1173,7 +1173,9 @@ impl Vm {
                     Instr::DynSet { env, name, src } => {
                         let (e, v) = (reg!(env), reg!(src));
                         let key = PropKey::Atom(name);
-                        if proto.strict && !tri!(self.has_property(e.as_obj().expect("a scope is not an object"), key)) {
+                        // SetMutableBinding of an object environment: HasProperty runs in sloppy code also. A proxy can see it.
+                        let still_exists = tri!(self.has_property(e.as_obj().expect("a scope is not an object"), key));
+                        if proto.strict && !still_exists {
                             let n = self.heap.atom_to_rust(name);
                             throw!(self.make_error(ErrorType::Reference, &format!("{n} is not defined")));
                         }
@@ -1232,6 +1234,18 @@ impl Vm {
                     Instr::SetGlobal { name, src } => {
                         let v = reg!(src);
                         tri!(self.set_global(name, v, proto.strict));
+                    }
+                    Instr::HasGlobal { dst, name } => {
+                        let has = self.global_lex.contains_key(&name) || tri!(self.has_property(self.realm.global, PropKey::Atom(name)));
+                        reg!(dst) = Value::bool(has);
+                    }
+                    Instr::SetGlobalChecked { name, src, had } => {
+                        if reg!(had) != Value::TRUE {
+                            let n = self.heap.atom_to_rust(name);
+                            throw!(self.make_error(ErrorType::Reference, &format!("{n} is not defined")));
+                        }
+                        let v = reg!(src);
+                        tri!(self.set_global(name, v, true));
                     }
                     Instr::TypeofGlobal { dst, name } => {
                         let exists = self.global_lex.contains_key(&name) || tri!(self.has_property(self.realm.global, PropKey::Atom(name)));

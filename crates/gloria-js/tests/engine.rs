@@ -424,6 +424,21 @@ fn annex_b_strings() {
 }
 
 #[test]
+fn binding_resolution_order() {
+    // A closure from the initializer of a `for` loop keeps the variables of the initializer.
+    assert_eq!(eval("var a, b; for (let x = 1, _ = a = () => x; !b; ) { x = 2; b = () => x; } '' + a() + b()"), "12");
+    // A `var` with the name of the function expression hides the name.
+    assert_eq!(eval("(function n() { var n; return typeof n })()"), "undefined");
+    // A name in parentheses does not give its name to a function.
+    assert_eq!(eval("var f, g; (f) = function () {}; g = function () {}; f.name + '|' + g.name"), "|g");
+    // Strict code finds the binding before it evaluates the value.
+    assert_eq!(eval("'use strict'; var r; try { nope = (this.nope = 5); } catch (e) { r = e.name } r + this.nope"), "ReferenceError5");
+    // A `var` in a `with` statement finds the binding before it evaluates the initializer.
+    assert_eq!(eval("var o = { v: 1 }; with (o) { var v = delete o.v; } o.v + ' ' + v"), "true undefined");
+    assert_eq!(eval("var log = []; var p = new Proxy({ q: 0 }, { has(t, k) { log.push(k); return k in t } }); with (p) { q = 1; } log.join()"), "q,q");
+}
+
+#[test]
 fn lone_surrogate_in_evaluated_source() {
     // The source text of `eval` and of the Function constructor is a JavaScript string. It can contain a lone surrogate.
     let s = "var hi = String.fromCharCode(0xD800), fffd = String.fromCharCode(0xFFFD);";
