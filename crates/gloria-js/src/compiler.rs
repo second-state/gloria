@@ -35,6 +35,8 @@ enum ChainItem {
     Dyn(Name, bool),
     /// The end of a function. The `var` declarations of sloppy eval code stop here.
     FnTop,
+    /// A parameter name, seen from a default value of the parameters. A `var` of this name in eval code is a SyntaxError.
+    Blocked(Name),
 }
 
 /// The static description of the scope chain at one direct `eval` call.
@@ -114,7 +116,8 @@ struct Scope {
 enum Ctl {
     Target { labels: Vec<Name>, is_loop: bool, plain_break: bool, breaks: Vec<usize>, continues: Vec<usize>, iter: Option<Reg> },
     Handler,
-    Finally(Rc<Vec<Stmt>>),
+    /// The finalizer, and the number of scopes that were open at the `try` statement.
+    Finally(Rc<Vec<Stmt>>, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -181,6 +184,10 @@ struct Fs {
     no_hoist: Vec<Name>,
     /// Global eval code: for each block function, the register that tells if the `var` was declared.
     annexb_flags: Vec<(Name, Reg)>,
+    /// The function declarations in blocks that Annex B.3.2 does not copy to a `var`.
+    blocked: Vec<*const Function>,
+    /// While the parameters with default values are compiled: the names of all parameters.
+    param_scope: Option<Vec<Name>>,
     eval_sites: Vec<Rc<EvalSite>>,
 }
 
@@ -294,6 +301,8 @@ impl<'h> Compiler<'h> {
             fn_top: false,
             no_hoist: Vec::new(),
             annexb_flags: Vec::new(),
+            blocked: Vec::new(),
+            param_scope: None,
             eval_sites: Vec::new(),
         }
     }
@@ -320,7 +329,7 @@ impl<'h> Compiler<'h> {
             | Instr::PushHandler { target, .. } => *target = to,
             Instr::ForInNext { done, .. } | Instr::IterNext { done, .. } | Instr::IterUnpack { done, .. } => *done = to,
             Instr::IterCloseAsyncStart { skip, .. } => *skip = to,
-            Instr::DynHas { found, .. } => *found = to,
+            Instr::DynHas { found, .. } | Instr::WithHas { found, .. } => *found = to,
             other => unreachable!("patched instruction is not a jump: {other:?}"),
         }
     }
@@ -455,8 +464,9 @@ impl<'h> Compiler<'h> {
         let t = self.alloc()?;
         let mut found = Vec::new();
         for (var, with) in dyns {
+            // `t` is `env+2`: the instruction reads the scope object there.
             self.load_raw(var, t)?;
-            found.push(self.emit(Instr::DynHas { env, obj: t, name: atom, found: 0, with: *with }));
+            found.push(self.emit(if *with { Instr::WithHas { env, name: atom, found: 0 } } else { Instr::DynHas { env, name: atom, found: 0 } }));
         }
         for j in found {
             self.patch_here(j);
@@ -495,6 +505,9 @@ impl<'h> Compiler<'h> {
         let mut seen: HashSet<Name> = HashSet::new();
         for fs in self.funcs.iter().rev() {
             let mut func_name = None;
+            for n in fs.param_scope.iter().flatten() {
+                chain.push(ChainItem::Blocked(n.clone()));
+            }
             for (si, s) in fs.scopes.iter().enumerate().rev() {
                 for l in s.locals.iter().rev() {
                     if !seen.insert(l.name.clone()) {
@@ -561,6 +574,7 @@ impl<'h> Compiler<'h> {
                     LKind::Var => return VarTarget::Static,
                     LKind::Catch | LKind::FuncName => {}
                 },
+                ChainItem::Blocked(n) if &**n == name => return VarTarget::Conflict,
                 ChainItem::FnTop => return VarTarget::New,
                 _ => {}
             }
@@ -578,6 +592,7 @@ impl<'h> Compiler<'h> {
                     LKind::Var => return false,
                     LKind::FuncName => {}
                 },
+                ChainItem::Blocked(n) if &**n == name => return true,
                 ChainItem::FnTop => return false,
                 _ => {}
             }
@@ -614,13 +629,7 @@ impl<'h> Compiler<'h> {
             return Ok(());
         }
         let mut fn_names: Vec<Name> = Vec::new();
-        let mut lexical = Vec::new();
         for s in body {
-            match s {
-                Stmt::VarDecl(d) if d.kind != VarKind::Var => d.decls.iter().for_each(|d| pattern_names(&d.target, &mut lexical)),
-                Stmt::Class(c) => lexical.extend(c.name.clone()),
-                _ => {}
-            }
             if let Some(f) = as_function_decl(s) {
                 let n = f.name.clone().unwrap();
                 if !fn_names.contains(&n) {
@@ -636,7 +645,7 @@ impl<'h> Compiler<'h> {
         }
         let mut hoist: Vec<Name> = Vec::new();
         for f in block_funcs {
-            if lexical.contains(f) || self.eval_binding_between(f) {
+            if self.eval_binding_between(f) {
                 self.fs().no_hoist.push(f.clone());
             } else {
                 hoist.push(f.clone());
@@ -913,7 +922,9 @@ impl<'h> Compiler<'h> {
         self.emit(Instr::LoadUndef { dst: c });
         self.fs().completion = Some(c);
 
-        let (vars, block_funcs) = scope::var_names(&p.body);
+        let (vars, _) = scope::var_names(&p.body);
+        let (block_funcs, blocked) = if p.strict { (Vec::new(), Vec::new()) } else { scope::block_funcs(&p.body) };
+        self.fs().blocked = blocked;
         if mode == EvalMode::None {
             for v in &vars {
                 let name = self.atom(v);
@@ -926,7 +937,7 @@ impl<'h> Compiler<'h> {
                 }
             }
         } else {
-            self.eval_declarations(&p.body, &vars, if p.strict { &[] } else { &block_funcs })?;
+            self.eval_declarations(&p.body, &vars, &block_funcs)?;
         }
         self.declare_block(&p.body, true)?;
         self.stmts(&p.body)?;
@@ -994,6 +1005,11 @@ impl<'h> Compiler<'h> {
         fs.max_reg = nparams;
         self.funcs.push(fs);
 
+        // An async function starts before the parameters get their values: an error in a default value rejects the promise.
+        let early_start = f.is_async && !f.is_generator && !f.simple_params;
+        if early_start {
+            self.emit(Instr::GenStart);
+        }
         // The name of the function expression itself.
         if let (Some(n), false, FunctionKind::Normal) = (&f.name, is_decl, f.kind) {
             let (r, boxed) = self.declare(n, LKind::FuncName)?;
@@ -1062,6 +1078,19 @@ impl<'h> Compiler<'h> {
         }
 
         // Parameters.
+        let mut param_names = Vec::new();
+        f.params.iter().for_each(|p| pattern_names(&p.target, &mut param_names));
+        if let Some(r) = &f.rest {
+            pattern_names(r, &mut param_names);
+        }
+        if !f.simple_params {
+            // An eval in a default value sees the parameters, and `arguments`, in a scope of their own.
+            let mut names = param_names.clone();
+            if !is_arrow {
+                names.push("arguments".into());
+            }
+            self.fs().param_scope = Some(names);
+        }
         let mut length = 0u16;
         let mut seen_default = false;
         for (i, p) in f.params.iter().enumerate() {
@@ -1143,8 +1172,17 @@ impl<'h> Compiler<'h> {
             let _ = m;
         }
 
+        self.fs().param_scope = None;
+
         // `var`, functions in blocks (sloppy mode), top-level lexical declarations, function declarations.
-        let (vars, block_funcs) = scope::var_names(&f.body);
+        let (vars, _) = scope::var_names(&f.body);
+        let (mut block_funcs, blocked) = if f.strict { (Vec::new(), Vec::new()) } else { scope::block_funcs(&f.body) };
+        self.fs().blocked = blocked;
+        // A block function with the name of a parameter does not set the parameter.
+        block_funcs.retain(|n| !param_names.contains(n));
+        for n in &param_names {
+            self.fs().no_hoist.push(n.clone());
+        }
         let top = self.funcs.len() - 1;
         let mut lexical = Vec::new();
         for s in &f.body {
@@ -1166,7 +1204,7 @@ impl<'h> Compiler<'h> {
                 }
             }
         }
-        if f.is_generator || f.is_async {
+        if (f.is_generator || f.is_async) && !early_start {
             self.emit(Instr::GenStart);
         }
         self.declare_block(&f.body, true)?;
@@ -1304,6 +1342,15 @@ impl<'h> Compiler<'h> {
         self.stmt_labeled(s, Vec::new())
     }
 
+    /// A branch of an `if` statement. A function declaration there is in a block of its own (Annex B.3.3).
+    fn if_branch(&mut self, s: &Stmt) -> R<()> {
+        if matches!(s, Stmt::Function(_)) {
+            self.block(std::slice::from_ref(s))
+        } else {
+            self.stmt(s)
+        }
+    }
+
     fn stmt_labeled(&mut self, s: &Stmt, labels: Vec<Name>) -> R<()> {
         let m = self.mark();
         let is_loop = matches!(s, Stmt::For { .. } | Stmt::ForIn { .. } | Stmt::ForOf { .. } | Stmt::While { .. } | Stmt::DoWhile { .. });
@@ -1373,11 +1420,17 @@ impl<'h> Compiler<'h> {
                 Ctl::Handler => {
                     self.emit(Instr::PopHandler);
                 }
-                Ctl::Finally(body) => {
-                    let body = body.clone();
+                Ctl::Finally(body, depth) => {
+                    let (body, depth) = (body.clone(), *depth);
                     self.emit(Instr::PopHandler);
                     let saved = self.fs().ctl.split_off(i);
+                    // The finalizer does not see the scopes that are inside the `try` statement.
+                    let inner = self.fs().scopes.split_off(depth);
+                    let withs = inner.iter().filter(|s| s.with_var.is_some()).count() as u32;
+                    self.dyn_depth -= withs;
                     let r = self.block(&body);
+                    self.dyn_depth += withs;
+                    self.fs().scopes.extend(inner);
                     self.fs().ctl.extend(saved);
                     r?;
                 }
@@ -1447,7 +1500,8 @@ impl<'h> Compiler<'h> {
                     let top = self.funcs.len() - 1;
                     let nscopes = self.funcs[top].scopes.len();
                     let inner = (1..nscopes).rev().find_map(|s| self.find_in_scope(top, s, n).map(|l| (l.reg, l.boxed, l.kind)));
-                    if let Some((reg, boxed, LKind::Func)) = inner {
+                    let skip = self.fs().blocked.contains(&Rc::as_ptr(f)) || self.fs().no_hoist.contains(n);
+                    if let (Some((reg, boxed, LKind::Func)), false) = (inner, skip) {
                         let t = self.alloc()?;
                         if boxed {
                             self.emit(Instr::GetBox { dst: t, boxr: reg });
@@ -1462,8 +1516,6 @@ impl<'h> Compiler<'h> {
                                     self.emit(Instr::Move { dst: outer.0, src: t });
                                 }
                             }
-                        } else if self.fs().no_hoist.contains(n) {
-                            // Annex B.3.2.3 does not apply: a binding of the same name is in the way.
                         } else if matches!(self.fs().eval_mode, EvalMode::Function(_)) {
                             self.eval_var_store(n, t)?;
                         } else if self.fs().var_global {
@@ -1486,11 +1538,11 @@ impl<'h> Compiler<'h> {
             Stmt::If { test, cons, alt } => {
                 let t = self.expr_any(test)?;
                 let j = self.emit(Instr::JmpFalse { cond: t, target: 0 });
-                self.stmt(cons)?;
+                self.if_branch(cons)?;
                 if let Some(a) = alt {
                     let j2 = self.jmp();
                     self.patch_here(j);
-                    self.stmt(a)?;
+                    self.if_branch(a)?;
                     self.patch_here(j2);
                 } else {
                     self.patch_here(j);
@@ -1648,6 +1700,9 @@ impl<'h> Compiler<'h> {
                 let t = self.alloc()?;
                 self.expr(object, t)?;
                 self.emit(Instr::ToObject { dst: t, src: t });
+                if let Some(c) = self.fs().completion {
+                    self.emit(Instr::LoadUndef { dst: c });
+                }
                 self.push_scope();
                 let reg = self.alloc()?;
                 self.emit(Instr::Move { dst: reg, src: t });
@@ -1801,7 +1856,8 @@ impl<'h> Compiler<'h> {
         let mut fin_handler = None;
         if let Some(f) = finalizer {
             fin_handler = Some(self.emit(Instr::PushHandler { target: 0, dst: exc }));
-            self.fs().ctl.push(Ctl::Finally(Rc::new(f.clone())));
+            let depth = self.fs().scopes.len();
+            self.fs().ctl.push(Ctl::Finally(Rc::new(f.clone()), depth));
         }
         if let Some(h) = handler {
             let exc2 = self.alloc()?;
@@ -2820,7 +2876,12 @@ impl<'h> Compiler<'h> {
         }
         if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
             let arr = self.args_array(args)?;
-            self.emit(Instr::CallSpread { dst, callee: base, this, args: arr });
+            if scope::is_direct_eval(callee, optional) {
+                let idx = self.eval_site()?;
+                self.emit(Instr::DirectEvalSpread { dst, base, args: arr, idx });
+            } else {
+                self.emit(Instr::CallSpread { dst, callee: base, this, args: arr });
+            }
         } else {
             for a in args {
                 let Arg::Expr(a) = a else { unreachable!() };

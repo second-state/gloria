@@ -55,9 +55,11 @@ pub enum Instr {
     ToObject { dst: Reg, src: Reg },
     /// `dst` = a new object without a prototype. It holds the variables that eval code adds.
     NewScopeObject { dst: Reg },
-    /// Does the scope object `obj` have the binding `name`? If it does: `env` = `obj`, `env+1` = the `this` value
-    /// for a call (`obj` for a `with` object, `undefined` if not), and jump to `found`. `with` applies `Symbol.unscopables`.
-    DynHas { env: Reg, obj: Reg, name: Atom, found: u32, with: bool },
+    /// Does the scope object in `env+2` have the binding `name`? If it does: `env` = the object, `env+1` = the `this` value
+    /// for a call (the object), and jump to `found`. The object is the object of a `with` statement: `Symbol.unscopables` applies.
+    WithHas { env: Reg, name: Atom, found: u32 },
+    /// The same for the object that holds the variables that eval code adds. `env+1` = `undefined`.
+    DynHas { env: Reg, name: Atom, found: u32 },
     /// Read the binding `name` of the scope object `env`.
     DynGet { dst: Reg, env: Reg, name: Atom },
     /// Write the binding `name` of the scope object `env`.
@@ -153,6 +155,8 @@ pub enum Instr {
     /// `eval(...)`: `base`, `base+1` and the arguments are as for `Call`. If the called value is the built-in `eval`,
     /// run the source as a direct eval with the scope chain that `eval_sites[idx]` describes. If not, call it.
     DirectEval { dst: Reg, base: Reg, argc: u16, idx: u32 },
+    /// `eval(...args)` with a spread: `args` is the array of arguments.
+    DirectEvalSpread { dst: Reg, base: Reg, args: Reg, idx: u32 },
     /// `super(...)` in an arrow function or in eval code. `func` is the derived constructor. `func+1` is `new.target`.
     SuperCallIn { dst: Reg, args: Reg, func: Reg },
     /// Run the field initializers of the constructor `func` on `this_reg`.
@@ -273,4 +277,15 @@ pub struct FunctionProto {
     pub id: u32,
     /// The direct `eval` call sites of this function. `DirectEval` refers to them.
     pub eval_sites: Vec<Rc<crate::compiler::EvalSite>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_instruction_is_12_bytes() {
+        // The interpreter reads one instruction for each step. A larger instruction makes all code slower.
+        assert_eq!(std::mem::size_of::<Instr>(), 12);
+    }
 }

@@ -436,6 +436,34 @@ impl Vm {
         }
     }
 
+    /// A call of the form `eval(...)` in frame `fi`. If the called value is the built-in `eval`, this is a direct eval:
+    /// the code sees the variables of the caller. If not, this is a normal call.
+    fn direct_eval_call(&mut self, fi: usize, idx: u32, callee: Value, this: Value, args: &[Value]) -> JsResult<Value> {
+        let is_eval = callee.as_obj().is_some_and(|o| self.realm.intrinsics.get("eval") == Some(&o));
+        if !is_eval {
+            if !self.is_callable(callee) {
+                let what = self.describe(callee);
+                return self.type_err(&format!("{what} is not a function"));
+            }
+            return self.call(callee, this, args);
+        }
+        let x = args.first().copied().unwrap_or(Value::UNDEFINED);
+        let Some(s) = x.as_str() else { return Ok(x) };
+        let src = self.heap.str_to_rust(s);
+        let f = &self.frames[fi];
+        let site = f.proto.eval_sites[idx as usize].clone();
+        let mut cells = Vec::with_capacity(site.captures.len());
+        for d in &site.captures {
+            let c = if d.from_local { self.stack[f.base + d.index as usize].as_cell() } else { Some(f.upvalues[d.index as usize]) };
+            match c {
+                Some(c) => cells.push(c),
+                None => return self.unsupported("direct eval: a variable is not in a box"),
+            }
+        }
+        let (func, fthis, nt) = (f.func, f.this, f.new_target);
+        self.direct_eval(&src, &site, cells, func, fthis, nt)
+    }
+
     /// Run the compiled code of a direct `eval`. The frame has the function, `this` and `new.target` of the caller.
     pub(crate) fn run_eval(&mut self, proto: Rc<FunctionProto>, upvalues: Rc<[CellId]>, func: Option<ObjId>, this: Value, new_target: Value) -> JsResult<Value> {
         let base = self.stack_top();
@@ -794,14 +822,20 @@ impl Vm {
                         let o = self.heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
                         reg!(dst) = Value::obj(o);
                     }
-                    Instr::DynHas { env, obj, name, found, with } => {
-                        let ov = reg!(obj);
+                    Instr::WithHas { env, name, found } => {
+                        let ov = reg!(env + 2);
                         let o = ov.as_obj().expect("a scope is not an object");
-                        let key = PropKey::Atom(name);
-                        let has = if with { tri!(self.with_has(o, key)) } else { self.heap.lookup(o, key).is_some() };
-                        if has {
+                        if tri!(self.with_has(o, PropKey::Atom(name))) {
                             reg!(env) = ov;
-                            reg!(env + 1) = if with { ov } else { Value::UNDEFINED };
+                            reg!(env + 1) = ov;
+                            pc = found as usize;
+                        }
+                    }
+                    Instr::DynHas { env, name, found } => {
+                        let ov = reg!(env + 2);
+                        let o = ov.as_obj().expect("a scope is not an object");
+                        if self.heap.lookup(o, PropKey::Atom(name)).is_some() {
+                            reg!(env) = ov;
                             pc = found as usize;
                         }
                     }
@@ -1260,36 +1294,15 @@ impl Vm {
                         reg!(dst) = tri!(self.construct(parent, &args, nt));
                     }
                     Instr::DirectEval { dst, base: b, argc, idx } => {
-                        let callee = reg!(b);
-                        let this = reg!(b + 1);
+                        let (callee, this) = (reg!(b), reg!(b + 1));
                         let abs = base + b as usize + 2;
                         let args = self.stack[abs..abs + argc as usize].to_vec();
-                        let is_eval = callee.as_obj().is_some_and(|o| self.realm.intrinsics.get("eval") == Some(&o));
-                        if !is_eval {
-                            if !self.is_callable(callee) {
-                                let what = self.describe(callee);
-                                throw!(self.make_error(ErrorType::Type, &format!("{what} is not a function")));
-                            }
-                            reg!(dst) = tri!(self.call(callee, this, &args));
-                            continue;
-                        }
-                        let x = args.first().copied().unwrap_or(Value::UNDEFINED);
-                        let Some(s) = x.as_str() else {
-                            reg!(dst) = x;
-                            continue;
-                        };
-                        let src = self.heap.str_to_rust(s);
-                        let site = proto.eval_sites[idx as usize].clone();
-                        let mut cells = Vec::with_capacity(site.captures.len());
-                        for d in &site.captures {
-                            let c = if d.from_local { reg!(d.index).as_cell() } else { Some(self.frames[fi].upvalues[d.index as usize]) };
-                            match c {
-                                Some(c) => cells.push(c),
-                                None => tri!(self.unsupported("direct eval: a variable is not in a box")),
-                            }
-                        }
-                        let (func, fthis, nt) = (self.frames[fi].func, self.frames[fi].this, self.frames[fi].new_target);
-                        reg!(dst) = tri!(self.direct_eval(&src, &site, cells, func, fthis, nt));
+                        reg!(dst) = tri!(self.direct_eval_call(fi, idx, callee, this, &args));
+                    }
+                    Instr::DirectEvalSpread { dst, base: b, args, idx } => {
+                        let (callee, this, a) = (reg!(b), reg!(b + 1), reg!(args));
+                        let args = self.array_elems(a);
+                        reg!(dst) = tri!(self.direct_eval_call(fi, idx, callee, this, &args));
                     }
                     Instr::SuperCallIn { dst, args, func } => {
                         let (a, f, nt) = (reg!(args), reg!(func), reg!(func + 1));

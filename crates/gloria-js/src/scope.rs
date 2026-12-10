@@ -425,3 +425,164 @@ pub fn var_names(body: &[Stmt]) -> (Vec<Name>, Vec<Name>) {
     }
     (v.vars, v.block_funcs)
 }
+
+fn function_decl(s: &Stmt) -> Option<&Rc<Function>> {
+    match s {
+        Stmt::Function(f) => Some(f),
+        Stmt::Labeled { body, .. } => function_decl(body),
+        _ => None,
+    }
+}
+
+fn binding_names(p: &Pattern, out: &mut Vec<Name>) {
+    match p {
+        Pattern::Ident(n) => out.push(n.clone()),
+        Pattern::Expr(_) => {}
+        Pattern::Array { elems, rest } => {
+            elems.iter().flatten().for_each(|e| binding_names(&e.target, out));
+            if let Some(r) = rest {
+                binding_names(r, out);
+            }
+        }
+        Pattern::Object { props, rest } => {
+            props.iter().for_each(|p| binding_names(&p.target, out));
+            if let Some(r) = rest {
+                binding_names(r, out);
+            }
+        }
+    }
+}
+
+/// The names that a statement list declares lexically. Function declarations count only with `funcs`.
+fn lexical_names(stmts: &[Stmt], funcs: bool, out: &mut Vec<Name>) {
+    for s in stmts {
+        match s {
+            Stmt::VarDecl(d) if d.kind != VarKind::Var => d.decls.iter().for_each(|d| binding_names(&d.target, out)),
+            Stmt::Class(c) => out.extend(c.name.clone()),
+            _ => {
+                if let (true, Some(f)) = (funcs, function_decl(s)) {
+                    out.extend(f.name.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Annex B.3.2: find the function declarations in blocks that also set a `var` of the same name.
+struct BlockFuncs {
+    /// The lexical names of the enclosing scopes. The first item is the top level of the function.
+    lex: Vec<Vec<Name>>,
+    names: Vec<Name>,
+    blocked: Vec<*const Function>,
+}
+
+impl BlockFuncs {
+    /// A function declaration. The last item of `lex` is the scope that holds it. That scope does not count.
+    fn func(&mut self, f: &Rc<Function>) {
+        let Some(n) = &f.name else { return };
+        let outer = &self.lex[..self.lex.len() - 1];
+        // A `var` of the same name must not be an early error. Only plain functions get the `var`.
+        if f.is_async || f.is_generator || outer.iter().any(|s| s.contains(n)) {
+            self.blocked.push(Rc::as_ptr(f));
+        } else if !self.names.contains(n) {
+            self.names.push(n.clone());
+        }
+    }
+
+    fn list(&mut self, stmts: &[Stmt]) {
+        for s in stmts {
+            match function_decl(s) {
+                Some(f) => self.func(f),
+                None => self.stmt(s),
+            }
+        }
+    }
+
+    fn block(&mut self, stmts: &[Stmt]) {
+        let mut names = Vec::new();
+        lexical_names(stmts, true, &mut names);
+        self.lex.push(names);
+        self.list(stmts);
+        self.lex.pop();
+    }
+
+    fn scoped(&mut self, names: Vec<Name>, body: &Stmt) {
+        self.lex.push(names);
+        self.stmt(body);
+        self.lex.pop();
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Block(b) => self.block(b),
+            // A function that is the body of an `if`: it is in a block of its own.
+            Stmt::Function(_) => self.block(std::slice::from_ref(s)),
+            Stmt::If { cons, alt, .. } => {
+                self.stmt(cons);
+                if let Some(a) = alt {
+                    self.stmt(a);
+                }
+            }
+            Stmt::For { init, body, .. } => {
+                let mut names = Vec::new();
+                if let Some(ForInit::VarDecl(d)) = init {
+                    if d.kind != VarKind::Var {
+                        d.decls.iter().for_each(|d| binding_names(&d.target, &mut names));
+                    }
+                }
+                self.scoped(names, body);
+            }
+            Stmt::ForIn { left, body, .. } | Stmt::ForOf { left, body, .. } => {
+                let mut names = Vec::new();
+                if let ForTarget::Decl { kind, target, .. } = left {
+                    if *kind != VarKind::Var {
+                        binding_names(target, &mut names);
+                    }
+                }
+                self.scoped(names, body);
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Labeled { body, .. } | Stmt::With { body, .. } => self.stmt(body),
+            Stmt::Try { block, handler, finalizer } => {
+                self.block(block);
+                if let Some(h) = handler {
+                    // A simple `catch` parameter permits a `var` of the same name (Annex B.3.4).
+                    let mut names = Vec::new();
+                    if let Some(p) = &h.param {
+                        if !matches!(p, Pattern::Ident(_)) {
+                            binding_names(p, &mut names);
+                        }
+                    }
+                    self.lex.push(names);
+                    self.block(&h.body);
+                    self.lex.pop();
+                }
+                if let Some(f) = finalizer {
+                    self.block(f);
+                }
+            }
+            Stmt::Switch { cases, .. } => {
+                let mut names = Vec::new();
+                cases.iter().for_each(|c| lexical_names(&c.body, true, &mut names));
+                self.lex.push(names);
+                cases.iter().for_each(|c| self.list(&c.body));
+                self.lex.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Annex B.3.2 for the body of a sloppy function or script. Return:
+/// - the names of the function declarations in blocks that also set a `var` of the same name;
+/// - the function declarations in blocks that do not, because that `var` would be an early error.
+pub fn block_funcs(body: &[Stmt]) -> (Vec<Name>, Vec<*const Function>) {
+    let mut top = Vec::new();
+    lexical_names(body, false, &mut top);
+    let mut st = BlockFuncs { lex: vec![top], names: Vec::new(), blocked: Vec::new() };
+    for s in body {
+        if function_decl(s).is_none() {
+            st.stmt(s);
+        }
+    }
+    (st.names, st.blocked)
+}

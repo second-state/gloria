@@ -74,6 +74,8 @@ fn with_statement() {
     assert_eq!(eval("function g(a){ with ({a: 2}) { a += 1; return a } } g(10)"), "3");
     assert_eq!(eval("var o = {x: 1}; var x = 0; with (o) { x = (delete o.x, 4) } o.x + ',' + x"), "4,0");
     assert_eq!(eval("try { with (null) {} } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("function f(){ var y = 'outer', s; try { with ({y: 'with'}) { return s } } finally { s = y; g = s } } var g; f(); g"), "outer");
+    assert_eq!(eval("var keys = 'outer'; with ([]) { keys }"), "outer");
 }
 
 #[test]
@@ -98,6 +100,12 @@ fn direct_eval_sees_the_scope_of_the_caller() {
     assert_eq!(eval("function f(){ eval('eval(\"var z = 4\")'); return z } f()"), "4");
     assert_eq!(eval("function f(){ try { eval('super.x') } catch (e) { return e instanceof SyntaxError } } f()"), "true");
     assert_eq!(eval("try { eval('new.target') } catch (e) { e instanceof SyntaxError }"), "true");
+    assert_eq!(eval("function f(){ var x = 'local'; return eval(...['x']) } var x = 'global'; f()"), "local");
+    assert_eq!(eval("function f(){ var eval = function(s){ return 'mine:' + s }; return eval('x') } f()"), "mine:x");
+    assert_eq!(eval("function f(a = eval('var a')){} try { f() } catch (e) { e instanceof SyntaxError }"), "true");
+    assert_eq!(eval("function f(){ eval('if (true) function g(){ return 2 }'); return g() } f()"), "2");
+    assert_eq!(eval("function f(){ eval('{ let g = 1; { function g(){} } }'); return typeof g } f()"), "undefined");
+    assert_eq!(eval("let gl = 1; try { eval('var gl') } catch (e) { e instanceof SyntaxError }"), "true");
 }
 
 #[test]

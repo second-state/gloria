@@ -123,7 +123,14 @@ Cost: the compiler must allocate registers, and the instructions are wider.
 - Number to string: the shortest decimal that reads back as the same number. The Rust standard library gives the digits. The engine puts them into the JavaScript format.
 - Regular expressions: written for the engine, with backtracking. **Not implemented.**
 - Generators: on a yield, the engine copies the registers of the frame into the heap. On a resume, it copies them back. `async` will use the same method. **`async` is not implemented.**
-- `with` and direct `eval`: the compiler cannot find the location of a variable. A function that contains them must use a slow path that looks up names. **Not implemented.**
+- `with` and direct `eval`: the compiler cannot find the location of each variable. Only the code that they touch pays for them.
+  - A function that contains a direct `eval`, and each function around it, puts all variables in boxes.
+    The call site has a static description of the scope chain: the names, their kinds, and where each box is.
+    `DirectEval` collects the boxes. The compiler compiles the eval code against the description. The boxes are the upvalues of the eval code.
+  - The object of a `with` statement is a dynamic scope object. The variables that sloppy eval code adds to a function are in a second kind of dynamic scope object.
+    A hidden variable in a box holds each object. Thus closures and eval code get it as an upvalue.
+  - A name that the compiler does not find before the lookup crosses a dynamic scope uses a slow path: `WithHas` or `DynHas` for each object, in order, then `DynGet` or `DynSet`, or the static location.
+  - A sloppy function with simple parameters has a mapped arguments object. Its parameters are in boxes. The object refers to the boxes.
 
 ## 6. How the baseline JIT will connect to Cranelift
 
@@ -146,7 +153,8 @@ Not now. This section says what the design keeps ready for it.
 
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
-- `with`, direct `eval`, `async`, regular expressions, modules, `Proxy`, typed arrays, and other built-ins.
+- Regular expressions, modules, `Proxy`, typed arrays, and other built-ins.
+- Direct `eval`: the parameters with default values do not have a scope of their own. Only the SyntaxError for a `var` with the name of a parameter is implemented.
 
 ### Differences from this design on 2026-12-10
 

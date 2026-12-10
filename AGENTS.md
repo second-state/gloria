@@ -57,10 +57,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   regular expressions, async and Promise, BigInt, Date, modules, Proxy, Map and Set, JSON, `with`.
 - The parser returns `Unsupported` for modules and for proposals after ES2025 (`using`, decorators, `accessor`, `import.defer`).
   It does not validate regular expression patterns: 167 negative tests in `language/literals/regexp` fail for this reason.
-- The parser does not record parentheses and does not pass the outer context of a direct `eval`.
+- The parser does not record parentheses. `parse_eval` takes the outer context of a direct `eval`.
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
 - The GC does not collect while a native function runs. Change this before the DOM is connected.
-- A direct `eval` runs as an indirect `eval`. The arguments object is not mapped to the parameters.
+- `with`, direct `eval`, and mapped arguments objects are done. See section 5 of the engine design.
 - The license is `MIT OR Apache-2.0`. The three choices in section 8 of the engine design are confirmed.
 - The layout work, the DOM, and the host interfaces are not started.
 
