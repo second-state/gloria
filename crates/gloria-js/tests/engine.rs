@@ -140,3 +140,14 @@ fn array_species() {
     assert_eq!(eval("Array[Symbol.species] === Array"), "true");
     assert_eq!(eval("try { Array.prototype.slice.call({ length: 2 ** 32 }, 0) } catch (e) { e instanceof RangeError }"), "true");
 }
+
+#[test]
+fn array_element_attributes_and_holes() {
+    // A change of one attribute of a dense element keeps the other attributes.
+    assert_eq!(eval("var a = [1, 2, 3]; Object.defineProperty(a, '1', { configurable: false }); var d = Object.getOwnPropertyDescriptor(a, 1); [d.value, d.writable, d.enumerable, d.configurable].join()"), "2,true,true,false");
+    // After a change to an accessor, a read calls the getter.
+    assert_eq!(eval("var a = [1, 2, 3]; Object.defineProperty(a, '1', { get() { return 'g' } }); a[1] + Reflect.get(a, '1') + a.join()"), "gg1,g,3");
+    assert_eq!(eval("var a = [1, 2, 3]; Object.defineProperty(a, 1, { get() { return 'g' }, configurable: true }); Object.defineProperty(a, 1, { value: 5 }); a[1] + Object.keys(a).join()"), "50,1,2");
+    // A hole reads from the prototype chain.
+    assert_eq!(eval("Array.prototype[1] = 'p'; var a = [0, , 2]; var r = a[1] + Reflect.get(a, '1') + a.at(1) + a.indexOf('p'); delete Array.prototype[1]; r"), "ppp1");
+}
