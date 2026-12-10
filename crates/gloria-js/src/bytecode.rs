@@ -290,6 +290,9 @@ pub struct FunctionProto {
     pub id: u32,
     /// The direct `eval` call sites of this function. `DirectEval` refers to them.
     pub eval_sites: Vec<Rc<crate::compiler::EvalSite>>,
+    /// The name of the script or module that contains this function.
+    /// Code that `eval` or `Function` compiles while this function runs gets the same name.
+    pub referrer: Atom,
 }
 
 #[cfg(test)]

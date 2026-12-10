@@ -175,7 +175,10 @@ impl Vm {
             Err(ParseError::Syntax { message, .. }) => return self.throw(ErrorType::Syntax, &message),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
         };
-        let proto = match crate::compiler::compile_eval(&mut self.heap, &program, Rc::from(src), site) {
+        let old = crate::module::enter_active_referrer(self);
+        let proto = crate::compiler::compile_eval(&mut self.heap, &program, Rc::from(src), site);
+        self.heap.referrer = old;
+        let proto = match proto {
             Ok(p) => p,
             Err(w) => return self.unsupported(&w),
         };
@@ -190,7 +193,10 @@ impl Vm {
             Err(ParseError::Syntax { message, .. }) => return self.throw(ErrorType::Syntax, &message),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
         };
-        let proto = match crate::compiler::compile_program(&mut self.heap, &program, Rc::from(src), is_eval) {
+        let old = crate::module::enter_active_referrer(self);
+        let proto = crate::compiler::compile_program(&mut self.heap, &program, Rc::from(src), is_eval);
+        self.heap.referrer = old;
+        let proto = match proto {
             Ok(p) => p,
             Err(w) => return self.unsupported(&w),
         };

@@ -230,6 +230,27 @@ fn module_link_errors() {
 }
 
 #[test]
+fn import_in_eval_code_has_the_referrer_of_its_module() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let mut e = Engine::new();
+    e.set_module_loader(Box::new(move |specifier, referrer| {
+        log.borrow_mut().push(format!("{specifier} from {referrer}"));
+        let source = match specifier {
+            "dep" => "export function load() { return eval(\"import('x')\"); } \
+                      export const made = new Function(\"return import('y')\"); (0, eval)(\"import('z')\");",
+            _ => "",
+        };
+        Ok((specifier.to_string(), source.to_string().into()))
+    }));
+    e.set_script_name("script");
+    e.eval_module("import { load, made } from 'dep'; load(); made();", "main").unwrap();
+    assert_eq!(*seen.borrow(), ["dep from main", "z from dep", "x from dep", "y from dep"]);
+}
+
+#[test]
 fn source_phase_imports() {
     let mut e = Engine::new();
     e.install_test_host();

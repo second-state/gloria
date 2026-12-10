@@ -56,10 +56,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics.
 - In work on branches (one agent each): Temporal; `using` declarations.
-- Not started: `$262.createRealm`, ShadowRealm, `import.defer`, `import.source`, `$262.agent`.
+- Not started: `$262.createRealm`, ShadowRealm, `$262.agent`, immutable ArrayBuffers (`type: "bytes"` imports need them).
 - `Array.fromAsync` is JavaScript source that the engine evaluates at start. `String.prototype.normalize` is not done:
   it needs the Unicode normalization tables.
-- The host loads module source with `Engine::set_module_loader`. The load is synchronous.
+- The host loads module data with `Engine::set_module_loader`. The load is synchronous. The loader gives `ModuleData`:
+  the bytes of the file, or a module that the host compiled and that has only a module source object.
+- Done for modules: `import defer`, `import.defer()`, `import source`, `import.source()`, `type: "json"`, `type: "text"`.
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
 - The GC does not collect while a native function runs. Change this before the DOM is connected.
 - Symbols are not collected. Each class evaluation makes one symbol for each private name.

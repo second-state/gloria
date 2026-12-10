@@ -1071,6 +1071,7 @@ impl<'h> Compiler<'h> {
     fn finish(&mut self, fs: Fs, name: Option<&str>, nparams: u16, length: u16, kind: FunctionKind, span: (u32, u32), plain: bool) -> FunctionProto {
         let name = self.atom(name.unwrap_or(""));
         FunctionProto {
+            referrer: self.heap.referrer,
             code: fs.code,
             nums: fs.nums,
             bigints: fs.bigints,

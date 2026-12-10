@@ -911,12 +911,14 @@ pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Optio
                 return Ok(Value::obj(p));
             };
             let mut entries = Vec::new();
-            for k in vm.own_keys(w) {
+            // EnumerableOwnProperties. The object can be a proxy.
+            let keys = reject_on_error!(vm, p, vm.own_property_keys(w));
+            for k in keys {
                 if matches!(k, PropKey::Symbol(_)) {
                     continue;
                 }
-                reject_on_error!(vm, p, vm.check_own(w, k));
-                if vm.get_own_prop(w, k).is_some_and(|d| d.flags() & ENUMERABLE != 0) {
+                let desc = reject_on_error!(vm, p, vm.get_own_property(w, k));
+                if desc.is_some_and(|d| d.flags() & ENUMERABLE != 0) {
                     let v = reject_on_error!(vm, p, vm.get(w, k, with));
                     entries.push((k, v));
                 }
@@ -1036,6 +1038,14 @@ fn on_dynamic_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
     let p = vm.callee_data()[1].as_obj().expect("no promise");
     settle(vm, p, 2, args.first().copied().unwrap_or(Value::UNDEFINED));
     Ok(Value::UNDEFINED)
+}
+
+/// Set `heap.referrer` to the name of the script or module of the function that runs now, and return the old value.
+/// The caller compiles the code of an `eval` or a `Function` call, then puts the old value back.
+/// Thus an `import()` in that code has the same referrer as the code that made it.
+pub fn enter_active_referrer(vm: &mut Vm) -> Atom {
+    let active = vm.frames.last().map_or(vm.heap.referrer, |f| f.proto.referrer);
+    std::mem::replace(&mut vm.heap.referrer, active)
 }
 
 /// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties.
