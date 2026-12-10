@@ -2,10 +2,11 @@
 //! The page `pages/script.html`: a script builds the page, checks a field at each `input` event, and changes a
 //! class at a click. The engine gets the locale data from the reference backend.
 
+#![cfg(feature = "all-locales")]
+
 use gloria::page::{Hosts, Page, Viewport};
 use gloria_ref::{engine_setup, log_lines, run_script, settle, CosmicText, FileNetwork, ManualClock, SharedText};
 
-#[cfg(feature = "all-locales")]
 #[test]
 fn a_script_builds_the_page_and_reacts_to_the_user() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pages/script.html");
