@@ -3,14 +3,16 @@
 //! A calendar is a rule that gives the first day of each year and the number of days in each month.
 //! All other values come from these two functions. Most calendars have an arithmetic rule.
 //! The Chinese, Dangi, and Umm al-Qura calendars use the tables in `caldata.rs`.
-//! The tables have the years 1899 to 2100 (Chinese) and 1899 to 2050 (Dangi). They are exact.
-//! A year of the Chinese or Dangi calendar that is not in the table is a year of a mean calendar (`mean_year`).
+//! A year of the Chinese or Dangi calendar that is not in the table reports "not implemented".
+//! The tables have the years 1899 to 2100 (Chinese) and 1899 to 2050 (Dangi).
 
 use super::caldata::*;
 use super::calendar::{self as iso, DateDuration, IsoDate};
 use super::round::Unit;
 use super::R;
 
+/// The message of a date that the tables do not contain. `rg` reports it as "not implemented".
+pub const NO_DATA: &str = "Temporal: a year of the Chinese or Dangi calendar that is not in the table of the engine";
 const RANGE: &str = "The date is outside of the supported range";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,48 +105,6 @@ const JAPANESE_ERAS: [(Era, IsoDate); 5] = [
     (("meiji", EraYear::Plus(1867)), IsoDate { year: 1873, month: 1, day: 1 }),
 ];
 
-/// The record of a year of the Chinese or Dangi calendar that the table does not have.
-///
-/// The table comes from astronomy. No such calculation is valid for all years of Temporal (the years -271821 to
-/// 275760). Thus a year outside of the table is a year of a mean calendar: a month is one mean synodic month, and a
-/// year starts at the last new moon that is not after a fixed point of the mean Gregorian year. The leap month is
-/// the month that has no mean major solar term. The mean calendar continues the table at its two ends.
-/// A date in such a year can be one or two days, or one month, from the date that an almanac gives.
-fn mean_year(table: &[u32], y: i64) -> u32 {
-    // The mean synodic month and the mean year of the Gregorian calendar, in seconds.
-    const MONTH: i64 = 2_551_443;
-    const YEAR: i64 = 31_556_952;
-    const DAY: i64 = 86_400;
-    let (anchor_year, anchor) = if y < FIRST_LUNISOLAR_YEAR {
-        (FIRST_LUNISOLAR_YEAR, iso::epoch_days(FIRST_LUNISOLAR_YEAR, 1, 1) + (table[0] >> 17) as i64)
-    } else {
-        // The day after the last day of the table.
-        let last = table[table.len() - 1];
-        let last_year = FIRST_LUNISOLAR_YEAR + table.len() as i64 - 1;
-        let months = if (last >> 13) & 15 != 0 { 13 } else { 12 };
-        let days: i64 = (0..months).map(|m| 29 + ((last >> m) & 1) as i64).sum();
-        (last_year + 1, iso::epoch_days(last_year, 1, 1) + (last >> 17) as i64 + days)
-    };
-    // The fixed point of the year is day 50 (February 20), the latest day on which a year of the table starts.
-    // `phase` is the time from the anchor to that point. It is less than one month, thus the anchor starts a year.
-    let phase = (50 - (anchor - iso::epoch_days(anchor_year, 1, 1))).clamp(0, 29) * DAY;
-    let first_month = |year: i64| ((year - anchor_year) * YEAR + phase).div_euclid(MONTH);
-    let day = |month: i64| anchor + (month * MONTH).div_euclid(DAY);
-    // The number of mean major solar terms before the month.
-    let terms = |month: i64| -((phase - month * MONTH) * 12).div_euclid(YEAR);
-    let (first, next) = (first_month(y), first_month(y + 1));
-    let mut bits = ((day(first) - iso::epoch_days(y, 1, 1)) as u32) << 17;
-    for m in 0..next - first {
-        if day(first + m + 1) - day(first + m) == 30 {
-            bits |= 1 << m;
-        }
-        if next - first == 13 && (bits >> 13) & 15 == 0 && terms(first + m + 1) == terms(first + m) {
-            bits |= (m as u32 + 1) << 13;
-        }
-    }
-    bits
-}
-
 fn floor_div(a: i64, b: i64) -> i64 {
     a.div_euclid(b)
 }
@@ -205,18 +165,9 @@ impl Calendar {
         }
     }
 
-    /// True when the table of the calendar has the year.
-    fn in_lunisolar_table(self, y: i64) -> bool {
-        self.lunisolar_table().is_some_and(|t| (FIRST_LUNISOLAR_YEAR..FIRST_LUNISOLAR_YEAR + t.len() as i64).contains(&y))
-    }
-
-    /// The record of a year, in the format of the table. A year that the table does not have comes from `mean_year`.
-    fn lunisolar_year(self, y: i64) -> u32 {
+    fn lunisolar_year(self, y: i64) -> R<u32> {
         let table = self.lunisolar_table().expect("a calendar with a table");
-        match usize::try_from(y - FIRST_LUNISOLAR_YEAR).ok().and_then(|i| table.get(i)) {
-            Some(bits) => *bits,
-            None => mean_year(table, y),
-        }
+        usize::try_from(y - FIRST_LUNISOLAR_YEAR).ok().and_then(|i| table.get(i)).copied().ok_or(NO_DATA)
     }
 
     fn umalqura_year(y: i64) -> Option<u16> {
@@ -230,7 +181,7 @@ impl Calendar {
         }
         Ok(match self {
             Iso | Gregory | Japanese | Buddhist | Roc => iso::epoch_days(y - self.iso_offset().unwrap_or(0), 1, 1),
-            Chinese | Dangi => iso::epoch_days(y, 1, 1) + (self.lunisolar_year(y) >> 17) as i64,
+            Chinese | Dangi => iso::epoch_days(y, 1, 1) + (self.lunisolar_year(y)? >> 17) as i64,
             Coptic => -615_558 + 365 * (y - 1) + floor_div(y, 4),
             Ethiopic => -716_367 + 365 * (y - 1) + floor_div(y, 4),
             Ethioaa => -716_367 + 365 * (y - 5501) + floor_div(y - 5500, 4),
@@ -259,7 +210,7 @@ impl Calendar {
     fn leap_month(self, y: i64) -> R<i64> {
         Ok(match self {
             Hebrew if (7 * y + 1).rem_euclid(19) < 7 => 6,
-            Chinese | Dangi => ((self.lunisolar_year(y) >> 13) & 15) as i64,
+            Chinese | Dangi => ((self.lunisolar_year(y)? >> 13) & 15) as i64,
             _ => 0,
         })
     }
@@ -289,7 +240,7 @@ impl Calendar {
     pub fn days_in_month(self, y: i64, m: i64) -> R<i64> {
         Ok(match self {
             Iso | Gregory | Japanese | Buddhist | Roc => iso::days_in_month(y - self.iso_offset().unwrap_or(0), m),
-            Chinese | Dangi => 29 + ((self.lunisolar_year(y) >> (m - 1)) & 1) as i64,
+            Chinese | Dangi => 29 + ((self.lunisolar_year(y)? >> (m - 1)) & 1) as i64,
             Coptic | Ethiopic | Ethioaa if m < 13 => 30,
             Coptic | Ethiopic | Ethioaa => self.days_in_year(y)? - 360,
             Hebrew => {
@@ -621,15 +572,17 @@ impl Calendar {
             if after_table && !after {
                 continue;
             }
-            // Only a year of the table can be the reference year: the other years are not exact.
-            if matches!(self, Chinese | Dangi) && !self.in_lunisolar_table(year) {
-                if after {
-                    break;
+            let month = match self.ordinal(year, code) {
+                Ok(Some(m)) => m,
+                Ok(None) => continue,
+                // The table does not have the years before or after this year.
+                Err(NO_DATA) if after => break,
+                Err(NO_DATA) => {
+                    after_table = true;
+                    continue;
                 }
-                after_table = true;
-                continue;
-            }
-            let Some(month) = self.ordinal(year, code)? else { continue };
+                Err(e) => return Err(e),
+            };
             if day > self.days_in_month(year, month)? {
                 continue;
             }
@@ -696,31 +649,7 @@ mod tests {
         assert_eq!(Chinese.month_code(2023, 3).unwrap().text(), "M02L");
         assert_eq!(Chinese.ordinal(2023, MonthCode { number: 3, leap: false }).unwrap(), Some(4));
         assert_eq!(Chinese.ordinal_constrain(2024, MonthCode { number: 2, leap: true }, false).unwrap(), 2);
-    }
-
-    #[test]
-    fn lunisolar_years_outside_of_the_table() {
-        for cal in [Chinese, Dangi] {
-            let end = FIRST_LUNISOLAR_YEAR + cal.lunisolar_table().unwrap().len() as i64;
-            // The mean years continue the table at its two ends, and each year starts in its ISO year.
-            let ranges = [-250_100..-249_900, -100..100, 1700..FIRST_LUNISOLAR_YEAR + 2, end - 2..end + 300, 249_900..250_100];
-            for y in ranges.into_iter().flatten() {
-                let days = cal.days_in_year(y).unwrap();
-                assert_eq!(cal.year_start(y).unwrap() + days, cal.year_start(y + 1).unwrap(), "{y}");
-                let offset = cal.lunisolar_year(y) >> 17;
-                assert!((15..=55).contains(&offset), "{y} {offset}");
-                let leap = cal.leap_month(y).unwrap();
-                assert_eq!(leap != 0, days > 360, "{y}");
-                assert!(leap == 0 || (2..=13).contains(&leap), "{y}");
-            }
-            // A date outside of the table goes to the calendar and back.
-            for d in [IsoDate::new(1, 1, 1), IsoDate::new(1403, 6, 30), IsoDate::new(-5738, 2, 28), IsoDate::new(250_000, 12, 31)] {
-                let c = cal.date_of(d).unwrap();
-                assert_eq!(cal.to_iso(c).unwrap(), d);
-            }
-        }
-        // For this year the mean calendar gives the date of the almanac.
-        assert_eq!(Chinese.to_iso(CalDate { year: 1800, month: 1, day: 1 }).unwrap(), IsoDate::new(1800, 1, 25));
+        assert_eq!(Chinese.date_of(IsoDate::new(1800, 1, 1)), Err(NO_DATA));
     }
 
     #[test]

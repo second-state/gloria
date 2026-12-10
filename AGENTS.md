@@ -64,9 +64,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   The engine has no locale data: the host gives it through `LocaleData`. The crate `gloria-locale-data` has
   generated CLDR tables for the test runner. The Intl numbers are in `docs/test262-intl-summary.md`
   (`cargo run --release -p test262 -- --intl-only --summary docs/test262-intl-summary.md`).
-- Temporal has the calendars of ECMA-402. The Chinese and Dangi calendars have an exact table for the years 1899
-  to 2100 and 1899 to 2050. A year outside of the table is a year of a mean calendar (`mean_year` in `noniso.rs`):
-  its dates can be one or two days, or one month, from the dates of an almanac.
+- Temporal has the calendars of ECMA-402. The Chinese and Dangi calendars have a table for the years 1899 to 2100
+  and 1899 to 2050; a date outside of the table gives `Unsupported`. `toLocaleString` of Temporal is `toString`.
 - The host gives the clock and the time zone data (`Engine::set_clock`, `Engine::set_time_zone_data`).
   Without time zone data, a named time zone gives `Unsupported`. `gloria-tzif` reads the TZif files of the system.
 - More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.
