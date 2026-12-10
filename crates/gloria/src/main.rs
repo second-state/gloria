@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     };
     let mut engine = gloria_js::Engine::new();
     engine.install_test_host();
-    let result = engine.eval_script(&src);
+    let result = engine.eval_script(&src).and_then(|text| engine.run_jobs().map(|()| text));
     for line in engine.take_output() {
         println!("{line}");
     }

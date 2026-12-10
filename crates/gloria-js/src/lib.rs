@@ -101,7 +101,8 @@ impl Engine {
 
     /// Run all queued jobs (Promise callbacks).
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
-        Ok(())
+        self.vm.fatal = None;
+        builtins::promise::run_jobs(&mut self.vm).map_err(|_| self.vm.fatal.take().unwrap_or(EngineError::StepLimit))
     }
 
     /// Take the lines that `print` wrote.

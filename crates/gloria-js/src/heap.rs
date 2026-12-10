@@ -175,12 +175,42 @@ pub struct GenState {
     pub yielded_raw: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct PromiseReaction {
+    /// The capability of the derived promise: (promise, resolve, reject). `None` for `await`.
+    pub cap: Option<(Value, Value, Value)>,
+    pub is_reject: bool,
+    /// `undefined` means "pass the value on".
+    pub handler: Value,
+}
+
+pub struct PromiseData {
+    /// 0 is pending, 1 is fulfilled, 2 is rejected.
+    pub state: u8,
+    pub result: Value,
+    pub fulfill: Vec<PromiseReaction>,
+    pub reject: Vec<PromiseReaction>,
+    pub handled: bool,
+}
+
+impl PromiseReaction {
+    pub fn trace(&self, out: &mut Vec<Value>) {
+        if let Some((p, a, b)) = self.cap {
+            out.extend([p, a, b]);
+        }
+        out.push(self.handler);
+    }
+}
+
 pub enum ObjectKind {
     Generator(Box<GenState>),
     Ordinary,
     Array(ArrayData),
     Closure(Closure),
     Native { func: NativeFn, ctor: bool },
+    /// A native function with captured values. The function reads them through `Vm::callee_data`.
+    NativeClosure { func: NativeFn, data: Vec<Value> },
+    Promise(Box<PromiseData>),
     Bound { target: Value, this: Value, args: Vec<Value> },
     Error,
     Boolean(bool),
@@ -681,6 +711,13 @@ impl Heap {
                     for c in f.upvalues.iter() {
                         t.work.push(Value::cell(*c));
                     }
+                }
+            }
+            ObjectKind::NativeClosure { data, .. } => t.work.extend_from_slice(data),
+            ObjectKind::Promise(p) => {
+                t.work.push(p.result);
+                for r in p.fulfill.iter().chain(p.reject.iter()) {
+                    r.trace(&mut t.work);
                 }
             }
             ObjectKind::Host(h) => h.trace(t),

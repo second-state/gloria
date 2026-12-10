@@ -2,6 +2,7 @@
 
 mod array;
 mod number;
+pub mod promise;
 mod string;
 
 use std::rc::Rc;
@@ -603,7 +604,7 @@ fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
     let builtin = match &vm.heap.obj(o).kind {
         ObjectKind::Array(_) => "Array",
         ObjectKind::Arguments => "Arguments",
-        ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } => "Function",
+        ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => "Function",
         ObjectKind::Error => "Error",
         ObjectKind::Boolean(_) => "Boolean",
         ObjectKind::Number(_) => "Number",
@@ -713,7 +714,7 @@ fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResu
             let s = c.proto.source.get(a as usize..b as usize).unwrap_or("function () { [native code] }").to_string();
             Ok(vm.str(&s))
         }
-        ObjectKind::Native { .. } | ObjectKind::Bound { .. } => {
+        ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => {
             let n = vm.get(o, PropKey::Atom(vm.names.name), this)?;
             let n = if n.is_string() { vm.to_rust_string(n)? } else { String::new() };
             Ok(vm.str(&format!("function {n}() {{ [native code] }}")))
@@ -1183,6 +1184,7 @@ pub fn install(vm: &mut Vm) {
     vm.heap.add_prop(gfp, PropKey::Atom(vm.names.prototype), CONFIGURABLE, Value::obj(gp), Value::UNDEFINED);
 
     array::install(vm);
+    promise::install(vm);
     string::install(vm);
     number::install(vm);
 }

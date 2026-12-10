@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:04 UTC
+- Date: 2026-12-10 13:13 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -9,13 +9,13 @@
 | annexB/built-ins | 21 | 241 | 8.7% |
 | annexB/language | 337 | 845 | 39.9% |
 | built-ins/AbstractModuleSource | 0 | 8 | 0.0% |
-| built-ins/AggregateError | 0 | 25 | 0.0% |
+| built-ins/AggregateError | 22 | 25 | 88.0% |
 | built-ins/Array | 2165 | 3089 | 70.1% |
 | built-ins/ArrayBuffer | 0 | 221 | 0.0% |
 | built-ins/ArrayIteratorPrototype | 17 | 28 | 60.7% |
 | built-ins/AsyncDisposableStack | 0 | 104 | 0.0% |
 | built-ins/AsyncFromSyncIteratorPrototype | 0 | 38 | 0.0% |
-| built-ins/AsyncFunction | 1 | 18 | 5.6% |
+| built-ins/AsyncFunction | 10 | 18 | 55.6% |
 | built-ins/AsyncGeneratorFunction | 0 | 23 | 0.0% |
 | built-ins/AsyncGeneratorPrototype | 0 | 48 | 0.0% |
 | built-ins/AsyncIteratorPrototype | 0 | 13 | 0.0% |
@@ -39,8 +39,8 @@
 | built-ins/NaN | 6 | 6 | 100.0% |
 | built-ins/NativeErrors | 88 | 94 | 93.6% |
 | built-ins/Number | 305 | 340 | 89.7% |
-| built-ins/Object | 2879 | 3411 | 84.4% |
-| built-ins/Promise | 0 | 732 | 0.0% |
+| built-ins/Object | 2884 | 3411 | 84.5% |
+| built-ins/Promise | 637 | 732 | 87.0% |
 | built-ins/Proxy | 0 | 311 | 0.0% |
 | built-ins/Reflect | 141 | 153 | 92.2% |
 | built-ins/RegExp | 1 | 1879 | 0.1% |
@@ -72,7 +72,7 @@
 | built-ins/parseFloat | 54 | 54 | 100.0% |
 | built-ins/parseInt | 55 | 55 | 100.0% |
 | built-ins/undefined | 8 | 8 | 100.0% |
-| harness | 79 | 117 | 67.5% |
+| harness | 98 | 117 | 83.8% |
 | language/arguments-object | 122 | 263 | 46.4% |
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
@@ -80,9 +80,9 @@
 | language/computed-property-names | 44 | 48 | 91.7% |
 | language/destructuring | 15 | 19 | 78.9% |
 | language/directive-prologue | 58 | 62 | 93.5% |
-| language/eval-code | 105 | 347 | 30.3% |
+| language/eval-code | 153 | 347 | 44.1% |
 | language/export | 0 | 3 | 0.0% |
-| language/expressions | 6681 | 11240 | 59.4% |
+| language/expressions | 6844 | 11240 | 60.9% |
 | language/function-code | 216 | 217 | 99.5% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
 | language/global-code | 36 | 42 | 85.7% |
@@ -95,10 +95,10 @@
 | language/module-code | 1 | 599 | 0.2% |
 | language/punctuators | 11 | 11 | 100.0% |
 | language/reserved-words | 26 | 27 | 96.3% |
-| language/rest-parameters | 17 | 21 | 81.0% |
+| language/rest-parameters | 19 | 21 | 90.5% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 64 | 80 | 80.0% |
-| language/statements | 5077 | 9452 | 53.7% |
+| language/statements | 5179 | 9452 | 54.8% |
 | language/types | 109 | 113 | 96.5% |
 | language/white-space | 42 | 67 | 62.7% |
-| **Total** | **21730** | **49083** | **44.3%** |
+| **Total** | **22737** | **49083** | **46.3%** |

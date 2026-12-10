@@ -94,6 +94,7 @@ struct Fs {
     strict: bool,
     is_arrow: bool,
     is_generator: bool,
+    is_async: bool,
     is_derived: bool,
     /// Top level of a script: `let`, `const`, and class go into the global declaration table. `var` and functions go into the global object.
     lex_global: bool,
@@ -187,6 +188,7 @@ impl<'h> Compiler<'h> {
             strict,
             is_arrow: false,
             is_generator: false,
+            is_async: false,
             is_derived: false,
             lex_global: false,
             var_global: false,
@@ -495,6 +497,7 @@ impl<'h> Compiler<'h> {
             strict: fs.strict,
             is_arrow: fs.is_arrow,
             is_generator: fs.is_generator,
+            is_async: fs.is_async,
             is_ctor: plain && matches!(kind, FunctionKind::Normal | FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor),
             is_class_ctor: matches!(kind, FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor),
             is_derived: kind == FunctionKind::DerivedConstructor,
@@ -508,14 +511,15 @@ impl<'h> Compiler<'h> {
 
     /// Compile a function. Return its index in `protos` of the outer function.
     fn function(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<u32> {
-        if f.is_async {
-            return Err("async functions".into());
+        if f.is_async && f.is_generator {
+            return Err("async generators".into());
         }
         let captured = scope::captured_names(f);
         let mut fs = self.new_fs(captured, f.strict);
         let is_arrow = f.kind == FunctionKind::Arrow;
         fs.is_arrow = is_arrow;
         fs.is_generator = f.is_generator;
+        fs.is_async = f.is_async;
         fs.is_derived = f.kind == FunctionKind::DerivedConstructor;
         let nparams = f.params.len() as u16;
         fs.next_reg = nparams;
@@ -654,7 +658,7 @@ impl<'h> Compiler<'h> {
                 }
             }
         }
-        if f.is_generator {
+        if f.is_generator || f.is_async {
             self.emit(Instr::GenStart);
         }
         self.declare_block(&f.body, true)?;
@@ -1833,7 +1837,19 @@ impl<'h> Compiler<'h> {
                     self.emit(Instr::Move { dst, src: val });
                 }
             }
-            Expr::Await(_) => return Err("await".into()),
+            Expr::Await(arg) => {
+                if !self.fs().is_async {
+                    return Err("await outside an async function".into());
+                }
+                let val = self.alloc()?;
+                self.alloc()?;
+                self.expr(arg, val)?;
+                self.emit(Instr::Yield { dst: val, src: val, raw: false });
+                // The engine resumes an await with next (0) or throw (2) only.
+                let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
+                self.patch_here(j);
+                self.emit(Instr::Move { dst, src: val });
+            }
             Expr::PrivateIn { .. } => return Err("private names".into()),
         }
         Ok(())

@@ -193,6 +193,7 @@ pub struct FunctionProto {
     pub strict: bool,
     pub is_arrow: bool,
     pub is_generator: bool,
+    pub is_async: bool,
     /// Whether `new` is allowed.
     pub is_ctor: bool,
     /// It is a class constructor: a call without `new` throws TypeError.

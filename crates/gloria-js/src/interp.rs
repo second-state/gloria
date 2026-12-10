@@ -118,9 +118,13 @@ pub struct Vm {
     pub(crate) frames: Vec<Frame>,
     handlers: Vec<Handler>,
     /// The number of native function layers that run now. When it is more than 0, do not collect.
-    native_depth: usize,
+    pub(crate) native_depth: usize,
     /// The `new.target` for native constructors. Read it at the very start.
     pub new_target: Value,
+    /// The native closure that runs now. A native closure reads it at its start.
+    pub callee: Value,
+    /// Promise jobs that wait for `run_jobs`.
+    pub jobs: std::collections::VecDeque<crate::builtins::promise::Job>,
     pub steps: u64,
     pub step_limit: u64,
     /// An error that JS cannot catch: step limit exceeded, or a feature that is not implemented.
@@ -167,6 +171,8 @@ impl Vm {
             handlers: Vec::new(),
             native_depth: 0,
             new_target: Value::UNDEFINED,
+            callee: Value::UNDEFINED,
+            jobs: std::collections::VecDeque::new(),
             steps: 0,
             step_limit: 0,
             fatal: None,
@@ -214,7 +220,7 @@ impl Vm {
 
     pub fn is_callable(&self, v: Value) -> bool {
         match v.as_obj() {
-            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. }),
+            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. }),
             None => false,
         }
     }
@@ -232,7 +238,13 @@ impl Vm {
 
     fn make_closure(&mut self, p: Rc<FunctionProto>, upvalues: Rc<[CellId]>, home: Value) -> ObjId {
         let (length, name, is_ctor, class, is_gen) = (p.length, p.name, p.is_ctor, p.is_class_ctor, p.is_generator);
-        let fp = if is_gen { self.realm.generator_function_proto } else { self.realm.function_proto };
+        let fp = if is_gen {
+            self.realm.generator_function_proto
+        } else if p.is_async {
+            self.realm.intrinsics.get("AsyncFunctionPrototype").copied().unwrap_or(self.realm.function_proto)
+        } else {
+            self.realm.function_proto
+        };
         let f = self.heap.alloc_object(
             Value::obj(fp),
             ObjectKind::Closure(Closure { proto: p, upvalues, home, fields: Value::UNDEFINED }),
@@ -315,6 +327,11 @@ impl Vm {
             }
             ObjectKind::Native { func, .. } => {
                 let func = *func;
+                self.call_native(func, this, args, Value::UNDEFINED)
+            }
+            ObjectKind::NativeClosure { func, .. } => {
+                let func = *func;
+                self.callee = f;
                 self.call_native(func, this, args, Value::UNDEFINED)
             }
             ObjectKind::Bound { target, this: bthis, args: bargs } => {
@@ -417,7 +434,7 @@ impl Vm {
 
     // ---- GC ----
 
-    fn maybe_gc(&mut self) {
+    pub(crate) fn maybe_gc(&mut self) {
         if self.native_depth == 0 && self.heap.allocated > self.heap.gc_threshold {
             self.gc();
         }
@@ -464,6 +481,9 @@ impl Vm {
         roots.extend([r.array_iter_next, r.array_values, r.thrower]);
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
         roots.extend(self.templates.values().copied());
+        for j in &self.jobs {
+            j.trace(&mut roots);
+        }
         // Clear the old values above the frame on the stack, so that garbage is not kept alive.
         let len = self.stack.len();
         self.stack[top.min(len)..].fill(Value::UNDEFINED);
@@ -509,6 +529,13 @@ impl Vm {
                 _ => Err(val),
             };
         }
+        let (v, done, raw) = self.gen_resume_raw(gen, mode, val)?;
+        Ok(if raw && !done { v } else { self.iter_result(v, done) })
+    }
+
+    /// Resume a suspended frame. The caller checked the status. Return (value, done, raw).
+    pub(crate) fn gen_resume_raw(&mut self, gen: ObjId, mode: i32, val: Value) -> JsResult<(Value, bool, bool)> {
+        let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
         if self.frames.len() >= MAX_FRAMES {
             return self.range_err("Maximum call stack size exceeded");
         }
@@ -546,12 +573,10 @@ impl Vm {
         let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
         if g.status == GenStatus::Running {
             g.status = GenStatus::Done;
-            let v = r?;
-            return Ok(self.iter_result(v, true));
+            return Ok((r?, true, false));
         }
         let raw = g.yielded_raw;
-        let v = r?;
-        Ok(if raw { v } else { self.iter_result(v, false) })
+        Ok((r?, false, raw))
     }
 
     /// One step of `yield*`. Return (value, result): 0 means yield this result object, 1 means the inner iterator finished, 2 means return.
@@ -1041,7 +1066,7 @@ impl Vm {
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call_native(func, this, &args, Value::UNDEFINED));
                             }
-                            Some((_, ObjectKind::Bound { .. })) => {
+                            Some((_, ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. })) => {
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call(callee, this, &args));
                             }
@@ -1133,16 +1158,27 @@ impl Vm {
 
                     Instr::GenStart => {
                         let func = self.frames[fi].func.unwrap();
-                        let p = tri!(self.get(func, PropKey::Atom(self.names.prototype), Value::obj(func)));
+                        let p = if proto.is_generator { tri!(self.get(func, PropKey::Atom(self.names.prototype), Value::obj(func))) } else { Value::UNDEFINED };
                         let p = if p.is_object() { p } else { Value::obj(self.realm.generator_proto) };
                         let is_entry = self.frames[fi].is_entry;
                         let ret_dst = self.frames[fi].ret_dst;
                         let saved = self.save_frame(pc, None);
                         let g = self.heap.alloc_object(p, ObjectKind::Generator(Box::new(GenState { status: GenStatus::Start, frame: Some(saved), yielded_raw: false })));
-                        if is_entry {
-                            return Ok(Value::obj(g));
+                        let mut result = Value::obj(g);
+                        if proto.is_async {
+                            // An async function: run it to the first `await` now. The caller gets the promise.
+                            match crate::builtins::promise::async_start(self, g) {
+                                Ok(p) => result = p,
+                                Err(e) => match self.handle_throw(e, entry) {
+                                    Ok(()) => continue 'outer,
+                                    Err(v) => return Err(v),
+                                },
+                            }
                         }
-                        self.stack[ret_dst] = Value::obj(g);
+                        if is_entry {
+                            return Ok(result);
+                        }
+                        self.stack[ret_dst] = result;
                         continue 'outer;
                     }
                     Instr::Yield { dst, src, raw } => {
