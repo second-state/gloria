@@ -60,7 +60,7 @@ fn main() -> ExitCode {
     };
 
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(StdClock::new()) };
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()));
     let mut page = Page::new(hosts, Viewport { width, height, device_pixel_ratio: scale });
     load_page(&mut page, &html, &input);
     if full {

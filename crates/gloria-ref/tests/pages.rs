@@ -10,7 +10,7 @@ fn render(name: &str) -> (Page, tiny_skia::Pixmap) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join(name);
     let html = std::fs::read_to_string(&path).expect("the page");
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(StdClock::new()) };
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()));
     let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
     load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
     let pixmap = render_page(&page, &text);

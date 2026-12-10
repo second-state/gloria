@@ -146,6 +146,8 @@ pub struct DocumentData {
     pub current_script: Option<NodeId>,
     /// The nodes that the HTML parser holds while it is paused for a script. They are roots until the parse ends.
     pub parser_nodes: Vec<NodeId>,
+    /// The nodes that Rust code of the page holds during a call into the engine. They are roots.
+    pub pinned: Vec<NodeId>,
 }
 
 enum NodeData {
@@ -221,7 +223,7 @@ impl HostObject for Node {
                 for n in [d.hover, d.active, d.focus, d.current_script].into_iter().flatten() {
                     tracer.mark(n.value());
                 }
-                for n in &d.parser_nodes {
+                for n in d.parser_nodes.iter().chain(&d.pinned) {
                     tracer.mark(n.value());
                 }
             }
@@ -233,7 +235,12 @@ impl HostObject for Node {
     }
 
     fn hooks(&self) -> Option<&'static HostHooks> {
-        None
+        // A form and a document have properties with the names of their controls and elements.
+        match &self.data {
+            NodeData::Element(e) if e.is_html("form") => Some(&crate::js::collections::NAMED_NODE_HOOKS),
+            NodeData::Document(_) => Some(&crate::js::collections::NAMED_NODE_HOOKS),
+            _ => None,
+        }
     }
 }
 
@@ -261,15 +268,19 @@ pub struct DomState {
     version: u64,
     /// The number of nodes that exist.
     live: Rc<Cell<usize>>,
-    /// The prototype of a node that has no interface of its own.
+    /// The prototype of a node when the VM has no bindings.
     node_proto: ObjId,
+    /// The bindings: the prototypes of the interfaces. `None` in a VM that runs no scripts.
+    pub(crate) js: Option<Box<crate::js::Js>>,
+    /// The state of the page that the native functions of the bindings use.
+    pub(crate) page: Option<Box<crate::page::Core>>,
 }
 
 /// Puts the state of the DOM tree and an empty document into a VM. The document is a root of the GC.
 pub fn install(vm: &mut Vm) {
     let live = Rc::new(Cell::new(0));
     let node_proto = vm.realm.object_proto;
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), version: 0, live, node_proto }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), version: 0, live, node_proto, js: None, page: None }));
     let data = DocumentData {
         quirks: QuirksMode::NoQuirks,
         ready_state: ReadyState::Loading,
@@ -278,6 +289,7 @@ pub fn install(vm: &mut Vm) {
         focus: None,
         current_script: None,
         parser_nodes: Vec::new(),
+        pinned: Vec::new(),
     };
     let document = alloc(vm, NodeData::Document(Box::new(data)));
     state_mut(vm).document = document;
@@ -292,17 +304,26 @@ pub fn new_dom() -> Dom {
     vm
 }
 
-fn state(vm: &Vm) -> &DomState {
+pub(crate) fn state(vm: &Vm) -> &DomState {
     vm.host_state::<DomState>().expect("the VM has the state of the DOM tree")
 }
 
-fn state_mut(vm: &mut Vm) -> &mut DomState {
+pub(crate) fn state_mut(vm: &mut Vm) -> &mut DomState {
     vm.host_state_mut::<DomState>().expect("the VM has the state of the DOM tree")
 }
 
 fn alloc(vm: &mut Vm, data: NodeData) -> NodeId {
     let s = state(vm);
-    let (proto, live) = (s.node_proto, s.live.clone());
+    let proto = match (&s.js, &data) {
+        (None, _) => s.node_proto,
+        (Some(js), NodeData::Document(_)) => js.proto("Document"),
+        (Some(js), NodeData::Doctype { .. }) => js.proto("DocumentType"),
+        (Some(js), NodeData::Element(e)) => js.element_proto(&e.name),
+        (Some(js), NodeData::Text(_)) => js.proto("Text"),
+        (Some(js), NodeData::Comment(_)) => js.proto("Comment"),
+        (Some(js), NodeData::Fragment) => js.proto("DocumentFragment"),
+    };
+    let live = s.live.clone();
     let document = if matches!(data, NodeData::Document(_)) { None } else { Some(s.document) };
     live.set(live.get() + 1);
     let node = Node {
@@ -384,11 +405,6 @@ pub trait DomTree {
     /// The number of nodes that exist in the heap: the nodes that the GC did not collect.
     fn live_nodes(&self) -> usize {
         state(self.vm()).live.get()
-    }
-
-    /// Sets the prototype of the nodes that the next calls make.
-    fn set_node_proto(&mut self, proto: ObjId) {
-        state_mut(self.vm_mut()).node_proto = proto;
     }
 
     fn document_data(&self) -> &DocumentData {

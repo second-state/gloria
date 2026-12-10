@@ -1,0 +1,345 @@
+//! The functions of the window that need the page: timers, the console log, dialogs, values of the layout, the URL,
+//! and the scripts that a script puts into the document. The prelude makes the interfaces from these functions.
+
+use super::{arg, core, node_arg, nv, string, this_el, with_core, R};
+use crate::css::sheet::{Device, MediaList};
+use crate::dom::{DomTree, NodeId};
+use crate::geom::Point;
+use crate::net::url::Url;
+use crate::page::{LogLevel, Timer};
+use gloria_js::{JsResult, ObjId, Value, Vm};
+
+/// The function that runs the task of the page (`Core::task`). The page calls it through the engine, so that the
+/// Rust code of the task runs as a native function.
+pub(crate) fn trampoline(vm: &mut Vm) -> Value {
+    Value::obj(vm.make_native("task", 0, run_task, false))
+}
+
+fn run_task(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    match core(vm).and_then(|c| c.task.take()) {
+        Some(task) => task(vm),
+        None => Ok(Value::UNDEFINED),
+    }
+}
+
+/// The steps for a `script` element that a script put into the document. A classic script with text runs now.
+/// A script with a `src` attribute and a module go to the page: they run after the current task.
+pub(crate) fn prepare_script(vm: &mut Vm, node: NodeId) -> JsResult<()> {
+    use super::node::{set_slot, slot, SLOT_STARTED};
+    if slot(vm, node.value(), SLOT_STARTED) == Value::TRUE || !vm.is_connected(node) {
+        return Ok(());
+    }
+    let ty = vm.attr(node, "type").map(|t| t.trim().to_ascii_lowercase());
+    let module = match ty.as_deref() {
+        Some("module") => true,
+        None | Some("") => false,
+        Some(t) if crate::net::mime::is_javascript_mime_type_essence_match(t) => false,
+        Some(_) => return Ok(()),
+    };
+    let has_src = vm.has_attr(node, "src");
+    let text = vm.text_content(node);
+    if !has_src && text.is_empty() {
+        return Ok(());
+    }
+    if has_src || module {
+        vm.document_data_mut().pinned.push(node);
+        if let Some(c) = core(vm) {
+            if !c.dynamic_scripts.contains(&node) {
+                c.dynamic_scripts.push(node);
+            }
+        }
+        return Ok(());
+    }
+    set_slot(vm, node.value(), SLOT_STARTED, Value::TRUE);
+    let old = vm.document_data_mut().current_script.replace(node);
+    let result = vm.eval_source(&text, false);
+    vm.document_data_mut().current_script = old;
+    match result {
+        Ok(_) => Ok(()),
+        Err(e) => super::events::report(vm, e),
+    }
+}
+
+/// `$.setTimer(delay, repeat)`: makes a timer and returns its id. The prelude keeps the callback.
+fn set_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let delay = vm.to_number(arg(args, 0))?;
+    let repeat = vm.to_boolean(arg(args, 1));
+    let mut delay = if delay.is_finite() { delay.max(0.0) } else { 0.0 };
+    let Some(c) = core(vm) else { return Ok(Value::int(0)) };
+    // A timer that a timer made is nested. After five levels, the delay is 4 ms or more (HTML Standard, "timers").
+    let nesting = c.timer_nesting + 1;
+    if nesting > 5 {
+        delay = delay.max(4.0);
+    }
+    let id = c.next_timer_id;
+    c.next_timer_id += 1;
+    let due = c.clock_now() + delay;
+    c.timers.push(Timer { id, due, repeat: repeat.then_some(delay), nesting });
+    Ok(Value::num(id as f64))
+}
+
+fn clear_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let id = vm.to_number(arg(args, 0))?;
+    if let Some(c) = core(vm) {
+        c.timers.retain(|t| t.id as f64 != id);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+fn request_frame(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    if let Some(c) = core(vm) {
+        c.frame_requested = true;
+    }
+    Ok(Value::UNDEFINED)
+}
+
+fn now(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    Ok(Value::num(core(vm).map_or(0.0, |c| c.now())))
+}
+
+/// `$.log(level, text)`: one line of the console log.
+fn log(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let level = match string(vm, arg(args, 0))?.as_str() {
+        "debug" => LogLevel::Debug,
+        "info" => LogLevel::Info,
+        "warn" => LogLevel::Warn,
+        "error" => LogLevel::Error,
+        _ => LogLevel::Log,
+    };
+    let text = string(vm, arg(args, 1))?;
+    if let Some(c) = core(vm) {
+        c.log(level, text);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.dialog(kind, message, default)`: `alert`, `confirm`, or `prompt` of the host.
+fn dialog(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let kind = string(vm, arg(args, 0))?;
+    let message = string(vm, arg(args, 1))?;
+    let default = string(vm, arg(args, 2))?;
+    let dialogs = core(vm).and_then(|c| c.dialogs.as_mut());
+    Ok(match (kind.as_str(), dialogs) {
+        ("alert", Some(d)) => {
+            d.alert(&message);
+            Value::UNDEFINED
+        }
+        ("confirm", Some(d)) => Value::bool(d.confirm(&message)),
+        ("prompt", Some(d)) => match d.prompt(&message, &default) {
+            Some(text) => vm.str(&text),
+            None => Value::NULL,
+        },
+        ("confirm", None) => Value::FALSE,
+        ("prompt", None) => Value::NULL,
+        _ => Value::UNDEFINED,
+    })
+}
+
+fn numbers(vm: &mut Vm, list: &[f32]) -> Value {
+    Value::obj(vm.new_array(list.iter().map(|n| Value::num(*n as f64)).collect()))
+}
+
+/// `$.viewport()`: the width, the height, the device pixel ratio, the scroll offset, and the size of the content.
+/// The function makes the layout current.
+fn viewport(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let v = with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        let s = c.content_size();
+        [c.viewport.width, c.viewport.height, c.viewport.device_pixel_ratio, c.scroll.x, c.scroll.y, s.width, s.height]
+    });
+    Ok(numbers(vm, &v.unwrap_or([0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0])))
+}
+
+/// `$.viewportSize()`: the width, the height, and the device pixel ratio. It does not need the layout.
+fn viewport_size(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let v = core(vm).map_or([0.0, 0.0, 1.0], |c| [c.viewport.width, c.viewport.height, c.viewport.device_pixel_ratio]);
+    Ok(numbers(vm, &v))
+}
+
+fn scroll_to(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let (x, y) = (vm.to_number(arg(args, 0))? as f32, vm.to_number(arg(args, 1))? as f32);
+    with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        c.scroll_to(if x.is_finite() { x } else { 0.0 }, if y.is_finite() { y } else { 0.0 });
+    });
+    Ok(Value::UNDEFINED)
+}
+
+/// The sum of the scroll offsets of the scroll containers around a node.
+fn scrolled(vm: &Vm, n: NodeId) -> Point {
+    let mut sum = Point::default();
+    let mut cur = vm.parent_element(n);
+    while let Some(p) = cur {
+        let s = vm.scroll_offset(p);
+        sum = Point::new(sum.x + s.x, sum.y + s.y);
+        cur = vm.parent_element(p);
+    }
+    sum
+}
+
+/// `$.rect(el)`: the border box of the first box of an element in viewport coordinates, and its offset from the
+/// page: `[x, y, width, height, pageX, pageY]`. An element without a box gives zeros.
+fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let scroll = with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        c.scroll
+    })
+    .unwrap_or_default();
+    let v = match vm.layout_rect(el) {
+        Some(r) => {
+            let s = scrolled(vm, el);
+            let fixed = vm.style(el).is_some_and(|s| s.position == crate::style::Position::Fixed);
+            let (sx, sy) = if fixed { (0.0, 0.0) } else { (scroll.x, scroll.y) };
+            [r.x - s.x - sx, r.y - s.y - sy, r.width, r.height, r.x, r.y]
+        }
+        None => [0.0; 6],
+    };
+    Ok(numbers(vm, &v))
+}
+
+/// `$.scroll(el)` and `$.setScroll(el, x, y)`: the scroll offset of a scroll container.
+fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let s = vm.scroll_offset(el);
+    Ok(numbers(vm, &[s.x, s.y]))
+}
+
+fn set_scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let (x, y) = (vm.to_number(arg(args, 1))? as f32, vm.to_number(arg(args, 2))? as f32);
+    if x.is_finite() && y.is_finite() {
+        vm.set_scroll_offset(el, Point::new(x.max(0.0), y.max(0.0)));
+        if let Some(c) = core(vm) {
+            c.mark_paint();
+        }
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.hitTest(x, y)`: the element at a point of the viewport.
+fn hit_test(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let (x, y) = (vm.to_number(arg(args, 0))? as f32, vm.to_number(arg(args, 1))? as f32);
+    let hit = with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        c.hit_test(vm, x, y)
+    })
+    .flatten();
+    let el = hit.and_then(|n| if vm.is_element(n) { Some(n) } else { vm.parent_element(n) });
+    Ok(nv(el))
+}
+
+/// `$.matchMedia(query)`: true if the media query list matches the viewport.
+fn match_media(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let query = string(vm, arg(args, 0))?;
+    let Some(c) = core(vm) else { return Ok(Value::FALSE) };
+    let device = Device { width: c.viewport.width, height: c.viewport.height, device_pixel_ratio: c.viewport.device_pixel_ratio };
+    Ok(Value::bool(MediaList::parse_str(&query).matches(&device)))
+}
+
+/// `$.url(reference)`: the parts of a URL that is resolved against the base URL of the document, or `null`.
+/// Without an argument, the result is the URL of the document.
+fn url(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let reference = if arg(args, 0).is_undefined() { None } else { Some(string(vm, arg(args, 0))?) };
+    let Some(c) = core(vm) else { return Ok(Value::NULL) };
+    let parsed = match &reference {
+        None => Url::parse(&c.url, None),
+        Some(r) => {
+            let base = Url::parse(&c.base_url, None).ok();
+            Url::parse(r, base.as_ref())
+        }
+    };
+    let Ok(u) = parsed else { return Ok(Value::NULL) };
+    let parts = [u.href(), u.protocol(), u.host(), u.hostname(), u.port(), u.pathname(), u.search(), u.hash(), u.origin().serialize()];
+    let values = parts.iter().map(|p| vm.str(p)).collect();
+    Ok(Value::obj(vm.new_array(values)))
+}
+
+/// `$.documentURL()`: the URL of the document as the page got it.
+fn document_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let url = core(vm).map(|c| c.url.clone()).unwrap_or_default();
+    Ok(vm.str(&url))
+}
+
+/// `$.innerText(node)`: the text of a node as the layout shows it. This version gives the text content without the
+/// text of `script` and `style` elements, and a line break after each block.
+fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let n = node_arg(vm, arg(args, 0))?;
+    with_core(vm, |vm, c| c.update_layout(vm));
+    fn walk(vm: &Vm, n: NodeId, out: &mut String) {
+        use crate::style::Display;
+        for c in vm.children(n) {
+            if let Some(t) = vm.text(c) {
+                let collapse = vm.parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !matches!(s.white_space, crate::style::WhiteSpace::Pre | crate::style::WhiteSpace::PreWrap));
+                if collapse {
+                    let mut last_space = out.is_empty() || out.ends_with(['\n', ' ']);
+                    for ch in t.chars() {
+                        if ch.is_ascii_whitespace() {
+                            if !last_space {
+                                out.push(' ');
+                            }
+                            last_space = true;
+                        } else {
+                            out.push(ch);
+                            last_space = false;
+                        }
+                    }
+                } else {
+                    out.push_str(t);
+                }
+            } else if vm.is_element(c) {
+                if vm.is_html(c, "br") {
+                    out.push('\n');
+                    continue;
+                }
+                let display = vm.style(c).map(|s| s.display);
+                if matches!(display, None | Some(Display::None)) {
+                    continue;
+                }
+                let block = !matches!(display, Some(Display::Inline | Display::InlineBlock));
+                if block && !out.is_empty() && !out.ends_with('\n') {
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                    out.push('\n');
+                }
+                walk(vm, c, out);
+                if block && !out.ends_with('\n') {
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(vm, n, &mut out);
+    let text = out.trim_end_matches(['\n', ' ']).to_string();
+    Ok(vm.str(&text))
+}
+
+pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[
+        ("setTimer", 2, set_timer),
+        ("clearTimer", 1, clear_timer),
+        ("requestFrame", 0, request_frame),
+        ("now", 0, now),
+        ("log", 2, log),
+        ("dialog", 3, dialog),
+        ("viewport", 0, viewport),
+        ("viewportSize", 0, viewport_size),
+        ("scrollTo", 2, scroll_to),
+        ("rect", 1, rect),
+        ("scroll", 1, scroll),
+        ("setScroll", 3, set_scroll),
+        ("hitTest", 2, hit_test),
+        ("matchMedia", 1, match_media),
+        ("url", 1, url),
+        ("documentURL", 0, document_url),
+        ("innerText", 1, inner_text),
+    ];
+    for (name, length, func) in list {
+        vm.method(internal, name, *length, *func);
+    }
+}

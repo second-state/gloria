@@ -9,7 +9,7 @@ use gloria::page::{Hosts, InputEvent, Page, PointerButton, Viewport};
 use std::path::PathBuf;
 
 fn page(html: &str) -> Page {
-    let hosts = Hosts { text: Box::new(FixedText::new()), network: Box::new(NoNetwork::new()), clock: Box::new(StdClock::new()) };
+    let hosts = Hosts::new(Box::new(FixedText::new()), Box::new(NoNetwork::new()), Box::new(StdClock::new()));
     let mut page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
     page.load_html(html, "about:blank");
     page.pump();

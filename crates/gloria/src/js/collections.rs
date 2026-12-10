@@ -1,0 +1,865 @@
+//! The objects with properties that the host calculates: `NodeList`, `HTMLCollection`, `DOMTokenList`, `NamedNodeMap`,
+//! `DOMStringMap`, and `CSSStyleDeclaration`. One host type has all of them: `Collection`.
+//!
+//! A live collection reads the tree at each access. It keeps no list.
+
+use super::node::{remove_attribute, set_attribute};
+use super::{arg, define, js, js_mut, nv, opt_str, string, this_el, with_core, R};
+use crate::css::properties::{canonical_name, parse_property_text, shorthand, Prop as CssProp};
+use crate::dom::{DomTree, NodeId, NodeKind};
+use crate::style::{ComputedStyle, LineHeight, Size};
+use gloria_js::heap::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
+use gloria_js::{HostHooks, HostObject, JsResult, ObjId, Prop, PropKey, Tracer, Value, Vm};
+use std::collections::HashMap;
+
+pub(crate) enum Kind {
+    /// `childNodes`: a live `NodeList`.
+    ChildNodes,
+    /// `children`.
+    Children,
+    /// `getElementsByTagName`.
+    Tag(String),
+    /// `getElementsByClassName`.
+    Class(Vec<String>),
+    /// `getElementsByName`: a live `NodeList`.
+    Name(String),
+    /// `querySelectorAll`: a `NodeList` that does not change.
+    Static(Vec<Value>),
+    /// `document.forms` and the other lists by element name. With `true`, an element needs an `href` attribute.
+    Tags(&'static [&'static str], bool),
+    /// `form.elements`.
+    FormElements,
+    /// `select.options`.
+    Options,
+    /// `classList`: the tokens of an attribute.
+    Tokens(&'static str),
+    /// `attributes`.
+    Attrs,
+    /// `dataset`.
+    Dataset,
+    /// `element.style`.
+    Style,
+    /// The result of `getComputedStyle`.
+    Computed,
+}
+
+pub(crate) struct Collection {
+    root: Value,
+    kind: Kind,
+}
+
+impl HostObject for Collection {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.mark(self.root);
+        if let Kind::Static(list) = &self.kind {
+            for v in list {
+                tracer.mark(*v);
+            }
+        }
+    }
+    fn hooks(&self) -> Option<&'static HostHooks> {
+        Some(&HOOKS)
+    }
+}
+
+static HOOKS: HostHooks = HostHooks { get_own: Some(get_own), set: Some(set), delete: Some(delete), own_keys: Some(own_keys) };
+
+/// One attribute of an element: the object of `attributes[0]` and of `getAttributeNode`.
+pub(crate) struct AttrRef {
+    element: Value,
+    name: String,
+}
+
+impl HostObject for AttrRef {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.mark(self.element);
+    }
+}
+
+pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
+    let name = match kind {
+        Kind::ChildNodes | Kind::Name(_) | Kind::Static(_) => "NodeList",
+        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options => "HTMLCollection",
+        Kind::Tokens(_) => "DOMTokenList",
+        Kind::Attrs => "NamedNodeMap",
+        Kind::Dataset => "DOMStringMap",
+        Kind::Style | Kind::Computed => "CSSStyleDeclaration",
+    };
+    let proto = js(vm).proto(name);
+    Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind })))
+}
+
+/// The collection of a node that is the same object at each read (`childNodes`, `classList`, `style`).
+pub(crate) fn cached(vm: &mut Vm, root: Value, slot: usize, kind: Kind) -> Value {
+    let old = super::node::slot(vm, root, slot);
+    if old.is_object() {
+        return old;
+    }
+    let c = new(vm, root, kind);
+    super::node::set_slot(vm, root, slot, c);
+    c
+}
+
+fn data(vm: &Vm, o: ObjId) -> Option<&Collection> {
+    vm.host_data::<Collection>(Value::obj(o))
+}
+
+fn root_node(vm: &Vm, c: &Collection) -> Option<NodeId> {
+    NodeId::from_value(vm, c.root)
+}
+
+const LISTED: &[&str] = &["button", "fieldset", "input", "object", "output", "select", "textarea"];
+
+/// The nodes of a collection of nodes.
+fn nodes(vm: &Vm, o: ObjId) -> Vec<Value> {
+    let Some(c) = data(vm, o) else { return Vec::new() };
+    if let Kind::Static(list) = &c.kind {
+        return list.clone();
+    }
+    let Some(root) = root_node(vm, c) else { return Vec::new() };
+    let all = |f: &dyn Fn(NodeId) -> bool| -> Vec<Value> {
+        vm.descendants(root).into_iter().filter(|n| vm.is_element(*n) && f(*n)).map(NodeId::value).collect()
+    };
+    match &c.kind {
+        Kind::ChildNodes => vm.children(root).map(NodeId::value).collect(),
+        Kind::Children => vm.children(root).filter(|n| vm.is_element(*n)).map(NodeId::value).collect(),
+        Kind::Tag(name) => {
+            let lower = name.to_ascii_lowercase();
+            all(&|n| name == "*" || vm.local_name(n).is_some_and(|l| **l == *lower || **l == **name))
+        }
+        Kind::Class(names) => {
+            all(&|n| !names.is_empty() && names.iter().all(|c| vm.element(n).is_some_and(|e| e.classes().iter().any(|x| x == c))))
+        }
+        Kind::Name(name) => all(&|n| vm.attr(n, "name") == Some(name.as_str())),
+        Kind::Tags(tags, href) => all(&|n| tags.iter().any(|t| vm.is_html(n, t)) && (!href || vm.has_attr(n, "href"))),
+        Kind::FormElements => {
+            // The controls of the form can be outside of the form element (the `form` attribute).
+            let top = vm.root_of(root);
+            vm.descendants(top)
+                .into_iter()
+                .filter(|n| {
+                    LISTED.iter().any(|t| vm.is_html(*n, t))
+                        && vm.form_owner(*n) == Some(root)
+                        && !(vm.is_html(*n, "input") && vm.attr(*n, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")))
+                })
+                .map(NodeId::value)
+                .collect()
+        }
+        Kind::Options => all(&|n| vm.is_html(n, "option")),
+        _ => Vec::new(),
+    }
+}
+
+fn tokens(vm: &Vm, c: &Collection) -> Vec<String> {
+    let Kind::Tokens(attr) = c.kind else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    if let Some(text) = root_node(vm, c).and_then(|n| vm.attr(n, attr)) {
+        for t in text.split_ascii_whitespace() {
+            if !out.iter().any(|o| o == t) {
+                out.push(t.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn attr_names(vm: &Vm, c: &Collection) -> Vec<String> {
+    root_node(vm, c).and_then(|n| vm.element(n)).map(|e| e.attrs.iter().map(|a| a.name.local.to_string()).collect()).unwrap_or_default()
+}
+
+fn attr_object(vm: &mut Vm, element: Value, name: &str) -> Value {
+    let proto = js(vm).proto("Attr");
+    Value::obj(vm.new_host_object(proto, Box::new(AttrRef { element, name: name.to_string() })))
+}
+
+/// `dataset.fooBar` is the attribute `data-foo-bar`.
+fn dataset_attr(name: &str) -> String {
+    let mut out = String::from("data-");
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn dataset_name(attr: &str) -> Option<String> {
+    let rest = attr.strip_prefix("data-")?;
+    let mut out = String::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek() {
+            Some(n) if c == '-' && n.is_ascii_lowercase() => {
+                out.push(n.to_ascii_uppercase());
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+// ---- The declarations of a `style` attribute ----
+
+type Decl = (String, String, bool);
+
+fn parse_decls(text: &str) -> Vec<Decl> {
+    let mut out: Vec<Decl> = Vec::new();
+    let mut depth = 0;
+    let mut quote = None;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (i, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth -= 1,
+            (None, ';') if depth <= 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    for part in parts {
+        let Some((name, value)) = part.split_once(':') else { continue };
+        let name = name.trim();
+        let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
+        let mut value = value.trim();
+        let mut important = false;
+        if let Some(v) = value.strip_suffix("!important").or_else(|| value.strip_suffix("! important")) {
+            value = v.trim_end();
+            important = true;
+        }
+        if name.is_empty() || value.is_empty() || !valid_value(&name, value) {
+            continue;
+        }
+        out.retain(|d| d.0 != name);
+        out.push((name, value.to_string(), important));
+    }
+    out
+}
+
+fn valid_value(name: &str, value: &str) -> bool {
+    name.starts_with("--") || value.contains("var(") || parse_property_text(name, value, &mut Vec::new()).is_ok()
+}
+
+fn serialize_decls(decls: &[Decl]) -> String {
+    let mut out = String::new();
+    for (name, value, important) in decls {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(value);
+        if *important {
+            out.push_str(" !important");
+        }
+        out.push(';');
+    }
+    out
+}
+
+/// The CSS name of a property of a style object: `backgroundColor` and `background-color` are `background-color`.
+/// `None` means that the name is not a property that the style system knows.
+fn css_name(name: &str) -> Option<String> {
+    if name.starts_with("--") {
+        return Some(name.to_string());
+    }
+    let mut out = String::new();
+    if name == "cssFloat" {
+        out.push_str("float");
+    } else {
+        for c in name.chars() {
+            if c.is_ascii_uppercase() {
+                out.push('-');
+                out.push(c.to_ascii_lowercase());
+            } else {
+                out.push(c);
+            }
+        }
+    }
+    let canonical = canonical_name(&out);
+    (CssProp::from_name(canonical).is_some() || shorthand(canonical).is_some()).then_some(out)
+}
+
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+fn decl_value(decls: &[Decl], name: &str) -> String {
+    if let Some(d) = decls.iter().find(|d| d.0 == name) {
+        return d.1.clone();
+    }
+    // A side of `margin` or `padding` that the shorthand set.
+    for short in ["margin", "padding"] {
+        let Some(side) = name.strip_prefix(short).and_then(|s| s.strip_prefix('-')) else { continue };
+        let (Some(i), Some(d)) = (SIDES.iter().position(|s| *s == side), decls.iter().find(|d| d.0 == short)) else { continue };
+        let v: Vec<&str> = d.1.split_ascii_whitespace().collect();
+        let pick = match (v.len(), i) {
+            (1, _) => 0,
+            (2, i) => i % 2,
+            (3, 3) => 1,
+            (3, i) => i,
+            (4, i) => i,
+            _ => continue,
+        };
+        return v[pick].to_string();
+    }
+    String::new()
+}
+
+fn inline_decls(vm: &Vm, el: NodeId) -> Vec<Decl> {
+    parse_decls(vm.attr(el, "style").unwrap_or(""))
+}
+
+fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
+    let mut decls = inline_decls(vm, el);
+    let value = value.trim();
+    if value.is_empty() {
+        decls.retain(|d| d.0 != name);
+    } else if valid_value(name, value) {
+        match decls.iter_mut().find(|d| d.0 == name) {
+            Some(d) => *d = (name.to_string(), value.to_string(), important),
+            None => decls.push((name.to_string(), value.to_string(), important)),
+        }
+    } else {
+        return Ok(());
+    }
+    set_attribute(vm, el, "style", &serialize_decls(&decls))
+}
+
+// ---- Computed values as text ----
+
+fn kebab(debug: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in debug.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+fn px(v: f32) -> String {
+    let r = (v * 1000.0).round() / 1000.0;
+    format!("{r}px")
+}
+
+fn color(c: crate::geom::Color) -> String {
+    if c.a == 255 {
+        format!("rgb({}, {}, {})", c.r, c.g, c.b)
+    } else {
+        format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, (c.a as f32 / 255.0 * 1000.0).round() / 1000.0)
+    }
+}
+
+fn size(s: Size) -> String {
+    match s {
+        Size::Lp(lp) if lp.percent == 0.0 => px(lp.px),
+        Size::Lp(lp) if lp.px == 0.0 => format!("{}%", lp.percent * 100.0),
+        Size::Lp(lp) => format!("calc({}% + {})", lp.percent * 100.0, px(lp.px)),
+        Size::Auto => "auto".to_string(),
+        other => kebab(&format!("{other:?}")),
+    }
+}
+
+/// The computed value of a property as text. The used value is given for `width` and `height` when the element has a box.
+fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<String> {
+    let kw = |v: &dyn std::fmt::Debug| Some(kebab(&format!("{v:?}")));
+    let border = |style: crate::style::BorderStyle, width: f32| {
+        if matches!(style, crate::style::BorderStyle::None | crate::style::BorderStyle::Hidden) {
+            0.0
+        } else {
+            width
+        }
+    };
+    let rect = vm.layout_rect(el);
+    let pad = |lp: crate::css::values::LP| lp.px;
+    Some(match name {
+        "display" => return kw(&s.display),
+        "position" => return kw(&s.position),
+        "float" => return kw(&s.float),
+        "clear" => return kw(&s.clear),
+        "box-sizing" => return kw(&s.box_sizing),
+        "visibility" => return kw(&s.visibility),
+        "overflow-x" => return kw(&s.overflow_x),
+        "overflow-y" | "overflow" => return kw(&s.overflow_y),
+        "text-align" => return kw(&s.text_align),
+        "text-transform" => return kw(&s.text_transform),
+        "white-space" => return kw(&s.white_space),
+        "cursor" => return kw(&s.cursor),
+        "pointer-events" => return kw(&s.pointer_events),
+        "font-style" => return kw(&s.font_style),
+        "flex-direction" => return kw(&s.flex_direction),
+        "flex-wrap" => return kw(&s.flex_wrap),
+        "justify-content" => return kw(&s.justify_content),
+        "align-items" => return kw(&s.align_items),
+        "border-collapse" => return kw(&s.border_collapse),
+        "table-layout" => return kw(&s.table_layout),
+        "list-style-type" => return kw(&s.list_style_type),
+        "border-top-style" => return kw(&s.border_top_style),
+        "border-right-style" => return kw(&s.border_right_style),
+        "border-bottom-style" => return kw(&s.border_bottom_style),
+        "border-left-style" => return kw(&s.border_left_style),
+        "color" => color(s.color),
+        "background-color" => color(s.background_color.resolve(s.color)),
+        "border-top-color" => color(s.border_top_color.resolve(s.color)),
+        "border-right-color" => color(s.border_right_color.resolve(s.color)),
+        "border-bottom-color" => color(s.border_bottom_color.resolve(s.color)),
+        "border-left-color" => color(s.border_left_color.resolve(s.color)),
+        "font-size" => px(s.font_size),
+        "font-weight" => s.font_weight.to_string(),
+        "font-family" => s.font_family.join(", "),
+        "line-height" => match s.line_height {
+            LineHeight::Normal => "normal".to_string(),
+            LineHeight::Number(n) => px(n * s.font_size),
+            LineHeight::Px(p) => px(p),
+        },
+        "opacity" => s.opacity.to_string(),
+        "z-index" => s.z_index.map_or("auto".to_string(), |z| z.to_string()),
+        "flex-grow" => s.flex_grow.to_string(),
+        "flex-shrink" => s.flex_shrink.to_string(),
+        "order" => s.order.to_string(),
+        "letter-spacing" => px(s.letter_spacing),
+        "word-spacing" => px(s.word_spacing),
+        "width" | "height" => {
+            let (own, extra) = if name == "width" {
+                (s.width, pad(s.padding_left) + pad(s.padding_right) + border(s.border_left_style, s.border_left_width) + border(s.border_right_style, s.border_right_width))
+            } else {
+                (s.height, pad(s.padding_top) + pad(s.padding_bottom) + border(s.border_top_style, s.border_top_width) + border(s.border_bottom_style, s.border_bottom_width))
+            };
+            match rect {
+                Some(r) if s.display != crate::style::Display::Inline => {
+                    let outer = if name == "width" { r.width } else { r.height };
+                    px(if s.box_sizing == crate::style::BoxSizing::BorderBox { outer } else { (outer - extra).max(0.0) })
+                }
+                _ => size(own),
+            }
+        }
+        "min-width" => size(s.min_width),
+        "min-height" => size(s.min_height),
+        "max-width" => size(s.max_width).replace("auto", "none"),
+        "max-height" => size(s.max_height).replace("auto", "none"),
+        "top" => size(s.top),
+        "right" => size(s.right),
+        "bottom" => size(s.bottom),
+        "left" => size(s.left),
+        "margin-top" => size(s.margin_top),
+        "margin-right" => size(s.margin_right),
+        "margin-bottom" => size(s.margin_bottom),
+        "margin-left" => size(s.margin_left),
+        "padding-top" => size(Size::Lp(s.padding_top)),
+        "padding-right" => size(Size::Lp(s.padding_right)),
+        "padding-bottom" => size(Size::Lp(s.padding_bottom)),
+        "padding-left" => size(Size::Lp(s.padding_left)),
+        "border-top-width" => px(border(s.border_top_style, s.border_top_width)),
+        "border-right-width" => px(border(s.border_right_style, s.border_right_width)),
+        "border-bottom-width" => px(border(s.border_bottom_style, s.border_bottom_width)),
+        "border-left-width" => px(border(s.border_left_style, s.border_left_width)),
+        _ if name.starts_with("--") => s.custom.get(name)?.clone(),
+        _ => return None,
+    })
+}
+
+fn computed_value(vm: &mut Vm, el: NodeId, name: &str) -> String {
+    // The style must be current.
+    with_core(vm, |vm, core| core.update_layout(vm));
+    let Some(style) = vm.style(el).cloned() else { return String::new() };
+    computed_text(vm, el, &style, name).unwrap_or_default()
+}
+
+// ---- The hooks ----
+
+fn key_name(vm: &Vm, key: PropKey) -> Option<String> {
+    match key {
+        PropKey::Atom(a) => Some(vm.heap.atom_to_rust(a)),
+        _ => None,
+    }
+}
+
+fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
+    let c = data(vm, o)?;
+    let read_only = |value: Value| Some(Prop::Data { value, flags: ENUMERABLE | CONFIGURABLE });
+    let writable = |value: Value| Some(Prop::Data { value, flags: WEC });
+    match (&c.kind, key) {
+        (Kind::Tokens(_), PropKey::Index(i)) => {
+            let t = tokens(vm, c).into_iter().nth(i as usize)?;
+            read_only(vm.str(&t))
+        }
+        (Kind::Attrs, _) => {
+            let names = attr_names(vm, c);
+            let name = match key {
+                PropKey::Index(i) => names.into_iter().nth(i as usize)?,
+                _ => key_name(vm, key).filter(|n| names.contains(n))?,
+            };
+            let root = c.root;
+            let a = attr_object(vm, root, &name);
+            Some(Prop::Data { value: a, flags: if matches!(key, PropKey::Index(_)) { ENUMERABLE | CONFIGURABLE } else { CONFIGURABLE } })
+        }
+        (Kind::Dataset, _) => {
+            let root = root_node(vm, c)?;
+            let name = match key {
+                PropKey::Index(_) => vm.key_display(key),
+                _ => key_name(vm, key)?,
+            };
+            let attr = dataset_attr(&name);
+            let v = vm.attr(root, &attr)?.to_string();
+            writable(vm.str(&v))
+        }
+        (Kind::Style, PropKey::Atom(_)) => {
+            let name = css_name(&key_name(vm, key)?)?;
+            let v = decl_value(&inline_decls(vm, root_node(vm, c)?), &name);
+            writable(vm.str(&v))
+        }
+        (Kind::Computed, PropKey::Atom(_)) => {
+            let name = css_name(&key_name(vm, key)?)?;
+            let el = root_node(vm, c)?;
+            let v = computed_value(vm, el, &name);
+            read_only(vm.str(&v))
+        }
+        (Kind::Style | Kind::Computed, _) => None,
+        (_, PropKey::Index(i)) => read_only(*nodes(vm, o).get(i as usize)?),
+        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options, PropKey::Atom(_)) => {
+            let name = key_name(vm, key)?;
+            let found = named(vm, &nodes(vm, o), &name)?;
+            Some(Prop::Data { value: found, flags: CONFIGURABLE })
+        }
+        _ => None,
+    }
+}
+
+/// The first element of a list that has this id or this name.
+fn named(vm: &Vm, list: &[Value], name: &str) -> Option<Value> {
+    if name.is_empty() {
+        return None;
+    }
+    list.iter().copied().find(|v| {
+        NodeId::from_value(vm, *v).is_some_and(|n| vm.attr(n, "id") == Some(name) || vm.attr(n, "name") == Some(name))
+    })
+}
+
+fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value) -> JsResult<Option<bool>> {
+    let Some(c) = data(vm, o) else { return Ok(None) };
+    let root = root_node(vm, c);
+    match (&c.kind, key) {
+        (Kind::Dataset, _) => {
+            let Some(el) = root else { return Ok(None) };
+            let attr = dataset_attr(&vm.key_display(key));
+            let v = string(vm, value)?;
+            set_attribute(vm, el, &attr, &v)?;
+            Ok(Some(true))
+        }
+        (Kind::Style, PropKey::Atom(_)) => {
+            let (Some(el), Some(name)) = (root, key_name(vm, key).and_then(|n| css_name(&n))) else { return Ok(None) };
+            let v = if value.is_null() { String::new() } else { string(vm, value)? };
+            set_decl(vm, el, &name, &v, false)?;
+            Ok(Some(true))
+        }
+        (Kind::Computed, PropKey::Atom(_)) => Ok(key_name(vm, key).and_then(|n| css_name(&n)).map(|_| false)),
+        (Kind::Style | Kind::Computed, _) => Ok(None),
+        (_, PropKey::Index(_)) => Ok(Some(false)),
+        _ => Ok(None),
+    }
+}
+
+fn delete(vm: &mut Vm, o: ObjId, key: PropKey) -> JsResult<Option<bool>> {
+    let Some(c) = data(vm, o) else { return Ok(None) };
+    if let (Kind::Dataset, Some(el)) = (&c.kind, root_node(vm, c)) {
+        let attr = dataset_attr(&vm.key_display(key));
+        remove_attribute(vm, el, &attr)?;
+        return Ok(Some(true));
+    }
+    Ok(None)
+}
+
+fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
+    let Some(c) = data(vm, o) else { return Vec::new() };
+    let count = match &c.kind {
+        Kind::Tokens(_) => tokens(vm, c).len(),
+        Kind::Attrs => attr_names(vm, c).len(),
+        Kind::Dataset => {
+            let names: Vec<String> = attr_names(vm, c).iter().filter_map(|a| dataset_name(a)).collect();
+            return names.iter().map(|n| vm.key(n)).collect();
+        }
+        Kind::Style | Kind::Computed => 0,
+        _ => nodes(vm, o).len(),
+    };
+    (0..count as u32).map(PropKey::Index).collect()
+}
+
+// ---- The named properties of a form and of a document ----
+
+pub(crate) static NAMED_NODE_HOOKS: HostHooks = HostHooks { get_own: Some(node_get_own), ..HostHooks::NONE };
+
+fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
+    let name = key_name(vm, key)?;
+    let n = NodeId(o.0);
+    let found = if vm.kind(n) == NodeKind::Document {
+        // The names of the document change only with the tree. Most reads of a property find no name.
+        let version = vm.version();
+        if js(vm).names.0 != version {
+            let mut names = Vec::new();
+            for d in vm.descendants(n) {
+                if ["form", "img", "embed", "iframe", "object"].iter().any(|t| vm.is_html(d, t)) {
+                    if let Some(v) = vm.attr(d, "name").filter(|v| !v.is_empty()) {
+                        names.push(v.to_string());
+                    }
+                }
+            }
+            js_mut(vm).names = (version, names);
+        }
+        if !js(vm).names.1.contains(&name) {
+            return None;
+        }
+        vm.descendants(n)
+            .into_iter()
+            .find(|d| ["form", "img", "embed", "iframe", "object"].iter().any(|t| vm.is_html(*d, t)) && vm.attr(*d, "name") == Some(name.as_str()))?
+    } else {
+        let top = vm.root_of(n);
+        vm.descendants(top).into_iter().find(|d| {
+            LISTED.iter().any(|t| vm.is_html(*d, t))
+                && (vm.attr(*d, "name") == Some(name.as_str()) || vm.attr(*d, "id") == Some(name.as_str()))
+                && vm.form_owner(*d) == Some(n)
+        })?
+    };
+    Some(Prop::Data { value: found.value(), flags: CONFIGURABLE })
+}
+
+// ---- The native functions ----
+
+fn this_collection(vm: &mut Vm, this: Value) -> JsResult<ObjId> {
+    vm.check_host_this::<Collection>(this)
+}
+
+fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let o = this_collection(vm, this)?;
+    let c = data(vm, o).expect("a collection");
+    let n = match &c.kind {
+        Kind::Tokens(_) => tokens(vm, c).len(),
+        Kind::Attrs => attr_names(vm, c).len(),
+        Kind::Style => root_node(vm, c).map_or(0, |el| inline_decls(vm, el).len()),
+        Kind::Dataset | Kind::Computed => 0,
+        _ => nodes(vm, o).len(),
+    };
+    Ok(Value::int(n as i32))
+}
+
+fn item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let o = this_collection(vm, this)?;
+    let i = vm.to_number(arg(args, 0))?;
+    if !(0.0..4294967295.0).contains(&i) {
+        return Ok(Value::NULL);
+    }
+    if let Kind::Style = data(vm, o).expect("a collection").kind {
+        let el = root_node(vm, data(vm, o).expect("a collection"));
+        let name = el.and_then(|el| inline_decls(vm, el).into_iter().nth(i as usize)).map(|d| d.0).unwrap_or_default();
+        return Ok(vm.str(&name));
+    }
+    Ok(match get_own(vm, o, PropKey::Index(i as u32)) {
+        Some(Prop::Data { value, .. }) => value,
+        _ => Value::NULL,
+    })
+}
+
+fn named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let o = this_collection(vm, this)?;
+    let name = string(vm, arg(args, 0))?;
+    if let Kind::Attrs = data(vm, o).expect("a collection").kind {
+        let c = data(vm, o).expect("a collection");
+        let root = c.root;
+        return Ok(if attr_names(vm, c).contains(&name) { attr_object(vm, root, &name) } else { Value::NULL });
+    }
+    Ok(named(vm, &nodes(vm, o), &name).unwrap_or(Value::NULL))
+}
+
+/// `$.owner(collection, kind)`: the element of a token list, of a style object, or of a list of options.
+/// The prelude uses it as the brand check of its functions.
+fn internal_owner(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let o = this_collection(vm, arg(args, 0))?;
+    let want = string(vm, arg(args, 1))?;
+    let c = data(vm, o).expect("a collection");
+    // `tokensAttr` gives the name of the attribute of a token list.
+    if let (Kind::Tokens(attr), "tokensAttr") = (&c.kind, want.as_str()) {
+        let attr = *attr;
+        return Ok(vm.str(attr));
+    }
+    let ok = matches!(
+        (&c.kind, want.as_str()),
+        (Kind::Tokens(_), "tokens") | (Kind::Style, "style") | (Kind::Computed, "computed") | (Kind::Options, "options") | (Kind::Attrs, "attrs")
+    ) || want == "list";
+    if !ok {
+        return vm.type_err("Illegal invocation");
+    }
+    Ok(c.root)
+}
+
+/// `$.collection(root, kind)`: `formElements`, `options`, `computed`, `tokens:<attribute>`.
+fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    this_el(vm, arg(args, 0))?;
+    let kind = match string(vm, arg(args, 1))?.as_str() {
+        "formElements" => Kind::FormElements,
+        "options" => Kind::Options,
+        "computed" => Kind::Computed,
+        "rel" => Kind::Tokens("rel"),
+        _ => return vm.type_err("The collection kind is not known"),
+    };
+    Ok(new(vm, arg(args, 0), kind))
+}
+
+fn this_style(vm: &mut Vm, this: Value) -> JsResult<(NodeId, bool)> {
+    let o = this_collection(vm, this)?;
+    let c = data(vm, o).expect("a collection");
+    match (&c.kind, root_node(vm, c)) {
+        (Kind::Style, Some(el)) => Ok((el, false)),
+        (Kind::Computed, Some(el)) => Ok((el, true)),
+        _ => vm.type_err("Illegal invocation"),
+    }
+}
+
+fn css_text(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let (el, computed) = this_style(vm, this)?;
+    let text = if computed { String::new() } else { serialize_decls(&inline_decls(vm, el)) };
+    Ok(vm.str(&text))
+}
+
+fn set_css_text(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let (el, computed) = this_style(vm, this)?;
+    if computed {
+        return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
+    }
+    let text = string(vm, arg(args, 0))?;
+    set_attribute(vm, el, "style", &serialize_decls(&parse_decls(&text)))?;
+    Ok(Value::UNDEFINED)
+}
+
+fn get_property_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let (el, computed) = this_style(vm, this)?;
+    let name = string(vm, arg(args, 0))?;
+    let name = if name.starts_with("--") { name } else { name.to_ascii_lowercase() };
+    let v = if computed { computed_value(vm, el, &name) } else { decl_value(&inline_decls(vm, el), &name) };
+    Ok(vm.str(&v))
+}
+
+fn get_property_priority(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let (el, computed) = this_style(vm, this)?;
+    let name = string(vm, arg(args, 0))?;
+    let important = !computed && inline_decls(vm, el).iter().any(|d| d.0 == name && d.2);
+    Ok(vm.str(if important { "important" } else { "" }))
+}
+
+fn set_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let (el, computed) = this_style(vm, this)?;
+    if computed {
+        return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
+    }
+    let name = string(vm, arg(args, 0))?;
+    let name = if name.starts_with("--") { name } else { name.to_ascii_lowercase() };
+    let value = if arg(args, 1).is_null() { String::new() } else { string(vm, arg(args, 1))? };
+    let priority = if arg(args, 2).is_nullish() { String::new() } else { string(vm, arg(args, 2))? };
+    if name.starts_with("--") || css_name(&name).is_some() {
+        set_decl(vm, el, &name, &value, priority.eq_ignore_ascii_case("important"))?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
+fn remove_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let (el, computed) = this_style(vm, this)?;
+    if computed {
+        return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
+    }
+    let name = string(vm, arg(args, 0))?;
+    let old = decl_value(&inline_decls(vm, el), &name);
+    set_decl(vm, el, &name, "", false)?;
+    Ok(vm.str(&old))
+}
+
+fn this_attr(vm: &mut Vm, this: Value) -> JsResult<(Value, String)> {
+    vm.check_host_this::<AttrRef>(this)?;
+    let a = vm.host_data::<AttrRef>(this).expect("an attribute");
+    Ok((a.element, a.name.clone()))
+}
+
+fn attr_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let (_, name) = this_attr(vm, this)?;
+    Ok(vm.str(&name))
+}
+
+fn attr_value(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let (el, name) = this_attr(vm, this)?;
+    let v = NodeId::from_value(vm, el).and_then(|el| vm.attr(el, &name)).unwrap_or("").to_string();
+    Ok(vm.str(&v))
+}
+
+fn set_attr_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let (el, name) = this_attr(vm, this)?;
+    let v = string(vm, arg(args, 0))?;
+    if let Some(el) = NodeId::from_value(vm, el) {
+        set_attribute(vm, el, &name, &v)?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
+fn attr_owner(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    let (el, name) = this_attr(vm, this)?;
+    let has = NodeId::from_value(vm, el).is_some_and(|e| vm.has_attr(e, &name));
+    Ok(if has { el } else { nv(None) })
+}
+
+fn attr_specified(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    this_attr(vm, this)?;
+    Ok(Value::TRUE)
+}
+
+fn attr_null(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    this_attr(vm, this)?;
+    Ok(opt_str(vm, None))
+}
+
+pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
+    for name in ["NodeList", "HTMLCollection", "DOMTokenList", "NamedNodeMap"] {
+        define(vm, protos[name], &[("item", 1, item)], &[("length", length, None)]);
+    }
+    define(vm, protos["HTMLCollection"], &[("namedItem", 1, named_item)], &[]);
+    define(vm, protos["NamedNodeMap"], &[("getNamedItem", 1, named_item)], &[]);
+    define(
+        vm,
+        protos["CSSStyleDeclaration"],
+        &[
+            ("item", 1, item),
+            ("getPropertyValue", 1, get_property_value),
+            ("getPropertyPriority", 1, get_property_priority),
+            ("setProperty", 2, set_property),
+            ("removeProperty", 1, remove_property),
+        ],
+        &[("length", length, None), ("cssText", css_text, Some(set_css_text))],
+    );
+    define(
+        vm,
+        protos["Attr"],
+        &[],
+        &[
+            ("name", attr_name, None),
+            ("localName", attr_name, None),
+            ("nodeName", attr_name, None),
+            ("value", attr_value, Some(set_attr_value)),
+            ("nodeValue", attr_value, Some(set_attr_value)),
+            ("ownerElement", attr_owner, None),
+            ("specified", attr_specified, None),
+            ("namespaceURI", attr_null, None),
+            ("prefix", attr_null, None),
+        ],
+    );
+    let _ = WRITABLE;
+}
+
+pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
+    vm.method(internal, "owner", 2, internal_owner);
+    vm.method(internal, "collection", 2, internal_collection);
+}

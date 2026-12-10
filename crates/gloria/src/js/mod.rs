@@ -1,0 +1,366 @@
+//! The bindings: the interfaces of the DOM Standard and of the HTML Standard that scripts see.
+//!
+//! A node is its JavaScript object (docs/browser-design.md, section 3). Thus a binding is a native function on a
+//! prototype object that reads the host data of `this`. The functions that are one step of the DOM tree are in Rust.
+//! The functions that are a composition of such steps are JavaScript source (`prelude.js`) that the page evaluates
+//! one time for each document, before the first script of the document.
+
+pub(crate) mod collections;
+pub(crate) mod events;
+pub(crate) mod node;
+pub(crate) mod window;
+
+use crate::dom::{self, DomTree, NodeId, Target};
+use crate::page::Core;
+use gloria_js::heap::{CONFIGURABLE, ENUMERABLE, WEC};
+use gloria_js::{JsResult, NativeFn, ObjId, ObjectKind, PropKey, Value, Vm};
+use html5ever::QualName;
+use std::collections::HashMap;
+
+pub(crate) type R = JsResult<Value>;
+
+const PRELUDE: &str = include_str!("prelude.js");
+
+/// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
+const INTERFACES: &[(&str, &str)] = &[
+    ("EventTarget", ""),
+    ("Window", "EventTarget"),
+    ("Node", "EventTarget"),
+    ("Document", "Node"),
+    ("DocumentFragment", "Node"),
+    ("DocumentType", "Node"),
+    ("CharacterData", "Node"),
+    ("Text", "CharacterData"),
+    ("Comment", "CharacterData"),
+    ("Element", "Node"),
+    ("HTMLElement", "Element"),
+    ("HTMLUnknownElement", "HTMLElement"),
+    ("HTMLAnchorElement", "HTMLElement"),
+    ("HTMLAreaElement", "HTMLElement"),
+    ("HTMLBaseElement", "HTMLElement"),
+    ("HTMLBodyElement", "HTMLElement"),
+    ("HTMLBRElement", "HTMLElement"),
+    ("HTMLButtonElement", "HTMLElement"),
+    ("HTMLCanvasElement", "HTMLElement"),
+    ("HTMLDivElement", "HTMLElement"),
+    ("HTMLFieldSetElement", "HTMLElement"),
+    ("HTMLFormElement", "HTMLElement"),
+    ("HTMLHeadElement", "HTMLElement"),
+    ("HTMLHeadingElement", "HTMLElement"),
+    ("HTMLHRElement", "HTMLElement"),
+    ("HTMLHtmlElement", "HTMLElement"),
+    ("HTMLIFrameElement", "HTMLElement"),
+    ("HTMLImageElement", "HTMLElement"),
+    ("HTMLInputElement", "HTMLElement"),
+    ("HTMLLabelElement", "HTMLElement"),
+    ("HTMLLIElement", "HTMLElement"),
+    ("HTMLLinkElement", "HTMLElement"),
+    ("HTMLMetaElement", "HTMLElement"),
+    ("HTMLOListElement", "HTMLElement"),
+    ("HTMLOptGroupElement", "HTMLElement"),
+    ("HTMLOptionElement", "HTMLElement"),
+    ("HTMLParagraphElement", "HTMLElement"),
+    ("HTMLPreElement", "HTMLElement"),
+    ("HTMLScriptElement", "HTMLElement"),
+    ("HTMLSelectElement", "HTMLElement"),
+    ("HTMLSpanElement", "HTMLElement"),
+    ("HTMLStyleElement", "HTMLElement"),
+    ("HTMLTableElement", "HTMLElement"),
+    ("HTMLTableCellElement", "HTMLElement"),
+    ("HTMLTableRowElement", "HTMLElement"),
+    ("HTMLTableSectionElement", "HTMLElement"),
+    ("HTMLTemplateElement", "HTMLElement"),
+    ("HTMLTextAreaElement", "HTMLElement"),
+    ("HTMLTitleElement", "HTMLElement"),
+    ("HTMLUListElement", "HTMLElement"),
+    ("Event", ""),
+    ("NodeList", ""),
+    ("HTMLCollection", ""),
+    ("DOMTokenList", ""),
+    ("NamedNodeMap", ""),
+    ("DOMStringMap", ""),
+    ("CSSStyleDeclaration", ""),
+    ("Attr", ""),
+];
+
+/// The interface of each HTML element that has an interface of its own.
+const ELEMENTS: &[(&str, &str)] = &[
+    ("a", "HTMLAnchorElement"),
+    ("area", "HTMLAreaElement"),
+    ("base", "HTMLBaseElement"),
+    ("body", "HTMLBodyElement"),
+    ("br", "HTMLBRElement"),
+    ("button", "HTMLButtonElement"),
+    ("canvas", "HTMLCanvasElement"),
+    ("div", "HTMLDivElement"),
+    ("fieldset", "HTMLFieldSetElement"),
+    ("form", "HTMLFormElement"),
+    ("head", "HTMLHeadElement"),
+    ("h1", "HTMLHeadingElement"),
+    ("h2", "HTMLHeadingElement"),
+    ("h3", "HTMLHeadingElement"),
+    ("h4", "HTMLHeadingElement"),
+    ("h5", "HTMLHeadingElement"),
+    ("h6", "HTMLHeadingElement"),
+    ("hr", "HTMLHRElement"),
+    ("html", "HTMLHtmlElement"),
+    ("iframe", "HTMLIFrameElement"),
+    ("img", "HTMLImageElement"),
+    ("input", "HTMLInputElement"),
+    ("label", "HTMLLabelElement"),
+    ("li", "HTMLLIElement"),
+    ("link", "HTMLLinkElement"),
+    ("meta", "HTMLMetaElement"),
+    ("ol", "HTMLOListElement"),
+    ("optgroup", "HTMLOptGroupElement"),
+    ("option", "HTMLOptionElement"),
+    ("p", "HTMLParagraphElement"),
+    ("pre", "HTMLPreElement"),
+    ("script", "HTMLScriptElement"),
+    ("select", "HTMLSelectElement"),
+    ("span", "HTMLSpanElement"),
+    ("style", "HTMLStyleElement"),
+    ("table", "HTMLTableElement"),
+    ("td", "HTMLTableCellElement"),
+    ("th", "HTMLTableCellElement"),
+    ("tr", "HTMLTableRowElement"),
+    ("tbody", "HTMLTableSectionElement"),
+    ("thead", "HTMLTableSectionElement"),
+    ("tfoot", "HTMLTableSectionElement"),
+    ("template", "HTMLTemplateElement"),
+    ("textarea", "HTMLTextAreaElement"),
+    ("title", "HTMLTitleElement"),
+    ("ul", "HTMLUListElement"),
+];
+
+/// The HTML elements that have the interface `HTMLElement`. Each other name has `HTMLUnknownElement`.
+const PLAIN: &[&str] = &[
+    "abbr", "address", "article", "aside", "b", "bdi", "bdo", "cite", "code", "dd", "dfn", "dl", "dt", "em", "figcaption", "figure",
+    "footer", "header", "hgroup", "i", "kbd", "main", "mark", "nav", "noscript", "rp", "rt", "ruby", "s", "samp", "section", "small",
+    "strong", "sub", "summary", "sup", "u", "var", "wbr", "center", "font", "big", "tt", "strike", "nobr", "details", "dialog",
+    "blockquote", "q", "caption", "col", "colgroup", "legend", "datalist", "output", "progress", "meter", "audio", "video", "source",
+    "picture", "embed", "object", "map", "time", "data", "del", "ins", "menu", "search", "slot",
+];
+
+/// The state of the bindings of one document.
+pub struct Js {
+    protos: HashMap<&'static str, ObjId>,
+    elements: HashMap<&'static str, ObjId>,
+    /// The functions of the prelude that Rust calls.
+    hooks: ObjId,
+    /// True if a `MutationObserver` observes a node. Then each change makes a record.
+    pub(crate) observing: bool,
+    /// The names that are properties of the document, and the version of the tree that they come from.
+    pub(crate) names: (u64, Vec<String>),
+}
+
+impl Js {
+    pub(crate) fn proto(&self, name: &str) -> ObjId {
+        *self.protos.get(name).unwrap_or_else(|| panic!("the interface {name} has a prototype"))
+    }
+
+    pub(crate) fn element_proto(&self, name: &QualName) -> ObjId {
+        if name.ns != html5ever::ns!(html) {
+            return self.proto("Element");
+        }
+        let local: &str = &name.local;
+        match self.elements.get(local) {
+            Some(p) => *p,
+            None if PLAIN.contains(&local) || local.contains('-') => self.proto("HTMLElement"),
+            None => self.proto("HTMLUnknownElement"),
+        }
+    }
+}
+
+// ---- Helpers for native functions ----
+
+pub(crate) fn arg(args: &[Value], i: usize) -> Value {
+    args.get(i).copied().unwrap_or(Value::UNDEFINED)
+}
+
+pub(crate) fn nv(n: Option<NodeId>) -> Value {
+    n.map_or(Value::NULL, NodeId::value)
+}
+
+/// The node of `this`. A value that is not a node gives a TypeError (the brand check of WebIDL).
+pub(crate) fn this_node(vm: &mut Vm, this: Value) -> JsResult<NodeId> {
+    match NodeId::from_value(vm, this) {
+        Some(n) => Ok(n),
+        None => vm.type_err("Illegal invocation"),
+    }
+}
+
+pub(crate) fn this_el(vm: &mut Vm, this: Value) -> JsResult<NodeId> {
+    match NodeId::from_value(vm, this).filter(|n| vm.is_element(*n)) {
+        Some(n) => Ok(n),
+        None => vm.type_err("Illegal invocation"),
+    }
+}
+
+pub(crate) fn node_arg(vm: &mut Vm, v: Value) -> JsResult<NodeId> {
+    match NodeId::from_value(vm, v) {
+        Some(n) => Ok(n),
+        None => vm.type_err("The argument is not a Node"),
+    }
+}
+
+pub(crate) fn opt_node_arg(vm: &mut Vm, v: Value) -> JsResult<Option<NodeId>> {
+    if v.is_nullish() {
+        Ok(None)
+    } else {
+        node_arg(vm, v).map(Some)
+    }
+}
+
+pub(crate) fn string(vm: &mut Vm, v: Value) -> JsResult<String> {
+    vm.to_rust_string(v)
+}
+
+/// A string argument for which `null` means the empty string.
+pub(crate) fn string_or_empty(vm: &mut Vm, v: Value) -> JsResult<String> {
+    if v.is_null() {
+        Ok(String::new())
+    } else {
+        vm.to_rust_string(v)
+    }
+}
+
+pub(crate) fn opt_str(vm: &mut Vm, s: Option<&str>) -> Value {
+    match s {
+        Some(s) => {
+            let s = s.to_string();
+            vm.str(&s)
+        }
+        None => Value::NULL,
+    }
+}
+
+pub(crate) fn js(vm: &Vm) -> &Js {
+    dom::state(vm).js.as_deref().expect("the VM has the bindings")
+}
+
+pub(crate) fn js_mut(vm: &mut Vm) -> &mut Js {
+    dom::state_mut(vm).js.as_deref_mut().expect("the VM has the bindings")
+}
+
+/// Calls a function of the prelude.
+pub(crate) fn hook(vm: &mut Vm, name: &str, args: &[Value]) -> R {
+    let hooks = js(vm).hooks;
+    let key = vm.key(name);
+    let f = vm.get(hooks, key, Value::obj(hooks))?;
+    vm.call(f, Value::UNDEFINED, args)
+}
+
+/// Throws a `DOMException` with this name.
+pub(crate) fn dom_err<T>(vm: &mut Vm, name: &str, message: &str) -> JsResult<T> {
+    let (n, m) = (vm.str(name), vm.str(message));
+    let e = hook(vm, "domException", &[m, n])?;
+    Err(e)
+}
+
+/// The state of the page, if the VM belongs to a page.
+pub(crate) fn core(vm: &mut Vm) -> Option<&mut Core> {
+    dom::state_mut(vm).page.as_deref_mut()
+}
+
+/// Runs a function that needs the VM and the state of the page at the same time. The state leaves the VM for the call.
+/// The function must not run a script.
+pub(crate) fn with_core<T>(vm: &mut Vm, f: impl FnOnce(&mut Vm, &mut Core) -> T) -> Option<T> {
+    let mut core = dom::state_mut(vm).page.take()?;
+    let r = f(vm, &mut core);
+    dom::state_mut(vm).page = Some(core);
+    Some(r)
+}
+
+/// A method of an interface: the name, the number of arguments, and the function.
+pub(crate) type Method = (&'static str, u32, NativeFn);
+/// An attribute of an interface: the name, the getter, and the setter.
+pub(crate) type Accessor = (&'static str, NativeFn, Option<NativeFn>);
+
+/// Defines methods and attributes on the prototype of an interface. They are enumerable, as WebIDL says.
+pub(crate) fn define(vm: &mut Vm, proto: ObjId, methods: &[Method], accessors: &[Accessor]) {
+    for (name, length, func) in methods {
+        let f = Value::obj(vm.make_native(name, *length, *func, false));
+        let key = vm.key(name);
+        vm.heap.add_prop(proto, key, WEC, f, Value::UNDEFINED);
+    }
+    for (name, get, set) in accessors {
+        vm.accessor(proto, name, *get, *set);
+    }
+}
+
+fn illegal_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    vm.type_err("Illegal constructor")
+}
+
+/// `new EventTarget()`. A class of the prelude that extends `EventTarget` gets its host data here.
+fn event_target_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    if vm.new_target.is_undefined() {
+        return vm.type_err("The constructor EventTarget needs 'new'");
+    }
+    let proto = js(vm).proto("EventTarget");
+    let nt = vm.new_target;
+    let o = vm.create_from_ctor(nt, proto, ObjectKind::Host(Box::new(Target { js: Default::default() })))?;
+    Ok(Value::obj(o))
+}
+
+/// Puts the bindings into a VM that has the state of the DOM tree. The global object becomes the window.
+pub fn install(vm: &mut Vm) {
+    let tag = PropKey::Symbol(vm.realm.sym_to_string_tag);
+    let mut protos = HashMap::new();
+    let mut ctors: HashMap<&'static str, ObjId> = HashMap::new();
+    for (name, parent) in INTERFACES {
+        let proto = vm.new_object();
+        let func: NativeFn = match *name {
+            "EventTarget" => event_target_constructor,
+            "Event" => events::event_constructor,
+            "Text" | "Comment" | "DocumentFragment" => node::node_constructor,
+            _ => illegal_constructor,
+        };
+        let length = if *name == "Event" { 1 } else { 0 };
+        let ctor = vm.make_ctor(name, length, func, proto);
+        if !parent.is_empty() {
+            vm.heap.set_proto(proto, Value::obj(protos[parent]));
+            vm.heap.set_proto(ctor, Value::obj(ctors[parent]));
+        }
+        let text = vm.str(name);
+        vm.heap.add_prop(proto, tag, CONFIGURABLE, text, Value::UNDEFINED);
+        vm.root(Value::obj(proto));
+        protos.insert(*name, proto);
+        ctors.insert(*name, ctor);
+    }
+    let elements = ELEMENTS.iter().map(|(local, name)| (*local, protos[name])).collect();
+
+    node::install(vm, &protos);
+    events::install(vm, &protos);
+    collections::install(vm, &protos);
+
+    // The global object is the window: an event target with the prototype `Window.prototype`.
+    let global = vm.realm.global;
+    vm.heap.set_proto(global, Value::obj(protos["Window"]));
+    vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target { js: Default::default() }));
+    let document = vm.document();
+    vm.heap.set_proto(ObjId(document.0), Value::obj(protos["Document"]));
+    vm.data(global, "document", document.value(), ENUMERABLE | CONFIGURABLE);
+    for name in ["window", "self", "frames", "parent", "top"] {
+        vm.data(global, name, Value::obj(global), ENUMERABLE | CONFIGURABLE);
+    }
+
+    // The prelude is a function that takes the internal functions and returns the functions that Rust calls.
+    let internal = vm.new_object();
+    node::install_internal(vm, internal);
+    events::install_internal(vm, internal);
+    collections::install_internal(vm, internal);
+    window::install_internal(vm, internal);
+    // The native functions that the prelude calls at its start need the state of the bindings.
+    dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, observing: false, names: (u64::MAX, Vec::new()) }));
+    let hooks = match vm.eval_source(PRELUDE, false).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
+        Ok(h) => h.as_obj().expect("the prelude returns an object"),
+        Err(e) => {
+            let (name, message) = vm.error_info(e);
+            panic!("the prelude failed: {name:?}: {message}");
+        }
+    };
+    vm.root(Value::obj(hooks));
+    js_mut(vm).hooks = hooks;
+}

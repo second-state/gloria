@@ -2,12 +2,11 @@
 
 use super::{BorderStyle, DisplayItem, DisplayList, LinearGradient};
 use crate::css::values::CssColor;
-use crate::dom::{Dom, DomTree, NodeId};
+use crate::dom::{Dom, DomTree};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
 use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use crate::layout::tree::ImageInfo;
 use crate::style::*;
-use std::collections::HashMap;
 
 /// What the builder needs from the page.
 pub struct PaintInput<'a> {
@@ -18,8 +17,6 @@ pub struct PaintInput<'a> {
     pub image_size: &'a dyn Fn(super::ImageId) -> Option<(u32, u32)>,
     /// The scroll offset of the viewport.
     pub scroll: Point,
-    /// The scroll offsets of the scroll containers.
-    pub scroll_offsets: &'a HashMap<NodeId, Point>,
     pub viewport: GSize,
 }
 
@@ -154,7 +151,7 @@ impl<'a> Builder<'a> {
     fn scroll_of(&self, f: &Fragment) -> Point {
         match f.as_box() {
             Some(b) if b.role == "viewport" => self.input.scroll,
-            Some(b) => b.node.and_then(|n| self.input.scroll_offsets.get(&n)).copied().unwrap_or_default(),
+            Some(b) => b.node.map(|n| self.input.dom.scroll_offset(n)).unwrap_or_default(),
             None => Point::default(),
         }
     }
