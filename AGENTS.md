@@ -117,7 +117,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   that the page shows. `Range` and `Selection` are in `js/documents.js`. `document.write` gives its text to the
   parser in the call (`html::DocumentParser`, `docs/browser-design.md`, section 4).
   Autonomous custom elements are in `js/custom.js`. Shadow DOM is not implemented: `attachShadow` is not defined.
-  An `iframe` is an empty box. `docs/browser-design.md`, section 9 "Frames", has the design and the same-origin rule;
+  An `iframe` shows a document of the origin of the page: each frame has its own realm and its own document in the
+  heap of the page (`frames.rs`, `js/frames.rs`; tests: `tests/frames.rs`, `tests/frames_security.rs`). There is no
+  window proxy, so a frame of another origin never loads: it is an empty box, and the host gets
+  `PageEvent::FrameBlocked`. `Core::frame_url_allowed` is the one origin check; each new way to navigate a frame
+  must go through it. `docs/browser-design.md`, section 9 "Frames", has the rule and what is not implemented.
   do that work in the order that the design gives.
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host
   gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has only `digest` (`js/digest.rs`).
