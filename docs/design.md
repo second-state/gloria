@@ -59,7 +59,7 @@ Gloria uses only these third-party crates:
 
 ## 6. Host interfaces
 
-Gloria defines four interfaces. The host implements them.
+Gloria defines five interfaces. The host implements them.
 
 | Interface | What the host supplies |
 |---|---|
@@ -67,10 +67,15 @@ Gloria defines four interfaces. The host implements them.
 | Paint | A target that Gloria draws to |
 | Network | Requests and responses |
 | Clock | Time and timers |
+| Locale data | The data for `Intl` and for named time zones: number and date patterns, plural rules, calendars, time zone rules |
 
 - Gloria comes with a reference backend. The reference backend implements the text and paint interfaces with cosmic-text and tiny-skia.
 - The reference backend paints a page to an image. Use it to look at pages and to compare images on a development machine.
 - The interfaces are not written yet. They belong to the layout work, not to the JavaScript engine.
+- Locale data is an interface of the JavaScript engine. The engine has the algorithms of ECMA-402. It has no locale data.
+  The engine asks the host for the data of a locale or of a time zone. A device gives only the locales that it needs
+  (the first device: English and Chinese). The Test262 runner gives the data for all locales that the tests use.
+  Without data for a locale, the engine uses the next locale of the fallback chain. It does not give a wrong result.
 
 ## 7. Open items
 
