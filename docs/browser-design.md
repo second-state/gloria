@@ -799,8 +799,7 @@ Not implemented:
   `document` (the value is `null`); `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
   (`gbk`, `shift_jis`, and the others give a RangeError).
-- `WebSocket`, `postMessage`, workers, Shadow DOM, custom elements, `Range`, `Selection`,
-  `TreeWalker`, `IntersectionObserver`, `ResizeObserver`, `CSSStyleSheet`, canvas, and `contenteditable`.
+- The names in the column "absent on purpose" of the table below, and `contenteditable`.
 - `document.write` adds its text after the current script: the script does not see the new nodes before it ends.
 - A script of a document that the page parses now reads `history.length` without the entry of that document.
 - The state of `history.pushState` is kept as JSON text, so that a later document of the entry can read it. A
@@ -810,9 +809,40 @@ Not implemented:
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
 - The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
 - The loader of modules is synchronous. Import maps and `import.meta.url` of an inline module are not set up.
-- The message of an error has no line number.
+- The message of an error has no line number: `PageEvent::ScriptError` has the URL of the script and `line: None`.
 - One engine has one document: `iframe` has no document. `window.open` gives the URL to the host
   (`PageEvent::OpenUrlRequest`) and returns `null`.
+
+### The global object: implemented, or absent on purpose
+
+A name that a page uses is in one of two groups. The first group does its work. The second group is not defined,
+so the feature test of a page (`typeof X === 'undefined'`, `'X' in window`) gives the true answer. A name that is
+present and does nothing is not permitted: a page then takes the wrong branch without a sign.
+`crates/gloria/tests/dom_globals.rs` has the full lists and checks each name.
+
+| Group of names | Implemented | Absent on purpose |
+|---|---|---|
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout) | `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `ShadowRoot`, `attachShadow`, `customElements`, `element.animate` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
+| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `MessageChannel`, `navigator.serviceWorker` |
+| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `name`, `status`, `performance.now`, `mark`, `measure`, `timing`, `crypto.getRandomValues`, `crypto.randomUUID`, `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, `crypto.subtle`, `PerformanceObserver`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
+| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `CanvasRenderingContext2D`, `OffscreenCanvas`, `requestFullscreen` |
+| Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` (false: no command is supported) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
+
+Notes on the table:
+
+- `canvas.getContext()` gives `null`, which is the answer of the standard for a context that is not supported.
+- `document.all` is not defined. The engine has the object with the `[[IsHTMLDDA]]` slot for Test262, but a page
+  uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
+- `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
+- `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
+- `crypto` takes its bytes from `RandomState` of the Rust standard library (keys of the operating system, SipHash
+  of a counter). The host has no entropy interface yet.
+- `NodeIterator` does not move its reference node when a script removes that node.
+- An error that no code of the page handles, and a promise that is rejected without a handler, give
+  `PageEvent::ScriptError` and a line in the console log.
 
 ### Interaction, forms, and navigation
 

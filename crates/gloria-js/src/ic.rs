@@ -66,7 +66,13 @@ pub fn new_caches(sites: usize) -> Box<[Cell<IcEntry>]> {
 /// The object kinds that do not use the shape for all property names.
 #[inline(always)]
 fn is_exotic(kind: &ObjectKind) -> bool {
-    matches!(kind, ObjectKind::Proxy { .. } | ObjectKind::TypedArray(_) | ObjectKind::Namespace { .. })
+    match kind {
+        ObjectKind::Proxy { .. } | ObjectKind::TypedArray(_) | ObjectKind::Namespace { .. } => true,
+        // A host object with hooks calculates properties (`element.style.width`): a cache entry for its shape
+        // would read or write an ordinary property and not call the hook.
+        ObjectKind::Host(h) => h.hooks().is_some(),
+        _ => false,
+    }
 }
 
 /// Put an entry into the cell. The newest entry is first. The oldest entry drops out.

@@ -225,6 +225,9 @@ pub struct Vm {
     pub callee: Value,
     /// Promise jobs that wait for `run_jobs`.
     pub jobs: std::collections::VecDeque<crate::builtins::promise::Job>,
+    /// The promises that were rejected without a handler, if the host asked for them (`track_rejections`).
+    pub(crate) rejections: Vec<ObjId>,
+    pub(crate) track_rejections: bool,
     pub steps: u64,
     pub step_limit: u64,
     /// An error that JS cannot catch: step limit exceeded, or a feature that is not implemented.
@@ -324,6 +327,8 @@ impl Vm {
             new_target: Value::UNDEFINED,
             callee: Value::UNDEFINED,
             jobs: std::collections::VecDeque::new(),
+            rejections: Vec::new(),
+            track_rejections: false,
             steps: 0,
             step_limit: 0,
             fatal: None,
@@ -1007,6 +1012,7 @@ impl Vm {
         for j in &self.jobs {
             j.trace(&mut roots);
         }
+        roots.extend(self.rejections.iter().map(|p| Value::obj(*p)));
         // Clear the old values above the frame on the stack, so that garbage is not kept alive.
         let len = self.stack.len();
         self.stack[top.min(len)..].fill(Value::UNDEFINED);

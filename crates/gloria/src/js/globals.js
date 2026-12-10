@@ -1,0 +1,541 @@
+// Globals that pages use often and that are not part of another group: the report of a promise that no code
+// handles, `TreeWalker`, `NodeIterator`, `ResizeObserver`, `IntersectionObserver`, `requestIdleCallback`,
+// `postMessage`, `CSS`, `crypto`, and `performance.timing`.
+//
+// A name here does its work, or it is not defined. `tests/dom_globals.rs` has the list of both groups.
+//
+// The value of the file is a function. `$` has the internal functions of Rust (`globals.rs`), `hooks` has the
+// functions that Rust calls, and `S` has the values that the prelude shares.
+(function ($, hooks, S) {
+  'use strict';
+  const win = globalThis;
+  const { secret, expose, fail, report, describe, setTimer, clearTimer, dispatch, isNode } = S;
+  const Event = win.Event, doc = win.document;
+  const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+
+  // ---- A promise that is rejected and that no code handles ----
+
+  class PromiseRejectionEvent extends Event {
+    #f;
+    constructor(type, init) {
+      if (init === null || typeof init !== 'object' || !('promise' in init)) throw new TypeError('The event needs its promise');
+      super(type, init);
+      this.#f = [init.promise, init.reason];
+    }
+    get promise() { return this.#f[0]; }
+    get reason() { return this.#f[1]; }
+  }
+  tag(PromiseRejectionEvent, 'PromiseRejectionEvent');
+  expose('PromiseRejectionEvent', PromiseRejectionEvent);
+  // Rust calls this function at the end of a task for each promise that is rejected and has no handler.
+  hooks.unhandledRejection = (promise, reason) => {
+    let handled = false;
+    try {
+      handled = !dispatch.call(win, new PromiseRejectionEvent('unhandledrejection', { promise, reason, cancelable: true }));
+    } catch (e) {
+      report(e);
+    }
+    if (!handled) $.scriptError('Uncaught (in promise) ' + describe(reason), $.documentURL());
+  };
+
+  // ---- TreeWalker and NodeIterator ----
+
+  const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8,
+    SHOW_ENTITY_REFERENCE: 16, SHOW_ENTITY: 32, SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512,
+    SHOW_DOCUMENT_FRAGMENT: 1024, SHOW_NOTATION: 2048 };
+  // The standard says that `NodeFilter` is a callback interface: an object with the constants.
+  const NodeFilterObject = function NodeFilter() { throw new TypeError('Illegal constructor'); };
+  for (const [name, value] of Object.entries(NodeFilter)) Object.defineProperty(NodeFilterObject, name, { value, enumerable: true });
+  expose('NodeFilter', NodeFilterObject);
+  // The answer of the filter of a traversal for a node. `state.active` stops a filter that calls the traversal.
+  const accept = (state, node) => {
+    if (state.active) fail('InvalidStateError', 'The filter of the traversal runs now');
+    if (!((1 << (node.nodeType - 1)) & state.whatToShow)) return 3;
+    const filter = state.filter;
+    if (filter === null) return 1;
+    state.active = true;
+    try {
+      return Number(typeof filter === 'function' ? filter(node) : filter.acceptNode(node));
+    } finally {
+      state.active = false;
+    }
+  };
+  const traversalArgs = (root, whatToShow, filter) => {
+    if (!isNode(root)) throw new TypeError('The root is not a node');
+    if (filter !== null && filter !== undefined && typeof filter !== 'function' && typeof filter !== 'object') throw new TypeError('The filter is not a function or an object');
+    return { root, whatToShow: whatToShow === undefined ? 0xFFFFFFFF : Number(whatToShow) >>> 0, filter: filter === undefined ? null : filter, active: false };
+  };
+  class TreeWalker {
+    #s;
+    #current;
+    constructor(key, state) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#s = state;
+      this.#current = state.root;
+    }
+    get root() { return this.#s.root; }
+    get whatToShow() { return this.#s.whatToShow; }
+    get filter() { return this.#s.filter; }
+    get currentNode() { return this.#current; }
+    set currentNode(node) {
+      if (!isNode(node)) throw new TypeError('The value is not a node');
+      this.#current = node;
+    }
+    parentNode() {
+      let node = this.#current;
+      while (node !== null && node !== this.#s.root) {
+        node = node.parentNode;
+        if (node !== null && accept(this.#s, node) === 1) { this.#current = node; return node; }
+      }
+      return null;
+    }
+    #children(first) {
+      const s = this.#s;
+      let node = first ? this.#current.firstChild : this.#current.lastChild;
+      while (node !== null) {
+        const result = accept(s, node);
+        if (result === 1) { this.#current = node; return node; }
+        if (result === 3) {
+          const child = first ? node.firstChild : node.lastChild;
+          if (child !== null) { node = child; continue; }
+        }
+        while (node !== null) {
+          const sibling = first ? node.nextSibling : node.previousSibling;
+          if (sibling !== null) { node = sibling; break; }
+          const parent = node.parentNode;
+          if (parent === null || parent === s.root || parent === this.#current) return null;
+          node = parent;
+        }
+      }
+      return null;
+    }
+    #siblings(next) {
+      const s = this.#s;
+      let node = this.#current;
+      if (node === s.root) return null;
+      for (;;) {
+        let sibling = next ? node.nextSibling : node.previousSibling;
+        while (sibling !== null) {
+          node = sibling;
+          const result = accept(s, node);
+          if (result === 1) { this.#current = node; return node; }
+          sibling = next ? node.firstChild : node.lastChild;
+          if (result === 2 || sibling === null) sibling = next ? node.nextSibling : node.previousSibling;
+        }
+        node = node.parentNode;
+        if (node === null || node === s.root) return null;
+        if (accept(s, node) === 1) return null;
+      }
+    }
+    firstChild() { return this.#children(true); }
+    lastChild() { return this.#children(false); }
+    nextSibling() { return this.#siblings(true); }
+    previousSibling() { return this.#siblings(false); }
+    previousNode() {
+      const s = this.#s;
+      let node = this.#current;
+      while (node !== s.root) {
+        let sibling = node.previousSibling;
+        while (sibling !== null) {
+          node = sibling;
+          let result = accept(s, node);
+          while (result !== 2 && node.lastChild !== null) {
+            node = node.lastChild;
+            result = accept(s, node);
+          }
+          if (result === 1) { this.#current = node; return node; }
+          sibling = node.previousSibling;
+        }
+        if (node === s.root || node.parentNode === null) return null;
+        node = node.parentNode;
+        if (accept(s, node) === 1) { this.#current = node; return node; }
+      }
+      return null;
+    }
+    nextNode() {
+      const s = this.#s;
+      let node = this.#current;
+      let result = 1;
+      for (;;) {
+        while (result !== 2 && node.firstChild !== null) {
+          node = node.firstChild;
+          result = accept(s, node);
+          if (result === 1) { this.#current = node; return node; }
+        }
+        let sibling = null;
+        let up = node;
+        while (up !== null) {
+          if (up === s.root) return null;
+          sibling = up.nextSibling;
+          if (sibling !== null) { node = sibling; break; }
+          up = up.parentNode;
+        }
+        if (sibling === null) return null;
+        result = accept(s, node);
+        if (result === 1) { this.#current = node; return node; }
+      }
+    }
+  }
+  tag(TreeWalker, 'TreeWalker');
+  expose('TreeWalker', TreeWalker);
+  // A NodeIterator does not move its reference node when a script removes that node from the tree.
+  class NodeIterator {
+    #s;
+    #reference;
+    #before = true;
+    constructor(key, state) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#s = state;
+      this.#reference = state.root;
+    }
+    get root() { return this.#s.root; }
+    get whatToShow() { return this.#s.whatToShow; }
+    get filter() { return this.#s.filter; }
+    get referenceNode() { return this.#reference; }
+    get pointerBeforeReferenceNode() { return this.#before; }
+    nextNode() {
+      const root = this.#s.root;
+      let node = this.#reference;
+      let before = this.#before;
+      for (;;) {
+        if (!before) {
+          let next = node.firstChild;
+          for (let up = node; next === null && up !== null && up !== root; up = up.parentNode) next = up.nextSibling;
+          if (next === null) return null;
+          node = next;
+        } else {
+          before = false;
+        }
+        if (accept(this.#s, node) === 1) break;
+      }
+      this.#reference = node;
+      this.#before = false;
+      return node;
+    }
+    previousNode() {
+      const root = this.#s.root;
+      let node = this.#reference;
+      let before = this.#before;
+      for (;;) {
+        if (before) {
+          if (node === root) return null;
+          let previous = node.previousSibling;
+          if (previous === null) previous = node.parentNode;
+          else while (previous.lastChild !== null) previous = previous.lastChild;
+          if (previous === null) return null;
+          node = previous;
+        } else {
+          before = true;
+        }
+        if (accept(this.#s, node) === 1) break;
+      }
+      this.#reference = node;
+      this.#before = true;
+      return node;
+    }
+    detach() {}
+  }
+  tag(NodeIterator, 'NodeIterator');
+  expose('NodeIterator', NodeIterator);
+  Object.defineProperties(win.Document.prototype, {
+    createTreeWalker: { value(root, whatToShow, filter) { return new TreeWalker(secret, traversalArgs(root, whatToShow, filter)); }, writable: true, enumerable: true, configurable: true },
+    createNodeIterator: { value(root, whatToShow, filter) { return new NodeIterator(secret, traversalArgs(root, whatToShow, filter)); }, writable: true, enumerable: true, configurable: true },
+    // The editing commands are not implemented. The standard says that such a command gives false.
+    execCommand: { value() { return false; }, writable: true, enumerable: true, configurable: true },
+    queryCommandSupported: { value() { return false; }, writable: true, enumerable: true, configurable: true },
+    queryCommandEnabled: { value() { return false; }, writable: true, enumerable: true, configurable: true },
+  });
+
+  // ---- ResizeObserver and IntersectionObserver ----
+
+  // The page calls `hooks.observe` after each layout while an observer has a target.
+  const resizeObservers = new Set(), intersectionObservers = new Set();
+  const sync = () => $.observing(resizeObservers.size + intersectionObservers.size > 0);
+  const elementArg = (target) => {
+    if (!isNode(target) || target.nodeType !== 1) throw new TypeError('The target is not an element');
+    return target;
+  };
+  const rect = (x, y, width, height) => new win.DOMRectReadOnly(x, y, width, height);
+  const px = (text) => parseFloat(text) || 0;
+  let resizeChanges, intersectionChanges;
+  class ResizeObserver {
+    #callback;
+    // The size of each target that the callback got last: the widths and the heights of the two boxes.
+    #targets = new Map();
+    constructor(callback) {
+      if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
+      this.#callback = callback;
+    }
+    observe(target) {
+      this.#targets.set(elementArg(target), '0,0,0,0');
+      resizeObservers.add(this);
+      sync();
+    }
+    unobserve(target) {
+      this.#targets.delete(elementArg(target));
+      if (this.#targets.size === 0) resizeObservers.delete(this);
+      sync();
+    }
+    disconnect() {
+      this.#targets.clear();
+      resizeObservers.delete(this);
+      sync();
+    }
+    static {
+      resizeChanges = (o) => {
+        const entries = [];
+        for (const [target, last] of o.#targets) {
+          let border = [0, 0], content = [0, 0], origin = [0, 0];
+          if (target.isConnected && target.getClientRects().length > 0) {
+            const box = target.getBoundingClientRect();
+            const style = win.getComputedStyle(target);
+            const left = px(style.paddingLeft), top = px(style.paddingTop);
+            const edgeX = left + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth);
+            const edgeY = top + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
+            border = [box.width, box.height];
+            content = [Math.max(0, box.width - edgeX), Math.max(0, box.height - edgeY)];
+            origin = [left, top];
+          }
+          const now = `${content[0]},${content[1]},${border[0]},${border[1]}`;
+          if (now === last) continue;
+          o.#targets.set(target, now);
+          const size = (s) => Object.freeze([Object.freeze({ inlineSize: s[0], blockSize: s[1] })]);
+          const ratio = win.devicePixelRatio;
+          entries.push(Object.freeze({ target, contentRect: rect(origin[0], origin[1], content[0], content[1]), borderBoxSize: size(border), contentBoxSize: size(content),
+            devicePixelContentBoxSize: size([Math.round(content[0] * ratio), Math.round(content[1] * ratio)]) }));
+        }
+        return entries.length ? [o.#callback, entries] : null;
+      };
+    }
+  }
+  tag(ResizeObserver, 'ResizeObserver');
+  expose('ResizeObserver', ResizeObserver);
+
+  // The four margins of `rootMargin`, as `[value, isPercent]`, in the order top, right, bottom, left.
+  const parseMargin = (text) => {
+    const parts = String(text).trim().split(/\s+/).filter((p) => p !== '');
+    if (parts.length > 4) throw new SyntaxError('rootMargin has more than four values');
+    const values = parts.map((p) => {
+      const m = /^(-?\d*\.?\d+)(px|%)$/.exec(p);
+      if (!m) throw new SyntaxError('A value of rootMargin must be in px or in percent');
+      return [Number(m[1]), m[2] === '%'];
+    });
+    if (values.length === 0) values.push([0, false]);
+    const [top, right = top, bottom = top, left = right] = values;
+    return [top, right, bottom, left];
+  };
+  // The page does not clip the target with the boxes between the target and the root: only the root clips.
+  class IntersectionObserver {
+    #callback;
+    #root;
+    #margin;
+    #thresholds;
+    #targets = new Map();
+    constructor(callback, options = {}) {
+      if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
+      if (options === null || options === undefined) options = {};
+      const root = options.root === undefined ? null : options.root;
+      if (root !== null && !(isNode(root) && (root.nodeType === 1 || root.nodeType === 9))) throw new TypeError('The root is not an element or a document');
+      const list = options.threshold === undefined ? [0] : Array.isArray(options.threshold) ? options.threshold.map(Number) : [Number(options.threshold)];
+      if (list.some((t) => !(t >= 0 && t <= 1))) throw new RangeError('A threshold must be from 0 to 1');
+      this.#callback = callback;
+      this.#root = root;
+      this.#margin = parseMargin(options.rootMargin === undefined ? '0px' : options.rootMargin);
+      this.#thresholds = list.length ? list.sort((a, b) => a - b) : [0];
+    }
+    get root() { return this.#root; }
+    get rootMargin() { return this.#margin.map((m) => `${m[0]}${m[1] ? '%' : 'px'}`).join(' '); }
+    get thresholds() { return [...this.#thresholds]; }
+    observe(target) {
+      target = elementArg(target);
+      if (!this.#targets.has(target)) this.#targets.set(target, { index: -1, intersecting: false });
+      intersectionObservers.add(this);
+      sync();
+    }
+    unobserve(target) {
+      this.#targets.delete(elementArg(target));
+      if (this.#targets.size === 0) intersectionObservers.delete(this);
+      sync();
+    }
+    disconnect() {
+      this.#targets.clear();
+      intersectionObservers.delete(this);
+      sync();
+    }
+    // The callback gets each entry in the task of the layout, so no record waits.
+    takeRecords() { return []; }
+    static {
+      intersectionChanges = (o) => {
+        const root = o.#root !== null && o.#root.nodeType === 1 ? o.#root : null;
+        let bounds;
+        if (root) {
+          const r = root.getBoundingClientRect();
+          bounds = [r.left, r.top, r.right, r.bottom];
+        } else {
+          bounds = [0, 0, win.innerWidth, win.innerHeight];
+        }
+        const width = bounds[2] - bounds[0], height = bounds[3] - bounds[1];
+        const m = o.#margin.map((v, i) => (v[1] ? (v[0] / 100) * (i % 2 ? width : height) : v[0]));
+        bounds = [bounds[0] - m[3], bounds[1] - m[0], bounds[2] + m[1], bounds[3] + m[2]];
+        const entries = [];
+        for (const [target, state] of o.#targets) {
+          let box = rect(0, 0, 0, 0), overlap = rect(0, 0, 0, 0), intersecting = false;
+          const inRoot = root ? root.contains(target) && root !== target : true;
+          if (target.isConnected && inRoot && target.getClientRects().length > 0) {
+            box = target.getBoundingClientRect();
+            const left = Math.max(box.left, bounds[0]), top = Math.max(box.top, bounds[1]);
+            const right = Math.min(box.right, bounds[2]), bottom = Math.min(box.bottom, bounds[3]);
+            // Boxes that only touch at an edge intersect.
+            intersecting = right >= left && bottom >= top;
+            if (intersecting) overlap = rect(left, top, right - left, bottom - top);
+          }
+          const area = box.width * box.height;
+          const ratio = area > 0 ? Math.min(1, (overlap.width * overlap.height) / area) : intersecting ? 1 : 0;
+          let index = o.#thresholds.findIndex((t) => t > ratio);
+          if (index < 0) index = o.#thresholds.length;
+          if (index === state.index && intersecting === state.intersecting) continue;
+          state.index = index;
+          state.intersecting = intersecting;
+          entries.push(Object.freeze({ time: win.performance.now(), target, rootBounds: rect(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]),
+            boundingClientRect: box, intersectionRect: overlap, isIntersecting: intersecting, intersectionRatio: ratio }));
+        }
+        return entries.length ? [o.#callback, entries] : null;
+      };
+    }
+  }
+  tag(IntersectionObserver, 'IntersectionObserver');
+  expose('IntersectionObserver', IntersectionObserver);
+  // The result is true if a callback ran: the page then does the layout again.
+  hooks.observe = () => {
+    const calls = [];
+    for (const o of [...resizeObservers]) { const c = resizeChanges(o); if (c) calls.push([o, c]); }
+    for (const o of [...intersectionObservers]) { const c = intersectionChanges(o); if (c) calls.push([o, c]); }
+    for (const [o, [callback, entries]] of calls) {
+      try {
+        callback.call(o, entries, o);
+      } catch (e) {
+        report(e);
+      }
+    }
+    return calls.length > 0;
+  };
+
+  // ---- requestIdleCallback and postMessage ----
+
+  // The page has no idle period of its own: the callback runs in a task of a timer, with 50 ms.
+  expose('requestIdleCallback', (callback, options) => {
+    if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
+    const start = win.performance.now();
+    return setTimer(false, () => callback.call(win, { didTimeout: false, timeRemaining: () => Math.max(0, 50 - (win.performance.now() - start)) }), 0, []);
+  });
+  expose('cancelIdleCallback', (id) => clearTimer(id));
+
+  class MessageEvent extends Event {
+    #f;
+    constructor(type, init = {}) {
+      super(type, init);
+      const i = init === null || init === undefined ? {} : init;
+      this.#f = { data: i.data === undefined ? null : i.data, origin: i.origin === undefined ? '' : String(i.origin), lastEventId: i.lastEventId === undefined ? '' : String(i.lastEventId),
+        source: i.source === undefined ? null : i.source, ports: Object.freeze(i.ports === undefined ? [] : [...i.ports]) };
+    }
+    get data() { return this.#f.data; }
+    get origin() { return this.#f.origin; }
+    get lastEventId() { return this.#f.lastEventId; }
+    get source() { return this.#f.source; }
+    get ports() { return this.#f.ports; }
+  }
+  tag(MessageEvent, 'MessageEvent');
+  expose('MessageEvent', MessageEvent);
+  // The page has one window: a message goes to the window that sent it.
+  expose('postMessage', (message, options) => {
+    const target = options !== null && typeof options === 'object' ? options.targetOrigin : options;
+    const origin = win.location.origin;
+    if (target !== undefined && target !== '*' && target !== '/') {
+      const u = $.urlParse(String(target));
+      if (u === null) fail('SyntaxError', `'${target}' is not an origin`);
+      if (u[10] !== origin) return;
+    }
+    const data = win.structuredClone(message);
+    setTimer(false, () => dispatch.call(win, new MessageEvent('message', { data, origin, source: win })), 0, []);
+  });
+
+  // ---- CSS, crypto, and small values ----
+
+  const cssEscape = (value) => {
+    const text = String(value);
+    let out = '';
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c === 0) out += '�';
+      else if ((c >= 1 && c <= 0x1F) || c === 0x7F || (c >= 0x30 && c <= 0x39 && (i === 0 || (i === 1 && text[0] === '-')))) out += `\\${c.toString(16)} `;
+      else if (i === 0 && c === 0x2D && text.length === 1) out += '\\-';
+      else if (c >= 0x80 || c === 0x2D || c === 0x5F || (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)) out += text[i];
+      else out += `\\${text[i]}`;
+    }
+    return out;
+  };
+  const CSS = Object.create(Object.prototype, {
+    supports: {
+      value(a, b) {
+        if (arguments.length >= 2) return $.cssSupports(String(a), String(b));
+        return $.cssSupports(String(a));
+      },
+      writable: true, enumerable: true, configurable: true,
+    },
+    escape: { value: cssEscape, writable: true, enumerable: true, configurable: true },
+    [Symbol.toStringTag]: { value: 'CSS', configurable: true },
+  });
+  expose('CSS', CSS);
+
+  const integerArrays = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'BigInt64Array', 'BigUint64Array'];
+  const hex = (bytes, from, to) => Array.from(bytes.subarray(from, to), (b) => b.toString(16).padStart(2, '0')).join('');
+  // `crypto.subtle` is not implemented.
+  const crypto = Object.create(Object.prototype, {
+    getRandomValues: {
+      value(array) {
+        if (!ArrayBuffer.isView(array) || !integerArrays.some((name) => array instanceof win[name])) fail('TypeMismatchError', 'The argument is not an integer typed array');
+        if (array.byteLength > 65536) fail('QuotaExceededError', 'The array is larger than 65536 bytes');
+        new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(new Uint8Array($.randomBytes(array.byteLength)));
+        return array;
+      },
+      writable: true, enumerable: true, configurable: true,
+    },
+    randomUUID: {
+      value() {
+        const b = new Uint8Array($.randomBytes(16));
+        b[6] = (b[6] & 0x0F) | 0x40;
+        b[8] = (b[8] & 0x3F) | 0x80;
+        return `${hex(b, 0, 4)}-${hex(b, 4, 6)}-${hex(b, 6, 8)}-${hex(b, 8, 10)}-${hex(b, 10, 16)}`;
+      },
+      writable: true, enumerable: true, configurable: true,
+    },
+    [Symbol.toStringTag]: { value: 'Crypto', configurable: true },
+  });
+  expose('crypto', crypto);
+
+  Object.defineProperty(win.navigator, 'javaEnabled', { value: () => false, writable: true, enumerable: true, configurable: true });
+  let status = '';
+  Object.defineProperty(win, 'status', { get: () => status, set: (v) => { status = String(v); }, enumerable: true, configurable: true });
+  // There is no Selection: `getSelection` is not defined, so that a page can find that.
+  delete win.getSelection;
+
+  // `performance.timing`: the times of the load of the document, in milliseconds of the wall clock. The times
+  // before the document (the request and the response) are the start time: the page does not record them.
+  const start = Math.round(win.performance.timeOrigin);
+  const times = { domLoading: start, domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0 };
+  const wall = () => Math.round(win.performance.timeOrigin + win.performance.now());
+  doc.addEventListener('readystatechange', () => {
+    if (doc.readyState === 'interactive' && !times.domInteractive) times.domInteractive = wall();
+    if (doc.readyState === 'complete' && !times.domComplete) times.domComplete = wall();
+  }, true);
+  doc.addEventListener('DOMContentLoaded', () => { times.domContentLoadedEventStart = wall(); setTimer(false, () => { times.domContentLoadedEventEnd = times.domContentLoadedEventEnd || wall(); }, 0, []); }, true);
+  win.addEventListener('load', () => { times.loadEventStart = wall(); setTimer(false, () => { times.loadEventEnd = times.loadEventEnd || wall(); }, 0, []); }, true);
+  const timing = {};
+  for (const name of ['navigationStart', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd']) {
+    Object.defineProperty(timing, name, { get: () => start, enumerable: true });
+  }
+  for (const name of ['unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'secureConnectionStart']) Object.defineProperty(timing, name, { get: () => 0, enumerable: true });
+  for (const name of Object.keys(times)) Object.defineProperty(timing, name, { get: () => times[name], enumerable: true });
+  Object.defineProperty(timing, 'toJSON', { value() { return { ...this }; } });
+  Object.defineProperty(win.performance, 'timing', { get: () => timing, enumerable: true, configurable: true });
+})

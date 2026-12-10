@@ -68,14 +68,23 @@
     if (!reporting) {
       reporting = true;
       try {
-        handled = !dispatch.call(win, new ErrorEvent('error', { message, error, cancelable: true }));
+        handled = !dispatch.call(win, new ErrorEvent('error', { message, error, filename: scriptUrl(), cancelable: true }));
       } catch {
         // An error in the report does not make a second report.
       } finally {
         reporting = false;
       }
     }
-    if (!handled) $.log('error', message);
+    if (!handled) $.scriptError(message, scriptUrl());
+  };
+  // The URL of the script that runs now: the classic script of the parser, or the document.
+  const scriptUrl = () => {
+    try {
+      const script = win.document.currentScript;
+      return (script && script.src) || $.documentURL();
+    } catch {
+      return '';
+    }
   };
   hooks.reportError = report;
   expose('reportError', (error) => report(error));
@@ -1343,6 +1352,6 @@
   expose('name', '');
 
   // The values that the other parts of the bindings use (`net.js`).
-  hooks.shared = { secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
+  hooks.shared = { describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
   return hooks;
 })

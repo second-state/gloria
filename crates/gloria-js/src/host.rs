@@ -154,6 +154,23 @@ impl Vm {
         self.host_state.as_mut()?.downcast_mut()
     }
 
+    // ---- Promises ----
+
+    /// Makes the engine keep each promise that is rejected while it has no handler. The host reads them with
+    /// `take_unhandled_rejections`. This is the `HostPromiseRejectionTracker` of ECMAScript.
+    pub fn track_rejections(&mut self, on: bool) {
+        self.track_rejections = on;
+        if !on {
+            self.rejections.clear();
+        }
+    }
+
+    /// The promises that were rejected since the last call and that still have no handler: the promise and its
+    /// reason. A host calls this after the promise jobs of a task. A handler that a script adds later is not seen.
+    pub fn take_unhandled_rejections(&mut self) -> Vec<(Value, Value)> {
+        crate::builtins::promise::take_unhandled(self)
+    }
+
     // ---- Bytes ----
 
     /// Make an ArrayBuffer that has a copy of the bytes. A host gives the bytes of a file or of a network response

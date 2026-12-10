@@ -44,6 +44,10 @@ pub enum PageEvent {
     UnsupportedEncoding { url: String, encoding: String },
     /// `Page::text_input_state` changed.
     TextInputChanged,
+    /// A script threw an error, or rejected a promise, and no code of the page handled it. The console log has
+    /// the same message. `url` is the URL of the script if a script element runs, or the URL of the document.
+    /// `line` is `None`: the engine does not record the lines of the source yet.
+    ScriptError { message: String, url: String, line: Option<u32> },
     /// A script called `window.close()`. The host decides whether it closes the view.
     CloseRequest,
     /// A script changed `localStorage` of this origin. The host saves `Page::storage()`.

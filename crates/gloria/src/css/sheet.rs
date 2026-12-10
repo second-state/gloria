@@ -467,6 +467,13 @@ impl RuleParser<'_> {
     }
 }
 
+/// Evaluates the text of a condition of `@supports` (`CSS.supports`).
+pub fn supports_text(condition: &str) -> bool {
+    let mut input = ParserInput::new(condition);
+    let mut parser = Parser::new(&mut input);
+    supports_condition(&mut parser)
+}
+
 /// Evaluates the condition of `@supports`.
 fn supports_condition(input: &mut Parser) -> bool {
     let mut result: Option<bool> = None;

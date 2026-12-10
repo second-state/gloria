@@ -7,6 +7,7 @@
 
 pub(crate) mod collections;
 pub(crate) mod events;
+pub(crate) mod globals;
 pub(crate) mod net;
 pub(crate) mod state;
 pub(crate) mod node;
@@ -24,7 +25,7 @@ pub(crate) type R = JsResult<Value>;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js"))];
+const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js"))];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
 const INTERFACES: &[(&str, &str)] = &[
@@ -358,6 +359,8 @@ pub fn install(vm: &mut Vm) {
     collections::install_internal(vm, internal);
     window::install_internal(vm, internal);
     net::install_internal(vm, internal);
+    globals::install_internal(vm, internal);
+    vm.track_rejections(true);
     state::install_internal(vm, internal);
     // The native functions that the prelude calls at its start need the state of the bindings.
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, observing: false, names: (u64::MAX, Vec::new()) }));

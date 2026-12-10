@@ -448,6 +448,10 @@ pub(crate) struct Core {
     /// The items of `localStorage` and of `sessionStorage`.
     pub(crate) storage: crate::storage::WebStorage,
     pub(crate) session_storage: crate::storage::WebStorage,
+    /// The errors of scripts of this task that no code handled: the message and the URL.
+    pub(crate) script_errors: Vec<(String, String)>,
+    /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
+    pub(crate) observing: bool,
     /// The origin whose `localStorage` a script changed in this task.
     pub(crate) storage_changed: Option<String>,
 }
@@ -959,6 +963,8 @@ impl Page {
             storage: crate::storage::WebStorage::new(),
             session_storage: crate::storage::WebStorage::new(),
             storage_changed: None,
+            script_errors: Vec::new(),
+            observing: false,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
@@ -1049,6 +1055,17 @@ impl Page {
             let v = f(vm)?;
             *slot.borrow_mut() = Some(v);
             gloria_js::builtins::promise::run_jobs(vm)?;
+            // A promise that is rejected and has no handler after the jobs: the page reports it.
+            for _ in 0..8 {
+                let unhandled = vm.take_unhandled_rejections();
+                if unhandled.is_empty() {
+                    break;
+                }
+                for (promise, reason) in unhandled {
+                    js::hook(vm, "unhandledRejection", &[promise, reason])?;
+                }
+                gloria_js::builtins::promise::run_jobs(vm)?;
+            }
             Ok(Value::UNDEFINED)
         }));
         self.busy += 1;
@@ -1086,6 +1103,9 @@ impl Page {
             if self.dom.is_connected(node) {
                 self.start_script(node, false);
             }
+        }
+        for (message, url) in std::mem::take(&mut self.c.script_errors) {
+            self.events.push(PageEvent::ScriptError { message, url, line: None });
         }
         if let Some(origin) = self.c.storage_changed.take() {
             self.events.push(PageEvent::StorageChanged { origin });
@@ -1296,6 +1316,7 @@ impl Page {
         core.written.clear();
         core.actions.clear();
         core.dynamic_scripts.clear();
+        core.observing = false;
         core.time_origin = core.hosts.clock.now();
         self.scripts.clear();
         self.deferred.clear();
@@ -1583,6 +1604,20 @@ impl Page {
         self.advance();
         self.nav_after_update();
         needs_paint |= self.update();
+        // The observers of the layout. A callback can change the document: then the stages run again.
+        for _ in 0..4 {
+            if !self.c.observing {
+                break;
+            }
+            let called = self.task(|vm| {
+                let out = js::hook(vm, "observe", &[])?;
+                Ok(vm.to_boolean(out))
+            });
+            if called != Some(true) {
+                break;
+            }
+            needs_paint |= self.update();
+        }
         let text_input_changed = self.update_text_input();
         let script_timer = if self.c.frame_requested { Some(self.c.clock_now()) } else { self.c.timers.iter().map(|t| t.due).reduce(f64::min) };
         let next_timer = [self.input_next_timer(), self.nav_next_timer(), script_timer].into_iter().flatten().reduce(f64::min);
