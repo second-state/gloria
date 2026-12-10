@@ -93,7 +93,7 @@ fn shadow_realm_evaluate() {
 fn shadow_realm_import_value() {
     let mut e = Engine::new();
     e.set_module_loader(Box::new(|spec, _| match spec {
-        "m" => Ok(("m".into(), "export var x = 5; export function f(a){ return a + x } export var o = {};".into())),
+        "m" => Ok(("m".into(), "export var x = 5; export function f(a){ return a + x } export var o = {};".to_string().into())),
         _ => Err("no such module".into()),
     }));
     e.eval_script("var out = []; var r = new ShadowRealm(); r.importValue('m', 'x').then(function(v){ out.push(v) }); \

@@ -278,7 +278,11 @@ pub enum ObjectKind {
     /// %RegExpStringIterator%: the RegExp object, the string, and the flags of the iteration.
     RegExpStringIter { regexp: Value, string: Value, global: bool, unicode: bool, done: bool },
     /// A module namespace object: the export names in code unit order, and the box of each binding.
-    Namespace(Vec<(PropKey, CellId)>),
+    /// `deferred` is the index of the module record if this is a deferred namespace object (`import defer`).
+    /// The exports of a deferred namespace object do not include `then`.
+    Namespace { exports: Vec<(PropKey, CellId)>, deferred: Option<u32> },
+    /// A module source object (`import source`). It holds the class name that `Symbol.toStringTag` gives.
+    ModuleSource(Box<str>),
     /// A Temporal object. It holds no heap values.
     Temporal(Box<crate::builtins::temporal::TemporalData>),
     /// An object with the `[[IsHTMLDDA]]` slot (Annex B.3.6), such as `document.all`. `typeof` gives "undefined",
@@ -892,7 +896,7 @@ impl Heap {
             ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
             ObjectKind::RegExp(_) | ObjectKind::Temporal(_) => {}
-            ObjectKind::Namespace(exports) => {
+            ObjectKind::Namespace { exports, .. } => {
                 for (_, c) in exports {
                     t.work.push(Value::cell(*c));
                 }
@@ -907,6 +911,7 @@ impl Heap {
             | ObjectKind::Date(_)
             | ObjectKind::Symbol(_)
             | ObjectKind::ArrayBuffer(_)
+            | ObjectKind::ModuleSource(_)
             | ObjectKind::Arguments => {}
         }
     }

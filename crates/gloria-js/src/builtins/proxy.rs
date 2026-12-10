@@ -22,6 +22,7 @@ impl Vm {
         if self.is_proxy(o) {
             return get_own_property(self, o, key);
         }
+        self.check_own(o, key)?;
         Ok(self.get_own_prop(o, key))
     }
 
@@ -29,6 +30,9 @@ impl Vm {
     pub fn own_property_keys(&mut self, o: ObjId) -> JsResult<Vec<PropKey>> {
         if self.is_proxy(o) {
             return own_keys(self, o);
+        }
+        if let ObjectKind::Namespace { deferred: Some(m), .. } = self.heap.obj(o).kind {
+            crate::module::evaluate_deferred(self, m as usize)?;
         }
         Ok(self.own_keys(o))
     }

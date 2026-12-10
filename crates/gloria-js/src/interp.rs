@@ -1688,10 +1688,10 @@ impl Vm {
                         reg!(val + 1) = Value::int(r);
                     }
 
-                    Instr::ImportCall { dst, spec, has_options, referrer } => {
+                    Instr::ImportCall { dst, spec, has_options, phase, referrer } => {
                         let s = reg!(spec);
                         let o = if has_options { Some(reg!(spec + 1)) } else { None };
-                        reg!(dst) = tri!(crate::module::import_call(self, referrer, s, o));
+                        reg!(dst) = tri!(crate::module::import_call(self, referrer, s, o, phase));
                     }
                     Instr::ImportMeta { dst, module } => reg!(dst) = tri!(crate::module::import_meta(self, module)),
 
@@ -2075,6 +2075,9 @@ impl Vm {
     fn define_private(&mut self, obj: Value, key: Value, v: Value, kind: u8) -> JsResult<()> {
         let (Some(o), Some(k)) = (obj.as_obj(), key.as_sym()) else { return self.type_err("Cannot define a private member on a value that is not an object") };
         let found = self.private_find(obj, key);
+        if found.is_none() && !self.heap.obj(o).extensible {
+            return self.type_err("Cannot define a private member on an object that is not extensible");
+        }
         let list = &mut self.heap.obj_mut(o).private;
         match (kind, found) {
             (2, Some((_, i))) => {

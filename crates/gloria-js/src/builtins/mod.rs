@@ -11,6 +11,7 @@ pub(crate) mod disposable;
 pub(crate) mod iterator;
 pub(crate) mod json;
 mod legacy;
+pub(crate) mod module_source;
 mod number;
 pub mod promise;
 pub(crate) mod proxy;
@@ -180,7 +181,10 @@ impl Vm {
             Err(ParseError::Syntax { message, .. }) => return self.throw(ErrorType::Syntax, &message),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
         };
-        let proto = match crate::compiler::compile_eval(&mut self.heap, &program, Rc::from(src), site) {
+        let old = crate::module::enter_active_referrer(self);
+        let proto = crate::compiler::compile_eval(&mut self.heap, &program, Rc::from(src), site);
+        self.heap.referrer = old;
+        let proto = match proto {
             Ok(p) => p,
             Err(w) => return self.unsupported(&w),
         };
@@ -195,7 +199,10 @@ impl Vm {
             Err(ParseError::Syntax { message, .. }) => return self.throw(ErrorType::Syntax, &message),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
         };
-        let proto = match crate::compiler::compile_program(&mut self.heap, &program, Rc::from(src), is_eval) {
+        let old = crate::module::enter_active_referrer(self);
+        let proto = crate::compiler::compile_program(&mut self.heap, &program, Rc::from(src), is_eval);
+        self.heap.referrer = old;
+        let proto = match proto {
             Ok(p) => p,
             Err(w) => return self.unsupported(&w),
         };
@@ -1163,6 +1170,8 @@ pub fn install_test_host(vm: &mut Vm) -> Value {
     let agent = vm.new_object();
     atomics::install_test_agent(vm, agent);
     vm.data(h, "agent", Value::obj(agent), WC);
+    let source = module_source::constructor(vm);
+    vm.data(h, "AbstractModuleSource", Value::obj(source), WC);
     vm.data(g, "$262", Value::obj(h), WC);
     Value::obj(h)
 }

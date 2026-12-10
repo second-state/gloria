@@ -1,6 +1,6 @@
 //! End-to-end engine tests: source goes in, the value of the last expression comes out.
 
-use gloria_js::{Engine, EngineError};
+use gloria_js::{Engine, EngineError, ModuleData};
 
 fn eval(src: &str) -> String {
     Engine::new().eval_script(src).unwrap_or_else(|e| panic!("{src}: {e:?}"))
@@ -191,7 +191,7 @@ fn module_engine(files: &[(&str, &str)]) -> Engine {
     let mut e = Engine::new();
     e.install_test_host();
     e.set_module_loader(Box::new(move |specifier, _referrer| match files.iter().find(|(n, _)| n == specifier) {
-        Some((n, s)) => Ok((n.clone(), s.clone())),
+        Some((n, s)) => Ok((n.clone(), s.clone().into())),
         None => Err("no such file".into()),
     }));
     e
@@ -225,8 +225,82 @@ fn module_link_errors() {
     assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "TypeError"), "{r:?}");
     let r = e.eval_module("export { a };", "m4");
     assert!(matches!(r, Err(EngineError::Parse { .. })), "{r:?}");
-    let r = e.eval_module("import defer * as a from 'a';", "m5");
+    let r = e.eval_module("@d class C {}", "m5");
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+}
+
+#[test]
+fn import_in_eval_code_has_the_referrer_of_its_module() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let mut e = Engine::new();
+    e.set_module_loader(Box::new(move |specifier, referrer| {
+        log.borrow_mut().push(format!("{specifier} from {referrer}"));
+        let source = match specifier {
+            "dep" => "export function load() { return eval(\"import('x')\"); } \
+                      export const made = new Function(\"return import('y')\"); (0, eval)(\"import('z')\");",
+            _ => "",
+        };
+        Ok((specifier.to_string(), source.to_string().into()))
+    }));
+    e.set_script_name("script");
+    e.eval_module("import { load, made } from 'dep'; load(); made();", "main").unwrap();
+    assert_eq!(*seen.borrow(), ["dep from main", "z from dep", "x from dep", "y from dep"]);
+}
+
+#[test]
+fn source_phase_imports() {
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.set_module_loader(Box::new(|specifier, _referrer| match specifier {
+        "wasm" => Ok(("wasm".into(), ModuleData::HostSource { class_name: "Wasm".into() })),
+        "js" => Ok(("js".into(), String::from("export let a = 1;").into())),
+        "again" => Ok(("again".into(), String::from("import source s from 'wasm'; export { s };").into())),
+        _ => Err("no such file".into()),
+    }));
+    // A JavaScript module has no module source object. The link step fails.
+    let r = e.eval_module("import source s from 'js';", "m1");
+    assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "SyntaxError"), "{r:?}");
+    let main = "import source s from 'wasm'; import { s as t } from 'again'; \
+                print(Object.prototype.toString.call(s)); print((s === t) + ' ' + (s === await import.source('wasm'))); \
+                try { await import.source('js'); } catch (err) { print(err.name); }";
+    e.eval_module(main, "m2").unwrap();
+    assert_eq!(e.take_output(), ["[object Wasm]", "true true", "SyntaxError"]);
+}
+
+#[test]
+fn import_defer_evaluates_at_first_read() {
+    let mut e = module_engine(&[
+        ("dep", "print('dep runs'); export let x = 1; export function then() {}"),
+        ("tla", "print('tla 1'); await null; print('tla 2');"),
+        ("uses_tla", "import 'tla'; print('uses_tla runs'); export let z = 3;"),
+    ]);
+    let main = "import defer * as ns from 'dep'; import defer * as u from 'uses_tla'; import * as eager from 'dep'; \
+                print('main'); print(ns[Symbol.toStringTag]); print(typeof ns.then + ('then' in ns) + (ns === eager)); \
+                try { ns.other = 1; } catch (e) {} print(ns.x); print(Object.keys(ns).join()); print(u.z);";
+    // The module with a top-level `await` runs before `main`. The other deferred modules run at the first read.
+    // But `dep` has an ordinary import too, thus it runs before `main`, at the position of that import.
+    e.eval_module(main, "main").unwrap();
+    assert_eq!(e.take_output(), ["tla 1", "dep runs", "tla 2", "main", "Deferred Module", "undefinedfalsefalse", "1", "x", "uses_tla runs", "3"]);
+}
+
+#[test]
+fn import_defer_errors_and_dynamic_form() {
+    let mut e = module_engine(&[
+        ("throws", "throw new RangeError('bad');"),
+        ("self", "import defer * as me from 'self'; export let err; try { me.err; } catch (e) { err = e.name; }"),
+        ("dep", "print('dep runs'); export let v = 5;"),
+    ]);
+    // A module cannot evaluate itself through its deferred namespace object. An evaluation error is thrown at each read.
+    let main = "import defer * as t from 'throws'; import { err } from 'self'; print(err); \
+                let a, b; try { t.x; } catch (e) { a = e; } try { t.x; } catch (e) { b = e; } \
+                print((a instanceof RangeError) + ' ' + (a === b));";
+    e.eval_module(main, "main").unwrap();
+    assert_eq!(e.take_output(), ["TypeError", "true true"]);
+    e.eval_module("const ns = await import.defer('dep'); print('loaded'); print(ns.v);", "main2").unwrap();
+    assert_eq!(e.take_output(), ["loaded", "dep runs", "5"]);
 }
 
 #[test]
@@ -238,6 +312,11 @@ fn top_level_await_and_evaluation_order() {
     ]);
     e.eval_module("import { v } from 'slow'; import 'fast'; import data from 'json' with { type: 'json' }; print('main ' + v + data.a[1]); print(typeof import.meta);", "main").unwrap();
     assert_eq!(e.take_output(), ["slow 1", "fast", "slow 2", "main 12", "object"]);
+    // The same file as a text module is a different module. It does not run.
+    e.eval_module("import text from 'fast' with { type: 'text' }; import * as ns from 'json' with { type: 'text' }; print(text); print(ns.default.length);", "text").unwrap();
+    assert_eq!(e.take_output(), ["print('fast');", "13"]);
+    let r = e.eval_module("import b from 'fast' with { type: 'bytes' };", "bytes");
+    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
     let r = e.eval_module("await null; throw new RangeError('late');", "throws");
     assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "RangeError"), "{r:?}");
 }

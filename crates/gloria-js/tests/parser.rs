@@ -286,6 +286,11 @@ fn expr(e: &Expr) -> String {
         Expr::ImportCallWithOptions { specifier, options } => {
             format!("(import {} {})", expr(specifier), expr(options))
         }
+        Expr::ImportPhaseCall { phase, specifier, options } => {
+            let name = if *phase == ImportPhase::Defer { "defer" } else { "source" };
+            let options = options.as_ref().map(|o| format!(" {}", expr(o))).unwrap_or_default();
+            format!("(import.{name} {}{options})", expr(specifier))
+        }
         Expr::PrivateIn { name, object } => format!("(in #{name} {})", expr(object)),
     }
 }
@@ -748,8 +753,10 @@ fn members_calls_and_optional_chains() {
         bad(src);
     }
     ok("new a()?.b");
-    unsupported("import.source('a')");
-    unsupported("import.defer('a')");
+    ok("import.source('a'); import.defer('a', b,).then(c)");
+    for src in ["import.defer()", "import.source", "new import.defer('a')", "import.defer(...a)", "import.other('a')", "import.def\\u0065r('a')"] {
+        bad(src);
+    }
 }
 
 #[test]
@@ -1747,8 +1754,13 @@ fn statements() {
 
 #[test]
 fn not_done_yet() {
-    assert!(matches!(parse_module("import defer * as a from 'm'"), Err(ParseError::Unsupported(_))));
-    assert!(matches!(parse_module("import source a from 'm'"), Err(ParseError::Unsupported(_))));
+    assert!(parse_module("import defer * as a from 'm'; import defer from 'm'; export { a }").is_ok());
+    assert!(matches!(parse_module("import defer a from 'm'"), Err(ParseError::Syntax { .. })));
+    assert!(matches!(parse_module("import defer { a } from 'm'"), Err(ParseError::Syntax { .. })));
+    assert!(parse_module("import source a from 'm'; import source from from 'm'; import source source from 'm'").is_ok());
+    assert!(parse_module("import source from 'm'").is_ok());
+    assert!(parse_module("import source, { b } from 'm'").is_ok());
+    assert!(matches!(parse_module("import source { a } from 'm'"), Err(ParseError::Syntax { .. })));
     unsupported("using a = b");
     unsupported("{ using a = b, c = d }");
     unsupported("async function f() { await using a = b }");

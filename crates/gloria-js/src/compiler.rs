@@ -1071,6 +1071,7 @@ impl<'h> Compiler<'h> {
     fn finish(&mut self, fs: Fs, name: Option<&str>, nparams: u16, length: u16, kind: FunctionKind, span: (u32, u32), plain: bool) -> FunctionProto {
         let name = self.atom(name.unwrap_or(""));
         FunctionProto {
+            referrer: self.heap.referrer,
             code: fs.code,
             nums: fs.nums,
             bigints: fs.bigints,
@@ -2453,7 +2454,7 @@ impl<'h> Compiler<'h> {
                 self.alloc()?;
                 self.expr(spec, t)?;
                 let referrer = self.heap.referrer;
-                self.emit(Instr::ImportCall { dst, spec: t, has_options: false, referrer });
+                self.emit(Instr::ImportCall { dst, spec: t, has_options: false, phase: ImportPhase::Evaluation, referrer });
                 self.release(m);
             }
             Expr::ImportCallWithOptions { specifier, options } => {
@@ -2463,7 +2464,19 @@ impl<'h> Compiler<'h> {
                 self.expr(specifier, t)?;
                 self.expr(options, o)?;
                 let referrer = self.heap.referrer;
-                self.emit(Instr::ImportCall { dst, spec: t, has_options: true, referrer });
+                self.emit(Instr::ImportCall { dst, spec: t, has_options: true, phase: ImportPhase::Evaluation, referrer });
+                self.release(m);
+            }
+            Expr::ImportPhaseCall { phase, specifier, options } => {
+                let m = self.mark();
+                let t = self.alloc()?;
+                let o = self.alloc()?;
+                self.expr(specifier, t)?;
+                if let Some(options) = options {
+                    self.expr(options, o)?;
+                }
+                let referrer = self.heap.referrer;
+                self.emit(Instr::ImportCall { dst, spec: t, has_options: options.is_some(), phase: *phase, referrer });
                 self.release(m);
             }
             Expr::Array(elems) => {

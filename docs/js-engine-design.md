@@ -140,8 +140,15 @@ Cost: the compiler must allocate registers, and the instructions are wider.
   An import of a name is an upvalue that points at the box of the module that declares the name. Thus an import is a live binding.
   A module namespace object holds the box of each export.
   If the module has a top-level `await`, the body is an async function.
-  The host loads module source through a callback (`Engine::set_module_loader`). The engine does not read files.
-  The engine loads the full module graph before it links. `import.defer` and `import.source` are **not implemented.**
+  The host loads module data through a callback (`Engine::set_module_loader`). The engine does not read files.
+  The callback gives the bytes of the file (`ModuleData::Bytes`). The engine decodes them for a JavaScript module,
+  a JSON module, and a text module (`type: "text"`).
+  The engine loads the full module graph before it links.
+  `import defer` gives a second namespace object of the module. Its internal methods evaluate the module at the first use
+  of the export list. A module of the deferred graph that has a top-level `await` is evaluated with the importer.
+  `import source` gives the module source object of a module. A JavaScript module has none, thus the link step throws
+  a SyntaxError. Only a module that the host compiled has one (`ModuleData::HostSource`).
+  `type: "bytes"` is **not implemented**: it needs immutable ArrayBuffers.
 - Realms: one engine can have more than one realm (`Vm::create_realm`). All realms use one heap and one GC.
   - `vm.realm` is the current realm. The other realms are parked in `vm.realms`. A parked realm holds its built-in objects,
     its global declaration table, its legacy RegExp values, and its module records. The GC treats all realms as roots.
