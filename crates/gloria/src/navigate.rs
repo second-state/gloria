@@ -337,7 +337,11 @@ impl Page {
 
     /// Stops the navigation that waits for its response. The page keeps its document.
     pub fn stop(&mut self) {
+        let url = self.nav.pending.as_ref().map(|p| p.request.url.clone());
         self.cancel_navigation();
+        if let Some(url) = url {
+            self.events.push(PageEvent::NavigationAborted { url });
+        }
     }
 
     /// The URLs of the session history, and the index of the current entry.
