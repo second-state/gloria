@@ -1367,6 +1367,29 @@ impl Vm {
                             }
                         }
                     }
+                    Instr::NewPrivateName { dst, atom } => {
+                        let d: Rc<[u16]> = self.heap.atom_to_rust(atom).encode_utf16().collect();
+                        reg!(dst) = Value::sym(self.heap.new_symbol(Some(d)));
+                    }
+                    Instr::GetPrivate { dst, obj, key } => {
+                        let (o, k) = (reg!(obj), reg!(key));
+                        reg!(dst) = tri!(self.get_private(o, k));
+                    }
+                    Instr::SetPrivate { obj, key, src } => {
+                        let (o, k, v) = (reg!(obj), reg!(key), reg!(src));
+                        tri!(self.set_private(o, k, v));
+                    }
+                    Instr::DefinePrivate { obj, key, src, kind } => {
+                        let (o, k, v) = (reg!(obj), reg!(key), reg!(src));
+                        tri!(self.define_private(o, k, v, kind));
+                    }
+                    Instr::HasPrivate { dst, obj, key } => {
+                        let (o, k) = (reg!(obj), reg!(key));
+                        if !o.is_object() {
+                            throw!(self.make_error(ErrorType::Type, "Cannot use 'in' operator to search for a private member in a value that is not an object"));
+                        }
+                        reg!(dst) = Value::bool(self.private_find(o, k).is_some());
+                    }
                     Instr::ThrowIfNotObject { src } => {
                         if !reg!(src).is_object() {
                             throw!(self.make_error(ErrorType::Type, "Iterator result is not an object"));
@@ -1518,20 +1541,116 @@ impl Vm {
     fn init_fields(&mut self, this: Value, fields: Value) -> JsResult<()> {
         let list = self.array_elems(fields);
         let Some(o) = this.as_obj() else { return Ok(()) };
-        for pair in list.chunks(2) {
-            let key = self.to_key(pair[0])?;
-            let v = if pair[1].is_undefined() {
-                Value::UNDEFINED
-            } else {
-                let v = self.call(pair[1], this, &[])?;
-                v
-            };
+        for pair in list.chunks(3) {
+            let kind = pair[0].as_int().unwrap_or(0);
+            if kind >= 2 {
+                self.define_private(this, pair[1], pair[2], (kind - 1) as u8)?;
+                continue;
+            }
+            let v = if pair[2].is_undefined() { Value::UNDEFINED } else { self.call(pair[2], this, &[])? };
+            if kind == 1 {
+                self.define_private(this, pair[1], v, 0)?;
+                continue;
+            }
+            let key = self.to_key(pair[1])?;
             let d = PropDesc { value: Some(v), writable: Some(true), enumerable: Some(true), configurable: Some(true), ..Default::default() };
             if !self.define_own(o, key, &d)? {
                 return self.type_err("Cannot define class field");
             }
         }
         Ok(())
+    }
+
+    // ---- Private names ----
+
+    fn private_find(&self, obj: Value, key: Value) -> Option<(ObjId, usize)> {
+        let (o, k) = (obj.as_obj()?, key.as_sym()?);
+        let i = self.heap.obj(o).private.iter().position(|(s, _)| *s == k)?;
+        Some((o, i))
+    }
+
+    fn private_name(&self, key: Value) -> String {
+        key.as_sym().and_then(|s| self.heap.symbols[s.0 as usize].description.clone()).map(|d| String::from_utf16_lossy(&d)).unwrap_or_default()
+    }
+
+    fn get_private(&mut self, obj: Value, key: Value) -> JsResult<Value> {
+        let Some((o, i)) = self.private_find(obj, key) else {
+            let n = self.private_name(key);
+            return self.type_err(&format!("Cannot read private member {n} from an object whose class did not declare it"));
+        };
+        match self.heap.obj(o).private[i].1 {
+            PrivateElement::Field(v) | PrivateElement::Method(v) => Ok(v),
+            PrivateElement::Accessor(g, _) => {
+                if g.is_undefined() {
+                    let n = self.private_name(key);
+                    return self.type_err(&format!("'{n}' was defined without a getter"));
+                }
+                self.call(g, obj, &[])
+            }
+        }
+    }
+
+    fn set_private(&mut self, obj: Value, key: Value, v: Value) -> JsResult<()> {
+        let Some((o, i)) = self.private_find(obj, key) else {
+            let n = self.private_name(key);
+            return self.type_err(&format!("Cannot write private member {n} to an object whose class did not declare it"));
+        };
+        match self.heap.obj(o).private[i].1 {
+            PrivateElement::Field(_) => {
+                self.heap.obj_mut(o).private[i].1 = PrivateElement::Field(v);
+                Ok(())
+            }
+            PrivateElement::Method(_) => {
+                let n = self.private_name(key);
+                self.type_err(&format!("Private method '{n}' is not writable"))
+            }
+            PrivateElement::Accessor(_, s) => {
+                if s.is_undefined() {
+                    let n = self.private_name(key);
+                    return self.type_err(&format!("'{n}' was defined without a setter"));
+                }
+                self.call(s, obj, &[v]).map(|_| ())
+            }
+        }
+    }
+
+    /// `kind`: 0 is a field, 1 is a method, 2 is a getter, 3 is a setter.
+    fn define_private(&mut self, obj: Value, key: Value, v: Value, kind: u8) -> JsResult<()> {
+        let (Some(o), Some(k)) = (obj.as_obj(), key.as_sym()) else { return self.type_err("Cannot define a private member on a value that is not an object") };
+        let found = self.private_find(obj, key);
+        let list = &mut self.heap.obj_mut(o).private;
+        match (kind, found) {
+            (2, Some((_, i))) => {
+                if let PrivateElement::Accessor(g, _) = &mut list[i].1 {
+                    if g.is_undefined() {
+                        *g = v;
+                        return Ok(());
+                    }
+                }
+            }
+            (3, Some((_, i))) => {
+                if let PrivateElement::Accessor(_, s) = &mut list[i].1 {
+                    if s.is_undefined() {
+                        *s = v;
+                        return Ok(());
+                    }
+                }
+            }
+            (_, None) => {
+                list.push((
+                    k,
+                    match kind {
+                        0 => PrivateElement::Field(v),
+                        1 => PrivateElement::Method(v),
+                        2 => PrivateElement::Accessor(v, Value::UNDEFINED),
+                        _ => PrivateElement::Accessor(Value::UNDEFINED, v),
+                    },
+                ));
+                return Ok(());
+            }
+            _ => {}
+        }
+        self.type_err("Cannot initialize a private member twice on the same object")
     }
 
     fn create_arguments(&mut self, args: &[Value], func: Option<ObjId>, strict: bool) -> ObjId {

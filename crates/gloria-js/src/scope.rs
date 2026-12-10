@@ -180,6 +180,11 @@ pub fn walk_pattern(v: &mut dyn Visitor, p: &Pattern, is_var: bool) {
     }
 }
 
+/// The name of the hidden variable that holds the private name `#x`.
+pub fn private_var(n: &str) -> Name {
+    format!("#{}", n.trim_start_matches('#')).into()
+}
+
 fn walk_prop_name(v: &mut dyn Visitor, k: &PropName) {
     if let PropName::Computed(e) = k {
         walk_expr(v, e);
@@ -220,6 +225,10 @@ fn walk_args(v: &mut dyn Visitor, args: &[Arg]) {
 fn walk_member_prop(v: &mut dyn Visitor, p: &MemberProp) {
     if let MemberProp::Computed(e) = p {
         walk_expr(v, e);
+    }
+    if let MemberProp::Private(n) = p {
+        // The private name is in a hidden variable of the class scope.
+        v.ident(&private_var(n));
     }
 }
 
@@ -298,7 +307,10 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
                 walk_expr(v, a);
             }
         }
-        Expr::PrivateIn { object, .. } => walk_expr(v, object),
+        Expr::PrivateIn { name, object } => {
+            v.ident(&private_var(name));
+            walk_expr(v, object);
+        }
         Expr::ImportCallWithOptions { specifier, options } => {
             walk_expr(v, specifier);
             walk_expr(v, options);

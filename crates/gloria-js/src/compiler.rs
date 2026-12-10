@@ -76,6 +76,7 @@ enum Ref {
     Var(Name),
     Named { obj: Reg, name: Atom },
     Indexed { obj: Reg, key: Reg },
+    Private { obj: Reg, key: Reg },
     Super { key: Reg },
 }
 
@@ -1319,7 +1320,9 @@ impl<'h> Compiler<'h> {
                 self.expr(e, r)?;
                 self.emit(Instr::ToPropertyKey { dst: r, src: r });
             }
-            PropName::Private(_) => return Err("private names".into()),
+            PropName::Private(n) => {
+                self.load_raw(&scope::private_var(n), r)?;
+            }
         }
         Ok(r)
     }
@@ -1469,7 +1472,11 @@ impl<'h> Compiler<'h> {
                 self.expr(k, key)?;
                 Ok(Ref::Indexed { obj, key })
             }
-            MemberProp::Private(_) => Err("private names".into()),
+            MemberProp::Private(n) => {
+                let key = self.alloc()?;
+                self.load_raw(&scope::private_var(n), key)?;
+                Ok(Ref::Private { obj, key })
+            }
         }
     }
 
@@ -1515,6 +1522,9 @@ impl<'h> Compiler<'h> {
             Ref::Indexed { obj, key } => {
                 self.emit(Instr::GetIndexed { dst, obj: *obj, key: *key });
             }
+            Ref::Private { obj, key } => {
+                self.emit(Instr::GetPrivate { dst, obj: *obj, key: *key });
+            }
             Ref::Super { key } => {
                 let m = self.mark();
                 let this = self.alloc()?;
@@ -1534,6 +1544,9 @@ impl<'h> Compiler<'h> {
             }
             Ref::Indexed { obj, key } => {
                 self.emit(Instr::SetIndexed { obj: *obj, key: *key, src });
+            }
+            Ref::Private { obj, key } => {
+                self.emit(Instr::SetPrivate { obj: *obj, key: *key, src });
             }
             Ref::Super { key } => {
                 let m = self.mark();
@@ -1792,7 +1805,11 @@ impl<'h> Compiler<'h> {
                         let key = self.expr_any(k)?;
                         self.emit(Instr::GetIndexed { dst, obj, key });
                     }
-                    MemberProp::Private(_) => return Err("private names".into()),
+                    MemberProp::Private(n) => {
+                        let key = self.alloc()?;
+                        self.load_raw(&scope::private_var(n), key)?;
+                        self.emit(Instr::GetPrivate { dst, obj, key });
+                    }
                 }
             }
             Expr::OptionalChain(inner) => {
@@ -1946,7 +1963,14 @@ impl<'h> Compiler<'h> {
                 self.patch_here(j);
                 self.emit(Instr::Move { dst, src: val });
             }
-            Expr::PrivateIn { .. } => return Err("private names".into()),
+            Expr::PrivateIn { name, object } => {
+                let m = self.mark();
+                let obj = self.expr_any(object)?;
+                let key = self.alloc()?;
+                self.load_raw(&scope::private_var(name), key)?;
+                self.emit(Instr::HasPrivate { dst, obj, key });
+                self.release(m);
+            }
         }
         Ok(())
     }
@@ -2124,7 +2148,13 @@ impl<'h> Compiler<'h> {
                         self.emit(Instr::GetIndexed { dst: base, obj: this, key });
                         self.release(m);
                     }
-                    MemberProp::Private(_) => return Err("private names".into()),
+                    MemberProp::Private(n) => {
+                        let m = self.mark();
+                        let key = self.alloc()?;
+                        self.load_raw(&scope::private_var(n), key)?;
+                        self.emit(Instr::GetPrivate { dst: base, obj: this, key });
+                        self.release(m);
+                    }
                 }
             }
             Expr::SuperMember(prop) => {
@@ -2252,6 +2282,25 @@ impl<'h> Compiler<'h> {
         if let Some(n) = &c.name {
             self.declare_init(n, LKind::Const, true)?;
         }
+        // Each private name is a hidden constant of the class scope. A getter and a setter share one name.
+        let mut private_names: Vec<Name> = Vec::new();
+        for m in &c.members {
+            if let PropName::Private(n) = &m.key {
+                let v = scope::private_var(n);
+                if !private_names.contains(&v) {
+                    private_names.push(v);
+                }
+            }
+        }
+        for v in &private_names {
+            self.declare_init(v, LKind::Const, true)?;
+            let mk = self.mark();
+            let t = self.alloc()?;
+            let atom = self.atom(v);
+            self.emit(Instr::NewPrivateName { dst: t, atom });
+            self.init_lexical(v, t)?;
+            self.release(mk);
+        }
         let name = c.name.as_deref().or(hint).unwrap_or("");
         let parent = self.alloc()?;
         match &c.super_class {
@@ -2298,10 +2347,57 @@ impl<'h> Compiler<'h> {
 
         let mut fields: Option<Reg> = None;
         // Static fields and static blocks: the register of the key, the index of the function, and whether it is a block.
-        let mut statics: Vec<(Reg, Option<u32>, bool)> = Vec::new();
+        let mut statics: Vec<(Reg, Option<u32>, bool, bool)> = Vec::new();
+        // The entries of the field list are triples: kind, key, value.
+        // Kinds: 0 public field, 1 private field, 2 private method, 3 private getter, 4 private setter.
+        // Private methods come first: an instance gets them before any field initializer runs.
+        for m in &c.members {
+            let (ClassMemberKind::Method(f) | ClassMemberKind::Getter(f) | ClassMemberKind::Setter(f)) = &m.kind else { continue };
+            if !matches!(m.key, PropName::Private(_)) {
+                continue;
+            }
+            let kind: u8 = match &m.kind {
+                ClassMemberKind::Method(_) => 1,
+                ClassMemberKind::Getter(_) => 2,
+                _ => 3,
+            };
+            let mk = self.mark();
+            let k = self.prop_key_reg(&m.key)?;
+            let fr = self.alloc()?;
+            let idx = self.function(f, None, false)?;
+            self.emit(Instr::Closure { dst: fr, idx });
+            self.emit(Instr::SetHome { func: fr, home: if m.is_static { ctor } else { proto } });
+            if m.is_static {
+                self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: fr, kind });
+                self.release(mk);
+            } else {
+                self.release(mk);
+                let arr = match fields {
+                    Some(a) => a,
+                    None => {
+                        let a = self.alloc()?;
+                        self.emit(Instr::NewArray { dst: a });
+                        fields = Some(a);
+                        a
+                    }
+                };
+                let mk = self.mark();
+                let t = self.alloc()?;
+                self.emit(Instr::LoadInt { dst: t, v: kind as i32 + 1 });
+                self.emit(Instr::ArrayPush { arr, src: t });
+                let k = self.prop_key_reg(&m.key)?;
+                self.emit(Instr::ArrayPush { arr, src: k });
+                let idx = self.function(f, None, false)?;
+                self.emit(Instr::Closure { dst: t, idx });
+                self.emit(Instr::SetHome { func: t, home: proto });
+                self.emit(Instr::ArrayPush { arr, src: t });
+                self.release(mk);
+            }
+        }
         for m in &c.members {
             let target = if m.is_static { ctor } else { proto };
             match &m.kind {
+                ClassMemberKind::Method(_) | ClassMemberKind::Getter(_) | ClassMemberKind::Setter(_) if matches!(m.key, PropName::Private(_)) => {}
                 ClassMemberKind::Method(f) | ClassMemberKind::Getter(f) | ClassMemberKind::Setter(f) => {
                     let mk = self.mark();
                     let k = self.prop_key_reg(&m.key)?;
@@ -2322,7 +2418,7 @@ impl<'h> Compiler<'h> {
                     };
                     if m.is_static {
                         let k = self.prop_key_reg(&m.key)?;
-                        statics.push((k, init_idx, false));
+                        statics.push((k, init_idx, false, matches!(m.key, PropName::Private(_))));
                     } else {
                         let arr = match fields {
                             Some(a) => a,
@@ -2334,6 +2430,9 @@ impl<'h> Compiler<'h> {
                             }
                         };
                         let mk = self.mark();
+                        let t = self.alloc()?;
+                        self.emit(Instr::LoadInt { dst: t, v: if matches!(m.key, PropName::Private(_)) { 1 } else { 0 } });
+                        self.emit(Instr::ArrayPush { arr, src: t });
                         let k = self.prop_key_reg(&m.key)?;
                         self.emit(Instr::ArrayPush { arr, src: k });
                         let fr = self.alloc()?;
@@ -2353,7 +2452,7 @@ impl<'h> Compiler<'h> {
                 ClassMemberKind::StaticBlock(f) => {
                     let idx = self.function(f, None, false)?;
                     let k = self.alloc()?;
-                    statics.push((k, Some(idx), true));
+                    statics.push((k, Some(idx), true, false));
                 }
             }
         }
@@ -2363,7 +2462,7 @@ impl<'h> Compiler<'h> {
         if let Some(n) = &c.name {
             self.init_lexical(n, ctor)?;
         }
-        for (k, idx, is_block) in statics {
+        for (k, idx, is_block, is_private) in statics {
             let mk = self.mark();
             let base = self.alloc()?;
             let this = self.alloc()?;
@@ -2379,7 +2478,9 @@ impl<'h> Compiler<'h> {
                     self.emit(Instr::LoadUndef { dst: v });
                 }
             }
-            if !is_block {
+            if is_private {
+                self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: v, kind: 0 });
+            } else if !is_block {
                 self.emit(Instr::DefineIndexed { obj: ctor, key: k, src: v });
             }
             self.release(mk);

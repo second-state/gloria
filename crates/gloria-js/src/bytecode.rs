@@ -168,6 +168,16 @@ pub enum Instr {
     /// Jump to `skip` if there is no return method, or, with `suppress`, if an error occurs.
     IterCloseAsyncStart { dst: Reg, iter: Reg, skip: u32, suppress: bool },
     ThrowIfNotObject { src: Reg },
+
+    // Private names.
+    /// Create the private name of one class evaluation. `atom` is its description (`#x`).
+    NewPrivateName { dst: Reg, atom: Atom },
+    GetPrivate { dst: Reg, obj: Reg, key: Reg },
+    SetPrivate { obj: Reg, key: Reg, src: Reg },
+    /// `kind`: 0 is a field, 1 is a method, 2 is a getter, 3 is a setter.
+    DefinePrivate { obj: Reg, key: Reg, src: Reg, kind: u8 },
+    /// `#x in obj`.
+    HasPrivate { dst: Reg, obj: Reg, key: Reg },
     /// After a yield, check the resume mode: for next, jump to `target`. For throw, throw `val`. For return, continue (the return code follows).
     JmpResumeNext { val: Reg, target: u32 },
     /// One step of `yield*`. On entry, `val` is the sent value and `val+1` is the resume mode.

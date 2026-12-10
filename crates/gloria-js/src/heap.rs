@@ -255,11 +255,21 @@ pub enum ObjectKind {
     FinalizationRegistry(Box<FinRegData>),
 }
 
+/// A private element of an object (`#x`). The key is the private name of one class evaluation.
+#[derive(Clone, Copy)]
+pub enum PrivateElement {
+    Field(Value),
+    Method(Value),
+    Accessor(Value, Value),
+}
+
 pub struct Object {
     pub shape: ShapeId,
     pub slots: Vec<Value>,
     pub extensible: bool,
     pub kind: ObjectKind,
+    /// Private elements. They are not properties: no shape, no prototype chain, no proxy trap.
+    pub private: Vec<(SymId, PrivateElement)>,
 }
 
 /// Dictionary shape: only one object owns it. It can change in place.
@@ -572,7 +582,7 @@ impl Heap {
     pub fn alloc_object(&mut self, proto: Value, kind: ObjectKind) -> ObjId {
         let shape = self.root_shape(proto);
         self.allocated += 2;
-        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, kind }))
+        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, kind, private: Vec::new() }))
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
@@ -745,6 +755,12 @@ impl Heap {
         let obj = self.obj(o);
         t.work.push(self.shape(obj.shape).proto);
         t.work.extend_from_slice(&obj.slots);
+        for (_, e) in &obj.private {
+            match e {
+                PrivateElement::Field(v) | PrivateElement::Method(v) => t.work.push(*v),
+                PrivateElement::Accessor(g, s) => t.work.extend([*g, *s]),
+            }
+        }
         match &obj.kind {
             ObjectKind::Array(a) => t.work.extend_from_slice(&a.elems),
             ObjectKind::Closure(c) => {

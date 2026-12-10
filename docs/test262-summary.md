@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:20 UTC
+- Date: 2026-12-10 13:23 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -73,7 +73,7 @@
 | built-ins/parseInt | 55 | 55 | 100.0% |
 | built-ins/undefined | 8 | 8 | 100.0% |
 | harness | 100 | 117 | 85.5% |
-| language/arguments-object | 162 | 263 | 61.6% |
+| language/arguments-object | 222 | 263 | 84.4% |
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
 | language/comments | 50 | 52 | 96.2% |
@@ -82,12 +82,12 @@
 | language/directive-prologue | 58 | 62 | 93.5% |
 | language/eval-code | 153 | 347 | 44.1% |
 | language/export | 0 | 3 | 0.0% |
-| language/expressions | 8159 | 11240 | 72.6% |
+| language/expressions | 9838 | 11240 | 87.5% |
 | language/function-code | 216 | 217 | 99.5% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
 | language/global-code | 36 | 42 | 85.7% |
 | language/identifier-resolution | 8 | 14 | 57.1% |
-| language/identifiers | 208 | 268 | 77.6% |
+| language/identifiers | 268 | 268 | 100.0% |
 | language/import | 6 | 129 | 4.7% |
 | language/keywords | 25 | 25 | 100.0% |
 | language/line-terminators | 41 | 41 | 100.0% |
@@ -98,7 +98,7 @@
 | language/rest-parameters | 20 | 21 | 95.2% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 64 | 80 | 80.0% |
-| language/statements | 7124 | 9452 | 75.4% |
+| language/statements | 8758 | 9452 | 92.7% |
 | language/types | 109 | 113 | 96.5% |
 | language/white-space | 42 | 67 | 62.7% |
-| **Total** | **27985** | **49083** | **57.0%** |
+| **Total** | **31418** | **49083** | **64.0%** |
