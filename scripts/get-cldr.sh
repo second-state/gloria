@@ -6,7 +6,7 @@ set -eu
 TAG=49.0.0
 cd "$(dirname "$0")/.."
 DIR=vendor/cldr-json
-if [ -d "$DIR/.git" ] && [ "$(cat "$DIR/.gloria-tag" 2>/dev/null)" = "$TAG" ]; then
+if [ -d "$DIR/.git" ] && [ "$(cat "$DIR/.gloria-tag" 2>/dev/null)" = "$TAG" ] && [ -d "$DIR/cldr-json/cldr-cal-roc-full" ]; then
     echo "cldr-json is already at $TAG"
     exit 0
 fi
@@ -20,6 +20,17 @@ git -C "$DIR" sparse-checkout set --cone \
     cldr-json/cldr-units-full \
     cldr-json/cldr-misc-full \
     cldr-json/cldr-dates-full \
+    cldr-json/cldr-cal-buddhist-full \
+    cldr-json/cldr-cal-chinese-full \
+    cldr-json/cldr-cal-coptic-full \
+    cldr-json/cldr-cal-dangi-full \
+    cldr-json/cldr-cal-ethiopic-full \
+    cldr-json/cldr-cal-hebrew-full \
+    cldr-json/cldr-cal-indian-full \
+    cldr-json/cldr-cal-islamic-full \
+    cldr-json/cldr-cal-japanese-full \
+    cldr-json/cldr-cal-persian-full \
+    cldr-json/cldr-cal-roc-full \
     cldr-json/cldr-localenames-full
 git -C "$DIR" fetch -q --depth 1 --filter=blob:none origin "refs/tags/$TAG"
 git -C "$DIR" checkout -q FETCH_HEAD

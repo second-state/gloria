@@ -1620,6 +1620,14 @@ pub static NUMBERING: &[(&str, &str)] = &[
     ("ne", "deva"), ("pa-Arab", "arabext"), ("ps", "arabext"),
 ];
 
+/// The native numbering system of a locale. A locale that is not here has the one of its parent, or `latn`.
+pub static NATIVE_NUMBERING: &[(&str, &str)] = &[
+    ("ar", "arab"), ("bn", "beng"), ("fa", "arabext"), ("gu", "gujr"), ("hi", "deva"), ("kn", "knda"),
+    ("kok", "deva"), ("ml", "mlym"), ("mr", "deva"), ("ne", "deva"), ("pa", "guru"), ("pa-Arab", "arabext"),
+    ("ps", "arabext"), ("ta", "tamldec"), ("te", "telu"), ("th", "thai"), ("ur", "arabext"), ("zh", "hanidec"),
+    ("zh-Hant", "hanidec"),
+];
+
 /// The first day of the week of a region: 1 is Monday, 7 is Sunday. `001` is the world.
 pub static FIRST_DAY: &[(&str, u8)] = &[
     ("001", 1), ("AD", 1), ("AE", 1), ("AF", 6), ("AG", 7), ("AI", 1), ("AL", 1), ("AM", 1), ("AN", 1), ("AR", 1),

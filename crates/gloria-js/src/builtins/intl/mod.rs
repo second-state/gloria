@@ -6,13 +6,12 @@
 //! Each service is one file. A service keeps its internal slots in `IntlData`.
 //! Limits:
 //! - The `best fit` locale matcher is the `lookup` matcher.
-//! - `Intl.DateTimeFormat` is a shell (`datetimeformat.rs`).
 
 mod alias_tables;
 pub(crate) mod casing;
 mod collator;
 pub mod data;
-mod datetimeformat;
+pub(crate) mod datetimeformat;
 pub(crate) mod decimal;
 mod displaynames;
 pub(crate) mod durationformat;
@@ -84,7 +83,7 @@ pub enum IntlData {
     /// A %Segments% object or a %SegmentIterator% object. The string is in `IntlObject::values`.
     Segments(Box<segmenter::Segments>),
     DurationFormat(Box<durationformat::DurationFormat>),
-    DateTimeFormat(Box<datetimeformat::DateTimeFormat>),
+    DateTimeFormat(Box<Rc<datetimeformat::DateTimeFormat>>),
 }
 
 pub(crate) fn arg(args: &[Value], i: usize) -> Value {
@@ -467,11 +466,18 @@ fn get_canonical_locales(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<
 fn supported_values_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let key = vm.to_rust_string(arg(args, 0))?;
     let mut list: Vec<String> = match key.as_str() {
-        "calendar" => host(vm).supported_values("calendar").unwrap_or_else(|| vec!["gregory".into(), "iso8601".into()]),
+        // The calendars are the calendars of the engine: the host gives only their names.
+        "calendar" => crate::builtins::temporal::calendar_ids().map(String::from).collect(),
         "collation" => host(vm).supported_values("collation").unwrap_or_default(),
         "currency" => host(vm).supported_values("currency").unwrap_or_default(),
         "numberingSystem" => numberformat::numbering_systems().iter().map(|s| s.to_string()).collect(),
-        "timeZone" => host(vm).supported_values("timeZone").unwrap_or_else(|| vec!["UTC".into()]),
+        // A time zone of the host is supported when the time zone data of the host has it as a primary identifier.
+        "timeZone" => {
+            let mut list = host(vm).supported_values("timeZone").unwrap_or_default();
+            list.retain(|name| matches!(vm.zones.lookup(name), crate::clock::Lookup::Found(i) if vm.zones.primary(i) == name));
+            list.push("UTC".into());
+            list
+        }
         "unit" => numberformat::SANCTIONED_UNITS.iter().map(|s| s.to_string()).collect(),
         _ => return vm.range_err(&format!("Invalid key: {key}")),
     };

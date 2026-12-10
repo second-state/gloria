@@ -52,18 +52,19 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 
 - Test262: 49081 of 49083 tests pass (99.996 %; the summary rounds this to 100.0 %). `staging` is not included.
   The two tests that fail have a loop that is longer than the step limit of the runner.
-- `intl402`: 3147 of 3421 tests pass (92.0 %). The results are in `test262-results/intl402.txt`.
+- `intl402`: 3421 of 3421 tests pass (100.0 %). The results are in `test262-results/intl402.txt`.
 - Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
   `with`, direct `eval`, mapped arguments objects, modules, `import()`, `using`, `await using`. `using` and `await using` declarations.
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
-- `Intl` is done except `Intl.DateTimeFormat`, which is a shell (see `docs/js-engine-design.md`, section 6a).
+- `Intl` is done (see `docs/js-engine-design.md`, section 6a, for the limits).
   The engine has no locale data: the host gives it through `LocaleData`. The crate `gloria-locale-data` has
   generated CLDR tables for the test runner. The Intl numbers are in `docs/test262-intl-summary.md`
   (`cargo run --release -p test262 -- --intl-only --summary docs/test262-intl-summary.md`).
-- Temporal has the calendars of ECMA-402. The Chinese and Dangi calendars have a table for the years 1899 to 2100
-  and 1899 to 2050; a date outside of the table gives `Unsupported`. `toLocaleString` of Temporal is `toString`.
+- Temporal has the calendars of ECMA-402. The Chinese and Dangi calendars have an exact table for the years 1899
+  to 2100 and 1899 to 2050. A year outside of the table is a year of a mean calendar (`mean_year` in `noniso.rs`):
+  its dates can be one or two days, or one month, from the dates of an almanac.
 - The host gives the clock and the time zone data (`Engine::set_clock`, `Engine::set_time_zone_data`).
   Without time zone data, a named time zone gives `Unsupported`. `gloria-tzif` reads the TZif files of the system.
 - More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.

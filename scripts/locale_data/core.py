@@ -28,6 +28,16 @@ def generate(ctx):
             numbering.append((name, value))
     out += common.pairs("NUMBERING", numbering, "The default numbering system of a locale. A locale that is not here has the one of its parent, or `latn`.", 6)
 
+    # The native numbering system of each locale, where it is not the one of the parent.
+    native = []
+    for name in ctx.locales:
+        value = ctx.main("cldr-numbers-full", name, "numbers")["numbers"]["otherNumberingSystems"]["native"]
+        parent = ctx.data_parent(name)
+        inherited = ctx.main("cldr-numbers-full", parent, "numbers")["numbers"]["otherNumberingSystems"]["native"] if parent else "latn"
+        if value != inherited:
+            native.append((name, value))
+    out += common.pairs("NATIVE_NUMBERING", native, "The native numbering system of a locale. A locale that is not here has the one of its parent, or `latn`.", 6)
+
     week = ctx.load(supplemental + "weekData.json")["supplemental"]["weekData"]
     rows = [f"({common.rs(region)}, {DAYS[day]})" for region, day in sorted(week["firstDay"].items()) if "-alt-" not in region]
     out += common.table("FIRST_DAY", "(&str, u8)", rows, "The first day of the week of a region: 1 is Monday, 7 is Sunday. `001` is the world.", 10)
