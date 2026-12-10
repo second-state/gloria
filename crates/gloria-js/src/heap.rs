@@ -39,23 +39,33 @@ pub const WC: u8 = WRITABLE | CONFIGURABLE;
 /// One area: an array of one kind of item, with mark bits and a free list.
 pub struct Arena<T> {
     items: Vec<Option<T>>,
-    marks: Vec<bool>,
+    marks: Vec<u8>,
     free: Vec<u32>,
+    /// The items that were allocated after the last full collection, in the order of allocation.
+    /// A `GcMark` is a length of this list. See `Heap::collect_young`.
+    young: Vec<u32>,
 }
+
+/// An item is live: the mark phase reached it.
+const MARKED: u8 = 1;
+/// A collection of the young items can free this item.
+const CANDIDATE: u8 = 2;
 
 impl<T> Arena<T> {
     fn new() -> Self {
-        Arena { items: Vec::new(), marks: Vec::new(), free: Vec::new() }
+        Arena { items: Vec::new(), marks: Vec::new(), free: Vec::new(), young: Vec::new() }
     }
     fn alloc(&mut self, item: T) -> u32 {
-        if let Some(i) = self.free.pop() {
+        let i = if let Some(i) = self.free.pop() {
             self.items[i as usize] = Some(item);
             i
         } else {
             self.items.push(Some(item));
-            self.marks.push(false);
+            self.marks.push(0);
             (self.items.len() - 1) as u32
-        }
+        };
+        self.young.push(i);
+        i
     }
     #[inline]
     fn get(&self, i: u32) -> &T {
@@ -68,18 +78,52 @@ impl<T> Arena<T> {
     /// Mark. Return whether it was not marked before (and the slot is live).
     fn mark(&mut self, i: u32) -> bool {
         let i = i as usize;
-        if i >= self.items.len() || self.marks[i] || self.items[i].is_none() {
+        if i >= self.items.len() || self.marks[i] & MARKED != 0 || self.items[i].is_none() {
             return false;
         }
-        self.marks[i] = true;
+        self.marks[i] |= MARKED;
         true
     }
-    fn sweep(&mut self) -> usize {
+    #[inline]
+    fn is_marked(&self, i: u32) -> bool {
+        self.marks[i as usize] & MARKED != 0
+    }
+    /// Start a collection. With `from`, only the items of `young[from..]` are candidates: the collection must
+    /// keep each other live item. Call `f` for it, or only mark it if there is no `f` (the item refers to nothing).
+    /// Without `from`, all items are candidates.
+    fn begin(&mut self, from: Option<usize>, mut f: Option<&mut dyn FnMut(u32)>) {
+        let Some(from) = from else {
+            self.young.clear();
+            return;
+        };
+        for i in &self.young[from..] {
+            self.marks[*i as usize] = CANDIDATE;
+        }
+        for i in 0..self.items.len() {
+            if self.marks[i] == 0 && self.items[i].is_some() {
+                match &mut f {
+                    Some(f) => f(i as u32),
+                    None => self.marks[i] = MARKED,
+                }
+            }
+        }
+    }
+    fn sweep(&mut self, from: Option<usize>) -> usize {
+        if let Some(from) = from {
+            // A freed item leaves the list. Thus an index is in the list one time at most.
+            let marks = &self.marks;
+            let mut at = 0;
+            self.young.retain(|i| {
+                at += 1;
+                at <= from || marks[*i as usize] & MARKED != 0
+            });
+        }
         let mut freed = 0;
         for i in 0..self.items.len() {
-            if self.marks[i] {
-                self.marks[i] = false;
+            if self.marks[i] & MARKED != 0 {
+                self.marks[i] = 0;
             } else if self.items[i].is_some() {
+                self.marks[i] = 0;
                 self.items[i] = None;
                 self.free.push(i as u32);
                 freed += 1;
@@ -90,6 +134,22 @@ impl<T> Arena<T> {
     pub fn live(&self) -> usize {
         self.items.len() - self.free.len()
     }
+    /// The number of slots. A collection does not make it smaller. Thus it is the largest number of live items.
+    pub fn capacity(&self) -> usize {
+        self.items.len()
+    }
+}
+
+/// A point in the order of allocation. The heap gives it (`Heap::gc_mark`). A collection with a mark frees only
+/// items that were allocated after the mark.
+#[derive(Clone, Copy, Debug)]
+pub struct GcMark {
+    objects: usize,
+    strings: usize,
+    cells: usize,
+    bigints: usize,
+    /// The value of `Heap::allocated` at the mark.
+    allocated: usize,
 }
 
 pub struct JsString {
@@ -354,8 +414,11 @@ pub struct Heap {
     atom_strs: Vec<StrId>,
     pub symbols: Vec<SymbolData>,
     pub symbol_registry: HashMap<Rc<[u16]>, SymId>,
-    /// The number of items allocated since the last collection.
+    /// The amount that was allocated and that no collection examined.
     pub allocated: usize,
+    /// The part of `allocated` that the next collection of an interpreter safepoint cannot examine: the amount
+    /// at the innermost mark of the VM. It is 0 if no native function runs.
+    pub gc_base: usize,
     pub gc_threshold: usize,
     pub gc_count: usize,
     /// The name of the script or module that the compiler compiles now. `import()` and `import.meta` record it.
@@ -364,6 +427,17 @@ pub struct Heap {
     pub realm_id: u16,
     /// An object with the `[[IsHTMLDDA]]` slot exists. `ToBoolean`, `typeof`, and `==` look at the object kind only then.
     pub has_html_dda: bool,
+}
+
+/// A collection becomes due after this allocated amount. An object counts as 2, a box counts as 1.
+pub const GC_THRESHOLD: usize = 200_000;
+
+/// The stress mode of the GC, for tests: the environment variable `GLORIA_GC_STRESS=N` makes a collection due
+/// after each allocated amount of N. With `N = 1`, each safepoint that follows an allocation collects.
+/// `Engine::set_gc_stress` does the same for one engine.
+fn stress_interval() -> Option<usize> {
+    static N: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("GLORIA_GC_STRESS").ok()?.parse().ok().filter(|n| *n > 0))
 }
 
 impl Default for Heap {
@@ -386,7 +460,8 @@ impl Heap {
             symbols: Vec::new(),
             symbol_registry: HashMap::new(),
             allocated: 0,
-            gc_threshold: 200_000,
+            gc_base: 0,
+            gc_threshold: stress_interval().map_or(GC_THRESHOLD, |n| n - 1),
             gc_count: 0,
             referrer: Atom(0),
             realm_id: 0,
@@ -765,7 +840,44 @@ impl Heap {
 
     /// Mark and sweep. `roots` are the roots that the caller collected. Return the number of items collected.
     pub fn collect(&mut self, roots: Vec<Value>) -> usize {
+        self.collect_from(roots, None)
+    }
+
+    /// The current point in the order of allocation.
+    pub fn gc_mark(&self) -> GcMark {
+        GcMark { objects: self.objects.young.len(), strings: self.strings.young.len(), cells: self.cells.young.len(), bigints: self.bigints.young.len(), allocated: self.allocated }
+    }
+
+    /// A collection is due: the amount that it can examine is more than the threshold.
+    #[inline]
+    pub fn gc_due(&self) -> bool {
+        self.allocated - self.gc_base > self.gc_threshold
+    }
+
+    /// The same for a collection with `mark`.
+    pub fn gc_due_after(&self, mark: GcMark) -> bool {
+        self.allocated - mark.allocated > self.gc_threshold
+    }
+
+    /// The VM sets the innermost mark of the interpreter runs.
+    pub fn set_gc_base(&mut self, mark: Option<GcMark>) {
+        self.gc_base = mark.map_or(0, |m| m.allocated);
+    }
+
+    /// Mark and sweep, but free only items that were allocated after `mark`. All older items stay, also when no
+    /// root refers to them: Rust code that started before the mark can hold them in local variables.
+    pub fn collect_young(&mut self, roots: Vec<Value>, mark: GcMark) -> usize {
+        self.collect_from(roots, Some(mark))
+    }
+
+    fn collect_from(&mut self, roots: Vec<Value>, mark: Option<GcMark>) -> usize {
         let mut tracer = Tracer { work: roots, weak: Vec::new() };
+        // An older item is a root. The mark phase traces it, because it can refer to a young item.
+        let work = &mut tracer.work;
+        self.objects.begin(mark.map(|m| m.objects), Some(&mut |i| work.push(Value::obj(ObjId(i)))));
+        self.cells.begin(mark.map(|m| m.cells), Some(&mut |i| work.push(Value::cell(CellId(i)))));
+        self.strings.begin(mark.map(|m| m.strings), None);
+        self.bigints.begin(mark.map(|m| m.bigints), None);
         for sid in &self.atom_strs {
             self.strings.mark(sid.0);
         }
@@ -804,11 +916,15 @@ impl Heap {
         let Arena { items, marks, .. } = &mut self.objects;
         for o in &tracer.weak {
             if let Some(Object { kind: ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m), .. }) = &mut items[o.0 as usize] {
-                m.retain_keys(|k| k.as_obj().is_none_or(|k| marks[k.0 as usize]));
+                m.retain_keys(|k| k.as_obj().is_none_or(|k| marks[k.0 as usize] & MARKED != 0));
             }
         }
-        let freed = self.objects.sweep() + self.strings.sweep() + self.cells.sweep() + self.bigints.sweep();
-        self.allocated = 0;
+        let freed = self.objects.sweep(mark.map(|m| m.objects))
+            + self.strings.sweep(mark.map(|m| m.strings))
+            + self.cells.sweep(mark.map(|m| m.cells))
+            + self.bigints.sweep(mark.map(|m| m.bigints));
+        // The collection did not examine the items that are older than the mark. They stay in the count.
+        self.allocated = mark.map_or(0, |m| m.allocated);
         self.gc_count += 1;
         freed
     }
@@ -816,11 +932,11 @@ impl Heap {
     /// Whether the mark phase reached this value. A value that is not in the heap is always live. Symbols are not collected.
     fn is_marked(&self, v: Value) -> bool {
         if let Some(o) = v.as_obj() {
-            self.objects.marks[o.0 as usize]
+            self.objects.is_marked(o.0)
         } else if let Some(s) = v.as_str() {
-            self.strings.marks[s.0 as usize]
+            self.strings.is_marked(s.0)
         } else if let Some(b) = v.as_big() {
-            self.bigints.marks[b.0 as usize]
+            self.bigints.is_marked(b.0)
         } else {
             true
         }

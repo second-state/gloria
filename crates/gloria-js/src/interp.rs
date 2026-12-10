@@ -178,8 +178,12 @@ pub struct Vm {
     pub(crate) stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
     handlers: Vec<Handler>,
-    /// The number of native function layers that run now. When it is more than 0, do not collect.
+    /// The number of native function layers that run now. When it is more than 0, a collection frees only
+    /// items that are younger than the innermost mark in `gc_marks`.
     pub(crate) native_depth: usize,
+    /// One mark for each run of the interpreter that Rust code started (`run_nested`). The mark is the point
+    /// in the order of allocation at which the run started. See docs/js-engine-design.md, section 2.
+    gc_marks: Vec<GcMark>,
     /// The `new.target` for native constructors. Read it at the very start.
     pub new_target: Value,
     /// The native closure that runs now. A native closure reads it at its start.
@@ -266,6 +270,7 @@ impl Vm {
             frames: Vec::new(),
             handlers: Vec::new(),
             native_depth: 0,
+            gc_marks: Vec::new(),
             new_target: Value::UNDEFINED,
             callee: Value::UNDEFINED,
             jobs: std::collections::VecDeque::new(),
@@ -631,7 +636,20 @@ impl Vm {
             return self.range_err("Maximum call stack size exceeded");
         }
         self.native_depth += 1;
+        let mark = self.heap.gc_mark();
+        self.gc_marks.push(mark);
+        self.heap.set_gc_base(Some(mark));
         let r = self.run();
+        // The Rust code that gets the result can hold all values that are live after this point.
+        // Thus this is the last point at which a collection can free the garbage of this run alone.
+        if self.heap.gc_due() {
+            let v = match r {
+                Ok(v) | Err(v) => v,
+            };
+            self.gc_with(&[v]);
+        }
+        self.gc_marks.pop();
+        self.heap.set_gc_base(self.gc_marks.last().copied());
         self.native_depth -= 1;
         r
     }
@@ -815,15 +833,58 @@ impl Vm {
 
     // ---- GC ----
 
+    /// A safepoint of the interpreter: collect if the allocated amount is more than the threshold.
     pub(crate) fn maybe_gc(&mut self) {
-        if self.native_depth == 0 && self.heap.allocated > self.heap.gc_threshold {
-            self.gc();
+        if self.heap.gc_due() {
+            self.gc_with(&[]);
         }
     }
 
+    /// A full collection. Return the number of freed items. If a native function runs, this function does nothing:
+    /// Rust code holds values that the GC cannot see. A native function uses `safepoint`.
     pub fn gc(&mut self) -> usize {
+        if self.native_depth == 0 {
+            self.gc_with(&[])
+        } else {
+            0
+        }
+    }
+
+    /// Collect at a safepoint of the interpreter. If no native function runs, this is a full collection. If not,
+    /// the collection frees only items that were allocated after the innermost run of the interpreter started.
+    fn gc_with(&mut self, extra: &[Value]) -> usize {
+        if self.native_depth == 0 {
+            let roots = self.roots(extra);
+            self.heap.collect(roots)
+        } else if let Some(mark) = self.gc_marks.last().copied() {
+            let roots = self.roots(extra);
+            self.heap.collect_young(roots, mark)
+        } else {
+            0
+        }
+    }
+
+    /// The current point in the order of allocation. A native function that has a long loop takes a mark before
+    /// the loop and gives it to `safepoint` in the loop.
+    pub fn gc_mark(&self) -> GcMark {
+        self.heap.gc_mark()
+    }
+
+    /// A safepoint for a native function. The collection frees only items that were allocated after `mark`.
+    /// `held` must contain each value that the caller got after it took the mark and that it uses after this call.
+    /// The values that the caller got before the mark need no entry.
+    /// Only the function that took the mark can call this, and not while a call into the engine is active.
+    pub fn safepoint(&mut self, mark: GcMark, held: &[Value]) {
+        if self.heap.gc_due_after(mark) {
+            let roots = self.roots(held);
+            self.heap.collect_young(roots, mark);
+        }
+    }
+
+    fn roots(&mut self, extra: &[Value]) -> Vec<Value> {
         let top = self.stack_top();
         let mut roots: Vec<Value> = self.stack[..top.min(self.stack.len())].to_vec();
+        roots.extend_from_slice(extra);
         for f in &self.frames {
             roots.push(f.this);
             roots.push(f.new_target);
@@ -854,7 +915,7 @@ impl Vm {
         // Clear the old values above the frame on the stack, so that garbage is not kept alive.
         let len = self.stack.len();
         self.stack[top.min(len)..].fill(Value::UNDEFINED);
-        self.heap.collect(roots)
+        roots
     }
 
     // ---- Generators ----

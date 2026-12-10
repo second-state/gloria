@@ -77,6 +77,35 @@ impl Engine {
         self.vm.step_limit = steps;
     }
 
+    /// The stress mode of the GC, for tests. A collection becomes due after each allocated amount of `interval`
+    /// (an object counts as 2). With 1, each safepoint that follows an allocation collects. 0 sets the usual threshold.
+    /// The environment variable `GLORIA_GC_STRESS` sets the same value for all engines of the process.
+    pub fn set_gc_stress(&mut self, interval: usize) {
+        self.vm.heap.gc_threshold = if interval == 0 { heap::GC_THRESHOLD } else { interval - 1 };
+    }
+
+    /// Collect now. Return the number of heap items that the collection freed.
+    pub fn gc(&mut self) -> usize {
+        self.vm.gc()
+    }
+
+    /// The number of live items in the heap: objects, strings, boxes, and BigInt values.
+    pub fn heap_size(&self) -> usize {
+        let h = &self.vm.heap;
+        h.objects.live() + h.strings.live() + h.cells.live() + h.bigints.live()
+    }
+
+    /// The largest number of heap items that were live at the same time (the size of the heap areas).
+    pub fn heap_peak(&self) -> usize {
+        let h = &self.vm.heap;
+        h.objects.capacity() + h.strings.capacity() + h.cells.capacity() + h.bigints.capacity()
+    }
+
+    /// The number of collections.
+    pub fn gc_count(&self) -> usize {
+        self.vm.heap.gc_count
+    }
+
     /// Install the host objects for tests: `print` and `$262`. The text from `print` goes to `take_output`.
     pub fn install_test_host(&mut self) {
         builtins::install_test_host(&mut self.vm);

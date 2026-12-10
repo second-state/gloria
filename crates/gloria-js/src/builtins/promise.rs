@@ -286,7 +286,7 @@ fn run_job(vm: &mut Vm, job: Job) -> JsResult<()> {
 /// Run promise jobs until the queue is empty.
 pub fn run_jobs(vm: &mut Vm) -> JsResult<()> {
     while let Some(job) = vm.jobs.pop_front() {
-        // A job holds values in Rust local variables. Thus the GC must not run during a job.
+        // A job holds values in Rust local variables. Thus a full collection must not run during a job.
         vm.native_depth += 1;
         let r = run_job(vm, job);
         vm.native_depth -= 1;

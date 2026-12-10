@@ -42,9 +42,49 @@ Reasons:
 - The heap has areas: objects, strings, BigInts, and the boxes of closure variables. Each area is an array. A reference is an index into the array.
 - There is only one GC. It is mark and sweep. It does not move objects. A swept cell goes to a free list. The next allocation uses the free list first.
 - When the GC runs: after the allocated amount is more than a threshold, the GC runs at a **safepoint**.
-  A safepoint is a function call or a backward jump in the interpreter.
+  A safepoint is a function call or a backward jump in the interpreter, the end of an interpreter run that
+  Rust code started, or a call of `Vm::safepoint` in a native function.
 - Roots: the register stack, the call frames, the global object, the table of built-in objects.
 - The tables of symbols and property names are not collected now (see section 7).
+
+### Collections while a native function runs
+
+A native function holds values in Rust local variables. The GC cannot see them. The engine has several hundred
+native functions, and they read values directly from the heap. Thus the design does not record what a native
+function holds. It uses the order of allocation.
+
+- **Rule:** when Rust code starts a run of the interpreter (`Vm::run_nested`: a callback, a getter, a generator
+  step, a promise job), the VM records a **mark**: the current point in the order of allocation.
+  A collection at a safepoint of this run frees only items that are younger than the mark.
+  All older items stay, also when no root refers to them. The mark phase traces them, because they can refer
+  to young items.
+- **Why this is safe:** at such a safepoint, each Rust frame below the run is stopped in a call. It got all its
+  values before the run started. Thus each value that it holds is older than the mark. This is true for a value
+  that it allocated, a value that it read from the heap, an argument, and a result of an earlier call.
+  The rule needs no knowledge of the native function. The interpreter itself holds nothing at a safepoint.
+- **Data:** each heap area has a list of the items that were allocated after the last full collection, in order.
+  A mark (`GcMark`) is a length of each list. A collection of the young items removes the freed items from the lists.
+  A full collection clears the lists.
+- **Full collection:** a collection is full only if no native function runs (`native_depth == 0`).
+- **The end of a run** is a safepoint too, with the result of the run as a root. After this point the Rust code
+  that gets the result can read all live values.
+- **The count:** `Heap::allocated` is the amount that no collection examined. A collection with a mark sets it back
+  to its value at the mark. A collection is due when the amount after the applicable mark is more than the
+  threshold. Thus a collection that can free only little does not delay a collection that can free much.
+- **A long loop in a native function:** the garbage of an earlier callback is older than the mark of the next
+  callback. Thus the rule alone keeps it until the native function returns. A native function with a long loop
+  takes a mark before the loop (`Vm::gc_mark`) and calls `Vm::safepoint(mark, held)` in the loop.
+  `held` has each value that the function got after the mark and that it uses later. This is the only place
+  where a native function declares what it holds. The array methods with a callback do this (`each`, `reduce`,
+  `find` in `builtins/array.rs`). A native function without a safepoint is safe, but its garbage stays until
+  it returns to a run of the interpreter.
+- **Rejected:** a list of temporary roots with each value that goes into native code. It is not complete: a native
+  function also reads values directly from the heap (`sort` copies the elements to a Rust vector, and the
+  comparator can remove them from the array). A write barrier on each heap write, or a handle for each local
+  variable, changes each native function.
+- **Stress mode:** `GLORIA_GC_STRESS=N` (or `Engine::set_gc_stress(N)`) makes a collection due after an allocated
+  amount of N. With `N = 1`, each safepoint that follows an allocation collects. A use of a freed item stops the
+  process (`reference to a collected slot`). `tests/gc.rs` has a native function that loses a value on purpose.
 
 Later direction: a generational GC. Objects do not move. Thus the first step is "sticky mark bits", which does not change references.
 
@@ -273,8 +313,9 @@ Not now. This section says what the design keeps ready for it.
 ### Differences from this design on 2026-12-10
 
 - Inline caches are not implemented. Shapes and the transition tree are implemented.
-- The GC runs only at a safepoint and only when no native function runs.
-  Reason: a native function holds values in Rust local variables. The GC cannot see them. Later, native functions need a method to register roots.
+- A native function without a safepoint in its loop keeps the garbage of its callbacks until it returns
+  (see "Collections while a native function runs" in section 2). `sort`, the typed array methods, `Map.prototype.forEach`,
+  and `String.prototype.replace` with a function are examples.
 - Generators: on a yield, the engine copies the registers and the handlers of the frame into the generator object. On a resume, it copies them back to the stack. There is no second stack.
 - The host object interface is `HostObject::trace(&self, &mut Tracer)`. It is in the heap. Nothing uses it yet.
 
