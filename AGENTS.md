@@ -49,19 +49,21 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 
 2026-12-10. The numbers are from `docs/test262-summary.md`.
 
-- Test262: 21730 of 49083 tests pass (44.3 %). `intl402` and `staging` are not included.
-- `language/expressions`: 6681 of 11240 pass. `language/statements`: 5077 of 9452 pass.
-- Done: lexer, parser (ES2025 syntax), bytecode compiler, interpreter, GC, generators.
-- Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect.
-- Not implemented, largest number of failed tests first: Temporal, TypedArray and ArrayBuffer, private names,
-  regular expressions, async and Promise, BigInt, Date, modules, Proxy, Map and Set, JSON, `with`.
-- The parser returns `Unsupported` for modules and for proposals after ES2025 (`using`, decorators, `accessor`, `import.defer`).
-  It does not validate regular expression patterns: 167 negative tests in `language/literals/regexp` fail for this reason.
-- The parser does not record parentheses and does not pass the outer context of a direct `eval`.
+- Test262: 31418 of 49083 tests pass (64.0 %). `intl402` and `staging` are not included.
+- Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names.
+- Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
+  Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date.
+- In work on branches (one agent each): the regular expression engine, Proxy, typed arrays, BigInt, Iterator helpers
+  and DisposableStack, `with` and direct `eval`, modules.
+- Not started: Temporal, the RegExp built-in (it needs the engine), `using` declarations, `$262.createRealm`, ShadowRealm.
+- Known defects: an object literal key `'1'` is not an index key; `Object.defineProperty` on a dense array element
+  changes the wrong attributes; `vm.get` does not look at the prototype for a hole in an array.
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
 - The GC does not collect while a native function runs. Change this before the DOM is connected.
-- A direct `eval` runs as an indirect `eval`. The arguments object is not mapped to the parameters.
-- The license is `MIT OR Apache-2.0`. The three choices in section 8 of the engine design are confirmed.
+- Symbols are not collected. Each class evaluation makes one symbol for each private name.
+- WeakRef and FinalizationRegistry hold their targets strongly. The local time zone of Date is UTC.
 - The layout work, the DOM, and the host interfaces are not started.
 
-Next steps: async functions and Promise (these need a job queue), then private names, then regular expressions.
+How the work is organized: a new built-in is one new file in `crates/gloria-js/src/builtins/`. It keeps its
+prototypes in `vm.realm.intrinsics`. It adds `ObjectKind` variants in `heap.rs`. An exotic object adds one dispatch
+line at the top of each object operation in `ops.rs`.
