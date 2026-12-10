@@ -1,0 +1,2279 @@
+//! Bytecode compiler: syntax tree in, `FunctionProto` out.
+//!
+//! Rules:
+//! - The parser already checked the syntax. An `Err` here has only one meaning: "not implemented".
+//! - Temporary registers work like a stack: record `next_reg`, then go back to it after use.
+//! - Local variables get registers at the start of the scope. Variables that inner functions use go into boxes.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::ast::*;
+use crate::bytecode::*;
+use crate::heap::{Atom, Heap, CONFIGURABLE, ENUMERABLE, WC, WEC};
+use crate::scope::{self, NEW_TARGET, THIS};
+
+type R<T> = Result<T, String>;
+
+static NEXT_PROTO_ID: AtomicU32 = AtomicU32::new(1);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LKind {
+    Var,
+    Let,
+    Const,
+    /// Function declaration in a block: it can be assigned. It has no "not initialized yet" check.
+    Func,
+    /// The name of the function expression itself: it cannot be assigned. In sloppy mode, an assignment does not report an error.
+    FuncName,
+}
+
+impl LKind {
+    fn tdz(self) -> bool {
+        matches!(self, LKind::Let | LKind::Const)
+    }
+}
+
+struct Local {
+    name: Name,
+    reg: Reg,
+    boxed: bool,
+    kind: LKind,
+    /// The declaration is already compiled. After this point, variables that are not boxed need no "not initialized yet" check.
+    ready: bool,
+}
+
+struct Scope {
+    locals: Vec<Local>,
+    mark: Reg,
+    in_switch: bool,
+}
+
+enum Ctl {
+    Target { labels: Vec<Name>, is_loop: bool, plain_break: bool, breaks: Vec<usize>, continues: Vec<usize>, iter: Option<Reg> },
+    Handler,
+    Finally(Rc<Vec<Stmt>>),
+}
+
+#[derive(Clone, Copy)]
+enum Loc {
+    Reg { reg: Reg, kind: LKind, ready: bool },
+    Box { reg: Reg, kind: LKind },
+    Upval { idx: u16, kind: LKind },
+    Global,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bind {
+    /// `var` and plain assignment.
+    Assign,
+    /// `let`, `const`, class, and `catch` parameter: initialization.
+    Lex,
+}
+
+enum Ref {
+    Var(Name),
+    Named { obj: Reg, name: Atom },
+    Indexed { obj: Reg, key: Reg },
+    Super { key: Reg },
+}
+
+struct Fs {
+    code: Vec<Instr>,
+    nums: Vec<f64>,
+    protos: Vec<Rc<FunctionProto>>,
+    upvals: Vec<UpvalDesc>,
+    upval_names: Vec<(Name, LKind)>,
+    scopes: Vec<Scope>,
+    next_reg: Reg,
+    max_reg: Reg,
+    captured: HashSet<Name>,
+    ctl: Vec<Ctl>,
+    chain_exits: Vec<Vec<usize>>,
+    strict: bool,
+    is_arrow: bool,
+    is_generator: bool,
+    is_derived: bool,
+    /// Top level of a script: `let`, `const`, and class go into the global declaration table. `var` and functions go into the global object.
+    lex_global: bool,
+    var_global: bool,
+    completion: Option<Reg>,
+    needs_args: bool,
+    ntemplates: u32,
+}
+
+pub struct Compiler<'h> {
+    heap: &'h mut Heap,
+    funcs: Vec<Fs>,
+    source: Rc<str>,
+}
+
+/// Compile a program into one function. With `is_eval`, the top-level `let` and `const` are local.
+pub fn compile_program(heap: &mut Heap, program: &Program, source: Rc<str>, is_eval: bool) -> R<Rc<FunctionProto>> {
+    let mut c = Compiler { heap, funcs: Vec::new(), source };
+    c.program(program, is_eval)
+}
+
+fn is_simple(e: &Expr) -> bool {
+    matches!(e, Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::Ident(_) | Expr::This)
+}
+
+/// This expression writes the destination register only in the last instruction.
+fn writes_dst_last(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::Binary { .. } | Expr::Function(_) | Expr::Unary { .. }
+    )
+}
+
+fn is_anon_fn(e: &Expr) -> bool {
+    match e {
+        Expr::Function(f) => f.name.is_none(),
+        Expr::Class(c) => c.name.is_none(),
+        _ => false,
+    }
+}
+
+fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
+    match p {
+        Pattern::Ident(n) => out.push(n.clone()),
+        Pattern::Expr(_) => {}
+        Pattern::Array { elems, rest } => {
+            for e in elems.iter().flatten() {
+                pattern_names(&e.target, out);
+            }
+            if let Some(r) = rest {
+                pattern_names(r, out);
+            }
+        }
+        Pattern::Object { props, rest } => {
+            for p in props {
+                pattern_names(&p.target, out);
+            }
+            if let Some(r) = rest {
+                pattern_names(r, out);
+            }
+        }
+    }
+}
+
+fn as_function_decl(s: &Stmt) -> Option<&Rc<Function>> {
+    match s {
+        Stmt::Function(f) => Some(f),
+        Stmt::Labeled { body, .. } => as_function_decl(body),
+        _ => None,
+    }
+}
+
+impl<'h> Compiler<'h> {
+    fn fs(&mut self) -> &mut Fs {
+        self.funcs.last_mut().unwrap()
+    }
+
+    fn new_fs(&self, captured: HashSet<Name>, strict: bool) -> Fs {
+        Fs {
+            code: Vec::new(),
+            nums: Vec::new(),
+            protos: Vec::new(),
+            upvals: Vec::new(),
+            upval_names: Vec::new(),
+            scopes: vec![Scope { locals: Vec::new(), mark: 0, in_switch: false }],
+            next_reg: 0,
+            max_reg: 0,
+            captured,
+            ctl: Vec::new(),
+            chain_exits: Vec::new(),
+            strict,
+            is_arrow: false,
+            is_generator: false,
+            is_derived: false,
+            lex_global: false,
+            var_global: false,
+            completion: None,
+            needs_args: false,
+            ntemplates: 0,
+        }
+    }
+
+    // ---- Emit instructions ----
+
+    fn emit(&mut self, i: Instr) -> usize {
+        let fs = self.fs();
+        fs.code.push(i);
+        fs.code.len() - 1
+    }
+    fn here(&mut self) -> usize {
+        self.fs().code.len()
+    }
+    fn patch(&mut self, at: usize, to: usize) {
+        let to = to as u32;
+        match &mut self.fs().code[at] {
+            Instr::Jmp { target }
+            | Instr::JmpTrue { target, .. }
+            | Instr::JmpFalse { target, .. }
+            | Instr::JmpNullish { target, .. }
+            | Instr::JmpNotUndef { target, .. }
+            | Instr::JmpResumeNext { target, .. }
+            | Instr::PushHandler { target, .. } => *target = to,
+            Instr::ForInNext { done, .. } | Instr::IterNext { done, .. } => *done = to,
+            other => unreachable!("patched instruction is not a jump: {other:?}"),
+        }
+    }
+    fn patch_here(&mut self, at: usize) {
+        let h = self.here();
+        self.patch(at, h);
+    }
+    fn jmp(&mut self) -> usize {
+        self.emit(Instr::Jmp { target: 0 })
+    }
+    fn jmp_to(&mut self, to: usize) {
+        self.emit(Instr::Jmp { target: to as u32 });
+    }
+    fn atom(&mut self, s: &str) -> Atom {
+        self.heap.atom(s)
+    }
+    fn throw_error(&mut self, kind: ErrKind, msg: &str) {
+        let msg = self.atom(msg);
+        self.emit(Instr::ThrowError { kind, msg });
+    }
+
+    // ---- Registers ----
+
+    fn alloc(&mut self) -> R<Reg> {
+        let fs = self.fs();
+        if fs.next_reg >= u16::MAX - 8 {
+            return Err("a function uses more than 65000 registers".into());
+        }
+        let r = fs.next_reg;
+        fs.next_reg += 1;
+        if fs.next_reg > fs.max_reg {
+            fs.max_reg = fs.next_reg;
+        }
+        Ok(r)
+    }
+    fn mark(&mut self) -> Reg {
+        self.fs().next_reg
+    }
+    fn release(&mut self, mark: Reg) {
+        self.fs().next_reg = mark;
+    }
+
+    // ---- Scopes and variables ----
+
+    fn push_scope(&mut self) {
+        let mark = self.mark();
+        self.fs().scopes.push(Scope { locals: Vec::new(), mark, in_switch: false });
+    }
+    fn pop_scope(&mut self) {
+        let s = self.fs().scopes.pop().unwrap();
+        self.release(s.mark);
+    }
+
+    /// Declare a local variable: allocate a register. Do not emit an initialization instruction.
+    fn declare(&mut self, name: &Name, kind: LKind) -> R<(Reg, bool)> {
+        let reg = self.alloc()?;
+        Ok(self.declare_at(name, kind, reg))
+    }
+    fn declare_at(&mut self, name: &Name, kind: LKind, reg: Reg) -> (Reg, bool) {
+        let fs = self.fs();
+        let boxed = fs.captured.contains(name);
+        let ready = !kind.tdz();
+        fs.scopes.last_mut().unwrap().locals.push(Local { name: name.clone(), reg, boxed, kind, ready });
+        (reg, boxed)
+    }
+    /// Declare and initialize to `undefined` (a hole when `empty` is true).
+    fn declare_init(&mut self, name: &Name, kind: LKind, empty: bool) -> R<Reg> {
+        let (reg, boxed) = self.declare(name, kind)?;
+        self.emit(if empty { Instr::LoadEmpty { dst: reg } } else { Instr::LoadUndef { dst: reg } });
+        if boxed {
+            self.emit(Instr::MakeBox { reg });
+        }
+        Ok(reg)
+    }
+    fn find_in_scope(&self, level: usize, scope: usize, name: &str) -> Option<&Local> {
+        self.funcs[level].scopes[scope].locals.iter().rev().find(|l| &*l.name == name)
+    }
+    fn find_local(&self, level: usize, name: &str) -> Option<&Local> {
+        (0..self.funcs[level].scopes.len()).rev().find_map(|s| self.find_in_scope(level, s, name))
+    }
+    fn mark_ready(&mut self, name: &str) {
+        let fs = self.fs();
+        for s in fs.scopes.iter_mut().rev() {
+            let in_switch = s.in_switch;
+            if let Some(l) = s.locals.iter_mut().rev().find(|l| &*l.name == name) {
+                if !in_switch {
+                    l.ready = true;
+                }
+                return;
+            }
+        }
+    }
+
+    fn resolve(&mut self, name: &str) -> R<Loc> {
+        let top = self.funcs.len() - 1;
+        self.resolve_in(top, name)
+    }
+    fn resolve_in(&mut self, level: usize, name: &str) -> R<Loc> {
+        if let Some(l) = self.find_local(level, name) {
+            return Ok(if l.boxed { Loc::Box { reg: l.reg, kind: l.kind } } else { Loc::Reg { reg: l.reg, kind: l.kind, ready: l.ready } });
+        }
+        if let Some(i) = self.funcs[level].upval_names.iter().position(|(n, _)| &**n == name) {
+            return Ok(Loc::Upval { idx: i as u16, kind: self.funcs[level].upval_names[i].1 });
+        }
+        if level == 0 {
+            return Ok(Loc::Global);
+        }
+        let (desc, kind) = match self.resolve_in(level - 1, name)? {
+            Loc::Global => return Ok(Loc::Global),
+            Loc::Reg { .. } => return Err(format!("internal error: variable {name} is used by an inner function but is not boxed")),
+            Loc::Box { reg, kind } => (UpvalDesc { from_local: true, index: reg }, kind),
+            Loc::Upval { idx, kind } => (UpvalDesc { from_local: false, index: idx }, kind),
+        };
+        let f = &mut self.funcs[level];
+        f.upvals.push(desc);
+        f.upval_names.push((name.into(), kind));
+        Ok(Loc::Upval { idx: (f.upvals.len() - 1) as u16, kind })
+    }
+
+    /// Read a variable. Do not check "not initialized yet".
+    fn load_raw(&mut self, name: &str, dst: Reg) -> R<Loc> {
+        let loc = self.resolve(name)?;
+        match loc {
+            Loc::Reg { reg, .. } => {
+                if reg != dst {
+                    self.emit(Instr::Move { dst, src: reg });
+                }
+            }
+            Loc::Box { reg, .. } => {
+                self.emit(Instr::GetBox { dst, boxr: reg });
+            }
+            Loc::Upval { idx, .. } => {
+                self.emit(Instr::GetUpval { dst, idx });
+            }
+            Loc::Global => {
+                let name = self.atom(name);
+                self.emit(Instr::GetGlobal { dst, name });
+            }
+        }
+        Ok(loc)
+    }
+
+    fn load_var(&mut self, name: &str, dst: Reg) -> R<()> {
+        let loc = self.load_raw(name, dst)?;
+        let check = match loc {
+            Loc::Reg { kind, ready, .. } => kind.tdz() && !ready,
+            Loc::Box { kind, .. } | Loc::Upval { kind, .. } => kind.tdz(),
+            Loc::Global => false,
+        };
+        if check {
+            let name = self.atom(name);
+            self.emit(Instr::CheckTdz { src: dst, name });
+        }
+        Ok(())
+    }
+
+    fn store_var(&mut self, name: &str, src: Reg) -> R<()> {
+        let loc = self.resolve(name)?;
+        let kind = match loc {
+            Loc::Reg { kind, .. } | Loc::Box { kind, .. } | Loc::Upval { kind, .. } => kind,
+            Loc::Global => {
+                let name = self.atom(name);
+                self.emit(Instr::SetGlobal { name, src });
+                return Ok(());
+            }
+        };
+        if kind == LKind::FuncName {
+            if self.fs().strict {
+                self.throw_error(ErrKind::Type, "Assignment to constant variable.");
+            }
+            return Ok(());
+        }
+        let ready = matches!(loc, Loc::Reg { ready: true, .. });
+        if kind.tdz() && !ready {
+            let m = self.mark();
+            let t = self.alloc()?;
+            self.load_var(name, t)?;
+            self.release(m);
+        }
+        if kind == LKind::Const {
+            self.throw_error(ErrKind::Type, "Assignment to constant variable.");
+            return Ok(());
+        }
+        match loc {
+            Loc::Reg { reg, .. } => {
+                if reg != src {
+                    self.emit(Instr::Move { dst: reg, src });
+                }
+            }
+            Loc::Box { reg, .. } => {
+                self.emit(Instr::SetBox { boxr: reg, src });
+            }
+            Loc::Upval { idx, .. } => {
+                self.emit(Instr::SetUpval { idx, src });
+            }
+            Loc::Global => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// Initialize a lexical binding (`let`, `const`, class).
+    fn init_lexical(&mut self, name: &str, src: Reg) -> R<()> {
+        let top = self.funcs.len() - 1;
+        match self.find_local(top, name).map(|l| (l.reg, l.boxed)) {
+            Some((reg, boxed)) => {
+                if boxed {
+                    self.emit(Instr::SetBox { boxr: reg, src });
+                } else if reg != src {
+                    self.emit(Instr::Move { dst: reg, src });
+                }
+                self.mark_ready(name);
+            }
+            None => {
+                let name = self.atom(name);
+                self.emit(Instr::InitGlobalLex { name, src });
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_name(&mut self, name: &str, src: Reg, mode: Bind) -> R<()> {
+        match mode {
+            Bind::Assign => self.store_var(name, src),
+            Bind::Lex => self.init_lexical(name, src),
+        }
+    }
+
+    // ---- Programs and functions ----
+
+    fn program(&mut self, p: &Program, is_eval: bool) -> R<Rc<FunctionProto>> {
+        let captured = scope::captured_names_in(&p.body);
+        let mut fs = self.new_fs(captured, p.strict);
+        fs.lex_global = !is_eval;
+        fs.var_global = true;
+        self.funcs.push(fs);
+        let this: Name = THIS.into();
+        let (r, boxed) = self.declare(&this, LKind::Var)?;
+        self.emit(Instr::LoadThis { dst: r });
+        if boxed {
+            self.emit(Instr::MakeBox { reg: r });
+        }
+        let c = self.alloc()?;
+        self.emit(Instr::LoadUndef { dst: c });
+        self.fs().completion = Some(c);
+
+        let (vars, block_funcs) = scope::var_names(&p.body);
+        for v in &vars {
+            let name = self.atom(v);
+            self.emit(Instr::DeclGlobalVar { name });
+        }
+        if !p.strict {
+            for v in &block_funcs {
+                let name = self.atom(v);
+                self.emit(Instr::DeclGlobalVar { name });
+            }
+        }
+        self.declare_block(&p.body, true)?;
+        self.stmts(&p.body)?;
+        self.emit(Instr::Return { src: c });
+        let fs = self.funcs.pop().unwrap();
+        Ok(Rc::new(self.finish(fs, None, 0, 0, FunctionKind::Normal, (0, 0), false)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish(&mut self, fs: Fs, name: Option<&str>, nparams: u16, length: u16, kind: FunctionKind, span: (u32, u32), plain: bool) -> FunctionProto {
+        let name = self.atom(name.unwrap_or(""));
+        FunctionProto {
+            code: fs.code,
+            nums: fs.nums,
+            protos: fs.protos,
+            upvals: fs.upvals,
+            nregs: fs.max_reg.max(nparams) + 1,
+            nparams,
+            length,
+            name,
+            strict: fs.strict,
+            is_arrow: fs.is_arrow,
+            is_generator: fs.is_generator,
+            is_ctor: plain && matches!(kind, FunctionKind::Normal | FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor),
+            is_class_ctor: matches!(kind, FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor),
+            is_derived: kind == FunctionKind::DerivedConstructor,
+            needs_args: fs.needs_args,
+            source: self.source.clone(),
+            span,
+            ntemplates: fs.ntemplates,
+            id: NEXT_PROTO_ID.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// Compile a function. Return its index in `protos` of the outer function.
+    fn function(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<u32> {
+        if f.is_async {
+            return Err("async functions".into());
+        }
+        let captured = scope::captured_names(f);
+        let mut fs = self.new_fs(captured, f.strict);
+        let is_arrow = f.kind == FunctionKind::Arrow;
+        fs.is_arrow = is_arrow;
+        fs.is_generator = f.is_generator;
+        fs.is_derived = f.kind == FunctionKind::DerivedConstructor;
+        let nparams = f.params.len() as u16;
+        fs.next_reg = nparams;
+        fs.max_reg = nparams;
+        self.funcs.push(fs);
+
+        // The name of the function expression itself.
+        if let (Some(n), false, FunctionKind::Normal) = (&f.name, is_decl, f.kind) {
+            let (r, boxed) = self.declare(n, LKind::FuncName)?;
+            self.emit(Instr::LoadCallee { dst: r });
+            if boxed {
+                self.emit(Instr::MakeBox { reg: r });
+            }
+        }
+        if !is_arrow {
+            let this: Name = THIS.into();
+            let nt: Name = NEW_TARGET.into();
+            let cap_this = self.fs().captured.contains(&this);
+            if f.uses_this || cap_this || self.fs().is_derived {
+                let derived = self.fs().is_derived;
+                let (r, boxed) = self.declare(&this, if derived { LKind::Let } else { LKind::Var })?;
+                self.emit(if derived { Instr::LoadEmpty { dst: r } } else { Instr::LoadThis { dst: r } });
+                if boxed {
+                    self.emit(Instr::MakeBox { reg: r });
+                }
+            }
+            if f.uses_this || self.fs().captured.contains(&nt) {
+                let (r, boxed) = self.declare(&nt, LKind::Var)?;
+                self.emit(Instr::LoadNewTarget { dst: r });
+                if boxed {
+                    self.emit(Instr::MakeBox { reg: r });
+                }
+            }
+            let args: Name = "arguments".into();
+            let has_param = f.params.iter().any(|p| matches!(&p.target, Pattern::Ident(n) if &**n == "arguments"));
+            if (f.uses_arguments || self.fs().captured.contains(&args)) && !has_param {
+                let (r, boxed) = self.declare(&args, LKind::Var)?;
+                self.emit(Instr::CreateArguments { dst: r });
+                if boxed {
+                    self.emit(Instr::MakeBox { reg: r });
+                }
+                self.fs().needs_args = true;
+            }
+            if f.kind == FunctionKind::ClassConstructor {
+                let m = self.mark();
+                let t = self.alloc()?;
+                self.load_raw(THIS, t)?;
+                self.emit(Instr::InitFields { this_reg: t });
+                self.release(m);
+            }
+        }
+
+        // Parameters.
+        let mut length = 0u16;
+        let mut seen_default = false;
+        for (i, p) in f.params.iter().enumerate() {
+            let reg = i as Reg;
+            if p.default.is_some() {
+                seen_default = true;
+            }
+            if !seen_default {
+                length += 1;
+            }
+            if let Some(d) = &p.default {
+                let j = self.emit(Instr::JmpNotUndef { src: reg, target: 0 });
+                match &p.target {
+                    Pattern::Ident(n) if is_anon_fn(d) => self.expr_named(d, reg, n)?,
+                    _ => self.expr(d, reg)?,
+                }
+                self.patch_here(j);
+            }
+            match &p.target {
+                Pattern::Ident(n) => {
+                    let (_, boxed) = self.declare_at(n, LKind::Var, reg);
+                    if boxed {
+                        self.emit(Instr::MakeBox { reg });
+                    }
+                }
+                pat => {
+                    let mut names = Vec::new();
+                    pattern_names(pat, &mut names);
+                    for n in &names {
+                        self.declare_init(n, LKind::Var, false)?;
+                    }
+                    self.bind_pattern(pat, reg, Bind::Assign)?;
+                }
+            }
+        }
+        if let Some(rest) = &f.rest {
+            self.fs().needs_args = true;
+            let m = self.mark();
+            match rest {
+                Pattern::Ident(n) => {
+                    let (r, boxed) = self.declare(n, LKind::Var)?;
+                    self.emit(Instr::CreateRest { dst: r, start: nparams });
+                    if boxed {
+                        self.emit(Instr::MakeBox { reg: r });
+                    }
+                }
+                pat => {
+                    let mut names = Vec::new();
+                    pattern_names(pat, &mut names);
+                    for n in &names {
+                        self.declare_init(n, LKind::Var, false)?;
+                    }
+                    let m2 = self.mark();
+                    let t = self.alloc()?;
+                    self.emit(Instr::CreateRest { dst: t, start: nparams });
+                    self.bind_pattern(pat, t, Bind::Assign)?;
+                    self.release(m2);
+                }
+            }
+            let _ = m;
+        }
+
+        // `var`, functions in blocks (sloppy mode), top-level lexical declarations, function declarations.
+        let (vars, block_funcs) = scope::var_names(&f.body);
+        let top = self.funcs.len() - 1;
+        let mut lexical = Vec::new();
+        for s in &f.body {
+            match s {
+                Stmt::VarDecl(d) if d.kind != VarKind::Var => d.decls.iter().for_each(|d| pattern_names(&d.target, &mut lexical)),
+                Stmt::Class(c) => lexical.extend(c.name.clone()),
+                _ => {}
+            }
+        }
+        for v in &vars {
+            if self.find_in_scope(top, 0, v).is_none() {
+                self.declare_init(v, LKind::Var, false)?;
+            }
+        }
+        if !f.strict {
+            for v in &block_funcs {
+                if self.find_in_scope(top, 0, v).is_none() && !lexical.contains(v) {
+                    self.declare_init(v, LKind::Var, false)?;
+                }
+            }
+        }
+        if f.is_generator {
+            self.emit(Instr::GenStart);
+        }
+        self.declare_block(&f.body, true)?;
+        self.stmts(&f.body)?;
+
+        // The return at the end.
+        let m = self.mark();
+        let t = self.alloc()?;
+        self.emit(Instr::LoadUndef { dst: t });
+        self.emit_return(t)?;
+        self.release(m);
+
+        let fs = self.funcs.pop().unwrap();
+        let name = f.name.as_deref().or(hint);
+        let plain = !f.is_async && !f.is_generator;
+        let proto = self.finish(fs, name, nparams, length, f.kind, f.span, plain);
+        let parent = self.fs();
+        parent.protos.push(Rc::new(proto));
+        Ok((parent.protos.len() - 1) as u32)
+    }
+
+    fn emit_return(&mut self, src: Reg) -> R<()> {
+        if self.fs().is_derived {
+            let m = self.mark();
+            let t = self.alloc()?;
+            self.load_raw(THIS, t)?;
+            self.emit(Instr::ReturnDerived { src, this_reg: t });
+            self.release(m);
+        } else {
+            self.emit(Instr::Return { src });
+        }
+        Ok(())
+    }
+
+    /// Start of a block: declare the `let`, `const`, classes, and functions that the block contains directly, and create the functions.
+    /// `fn_top` means the top level of a function body or script: function declarations there are of the `var` kind.
+    fn declare_block(&mut self, stmts: &[Stmt], fn_top: bool) -> R<()> {
+        let lex_global = fn_top && self.fs().lex_global;
+        let var_global = fn_top && self.fs().var_global;
+        let top = self.funcs.len() - 1;
+        for s in stmts {
+            match s {
+                Stmt::VarDecl(d) if d.kind != VarKind::Var => {
+                    let mut names = Vec::new();
+                    d.decls.iter().for_each(|d| pattern_names(&d.target, &mut names));
+                    for n in &names {
+                        if lex_global {
+                            let name = self.atom(n);
+                            self.emit(Instr::DeclGlobalLex { name, is_const: d.kind == VarKind::Const });
+                        } else {
+                            self.declare_init(n, if d.kind == VarKind::Const { LKind::Const } else { LKind::Let }, true)?;
+                        }
+                    }
+                }
+                Stmt::Class(c) => {
+                    let n = c.name.as_ref().unwrap();
+                    if lex_global {
+                        let name = self.atom(n);
+                        self.emit(Instr::DeclGlobalLex { name, is_const: false });
+                    } else {
+                        self.declare_init(n, LKind::Let, true)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Function declaration: declare first, then create. A later declaration with the same name overrides the earlier one.
+        let mut funcs: Vec<&Rc<Function>> = Vec::new();
+        for s in stmts {
+            if let Some(f) = as_function_decl(s) {
+                funcs.push(f);
+            }
+        }
+        for f in &funcs {
+            let n = f.name.as_ref().unwrap();
+            if var_global {
+                continue;
+            }
+            let scope = self.funcs[top].scopes.len() - 1;
+            if self.find_in_scope(top, scope, n).is_none() {
+                self.declare_init(n, if fn_top { LKind::Var } else { LKind::Func }, false)?;
+            }
+        }
+        for (i, f) in funcs.iter().enumerate() {
+            let n = f.name.as_ref().unwrap();
+            if funcs[i + 1..].iter().any(|g| g.name == f.name) {
+                continue;
+            }
+            let m = self.mark();
+            let t = self.alloc()?;
+            let idx = self.function(f, None, true)?;
+            self.emit(Instr::Closure { dst: t, idx });
+            if var_global {
+                let name = self.atom(n);
+                self.emit(Instr::DeclGlobalFunc { name, src: t });
+            } else {
+                let scope = self.funcs[top].scopes.len() - 1;
+                let l = self.find_in_scope(top, scope, n).unwrap();
+                let (reg, boxed) = (l.reg, l.boxed);
+                if boxed {
+                    self.emit(Instr::SetBox { boxr: reg, src: t });
+                } else {
+                    self.emit(Instr::Move { dst: reg, src: t });
+                }
+            }
+            self.release(m);
+        }
+        Ok(())
+    }
+
+    // ---- Statements ----
+
+    fn stmts(&mut self, stmts: &[Stmt]) -> R<()> {
+        for s in stmts {
+            self.stmt(s)?;
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, stmts: &[Stmt]) -> R<()> {
+        self.push_scope();
+        self.declare_block(stmts, false)?;
+        self.stmts(stmts)?;
+        self.pop_scope();
+        Ok(())
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> R<()> {
+        self.stmt_labeled(s, Vec::new())
+    }
+
+    fn stmt_labeled(&mut self, s: &Stmt, labels: Vec<Name>) -> R<()> {
+        let m = self.mark();
+        let is_loop = matches!(s, Stmt::For { .. } | Stmt::ForIn { .. } | Stmt::ForOf { .. } | Stmt::While { .. } | Stmt::DoWhile { .. });
+        if !labels.is_empty() && !is_loop && !matches!(s, Stmt::Labeled { .. }) {
+            self.fs().ctl.push(Ctl::Target { labels, is_loop: false, plain_break: false, breaks: Vec::new(), continues: Vec::new(), iter: None });
+            self.stmt_inner(s, Vec::new())?;
+            self.end_target(None)?;
+        } else {
+            self.stmt_inner(s, labels)?;
+        }
+        self.release(m);
+        Ok(())
+    }
+
+    /// Pop the top jump target. Patch `break` to here and `continue` to `cont`.
+    fn end_target(&mut self, cont: Option<usize>) -> R<()> {
+        let Some(Ctl::Target { breaks, continues, .. }) = self.fs().ctl.pop() else { unreachable!() };
+        for b in breaks {
+            self.patch_here(b);
+        }
+        for c in continues {
+            self.patch(c, cont.expect("continue has no target"));
+        }
+        Ok(())
+    }
+
+    fn push_loop(&mut self, labels: Vec<Name>, iter: Option<Reg>) {
+        self.fs().ctl.push(Ctl::Target { labels, is_loop: true, plain_break: true, breaks: Vec::new(), continues: Vec::new(), iter });
+    }
+
+    /// What to do before a jump out: pop handlers, run `finally`, close iterators. Work from the top of the stack down to item `down_to` (not included).
+    fn unwind_ctl(&mut self, down_to: usize) -> R<()> {
+        let mut i = self.fs().ctl.len();
+        while i > down_to {
+            i -= 1;
+            match &self.fs().ctl[i] {
+                Ctl::Handler => {
+                    self.emit(Instr::PopHandler);
+                }
+                Ctl::Finally(body) => {
+                    let body = body.clone();
+                    self.emit(Instr::PopHandler);
+                    let saved = self.fs().ctl.split_off(i);
+                    let r = self.block(&body);
+                    self.fs().ctl.extend(saved);
+                    r?;
+                }
+                Ctl::Target { iter: Some(r), .. } => {
+                    let iter = *r;
+                    self.emit(Instr::IterClose { iter, suppress: false });
+                }
+                Ctl::Target { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn break_continue(&mut self, label: &Option<Name>, is_continue: bool) -> R<()> {
+        let idx = self.fs().ctl.iter().rposition(|c| match c {
+            Ctl::Target { labels, is_loop, plain_break, .. } => match label {
+                Some(l) => labels.contains(l) && (!is_continue || *is_loop),
+                None => {
+                    if is_continue {
+                        *is_loop
+                    } else {
+                        *plain_break
+                    }
+                }
+            },
+            _ => false,
+        });
+        let Some(idx) = idx else { return Err("internal error: break or continue found no target".into()) };
+        self.unwind_ctl(idx + 1)?;
+        if !is_continue {
+            if let Ctl::Target { iter: Some(r), .. } = &self.fs().ctl[idx] {
+                let iter = *r;
+                self.emit(Instr::IterClose { iter, suppress: false });
+            }
+        }
+        let j = self.jmp();
+        if let Ctl::Target { breaks, continues, .. } = &mut self.fs().ctl[idx] {
+            if is_continue {
+                continues.push(j);
+            } else {
+                breaks.push(j);
+            }
+        }
+        Ok(())
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt, labels: Vec<Name>) -> R<()> {
+        match s {
+            Stmt::Empty | Stmt::Debugger => {}
+            Stmt::Expr(e) => match self.fs().completion {
+                Some(c) => {
+                    let t = self.alloc()?;
+                    self.expr(e, t)?;
+                    self.emit(Instr::Move { dst: c, src: t });
+                }
+                None => {
+                    let t = self.alloc()?;
+                    self.expr(e, t)?;
+                }
+            },
+            Stmt::Block(b) => self.block(b)?,
+            Stmt::VarDecl(d) => self.var_decl(d)?,
+            Stmt::Function(f) => {
+                // It is already created at the start of the block. In sloppy mode, when execution gets here, copy it to the `var` of the same name at the function level.
+                if !self.fs().strict {
+                    let n = f.name.as_ref().unwrap();
+                    let top = self.funcs.len() - 1;
+                    let nscopes = self.funcs[top].scopes.len();
+                    let inner = (1..nscopes).rev().find_map(|s| self.find_in_scope(top, s, n).map(|l| (l.reg, l.boxed, l.kind)));
+                    if let Some((reg, boxed, LKind::Func)) = inner {
+                        let t = self.alloc()?;
+                        if boxed {
+                            self.emit(Instr::GetBox { dst: t, boxr: reg });
+                        } else {
+                            self.emit(Instr::Move { dst: t, src: reg });
+                        }
+                        if let Some(outer) = self.find_in_scope(top, 0, n).map(|l| (l.reg, l.boxed, l.kind)) {
+                            if outer.2 == LKind::Var {
+                                if outer.1 {
+                                    self.emit(Instr::SetBox { boxr: outer.0, src: t });
+                                } else {
+                                    self.emit(Instr::Move { dst: outer.0, src: t });
+                                }
+                            }
+                        } else if self.fs().var_global {
+                            let name = self.atom(n);
+                            self.emit(Instr::SetGlobal { name, src: t });
+                        }
+                    }
+                }
+            }
+            Stmt::Class(c) => {
+                let t = self.alloc()?;
+                self.class(c, t, None)?;
+                self.init_lexical(c.name.as_ref().unwrap(), t)?;
+            }
+            Stmt::If { test, cons, alt } => {
+                let t = self.expr_any(test)?;
+                let j = self.emit(Instr::JmpFalse { cond: t, target: 0 });
+                self.stmt(cons)?;
+                if let Some(a) = alt {
+                    let j2 = self.jmp();
+                    self.patch_here(j);
+                    self.stmt(a)?;
+                    self.patch_here(j2);
+                } else {
+                    self.patch_here(j);
+                }
+            }
+            Stmt::While { test, body } => {
+                let top = self.here();
+                let m = self.mark();
+                let t = self.expr_any(test)?;
+                let j = self.emit(Instr::JmpFalse { cond: t, target: 0 });
+                self.release(m);
+                self.push_loop(labels, None);
+                self.stmt(body)?;
+                self.jmp_to(top);
+                self.end_target(Some(top))?;
+                self.patch_here(j);
+            }
+            Stmt::DoWhile { body, test } => {
+                let top = self.here();
+                self.push_loop(labels, None);
+                self.stmt(body)?;
+                let cont = self.here();
+                let t = self.expr_any(test)?;
+                self.emit(Instr::JmpTrue { cond: t, target: top as u32 });
+                self.end_target(Some(cont))?;
+            }
+            Stmt::For { init, test, update, body } => {
+                self.push_scope();
+                let mut loop_vars: Vec<Name> = Vec::new();
+                match init {
+                    Some(ForInit::VarDecl(d)) => {
+                        if d.kind != VarKind::Var {
+                            d.decls.iter().for_each(|d| pattern_names(&d.target, &mut loop_vars));
+                            for n in &loop_vars {
+                                self.declare_init(n, if d.kind == VarKind::Const { LKind::Const } else { LKind::Let }, true)?;
+                            }
+                        }
+                        self.var_decl(d)?;
+                    }
+                    Some(ForInit::Expr(e)) => {
+                        let m = self.mark();
+                        let t = self.alloc()?;
+                        self.expr(e, t)?;
+                        self.release(m);
+                    }
+                    None => {}
+                }
+                let top = self.here();
+                let mut exit = None;
+                if let Some(t) = test {
+                    let m = self.mark();
+                    let r = self.expr_any(t)?;
+                    exit = Some(self.emit(Instr::JmpFalse { cond: r, target: 0 }));
+                    self.release(m);
+                }
+                self.push_loop(labels, None);
+                self.stmt(body)?;
+                let cont = self.here();
+                let lvl = self.funcs.len() - 1;
+                for n in &loop_vars {
+                    if let Some(l) = self.find_local(lvl, n) {
+                        if l.boxed {
+                            let reg = l.reg;
+                            self.emit(Instr::CopyBox { reg });
+                        }
+                    }
+                }
+                if let Some(u) = update {
+                    let m = self.mark();
+                    let t = self.alloc()?;
+                    self.expr(u, t)?;
+                    self.release(m);
+                }
+                self.jmp_to(top);
+                self.end_target(Some(cont))?;
+                if let Some(e) = exit {
+                    self.patch_here(e);
+                }
+                self.pop_scope();
+            }
+            Stmt::ForIn { left, right, body } => self.for_in_of(left, right, body, labels, false)?,
+            Stmt::ForOf { left, right, body, is_await } => {
+                if *is_await {
+                    return Err("for await".into());
+                }
+                self.for_in_of(left, right, body, labels, true)?
+            }
+            Stmt::Return(e) => {
+                let t = self.alloc()?;
+                match e {
+                    Some(e) => self.expr(e, t)?,
+                    None => {
+                        self.emit(Instr::LoadUndef { dst: t });
+                    }
+                }
+                self.unwind_ctl(0)?;
+                self.emit_return(t)?;
+            }
+            Stmt::Break(l) => self.break_continue(l, false)?,
+            Stmt::Continue(l) => self.break_continue(l, true)?,
+            Stmt::Throw(e) => {
+                let t = self.expr_any(e)?;
+                self.emit(Instr::Throw { src: t });
+            }
+            Stmt::Try { block, handler, finalizer } => self.try_stmt(block, handler, finalizer)?,
+            Stmt::Switch { disc, cases } => {
+                let d = self.alloc()?;
+                self.expr(disc, d)?;
+                self.push_scope();
+                self.fs().scopes.last_mut().unwrap().in_switch = true;
+                for c in cases {
+                    self.declare_block(&c.body, false)?;
+                }
+                let mut jumps = Vec::new();
+                for c in cases {
+                    if let Some(t) = &c.test {
+                        let m = self.mark();
+                        let r = self.expr_any(t)?;
+                        let cmp = self.alloc()?;
+                        self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: cmp, a: d, b: r });
+                        jumps.push(Some(self.emit(Instr::JmpTrue { cond: cmp, target: 0 })));
+                        self.release(m);
+                    } else {
+                        jumps.push(None);
+                    }
+                }
+                let default_jump = self.jmp();
+                self.fs().ctl.push(Ctl::Target { labels, is_loop: false, plain_break: true, breaks: Vec::new(), continues: Vec::new(), iter: None });
+                let mut default_at = None;
+                for (c, j) in cases.iter().zip(&jumps) {
+                    match j {
+                        Some(j) => self.patch_here(*j),
+                        None => default_at = Some(self.here()),
+                    }
+                    self.stmts(&c.body)?;
+                }
+                match default_at {
+                    Some(at) => self.patch(default_jump, at),
+                    None => self.patch_here(default_jump),
+                }
+                // A continue in a switch belongs to the outer loop. It is not recorded here.
+                self.end_target(None)?;
+                self.pop_scope();
+            }
+            Stmt::Labeled { label, body } => {
+                let mut labels = labels;
+                labels.push(label.clone());
+                self.stmt_labeled(body, labels)?;
+            }
+            Stmt::With { .. } => return Err("with statement".into()),
+        }
+        Ok(())
+    }
+
+    fn var_decl(&mut self, d: &VarDecl) -> R<()> {
+        let mode = if d.kind == VarKind::Var { Bind::Assign } else { Bind::Lex };
+        for decl in &d.decls {
+            let m = self.mark();
+            match (&decl.target, &decl.init) {
+                (Pattern::Ident(n), Some(init)) => {
+                    let t = self.alloc()?;
+                    self.expr_named(init, t, n)?;
+                    self.bind_name(n, t, mode)?;
+                }
+                (Pattern::Ident(n), None) => {
+                    if mode == Bind::Lex {
+                        let t = self.alloc()?;
+                        self.emit(Instr::LoadUndef { dst: t });
+                        self.init_lexical(n, t)?;
+                    }
+                }
+                (pat, Some(init)) => {
+                    let t = self.alloc()?;
+                    self.expr(init, t)?;
+                    self.bind_pattern(pat, t, mode)?;
+                }
+                (_, None) => return Err("internal error: destructuring declaration has no initial value".into()),
+            }
+            self.release(m);
+        }
+        Ok(())
+    }
+
+    fn for_in_of(&mut self, left: &ForTarget, right: &Expr, body: &Stmt, labels: Vec<Name>, is_of: bool) -> R<()> {
+        self.push_scope();
+        let mut names: Vec<Name> = Vec::new();
+        let mut lex_kind = None;
+        if let ForTarget::Decl { kind, target, init } = left {
+            if *kind != VarKind::Var {
+                pattern_names(target, &mut names);
+                let k = if *kind == VarKind::Const { LKind::Const } else { LKind::Let };
+                lex_kind = Some(k);
+                for n in &names {
+                    self.declare_init(n, k, true)?;
+                }
+            } else if let (Some(init), Pattern::Ident(n)) = (init, target) {
+                let m = self.mark();
+                let t = self.alloc()?;
+                self.expr_named(init, t, n)?;
+                self.store_var(n, t)?;
+                self.release(m);
+            }
+        }
+        // The iterator uses three slots: the iterator, next, and the finished flag. For-in uses only the first slot.
+        let iter = self.alloc()?;
+        self.alloc()?;
+        self.alloc()?;
+        let v = self.alloc()?;
+        let exc = self.alloc()?;
+        {
+            let m = self.mark();
+            let src = self.alloc()?;
+            self.expr(right, src)?;
+            if is_of {
+                self.emit(Instr::GetIterator { iter, src });
+            } else {
+                self.emit(Instr::ForInPrep { dst: iter, src });
+            }
+            self.release(m);
+        }
+        let top = self.here();
+        let next = if is_of { self.emit(Instr::IterNext { dst: v, iter, done: 0 }) } else { self.emit(Instr::ForInNext { dst: v, iter, done: 0 }) };
+        self.push_loop(labels, if is_of { Some(iter) } else { None });
+        let mut handler = None;
+        if is_of {
+            handler = Some(self.emit(Instr::PushHandler { target: 0, dst: exc }));
+            self.fs().ctl.push(Ctl::Handler);
+        }
+        // In each iteration, give the lexical variables a new binding.
+        if lex_kind.is_some() {
+            let lvl = self.funcs.len() - 1;
+            for n in &names {
+                let l = self.find_local(lvl, n).unwrap();
+                let (reg, boxed) = (l.reg, l.boxed);
+                self.emit(Instr::LoadEmpty { dst: reg });
+                if boxed {
+                    self.emit(Instr::MakeBox { reg });
+                }
+            }
+        }
+        match left {
+            ForTarget::Decl { kind, target, .. } => {
+                self.bind_pattern(target, v, if *kind == VarKind::Var { Bind::Assign } else { Bind::Lex })?;
+            }
+            ForTarget::Pattern(p) => self.bind_pattern(p, v, Bind::Assign)?,
+        }
+        self.stmt(body)?;
+        if is_of {
+            self.fs().ctl.pop();
+            self.emit(Instr::PopHandler);
+        }
+        let cont = self.here();
+        self.jmp_to(top);
+        if let Some(h) = handler {
+            self.patch_here(h);
+            self.emit(Instr::IterClose { iter, suppress: true });
+            self.emit(Instr::Throw { src: exc });
+        }
+        // The handler is already popped before continue jumps here, so its target is after PopHandler.
+        self.end_target(Some(cont))?;
+        self.patch_here(next);
+        self.pop_scope();
+        Ok(())
+    }
+
+    fn try_stmt(&mut self, block: &[Stmt], handler: &Option<CatchClause>, finalizer: &Option<Vec<Stmt>>) -> R<()> {
+        let exc = self.alloc()?;
+        let mut fin_handler = None;
+        if let Some(f) = finalizer {
+            fin_handler = Some(self.emit(Instr::PushHandler { target: 0, dst: exc }));
+            self.fs().ctl.push(Ctl::Finally(Rc::new(f.clone())));
+        }
+        if let Some(h) = handler {
+            let exc2 = self.alloc()?;
+            let ph = self.emit(Instr::PushHandler { target: 0, dst: exc2 });
+            self.fs().ctl.push(Ctl::Handler);
+            self.block(block)?;
+            self.fs().ctl.pop();
+            self.emit(Instr::PopHandler);
+            let over = self.jmp();
+            self.patch_here(ph);
+            self.push_scope();
+            if let Some(p) = &h.param {
+                let mut names = Vec::new();
+                pattern_names(p, &mut names);
+                for n in &names {
+                    self.declare_init(n, LKind::Let, true)?;
+                }
+                self.bind_pattern(p, exc2, Bind::Lex)?;
+            }
+            self.declare_block(&h.body, false)?;
+            self.stmts(&h.body)?;
+            self.pop_scope();
+            self.patch_here(over);
+        } else {
+            self.block(block)?;
+        }
+        if let Some(f) = finalizer {
+            self.fs().ctl.pop();
+            self.emit(Instr::PopHandler);
+            self.block(f)?;
+            let end = self.jmp();
+            self.patch_here(fin_handler.unwrap());
+            self.block(f)?;
+            self.emit(Instr::Throw { src: exc });
+            self.patch_here(end);
+        }
+        Ok(())
+    }
+
+    // ---- Destructuring ----
+
+    fn prop_key_reg(&mut self, key: &PropName) -> R<Reg> {
+        let r = self.alloc()?;
+        match key {
+            PropName::Str(s) => {
+                let atom = self.heap.atom_u16(s);
+                self.emit(Instr::LoadStr { dst: r, atom });
+            }
+            PropName::Num(n) => self.load_num(*n, r),
+            PropName::Computed(e) => {
+                self.expr(e, r)?;
+                self.emit(Instr::ToPropertyKey { dst: r, src: r });
+            }
+            PropName::Private(_) => return Err("private names".into()),
+        }
+        Ok(r)
+    }
+
+    fn bind_pattern(&mut self, p: &Pattern, src: Reg, mode: Bind) -> R<()> {
+        let m = self.mark();
+        match p {
+            Pattern::Ident(n) => self.bind_name(n, src, mode)?,
+            Pattern::Expr(e) => {
+                let r = self.prepare_ref_expr(e)?;
+                self.ref_set(&r, src)?;
+            }
+            Pattern::Array { elems, rest } => {
+                let iter = self.alloc()?;
+                self.alloc()?;
+                let done = self.alloc()?;
+                let exc = self.alloc()?;
+                let v = self.alloc()?;
+                self.emit(Instr::GetIterator { iter, src });
+                let h = self.emit(Instr::PushHandler { target: 0, dst: exc });
+                for el in elems {
+                    let m2 = self.mark();
+                    // Evaluate the assignment target first, then get the next value.
+                    let target_ref = match el {
+                        Some(PatElem { target: Pattern::Expr(e), .. }) => Some(self.prepare_ref_expr(e)?),
+                        _ => None,
+                    };
+                    self.emit(Instr::LoadUndef { dst: v });
+                    let skip = self.emit(Instr::JmpTrue { cond: done, target: 0 });
+                    let next = self.emit(Instr::IterNext { dst: v, iter, done: 0 });
+                    self.patch_here(skip);
+                    self.patch_here(next);
+                    if let Some(el) = el {
+                        if let Some(d) = &el.default {
+                            let j = self.emit(Instr::JmpNotUndef { src: v, target: 0 });
+                            match &el.target {
+                                Pattern::Ident(n) if is_anon_fn(d) => self.expr_named(d, v, n)?,
+                                _ => self.expr(d, v)?,
+                            }
+                            self.patch_here(j);
+                        }
+                        match target_ref {
+                            Some(r) => self.ref_set(&r, v)?,
+                            None => self.bind_pattern(&el.target, v, mode)?,
+                        }
+                    }
+                    self.release(m2);
+                }
+                if let Some(r) = rest {
+                    let m2 = self.mark();
+                    let target_ref = match &**r {
+                        Pattern::Expr(e) => Some(self.prepare_ref_expr(e)?),
+                        _ => None,
+                    };
+                    let arr = self.alloc()?;
+                    self.emit(Instr::NewArray { dst: arr });
+                    let top = self.here();
+                    let out = self.emit(Instr::JmpTrue { cond: done, target: 0 });
+                    let next = self.emit(Instr::IterNext { dst: v, iter, done: 0 });
+                    self.emit(Instr::ArrayPush { arr, src: v });
+                    self.jmp_to(top);
+                    self.patch_here(out);
+                    self.patch_here(next);
+                    match target_ref {
+                        Some(rf) => self.ref_set(&rf, arr)?,
+                        None => self.bind_pattern(r, arr, mode)?,
+                    }
+                    self.release(m2);
+                }
+                self.emit(Instr::PopHandler);
+                let fin = self.emit(Instr::JmpTrue { cond: done, target: 0 });
+                self.emit(Instr::IterClose { iter, suppress: false });
+                let end = self.jmp();
+                self.patch_here(h);
+                let rethrow = self.emit(Instr::JmpTrue { cond: done, target: 0 });
+                self.emit(Instr::IterClose { iter, suppress: true });
+                self.patch_here(rethrow);
+                self.emit(Instr::Throw { src: exc });
+                self.patch_here(fin);
+                self.patch_here(end);
+            }
+            Pattern::Object { props, rest } => {
+                self.emit(Instr::RequireCoercible { src });
+                let excluded = if rest.is_some() {
+                    let a = self.alloc()?;
+                    self.emit(Instr::NewArray { dst: a });
+                    Some(a)
+                } else {
+                    None
+                };
+                for pr in props {
+                    let m2 = self.mark();
+                    let key = self.prop_key_reg(&pr.key)?;
+                    if let Some(a) = excluded {
+                        self.emit(Instr::ArrayPush { arr: a, src: key });
+                    }
+                    let target_ref = match &pr.target {
+                        Pattern::Expr(e) => Some(self.prepare_ref_expr(e)?),
+                        _ => None,
+                    };
+                    let v = self.alloc()?;
+                    self.emit(Instr::GetIndexed { dst: v, obj: src, key });
+                    if let Some(d) = &pr.default {
+                        let j = self.emit(Instr::JmpNotUndef { src: v, target: 0 });
+                        match &pr.target {
+                            Pattern::Ident(n) if is_anon_fn(d) => self.expr_named(d, v, n)?,
+                            _ => self.expr(d, v)?,
+                        }
+                        self.patch_here(j);
+                    }
+                    match target_ref {
+                        Some(r) => self.ref_set(&r, v)?,
+                        None => self.bind_pattern(&pr.target, v, mode)?,
+                    }
+                    self.release(m2);
+                }
+                if let Some(r) = rest {
+                    let target_ref = match &**r {
+                        Pattern::Expr(e) => Some(self.prepare_ref_expr(e)?),
+                        _ => None,
+                    };
+                    let o = self.alloc()?;
+                    self.emit(Instr::CopyRest { dst: o, src, excluded: excluded.unwrap() });
+                    match target_ref {
+                        Some(rf) => self.ref_set(&rf, o)?,
+                        None => self.bind_pattern(r, o, mode)?,
+                    }
+                }
+            }
+        }
+        self.release(m);
+        Ok(())
+    }
+
+    // ---- References ----
+
+    fn member_ref(&mut self, object: &Expr, prop: &MemberProp) -> R<Ref> {
+        let obj = self.alloc()?;
+        self.expr(object, obj)?;
+        match prop {
+            MemberProp::Name(n) => {
+                let name = self.atom(n);
+                Ok(Ref::Named { obj, name })
+            }
+            MemberProp::Computed(k) => {
+                let key = self.alloc()?;
+                self.expr(k, key)?;
+                Ok(Ref::Indexed { obj, key })
+            }
+            MemberProp::Private(_) => Err("private names".into()),
+        }
+    }
+
+    fn super_key(&mut self, prop: &MemberProp) -> R<Reg> {
+        let key = self.alloc()?;
+        match prop {
+            MemberProp::Name(n) => {
+                let atom = self.atom(n);
+                self.emit(Instr::LoadStr { dst: key, atom });
+            }
+            MemberProp::Computed(k) => {
+                self.expr(k, key)?;
+                self.emit(Instr::ToPropertyKey { dst: key, src: key });
+            }
+            MemberProp::Private(_) => return Err("private names".into()),
+        }
+        Ok(key)
+    }
+
+    fn prepare_ref_expr(&mut self, e: &Expr) -> R<Ref> {
+        match e {
+            Expr::Ident(n) => Ok(Ref::Var(n.clone())),
+            Expr::Member { object, prop, .. } => self.member_ref(object, prop),
+            Expr::SuperMember(prop) => Ok(Ref::Super { key: self.super_key(prop)? }),
+            _ => Err("internal error: not an assignable target".into()),
+        }
+    }
+
+    fn prepare_ref(&mut self, p: &Pattern) -> R<Ref> {
+        match p {
+            Pattern::Ident(n) => Ok(Ref::Var(n.clone())),
+            Pattern::Expr(e) => self.prepare_ref_expr(e),
+            _ => Err("internal error: destructuring cannot be used here".into()),
+        }
+    }
+
+    fn ref_get(&mut self, r: &Ref, dst: Reg) -> R<()> {
+        match r {
+            Ref::Var(n) => self.load_var(n, dst)?,
+            Ref::Named { obj, name } => {
+                self.emit(Instr::GetNamed { dst, obj: *obj, name: *name });
+            }
+            Ref::Indexed { obj, key } => {
+                self.emit(Instr::GetIndexed { dst, obj: *obj, key: *key });
+            }
+            Ref::Super { key } => {
+                let m = self.mark();
+                let this = self.alloc()?;
+                self.load_var(THIS, this)?;
+                self.emit(Instr::GetSuper { dst, key: *key, this });
+                self.release(m);
+            }
+        }
+        Ok(())
+    }
+
+    fn ref_set(&mut self, r: &Ref, src: Reg) -> R<()> {
+        match r {
+            Ref::Var(n) => self.store_var(n, src)?,
+            Ref::Named { obj, name } => {
+                self.emit(Instr::SetNamed { obj: *obj, name: *name, src });
+            }
+            Ref::Indexed { obj, key } => {
+                self.emit(Instr::SetIndexed { obj: *obj, key: *key, src });
+            }
+            Ref::Super { key } => {
+                let m = self.mark();
+                let this = self.alloc()?;
+                self.load_var(THIS, this)?;
+                self.emit(Instr::SetSuper { key: *key, this, src });
+                self.release(m);
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Expressions ----
+
+    fn load_num(&mut self, n: f64, dst: Reg) {
+        let i = n as i32;
+        if i as f64 == n && (i != 0 || n.is_sign_positive()) {
+            self.emit(Instr::LoadInt { dst, v: i });
+        } else {
+            let fs = self.fs();
+            let idx = match fs.nums.iter().position(|x| x.to_bits() == n.to_bits()) {
+                Some(i) => i,
+                None => {
+                    fs.nums.push(n);
+                    fs.nums.len() - 1
+                }
+            };
+            self.emit(Instr::LoadNum { dst, idx: idx as u32 });
+        }
+    }
+
+    /// Evaluate into a new temporary register.
+    fn expr_tmp(&mut self, e: &Expr) -> R<Reg> {
+        let t = self.alloc()?;
+        self.expr(e, t)?;
+        Ok(t)
+    }
+
+    /// Evaluate and return the register that holds the result. A local variable returns its own register. Do not copy.
+    fn expr_any(&mut self, e: &Expr) -> R<Reg> {
+        if let Expr::Ident(n) = e {
+            if let Loc::Reg { reg, kind, ready } = self.resolve(n)? {
+                if !kind.tdz() || ready {
+                    return Ok(reg);
+                }
+            }
+        }
+        self.expr_tmp(e)
+    }
+
+    /// Evaluate. An anonymous function or class uses `name` as its name.
+    fn expr_named(&mut self, e: &Expr, dst: Reg, name: &str) -> R<()> {
+        match e {
+            Expr::Function(f) if f.name.is_none() => {
+                let idx = self.function(f, Some(name), false)?;
+                self.emit(Instr::Closure { dst, idx });
+                Ok(())
+            }
+            Expr::Class(c) if c.name.is_none() => self.class(c, dst, Some(name)),
+            _ => self.expr(e, dst),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let m = self.mark();
+        self.expr_inner(e, dst)?;
+        self.release(m);
+        Ok(())
+    }
+
+    fn expr_inner(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        match e {
+            Expr::Num(n) => self.load_num(*n, dst),
+            Expr::Str(s) => {
+                let atom = self.heap.atom_u16(s);
+                self.emit(Instr::LoadStr { dst, atom });
+            }
+            Expr::Bool(b) => {
+                self.emit(Instr::LoadBool { dst, v: *b });
+            }
+            Expr::Null => {
+                self.emit(Instr::LoadNull { dst });
+            }
+            Expr::BigInt(_) => return Err("BigInt".into()),
+            Expr::Regex { .. } => return Err("regular expressions".into()),
+            Expr::Template { quasis, exprs } => {
+                let acc = self.alloc()?;
+                let s = self.alloc()?;
+                let atom = self.heap.atom_u16(&quasis[0]);
+                self.emit(Instr::LoadStr { dst: acc, atom });
+                for (i, ex) in exprs.iter().enumerate() {
+                    self.expr(ex, s)?;
+                    self.emit(Instr::ToString { dst: s, src: s });
+                    self.emit(Instr::Bin { op: BinaryOp::Add, dst: acc, a: acc, b: s });
+                    if !quasis[i + 1].is_empty() {
+                        let atom = self.heap.atom_u16(&quasis[i + 1]);
+                        self.emit(Instr::LoadStr { dst: s, atom });
+                        self.emit(Instr::Bin { op: BinaryOp::Add, dst: acc, a: acc, b: s });
+                    }
+                }
+                self.emit(Instr::Move { dst, src: acc });
+            }
+            Expr::TaggedTemplate { tag, cooked, raw, exprs } => {
+                let base = self.alloc()?;
+                let this = self.alloc()?;
+                self.callee(tag, base, this)?;
+                let tpl = self.alloc()?;
+                {
+                    let m = self.mark();
+                    let c = self.alloc()?;
+                    let r = self.alloc()?;
+                    let t = self.alloc()?;
+                    self.emit(Instr::NewArray { dst: c });
+                    self.emit(Instr::NewArray { dst: r });
+                    for (ck, rw) in cooked.iter().zip(raw) {
+                        match ck {
+                            Some(s) => {
+                                let atom = self.heap.atom_u16(s);
+                                self.emit(Instr::LoadStr { dst: t, atom });
+                            }
+                            None => {
+                                self.emit(Instr::LoadUndef { dst: t });
+                            }
+                        }
+                        self.emit(Instr::ArrayPush { arr: c, src: t });
+                        let atom = self.heap.atom_u16(rw);
+                        self.emit(Instr::LoadStr { dst: t, atom });
+                        self.emit(Instr::ArrayPush { arr: r, src: t });
+                    }
+                    let idx = self.fs().ntemplates;
+                    self.fs().ntemplates += 1;
+                    self.emit(Instr::GetTemplate { dst: tpl, cooked: c, raw: r, idx });
+                    self.release(m);
+                }
+                for ex in exprs {
+                    let r = self.alloc()?;
+                    self.expr(ex, r)?;
+                }
+                self.emit(Instr::Call { dst, base, argc: exprs.len() as u16 + 1 });
+            }
+            Expr::Ident(n) => self.load_var(n, dst)?,
+            Expr::This => {
+                if matches!(self.resolve(THIS)?, Loc::Global) {
+                    self.emit(Instr::LoadThis { dst });
+                } else {
+                    self.load_var(THIS, dst)?;
+                }
+            }
+            Expr::NewTarget => {
+                if matches!(self.resolve(NEW_TARGET)?, Loc::Global) {
+                    self.emit(Instr::LoadNewTarget { dst });
+                } else {
+                    self.load_var(NEW_TARGET, dst)?;
+                }
+            }
+            Expr::ImportMeta => return Err("import.meta".into()),
+            Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. } => return Err("import()".into()),
+            Expr::Array(elems) => {
+                let arr = self.alloc()?;
+                let t = self.alloc()?;
+                self.emit(Instr::NewArray { dst: arr });
+                for el in elems {
+                    match el {
+                        ArrayElem::Hole => {
+                            self.emit(Instr::ArrayPushHole { arr });
+                        }
+                        ArrayElem::Expr(e) => {
+                            self.expr(e, t)?;
+                            self.emit(Instr::ArrayPush { arr, src: t });
+                        }
+                        ArrayElem::Spread(e) => {
+                            self.expr(e, t)?;
+                            self.emit(Instr::ArraySpread { arr, src: t });
+                        }
+                    }
+                }
+                self.emit(Instr::Move { dst, src: arr });
+            }
+            Expr::Object(props) => self.object_literal(props, dst)?,
+            Expr::Function(f) => {
+                let idx = self.function(f, None, false)?;
+                self.emit(Instr::Closure { dst, idx });
+            }
+            Expr::Class(c) => self.class(c, dst, None)?,
+            Expr::Unary { op, arg } => self.unary(*op, arg, dst)?,
+            Expr::Update { op, prefix, arg } => {
+                let r = self.prepare_ref_expr(arg)?;
+                let old = self.alloc()?;
+                let new = self.alloc()?;
+                self.ref_get(&r, old)?;
+                self.emit(Instr::ToNumeric { dst: old, src: old });
+                self.emit(match op {
+                    UpdateOp::Inc => Instr::Inc { dst: new, src: old },
+                    UpdateOp::Dec => Instr::Dec { dst: new, src: old },
+                });
+                self.ref_set(&r, new)?;
+                self.emit(Instr::Move { dst, src: if *prefix { new } else { old } });
+            }
+            Expr::Binary { op, left, right } => {
+                let a = if is_simple(right) { self.expr_any(left)? } else { self.expr_tmp(left)? };
+                let b = self.expr_any(right)?;
+                self.emit(Instr::Bin { op: *op, dst, a, b });
+            }
+            Expr::Logical { op, left, right } => {
+                self.expr(left, dst)?;
+                let j = self.logical_jump(*op, dst);
+                self.expr(right, dst)?;
+                self.patch_here(j);
+            }
+            Expr::Assign { op, target, value } => self.assign(op, target, value, dst)?,
+            Expr::Cond { test, cons, alt } => {
+                let t = self.expr_any(test)?;
+                let j = self.emit(Instr::JmpFalse { cond: t, target: 0 });
+                self.expr(cons, dst)?;
+                let j2 = self.jmp();
+                self.patch_here(j);
+                self.expr(alt, dst)?;
+                self.patch_here(j2);
+            }
+            Expr::Call { callee, args, optional } => self.call(callee, args, *optional, dst)?,
+            Expr::New { callee, args } => {
+                let base = self.alloc()?;
+                self.alloc()?;
+                self.expr(callee, base)?;
+                if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
+                    let arr = self.args_array(args)?;
+                    self.emit(Instr::NewSpread { dst, callee: base, args: arr });
+                } else {
+                    for a in args {
+                        let Arg::Expr(a) = a else { unreachable!() };
+                        let r = self.alloc()?;
+                        self.expr(a, r)?;
+                    }
+                    self.emit(Instr::New { dst, base, argc: args.len() as u16 });
+                }
+            }
+            Expr::Member { object, prop, optional } => {
+                let obj = self.expr_any(object)?;
+                if *optional {
+                    self.chain_exit(obj)?;
+                }
+                match prop {
+                    MemberProp::Name(n) => {
+                        let name = self.atom(n);
+                        self.emit(Instr::GetNamed { dst, obj, name });
+                    }
+                    MemberProp::Computed(k) => {
+                        // Evaluating the key can change the variable that holds the object, so copy it first.
+                        let obj = if is_simple(k) {
+                            obj
+                        } else {
+                            let t = self.alloc()?;
+                            self.emit(Instr::Move { dst: t, src: obj });
+                            t
+                        };
+                        let key = self.expr_any(k)?;
+                        self.emit(Instr::GetIndexed { dst, obj, key });
+                    }
+                    MemberProp::Private(_) => return Err("private names".into()),
+                }
+            }
+            Expr::OptionalChain(inner) => {
+                self.fs().chain_exits.push(Vec::new());
+                self.expr(inner, dst)?;
+                let exits = self.fs().chain_exits.pop().unwrap();
+                if !exits.is_empty() {
+                    let end = self.jmp();
+                    for x in exits {
+                        self.patch_here(x);
+                    }
+                    self.emit(Instr::LoadUndef { dst });
+                    self.patch_here(end);
+                }
+            }
+            Expr::SuperMember(prop) => {
+                let key = self.super_key(prop)?;
+                self.ref_get(&Ref::Super { key }, dst)?;
+            }
+            Expr::SuperCall(args) => {
+                if !self.fs().is_derived {
+                    return Err("super() in arrow functions".into());
+                }
+                let arr = self.args_array(args)?;
+                let res = self.alloc()?;
+                self.emit(Instr::SuperCall { dst: res, args: arr });
+                let t = self.alloc()?;
+                let loc = self.load_raw(THIS, t)?;
+                self.emit(Instr::ThrowIfNotEmpty { src: t });
+                match loc {
+                    Loc::Reg { reg, .. } => {
+                        self.emit(Instr::Move { dst: reg, src: res });
+                    }
+                    Loc::Box { reg, .. } => {
+                        self.emit(Instr::SetBox { boxr: reg, src: res });
+                    }
+                    _ => return Err("internal error: this in derived class constructor".into()),
+                }
+                self.emit(Instr::InitFields { this_reg: res });
+                self.emit(Instr::Move { dst, src: res });
+            }
+            Expr::Seq(es) => {
+                for (i, ex) in es.iter().enumerate() {
+                    if i + 1 == es.len() {
+                        self.expr(ex, dst)?;
+                    } else {
+                        let m = self.mark();
+                        let t = self.alloc()?;
+                        self.expr(ex, t)?;
+                        self.release(m);
+                    }
+                }
+            }
+            Expr::Yield { arg, delegate } => {
+                if !self.fs().is_generator {
+                    return Err("internal error: yield is not in a generator".into());
+                }
+                if *delegate {
+                    let iter = self.alloc()?;
+                    self.alloc()?;
+                    self.alloc()?;
+                    let val = self.alloc()?;
+                    let mode = self.alloc()?;
+                    let c = self.alloc()?;
+                    let t = self.alloc()?;
+                    self.expr(arg.as_ref().unwrap(), val)?;
+                    self.emit(Instr::GetIterator { iter, src: val });
+                    self.emit(Instr::LoadUndef { dst: val });
+                    self.emit(Instr::LoadInt { dst: mode, v: 0 });
+                    let top = self.here();
+                    self.emit(Instr::YieldStarStep { iter, val });
+                    self.emit(Instr::LoadInt { dst: c, v: 1 });
+                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+                    let done = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+                    self.emit(Instr::LoadInt { dst: c, v: 2 });
+                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+                    let ret = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+                    self.emit(Instr::Yield { dst: val, src: val, raw: true });
+                    self.jmp_to(top);
+                    self.patch_here(ret);
+                    self.unwind_ctl(0)?;
+                    self.emit_return(val)?;
+                    self.patch_here(done);
+                    self.emit(Instr::Move { dst, src: val });
+                } else {
+                    let val = self.alloc()?;
+                    self.alloc()?;
+                    match arg {
+                        Some(a) => self.expr(a, val)?,
+                        None => {
+                            self.emit(Instr::LoadUndef { dst: val });
+                        }
+                    }
+                    self.emit(Instr::Yield { dst: val, src: val, raw: false });
+                    let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
+                    self.unwind_ctl(0)?;
+                    self.emit_return(val)?;
+                    self.patch_here(j);
+                    self.emit(Instr::Move { dst, src: val });
+                }
+            }
+            Expr::Await(_) => return Err("await".into()),
+            Expr::PrivateIn { .. } => return Err("private names".into()),
+        }
+        Ok(())
+    }
+
+    fn logical_jump(&mut self, op: LogicalOp, r: Reg) -> usize {
+        match op {
+            LogicalOp::And => self.emit(Instr::JmpFalse { cond: r, target: 0 }),
+            LogicalOp::Or => self.emit(Instr::JmpTrue { cond: r, target: 0 }),
+            LogicalOp::Nullish => {
+                // If it is not empty, skip the right side.
+                let to_rhs = self.emit(Instr::JmpNullish { src: r, target: 0 });
+                let skip = self.jmp();
+                self.patch_here(to_rhs);
+                skip
+            }
+        }
+    }
+
+    fn chain_exit(&mut self, r: Reg) -> R<()> {
+        let j = self.emit(Instr::JmpNullish { src: r, target: 0 });
+        match self.fs().chain_exits.last_mut() {
+            Some(v) => v.push(j),
+            None => return Err("internal error: ?. is not in an optional chain".into()),
+        }
+        Ok(())
+    }
+
+    fn unary(&mut self, op: UnaryOp, arg: &Expr, dst: Reg) -> R<()> {
+        match op {
+            UnaryOp::Typeof => {
+                if let Expr::Ident(n) = arg {
+                    if matches!(self.resolve(n)?, Loc::Global) {
+                        let name = self.atom(n);
+                        self.emit(Instr::TypeofGlobal { dst, name });
+                        return Ok(());
+                    }
+                }
+                let r = self.expr_any(arg)?;
+                self.emit(Instr::Typeof { dst, src: r });
+            }
+            UnaryOp::Delete => match arg {
+                Expr::Member { object, prop, .. } => match self.member_ref(object, prop)? {
+                    Ref::Named { obj, name } => {
+                        self.emit(Instr::DeleteNamed { dst, obj, name });
+                    }
+                    Ref::Indexed { obj, key } => {
+                        self.emit(Instr::DeleteIndexed { dst, obj, key });
+                    }
+                    _ => unreachable!(),
+                },
+                Expr::OptionalChain(inner) => {
+                    self.fs().chain_exits.push(Vec::new());
+                    self.unary(UnaryOp::Delete, inner, dst)?;
+                    let exits = self.fs().chain_exits.pop().unwrap();
+                    if !exits.is_empty() {
+                        let end = self.jmp();
+                        for x in exits {
+                            self.patch_here(x);
+                        }
+                        self.emit(Instr::LoadBool { dst, v: true });
+                        self.patch_here(end);
+                    }
+                }
+                Expr::Ident(n) => {
+                    if matches!(self.resolve(n)?, Loc::Global) {
+                        let name = self.atom(n);
+                        self.emit(Instr::DeleteGlobal { dst, name });
+                    } else {
+                        self.emit(Instr::LoadBool { dst, v: false });
+                    }
+                }
+                Expr::SuperMember(_) => {
+                    self.throw_error(ErrKind::Reference, "Unsupported reference to 'super'");
+                }
+                other => {
+                    let t = self.alloc()?;
+                    self.expr(other, t)?;
+                    self.emit(Instr::LoadBool { dst, v: true });
+                }
+            },
+            UnaryOp::Void => {
+                let t = self.alloc()?;
+                self.expr(arg, t)?;
+                self.emit(Instr::LoadUndef { dst });
+            }
+            _ => {
+                let r = self.expr_any(arg)?;
+                self.emit(match op {
+                    UnaryOp::Neg => Instr::Neg { dst, src: r },
+                    UnaryOp::Plus => Instr::ToNumber { dst, src: r },
+                    UnaryOp::Not => Instr::Not { dst, src: r },
+                    UnaryOp::BitNot => Instr::BitNot { dst, src: r },
+                    _ => unreachable!(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn assign(&mut self, op: &Option<AssignOp>, target: &Pattern, value: &Expr, dst: Reg) -> R<()> {
+        match op {
+            None => match target {
+                Pattern::Ident(n) => {
+                    if writes_dst_last(value) || is_anon_fn(value) {
+                        if let Loc::Reg { reg, kind: LKind::Var, .. } = self.resolve(n)? {
+                            self.expr_named(value, reg, n)?;
+                            if reg != dst {
+                                self.emit(Instr::Move { dst, src: reg });
+                            }
+                            return Ok(());
+                        }
+                    }
+                    let t = self.alloc()?;
+                    self.expr_named(value, t, n)?;
+                    self.store_var(n, t)?;
+                    self.emit(Instr::Move { dst, src: t });
+                }
+                Pattern::Expr(e) => {
+                    let r = self.prepare_ref_expr(e)?;
+                    let t = self.alloc()?;
+                    self.expr(value, t)?;
+                    self.ref_set(&r, t)?;
+                    self.emit(Instr::Move { dst, src: t });
+                }
+                pat => {
+                    let t = self.alloc()?;
+                    self.expr(value, t)?;
+                    self.bind_pattern(pat, t, Bind::Assign)?;
+                    self.emit(Instr::Move { dst, src: t });
+                }
+            },
+            Some(AssignOp::Binary(bop)) => {
+                let r = self.prepare_ref(target)?;
+                let a = self.alloc()?;
+                self.ref_get(&r, a)?;
+                let b = self.expr_tmp(value)?;
+                self.emit(Instr::Bin { op: *bop, dst: a, a, b });
+                self.ref_set(&r, a)?;
+                self.emit(Instr::Move { dst, src: a });
+            }
+            Some(AssignOp::Logical(lop)) => {
+                let r = self.prepare_ref(target)?;
+                let a = self.alloc()?;
+                self.ref_get(&r, a)?;
+                let j = self.logical_jump(*lop, a);
+                match target {
+                    Pattern::Ident(n) => self.expr_named(value, a, n)?,
+                    _ => self.expr(value, a)?,
+                }
+                self.ref_set(&r, a)?;
+                self.patch_here(j);
+                self.emit(Instr::Move { dst, src: a });
+            }
+        }
+        Ok(())
+    }
+
+    /// Put the called value in `base` and `this` in `this` (it must be `base+1`).
+    fn callee(&mut self, callee: &Expr, base: Reg, this: Reg) -> R<()> {
+        match callee {
+            Expr::Member { object, prop, optional } => {
+                self.expr(object, this)?;
+                if *optional {
+                    self.chain_exit(this)?;
+                }
+                match prop {
+                    MemberProp::Name(n) => {
+                        let name = self.atom(n);
+                        self.emit(Instr::GetNamed { dst: base, obj: this, name });
+                    }
+                    MemberProp::Computed(k) => {
+                        let m = self.mark();
+                        let key = self.alloc()?;
+                        self.expr(k, key)?;
+                        self.emit(Instr::GetIndexed { dst: base, obj: this, key });
+                        self.release(m);
+                    }
+                    MemberProp::Private(_) => return Err("private names".into()),
+                }
+            }
+            Expr::SuperMember(prop) => {
+                let m = self.mark();
+                self.load_var(THIS, this)?;
+                let key = self.super_key(prop)?;
+                self.emit(Instr::GetSuper { dst: base, key, this });
+                self.release(m);
+            }
+            other => {
+                self.expr(other, base)?;
+                self.emit(Instr::LoadUndef { dst: this });
+            }
+        }
+        Ok(())
+    }
+
+    fn args_array(&mut self, args: &[Arg]) -> R<Reg> {
+        let arr = self.alloc()?;
+        self.emit(Instr::NewArray { dst: arr });
+        let m = self.mark();
+        let t = self.alloc()?;
+        for a in args {
+            match a {
+                Arg::Expr(e) => {
+                    self.expr(e, t)?;
+                    self.emit(Instr::ArrayPush { arr, src: t });
+                }
+                Arg::Spread(e) => {
+                    self.expr(e, t)?;
+                    self.emit(Instr::ArraySpread { arr, src: t });
+                }
+            }
+        }
+        self.release(m);
+        Ok(arr)
+    }
+
+    fn call(&mut self, callee: &Expr, args: &[Arg], optional: bool, dst: Reg) -> R<()> {
+        let base = self.alloc()?;
+        let this = self.alloc()?;
+        self.callee(callee, base, this)?;
+        if optional {
+            self.chain_exit(base)?;
+        }
+        if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
+            let arr = self.args_array(args)?;
+            self.emit(Instr::CallSpread { dst, callee: base, this, args: arr });
+        } else {
+            for a in args {
+                let Arg::Expr(a) = a else { unreachable!() };
+                let r = self.alloc()?;
+                self.expr(a, r)?;
+            }
+            self.emit(Instr::Call { dst, base, argc: args.len() as u16 });
+        }
+        Ok(())
+    }
+
+    fn object_literal(&mut self, props: &[Prop], dst: Reg) -> R<()> {
+        let obj = self.alloc()?;
+        self.emit(Instr::NewObject { dst: obj });
+        for p in props {
+            let m = self.mark();
+            match p {
+                Prop::Init { key, value, is_proto } => {
+                    if *is_proto {
+                        let t = self.expr_tmp(value)?;
+                        self.emit(Instr::SetProto { obj, src: t });
+                    } else {
+                        match key {
+                            PropName::Str(s) if crate::heap::array_index(s).is_none() => {
+                                let name = self.heap.atom_u16(s);
+                                let t = self.alloc()?;
+                                let n = String::from_utf16_lossy(s);
+                                self.expr_named(value, t, &n)?;
+                                self.emit(Instr::DefineNamed { obj, name, src: t });
+                            }
+                            _ => {
+                                let k = self.prop_key_reg(key)?;
+                                let t = self.alloc()?;
+                                self.expr(value, t)?;
+                                if is_anon_fn(value) {
+                                    self.emit(Instr::SetFuncName { func: t, key: k });
+                                }
+                                self.emit(Instr::DefineIndexed { obj, key: k, src: t });
+                            }
+                        }
+                    }
+                }
+                Prop::Method { key, func } | Prop::Getter { key, func } | Prop::Setter { key, func } => {
+                    let k = self.prop_key_reg(key)?;
+                    let f = self.alloc()?;
+                    let idx = self.function(func, None, false)?;
+                    self.emit(Instr::Closure { dst: f, idx });
+                    self.emit(match p {
+                        Prop::Method { .. } => Instr::DefineMethod { obj, key: k, func: f, flags: WEC },
+                        Prop::Getter { .. } => Instr::DefineGetter { obj, key: k, func: f, flags: ENUMERABLE | CONFIGURABLE },
+                        _ => Instr::DefineSetter { obj, key: k, func: f, flags: ENUMERABLE | CONFIGURABLE },
+                    });
+                }
+                Prop::Spread(e) => {
+                    let t = self.expr_tmp(e)?;
+                    self.emit(Instr::CopyProps { obj, src: t });
+                }
+            }
+            self.release(m);
+        }
+        self.emit(Instr::Move { dst, src: obj });
+        Ok(())
+    }
+
+    // ---- Classes ----
+
+    fn class(&mut self, c: &Class, dst: Reg, hint: Option<&str>) -> R<()> {
+        let saved_strict = self.fs().strict;
+        self.fs().strict = true;
+        let r = self.class_inner(c, dst, hint);
+        self.fs().strict = saved_strict;
+        r
+    }
+
+    fn class_inner(&mut self, c: &Class, dst: Reg, hint: Option<&str>) -> R<()> {
+        self.push_scope();
+        if let Some(n) = &c.name {
+            self.declare_init(n, LKind::Const, true)?;
+        }
+        let name = c.name.as_deref().or(hint).unwrap_or("");
+        let parent = self.alloc()?;
+        match &c.super_class {
+            Some(sc) => self.expr(sc, parent)?,
+            None => {
+                self.emit(Instr::LoadEmpty { dst: parent });
+            }
+        }
+        let ctor = self.alloc()?;
+        let proto = self.alloc()?;
+        let derived = c.super_class.is_some();
+        let synthesized;
+        let ctor_fn: &Function = match &c.constructor {
+            Some(f) => f,
+            None => {
+                let args: Name = "args".into();
+                synthesized = Function {
+                    name: None,
+                    kind: if derived { FunctionKind::DerivedConstructor } else { FunctionKind::ClassConstructor },
+                    is_async: false,
+                    is_generator: false,
+                    params: Vec::new(),
+                    rest: if derived { Some(Pattern::Ident(args.clone())) } else { None },
+                    body: if derived { vec![Stmt::Expr(Expr::SuperCall(vec![Arg::Spread(Expr::Ident(args))]))] } else { Vec::new() },
+                    strict: true,
+                    simple_params: !derived,
+                    has_direct_eval: false,
+                    uses_arguments: false,
+                    uses_this: true,
+                    span: c.span,
+                };
+                &synthesized
+            }
+        };
+        let idx = self.function(ctor_fn, Some(name), false)?;
+        // `toString` of a class is the source text of the whole class.
+        let name_atom = self.atom(name);
+        if let Some(p) = Rc::get_mut(self.fs().protos.last_mut().unwrap()) {
+            p.span = c.span;
+            p.name = name_atom;
+        }
+        self.emit(Instr::Closure { dst: ctor, idx });
+        self.emit(Instr::ClassSetup { ctor, parent, proto });
+
+        let mut fields: Option<Reg> = None;
+        // Static fields and static blocks: the register of the key, the index of the function, and whether it is a block.
+        let mut statics: Vec<(Reg, Option<u32>, bool)> = Vec::new();
+        for m in &c.members {
+            let target = if m.is_static { ctor } else { proto };
+            match &m.kind {
+                ClassMemberKind::Method(f) | ClassMemberKind::Getter(f) | ClassMemberKind::Setter(f) => {
+                    let mk = self.mark();
+                    let k = self.prop_key_reg(&m.key)?;
+                    let fr = self.alloc()?;
+                    let idx = self.function(f, None, false)?;
+                    self.emit(Instr::Closure { dst: fr, idx });
+                    self.emit(match &m.kind {
+                        ClassMemberKind::Method(_) => Instr::DefineMethod { obj: target, key: k, func: fr, flags: WC },
+                        ClassMemberKind::Getter(_) => Instr::DefineGetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
+                        _ => Instr::DefineSetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
+                    });
+                    self.release(mk);
+                }
+                ClassMemberKind::Field(init) => {
+                    let init_idx = match init {
+                        Some(f) => Some(self.function(f, None, false)?),
+                        None => None,
+                    };
+                    if m.is_static {
+                        let k = self.prop_key_reg(&m.key)?;
+                        statics.push((k, init_idx, false));
+                    } else {
+                        let arr = match fields {
+                            Some(a) => a,
+                            None => {
+                                let a = self.alloc()?;
+                                self.emit(Instr::NewArray { dst: a });
+                                fields = Some(a);
+                                a
+                            }
+                        };
+                        let mk = self.mark();
+                        let k = self.prop_key_reg(&m.key)?;
+                        self.emit(Instr::ArrayPush { arr, src: k });
+                        let fr = self.alloc()?;
+                        match init_idx {
+                            Some(idx) => {
+                                self.emit(Instr::Closure { dst: fr, idx });
+                                self.emit(Instr::SetHome { func: fr, home: proto });
+                            }
+                            None => {
+                                self.emit(Instr::LoadUndef { dst: fr });
+                            }
+                        }
+                        self.emit(Instr::ArrayPush { arr, src: fr });
+                        self.release(mk);
+                    }
+                }
+                ClassMemberKind::StaticBlock(f) => {
+                    let idx = self.function(f, None, false)?;
+                    let k = self.alloc()?;
+                    statics.push((k, Some(idx), true));
+                }
+            }
+        }
+        if let Some(arr) = fields {
+            self.emit(Instr::SetFields { ctor, func: arr });
+        }
+        if let Some(n) = &c.name {
+            self.init_lexical(n, ctor)?;
+        }
+        for (k, idx, is_block) in statics {
+            let mk = self.mark();
+            let base = self.alloc()?;
+            let this = self.alloc()?;
+            let v = self.alloc()?;
+            match idx {
+                Some(idx) => {
+                    self.emit(Instr::Closure { dst: base, idx });
+                    self.emit(Instr::SetHome { func: base, home: ctor });
+                    self.emit(Instr::Move { dst: this, src: ctor });
+                    self.emit(Instr::Call { dst: v, base, argc: 0 });
+                }
+                None => {
+                    self.emit(Instr::LoadUndef { dst: v });
+                }
+            }
+            if !is_block {
+                self.emit(Instr::DefineIndexed { obj: ctor, key: k, src: v });
+            }
+            self.release(mk);
+        }
+        self.emit(Instr::Move { dst, src: ctor });
+        self.pop_scope();
+        Ok(())
+    }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "gloria"
+description = "The Gloria browser. Today it is an empty shell."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gloria-js = { path = "../gloria-js" }

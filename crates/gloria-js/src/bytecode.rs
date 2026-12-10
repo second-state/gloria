@@ -1,0 +1,210 @@
+//! Bytecode: register-based, three-address. See section 4 of docs/js-engine-design.md.
+
+use std::rc::Rc;
+
+use crate::ast::BinaryOp;
+use crate::heap::Atom;
+
+pub type Reg = u16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrKind {
+    Type,
+    Reference,
+    Syntax,
+    Range,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Instr {
+    Nop,
+    Move { dst: Reg, src: Reg },
+    LoadInt { dst: Reg, v: i32 },
+    /// Get `nums[idx]` of the function.
+    LoadNum { dst: Reg, idx: u32 },
+    LoadStr { dst: Reg, atom: Atom },
+    LoadUndef { dst: Reg },
+    LoadNull { dst: Reg },
+    LoadBool { dst: Reg, v: bool },
+    LoadEmpty { dst: Reg },
+    LoadThis { dst: Reg },
+    LoadNewTarget { dst: Reg },
+    LoadCallee { dst: Reg },
+
+    // Boxes: variables that inner functions use.
+    /// `reg` = new box. The box holds the old value of `reg`.
+    MakeBox { reg: Reg },
+    /// `reg` = new box. The content is the same as the old box. A loop gives `let` a new binding in each iteration.
+    CopyBox { reg: Reg },
+    GetBox { dst: Reg, boxr: Reg },
+    SetBox { boxr: Reg, src: Reg },
+    GetUpval { dst: Reg, idx: u16 },
+    SetUpval { idx: u16, src: Reg },
+    /// If `src` is a hole, throw ReferenceError (the variable is not initialized yet).
+    CheckTdz { src: Reg, name: Atom },
+    Throw { src: Reg },
+    /// If `src` is not a hole, throw ReferenceError (`super()` was called twice).
+    ThrowIfNotEmpty { src: Reg },
+    /// Set `[[HomeObject]]` of the function.
+    SetHome { func: Reg, home: Reg },
+    /// Throw a new error. The message is `msg`.
+    ThrowError { kind: ErrKind, msg: Atom },
+
+    // Globals.
+    GetGlobal { dst: Reg, name: Atom },
+    SetGlobal { name: Atom, src: Reg },
+    TypeofGlobal { dst: Reg, name: Atom },
+    DeleteGlobal { dst: Reg, name: Atom },
+    DeclGlobalVar { name: Atom },
+    DeclGlobalFunc { name: Atom, src: Reg },
+    DeclGlobalLex { name: Atom, is_const: bool },
+    InitGlobalLex { name: Atom, src: Reg },
+
+    // Operations.
+    Bin { op: BinaryOp, dst: Reg, a: Reg, b: Reg },
+    Neg { dst: Reg, src: Reg },
+    /// Unary `+`: convert to number.
+    ToNumber { dst: Reg, src: Reg },
+    /// For `++` and `--`: convert to number or BigInt.
+    ToNumeric { dst: Reg, src: Reg },
+    Not { dst: Reg, src: Reg },
+    BitNot { dst: Reg, src: Reg },
+    Typeof { dst: Reg, src: Reg },
+    Inc { dst: Reg, src: Reg },
+    Dec { dst: Reg, src: Reg },
+    ToString { dst: Reg, src: Reg },
+    ToPropertyKey { dst: Reg, src: Reg },
+    /// If `src` is `undefined` or `null`, throw TypeError.
+    RequireCoercible { src: Reg },
+
+    // Jumps.
+    Jmp { target: u32 },
+    JmpTrue { cond: Reg, target: u32 },
+    JmpFalse { cond: Reg, target: u32 },
+    JmpNullish { src: Reg, target: u32 },
+    JmpNotUndef { src: Reg, target: u32 },
+
+    // Objects.
+    NewObject { dst: Reg },
+    NewArray { dst: Reg },
+    ArrayPush { arr: Reg, src: Reg },
+    ArrayPushHole { arr: Reg },
+    /// Add all values that `src` iterates to the end of the array.
+    ArraySpread { arr: Reg, src: Reg },
+    GetNamed { dst: Reg, obj: Reg, name: Atom },
+    SetNamed { obj: Reg, name: Atom, src: Reg },
+    GetIndexed { dst: Reg, obj: Reg, key: Reg },
+    SetIndexed { obj: Reg, key: Reg, src: Reg },
+    /// `a: 1` in an object literal: define an own property. Do not call a setter.
+    DefineNamed { obj: Reg, name: Atom, src: Reg },
+    DefineIndexed { obj: Reg, key: Reg, src: Reg },
+    /// `flags` are the attributes of the property. This instruction also sets `name` and `[[HomeObject]]` of a function.
+    DefineMethod { obj: Reg, key: Reg, func: Reg, flags: u8 },
+    DefineGetter { obj: Reg, key: Reg, func: Reg, flags: u8 },
+    DefineSetter { obj: Reg, key: Reg, func: Reg, flags: u8 },
+    /// Set `name` of an anonymous function that is assigned to a name. `key` is the value of the property key.
+    SetFuncName { func: Reg, key: Reg },
+    SetProto { obj: Reg, src: Reg },
+    /// Object spread `{...src}`.
+    CopyProps { obj: Reg, src: Reg },
+    /// Destructuring rest `{a, ...rest}`: copy the properties of `src` to the new object `dst`. Skip the keys in the `excluded` array.
+    CopyRest { dst: Reg, src: Reg, excluded: Reg },
+    DeleteNamed { dst: Reg, obj: Reg, name: Atom },
+    DeleteIndexed { dst: Reg, obj: Reg, key: Reg },
+    GetSuper { dst: Reg, key: Reg, this: Reg },
+    SetSuper { key: Reg, this: Reg, src: Reg },
+
+    // Calls. `base` is the called function. `base+1` is `this`. `argc` arguments follow.
+    Call { dst: Reg, base: Reg, argc: u16 },
+    /// `base` is the constructor. `base+1` is not used. The arguments follow.
+    New { dst: Reg, base: Reg, argc: u16 },
+    CallSpread { dst: Reg, callee: Reg, this: Reg, args: Reg },
+    NewSpread { dst: Reg, callee: Reg, args: Reg },
+    /// `super(...)`: `args` is the array of arguments. The result is the new `this`.
+    SuperCall { dst: Reg, args: Reg },
+    /// Direct `eval(x)`. It now works like an indirect call (it runs in the global scope).
+    Return { src: Reg },
+    /// Return from a derived-class constructor: if `src` is an object, return it. If `src` is `undefined`, return `this_reg` (it must be initialized).
+    ReturnDerived { src: Reg, this_reg: Reg },
+
+    // Exceptions.
+    PushHandler { target: u32, dst: Reg },
+    PopHandler,
+
+    // Functions and classes.
+    Closure { dst: Reg, idx: u32 },
+    /// Create a class: `ctor` is the closure of the constructor. `parent` is the parent class (a hole when there is no `extends`).
+    /// Result: the prototype chain of `ctor` is set. `proto` = the prototype object.
+    ClassSetup { ctor: Reg, parent: Reg, proto: Reg },
+    /// Record the field initializer function `func` on the constructor `ctor`.
+    SetFields { ctor: Reg, func: Reg },
+    /// Run the field initializers of the current constructor on `this_reg`.
+    InitFields { this_reg: Reg },
+    CreateArguments { dst: Reg },
+    CreateRest { dst: Reg, start: u16 },
+
+    // Generators.
+    /// After all arguments of a generator function are ready: create the generator object, store the frame in it, and return the object to the caller.
+    GenStart,
+    /// Yield `src` and store the frame in the generator. After resume: `dst` is the sent value. `dst+1` is the resume mode
+    /// (0 is next, 1 is return, 2 is throw). With `raw`, the yielded value is already a result object. Do not wrap it again.
+    Yield { dst: Reg, src: Reg, raw: bool },
+    /// After a yield, check the resume mode: for next, jump to `target`. For throw, throw `val`. For return, continue (the return code follows).
+    JmpResumeNext { val: Reg, target: u32 },
+    /// One step of `yield*`. On entry, `val` is the sent value and `val+1` is the resume mode.
+    /// On exit, `val+1` is: 0 = yield `val` (a result object). 1 = the inner iterator is finished and `val` is its value. 2 = return `val`.
+    YieldStarStep { iter: Reg, val: Reg },
+
+    // Iteration.
+    /// `dst` = the state object of for-in.
+    ForInPrep { dst: Reg, src: Reg },
+    /// Get the next key and put it in `dst`. If there are no more keys, jump to `done`.
+    ForInNext { dst: Reg, iter: Reg, done: u32 },
+    /// `iter` = the iterator. `iter+1` = its `next` method.
+    GetIterator { iter: Reg, src: Reg },
+    /// Get the next value and put it in `dst`. If the iterator is finished, jump to `done`.
+    IterNext { dst: Reg, iter: Reg, done: u32 },
+    /// Call `return` of the iterator. With `suppress`, ignore the error that it throws (an error is already in flight).
+    IterClose { iter: Reg, suppress: bool },
+    /// Template object: the two arrays `cooked` and `raw`. It is created only once for each site and stored in `templates[idx]` of the function.
+    GetTemplate { dst: Reg, cooked: Reg, raw: Reg, idx: u32 },
+}
+
+/// Where the closure gets its N-th box.
+#[derive(Debug, Clone, Copy)]
+pub struct UpvalDesc {
+    /// True: the box in register `index` of the outer function. False: the `index`-th box of the outer function itself.
+    pub from_local: bool,
+    pub index: u16,
+}
+
+/// The compiled form of a function.
+#[derive(Debug)]
+pub struct FunctionProto {
+    pub code: Vec<Instr>,
+    pub nums: Vec<f64>,
+    pub protos: Vec<Rc<FunctionProto>>,
+    pub upvals: Vec<UpvalDesc>,
+    pub nregs: u16,
+    pub nparams: u16,
+    /// The value of the `length` property.
+    pub length: u16,
+    pub name: Atom,
+    pub strict: bool,
+    pub is_arrow: bool,
+    pub is_generator: bool,
+    /// Whether `new` is allowed.
+    pub is_ctor: bool,
+    /// It is a class constructor: a call without `new` throws TypeError.
+    pub is_class_ctor: bool,
+    pub is_derived: bool,
+    /// At call time, keep a separate copy of all arguments (the function uses `arguments` or a rest parameter).
+    pub needs_args: bool,
+    /// Source text. `toString` uses it.
+    pub source: Rc<str>,
+    pub span: (u32, u32),
+    /// The number of cache slots for template objects.
+    pub ntemplates: u32,
+    /// The number of this function in the whole process. The cache of template objects uses it as the key.
+    pub id: u32,
+}

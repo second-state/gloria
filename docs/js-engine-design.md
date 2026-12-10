@@ -1,0 +1,169 @@
+# The design of gloria-js
+
+Status: written on 2026-12-10. Sections 1 to 5 are implemented, with the differences in section 7.
+Section 6 (the baseline JIT) is not implemented.
+Section 8 lists three choices that have two good answers. The owner confirmed the recommended answers on 2026-12-10.
+
+## 0. Goals and limits
+
+- Rust only. The engine uses only `std`.
+- Target machines: aarch64, riscv64, armv7 (32 bits). On armv7 only the interpreter runs.
+- The baseline JIT must be able to use the data layout of the interpreter directly.
+  Values, shapes, inline caches, and registers are all data that the JIT reads later.
+- A reference in the heap is an **index**, not a pointer. Thus the full engine can be safe Rust.
+  An incorrect index is a logic error, not a memory error. The machine code of the JIT gets an object with "base plus index".
+
+## 1. Value representation
+
+A value has 64 bits (`Value(u64)`). It uses NaN-boxing:
+
+- If the high 16 bits are less than `0xFFF9`, the value is an `f64`. The only NaN is `0x7FF8_0000_0000_0000`.
+- If not, the high 16 bits are a tag and the low 32 bits are the payload:
+
+| Tag | Payload |
+|---|---|
+| `0xFFF9` | 32-bit integer |
+| `0xFFFA` | Boolean |
+| `0xFFFB` | `undefined`, `null`, empty (a hole in an array, a `let` that is not initialized) |
+| `0xFFFC` | Index of an object in the heap |
+| `0xFFFD` | Index of a string in the heap |
+| `0xFFFE` | Index of a symbol |
+| `0xFFFF` | Index of a BigInt in the heap |
+
+Reasons:
+
+- A value is `Copy`. The registers are a `Vec<Value>`. The JIT puts one value into one 64-bit machine register.
+- A 32-bit integer has its own tag. Integer addition and array indexes do not use floating point.
+- The payload has only 32 bits. Thus armv7 and the 64-bit machines use the same layout.
+- A type check compares the high 16 bits. This is two instructions in the JIT.
+
+## 2. Heap and GC
+
+- The heap has areas: objects, strings, BigInts, and the boxes of closure variables. Each area is an array. A reference is an index into the array.
+- There is only one GC. It is mark and sweep. It does not move objects. A swept cell goes to a free list. The next allocation uses the free list first.
+- When the GC runs: after the allocated amount is more than a threshold, the GC runs at a **safepoint**.
+  A safepoint is a function call or a backward jump in the interpreter.
+- Roots: the register stack, the call frames, the global object, the table of built-in objects.
+- The tables of symbols and property names are not collected now (see section 7).
+
+Later direction: a generational GC. Objects do not move. Thus the first step is "sticky mark bits", which does not change references.
+
+### The interface for host objects
+
+The host (the browser) puts its data into the heap as an object. The interface is a trait:
+
+```rust
+pub trait HostObject: Any {
+    /// The GC calls this during the mark phase. The host object reports each value that it refers to.
+    fn trace(&self, tracer: &mut Tracer);
+}
+```
+
+- A node of the DOM tree is a JavaScript object with a `HostObject`. The node reports its child nodes and its event handlers in `trace`.
+- Thus the one GC collects a cycle between a node and a handler. Reference counts and a second heap are not necessary.
+- Planned: a hook to intercept property access (for example `NodeList[i]`).
+- Planned: persistent handles. The host registers as a root an object that it holds and that JavaScript does not refer to.
+- Finalization: the sweep phase drops the host object. `Drop` must not touch the heap.
+
+## 3. Object shapes and inline caches
+
+Object:
+
+```rust
+struct Object {
+    shape: ShapeId,        // the properties, the slot of each property, the prototype
+    slots: Vec<Value>,     // the property values, in slot order
+    kind: ObjectKind,      // ordinary, array (with dense elements), function, host object, ...
+}
+```
+
+Shape:
+
+- The shapes are a tree of transitions. An empty shape plus one property gives a child shape. The same properties in the same order give the same shape.
+- The prototype is in the shape. Each prototype has its own empty shape. Thus "same shape" guarantees "same prototype". Caches on the prototype chain need this.
+- The attributes of a property (writable, enumerable, configurable, accessor) are in the shape, not in the object.
+- If a property is deleted, an attribute changes, or there are too many properties, the object changes to its own "dictionary shape". It does not share this shape.
+- Array elements are not in the shape. Dense indexes are in a `Vec<Value>`. A hole is the "empty" value. Only sparse indexes and indexes with attributes go into the shape.
+
+Inline cache:
+
+- The bytecode instructions that read and write a property by name (`GetNamed`, `SetNamed`) each have one cache cell: `(shape, slot)`.
+- Hit: the shape of the object is equal to the recorded shape. The instruction reads `slots[slot]` directly. Miss: the instruction uses the slow path and then updates the cache.
+- First step: monomorphic caches for own data properties. Then hits on the prototype chain (method calls). Then polymorphic caches (2 to 4 shapes).
+- The baseline JIT compiles the cache check to machine code: "compare the shape, read the slot". The address of the cache cell is a constant in the code.
+
+## 4. Bytecode
+
+The bytecode is **register-based**, not stack-based.
+
+- One call of a function has a range of registers: first the parameters, then the local variables, then the temporary values. The registers are in one shared `Vec<Value>`. A frame records its start.
+- An instruction has three addresses: `Add dst, a, b`. An instruction is a Rust `enum`. The code of a function is a `Vec<Instr>`.
+- The compiler finds the location of each variable:
+  - A local variable that no inner function uses is a register.
+  - A local variable that an inner function uses is in a **box** in the heap. The register holds a reference to the box. The closure records the boxes that it uses.
+  - A global `var` or function is a property of the global object. A top-level `let` or `const` is in the global declaration table.
+- Call: the callee, `this`, and the arguments are in consecutive registers. The frame of the callee starts at the arguments. The arguments are not copied.
+- A call does not recurse into the interpreter. The interpreter is one loop. A call from JavaScript to JavaScript only pushes a frame. Only a native function that calls JavaScript enters the loop again.
+- Exceptions: `try` pushes a handler on entry and pops it on exit. A throw unwinds to the nearest handler.
+- `finally`: the compiler copies the finalizer to each exit of the `try` block.
+
+Reasons for register-based bytecode:
+
+1. The baseline JIT changes each bytecode instruction to machine code. A register is a Cranelift variable or a stack slot. One instruction becomes a short piece of IR. Stack-based bytecode needs a simulation of the operand stack to find where a value is.
+2. There are fewer instructions. `a = b + c` is one instruction. Stack-based bytecode needs four. The cost of an interpreter is mostly the number of dispatches.
+3. Ignition (V8), JavaScriptCore, and Lua are register-based. QuickJS and Boa are stack-based.
+
+Cost: the compiler must allocate registers, and the instructions are wider.
+
+## 5. Interpreter, built-ins, regular expressions
+
+- Interpreter: one `loop { match instr }`. It counts steps. The test runner uses the count for its step limit.
+- The built-ins are in Rust: `fn(vm: &mut Vm, this: Value, args: &[Value]) -> Result<Value, Value>`. The `Err` holds the thrown value.
+- Strings are UTF-16 (`[u16]`), as in the specification. Property names are interned in a table. A comparison of property names is a comparison of integers.
+- Number to string: the shortest decimal that reads back as the same number. The Rust standard library gives the digits. The engine puts them into the JavaScript format.
+- Regular expressions: written for the engine, with backtracking. **Not implemented.**
+- Generators: on a yield, the engine copies the registers of the frame into the heap. On a resume, it copies them back. `async` will use the same method. **`async` is not implemented.**
+- `with` and direct `eval`: the compiler cannot find the location of a variable. A function that contains them must use a slow path that looks up names. **Not implemented.**
+
+## 6. How the baseline JIT will connect to Cranelift
+
+Not now. This section says what the design keeps ready for it.
+
+- **Unit**: one function. A function is compiled after it runs a sufficient number of times. The counter is on the function.
+- **Method**: each bytecode instruction becomes Cranelift IR.
+  - Each register is a cell in the register stack. The machine code reads and writes it with "frame start plus offset". Thus the GC needs no stack maps: all values are in a location that the GC scans already.
+  - Each jump target is a Cranelift block.
+  - Simple instructions become code directly: integer add and subtract (check the two tags first; overflow uses the slow path), compare, jump, register read and write.
+  - Instructions with an inline cache: the code compares the shape and reads the slot. On a miss it calls a runtime function.
+  - Other instructions: the code calls an `extern "C"` function in the runtime. This function is the implementation of the instruction in the interpreter. Thus the implementation of each instruction must be a function that can be called alone.
+- **Entry and exit**: machine code and the interpreter use the same frames and the same register stack. Thus the switch occurs at function entry. A switch in the middle of a function is not necessary. Deoptimization is not necessary.
+- **Exceptions**: a runtime function returns a "thrown" flag. The machine code checks it. Then it jumps to the handler of this function or returns to the caller. DWARF unwinding is not used.
+- **GC**: a collection occurs only during a call into the runtime. At that time all values are in the register stack. Objects do not move. Machine code holds indexes, not object addresses.
+- **Safety**: machine code is in write-xor-execute memory. After the code is written, the memory becomes read-only and executable. The host isolates the browser process.
+- **armv7**: Cranelift does not support it. Only the interpreter runs. Thus the speed of the interpreter stays important.
+
+## 7. Not done
+
+- Symbols and interned property names are not collected.
+- String concatenation copies the full string. There are no ropes.
+- `with`, direct `eval`, `async`, regular expressions, modules, `Proxy`, typed arrays, and other built-ins.
+
+### Differences from this design on 2026-12-10
+
+- Inline caches are not implemented. Shapes and the transition tree are implemented.
+- The GC runs only at a safepoint and only when no native function runs.
+  Reason: a native function holds values in Rust local variables. The GC cannot see them. Later, native functions need a method to register roots.
+- Generators: on a yield, the engine copies the registers and the handlers of the frame into the generator object. On a resume, it copies them back to the stack. There is no second stack.
+- The host object interface is `HostObject::trace(&self, &mut Tracer)`. It is in the heap. Nothing uses it yet.
+
+## 8. Choices with two good answers (confirmed)
+
+The owner confirmed the selected answers on 2026-12-10. The other answer stays here as a record of the reasons.
+
+1. **Value: NaN-boxing (selected) or a Rust `enum` (16 bytes).**
+   NaN-boxing uses half the memory and is good for the JIT. But the code contains manual bit operations.
+   An `enum` is simple and safe. But the registers are two times larger, and the JIT must handle two words.
+2. **References in the heap: indexes (selected) or raw pointers.**
+   Indexes let the engine use no `unsafe`. They are the same on 32-bit and 64-bit machines. The cost is one "base plus index" and one bounds check for each object access.
+   Pointers are a little faster. But the GC and the built-ins then contain much `unsafe`, and an error is a memory error. A browser runs web pages that are not trusted. This risk is too large.
+3. **Bytecode: register-based (selected) or stack-based.** See section 4 for the reasons. A compiler for stack-based bytecode is simpler, and QuickJS is fast with it.

@@ -1,0 +1,1187 @@
+//! Built-in library. Each built-in function is a Rust function: `fn(&mut Vm, this, args) -> JsResult<Value>`.
+
+mod array;
+mod number;
+mod string;
+
+use std::rc::Rc;
+
+use crate::heap::*;
+use crate::interp::{ErrorType, JsResult, Realm, Vm};
+use crate::ops::{Prop, PropDesc};
+use crate::value::*;
+
+pub use array::array_iter_step;
+
+pub(crate) fn arg(args: &[Value], i: usize) -> Value {
+    args.get(i).copied().unwrap_or(Value::UNDEFINED)
+}
+
+/// Create the basic objects: the prototypes, the global object, and the common symbols. `install` adds the functions and other items later.
+pub fn bootstrap(heap: &mut Heap) -> Realm {
+    let object_proto = heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
+    let op = Value::obj(object_proto);
+    fn noop(_: &mut Vm, _: Value, _: &[Value]) -> JsResult<Value> {
+        Ok(Value::UNDEFINED)
+    }
+    let function_proto = heap.alloc_object(op, ObjectKind::Native { func: noop, ctor: false });
+    let array_proto = heap.alloc_object(op, ObjectKind::Array(ArrayData { elems: Vec::new(), length: 0, length_writable: true }));
+    let empty = heap.atom("");
+    let empty_str = heap.atom_value(empty).as_str().unwrap();
+    let string_proto = heap.alloc_object(op, ObjectKind::String(empty_str));
+    let number_proto = heap.alloc_object(op, ObjectKind::Number(0.0));
+    let boolean_proto = heap.alloc_object(op, ObjectKind::Boolean(false));
+    let symbol_proto = heap.alloc_object(op, ObjectKind::Ordinary);
+    let error_proto = heap.alloc_object(op, ObjectKind::Ordinary);
+    let mut error_protos = vec![error_proto];
+    for _ in 1..7 {
+        error_protos.push(heap.alloc_object(Value::obj(error_proto), ObjectKind::Ordinary));
+    }
+    let iterator_proto = heap.alloc_object(op, ObjectKind::Ordinary);
+    let array_iter_proto = heap.alloc_object(Value::obj(iterator_proto), ObjectKind::Ordinary);
+    let string_iter_proto = heap.alloc_object(Value::obj(iterator_proto), ObjectKind::Ordinary);
+    let generator_proto = heap.alloc_object(Value::obj(iterator_proto), ObjectKind::Ordinary);
+    let generator_function_proto = heap.alloc_object(Value::obj(function_proto), ObjectKind::Ordinary);
+    let global = heap.alloc_object(op, ObjectKind::Ordinary);
+    let mut sym = |name: &str| {
+        let d: Rc<[u16]> = format!("Symbol.{name}").encode_utf16().collect();
+        heap.new_symbol(Some(d))
+    };
+    Realm {
+        sym_iterator: sym("iterator"),
+        sym_has_instance: sym("hasInstance"),
+        sym_to_primitive: sym("toPrimitive"),
+        sym_to_string_tag: sym("toStringTag"),
+        sym_species: sym("species"),
+        sym_is_concat_spreadable: sym("isConcatSpreadable"),
+        sym_unscopables: sym("unscopables"),
+        sym_async_iterator: sym("asyncIterator"),
+        global,
+        object_proto,
+        function_proto,
+        array_proto,
+        string_proto,
+        number_proto,
+        boolean_proto,
+        symbol_proto,
+        error_proto,
+        error_protos,
+        iterator_proto,
+        array_iter_proto,
+        string_iter_proto,
+        generator_proto,
+        generator_function_proto,
+        array_iter_next: Value::UNDEFINED,
+        array_values: Value::UNDEFINED,
+        thrower: Value::UNDEFINED,
+    }
+}
+
+// ---- Helpers to install built-in functions ----
+
+impl Vm {
+    pub fn make_native(&mut self, name: &str, length: u32, func: NativeFn, ctor: bool) -> ObjId {
+        let f = self.heap.alloc_object(Value::obj(self.realm.function_proto), ObjectKind::Native { func, ctor });
+        self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
+        let n = self.heap.str_from(name);
+        self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
+        f
+    }
+    pub fn key(&mut self, name: &str) -> PropKey {
+        self.heap.key_from_str(name)
+    }
+    pub fn method(&mut self, obj: ObjId, name: &str, length: u32, func: NativeFn) -> Value {
+        let f = Value::obj(self.make_native(name, length, func, false));
+        let k = self.key(name);
+        self.heap.add_prop(obj, k, WC, f, Value::UNDEFINED);
+        f
+    }
+    pub fn method_sym(&mut self, obj: ObjId, sym: SymId, name: &str, length: u32, func: NativeFn, flags: u8) -> Value {
+        let f = Value::obj(self.make_native(name, length, func, false));
+        self.heap.add_prop(obj, PropKey::Symbol(sym), flags, f, Value::UNDEFINED);
+        f
+    }
+    pub fn getter(&mut self, obj: ObjId, name: &str, func: NativeFn) {
+        let f = Value::obj(self.make_native(&format!("get {name}"), 0, func, false));
+        let k = self.key(name);
+        self.heap.add_prop(obj, k, CONFIGURABLE | ACCESSOR, f, Value::UNDEFINED);
+    }
+    pub fn data(&mut self, obj: ObjId, name: &str, v: Value, flags: u8) {
+        let k = self.key(name);
+        self.heap.add_prop(obj, k, flags, v, Value::UNDEFINED);
+    }
+    /// Create a constructor, link it to its prototype, and attach it to the global object.
+    pub fn make_ctor(&mut self, name: &str, length: u32, func: NativeFn, proto: ObjId) -> ObjId {
+        let c = self.make_native(name, length, func, true);
+        self.heap.add_prop(c, PropKey::Atom(self.names.prototype), 0, Value::obj(proto), Value::UNDEFINED);
+        self.heap.add_prop(proto, PropKey::Atom(self.names.constructor), WC, Value::obj(c), Value::UNDEFINED);
+        let g = self.realm.global;
+        self.data(g, name, Value::obj(c), WC);
+        c
+    }
+    pub fn new_object(&mut self) -> ObjId {
+        self.heap.alloc_object(Value::obj(self.realm.object_proto), ObjectKind::Ordinary)
+    }
+    pub fn str(&mut self, s: &str) -> Value {
+        self.heap.str_from(s)
+    }
+    pub fn iter_result(&mut self, value: Value, done: bool) -> Value {
+        let o = self.new_object();
+        self.heap.add_prop(o, PropKey::Atom(self.names.value), WEC, value, Value::UNDEFINED);
+        self.heap.add_prop(o, PropKey::Atom(self.names.done), WEC, Value::bool(done), Value::UNDEFINED);
+        Value::obj(o)
+    }
+
+    /// Parse, compile, and run the source as a script. When `is_eval` is set, the outermost `let` and `const` are local.
+    pub fn eval_source(&mut self, src: &str, is_eval: bool) -> JsResult<Value> {
+        use crate::parser::{parse_script, ParseError};
+        let program = match parse_script(src, false) {
+            Ok(p) => p,
+            Err(ParseError::Syntax { message, .. }) => return self.throw(ErrorType::Syntax, &message),
+            Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
+        };
+        let proto = match crate::compiler::compile_program(&mut self.heap, &program, Rc::from(src), is_eval) {
+            Ok(p) => p,
+            Err(w) => return self.unsupported(&w),
+        };
+        self.run_program(proto)
+    }
+
+    /// CreateListFromArrayLike.
+    pub fn list_from_array_like(&mut self, v: Value) -> JsResult<Vec<Value>> {
+        let Some(o) = v.as_obj() else { return self.type_err("CreateListFromArrayLike called on non-object") };
+        if let ObjectKind::Array(a) = &self.heap.obj(o).kind {
+            if a.elems.len() == a.length as usize && a.elems.iter().all(|v| !v.is_empty()) {
+                return Ok(a.elems.clone());
+            }
+        }
+        let len = self.get(o, PropKey::Atom(self.names.length), v)?;
+        let len = self.to_length(len)?;
+        let mut out = Vec::new();
+        let mut i = 0.0;
+        while i < len {
+            self.tick(4)?;
+            let k = self.key_from_f64(i);
+            out.push(self.get(o, k, v)?);
+            i += 1.0;
+        }
+        Ok(out)
+    }
+
+    pub fn key_from_f64(&mut self, i: f64) -> PropKey {
+        if i >= 0.0 && i < 4294967295.0 && i.fract() == 0.0 {
+            PropKey::Index(i as u32)
+        } else {
+            let s = crate::numconv::number_to_string(i);
+            self.heap.key_from_str(&s)
+        }
+    }
+
+    pub fn from_prop(&mut self, p: Prop) -> Value {
+        let o = self.new_object();
+        let b = |f: u8, bit: u8| Value::bool(f & bit != 0);
+        match p {
+            Prop::Data { value, flags } => {
+                self.data(o, "value", value, WEC);
+                self.data(o, "writable", b(flags, WRITABLE), WEC);
+                self.data(o, "enumerable", b(flags, ENUMERABLE), WEC);
+                self.data(o, "configurable", b(flags, CONFIGURABLE), WEC);
+            }
+            Prop::Accessor { get, set, flags } => {
+                self.data(o, "get", get, WEC);
+                self.data(o, "set", set, WEC);
+                self.data(o, "enumerable", b(flags, ENUMERABLE), WEC);
+                self.data(o, "configurable", b(flags, CONFIGURABLE), WEC);
+            }
+        }
+        Value::obj(o)
+    }
+
+    /// ToPropertyDescriptor.
+    pub fn to_prop_desc(&mut self, v: Value) -> JsResult<PropDesc> {
+        let Some(o) = v.as_obj() else { return self.type_err("Property description must be an object") };
+        let mut d = PropDesc::default();
+        let n = &self.names;
+        let (en, co, va, wr, ge, se) = (n.enumerable, n.configurable, n.value, n.writable, n.get, n.set);
+        let field = |vm: &mut Vm, name: Atom| -> JsResult<Option<Value>> {
+            let k = PropKey::Atom(name);
+            if vm.has_property(o, k)? {
+                Ok(Some(vm.get(o, k, v)?))
+            } else {
+                Ok(None)
+            }
+        };
+        d.enumerable = field(self, en)?.map(|x| self.to_boolean(x));
+        d.configurable = field(self, co)?.map(|x| self.to_boolean(x));
+        d.value = field(self, va)?;
+        d.writable = field(self, wr)?.map(|x| self.to_boolean(x));
+        d.get = field(self, ge)?;
+        d.set = field(self, se)?;
+        for f in [d.get, d.set].into_iter().flatten() {
+            if !f.is_undefined() && !self.is_callable(f) {
+                return self.type_err("Getter or setter must be a function");
+            }
+        }
+        if d.is_accessor() && d.is_data() {
+            return self.type_err("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+        }
+        Ok(d)
+    }
+
+    pub fn define_or_throw(&mut self, o: ObjId, key: PropKey, d: &PropDesc) -> JsResult<()> {
+        if !self.define_own(o, key, d)? {
+            let k = self.key_display(key);
+            return self.type_err(&format!("Cannot redefine property: {k}"));
+        }
+        Ok(())
+    }
+
+    /// The name and message of an uncaught error, for the host to show.
+    pub fn error_info(&mut self, v: Value) -> (Option<String>, String) {
+        let saved = self.step_limit;
+        self.step_limit = 0;
+        let mut name = None;
+        if let Some(o) = v.as_obj() {
+            if let Ok(c) = self.get(o, PropKey::Atom(self.names.constructor), v) {
+                if let Some(co) = c.as_obj() {
+                    if let Ok(n) = self.get(co, PropKey::Atom(self.names.name), c) {
+                        if let Some(s) = n.as_str() {
+                            name = Some(self.heap.str_to_rust(s));
+                        }
+                    }
+                }
+            }
+        }
+        let msg = match v.as_obj() {
+            Some(o) => match self.get(o, PropKey::Atom(self.names.message), v) {
+                Ok(m) if !m.is_undefined() => self.to_rust_string(m).unwrap_or_default(),
+                _ => String::new(),
+            },
+            None => self.to_rust_string(v).unwrap_or_else(|_| "<value>".into()),
+        };
+        self.fatal = None;
+        self.step_limit = saved;
+        (name, msg)
+    }
+}
+
+// ---- Global functions ----
+
+fn global_eval(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let x = arg(args, 0);
+    let Some(s) = x.as_str() else { return Ok(x) };
+    let src = vm.heap.str_to_rust(s);
+    vm.eval_source(&src, true)
+}
+
+fn global_parse_int(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let s = vm.to_u16(arg(args, 0))?;
+    let r = vm.to_int32(arg(args, 1))?;
+    Ok(Value::num(crate::numconv::parse_int(&s, r)))
+}
+
+fn global_parse_float(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let s = vm.to_u16(arg(args, 0))?;
+    Ok(Value::num(crate::numconv::parse_float(&s)))
+}
+
+fn global_is_nan(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(vm.to_number(arg(args, 0))?.is_nan()))
+}
+
+fn global_is_finite(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(vm.to_number(arg(args, 0))?.is_finite()))
+}
+
+// ---- Object ----
+
+fn object_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let nt = vm.new_target;
+    let v = arg(args, 0);
+    if !nt.is_undefined() {
+        let k = vm.key("Object");
+        let ctor = vm.get(vm.realm.global, k, Value::UNDEFINED).unwrap_or(Value::UNDEFINED);
+        if nt != ctor {
+            return Ok(Value::obj(vm.create_from_ctor(nt, vm.realm.object_proto, ObjectKind::Ordinary)?));
+        }
+    }
+    if v.is_nullish() {
+        return Ok(Value::obj(vm.new_object()));
+    }
+    Ok(Value::obj(vm.to_object(v)?))
+}
+
+fn object_get_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(arg(args, 0))?;
+    Ok(vm.heap.proto_of(o))
+}
+
+/// OrdinarySetPrototypeOf. Returns whether it succeeded.
+fn set_prototype(vm: &mut Vm, o: ObjId, proto: Value) -> bool {
+    if vm.heap.proto_of(o) == proto {
+        return true;
+    }
+    if !vm.heap.obj(o).extensible || o == vm.realm.object_proto {
+        return false;
+    }
+    let mut p = proto.as_obj();
+    while let Some(x) = p {
+        if x == o {
+            return false;
+        }
+        p = vm.heap.proto_of(x).as_obj();
+    }
+    vm.heap.set_proto(o, proto);
+    true
+}
+
+fn object_set_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let (v, proto) = (arg(args, 0), arg(args, 1));
+    if v.is_nullish() {
+        return vm.type_err("Object.setPrototypeOf called on null or undefined");
+    }
+    if !proto.is_object() && !proto.is_null() {
+        return vm.type_err("Object prototype may only be an Object or null");
+    }
+    if let Some(o) = v.as_obj() {
+        if !set_prototype(vm, o, proto) {
+            return vm.type_err("Cannot set prototype");
+        }
+    }
+    Ok(v)
+}
+
+fn object_create(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let proto = arg(args, 0);
+    if !proto.is_object() && !proto.is_null() {
+        return vm.type_err("Object prototype may only be an Object or null");
+    }
+    let o = vm.heap.alloc_object(proto, ObjectKind::Ordinary);
+    if !arg(args, 1).is_undefined() {
+        define_properties(vm, o, arg(args, 1))?;
+    }
+    Ok(Value::obj(o))
+}
+
+fn define_properties(vm: &mut Vm, o: ObjId, props: Value) -> JsResult<()> {
+    let p = vm.to_object(props)?;
+    let mut descs = Vec::new();
+    for k in vm.own_keys(p) {
+        if let Some(pr) = vm.get_own_prop(p, k) {
+            if pr.flags() & ENUMERABLE != 0 {
+                let d = vm.get(p, k, Value::obj(p))?;
+                descs.push((k, vm.to_prop_desc(d)?));
+            }
+        }
+    }
+    for (k, d) in descs {
+        vm.define_or_throw(o, k, &d)?;
+    }
+    Ok(())
+}
+
+fn object_define_property(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let Some(o) = arg(args, 0).as_obj() else { return vm.type_err("Object.defineProperty called on non-object") };
+    let k = vm.to_key(arg(args, 1))?;
+    let d = vm.to_prop_desc(arg(args, 2))?;
+    vm.define_or_throw(o, k, &d)?;
+    Ok(arg(args, 0))
+}
+
+fn object_define_properties(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let Some(o) = arg(args, 0).as_obj() else { return vm.type_err("Object.defineProperties called on non-object") };
+    define_properties(vm, o, arg(args, 1))?;
+    Ok(arg(args, 0))
+}
+
+fn object_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(arg(args, 0))?;
+    let k = vm.to_key(arg(args, 1))?;
+    Ok(match vm.get_own_prop(o, k) {
+        Some(p) => vm.from_prop(p),
+        None => Value::UNDEFINED,
+    })
+}
+
+fn object_get_own_property_descriptors(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(arg(args, 0))?;
+    let out = vm.new_object();
+    for k in vm.own_keys(o) {
+        if let Some(p) = vm.get_own_prop(o, k) {
+            let d = vm.from_prop(p);
+            vm.define_data(out, k, d, WEC)?;
+        }
+    }
+    Ok(Value::obj(out))
+}
+
+fn keys_array(vm: &mut Vm, o: ObjId, strings: bool) -> Value {
+    let mut out = Vec::new();
+    for k in vm.own_keys(o) {
+        if matches!(k, PropKey::Symbol(_)) != strings {
+            out.push(vm.heap.key_to_value(k));
+        }
+    }
+    Value::obj(vm.new_array(out))
+}
+
+fn object_get_own_property_names(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(arg(args, 0))?;
+    Ok(keys_array(vm, o, true))
+}
+
+fn object_get_own_property_symbols(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(arg(args, 0))?;
+    Ok(keys_array(vm, o, false))
+}
+
+/// Shared by `Object.keys`, `values`, and `entries`: 0 is keys, 1 is values, 2 is key-value pairs.
+fn enumerable_own(vm: &mut Vm, v: Value, kind: u8) -> JsResult<Value> {
+    let o = vm.to_object(v)?;
+    let mut out = Vec::new();
+    for k in vm.own_keys(o) {
+        if matches!(k, PropKey::Symbol(_)) {
+            continue;
+        }
+        let Some(p) = vm.get_own_prop(o, k) else { continue };
+        if p.flags() & ENUMERABLE == 0 {
+            continue;
+        }
+        let kv = vm.heap.key_to_value(k);
+        match kind {
+            0 => out.push(kv),
+            1 => out.push(vm.get(o, k, Value::obj(o))?),
+            _ => {
+                let val = vm.get(o, k, Value::obj(o))?;
+                out.push(Value::obj(vm.new_array(vec![kv, val])));
+            }
+        }
+    }
+    Ok(Value::obj(vm.new_array(out)))
+}
+
+fn object_keys(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    enumerable_own(vm, arg(args, 0), 0)
+}
+fn object_values(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    enumerable_own(vm, arg(args, 0), 1)
+}
+fn object_entries(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    enumerable_own(vm, arg(args, 0), 2)
+}
+
+fn object_assign(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let to = vm.to_object(arg(args, 0))?;
+    for src in args.iter().skip(1) {
+        if src.is_nullish() {
+            continue;
+        }
+        let from = vm.to_object(*src)?;
+        for k in vm.own_keys(from) {
+            if let Some(p) = vm.get_own_prop(from, k) {
+                if p.flags() & ENUMERABLE != 0 {
+                    let v = vm.get(from, k, Value::obj(from))?;
+                    vm.put(Value::obj(to), k, v, true)?;
+                }
+            }
+        }
+    }
+    Ok(Value::obj(to))
+}
+
+/// Freeze an object (when `freeze` is true) or seal it.
+fn set_integrity(vm: &mut Vm, o: ObjId, freeze: bool) -> JsResult<()> {
+    vm.heap.obj_mut(o).extensible = false;
+    for k in vm.own_keys(o) {
+        let Some(p) = vm.get_own_prop(o, k) else { continue };
+        let mut d = PropDesc { configurable: Some(false), ..Default::default() };
+        if freeze && matches!(p, Prop::Data { .. }) {
+            d.writable = Some(false);
+        }
+        vm.define_or_throw(o, k, &d)?;
+    }
+    Ok(())
+}
+
+fn test_integrity(vm: &mut Vm, o: ObjId, frozen: bool) -> bool {
+    if vm.heap.obj(o).extensible {
+        return false;
+    }
+    for k in vm.own_keys(o) {
+        if let Some(p) = vm.get_own_prop(o, k) {
+            let f = p.flags();
+            if f & CONFIGURABLE != 0 || (frozen && f & ACCESSOR == 0 && f & WRITABLE != 0) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn object_freeze(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    if let Some(o) = arg(args, 0).as_obj() {
+        set_integrity(vm, o, true)?;
+    }
+    Ok(arg(args, 0))
+}
+fn object_seal(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    if let Some(o) = arg(args, 0).as_obj() {
+        set_integrity(vm, o, false)?;
+    }
+    Ok(arg(args, 0))
+}
+fn object_prevent_extensions(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    if let Some(o) = arg(args, 0).as_obj() {
+        vm.heap.obj_mut(o).extensible = false;
+    }
+    Ok(arg(args, 0))
+}
+fn object_is_frozen(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(arg(args, 0).as_obj().is_none_or(|o| test_integrity(vm, o, true))))
+}
+fn object_is_sealed(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(arg(args, 0).as_obj().is_none_or(|o| test_integrity(vm, o, false))))
+}
+fn object_is_extensible(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(arg(args, 0).as_obj().is_some_and(|o| vm.heap.obj(o).extensible)))
+}
+fn object_is(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(vm.same_value(arg(args, 0), arg(args, 1))))
+}
+
+fn object_from_entries(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.new_object();
+    vm.iterate(arg(args, 0), &mut |vm, entry| {
+        let Some(e) = entry.as_obj() else { return vm.type_err("Iterator value is not an entry object") };
+        let k = vm.get(e, PropKey::Index(0), entry)?;
+        let v = vm.get(e, PropKey::Index(1), entry)?;
+        let k = vm.to_key(k)?;
+        vm.define_data(o, k, v, WEC)
+    })?;
+    Ok(Value::obj(o))
+}
+
+fn object_has_own(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(arg(args, 0))?;
+    let k = vm.to_key(arg(args, 1))?;
+    Ok(Value::bool(vm.has_own(o, k)))
+}
+
+fn object_proto_has_own_property(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let k = vm.to_key(arg(args, 0))?;
+    let o = vm.to_object(this)?;
+    Ok(Value::bool(vm.has_own(o, k)))
+}
+
+fn object_proto_is_prototype_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let Some(mut v) = arg(args, 0).as_obj() else { return Ok(Value::FALSE) };
+    let o = vm.to_object(this)?;
+    loop {
+        match vm.heap.proto_of(v).as_obj() {
+            None => return Ok(Value::FALSE),
+            Some(p) if p == o => return Ok(Value::TRUE),
+            Some(p) => v = p,
+        }
+    }
+}
+
+fn object_proto_property_is_enumerable(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let k = vm.to_key(arg(args, 0))?;
+    let o = vm.to_object(this)?;
+    Ok(Value::bool(vm.get_own_prop(o, k).is_some_and(|p| p.flags() & ENUMERABLE != 0)))
+}
+
+fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    if this.is_undefined() {
+        return Ok(vm.str("[object Undefined]"));
+    }
+    if this.is_null() {
+        return Ok(vm.str("[object Null]"));
+    }
+    let o = vm.to_object(this)?;
+    let builtin = match &vm.heap.obj(o).kind {
+        ObjectKind::Array(_) => "Array",
+        ObjectKind::Arguments => "Arguments",
+        ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } => "Function",
+        ObjectKind::Error => "Error",
+        ObjectKind::Boolean(_) => "Boolean",
+        ObjectKind::Number(_) => "Number",
+        ObjectKind::String(_) => "String",
+        _ => "Object",
+    };
+    let tag = vm.get(o, PropKey::Symbol(vm.realm.sym_to_string_tag), this)?;
+    let tag = match tag.as_str() {
+        Some(s) => vm.heap.str_to_rust(s),
+        None => builtin.to_string(),
+    };
+    Ok(vm.str(&format!("[object {tag}]")))
+}
+
+fn object_proto_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let f = vm.get_v(this, PropKey::Atom(vm.names.to_string))?;
+    vm.call(f, this, &[])
+}
+
+fn object_proto_value_of(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(Value::obj(vm.to_object(this)?))
+}
+
+fn object_proto_get_proto(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let o = vm.to_object(this)?;
+    Ok(vm.heap.proto_of(o))
+}
+
+fn object_proto_set_proto(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if this.is_nullish() {
+        return vm.type_err("Object.prototype.__proto__ called on null or undefined");
+    }
+    let proto = arg(args, 0);
+    if let (Some(o), true) = (this.as_obj(), proto.is_object() || proto.is_null()) {
+        if !set_prototype(vm, o, proto) {
+            return vm.type_err("Cannot set prototype");
+        }
+    }
+    Ok(Value::UNDEFINED)
+}
+
+// ---- Function ----
+
+fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let mut params = Vec::new();
+    for a in args.iter().take(args.len().saturating_sub(1)) {
+        params.push(vm.to_rust_string(*a)?);
+    }
+    let body = match args.last() {
+        Some(b) => vm.to_rust_string(*b)?,
+        None => String::new(),
+    };
+    let src = format!("(function anonymous({}\n) {{\n{}\n}})", params.join(","), body);
+    vm.eval_source(&src, false)
+}
+
+fn function_proto_call(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if !vm.is_callable(this) {
+        return vm.type_err("Function.prototype.call called on non-function");
+    }
+    vm.call(this, arg(args, 0), args.get(1..).unwrap_or(&[]))
+}
+
+fn function_proto_apply(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if !vm.is_callable(this) {
+        return vm.type_err("Function.prototype.apply called on non-function");
+    }
+    let list = if arg(args, 1).is_nullish() { Vec::new() } else { vm.list_from_array_like(arg(args, 1))? };
+    vm.call(this, arg(args, 0), &list)
+}
+
+fn function_proto_bind(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    if !vm.is_callable(this) {
+        return vm.type_err("Bind must be called on a function");
+    }
+    let target = this.as_obj().unwrap();
+    let bound_args = args.get(1..).unwrap_or(&[]).to_vec();
+    let nbound = bound_args.len() as f64;
+    let proto = vm.heap.proto_of(target);
+    let f = vm.heap.alloc_object(proto, ObjectKind::Bound { target: this, this: arg(args, 0), args: bound_args });
+    let mut len = 0.0;
+    if vm.has_own(target, PropKey::Atom(vm.names.length)) {
+        let l = vm.get(target, PropKey::Atom(vm.names.length), this)?;
+        if let Some(n) = l.as_num() {
+            len = if n == f64::INFINITY {
+                n
+            } else if n == f64::NEG_INFINITY {
+                0.0
+            } else {
+                (n.trunc() - nbound).max(0.0)
+            };
+        }
+    }
+    vm.heap.add_prop(f, PropKey::Atom(vm.names.length), CONFIGURABLE, Value::num(len), Value::UNDEFINED);
+    let name = vm.get(target, PropKey::Atom(vm.names.name), this)?;
+    let name = if name.is_string() { vm.to_rust_string(name)? } else { String::new() };
+    let n = vm.str(&format!("bound {name}"));
+    vm.heap.add_prop(f, PropKey::Atom(vm.names.name), CONFIGURABLE, n, Value::UNDEFINED);
+    Ok(Value::obj(f))
+}
+
+fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let Some(o) = this.as_obj() else { return vm.type_err("Function.prototype.toString requires that 'this' be a Function") };
+    match &vm.heap.obj(o).kind {
+        ObjectKind::Closure(c) => {
+            let (a, b) = c.proto.span;
+            let s = c.proto.source.get(a as usize..b as usize).unwrap_or("function () { [native code] }").to_string();
+            Ok(vm.str(&s))
+        }
+        ObjectKind::Native { .. } | ObjectKind::Bound { .. } => {
+            let n = vm.get(o, PropKey::Atom(vm.names.name), this)?;
+            let n = if n.is_string() { vm.to_rust_string(n)? } else { String::new() };
+            Ok(vm.str(&format!("function {n}() {{ [native code] }}")))
+        }
+        _ => vm.type_err("Function.prototype.toString requires that 'this' be a Function"),
+    }
+}
+
+fn function_proto_has_instance(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(vm.ordinary_has_instance(this, arg(args, 0))?))
+}
+
+fn thrower(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    vm.type_err("'caller', 'callee', and 'arguments' properties may not be accessed")
+}
+
+// ---- Error ----
+
+fn error_ctor<const T: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let nt = vm.new_target;
+    let default = vm.realm.error_protos[T];
+    let o = vm.create_from_ctor(nt, default, ObjectKind::Error)?;
+    if !arg(args, 0).is_undefined() {
+        let m = vm.to_str(arg(args, 0))?;
+        vm.heap.add_prop(o, PropKey::Atom(vm.names.message), WC, m, Value::UNDEFINED);
+    }
+    if let Some(opts) = arg(args, 1).as_obj() {
+        let k = PropKey::Atom(vm.names.cause);
+        if vm.has_property(opts, k)? {
+            let c = vm.get(opts, k, arg(args, 1))?;
+            vm.heap.add_prop(o, k, WC, c, Value::UNDEFINED);
+        }
+    }
+    Ok(Value::obj(o))
+}
+
+fn error_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let Some(o) = this.as_obj() else { return vm.type_err("Error.prototype.toString requires that 'this' be an Object") };
+    let name = vm.get(o, PropKey::Atom(vm.names.name), this)?;
+    let name = if name.is_undefined() { "Error".to_string() } else { vm.to_rust_string(name)? };
+    let msg = vm.get(o, PropKey::Atom(vm.names.message), this)?;
+    let msg = if msg.is_undefined() { String::new() } else { vm.to_rust_string(msg)? };
+    let s = if name.is_empty() {
+        msg
+    } else if msg.is_empty() {
+        name
+    } else {
+        format!("{name}: {msg}")
+    };
+    Ok(vm.str(&s))
+}
+
+// ---- Boolean ----
+
+fn boolean_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let nt = vm.new_target;
+    let b = vm.to_boolean(arg(args, 0));
+    if nt.is_undefined() {
+        return Ok(Value::bool(b));
+    }
+    Ok(Value::obj(vm.create_from_ctor(nt, vm.realm.boolean_proto, ObjectKind::Boolean(b))?))
+}
+
+fn this_boolean(vm: &mut Vm, this: Value) -> JsResult<bool> {
+    if let Some(b) = this.as_bool() {
+        return Ok(b);
+    }
+    if let Some(ObjectKind::Boolean(b)) = this.as_obj().map(|o| &vm.heap.obj(o).kind) {
+        return Ok(*b);
+    }
+    vm.type_err("Boolean.prototype method called on incompatible receiver")
+}
+
+fn boolean_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let b = this_boolean(vm, this)?;
+    Ok(vm.str(if b { "true" } else { "false" }))
+}
+
+fn boolean_proto_value_of(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(Value::bool(this_boolean(vm, this)?))
+}
+
+// ---- Symbol ----
+
+fn symbol_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    if !vm.new_target.is_undefined() {
+        return vm.type_err("Symbol is not a constructor");
+    }
+    let d = if arg(args, 0).is_undefined() { None } else { Some(vm.to_u16(arg(args, 0))?) };
+    Ok(Value::sym(vm.heap.new_symbol(d)))
+}
+
+fn symbol_for(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let k = vm.to_u16(arg(args, 0))?;
+    if let Some(s) = vm.heap.symbol_registry.get(&k) {
+        return Ok(Value::sym(*s));
+    }
+    let s = vm.heap.new_symbol(Some(k.clone()));
+    vm.heap.symbol_registry.insert(k, s);
+    Ok(Value::sym(s))
+}
+
+fn symbol_key_for(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let Some(s) = arg(args, 0).as_sym() else { return vm.type_err("Symbol.keyFor requires a symbol") };
+    let found = vm.heap.symbol_registry.iter().find(|(_, v)| **v == s).map(|(k, _)| k.clone());
+    Ok(match found {
+        Some(k) => vm.heap.str_from_u16(&k),
+        None => Value::UNDEFINED,
+    })
+}
+
+fn this_symbol(vm: &mut Vm, this: Value) -> JsResult<SymId> {
+    if let Some(s) = this.as_sym() {
+        return Ok(s);
+    }
+    if let Some(ObjectKind::Symbol(s)) = this.as_obj().map(|o| &vm.heap.obj(o).kind) {
+        return Ok(*s);
+    }
+    vm.type_err("Symbol.prototype method called on incompatible receiver")
+}
+
+fn symbol_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let s = this_symbol(vm, this)?;
+    let d = vm.heap.symbols[s.0 as usize].description.clone();
+    let d = d.map(|d| String::from_utf16_lossy(&d)).unwrap_or_default();
+    Ok(vm.str(&format!("Symbol({d})")))
+}
+
+fn symbol_proto_value_of(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(Value::sym(this_symbol(vm, this)?))
+}
+
+fn symbol_proto_description(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let s = this_symbol(vm, this)?;
+    Ok(match vm.heap.symbols[s.0 as usize].description.clone() {
+        Some(d) => vm.heap.str_from_u16(&d),
+        None => Value::UNDEFINED,
+    })
+}
+
+// ---- Reflect ----
+
+fn reflect_target(vm: &mut Vm, v: Value) -> JsResult<ObjId> {
+    match v.as_obj() {
+        Some(o) => Ok(o),
+        None => vm.type_err("Reflect method called on non-object"),
+    }
+}
+
+fn reflect_apply(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    if !vm.is_callable(arg(args, 0)) {
+        return vm.type_err("Reflect.apply target is not callable");
+    }
+    let list = vm.list_from_array_like(arg(args, 2))?;
+    vm.call(arg(args, 0), arg(args, 1), &list)
+}
+
+fn reflect_construct(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let target = arg(args, 0);
+    let nt = if args.len() > 2 { args[2] } else { target };
+    if !vm.is_constructor(target) || !vm.is_constructor(nt) {
+        return vm.type_err("Reflect.construct target is not a constructor");
+    }
+    let list = vm.list_from_array_like(arg(args, 1))?;
+    vm.construct(target, &list, nt)
+}
+
+fn reflect_define_property(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    let k = vm.to_key(arg(args, 1))?;
+    let d = vm.to_prop_desc(arg(args, 2))?;
+    Ok(Value::bool(vm.define_own(o, k, &d)?))
+}
+
+fn reflect_delete_property(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    let k = vm.to_key(arg(args, 1))?;
+    Ok(Value::bool(vm.delete(o, k)?))
+}
+
+fn reflect_get(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    let k = vm.to_key(arg(args, 1))?;
+    let recv = if args.len() > 2 { args[2] } else { args[0] };
+    vm.get(o, k, recv)
+}
+
+fn reflect_set(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    let k = vm.to_key(arg(args, 1))?;
+    let recv = if args.len() > 3 { args[3] } else { args[0] };
+    Ok(Value::bool(vm.set(o, k, arg(args, 2), recv)?))
+}
+
+fn reflect_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    let k = vm.to_key(arg(args, 1))?;
+    Ok(match vm.get_own_prop(o, k) {
+        Some(p) => vm.from_prop(p),
+        None => Value::UNDEFINED,
+    })
+}
+
+fn reflect_get_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    Ok(vm.heap.proto_of(o))
+}
+
+fn reflect_set_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    let p = arg(args, 1);
+    if !p.is_object() && !p.is_null() {
+        return vm.type_err("Object prototype may only be an Object or null");
+    }
+    Ok(Value::bool(set_prototype(vm, o, p)))
+}
+
+fn reflect_has(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    let k = vm.to_key(arg(args, 1))?;
+    Ok(Value::bool(vm.has_property(o, k)?))
+}
+
+fn reflect_is_extensible(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    Ok(Value::bool(vm.heap.obj(o).extensible))
+}
+
+fn reflect_prevent_extensions(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    vm.heap.obj_mut(o).extensible = false;
+    Ok(Value::TRUE)
+}
+
+fn reflect_own_keys(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let o = reflect_target(vm, arg(args, 0))?;
+    let keys: Vec<Value> = vm.own_keys(o).into_iter().map(|k| vm.heap.key_to_value(k)).collect();
+    Ok(Value::obj(vm.new_array(keys)))
+}
+
+// ---- Iterator prototypes ----
+
+fn generator_next(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    vm.gen_resume(this, 0, args.first().copied().unwrap_or(Value::UNDEFINED))
+}
+fn generator_return(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    vm.gen_resume(this, 1, args.first().copied().unwrap_or(Value::UNDEFINED))
+}
+fn generator_throw(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    vm.gen_resume(this, 2, args.first().copied().unwrap_or(Value::UNDEFINED))
+}
+
+fn iterator_proto_iterator(_vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    Ok(this)
+}
+
+// ---- Host for tests ----
+
+fn host_print(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let mut parts = Vec::new();
+    for a in args {
+        parts.push(vm.to_rust_string(*a)?);
+    }
+    vm.output.push(parts.join(" "));
+    Ok(Value::UNDEFINED)
+}
+
+fn host_gc(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    // The heap does not collect while a native function runs (see design section 2), so this is only a placeholder.
+    let _ = vm;
+    Ok(Value::UNDEFINED)
+}
+
+fn host_eval_script(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let src = vm.to_rust_string(arg(args, 0))?;
+    vm.eval_source(&src, false)
+}
+
+fn host_create_realm(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    vm.unsupported("$262.createRealm")
+}
+
+fn host_detach(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    vm.unsupported("$262.detachArrayBuffer")
+}
+
+pub fn install_test_host(vm: &mut Vm) {
+    let g = vm.realm.global;
+    vm.method(g, "print", 1, host_print);
+    let h = vm.new_object();
+    vm.data(h, "global", Value::obj(g), WC);
+    vm.method(h, "gc", 0, host_gc);
+    vm.method(h, "evalScript", 1, host_eval_script);
+    vm.method(h, "createRealm", 0, host_create_realm);
+    vm.method(h, "detachArrayBuffer", 1, host_detach);
+    let agent = vm.new_object();
+    vm.data(h, "agent", Value::obj(agent), WC);
+    vm.data(g, "$262", Value::obj(h), WC);
+}
+
+// ---- Install ----
+
+pub fn install(vm: &mut Vm) {
+    let g = vm.realm.global;
+    let r = &vm.realm;
+    let (object_proto, function_proto, error_protos) = (r.object_proto, r.function_proto, r.error_protos.clone());
+    let (boolean_proto, symbol_proto, iterator_proto) = (r.boolean_proto, r.symbol_proto, r.iterator_proto);
+    let (sym_iterator, sym_has_instance, sym_to_primitive, sym_to_string_tag) = (r.sym_iterator, r.sym_has_instance, r.sym_to_primitive, r.sym_to_string_tag);
+    let well_known = [
+        ("iterator", r.sym_iterator),
+        ("hasInstance", r.sym_has_instance),
+        ("toPrimitive", r.sym_to_primitive),
+        ("toStringTag", r.sym_to_string_tag),
+        ("species", r.sym_species),
+        ("isConcatSpreadable", r.sym_is_concat_spreadable),
+        ("unscopables", r.sym_unscopables),
+        ("asyncIterator", r.sym_async_iterator),
+    ];
+
+    // Global values and functions.
+    vm.data(g, "globalThis", Value::obj(g), WC);
+    vm.data(g, "undefined", Value::UNDEFINED, 0);
+    vm.data(g, "NaN", Value::NAN, 0);
+    vm.data(g, "Infinity", Value::num(f64::INFINITY), 0);
+    vm.method(g, "eval", 1, global_eval);
+    vm.method(g, "parseInt", 2, global_parse_int);
+    vm.method(g, "parseFloat", 1, global_parse_float);
+    vm.method(g, "isNaN", 1, global_is_nan);
+    vm.method(g, "isFinite", 1, global_is_finite);
+
+    // Function.prototype must have name and length first.
+    vm.heap.add_prop(function_proto, PropKey::Atom(vm.names.length), CONFIGURABLE, Value::ZERO, Value::UNDEFINED);
+    let empty = vm.str("");
+    vm.heap.add_prop(function_proto, PropKey::Atom(vm.names.name), CONFIGURABLE, empty, Value::UNDEFINED);
+    let t = Value::obj(vm.make_native("", 0, thrower, false));
+    if let Some(o) = t.as_obj() {
+        vm.heap.obj_mut(o).extensible = false;
+    }
+    vm.realm.thrower = t;
+
+    // Object
+    let c = vm.make_ctor("Object", 1, object_ctor, object_proto);
+    for (name, len, f) in [
+        ("getPrototypeOf", 1, object_get_prototype_of as NativeFn),
+        ("setPrototypeOf", 2, object_set_prototype_of),
+        ("create", 2, object_create),
+        ("defineProperty", 3, object_define_property),
+        ("defineProperties", 2, object_define_properties),
+        ("getOwnPropertyDescriptor", 2, object_get_own_property_descriptor),
+        ("getOwnPropertyDescriptors", 1, object_get_own_property_descriptors),
+        ("getOwnPropertyNames", 1, object_get_own_property_names),
+        ("getOwnPropertySymbols", 1, object_get_own_property_symbols),
+        ("keys", 1, object_keys),
+        ("values", 1, object_values),
+        ("entries", 1, object_entries),
+        ("assign", 2, object_assign),
+        ("freeze", 1, object_freeze),
+        ("seal", 1, object_seal),
+        ("preventExtensions", 1, object_prevent_extensions),
+        ("isFrozen", 1, object_is_frozen),
+        ("isSealed", 1, object_is_sealed),
+        ("isExtensible", 1, object_is_extensible),
+        ("is", 2, object_is),
+        ("fromEntries", 1, object_from_entries),
+        ("hasOwn", 2, object_has_own),
+    ] {
+        vm.method(c, name, len, f);
+    }
+    for (name, len, f) in [
+        ("hasOwnProperty", 1, object_proto_has_own_property as NativeFn),
+        ("isPrototypeOf", 1, object_proto_is_prototype_of),
+        ("propertyIsEnumerable", 1, object_proto_property_is_enumerable),
+        ("toString", 0, object_proto_to_string),
+        ("toLocaleString", 0, object_proto_to_locale_string),
+        ("valueOf", 0, object_proto_value_of),
+    ] {
+        vm.method(object_proto, name, len, f);
+    }
+    let getp = Value::obj(vm.make_native("get __proto__", 0, object_proto_get_proto, false));
+    let setp = Value::obj(vm.make_native("set __proto__", 1, object_proto_set_proto, false));
+    let k = vm.key("__proto__");
+    vm.heap.add_prop(object_proto, k, CONFIGURABLE | ACCESSOR, getp, setp);
+
+    // Function
+    vm.make_ctor("Function", 1, function_ctor, function_proto);
+    vm.method(function_proto, "call", 1, function_proto_call);
+    vm.method(function_proto, "apply", 2, function_proto_apply);
+    vm.method(function_proto, "bind", 1, function_proto_bind);
+    vm.method(function_proto, "toString", 0, function_proto_to_string);
+    vm.method_sym(function_proto, sym_has_instance, "[Symbol.hasInstance]", 1, function_proto_has_instance, 0);
+
+    // Error and its subclasses.
+    let names = ["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError"];
+    let ctors: [NativeFn; 7] = [error_ctor::<0>, error_ctor::<1>, error_ctor::<2>, error_ctor::<3>, error_ctor::<4>, error_ctor::<5>, error_ctor::<6>];
+    let mut base = None;
+    for i in 0..7 {
+        let p = error_protos[i];
+        let c = vm.make_ctor(names[i], 1, ctors[i], p);
+        let n = vm.str(names[i]);
+        vm.data(p, "name", n, WC);
+        let m = vm.str("");
+        vm.data(p, "message", m, WC);
+        match base {
+            None => {
+                vm.method(p, "toString", 0, error_proto_to_string);
+                base = Some(c);
+            }
+            Some(b) => vm.heap.set_proto(c, Value::obj(b)),
+        }
+    }
+
+    // Boolean
+    vm.make_ctor("Boolean", 1, boolean_ctor, boolean_proto);
+    vm.method(boolean_proto, "toString", 0, boolean_proto_to_string);
+    vm.method(boolean_proto, "valueOf", 0, boolean_proto_value_of);
+
+    // Symbol
+    let c = vm.make_ctor("Symbol", 0, symbol_ctor, symbol_proto);
+    vm.method(c, "for", 1, symbol_for);
+    vm.method(c, "keyFor", 1, symbol_key_for);
+    for (name, s) in well_known {
+        vm.data(c, name, Value::sym(s), 0);
+    }
+    vm.method(symbol_proto, "toString", 0, symbol_proto_to_string);
+    vm.method(symbol_proto, "valueOf", 0, symbol_proto_value_of);
+    vm.getter(symbol_proto, "description", symbol_proto_description);
+    vm.method_sym(symbol_proto, sym_to_primitive, "[Symbol.toPrimitive]", 1, symbol_proto_value_of, CONFIGURABLE);
+    let tag = vm.str("Symbol");
+    vm.heap.add_prop(symbol_proto, PropKey::Symbol(sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
+
+    // Reflect
+    let refl = vm.new_object();
+    for (name, len, f) in [
+        ("apply", 3, reflect_apply as NativeFn),
+        ("construct", 2, reflect_construct),
+        ("defineProperty", 3, reflect_define_property),
+        ("deleteProperty", 2, reflect_delete_property),
+        ("get", 2, reflect_get),
+        ("set", 3, reflect_set),
+        ("getOwnPropertyDescriptor", 2, reflect_get_own_property_descriptor),
+        ("getPrototypeOf", 1, reflect_get_prototype_of),
+        ("setPrototypeOf", 2, reflect_set_prototype_of),
+        ("has", 2, reflect_has),
+        ("isExtensible", 1, reflect_is_extensible),
+        ("preventExtensions", 1, reflect_prevent_extensions),
+        ("ownKeys", 1, reflect_own_keys),
+    ] {
+        vm.method(refl, name, len, f);
+    }
+    let tag = vm.str("Reflect");
+    vm.heap.add_prop(refl, PropKey::Symbol(sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
+    vm.data(g, "Reflect", Value::obj(refl), WC);
+
+    // %IteratorPrototype%
+    vm.method_sym(iterator_proto, sym_iterator, "[Symbol.iterator]", 0, iterator_proto_iterator, WC);
+
+    // Generators.
+    let (gp, gfp) = (vm.realm.generator_proto, vm.realm.generator_function_proto);
+    vm.method(gp, "next", 1, generator_next);
+    vm.method(gp, "return", 1, generator_return);
+    vm.method(gp, "throw", 1, generator_throw);
+    let tag = vm.str("Generator");
+    vm.heap.add_prop(gp, PropKey::Symbol(sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
+    vm.heap.add_prop(gp, PropKey::Atom(vm.names.constructor), CONFIGURABLE, Value::obj(gfp), Value::UNDEFINED);
+    let tag = vm.str("GeneratorFunction");
+    vm.heap.add_prop(gfp, PropKey::Symbol(sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
+    vm.heap.add_prop(gfp, PropKey::Atom(vm.names.prototype), CONFIGURABLE, Value::obj(gp), Value::UNDEFINED);
+
+    array::install(vm);
+    string::install(vm);
+    number::install(vm);
+}

@@ -1,0 +1,782 @@
+//! Heap: the areas for objects, strings, and boxes; the shape table; the intern table for property names; the symbol table; GC.
+//! See docs/js-engine-design.md, sections 2 and 3.
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::bytecode::FunctionProto;
+use crate::value::{CellId, ObjId, StrId, SymId, Value};
+
+/// An interned property name. One string has only one `Atom`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Atom(pub u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ShapeId(pub u32);
+
+/// The key of a property. A string that can be an array index (`"0"` to `"4294967294"`) is always an `Index`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PropKey {
+    Atom(Atom),
+    Index(u32),
+    Symbol(SymId),
+}
+
+pub const WRITABLE: u8 = 1;
+pub const ENUMERABLE: u8 = 2;
+pub const CONFIGURABLE: u8 = 4;
+pub const ACCESSOR: u8 = 8;
+pub const WEC: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
+/// The attributes for built-in methods: writable, configurable, not enumerable.
+pub const WC: u8 = WRITABLE | CONFIGURABLE;
+
+/// One area: an array of one kind of item, with mark bits and a free list.
+pub struct Arena<T> {
+    items: Vec<Option<T>>,
+    marks: Vec<bool>,
+    free: Vec<u32>,
+}
+
+impl<T> Arena<T> {
+    fn new() -> Self {
+        Arena { items: Vec::new(), marks: Vec::new(), free: Vec::new() }
+    }
+    fn alloc(&mut self, item: T) -> u32 {
+        if let Some(i) = self.free.pop() {
+            self.items[i as usize] = Some(item);
+            i
+        } else {
+            self.items.push(Some(item));
+            self.marks.push(false);
+            (self.items.len() - 1) as u32
+        }
+    }
+    #[inline]
+    fn get(&self, i: u32) -> &T {
+        self.items[i as usize].as_ref().expect("reference to a collected slot")
+    }
+    #[inline]
+    fn get_mut(&mut self, i: u32) -> &mut T {
+        self.items[i as usize].as_mut().expect("reference to a collected slot")
+    }
+    /// Mark. Return whether it was not marked before (and the slot is live).
+    fn mark(&mut self, i: u32) -> bool {
+        let i = i as usize;
+        if i >= self.items.len() || self.marks[i] || self.items[i].is_none() {
+            return false;
+        }
+        self.marks[i] = true;
+        true
+    }
+    fn sweep(&mut self) -> usize {
+        let mut freed = 0;
+        for i in 0..self.items.len() {
+            if self.marks[i] {
+                self.marks[i] = false;
+            } else if self.items[i].is_some() {
+                self.items[i] = None;
+                self.free.push(i as u32);
+                freed += 1;
+            }
+        }
+        freed
+    }
+    pub fn live(&self) -> usize {
+        self.items.len() - self.free.len()
+    }
+}
+
+pub struct JsString {
+    pub data: Rc<[u16]>,
+    /// After this string is used as a property key, store its key here.
+    pub key: Option<PropKey>,
+}
+
+pub struct SymbolData {
+    pub description: Option<Rc<[u16]>>,
+}
+
+/// The data that the host puts in the heap. See "Host object interface" in section 2 of the design.
+pub trait HostObject: Any {
+    /// GC calls this when it marks. Report each value that this object references to `tracer`.
+    fn trace(&self, tracer: &mut Tracer);
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+/// The work list for marking.
+pub struct Tracer {
+    pub(crate) work: Vec<Value>,
+}
+
+impl Tracer {
+    pub fn mark(&mut self, v: Value) {
+        self.work.push(v);
+    }
+}
+
+pub type NativeFn = fn(&mut crate::interp::Vm, Value, &[Value]) -> Result<Value, Value>;
+
+pub struct Closure {
+    pub proto: Rc<FunctionProto>,
+    pub upvalues: Rc<[CellId]>,
+    /// The `[[HomeObject]]` of a method. Used for `super.x`.
+    pub home: Value,
+    /// The constructor of a class: the initializer function of the fields (`undefined` if there is none).
+    pub fields: Value,
+}
+
+pub struct ArrayData {
+    /// Elements stored in sequence. A hole is `Value::EMPTY`.
+    pub elems: Vec<Value>,
+    /// `length`. When the array is sparse, it is larger than `elems.len()`.
+    pub length: u32,
+    pub length_writable: bool,
+}
+
+/// The state of for-in: the list of keys and the index of the current key.
+pub struct ForInState {
+    pub object: Value,
+    pub keys: Vec<PropKey>,
+    pub pos: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GenStatus {
+    /// The first step has not run yet.
+    Start,
+    /// Stopped at a `yield`.
+    Yielded,
+    Running,
+    Done,
+}
+
+/// A saved frame: when a generator is stopped, its registers are stored here.
+pub struct SavedFrame {
+    pub proto: Rc<FunctionProto>,
+    pub func: Option<ObjId>,
+    pub upvalues: Rc<[CellId]>,
+    pub pc: usize,
+    pub this: Value,
+    pub new_target: Value,
+    pub args: Vec<Value>,
+    pub regs: Vec<Value>,
+    /// The exception handlers that are still open in this frame: (where to jump, which register gets the exception).
+    pub handlers: Vec<(u32, u16)>,
+    /// When stopped at a `yield`, the register that gets the resumed value.
+    pub resume_dst: Option<u16>,
+}
+
+pub struct GenState {
+    pub status: GenStatus,
+    pub frame: Option<Box<SavedFrame>>,
+    /// The last value that was yielded is already a result object (`yield*`).
+    pub yielded_raw: bool,
+}
+
+pub enum ObjectKind {
+    Generator(Box<GenState>),
+    Ordinary,
+    Array(ArrayData),
+    Closure(Closure),
+    Native { func: NativeFn, ctor: bool },
+    Bound { target: Value, this: Value, args: Vec<Value> },
+    Error,
+    Boolean(bool),
+    Number(f64),
+    String(StrId),
+    Symbol(SymId),
+    Arguments,
+    ForIn(Box<ForInState>),
+    /// Array iterator: the array, the current index, the kind (0 keys, 1 values, 2 keys and values).
+    ArrayIter { target: Value, index: u32, kind: u8 },
+    /// String iterator: the string, the index of the current code unit.
+    StringIter { target: Value, index: u32 },
+    Host(Box<dyn HostObject>),
+}
+
+pub struct Object {
+    pub shape: ShapeId,
+    pub slots: Vec<Value>,
+    pub extensible: bool,
+    pub kind: ObjectKind,
+}
+
+/// Dictionary shape: only one object owns it. It can change in place.
+pub struct Dict {
+    pub table: HashMap<PropKey, (u32, u8)>,
+    pub order: Vec<PropKey>,
+}
+
+pub struct Shape {
+    pub parent: Option<ShapeId>,
+    pub proto: Value,
+    pub key: PropKey,
+    pub flags: u8,
+    /// The first slot of this property. An accessor uses two slots: the getter and the setter.
+    pub slot: u32,
+    /// The total number of slots that objects of this shape use.
+    pub slot_count: u32,
+    /// The number of properties.
+    pub len: u32,
+    transitions: HashMap<(PropKey, u8), ShapeId>,
+    /// The lookup table that is built when there are more than 8 properties.
+    table: Option<HashMap<PropKey, (u32, u8)>>,
+    pub dict: Option<Box<Dict>>,
+}
+
+const TABLE_MIN: u32 = 8;
+const DICT_MIN: u32 = 64;
+
+pub struct Heap {
+    pub objects: Arena<Object>,
+    pub strings: Arena<JsString>,
+    pub cells: Arena<Value>,
+    pub shapes: Vec<Shape>,
+    roots_by_proto: HashMap<u64, ShapeId>,
+    atoms: HashMap<Rc<[u16]>, Atom>,
+    atom_strs: Vec<StrId>,
+    pub symbols: Vec<SymbolData>,
+    pub symbol_registry: HashMap<Rc<[u16]>, SymId>,
+    /// The number of items allocated since the last collection.
+    pub allocated: usize,
+    pub gc_threshold: usize,
+    pub gc_count: usize,
+}
+
+impl Default for Heap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Heap {
+    pub fn new() -> Heap {
+        Heap {
+            objects: Arena::new(),
+            strings: Arena::new(),
+            cells: Arena::new(),
+            shapes: Vec::new(),
+            roots_by_proto: HashMap::new(),
+            atoms: HashMap::new(),
+            atom_strs: Vec::new(),
+            symbols: Vec::new(),
+            symbol_registry: HashMap::new(),
+            allocated: 0,
+            gc_threshold: 200_000,
+            gc_count: 0,
+        }
+    }
+
+    // ---- Strings and property names ----
+
+    pub fn alloc_str(&mut self, data: Rc<[u16]>) -> StrId {
+        self.allocated += 1 + data.len() / 64;
+        StrId(self.strings.alloc(JsString { data, key: None }))
+    }
+    pub fn str_from(&mut self, s: &str) -> Value {
+        let data: Rc<[u16]> = s.encode_utf16().collect();
+        Value::str(self.alloc_str(data))
+    }
+    pub fn str_from_u16(&mut self, s: &[u16]) -> Value {
+        Value::str(self.alloc_str(Rc::from(s)))
+    }
+    #[inline]
+    pub fn str_data(&self, id: StrId) -> &Rc<[u16]> {
+        &self.strings.get(id.0).data
+    }
+    pub fn str_to_rust(&self, id: StrId) -> String {
+        String::from_utf16_lossy(self.str_data(id))
+    }
+
+    pub fn atom_u16(&mut self, s: &[u16]) -> Atom {
+        if let Some(a) = self.atoms.get(s) {
+            return *a;
+        }
+        let data: Rc<[u16]> = Rc::from(s);
+        let a = Atom(self.atom_strs.len() as u32);
+        let sid = StrId(self.strings.alloc(JsString { data: data.clone(), key: Some(PropKey::Atom(a)) }));
+        self.atom_strs.push(sid);
+        self.atoms.insert(data, a);
+        a
+    }
+    pub fn atom(&mut self, s: &str) -> Atom {
+        let v: Vec<u16> = s.encode_utf16().collect();
+        self.atom_u16(&v)
+    }
+    /// The string value for a property name. It stays alive and is not collected.
+    #[inline]
+    pub fn atom_value(&self, a: Atom) -> Value {
+        Value::str(self.atom_strs[a.0 as usize])
+    }
+    pub fn atom_data(&self, a: Atom) -> &Rc<[u16]> {
+        self.str_data(self.atom_strs[a.0 as usize])
+    }
+    pub fn atom_to_rust(&self, a: Atom) -> String {
+        String::from_utf16_lossy(self.atom_data(a))
+    }
+
+    /// Convert a string to a property key.
+    pub fn key_from_u16(&mut self, s: &[u16]) -> PropKey {
+        if let Some(i) = array_index(s) {
+            return PropKey::Index(i);
+        }
+        PropKey::Atom(self.atom_u16(s))
+    }
+    pub fn key_from_str(&mut self, s: &str) -> PropKey {
+        let v: Vec<u16> = s.encode_utf16().collect();
+        self.key_from_u16(&v)
+    }
+    pub fn key_from_strid(&mut self, id: StrId) -> PropKey {
+        if let Some(k) = self.strings.get(id.0).key {
+            return k;
+        }
+        let data = self.strings.get(id.0).data.clone();
+        let k = self.key_from_u16(&data);
+        self.strings.get_mut(id.0).key = Some(k);
+        k
+    }
+    /// Convert a key back to a value: a string or a symbol.
+    pub fn key_to_value(&mut self, k: PropKey) -> Value {
+        match k {
+            PropKey::Atom(a) => self.atom_value(a),
+            PropKey::Index(i) => self.str_from(&i.to_string()),
+            PropKey::Symbol(s) => Value::sym(s),
+        }
+    }
+
+    pub fn new_symbol(&mut self, description: Option<Rc<[u16]>>) -> SymId {
+        self.symbols.push(SymbolData { description });
+        SymId((self.symbols.len() - 1) as u32)
+    }
+
+    // ---- Boxes ----
+
+    pub fn alloc_cell(&mut self, v: Value) -> CellId {
+        self.allocated += 1;
+        CellId(self.cells.alloc(v))
+    }
+    #[inline]
+    pub fn cell(&self, id: CellId) -> Value {
+        *self.cells.get(id.0)
+    }
+    #[inline]
+    pub fn set_cell(&mut self, id: CellId, v: Value) {
+        *self.cells.get_mut(id.0) = v;
+    }
+
+    // ---- Shapes ----
+
+    /// The empty shape with `proto` as its prototype.
+    pub fn root_shape(&mut self, proto: Value) -> ShapeId {
+        if let Some(s) = self.roots_by_proto.get(&proto.bits()) {
+            return *s;
+        }
+        let id = self.push_shape(Shape {
+            parent: None,
+            proto,
+            key: PropKey::Index(0),
+            flags: 0,
+            slot: 0,
+            slot_count: 0,
+            len: 0,
+            transitions: HashMap::new(),
+            table: None,
+            dict: None,
+        });
+        self.roots_by_proto.insert(proto.bits(), id);
+        id
+    }
+
+    fn push_shape(&mut self, s: Shape) -> ShapeId {
+        self.shapes.push(s);
+        ShapeId((self.shapes.len() - 1) as u32)
+    }
+
+    #[inline]
+    pub fn shape(&self, id: ShapeId) -> &Shape {
+        &self.shapes[id.0 as usize]
+    }
+
+    /// Find a key in a shape. Return (slot index, attributes).
+    pub fn shape_lookup(&self, id: ShapeId, key: PropKey) -> Option<(u32, u8)> {
+        let mut s = self.shape(id);
+        if let Some(d) = &s.dict {
+            return d.table.get(&key).copied();
+        }
+        loop {
+            if let Some(t) = &s.table {
+                return t.get(&key).copied();
+            }
+            if s.len == 0 {
+                return None;
+            }
+            if s.key == key {
+                return Some((s.slot, s.flags));
+            }
+            s = self.shape(s.parent.unwrap());
+        }
+    }
+
+    /// The keys in a shape, in the order they were added.
+    pub fn shape_keys(&self, id: ShapeId) -> Vec<(PropKey, u8)> {
+        let mut s = self.shape(id);
+        if let Some(d) = &s.dict {
+            return d.order.iter().map(|k| (*k, d.table[k].1)).collect();
+        }
+        let mut out = Vec::with_capacity(s.len as usize);
+        while s.len > 0 {
+            out.push((s.key, s.flags));
+            s = self.shape(s.parent.unwrap());
+        }
+        out.reverse();
+        out
+    }
+
+    fn shape_add(&mut self, id: ShapeId, key: PropKey, flags: u8) -> ShapeId {
+        if let Some(n) = self.shape(id).transitions.get(&(key, flags)) {
+            return *n;
+        }
+        let parent = self.shape(id);
+        let slot = parent.slot_count;
+        let len = parent.len + 1;
+        let width = if flags & ACCESSOR != 0 { 2 } else { 1 };
+        let table = if len >= TABLE_MIN {
+            let mut t = match &parent.table {
+                Some(t) => t.clone(),
+                None => {
+                    let mut t = HashMap::new();
+                    let mut s = parent;
+                    while s.len > 0 {
+                        t.insert(s.key, (s.slot, s.flags));
+                        s = self.shape(s.parent.unwrap());
+                    }
+                    t
+                }
+            };
+            t.insert(key, (slot, flags));
+            Some(t)
+        } else {
+            None
+        };
+        let proto = parent.proto;
+        let new = self.push_shape(Shape {
+            parent: Some(id),
+            proto,
+            key,
+            flags,
+            slot,
+            slot_count: slot + width,
+            len,
+            transitions: HashMap::new(),
+            table,
+            dict: None,
+        });
+        self.shapes[id.0 as usize].transitions.insert((key, flags), new);
+        new
+    }
+
+    /// Change the object to a dictionary shape that only it owns. Do nothing if it already has one.
+    fn make_dict(&mut self, o: ObjId) {
+        let sid = self.objects.get(o.0).shape;
+        if self.shape(sid).dict.is_some() {
+            return;
+        }
+        let mut table = HashMap::new();
+        let mut order = Vec::new();
+        let mut s = self.shape(sid);
+        let (proto, slot_count, len) = (s.proto, s.slot_count, s.len);
+        while s.len > 0 {
+            table.insert(s.key, (s.slot, s.flags));
+            order.push(s.key);
+            s = self.shape(s.parent.unwrap());
+        }
+        order.reverse();
+        let new = self.push_shape(Shape {
+            parent: None,
+            proto,
+            key: PropKey::Index(0),
+            flags: 0,
+            slot: 0,
+            slot_count,
+            len,
+            transitions: HashMap::new(),
+            table: None,
+            dict: Some(Box::new(Dict { table, order })),
+        });
+        self.objects.get_mut(o.0).shape = new;
+    }
+
+    // ---- Objects ----
+
+    pub fn alloc_object(&mut self, proto: Value, kind: ObjectKind) -> ObjId {
+        let shape = self.root_shape(proto);
+        self.allocated += 2;
+        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, kind }))
+    }
+    #[inline]
+    pub fn obj(&self, o: ObjId) -> &Object {
+        self.objects.get(o.0)
+    }
+    #[inline]
+    pub fn obj_mut(&mut self, o: ObjId) -> &mut Object {
+        self.objects.get_mut(o.0)
+    }
+    #[inline]
+    pub fn proto_of(&self, o: ObjId) -> Value {
+        self.shape(self.obj(o).shape).proto
+    }
+    pub fn set_proto(&mut self, o: ObjId, proto: Value) {
+        if self.proto_of(o) == proto {
+            return;
+        }
+        self.make_dict(o);
+        let sid = self.obj(o).shape;
+        self.shapes[sid.0 as usize].proto = proto;
+    }
+
+    /// Find an own property in the shape (do not look at the array elements).
+    #[inline]
+    pub fn lookup(&self, o: ObjId, key: PropKey) -> Option<(u32, u8)> {
+        self.shape_lookup(self.obj(o).shape, key)
+    }
+
+    /// Add a property that is not in the shape yet. For an accessor, `value` is the getter and `value2` is the setter.
+    pub fn add_prop(&mut self, o: ObjId, key: PropKey, flags: u8, value: Value, value2: Value) {
+        let sid = self.obj(o).shape;
+        let shape = self.shape(sid);
+        if shape.dict.is_none() && shape.len >= DICT_MIN {
+            self.make_dict(o);
+        }
+        let sid = self.obj(o).shape;
+        if self.shape(sid).dict.is_some() {
+            let s = &mut self.shapes[sid.0 as usize];
+            let slot = s.slot_count;
+            s.slot_count += if flags & ACCESSOR != 0 { 2 } else { 1 };
+            s.len += 1;
+            let d = s.dict.as_mut().unwrap();
+            d.table.insert(key, (slot, flags));
+            d.order.push(key);
+        } else {
+            let new = self.shape_add(sid, key, flags);
+            self.obj_mut(o).shape = new;
+        }
+        let obj = self.obj_mut(o);
+        obj.slots.push(value);
+        if flags & ACCESSOR != 0 {
+            obj.slots.push(value2);
+        }
+    }
+
+    /// Delete a property from the shape.
+    pub fn remove_prop(&mut self, o: ObjId, key: PropKey) {
+        self.make_dict(o);
+        let sid = self.obj(o).shape;
+        let s = &mut self.shapes[sid.0 as usize];
+        let d = s.dict.as_mut().unwrap();
+        if let Some((slot, flags)) = d.table.remove(&key) {
+            d.order.retain(|k| *k != key);
+            s.len -= 1;
+            let obj = self.obj_mut(o);
+            obj.slots[slot as usize] = Value::UNDEFINED;
+            if flags & ACCESSOR != 0 {
+                obj.slots[slot as usize + 1] = Value::UNDEFINED;
+            }
+        }
+    }
+
+    /// Change the attributes and value of an existing property. Also use it to change between data and accessor.
+    pub fn change_prop(&mut self, o: ObjId, key: PropKey, flags: u8, value: Value, value2: Value) {
+        let (slot, old) = self.lookup(o, key).expect("change a property that does not exist");
+        if old == flags {
+            let obj = self.obj_mut(o);
+            obj.slots[slot as usize] = value;
+            if flags & ACCESSOR != 0 {
+                obj.slots[slot as usize + 1] = value2;
+            }
+            return;
+        }
+        self.make_dict(o);
+        let sid = self.obj(o).shape;
+        let was_accessor = old & ACCESSOR != 0;
+        let is_accessor = flags & ACCESSOR != 0;
+        let s = &mut self.shapes[sid.0 as usize];
+        let slot = if is_accessor && !was_accessor {
+            // Data to accessor: it needs two slots, so move it to the end.
+            let n = s.slot_count;
+            s.slot_count += 2;
+            n
+        } else {
+            slot
+        };
+        s.dict.as_mut().unwrap().table.insert(key, (slot, flags));
+        let obj = self.obj_mut(o);
+        if obj.slots.len() < slot as usize + 2 && is_accessor {
+            obj.slots.resize(slot as usize + 2, Value::UNDEFINED);
+        }
+        obj.slots[slot as usize] = value;
+        if is_accessor {
+            obj.slots[slot as usize + 1] = value2;
+        }
+    }
+
+    // ---- GC ----
+
+    /// Mark and sweep. `roots` are the roots that the caller collected. Return the number of items collected.
+    pub fn collect(&mut self, roots: Vec<Value>) -> usize {
+        let mut tracer = Tracer { work: roots };
+        for sid in &self.atom_strs {
+            self.strings.mark(sid.0);
+        }
+        while let Some(v) = tracer.work.pop() {
+            if let Some(o) = v.as_obj() {
+                if self.objects.mark(o.0) {
+                    self.trace_object(o, &mut tracer);
+                }
+            } else if let Some(s) = v.as_str() {
+                self.strings.mark(s.0);
+            } else if let Some(c) = v.as_cell() {
+                if self.cells.mark(c.0) {
+                    tracer.work.push(*self.cells.get(c.0));
+                }
+            }
+        }
+        let freed = self.objects.sweep() + self.strings.sweep() + self.cells.sweep();
+        self.allocated = 0;
+        self.gc_count += 1;
+        freed
+    }
+
+    fn trace_object(&self, o: ObjId, t: &mut Tracer) {
+        let obj = self.obj(o);
+        t.work.push(self.shape(obj.shape).proto);
+        t.work.extend_from_slice(&obj.slots);
+        match &obj.kind {
+            ObjectKind::Array(a) => t.work.extend_from_slice(&a.elems),
+            ObjectKind::Closure(c) => {
+                for cell in c.upvalues.iter() {
+                    t.work.push(Value::cell(*cell));
+                }
+                t.work.push(c.home);
+                t.work.push(c.fields);
+            }
+            ObjectKind::Bound { target, this, args } => {
+                t.work.push(*target);
+                t.work.push(*this);
+                t.work.extend_from_slice(args);
+            }
+            ObjectKind::String(s) => t.work.push(Value::str(*s)),
+            ObjectKind::ForIn(st) => t.work.push(st.object),
+            ObjectKind::ArrayIter { target, .. } | ObjectKind::StringIter { target, .. } => t.work.push(*target),
+            ObjectKind::Generator(g) => {
+                if let Some(f) = &g.frame {
+                    t.work.extend_from_slice(&f.regs);
+                    t.work.extend_from_slice(&f.args);
+                    t.work.push(f.this);
+                    t.work.push(f.new_target);
+                    if let Some(o) = f.func {
+                        t.work.push(Value::obj(o));
+                    }
+                    for c in f.upvalues.iter() {
+                        t.work.push(Value::cell(*c));
+                    }
+                }
+            }
+            ObjectKind::Host(h) => h.trace(t),
+            ObjectKind::Ordinary
+            | ObjectKind::Native { .. }
+            | ObjectKind::Error
+            | ObjectKind::Boolean(_)
+            | ObjectKind::Number(_)
+            | ObjectKind::Symbol(_)
+            | ObjectKind::Arguments => {}
+        }
+    }
+}
+
+/// The "array index" in the specification: the canonical decimal form of 0 to 2^32-2.
+pub fn array_index(s: &[u16]) -> Option<u32> {
+    if s.is_empty() || s.len() > 10 {
+        return None;
+    }
+    if s[0] == b'0' as u16 {
+        return if s.len() == 1 { Some(0) } else { None };
+    }
+    let mut n: u64 = 0;
+    for &c in s {
+        if !(b'0' as u16..=b'9' as u16).contains(&c) {
+            return None;
+        }
+        n = n * 10 + (c - b'0' as u16) as u64;
+    }
+    if n < u32::MAX as u64 {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_order_gives_same_shape() {
+        let mut h = Heap::new();
+        let (a, b) = (h.atom("a"), h.atom("b"));
+        let o1 = h.alloc_object(Value::NULL, ObjectKind::Ordinary);
+        let o2 = h.alloc_object(Value::NULL, ObjectKind::Ordinary);
+        for o in [o1, o2] {
+            h.add_prop(o, PropKey::Atom(a), WEC, Value::int(1), Value::UNDEFINED);
+            h.add_prop(o, PropKey::Atom(b), WEC, Value::int(2), Value::UNDEFINED);
+        }
+        assert_eq!(h.obj(o1).shape, h.obj(o2).shape);
+        assert_eq!(h.lookup(o1, PropKey::Atom(b)), Some((1, WEC)));
+        h.remove_prop(o1, PropKey::Atom(a));
+        assert_ne!(h.obj(o1).shape, h.obj(o2).shape);
+        assert_eq!(h.lookup(o1, PropKey::Atom(a)), None);
+        assert_eq!(h.lookup(o1, PropKey::Atom(b)), Some((1, WEC)));
+    }
+
+    #[test]
+    fn properties_are_found_when_many() {
+        let mut h = Heap::new();
+        let o = h.alloc_object(Value::NULL, ObjectKind::Ordinary);
+        for i in 0..200 {
+            let k = PropKey::Atom(h.atom(&format!("p{i}")));
+            h.add_prop(o, k, WEC, Value::int(i), Value::UNDEFINED);
+        }
+        for i in 0..200 {
+            let k = PropKey::Atom(h.atom(&format!("p{i}")));
+            let (slot, _) = h.lookup(o, k).unwrap();
+            assert_eq!(h.obj(o).slots[slot as usize], Value::int(i));
+        }
+        assert_eq!(h.shape_keys(h.obj(o).shape).len(), 200);
+    }
+
+    #[test]
+    fn collects_unreachable_cycle() {
+        let mut h = Heap::new();
+        let k = PropKey::Atom(h.atom("other"));
+        let a = h.alloc_object(Value::NULL, ObjectKind::Ordinary);
+        let b = h.alloc_object(Value::NULL, ObjectKind::Ordinary);
+        h.add_prop(a, k, WEC, Value::obj(b), Value::UNDEFINED);
+        h.add_prop(b, k, WEC, Value::obj(a), Value::UNDEFINED);
+        let keep = h.alloc_object(Value::NULL, ObjectKind::Ordinary);
+        let freed = h.collect(vec![Value::obj(keep)]);
+        assert_eq!(freed, 2);
+        assert_eq!(h.objects.live(), 1);
+    }
+
+    #[test]
+    fn array_index_form() {
+        let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(array_index(&u("0")), Some(0));
+        assert_eq!(array_index(&u("42")), Some(42));
+        assert_eq!(array_index(&u("01")), None);
+        assert_eq!(array_index(&u("4294967294")), Some(4294967294));
+        assert_eq!(array_index(&u("4294967295")), None);
+        assert_eq!(array_index(&u("-1")), None);
+    }
+}

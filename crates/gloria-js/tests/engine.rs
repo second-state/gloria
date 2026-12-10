@@ -1,0 +1,56 @@
+//! End-to-end engine tests: source goes in, the value of the last expression comes out.
+
+use gloria_js::{Engine, EngineError};
+
+fn eval(src: &str) -> String {
+    Engine::new().eval_script(src).unwrap_or_else(|e| panic!("{src}: {e:?}"))
+}
+
+#[test]
+fn arithmetic_and_strings() {
+    assert_eq!(eval("1 + 2 * 3"), "7");
+    assert_eq!(eval("'a' + 1 + 2"), "a12");
+    assert_eq!(eval("0.1 + 0.2"), "0.30000000000000004");
+    assert_eq!(eval("typeof null + typeof undefined"), "objectundefined");
+}
+
+#[test]
+fn functions_and_closures() {
+    assert_eq!(eval("function fib(n){ return n < 2 ? n : fib(n-1) + fib(n-2) } fib(20)"), "6765");
+    assert_eq!(eval("function mk(){ var n = 0; return function(){ return ++n } } var f = mk(); f(); f()"), "2");
+    assert_eq!(eval("var fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); fs.map(f => f()).join()"), "0,1,2");
+}
+
+#[test]
+fn objects_and_classes() {
+    assert_eq!(eval("var o = { a: 1, get b(){ return this.a + 1 } }; o.b"), "2");
+    assert_eq!(eval("class A { constructor(x){ this.x = x } get y(){ return this.x * 2 } } class B extends A { get y(){ return super.y + 1 } } new B(4).y"), "9");
+    assert_eq!(eval("var {a, b: [c, d = 5]} = {a: 1, b: [2]}; a + c + d"), "8");
+}
+
+#[test]
+fn exceptions() {
+    assert_eq!(eval("var s = ''; try { try { throw 1 } finally { s += 'f' } } catch (e) { s += e } s"), "f1");
+    assert_eq!(eval("try { null.x } catch (e) { e instanceof TypeError }"), "true");
+    assert!(matches!(Engine::new().eval_script("throw new RangeError('x')"), Err(EngineError::Thrown { .. })));
+}
+
+#[test]
+fn generators() {
+    assert_eq!(eval("function* g(){ var x = yield 1; yield x * 2 } var it = g(); it.next(); it.next(21).value"), "42");
+    assert_eq!(eval("function* g(){ yield* [1, 2]; return 3 } [...g()].join()"), "1,2");
+    assert_eq!(eval("var s = ''; function* g(){ try { yield 1 } finally { s += 'f' } } var it = g(); it.next(); it.return(7).value + s"), "7f");
+}
+
+#[test]
+fn not_done_is_unsupported_not_syntax_error() {
+    let r = Engine::new().eval_script("async function f(){}");
+    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+}
+
+#[test]
+fn step_limit_stops_a_loop() {
+    let mut e = Engine::new();
+    e.set_step_limit(10_000);
+    assert!(matches!(e.eval_script("for(;;){}"), Err(EngineError::StepLimit)));
+}

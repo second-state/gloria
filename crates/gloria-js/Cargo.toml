@@ -1,0 +1,10 @@
+[package]
+name = "gloria-js"
+description = "The Gloria JS engine. A standalone library. It does not depend on the browser."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "gloria_js"

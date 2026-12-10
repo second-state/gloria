@@ -1,0 +1,380 @@
+//! Two small analyses before compilation:
+//! - Which names in a function an inner function mentions (these variables go into boxes).
+//! - Which names a function body declares with `var`.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use crate::ast::*;
+
+/// The name of `this` when it is treated as a variable.
+pub const THIS: &str = "%this";
+/// The name of `new.target` when it is treated as a variable.
+pub const NEW_TARGET: &str = "%nt";
+
+pub trait Visitor {
+    fn ident(&mut self, _name: &Name) {}
+    fn this(&mut self) {}
+    fn new_target(&mut self) {}
+    /// An inner function is found. The implementation decides whether to enter it (call `walk_function`).
+    fn func(&mut self, f: &Rc<Function>);
+    /// Names declared with `var`.
+    fn var_name(&mut self, _name: &Name) {}
+    /// Function declarations in blocks (not at the top level of the function body).
+    fn block_func(&mut self, _name: &Name) {}
+}
+
+pub fn walk_function(v: &mut dyn Visitor, f: &Function) {
+    if let Some(n) = &f.name {
+        v.ident(n);
+    }
+    for p in &f.params {
+        walk_pattern(v, &p.target, false);
+        if let Some(d) = &p.default {
+            walk_expr(v, d);
+        }
+    }
+    if let Some(r) = &f.rest {
+        walk_pattern(v, r, false);
+    }
+    walk_stmts(v, &f.body);
+}
+
+pub fn walk_stmts(v: &mut dyn Visitor, stmts: &[Stmt]) {
+    for s in stmts {
+        walk_stmt(v, s);
+    }
+}
+
+fn walk_var_decl(v: &mut dyn Visitor, d: &VarDecl) {
+    for decl in &d.decls {
+        walk_pattern(v, &decl.target, d.kind == VarKind::Var);
+        if let Some(i) = &decl.init {
+            walk_expr(v, i);
+        }
+    }
+}
+
+fn walk_for_target(v: &mut dyn Visitor, t: &ForTarget) {
+    match t {
+        ForTarget::Decl { kind, target, init } => {
+            walk_pattern(v, target, *kind == VarKind::Var);
+            if let Some(i) = init {
+                walk_expr(v, i);
+            }
+        }
+        ForTarget::Pattern(p) => walk_pattern(v, p, false),
+    }
+}
+
+pub fn walk_stmt(v: &mut dyn Visitor, s: &Stmt) {
+    match s {
+        Stmt::Empty | Stmt::Debugger | Stmt::Break(_) | Stmt::Continue(_) => {}
+        Stmt::Expr(e) | Stmt::Throw(e) => walk_expr(v, e),
+        Stmt::Block(b) => walk_stmts(v, b),
+        Stmt::VarDecl(d) => walk_var_decl(v, d),
+        Stmt::Function(f) => {
+            if let Some(n) = &f.name {
+                v.ident(n);
+                v.block_func(n);
+            }
+            v.func(f);
+        }
+        Stmt::Class(c) => walk_class(v, c),
+        Stmt::If { test, cons, alt } => {
+            walk_expr(v, test);
+            walk_stmt(v, cons);
+            if let Some(a) = alt {
+                walk_stmt(v, a);
+            }
+        }
+        Stmt::For { init, test, update, body } => {
+            match init {
+                Some(ForInit::VarDecl(d)) => walk_var_decl(v, d),
+                Some(ForInit::Expr(e)) => walk_expr(v, e),
+                None => {}
+            }
+            if let Some(e) = test {
+                walk_expr(v, e);
+            }
+            if let Some(e) = update {
+                walk_expr(v, e);
+            }
+            walk_stmt(v, body);
+        }
+        Stmt::ForIn { left, right, body } | Stmt::ForOf { left, right, body, .. } => {
+            walk_for_target(v, left);
+            walk_expr(v, right);
+            walk_stmt(v, body);
+        }
+        Stmt::While { test, body } | Stmt::DoWhile { body, test } => {
+            walk_expr(v, test);
+            walk_stmt(v, body);
+        }
+        Stmt::Return(e) => {
+            if let Some(e) = e {
+                walk_expr(v, e);
+            }
+        }
+        Stmt::Try { block, handler, finalizer } => {
+            walk_stmts(v, block);
+            if let Some(h) = handler {
+                if let Some(p) = &h.param {
+                    walk_pattern(v, p, false);
+                }
+                walk_stmts(v, &h.body);
+            }
+            if let Some(f) = finalizer {
+                walk_stmts(v, f);
+            }
+        }
+        Stmt::Switch { disc, cases } => {
+            walk_expr(v, disc);
+            for c in cases {
+                if let Some(t) = &c.test {
+                    walk_expr(v, t);
+                }
+                walk_stmts(v, &c.body);
+            }
+        }
+        Stmt::Labeled { body, .. } => walk_stmt(v, body),
+        Stmt::With { object, body } => {
+            walk_expr(v, object);
+            walk_stmt(v, body);
+        }
+    }
+}
+
+pub fn walk_pattern(v: &mut dyn Visitor, p: &Pattern, is_var: bool) {
+    match p {
+        Pattern::Ident(n) => {
+            v.ident(n);
+            if is_var {
+                v.var_name(n);
+            }
+        }
+        Pattern::Expr(e) => walk_expr(v, e),
+        Pattern::Array { elems, rest } => {
+            for e in elems.iter().flatten() {
+                walk_pattern(v, &e.target, is_var);
+                if let Some(d) = &e.default {
+                    walk_expr(v, d);
+                }
+            }
+            if let Some(r) = rest {
+                walk_pattern(v, r, is_var);
+            }
+        }
+        Pattern::Object { props, rest } => {
+            for pr in props {
+                walk_prop_name(v, &pr.key);
+                walk_pattern(v, &pr.target, is_var);
+                if let Some(d) = &pr.default {
+                    walk_expr(v, d);
+                }
+            }
+            if let Some(r) = rest {
+                walk_pattern(v, r, is_var);
+            }
+        }
+    }
+}
+
+fn walk_prop_name(v: &mut dyn Visitor, k: &PropName) {
+    if let PropName::Computed(e) = k {
+        walk_expr(v, e);
+    }
+}
+
+fn walk_class(v: &mut dyn Visitor, c: &Class) {
+    if let Some(n) = &c.name {
+        v.ident(n);
+    }
+    if let Some(s) = &c.super_class {
+        walk_expr(v, s);
+    }
+    if let Some(f) = &c.constructor {
+        v.func(f);
+    }
+    for m in &c.members {
+        walk_prop_name(v, &m.key);
+        match &m.kind {
+            ClassMemberKind::Method(f)
+            | ClassMemberKind::Getter(f)
+            | ClassMemberKind::Setter(f)
+            | ClassMemberKind::StaticBlock(f)
+            | ClassMemberKind::Field(Some(f)) => v.func(f),
+            ClassMemberKind::Field(None) => {}
+        }
+    }
+}
+
+fn walk_args(v: &mut dyn Visitor, args: &[Arg]) {
+    for a in args {
+        match a {
+            Arg::Expr(e) | Arg::Spread(e) => walk_expr(v, e),
+        }
+    }
+}
+
+fn walk_member_prop(v: &mut dyn Visitor, p: &MemberProp) {
+    if let MemberProp::Computed(e) = p {
+        walk_expr(v, e);
+    }
+}
+
+pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
+    match e {
+        Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::BigInt(_) | Expr::Regex { .. } | Expr::ImportMeta => {}
+        Expr::Template { exprs, .. } => exprs.iter().for_each(|e| walk_expr(v, e)),
+        Expr::TaggedTemplate { tag, exprs, .. } => {
+            walk_expr(v, tag);
+            exprs.iter().for_each(|e| walk_expr(v, e));
+        }
+        Expr::Ident(n) => v.ident(n),
+        Expr::This => v.this(),
+        Expr::NewTarget => v.new_target(),
+        Expr::Array(elems) => {
+            for el in elems {
+                match el {
+                    ArrayElem::Hole => {}
+                    ArrayElem::Expr(e) | ArrayElem::Spread(e) => walk_expr(v, e),
+                }
+            }
+        }
+        Expr::Object(props) => {
+            for p in props {
+                match p {
+                    Prop::Init { key, value, .. } => {
+                        walk_prop_name(v, key);
+                        walk_expr(v, value);
+                    }
+                    Prop::Method { key, func } | Prop::Getter { key, func } | Prop::Setter { key, func } => {
+                        walk_prop_name(v, key);
+                        v.func(func);
+                    }
+                    Prop::Spread(e) => walk_expr(v, e),
+                }
+            }
+        }
+        Expr::Function(f) => v.func(f),
+        Expr::Class(c) => walk_class(v, c),
+        Expr::Unary { arg, .. } | Expr::Update { arg, .. } | Expr::Await(arg) | Expr::ImportCall(arg) | Expr::OptionalChain(arg) => {
+            walk_expr(v, arg)
+        }
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+            walk_expr(v, left);
+            walk_expr(v, right);
+        }
+        Expr::Assign { target, value, .. } => {
+            walk_pattern(v, target, false);
+            walk_expr(v, value);
+        }
+        Expr::Cond { test, cons, alt } => {
+            walk_expr(v, test);
+            walk_expr(v, cons);
+            walk_expr(v, alt);
+        }
+        Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
+            walk_expr(v, callee);
+            walk_args(v, args);
+        }
+        Expr::Member { object, prop, .. } => {
+            walk_expr(v, object);
+            walk_member_prop(v, prop);
+        }
+        Expr::SuperMember(p) => {
+            v.this();
+            walk_member_prop(v, p);
+        }
+        Expr::SuperCall(args) => {
+            v.this();
+            v.new_target();
+            walk_args(v, args);
+        }
+        Expr::Seq(es) => es.iter().for_each(|e| walk_expr(v, e)),
+        Expr::Yield { arg, .. } => {
+            if let Some(a) = arg {
+                walk_expr(v, a);
+            }
+        }
+        Expr::PrivateIn { object, .. } => walk_expr(v, object),
+        Expr::ImportCallWithOptions { specifier, options } => {
+            walk_expr(v, specifier);
+            walk_expr(v, options);
+        }
+    }
+}
+
+/// Collect all names that a function subtree mentions.
+struct AllNames<'a>(&'a mut HashSet<Name>);
+
+impl Visitor for AllNames<'_> {
+    fn ident(&mut self, name: &Name) {
+        if !self.0.contains(name) {
+            self.0.insert(name.clone());
+        }
+    }
+    fn this(&mut self) {
+        self.0.insert(THIS.into());
+    }
+    fn new_target(&mut self) {
+        self.0.insert(NEW_TARGET.into());
+    }
+    fn func(&mut self, f: &Rc<Function>) {
+        walk_function(self, f);
+    }
+}
+
+/// Walk at the level of the function itself. When an inner function is found, collect all names it mentions.
+struct Captured<'a>(&'a mut HashSet<Name>);
+
+impl Visitor for Captured<'_> {
+    fn func(&mut self, f: &Rc<Function>) {
+        walk_function(&mut AllNames(self.0), f);
+    }
+}
+
+/// The names in a function that inner functions mention. Over-approximate: the count is by name, and it does not matter if the inner function declares the name again.
+pub fn captured_names(f: &Function) -> HashSet<Name> {
+    let mut set = HashSet::new();
+    walk_function(&mut Captured(&mut set), f);
+    set
+}
+
+pub fn captured_names_in(stmts: &[Stmt]) -> HashSet<Name> {
+    let mut set = HashSet::new();
+    walk_stmts(&mut Captured(&mut set), stmts);
+    set
+}
+
+struct Vars {
+    vars: Vec<Name>,
+    block_funcs: Vec<Name>,
+}
+
+impl Visitor for Vars {
+    fn func(&mut self, _f: &Rc<Function>) {}
+    fn var_name(&mut self, name: &Name) {
+        if !self.vars.contains(name) {
+            self.vars.push(name.clone());
+        }
+    }
+    fn block_func(&mut self, name: &Name) {
+        if !self.block_funcs.contains(name) {
+            self.block_funcs.push(name.clone());
+        }
+    }
+}
+
+/// The names that a function body declares with `var`, and the names of function declarations in blocks. Function declarations at the top level of the function body do not count in the second set.
+pub fn var_names(body: &[Stmt]) -> (Vec<Name>, Vec<Name>) {
+    let mut v = Vars { vars: Vec::new(), block_funcs: Vec::new() };
+    for s in body {
+        if matches!(s, Stmt::Function(_)) {
+            continue;
+        }
+        walk_stmt(&mut v, s);
+    }
+    (v.vars, v.block_funcs)
+}

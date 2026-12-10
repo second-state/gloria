@@ -1,0 +1,24 @@
+# Terms
+
+Use one name for one concept. Read this page before you write documents or code.
+
+| Name | Definition | Do not use |
+|---|---|---|
+| Gloria | This browser engine. The crate name is `gloria`. | |
+| engine | The JavaScript engine. The crate name is `gloria-js`. | virtual machine, VM (type names in code are an exception) |
+| value | One JavaScript value. It has 64 bits. It is a number or a tagged reference. | |
+| heap | The memory that the engine manages. Objects and strings are in the heap. | |
+| GC | The collection of the heap. There is only one GC. | garbage collector |
+| shape | The list of the properties of an object and the slot of each property. Objects with the same structure share one shape. | hidden class, map |
+| inline cache | A bytecode instruction records the shape and the slot that it saw last. The next time, it reads the slot directly. | IC (names in code are an exception) |
+| bytecode | The instructions that the compiler makes. The interpreter runs them. Later, the baseline JIT compiles them to machine code. | |
+| register | One cell that holds a value during one call of a function. | |
+| host | The program that uses the engine. The browser is a host. The test runner is a host. | embedder |
+| host object | An object that the host puts into the heap, for example a node of the DOM tree. The GC can scan it. | |
+| host interface | A trait that Gloria defines and the host implements: text, paint, network, clock. | |
+| reference backend | An implementation of the host interfaces that comes with Gloria. It paints a page to an image on a development machine. | |
+| baseline JIT | A compiler that changes each bytecode instruction to machine code. It does not speculate on types. | |
+| Test262 | The official test suite of ECMAScript. | |
+| test runner | `crates/test262`. It runs Test262 and makes a report. | |
+| report | The result file that the test runner saves. | |
+| not implemented | A feature for which the engine returns `Unsupported`. The test runner counts it as a failure. | |
