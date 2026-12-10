@@ -264,6 +264,14 @@ fn is_simple(e: &Expr) -> bool {
     matches!(e, Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::Ident(_) | Expr::This)
 }
 
+/// The value of a number literal that is an int.
+fn int_literal(e: &Expr) -> Option<i32> {
+    match e {
+        Expr::Num(n) if (*n as i32) as f64 == *n && (*n != 0.0 || n.is_sign_positive()) => Some(*n as i32),
+        _ => None,
+    }
+}
+
 /// This expression writes the destination register only in the last instruction.
 fn writes_dst_last(e: &Expr) -> bool {
     matches!(
@@ -398,6 +406,8 @@ impl<'h> Compiler<'h> {
             Instr::Jmp { target }
             | Instr::JmpTrue { target, .. }
             | Instr::JmpFalse { target, .. }
+            | Instr::CmpJmpFalse { target, .. }
+            | Instr::CmpJmpFalseI { target, .. }
             | Instr::JmpNullish { target, .. }
             | Instr::JmpNotUndef { target, .. }
             | Instr::JmpResumeNext { target, .. }
@@ -1550,7 +1560,18 @@ impl<'h> Compiler<'h> {
             self.emit(Instr::ReturnDerived { src, this_reg: t });
             self.release(m);
         } else {
-            self.emit(Instr::Return { src });
+            // `return x`: return the register of the variable, if no jump has the return as its target.
+            let fs = self.fs();
+            let n = fs.code.len();
+            match fs.code.last() {
+                Some(Instr::Move { dst, src: from }) if *dst == src && fs.label < n => {
+                    let from = *from;
+                    fs.code[n - 1] = Instr::Return { src: from };
+                }
+                _ => {
+                    fs.code.push(Instr::Return { src });
+                }
+            }
         }
         Ok(())
     }
@@ -1938,8 +1959,7 @@ impl<'h> Compiler<'h> {
                 self.init_lexical(c.name.as_ref().unwrap(), t)?;
             }
             Stmt::If { test, cons, alt } => {
-                let t = self.expr_any(test)?;
-                let j = self.emit(Instr::JmpFalse { cond: t, target: 0 });
+                let j = self.jump_if_false(test)?;
                 self.if_branch(cons)?;
                 if let Some(a) = alt {
                     let j2 = self.jmp();
@@ -1953,8 +1973,7 @@ impl<'h> Compiler<'h> {
             Stmt::While { test, body } => {
                 let top = self.here();
                 let m = self.mark();
-                let t = self.expr_any(test)?;
-                let j = self.emit(Instr::JmpFalse { cond: t, target: 0 });
+                let j = self.jump_if_false(test)?;
                 self.release(m);
                 self.push_loop(labels, None);
                 self.stmt(body)?;
@@ -2002,8 +2021,7 @@ impl<'h> Compiler<'h> {
                 let mut exit = None;
                 if let Some(t) = test {
                     let m = self.mark();
-                    let r = self.expr_any(t)?;
-                    exit = Some(self.emit(Instr::JmpFalse { cond: r, target: 0 }));
+                    exit = Some(self.jump_if_false(t)?);
                     self.release(m);
                 }
                 self.push_loop(labels, None);
@@ -2674,6 +2692,22 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// Evaluate a test and emit the jump for a false result. Return the position of the jump.
+    fn jump_if_false(&mut self, test: &Expr) -> R<usize> {
+        use BinaryOp::*;
+        if let Expr::Binary { op: op @ (Lt | Le | Gt | Ge | Eq | Ne | StrictEq | StrictNe), left, right } = test {
+            if let Some(imm) = int_literal(right).and_then(|i| i16::try_from(i).ok()) {
+                let a = self.expr_any(left)?;
+                return Ok(self.emit(Instr::CmpJmpFalseI { op: *op, a, imm, target: 0 }));
+            }
+            let a = if is_simple(right) { self.expr_any(left)? } else { self.expr_tmp(left)? };
+            let b = self.expr_any(right)?;
+            return Ok(self.emit(Instr::CmpJmpFalse { op: *op, a, b, target: 0 }));
+        }
+        let t = self.expr_any(test)?;
+        Ok(self.emit(Instr::JmpFalse { cond: t, target: 0 }))
+    }
+
     /// Evaluate into a new temporary register.
     fn expr_tmp(&mut self, e: &Expr) -> R<Reg> {
         let t = self.alloc()?;
@@ -2907,6 +2941,11 @@ impl<'h> Compiler<'h> {
                 self.emit(Instr::Move { dst, src: if *prefix { new } else { old } });
             }
             Expr::Binary { op, left, right } => {
+                if let Some(imm) = int_literal(right) {
+                    let a = self.expr_any(left)?;
+                    self.emit(Instr::BinI { op: *op, dst, a, imm });
+                    return Ok(());
+                }
                 let a = if is_simple(right) { self.expr_any(left)? } else { self.expr_tmp(left)? };
                 let b = self.expr_any(right)?;
                 self.emit(Instr::Bin { op: *op, dst, a, b });
@@ -2919,8 +2958,7 @@ impl<'h> Compiler<'h> {
             }
             Expr::Assign { op, target, value } => self.assign(op, target, value, dst)?,
             Expr::Cond { test, cons, alt } => {
-                let t = self.expr_any(test)?;
-                let j = self.emit(Instr::JmpFalse { cond: t, target: 0 });
+                let j = self.jump_if_false(test)?;
                 self.expr(cons, dst)?;
                 let j2 = self.jmp();
                 self.patch_here(j);
@@ -3357,8 +3395,12 @@ impl<'h> Compiler<'h> {
                             self.emit(Instr::Move { dst: a, src: reg });
                             a
                         };
-                        let b = self.expr_any(value)?;
-                        self.emit(Instr::Bin { op: *bop, dst: reg, a, b });
+                        if let Some(imm) = int_literal(value) {
+                            self.emit(Instr::BinI { op: *bop, dst: reg, a, imm });
+                        } else {
+                            let b = self.expr_any(value)?;
+                            self.emit(Instr::Bin { op: *bop, dst: reg, a, b });
+                        }
                         if reg != dst {
                             self.emit(Instr::Move { dst, src: reg });
                         }
@@ -3369,8 +3411,12 @@ impl<'h> Compiler<'h> {
                 let a = self.alloc()?;
                 self.ref_key_once(&r);
                 self.ref_get(&r, a)?;
-                let b = self.expr_tmp(value)?;
-                self.emit(Instr::Bin { op: *bop, dst: a, a, b });
+                if let Some(imm) = int_literal(value) {
+                    self.emit(Instr::BinI { op: *bop, dst: a, a, imm });
+                } else {
+                    let b = self.expr_tmp(value)?;
+                    self.emit(Instr::Bin { op: *bop, dst: a, a, b });
+                }
                 self.ref_set(&r, a)?;
                 self.emit(Instr::Move { dst, src: a });
             }

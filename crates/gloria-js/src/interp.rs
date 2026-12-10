@@ -1143,12 +1143,8 @@ impl Vm {
                                     break;
                                 }
                             }
-                            Instr::Bin { op, dst, a, b } => match crate::ops::num_binary(op, r!(a), r!(b)) {
+                            Instr::Bin { op, dst, a, b } => match crate::ops::simple_binary(op, r!(a), r!(b)) {
                                 Some(v) => r!(dst) = v,
-                                // One string is equal to itself.
-                                None if r!(a) == r!(b) && r!(a).is_string() && matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe) => {
-                                    r!(dst) = Value::bool(op == BinaryOp::StrictEq)
-                                }
                                 None => break,
                             },
                             Instr::Inc { dst, src } => match r!(src).as_num() {
@@ -1215,6 +1211,30 @@ impl Vm {
                                 }
                                 Some(true) => {}
                                 _ => break,
+                            },
+                            Instr::BinI { op, dst, a, imm } => match crate::ops::simple_binary(op, r!(a), Value::int(imm)) {
+                                Some(v) => r!(dst) = v,
+                                None => break,
+                            },
+                            Instr::CmpJmpFalseI { op, a, imm, target } => match crate::ops::simple_binary(op, r!(a), Value::int(imm as i32)) {
+                                Some(v) => {
+                                    if v.as_bool() == Some(false) {
+                                        *pending += 1;
+                                        pc = target as usize;
+                                        continue;
+                                    }
+                                }
+                                None => break,
+                            },
+                            Instr::CmpJmpFalse { op, a, b, target } => match crate::ops::simple_binary(op, r!(a), r!(b)) {
+                                Some(v) => {
+                                    if v.as_bool() == Some(false) {
+                                        *pending += 1;
+                                        pc = target as usize;
+                                        continue;
+                                    }
+                                }
+                                None => break,
                             },
                             Instr::JmpNullish { src, target } => {
                                 if r!(src).is_nullish() {
@@ -1635,6 +1655,34 @@ impl Vm {
                             if (target as usize) < pc {
                                 count_steps!();
                             }
+                            pc = target as usize;
+                        }
+                    }
+                    Instr::BinI { op, dst, a, imm } => {
+                        let (x, y) = (reg!(a), Value::int(imm));
+                        reg!(dst) = match crate::ops::num_binary(op, x, y) {
+                            Some(r) => r,
+                            None => tri!(self.binary(op, x, y)),
+                        };
+                    }
+                    Instr::CmpJmpFalseI { op, a, imm, target } => {
+                        let (x, y) = (reg!(a), Value::int(imm as i32));
+                        let r = match crate::ops::num_binary(op, x, y) {
+                            Some(r) => r,
+                            None => tri!(self.binary(op, x, y)),
+                        };
+                        if r.as_bool() == Some(false) {
+                            pc = target as usize;
+                        }
+                    }
+                    Instr::CmpJmpFalse { op, a, b, target } => {
+                        // The jump is always forward. A comparison gives a boolean.
+                        let (x, y) = (reg!(a), reg!(b));
+                        let r = match crate::ops::num_binary(op, x, y) {
+                            Some(r) => r,
+                            None => tri!(self.binary(op, x, y)),
+                        };
+                        if r.as_bool() == Some(false) {
                             pc = target as usize;
                         }
                     }

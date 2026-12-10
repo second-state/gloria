@@ -1259,6 +1259,23 @@ pub(crate) fn num_binary(op: BinaryOp, a: Value, b: Value) -> Option<Value> {
     })
 }
 
+/// A binary operator that needs no heap: two numbers, or `===` and `!==` of two values that are the same value
+/// or that have different types. `None` for all other operands.
+#[inline(always)]
+pub(crate) fn simple_binary(op: BinaryOp, a: Value, b: Value) -> Option<Value> {
+    if let Some(v) = num_binary(op, a, b) {
+        return Some(v);
+    }
+    if !matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe) || a.is_number() || b.is_number() {
+        return None;
+    }
+    // Two strings and two BigInts with different ids can have the same content.
+    if a != b && ((a.is_string() && b.is_string()) || (a.as_big().is_some() && b.as_big().is_some())) {
+        return None;
+    }
+    Some(Value::bool((a == b) == (op == BinaryOp::StrictEq)))
+}
+
 pub fn js_rem(x: f64, y: f64) -> f64 {
     if y.is_infinite() && x.is_finite() {
         return x;

@@ -125,6 +125,12 @@ pub enum Instr {
     Jmp { target: u32 },
     JmpTrue { cond: Reg, target: u32 },
     JmpFalse { cond: Reg, target: u32 },
+    /// Jump if the comparison `a op b` is false. The compiler makes it for the test of `if`, of a loop, and of `?:`.
+    CmpJmpFalse { op: BinaryOp, a: Reg, b: Reg, target: u32 },
+    /// `CmpJmpFalse` where the right operand is the int `imm`.
+    CmpJmpFalseI { op: BinaryOp, a: Reg, imm: i16, target: u32 },
+    /// `Bin` where the right operand is the int `imm`.
+    BinI { op: BinaryOp, dst: Reg, a: Reg, imm: i32 },
     JmpNullish { src: Reg, target: u32 },
     JmpNotUndef { src: Reg, target: u32 },
 
