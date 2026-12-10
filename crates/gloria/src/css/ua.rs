@@ -5,7 +5,7 @@ html, body, address, blockquote, center, dialog, div, figure, figcaption, footer
 main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt,
 menu, ol, ul, fieldset, details, summary, optgroup, option { display: block; }
 
-area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
+area, base, basefont, datalist, head, link, meta, noembed, noframes, noscript, param, rp, script, style, template, title,
 [hidden], dialog:not([open]), input[type=hidden i] { display: none; }
 
 body { margin: 8px; }

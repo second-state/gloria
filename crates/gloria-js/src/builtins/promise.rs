@@ -119,11 +119,26 @@ pub(crate) fn settle(vm: &mut Vm, p: ObjId, state: u8, value: Value) {
     }
     d.state = state;
     d.result = value;
+    let unhandled = state == 2 && !d.handled;
     let fulfill = std::mem::take(&mut d.fulfill);
     let reject = std::mem::take(&mut d.reject);
+    if unhandled && vm.track_rejections {
+        vm.rejections.push(p);
+    }
     for reaction in if state == 1 { fulfill } else { reject } {
         vm.jobs.push_back(Job::Reaction { reaction, arg: value });
     }
+}
+
+/// The promises that were rejected since the last call and that have no handler now, with their reasons.
+pub(crate) fn take_unhandled(vm: &mut Vm) -> Vec<(Value, Value)> {
+    let list = std::mem::take(&mut vm.rejections);
+    list.into_iter()
+        .filter_map(|p| {
+            let d = pdata(vm, p);
+            (!d.handled).then(|| (Value::obj(p), d.result))
+        })
+        .collect()
 }
 
 /// The body of a resolve function, after the "already resolved" check.

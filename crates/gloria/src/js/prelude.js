@@ -68,14 +68,23 @@
     if (!reporting) {
       reporting = true;
       try {
-        handled = !dispatch.call(win, new ErrorEvent('error', { message, error, cancelable: true }));
+        handled = !dispatch.call(win, new ErrorEvent('error', { message, error, filename: scriptUrl(), cancelable: true }));
       } catch {
         // An error in the report does not make a second report.
       } finally {
         reporting = false;
       }
     }
-    if (!handled) $.log('error', message);
+    if (!handled) $.scriptError(message, scriptUrl());
+  };
+  // The URL of the script that runs now: the classic script of the parser, or the document.
+  const scriptUrl = () => {
+    try {
+      const script = win.document.currentScript;
+      return (script && script.src) || $.documentURL();
+    } catch {
+      return '';
+    }
   };
   hooks.reportError = report;
   expose('reportError', (error) => report(error));
@@ -688,6 +697,7 @@
   });
 
   // Form controls.
+  hooks.patternMismatch = (form) => [...form.elements].find((el) => el.localName === 'input' && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
   const labels = (el) => [...doc.querySelectorAll('label')].filter((l) => l.control === el);
   // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
@@ -860,12 +870,32 @@
     },
   });
   Object.defineProperty(P('HTMLFormElement'), Symbol.iterator, { value() { return items(this.elements); }, writable: true, configurable: true });
+  const imageSrc = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'src');
   mix(P('HTMLImageElement'), {
     get width() { const n = parseInt($.attr(this, 'width') ?? '', 10); return Number.isNaN(n) ? Math.round($.rect(this)[2]) : n; },
     set width(v) { $.setAttr(this, 'width', String(Math.trunc(Number(v)) || 0)); },
     get height() { const n = parseInt($.attr(this, 'height') ?? '', 10); return Number.isNaN(n) ? Math.round($.rect(this)[3]) : n; },
     set height(v) { $.setAttr(this, 'height', String(Math.trunc(Number(v)) || 0)); },
-    get complete() { $.attr(this, 'id'); return true; },
+    get complete() { return $.image('info', this)[0]; },
+    get naturalWidth() { return $.image('info', this)[1]; },
+    get naturalHeight() { return $.image('info', this)[2]; },
+    // A script that sets `src` starts the load, also for an image that is not in the document (`new Image()`).
+    get src() { return imageSrc.get.call(this); },
+    set src(v) { imageSrc.set.call(this, v); $.image('load', this); },
+    decode() {
+      return new Promise((resolve, reject) => {
+        const check = () => {
+          const [complete, width] = $.image('info', this);
+          if (!complete) return false;
+          if (width > 0) resolve(); else reject(new DOMException('The image cannot be decoded', 'EncodingError'));
+          return true;
+        };
+        if (check()) return;
+        const done = () => { this.removeEventListener('load', done); this.removeEventListener('error', done); check(); };
+        this.addEventListener('load', done);
+        this.addEventListener('error', done);
+      });
+    },
     get currentSrc() { return this.src; },
   });
   mix(P('HTMLScriptElement'), {
@@ -1342,6 +1372,6 @@
   expose('name', '');
 
   // The values that the other parts of the bindings use (`net.js`).
-  hooks.shared = { secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
+  hooks.shared = { describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
   return hooks;
 })

@@ -291,6 +291,8 @@ pub(crate) struct Load {
     pub(crate) fetch_url: String,
     /// The number of redirects that the page followed for this resource.
     pub(crate) redirects: u32,
+    /// The status of the response.
+    pub(crate) status: u16,
 }
 
 /// The state of the image of one URL.
@@ -326,6 +328,12 @@ pub(crate) enum Action {
     Reload,
     /// `history.go(delta)`.
     Traverse(i32),
+    /// `history.pushState` and `history.replaceState`. `state` is JSON text.
+    PushState { url: String, state: Option<String>, replace: bool },
+    /// `window.open(url)`.
+    Open(String),
+    /// `window.close()`.
+    Close,
     /// `reportValidity()` of a control that is not valid: the page shows the message.
     ReportValidity(NodeId, String),
 }
@@ -433,6 +441,28 @@ pub(crate) struct Core {
     /// `navigator.onLine`.
     pub(crate) online: bool,
     pub(crate) seed: u64,
+    /// `document.referrer`.
+    pub(crate) referrer: String,
+    /// The state of the history entry of the document (JSON text): `history.state` of a document that comes back.
+    pub(crate) nav_state: Option<String>,
+    /// False while the host does not show the page (`Page::set_visible`).
+    pub(crate) visible: bool,
+    /// The items of `localStorage` and of `sessionStorage`.
+    pub(crate) storage: crate::storage::WebStorage,
+    pub(crate) session_storage: crate::storage::WebStorage,
+    /// The images that a script asked for with `img.src = url`, and their URLs. The element gets the event.
+    pub(crate) image_waiters: Vec<(NodeId, String)>,
+    /// The `load` (true) and `error` events that elements get at the next `pump`.
+    pub(crate) resource_events: Vec<(NodeId, bool)>,
+    /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
+    sheet_done: Vec<(usize, bool)>,
+    image_done: Vec<(String, bool)>,
+    /// The errors of scripts of this task that no code handled: the message and the URL.
+    pub(crate) script_errors: Vec<(String, String)>,
+    /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
+    pub(crate) observing: bool,
+    /// The origin whose `localStorage` a script changed in this task.
+    pub(crate) storage_changed: Option<String>,
 }
 
 struct PageResources<'a> {
@@ -477,7 +507,7 @@ impl Core {
     fn request(&mut self, url: &str, what: Pending) {
         let id = self.new_request_id();
         self.outbox.push((id, url.to_string(), what.kind()));
-        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0 });
+        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0 });
     }
 
     fn cancel_loads(&mut self) {
@@ -554,6 +584,11 @@ impl Core {
     fn finish(&mut self, load: Load, ok: bool) {
         match load.what {
             Pending::Sheet { slot, media, depth } => {
+                // A response with an error status has no style sheet.
+                let ok = ok && !(400..600).contains(&load.status);
+                if depth == 0 {
+                    self.sheet_done.push((slot, ok));
+                }
                 if ok {
                     let css = String::from_utf8_lossy(&load.data).into_owned();
                     self.install_sheet(slot, &css, &load.url, media, depth);
@@ -563,8 +598,10 @@ impl Core {
                 if ok {
                     self.install_image(&load.url, &load.data);
                 } else {
-                    self.image_urls.insert(load.url, ImageState::Failed);
+                    self.image_urls.insert(load.url.clone(), ImageState::Failed);
                 }
+                let ready = matches!(self.image_urls.get(&load.url), Some(ImageState::Ready(_)));
+                self.image_done.push((load.url, ready));
             }
             Pending::Document | Pending::Script(_) => {}
         }
@@ -579,17 +616,52 @@ impl Core {
         }
     }
 
+    /// Reads the base URL of the document. The parser calls it before it resolves the URL of a script, because a
+    /// `base` element before the script changes that URL.
+    pub(crate) fn refresh_base(&mut self, dom: &Dom) {
+        // Without a `base` element the base URL is the URL of the document.
+        self.base_url = self.url.clone();
+        // The first `base` element with an `href` gives the base URL.
+        let nodes = dom.descendants(dom.document());
+        if let Some(href) = nodes.iter().find(|n| dom.is_html(**n, "base") && dom.has_attr(**n, "href")).and_then(|n| dom.attr(*n, "href")) {
+            self.base_url = resolve(&self.url, href);
+        }
+    }
+
+    /// `$.image('load', el)`: a script set the `src` of an image. The image loads also when it is not in the tree
+    /// (`new Image()`), and the element gets a `load` or an `error` event.
+    pub(crate) fn script_image(&mut self, node: NodeId, src: &str) {
+        self.image_waiters.retain(|(n, _)| *n != node);
+        if src.is_empty() {
+            return;
+        }
+        let target = resolve(&self.base_url, src);
+        self.load_image(&target);
+        match self.image_urls.get(&target) {
+            Some(ImageState::Ready(_)) => self.resource_events.push((node, true)),
+            Some(ImageState::Failed) => self.resource_events.push((node, false)),
+            _ => self.image_waiters.push((node, target)),
+        }
+    }
+
+    /// `$.image('info', el)`: `complete`, `naturalWidth`, and `naturalHeight` of an image with this `src`.
+    pub(crate) fn image_facts(&self, src: &str) -> (bool, u32, u32) {
+        if src.is_empty() {
+            return (true, 0, 0);
+        }
+        match self.image_urls.get(&resolve(&self.base_url, src)) {
+            Some(ImageState::Ready(info)) => (true, info.width, info.height),
+            Some(ImageState::Failed) => (true, 0, 0),
+            _ => (false, 0, 0),
+        }
+    }
+
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
     /// the style sheets, and the images. The page calls it after each change of the tree.
     fn collect(&mut self, dom: &Dom) {
         let nodes: Vec<NodeId> = dom.descendants(dom.document());
         self.quirks = dom.quirks_mode() == QuirksMode::Quirks;
-        // Without a `base` element the base URL is the URL of the document.
-        self.base_url = self.url.clone();
-        // The first `base` element with an `href` gives the base URL.
-        if let Some(href) = nodes.iter().find(|n| dom.is_html(**n, "base") && dom.has_attr(**n, "href")).and_then(|n| dom.attr(*n, "href")) {
-            self.base_url = resolve(&self.url, href);
-        }
+        self.refresh_base(dom);
         self.title.clear();
         let old = std::mem::take(&mut self.doc_sheets);
         self.top_slots.clear();
@@ -802,6 +874,13 @@ impl DerefMut for Doc {
 /// A value that the page holds, and that it lends to the VM while a script runs.
 pub(crate) struct Lent<T>(Option<Box<T>>);
 
+impl<T> Lent<T> {
+    /// False while a task has the state.
+    pub(crate) fn is_here(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 impl<T> Deref for Lent<T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -857,6 +936,8 @@ pub struct Page {
     /// The engine with the document.
     pub(crate) dom: Doc,
     pub(crate) c: Lent<Core>,
+    /// The version of the tree at the last search for `iframe` elements that did not get their `load` event.
+    frames_version: Option<u64>,
     /// The function that runs a closure of Rust as a native function (see `task`).
     trampoline: Handle,
     engine_setup: Option<EngineSetup>,
@@ -929,6 +1010,18 @@ impl Page {
             blobs: HashMap::new(),
             online: true,
             seed: 0,
+            referrer: String::new(),
+            nav_state: None,
+            visible: true,
+            storage: crate::storage::WebStorage::new(),
+            session_storage: crate::storage::WebStorage::new(),
+            storage_changed: None,
+            script_errors: Vec::new(),
+            observing: false,
+            image_waiters: Vec::new(),
+            resource_events: Vec::new(),
+            sheet_done: Vec::new(),
+            image_done: Vec::new(),
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
@@ -936,6 +1029,7 @@ impl Page {
         Page {
             dom: Doc(Some(engine)),
             c: Lent(Some(Box::new(core))),
+            frames_version: None,
             trampoline,
             engine_setup,
             step_budget,
@@ -983,6 +1077,8 @@ impl Page {
         let mut held: Vec<NodeId> = self.scripts.iter().filter(|s| !matches!(s.state, ScriptState::Done)).map(|s| s.node).collect();
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
+        held.extend(self.c.image_waiters.iter().map(|(n, _)| *n));
+        held.extend(self.c.resource_events.iter().map(|(n, _)| *n));
         for action in &self.c.actions {
             match action {
                 Action::Activate(n) | Action::ReportValidity(n, _) => held.push(*n),
@@ -990,7 +1086,7 @@ impl Page {
                     held.push(*form);
                     held.extend(*submitter);
                 }
-                Action::Navigate { .. } | Action::Reload | Action::Traverse(_) => {}
+                Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::PushState { .. } | Action::Open(_) | Action::Close => {}
             }
         }
         held.extend(self.c.dynamic_scripts.iter().copied());
@@ -1019,6 +1115,17 @@ impl Page {
             let v = f(vm)?;
             *slot.borrow_mut() = Some(v);
             gloria_js::builtins::promise::run_jobs(vm)?;
+            // A promise that is rejected and has no handler after the jobs: the page reports it.
+            for _ in 0..8 {
+                let unhandled = vm.take_unhandled_rejections();
+                if unhandled.is_empty() {
+                    break;
+                }
+                for (promise, reason) in unhandled {
+                    js::hook(vm, "unhandledRejection", &[promise, reason])?;
+                }
+                gloria_js::builtins::promise::run_jobs(vm)?;
+            }
             Ok(Value::UNDEFINED)
         }));
         self.busy += 1;
@@ -1057,8 +1164,17 @@ impl Page {
                 self.start_script(node, false);
             }
         }
+        for (message, url) in std::mem::take(&mut self.c.script_errors) {
+            self.events.push(PageEvent::ScriptError { message, url, line: None });
+        }
+        if let Some(origin) = self.c.storage_changed.take() {
+            self.events.push(PageEvent::StorageChanged { origin });
+        }
         while let Some(action) = self.c.actions.pop_front() {
             match action {
+                Action::PushState { url, state, replace } => self.push_state(url, state, replace),
+                Action::Open(url) => self.events.push(PageEvent::OpenUrlRequest { url }),
+                Action::Close => self.events.push(PageEvent::CloseRequest),
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
                 Action::Activate(n) => self.activate(n),
@@ -1066,7 +1182,7 @@ impl Page {
                 Action::Submit { form, submitter, request: false } => self.submit_now(form, submitter),
                 Action::Navigate { url, replace } => {
                     let url = resolve(&self.c.base_url, &url);
-                    self.navigate_with(NavRequest::get(&url), if replace { NavKind::Reload } else { NavKind::New });
+                    self.navigate_with(NavRequest::get(&url), if replace { NavKind::Replace } else { NavKind::New });
                 }
                 Action::Reload => self.reload(),
                 Action::Traverse(delta) => self.traverse_by(delta),
@@ -1239,6 +1355,7 @@ impl Page {
     /// Replaces the document of the page. `crate::navigate` calls this function and then changes the session history.
     /// The old document goes away with its engine: its timers, its listeners, and its global object.
     pub(crate) fn install_document(&mut self, html: &str, base_url: &str) {
+        self.frames_version = None;
         let core = &mut *self.c;
         core.cancel_loads();
         core.cancel_fetches();
@@ -1260,6 +1377,11 @@ impl Page {
         core.written.clear();
         core.actions.clear();
         core.dynamic_scripts.clear();
+        core.observing = false;
+        core.image_waiters.clear();
+        core.resource_events.clear();
+        core.sheet_done.clear();
+        core.image_done.clear();
         core.time_origin = core.hosts.clock.now();
         self.scripts.clear();
         self.deferred.clear();
@@ -1303,6 +1425,10 @@ impl Page {
             return None;
         }
         let module = self.script_kind(node)?;
+        // A script in the content of a `template` element is not in the document: it does not run.
+        if parser && !self.dom.is_connected(node) {
+            return None;
+        }
         js::node::set_slot(&mut self.dom, node.value(), js::node::SLOT_STARTED, Value::TRUE);
         let dom: &Dom = &self.dom;
         let src = dom.attr(node, "src").map(str::to_string);
@@ -1323,6 +1449,7 @@ impl Page {
                 self.scripts.push(Script { node, module, mode, url, state: ScriptState::Ready(text) });
             }
             Some(src) => {
+                self.c.refresh_base(&self.dom);
                 let url = resolve(&self.c.base_url, &src);
                 let state = match data_url(&url) {
                     Some(bytes) => ScriptState::Ready(String::from_utf8_lossy(&bytes).into_owned()),
@@ -1454,6 +1581,8 @@ impl Page {
                     // The style can name more resources (a background image): compute it before the test.
                     self.c.update_layout(&mut self.dom);
                     self.flush_requests();
+                    // The elements get their `load` events before the window gets its event.
+                    self.resource_events();
                     if !self.c.loads.is_empty() {
                         return;
                     }
@@ -1497,6 +1626,7 @@ impl Page {
             match event {
                 NetworkEvent::Response { status, url, .. } => {
                     if let Some(load) = self.c.loads.get_mut(&id) {
+                        load.status = status;
                         // The URL after redirects is the base of the resource. Images keep the URL that the page asked for.
                         if !matches!(load.what, Pending::Image) && !url.is_empty() {
                             load.url = url;
@@ -1527,6 +1657,7 @@ impl Page {
             }
             self.flush_requests();
         }
+        self.resource_events();
         self.advance();
         self.run_timers();
         // The animation frame callbacks run before style and layout.
@@ -1544,13 +1675,72 @@ impl Page {
         // These steps need the layout. They can move the focus and scroll the page: then the stages run again.
         self.input_after_update();
         // A load can end in the update (an image of a `data:` URL): the `load` event can be due now.
+        self.resource_events();
         self.advance();
         self.nav_after_update();
         needs_paint |= self.update();
+        // The observers of the layout. A callback can change the document: then the stages run again.
+        for _ in 0..4 {
+            if !self.c.observing {
+                break;
+            }
+            let called = self.task(|vm| {
+                let out = js::hook(vm, "observe", &[])?;
+                Ok(vm.to_boolean(out))
+            });
+            if called != Some(true) {
+                break;
+            }
+            needs_paint |= self.update();
+        }
         let text_input_changed = self.update_text_input();
         let script_timer = if self.c.frame_requested { Some(self.c.clock_now()) } else { self.c.timers.iter().map(|t| t.due).reduce(f64::min) };
         let next_timer = [self.input_next_timer(), self.nav_next_timer(), script_timer].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
+    }
+
+    /// Dispatches `load` and `error` at the `link` and `img` elements whose resource is complete.
+    fn resource_events(&mut self) {
+        let core = &mut *self.c;
+        let mut events = std::mem::take(&mut core.resource_events);
+        for (slot, ok) in std::mem::take(&mut core.sheet_done) {
+            if let Some(sheet) = core.doc_sheets.iter().find(|s| s.slot == slot) {
+                events.push((sheet.node, ok));
+            }
+        }
+        let done = std::mem::take(&mut core.image_done);
+        if !done.is_empty() {
+            // The elements of scripts first, then the images of the document with the same URL.
+            let waiters = std::mem::take(&mut core.image_waiters);
+            let (ready, waiting): (Vec<_>, Vec<_>) = waiters.into_iter().partition(|(_, url)| done.iter().any(|(u, _)| u == url));
+            core.image_waiters = waiting;
+            let dom: &Dom = &self.dom;
+            for (url, ok) in &done {
+                let mut nodes: Vec<NodeId> = ready.iter().filter(|(_, u)| u == url).map(|(n, _)| *n).collect();
+                for n in dom.descendants(dom.document()) {
+                    let same = dom.is_html(n, "img") && dom.attr(n, "src").is_some_and(|src| !src.is_empty() && resolve(&core.base_url, src) == *url);
+                    if same && !nodes.contains(&n) {
+                        nodes.push(n);
+                    }
+                }
+                events.extend(nodes.into_iter().map(|n| (n, *ok)));
+            }
+        }
+        // An `iframe` has no document (it is an empty box), but a script that waits for its `load` event must go on.
+        if self.frames_version != Some(self.dom.version()) {
+            self.frames_version = Some(self.dom.version());
+            let dom: &Dom = &self.dom;
+            let frames: Vec<NodeId> = dom.descendants(dom.document()).into_iter().filter(|n| dom.is_html(*n, "iframe")).collect();
+            for n in frames {
+                if js::node::slot(&self.dom, n.value(), js::node::SLOT_STARTED) != Value::TRUE {
+                    js::node::set_slot(&mut self.dom, n.value(), js::node::SLOT_STARTED, Value::TRUE);
+                    events.push((n, true));
+                }
+            }
+        }
+        for (node, ok) in events {
+            self.dispatch_event(node, DomEvent::new(if ok { "load" } else { "error" }, false, false));
+        }
     }
 
     /// Runs the timers that are due at the start of the call, in the order of their times.
@@ -1588,6 +1778,26 @@ impl Page {
     /// True if a request is not complete: a request of the document, or a request of a script.
     pub fn is_loading(&self) -> bool {
         !self.c.loads.is_empty() || !self.c.fetches.is_empty()
+    }
+
+    /// Tells the page if the host shows it. A change dispatches `visibilitychange` at the document.
+    /// The value is `document.visibilityState` and `document.hidden`. The page starts visible.
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.c.visible != visible {
+            self.c.visible = visible;
+            let document = self.dom.document();
+            self.dispatch_event(document, DomEvent::new("visibilitychange", true, false));
+        }
+    }
+
+    /// The items of `localStorage` of all origins. The host saves them after `PageEvent::StorageChanged`.
+    pub fn storage(&self) -> &crate::storage::WebStorage {
+        &self.c.storage
+    }
+
+    /// Gives the page the items of `localStorage` that the host saved. Call it before the first navigation.
+    pub fn set_storage(&mut self, storage: crate::storage::WebStorage) {
+        self.c.storage = storage;
     }
 
     /// Tells the page if the device has a network. A change dispatches `online` or `offline` at the window.
@@ -1957,8 +2167,12 @@ impl Page {
     }
 }
 
-/// Reads one file through the Network interface and waits for it. The module loader of the engine is synchronous.
-/// A network that does not answer in its `poll` gives an error.
+/// The longest time in milliseconds that the page waits for the file of a module.
+const MODULE_WAIT_MS: u128 = 10_000;
+
+/// Reads one file through the Network interface and waits for it. The module loader of the engine is synchronous,
+/// so the page calls `Network::poll` in a loop, as it does for a synchronous `XMLHttpRequest`. The events of other
+/// requests stay for the next `pump`.
 fn fetch_now(shared: &SharedNetwork, next: &Cell<u32>, url: &str) -> Result<Vec<u8>, String> {
     if let Some(bytes) = data_url(url) {
         return Ok(bytes);
@@ -1968,7 +2182,13 @@ fn fetch_now(shared: &SharedNetwork, next: &Cell<u32>, url: &str) -> Result<Vec<
     let mut network = shared.network.borrow_mut();
     network.start(id, Request::get(url, ResourceKind::Script));
     let mut data = Vec::new();
-    while let Some((got, event)) = network.poll() {
+    let start = std::time::Instant::now();
+    while start.elapsed().as_millis() < MODULE_WAIT_MS {
+        let Some((got, event)) = network.poll() else {
+            // The host reads its sockets in `poll`, or on another thread.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            continue;
+        };
         if got != id {
             shared.backlog.borrow_mut().push_back((got, event));
             continue;
@@ -1985,7 +2205,7 @@ fn fetch_now(shared: &SharedNetwork, next: &Cell<u32>, url: &str) -> Result<Vec<
         }
     }
     network.cancel(id);
-    Err(format!("the module {url} is not ready: the network did not answer at once"))
+    Err(format!("the module {url} is not ready: the network did not answer in 10 seconds"))
 }
 
 /// Makes the engine of a document: the DOM tree and the bindings.
@@ -1995,9 +2215,15 @@ fn new_engine(core: &Core, setup: &mut Option<EngineSetup>, step_budget: u64) ->
         setup(&mut engine);
     }
     let (network, next) = (core.hosts.network.clone(), core.next_request.clone());
+    // The module map of the document: the page asks for the file of a URL one time.
+    let files: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
     engine.set_module_loader(Box::new(move |specifier, referrer| {
         let url = resolve(referrer, specifier);
+        if let Some(bytes) = files.borrow().get(&url) {
+            return Ok((url, gloria_js::ModuleData::Bytes(bytes.clone())));
+        }
         let bytes = fetch_now(&network, &next, &url)?;
+        files.borrow_mut().insert(url.clone(), bytes.clone());
         Ok((url, gloria_js::ModuleData::Bytes(bytes)))
     }));
     let vm = engine.vm();

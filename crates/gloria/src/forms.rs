@@ -184,6 +184,8 @@ pub enum ValidationProblem {
     TooLong,
     RangeUnderflow,
     RangeOverflow,
+    /// The value does not match the `pattern` attribute. The RegExp of the engine checks it.
+    PatternMismatch,
     /// A script gave the control a message with `setCustomValidity`.
     CustomError,
 }
@@ -369,6 +371,20 @@ impl Page {
         }
     }
 
+    /// The first control of a form whose value does not match its `pattern` attribute.
+    fn first_pattern_mismatch(&mut self, form: NodeId) -> Option<NodeId> {
+        let has_pattern = form_controls(&self.dom, form).into_iter().any(|n| self.dom.has_attr(n, "pattern"));
+        if !has_pattern || !self.c.is_here() {
+            return None;
+        }
+        self.task(move |vm| {
+            let form = crate::js::nv(Some(form));
+            let out = crate::js::hook(vm, "patternMismatch", &[form])?;
+            crate::js::opt_node_arg(vm, out)
+        })
+        .flatten()
+    }
+
     /// Submits a form: validates the controls, constructs the entry list, and navigates the page.
     /// `submitter` is the button that the user activated. If a control is not valid, the page does not navigate:
     /// the control gets the focus and `validation_message` gives the message.
@@ -376,7 +392,16 @@ impl Page {
         let dom = &self.dom;
         let no_validate = dom.has_attr(form, "novalidate") || submitter.is_some_and(|s| dom.has_attr(s, "formnovalidate"));
         if !no_validate {
-            if let Some((node, problem, message)) = first_invalid(dom, form) {
+            let mut invalid = first_invalid(dom, form);
+            // The `pattern` attribute: the bindings check it with the RegExp of the engine.
+            if let Some(node) = self.first_pattern_mismatch(form) {
+                let controls = form_controls(&self.dom, form);
+                let place = |n: NodeId| controls.iter().position(|c| *c == n).unwrap_or(usize::MAX);
+                if invalid.as_ref().is_none_or(|(other, _, _)| place(node) < place(*other)) {
+                    invalid = Some((node, ValidationProblem::PatternMismatch, "Match the requested format.".to_string()));
+                }
+            }
+            if let Some((node, problem, message)) = invalid {
                 // A listener of the `invalid` event can cancel the message of the page. The form does not submit.
                 if self.dispatch_event(node, DomEvent::new("invalid", false, true)) && self.dom.is_connected(node) {
                     self.events.push(PageEvent::ValidationFailed { node, problem, message: message.clone() });

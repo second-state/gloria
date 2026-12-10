@@ -6,9 +6,6 @@ mod common;
 
 use common::{harness, Harness, ORIGIN};
 use gloria::host::{Request, ScriptedResponse};
-use gloria::page::LogLevel;
-
-const OTHER: &str = "http://api.test";
 
 /// Runs the body of an async function in the page. The result is the JSON text of the value that the function
 /// returns, or `ERROR name: message`.
@@ -25,16 +22,12 @@ fn header(request: &Request, name: &str) -> Option<String> {
     request.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
 }
 
-fn errors(h: &mut Harness) -> Vec<String> {
-    h.page.take_log().into_iter().filter(|e| e.level == LogLevel::Error).map(|e| e.text).collect()
-}
-
 fn json(body: &str) -> ScriptedResponse {
     ScriptedResponse::new(200, "application/json", body.as_bytes())
 }
 
 fn page() -> Harness {
-    let mut h = harness("<!doctype html><title>t</title><body></body>");
+    let h = harness("<!doctype html><title>t</title><body></body>");
     h.net.take_requests();
     h
 }

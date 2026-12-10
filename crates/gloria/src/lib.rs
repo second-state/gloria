@@ -16,4 +16,5 @@ pub mod navigate;
 pub mod net;
 pub mod paint;
 pub mod page;
+pub mod storage;
 pub mod style;

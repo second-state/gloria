@@ -41,7 +41,7 @@ fn a_script_reads_and_changes_the_tree() {
             "P x y one T true",
             "x y z B tail 1",
             "http://example.test/dir/page.html loading true",
-            "ERROR Uncaught ReferenceError: undefinedFunction is not defined",
+            "ERROR Uncaught ReferenceError: undefinedFunction is not defined (http://example.test/dir/page.html)",
             "micro",
             "dcl interactive",
             "load complete",

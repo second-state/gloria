@@ -341,7 +341,7 @@ of each request. The host only moves the header lines. Section 8 says how to sav
 
 **Errors.** `Error(text)` is for a request without a response: DNS, connection, TLS, a time limit of the host.
 The text is for a person: the error page of the engine shows it. For a document the page sends
-`PageEvent::LoadFailed` and shows an error page. A sub-resource that fails is not shown.
+`PageEvent::LoadFailed` and shows an error page. A sub-resource that fails is not shown; its element gets an `error` event.
 An HTTP error status (404, 500) is not an `Error`: it is a `Response`.
 The host has the time limits of connections. The page has no time limit of its own.
 
@@ -355,7 +355,7 @@ a response that the other origin did not permit. The host does none of this: it 
 The page follows the redirects of these requests also. `Page::is_loading` is true while such a request is open.
 `data:` and `blob:` URLs do not go to the host.
 
-A synchronous `XMLHttpRequest` blocks the page: the page calls `Network::poll` in a loop until the request ends.
+A synchronous `XMLHttpRequest` and the file of a module script (`<script type=module>`, `import`) block the page: the page calls `Network::poll` in a loop until the request ends.
 For this, `poll` must make progress without a return to the loop of the host (a host that fills a channel from an
 I/O thread does). The loop ends after `NavSettings::sync_request_limit_ms` (default 10000) or after the `timeout`
 of the request; the script then gets an exception. The page keeps the events of other requests for the next `pump`.
@@ -610,12 +610,15 @@ impl Page {
 | `Redirected { from, to }` | A response sent the navigation to another URL. | Nothing, or show the URL. |
 | `NavigationCommitted { url, status }` | The page shows a new document. `status` is the HTTP status; 0 is an error page of the engine. | Drop the cached images. Check the URL (section 7). |
 | `NavigationAborted { url }` | The navigation ended and the page keeps its document: status 204 or 205, `Page::stop`, or content that is not a document. | End the progress. |
-| `UrlChanged { url }` | `Page::url` changed: a new document, or a new fragment in the same document. | Show the URL. |
+| `UrlChanged { url }` | `Page::url` changed: a new document, a new fragment in the same document, or `history.pushState`. | Show the URL. Check the URL (section 7): a page with scripts can change the URL without a load. |
 | `TitleChanged { title }` | `Page::title` changed. | Show the title. |
 | `LoadFinished { url }` | The document, its style sheets, its images, and its scripts are complete. | End the progress. Run the connectivity probe (section 7). |
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
-| `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`). | Open it in another program, or ignore it. |
+| `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
+| `ScriptError { message, url, line }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the script file if a script element runs, or the document. `line` is `None` now. | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
+| `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
+| `StorageChanged { origin }` | A script changed `localStorage` of this origin. | Save `Page::storage()` (section 8). |
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder. The page read it as windows-1252. | Nothing. |
 | `TextInputChanged` | `text_input_state` changed. | Section 4.4. |
 | `ValidationFailed { node, problem, message }` | A form submission stopped: a control is not valid. The page shows `message` near the control. | Nothing. |
@@ -711,6 +714,31 @@ impl CookieJar {
 - One jar belongs to one page. Two pages that must share cookies do not exist yet in the API.
 - `CookieJar::clear` and `remove_session_cookies` are for a "forget" function of the host.
 
+**`localStorage`.** The page keeps the items of `localStorage` and of `sessionStorage` in memory, for each origin.
+The items of `sessionStorage` end with the page. The host saves the items of `localStorage`:
+
+```rust
+impl Page {
+    pub fn storage(&self) -> &WebStorage;          // gloria::storage::WebStorage
+    pub fn set_storage(&mut self, storage: WebStorage);
+}
+impl WebStorage {
+    pub fn areas(&self) -> impl Iterator<Item = (&str, &[(String, String)])>;   // the origin, and its items
+    pub fn set_items(&mut self, origin: &str, items: Vec<(String, String)>);
+}
+```
+
+- After `PageEvent::StorageChanged`, write the areas to a file in a format of the host. The engine has no format.
+- At the start, make a `WebStorage`, call `set_items` for each origin, and call `set_storage` before the first
+  navigation.
+- One origin can hold 5 MiB (`STORAGE_QUOTA`, in UTF-16 code units). A larger item gives the script a
+  `QuotaExceededError`.
+
+**Visibility and the end of a document.** `Page::set_visible(false)` tells the scripts that the host does not show
+the page (`visibilitychange`). Before a navigation the page dispatches `beforeunload`. If a listener cancels it,
+the page asks `Dialogs::confirm` whether to leave; without `Dialogs` the page leaves. A page that the host drops
+gets no `unload` event: call `set_visible(false)` first if the scripts must know.
+
 <!-- minimal_host: cookies -->
 ```rust
     // The host saves this text. `false`: the session cookies are not in the text.
@@ -722,7 +750,8 @@ impl CookieJar {
 
 **The console log.** `Page::take_log() -> Vec<LogEntry>` gives the lines since the last call:
 `LogEntry { level: LogLevel, text: String }` with the levels `Debug`, `Log`, `Info`, `Warn`, `Error`. The log has
-the output of `console`, the errors that no script caught, and the errors of the page (a script that did not
+the output of `console`, the errors that no script caught (each one is also a `PageEvent::ScriptError`, and its
+line in the log ends with the URL of the script), and the errors of the page (a script that did not
 load, a task that used more steps than the budget). Take the log regularly: the page does not limit its length.
 
 **The step budget.** `Page::set_step_budget(steps)` limits the interpreter steps of one task (one script, one

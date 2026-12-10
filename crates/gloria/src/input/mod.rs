@@ -96,6 +96,8 @@ pub(crate) struct Popup {
 
 /// The state of the page for user interaction.
 pub(crate) struct InputState {
+    /// The `inputType` of the next `input` event, if it is not `insertText`.
+    pub input_type: Option<&'static str>,
     pub composition: Option<Composition>,
     /// The time at which the caret started a period in which it shows.
     pub blink_start: f64,
@@ -138,6 +140,7 @@ impl InputState {
             reveal_focus: false,
             drag: None,
             last_down: None,
+            input_type: None,
             column: None,
             popup: None,
             validation: None,

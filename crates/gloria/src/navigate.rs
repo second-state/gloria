@@ -37,12 +37,21 @@ pub enum PageEvent {
     LoadFailed { url: String, error: String },
     /// The response is not a document that the page can show. The host can save it.
     UnsupportedContent { url: String, content_type: String },
-    /// The user activated a link with a scheme that the page does not load (`mailto:`, `tel:`, and others).
+    /// The user activated a link with a scheme that the page does not load (`mailto:`, `tel:`, and others), or
+    /// a script called `window.open(url)`. The page does not open a second view: the host decides.
     OpenUrlRequest { url: String },
     /// The document has an encoding without a decoder. The page decoded it as windows-1252.
     UnsupportedEncoding { url: String, encoding: String },
     /// `Page::text_input_state` changed.
     TextInputChanged,
+    /// A script threw an error, or rejected a promise, and no code of the page handled it. The console log has
+    /// the same message. `url` is the URL of the script if a script element runs, or the URL of the document.
+    /// `line` is `None`: the engine does not record the lines of the source yet.
+    ScriptError { message: String, url: String, line: Option<u32> },
+    /// A script called `window.close()`. The host decides whether it closes the view.
+    CloseRequest,
+    /// A script changed `localStorage` of this origin. The host saves `Page::storage()`.
+    StorageChanged { origin: String },
     /// A form submission stopped because a control is not valid.
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
 }
@@ -90,6 +99,8 @@ pub(crate) enum NavKind {
     New,
     /// The current entry gets a new document.
     Reload,
+    /// A new entry takes the place of the current one (`location.replace`).
+    Replace,
     /// The entry with this index becomes the current one.
     Traverse(usize),
 }
@@ -114,9 +125,17 @@ pub(crate) struct HistoryEntry {
     pub scroll: Point,
     /// The number of the document. Two entries with one number differ only in the fragment.
     pub document: u64,
+    /// The state of `history.pushState` (JSON text).
+    pub state: Option<String>,
+    /// `document.referrer` of the document of the entry.
+    pub referrer: String,
 }
 
 pub(crate) struct NavState {
+    /// `document.referrer` of the document that the page commits next.
+    next_referrer: String,
+    /// True while the page dispatches `beforeunload` or `unload`: a script cannot start a navigation then.
+    unloading: bool,
     pub entries: Vec<HistoryEntry>,
     pub index: usize,
     document: u64,
@@ -136,6 +155,8 @@ pub(crate) struct NavState {
 impl NavState {
     pub fn new() -> NavState {
         NavState {
+            next_referrer: String::new(),
+            unloading: false,
             entries: Vec::new(),
             index: 0,
             document: 0,
@@ -424,14 +445,60 @@ impl Page {
         if entry.document == self.nav.document && self.nav.entries[self.nav.index].document == entry.document {
             // The entry is another fragment of the document that the page shows.
             self.save_scroll();
+            let old_url = self.c.url.clone();
             self.nav.index = index;
             self.set_url(&entry.url);
             self.set_target(fragment_of(&entry.url).map(str::to_string));
             self.nav.scroll_to_target = false;
             self.nav.restore_scroll = Some(entry.scroll);
             self.c.paint_dirty = true;
+            self.c.nav_state = entry.state.clone();
+            self.state_event(&["popstate", entry.state.as_deref().unwrap_or("")]);
+            if fragment_of(&old_url) != fragment_of(&entry.url) {
+                self.state_event(&["hashchange", &old_url, &entry.url]);
+            }
         } else {
             self.navigate_with(NavRequest::get(&entry.url), NavKind::Traverse(index));
+        }
+    }
+
+    /// Calls the function of `state.js` that dispatches an event of the session history or of the life of the
+    /// document at the window. The result is true if a listener of `beforeunload` asked to keep the document.
+    fn state_event(&mut self, args: &[&str]) -> bool {
+        if !self.c.is_here() || self.nav.entries.is_empty() {
+            return false;
+        }
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        self.task(move |vm| {
+            let values: Vec<gloria_js::Value> = args.iter().map(|a| vm.str(a)).collect();
+            let out = crate::js::hook(vm, "stateEvent", &values)?;
+            Ok(vm.to_boolean(out))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `history.pushState` and `history.replaceState`: the native function changed the URL of the document already.
+    pub(crate) fn push_state(&mut self, url: String, state: Option<String>, replace: bool) {
+        if self.nav.entries.is_empty() {
+            return;
+        }
+        self.save_scroll();
+        let document = self.nav.document;
+        let changed = self.nav.entries[self.nav.index].url != url;
+        let referrer = self.c.referrer.clone();
+        if replace {
+            let entry = &mut self.nav.entries[self.nav.index];
+            entry.url = url.clone();
+            entry.state = state.clone();
+        } else {
+            let scroll = self.c.scroll;
+            self.nav.entries.truncate(self.nav.index + 1);
+            self.nav.entries.push(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer });
+            self.nav.index = self.nav.entries.len() - 1;
+        }
+        self.c.nav_state = state;
+        if changed {
+            self.events.push(PageEvent::UrlChanged { url });
         }
     }
 
@@ -504,18 +571,51 @@ impl Page {
             }
         }
         let is_get = request.method.eq_ignore_ascii_case("GET");
-        if kind == NavKind::New && is_get && !self.nav.entries.is_empty() && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.c.url) {
+        if self.nav.unloading {
+            return;
+        }
+        if matches!(kind, NavKind::New | NavKind::Replace) && is_get && !self.nav.entries.is_empty() && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.c.url) {
             self.cancel_navigation();
             self.save_scroll();
             let document = self.nav.document;
-            self.nav.entries.truncate(self.nav.index + 1);
-            self.nav.entries.push(HistoryEntry { url: url.clone(), scroll: Point::default(), document });
-            self.nav.index = self.nav.entries.len() - 1;
+            let old_url = self.c.url.clone();
+            let referrer = self.c.referrer.clone();
+            let entry = HistoryEntry { url: url.clone(), scroll: Point::default(), document, state: None, referrer };
+            // A navigation to the URL of the document makes no new entry.
+            if kind == NavKind::Replace || old_url == url {
+                self.nav.entries[self.nav.index] = entry;
+            } else {
+                self.nav.entries.truncate(self.nav.index + 1);
+                self.nav.entries.push(entry);
+                self.nav.index = self.nav.entries.len() - 1;
+            }
             self.set_url(&url);
             self.set_target(fragment_of(&url).map(str::to_string));
             self.nav.scroll_to_target = true;
             self.nav.restore_scroll = None;
+            self.c.nav_state = None;
+            if old_url != url {
+                self.state_event(&["fragment"]);
+                self.state_event(&["hashchange", &old_url, &url]);
+            }
             return;
+        }
+        // `beforeunload`: a listener can ask to keep the document. The host shows the question (`Dialogs::confirm`).
+        // Without dialogs the page leaves the document.
+        if !self.nav.entries.is_empty() && !matches!(scheme.as_deref(), Some("javascript")) {
+            self.nav.unloading = true;
+            let canceled = self.state_event(&["beforeunload"]);
+            self.nav.unloading = false;
+            if canceled {
+                let leave = match &mut self.c.dialogs {
+                    Some(dialogs) => dialogs.confirm("Leave this page? The page says that it has changes that are not saved."),
+                    None => true,
+                };
+                if !leave {
+                    self.events.push(PageEvent::NavigationAborted { url });
+                    return;
+                }
+            }
         }
         self.cancel_navigation();
         self.events.push(PageEvent::NavigationStarted { url: url.clone() });
@@ -592,7 +692,7 @@ impl Page {
         let body = if has_body { request.body.clone() } else { Vec::new() };
         let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0 });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0 });
         self.nav.pending = Some(pending);
         self.c.hosts.network.start(id, network_request);
     }
@@ -756,6 +856,7 @@ impl Page {
             self.events.push(PageEvent::NavigationAborted { url });
             return;
         }
+        self.nav.next_referrer = Url::parse(&url, None).ok().and_then(|target| referrer_for(&pending.initiator, &target)).unwrap_or_default();
         let mime = http::extract_mime_type(&header_values(&pending.headers, "content-type"));
         let essence = mime.as_ref().map(|m| m.essence()).unwrap_or_default();
         let charset = mime.as_ref().and_then(|m| m.charset()).map(str::to_string);
@@ -828,6 +929,26 @@ impl Page {
         let old_scroll = self.c.scroll;
         let old_title = std::mem::take(&mut self.c.title);
         let old_url = self.c.url.clone();
+        if !self.nav.entries.is_empty() {
+            // The old document goes away.
+            self.nav.unloading = true;
+            self.state_event(&["pagehide"]);
+            self.state_event(&["unload"]);
+            self.nav.unloading = false;
+        }
+        // The history entry of the new document. A script of the document reads its state and its referrer.
+        let next_referrer = std::mem::take(&mut self.nav.next_referrer);
+        let old_entry = match kind {
+            NavKind::Traverse(index) => self.nav.entries.get(index),
+            NavKind::Reload => self.nav.entries.get(self.nav.index),
+            _ => None,
+        };
+        let (state, referrer) = match old_entry {
+            Some(entry) => (entry.state.clone(), entry.referrer.clone()),
+            None => (None, next_referrer),
+        };
+        self.c.nav_state = state.clone();
+        self.c.referrer = referrer.clone();
         self.install_document(html, url);
         self.input.autofocus = true;
         self.nav.document += 1;
@@ -846,11 +967,14 @@ impl Page {
                 entry.url = url.to_string();
                 self.nav.restore_scroll = Some(old_scroll);
             }
+            NavKind::Replace if !self.nav.entries.is_empty() => {
+                self.nav.entries[self.nav.index] = HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer };
+            }
             _ => {
                 if !self.nav.entries.is_empty() {
                     self.nav.entries.truncate(self.nav.index + 1);
                 }
-                self.nav.entries.push(HistoryEntry { url: url.to_string(), scroll: Point::default(), document });
+                self.nav.entries.push(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer });
                 self.nav.index = self.nav.entries.len() - 1;
             }
         }

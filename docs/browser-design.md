@@ -783,6 +783,17 @@ Implemented:
     events only), and the response types `text`, `json`, `arraybuffer`, `blob`.
   - `navigator.sendBeacon`, `onLine`, `language`, `languages`, `cookieEnabled`; `document.cookie`.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
+- Loading (the tests are `tests/dom_loading.rs`): `load` and `error` at a `link` with a style sheet and at an
+  `img`, also for elements that a script inserts; `new Image()`, `img.complete`, `naturalWidth`, `naturalHeight`,
+  `img.decode()`; `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
+  content of a `template` is inert; module scripts with static imports, JSON modules, `import()`, and
+  `import.meta.url`. The page asks for the file of a module one time.
+- The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
+  `localStorage` and `sessionStorage` (for each origin, with a quota of 5 MiB of UTF-16 code units),
+  `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange`, the setters of `location`,
+  `location.replace` with its own navigation kind, `window.open`, `window.close`, `beforeunload`, `pagehide`,
+  `unload`, `pageshow`, `visibilitychange`, `document.referrer`, the `pattern` attribute in the validation of a
+  submission, and the `inputType` of deletions, of a paste, and of a cut.
 
 Not implemented:
 
@@ -793,17 +804,57 @@ Not implemented:
   `document` (the value is `null`); `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
   (`gbk`, `shift_jis`, and the others give a RangeError).
-- `WebSocket`, `localStorage`, `sessionStorage`,
-  `history.pushState`, `postMessage`, workers, Shadow DOM, custom elements, `Range`, `Selection`,
-  `TreeWalker`, `IntersectionObserver`, `ResizeObserver`, `CSSStyleSheet`, canvas, and `contenteditable`.
+- The names in the column "absent on purpose" of the table below, and `contenteditable`.
 - `document.write` adds its text after the current script: the script does not see the new nodes before it ends.
 - A script of a document that the page parses now reads `history.length` without the entry of that document.
-- The `pattern` attribute is checked only by `validity` of a script. The validation of a submission does not read it.
-- The `input` event of a deletion has the input type `insertText`.
-- A `beforeunload` event and an `unload` event do not fire. `hashchange` and `popstate` do not fire.
-- The loader of modules is synchronous. Import maps and `import.meta.url` of an inline module are not set up.
-- The message of an error has no line number.
-- One engine has one document: `iframe` has no document, and `window.open` does nothing.
+- The state of `history.pushState` is kept as JSON text, so that a later document of the entry can read it. A
+  value that JSON cannot hold (a Map, a Date, a cycle) gives a `DataCloneError`.
+- The `storage` event does not fire: a page is one document, and the event is for the other documents of an origin.
+- A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
+- A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
+- The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
+- The loader of modules is synchronous: the page waits in `Network::poll` for the file of a module (at most 10
+  seconds), as it does for a synchronous `XMLHttpRequest`. The request of a module has no cookies and no
+  `Referer`, and the page does not follow its redirects. Import maps are not implemented.
+- An image loads when a script sets `img.src` (also for `new Image()`), or when the element is in the document.
+  `setAttribute('src', ...)` on an image that is not in the document does not start a load. `srcset` is not read.
+- A `link` element with a style sheet in a `data:` URL gets no `load` event.
+- The message of an error has no line number: `PageEvent::ScriptError` has the URL of the script and `line: None`.
+- One engine has one document: `iframe` has no document. It is an empty box that gets a `load` event, so that a
+  script that waits for the frame goes on; `contentWindow` and `contentDocument` are not there, and the page
+  does not ask for the URL of the frame. `window.open` gives the URL to the host
+  (`PageEvent::OpenUrlRequest`) and returns `null`.
+
+### The global object: implemented, or absent on purpose
+
+A name that a page uses is in one of two groups. The first group does its work. The second group is not defined,
+so the feature test of a page (`typeof X === 'undefined'`, `'X' in window`) gives the true answer. A name that is
+present and does nothing is not permitted: a page then takes the wrong branch without a sign.
+`crates/gloria/tests/dom_globals.rs` has the full lists and checks each name.
+
+| Group of names | Implemented | Absent on purpose |
+|---|---|---|
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout) | `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `ShadowRoot`, `attachShadow`, `customElements`, `element.animate` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
+| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `MessageChannel`, `navigator.serviceWorker` |
+| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `name`, `status`, `performance.now`, `mark`, `measure`, `timing`, `crypto.getRandomValues`, `crypto.randomUUID`, `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, `crypto.subtle`, `PerformanceObserver`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
+| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `CanvasRenderingContext2D`, `OffscreenCanvas`, `requestFullscreen` |
+| Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` (false: no command is supported) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
+
+Notes on the table:
+
+- `canvas.getContext()` gives `null`, which is the answer of the standard for a context that is not supported.
+- `document.all` is not defined. The engine has the object with the `[[IsHTMLDDA]]` slot for Test262, but a page
+  uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
+- `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
+- `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
+- `crypto` takes its bytes from `RandomState` of the Rust standard library (keys of the operating system, SipHash
+  of a counter). The host has no entropy interface yet.
+- `NodeIterator` does not move its reference node when a script removes that node.
+- An error that no code of the page handles, and a promise that is rejected without a handler, give
+  `PageEvent::ScriptError` and a line in the console log.
 
 ### Interaction, forms, and navigation
 

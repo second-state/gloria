@@ -1,0 +1,298 @@
+//! The audit of the global object: each name that pages use often is implemented, or it is absent on purpose so
+//! that a feature test of a page finds that (`typeof X === 'undefined'`). A name that is present and does nothing
+//! is the bad case: a page then takes the wrong branch without a sign.
+//!
+//! The table is also in docs/browser-design.md, section 12.
+
+mod common;
+
+use common::{harness, Harness, ORIGIN};
+use gloria::host::ScriptedResponse;
+use gloria::navigate::PageEvent;
+use gloria::page::LogLevel;
+
+fn eval(h: &mut Harness, code: &str) -> String {
+    h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
+}
+
+/// Expressions that must have the type `function`.
+const FUNCTIONS: &str = "
+    Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent PointerEvent WheelEvent
+    MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent
+    EventTarget AbortController AbortSignal DOMException
+    Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
+    HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
+    HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
+    NodeFilter TreeWalker NodeIterator
+    MutationObserver IntersectionObserver ResizeObserver
+    Image Option
+    URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
+    Storage History Location
+    CSSStyleDeclaration DOMRect DOMRectReadOnly
+    setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame queueMicrotask
+    requestIdleCallback cancelIdleCallback
+    alert confirm prompt atob btoa structuredClone getComputedStyle matchMedia reportError
+    scrollTo scrollBy scroll open close focus blur stop postMessage
+    addEventListener removeEventListener dispatchEvent
+    CSS.supports CSS.escape crypto.getRandomValues crypto.randomUUID
+    performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
+    console.log console.error console.warn console.info console.debug console.table console.group console.groupEnd console.time console.timeEnd console.assert console.trace
+    navigator.sendBeacon navigator.javaEnabled
+    history.pushState history.replaceState history.back history.forward history.go
+    location.assign location.replace location.reload
+    document.getElementById document.querySelector document.querySelectorAll document.getElementsByTagName document.getElementsByClassName
+    document.getElementsByName document.createElement document.createElementNS document.createTextNode document.createComment
+    document.createDocumentFragment document.createEvent document.createTreeWalker document.createNodeIterator
+    document.addEventListener document.write document.writeln document.open document.close document.hasFocus
+    document.importNode document.adoptNode document.elementFromPoint document.execCommand
+    document.body.getBoundingClientRect document.body.getClientRects document.body.scrollIntoView document.body.focus document.body.click
+    document.body.matches document.body.closest document.body.contains document.body.insertAdjacentHTML document.body.insertAdjacentElement
+    document.body.append document.body.prepend document.body.remove document.body.replaceWith document.body.cloneNode
+    document.body.getAttribute document.body.setAttribute document.body.hasAttribute document.body.removeAttribute document.body.toggleAttribute
+    document.body.addEventListener document.body.compareDocumentPosition document.body.getRootNode
+    document.body.classList.add document.body.classList.toggle document.body.style.setProperty document.body.style.getPropertyValue
+   
+    localStorage.getItem sessionStorage.setItem
+";
+
+/// Expressions that must have the type `object` and not be null.
+const OBJECTS: &str = "
+    window self globalThis top parent frames document navigator screen location history performance console
+    localStorage sessionStorage crypto CSS
+    document.documentElement document.head document.body document.defaultView
+    document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
+    document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
+    navigator.languages
+";
+
+/// Expressions that must have the type `string`, `number`, or `boolean`.
+const VALUES: &str = "
+    string:document.compatMode string:document.characterSet string:document.readyState string:document.title string:document.cookie
+    string:document.referrer string:document.domain string:document.URL string:document.visibilityState string:document.contentType
+    string:navigator.userAgent string:navigator.language string:navigator.platform string:navigator.vendor string:navigator.appName
+    string:navigator.appVersion string:navigator.product string:location.href string:name string:status string:origin
+    boolean:navigator.onLine boolean:navigator.cookieEnabled boolean:document.hidden boolean:isSecureContext boolean:closed
+    number:innerWidth number:innerHeight number:outerWidth number:devicePixelRatio number:scrollX number:scrollY number:pageYOffset
+    number:screen.width number:screen.height number:screen.availWidth number:screen.colorDepth number:length number:history.length
+    number:navigator.maxTouchPoints number:navigator.hardwareConcurrency number:performance.timeOrigin
+    number:document.documentElement.clientWidth number:document.body.offsetHeight number:Node.ELEMENT_NODE number:NodeFilter.SHOW_ELEMENT
+";
+
+/// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
+/// `element.animate`, Shadow DOM, and the others here have no partial object in their place.
+const ABSENT: &str = "
+    Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel MessageChannel
+    ReadableStream WritableStream CompressionStream
+    document.body.animate document.body.attachShadow document.body.requestFullscreen document.fonts
+    navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
+    CanvasRenderingContext2D OffscreenCanvas WebGLRenderingContext
+    HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
+    attachEvent document.attachEvent ActiveXObject XDomainRequest
+    jQuery $ chrome opera safari
+    ShadowRoot CSSStyleSheet FontFace PerformanceObserver
+    showModalDialog openDatabase webkitRequestAnimationFrame
+    TouchEvent CompositionEvent ontouchstart document.ontouchstart
+    Range Selection getSelection document.getSelection document.createRange
+    DOMParser XMLSerializer document.implementation document.styleSheets
+    customElements Audio visualViewport screen.orientation crypto.subtle
+    document.createElement('video').canPlayType document.all
+";
+
+fn names(list: &str) -> Vec<&str> {
+    list.split_whitespace().collect()
+}
+
+#[test]
+fn each_usual_global_is_implemented_or_absent() {
+    let mut h = harness("<!doctype html><title>t</title><body><p>text</p></body>");
+    let mut wrong = Vec::new();
+    let mut kind = |expr: &str| h.page.eval(&format!("(() => {{ try {{ const v = {expr}; return v === null ? 'null' : typeof v; }} catch (e) {{ return 'throws ' + e.name; }} }})()")).unwrap();
+    for expr in names(FUNCTIONS) {
+        let found = kind(expr);
+        if found != "function" {
+            wrong.push(format!("{expr}: {found}, not a function"));
+        }
+    }
+    for expr in names(OBJECTS) {
+        let found = kind(expr);
+        if found != "object" && found != "function" {
+            wrong.push(format!("{expr}: {found}, not an object"));
+        }
+    }
+    for item in names(VALUES) {
+        let (want, expr) = item.split_once(':').unwrap();
+        let found = kind(expr);
+        if found != want {
+            wrong.push(format!("{expr}: {found}, not a {want}"));
+        }
+    }
+    for expr in names(ABSENT) {
+        let found = kind(expr);
+        if found != "undefined" && found != "throws ReferenceError" {
+            wrong.push(format!("{expr}: {found}, not absent"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} names are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn the_feature_tests_of_pages_get_true_answers() {
+    let mut h = harness("<!doctype html><title>t</title><body><p>text</p></body>");
+    let out = eval(
+        &mut h,
+        "return ['ontouchstart' in window, 'onclick' in window, 'onpointerdown' in window, 'attachEvent' in document, 'addEventListener' in document,
+                 'transform' in document.documentElement.style, 'noSuchProperty' in document.documentElement.style, 'querySelector' in document,
+                 'content' in document.createElement('template'), 'IntersectionObserver' in window, 'fetch' in window, 'Promise' in window,
+                 typeof document.all, document.all === undefined, document.createElement('canvas').getContext('2d'),
+                 window === window.self, window === window.top, window === window.parent, window === frames, document.defaultView === window,
+                 document.compatMode, document.characterSet, CSS.supports('display', 'flex'), CSS.supports('display: nope'), CSS.supports('(display: flex) and (not (display: nope))'),
+                 CSS.supports('no-such-property', '1'), CSS.escape('1a.b c'), document.execCommand('copy'), navigator.javaEnabled()];",
+    );
+    assert_eq!(
+        out,
+        r#"[false,true,true,false,true,true,false,true,true,true,true,true,"undefined",true,null,true,true,true,true,true,"CSS1Compat","UTF-8",true,false,true,false,"\\31 a\\.b\\ c",false,false]"#
+    );
+}
+
+#[test]
+fn a_tree_walker_and_a_node_iterator_visit_the_nodes() {
+    let mut h = harness("<!doctype html><body><div id=r><p id=a>one<b id=b>two</b></p><!--c--><ul id=u><li id=x>x</li><li id=y>y</li></ul></div></body>");
+    let out = eval(
+        &mut h,
+        "const root = document.getElementById('r');
+         const name = (n) => n === null ? null : n.id || n.nodeValue || n.nodeName;
+         const all = document.createTreeWalker(root);
+         const every = []; while (all.nextNode()) every.push(name(all.currentNode));
+         const back = []; while (all.previousNode()) back.push(name(all.currentNode));
+         const elements = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, { acceptNode: (n) => n.id === 'u' ? NodeFilter.FILTER_REJECT : n.id === 'a' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT });
+         const some = []; while (elements.nextNode()) some.push(name(elements.currentNode));
+         const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+         const steps = [w.firstChild(), w.nextSibling(), w.lastChild(), w.previousSibling(), w.parentNode(), w.parentNode(), w.parentNode(), w.currentNode].map(name);
+         const text = document.createNodeIterator(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT, (n) => n.nodeValue === 'x' ? 2 : 1);
+         const texts = []; for (let n; (n = text.nextNode());) texts.push(n.nodeValue);
+         const last = [name(text.previousNode()), name(text.previousNode()), text.pointerBeforeReferenceNode];
+         return [every, back, some, steps, texts, last, w.root === root, w.whatToShow];",
+    );
+    assert_eq!(
+        out,
+        r#"[["a","one","b","two","c","u","x","x","y","y"],["y","x","x","u","c","two","b","one","a","r"],["b"],["a","u","y","x","u","r",null,"r"],["one","two","c","y"],["y","c",true],true,1]"#
+    );
+}
+
+#[test]
+fn the_observers_of_the_layout_report_real_changes() {
+    let mut h = harness(&format!(
+        "{}<div id=box style='width:100px;height:40px;padding:5px'>box</div><div style='height:900px'></div><div id=low style='height:50px'>low</div>
+         <script>
+           var log = [];
+           const box = document.getElementById('box'), low = document.getElementById('low');
+           const ro = new ResizeObserver((entries, o) => {{ for (const e of entries) log.push('resize ' + e.contentRect.width + 'x' + e.contentRect.height + ' ' + e.borderBoxSize[0].inlineSize + ' ' + (o === ro)); }});
+           ro.observe(box);
+           const io = new IntersectionObserver((entries) => {{ for (const e of entries) log.push('see ' + e.target.id + ' ' + e.isIntersecting + ' ' + e.intersectionRatio); }}, {{ threshold: [0, 1] }});
+           io.observe(box); io.observe(low);
+         </script>",
+        common::PLAIN
+    ));
+    h.settle();
+    assert_eq!(eval(&mut h, "return log.splice(0);"), r#"["resize 100x40 110 true","see box true 1","see low false 0"]"#);
+    // Nothing changed: no callback.
+    h.settle();
+    assert_eq!(eval(&mut h, "return log.splice(0);"), "[]");
+    // A new size, and a scroll that shows the other element.
+    h.page.eval("box.style.width = '150px'; 0").unwrap();
+    h.settle();
+    assert_eq!(eval(&mut h, "return log.splice(0);"), r#"["resize 150x40 160 true"]"#);
+    h.page.eval("scrollTo(0, 2000); 0").unwrap();
+    h.settle();
+    assert_eq!(eval(&mut h, "return log.splice(0);"), r#"["see box false 0","see low true 1"]"#);
+    // After `disconnect` and `unobserve` there are no callbacks.
+    h.page.eval("ro.disconnect(); io.unobserve(low); io.unobserve(box); box.style.width = '10px'; scrollTo(0, 0); 0").unwrap();
+    h.settle();
+    assert_eq!(eval(&mut h, "return [log, io.rootMargin, io.thresholds];"), r#"[[],"0px 0px 0px 0px",[0,1]]"#);
+    assert_eq!(eval(&mut h, "try { new IntersectionObserver(() => {}, { threshold: 2 }); } catch (e) { return e.name; }"), r#""RangeError""#);
+}
+
+#[test]
+fn an_error_of_a_script_reaches_the_host() {
+    let mut h = common::empty();
+    h.net.respond(
+        "GET",
+        &format!("{ORIGIN}/page"),
+        ScriptedResponse::html(
+            "<!doctype html><body><button id=b>b</button>
+             <script src='app.js'></script>
+             <script>document.getElementById('b').addEventListener('click', () => { undefinedFunction(); });</script>
+             <script>(async () => { await null; throw new RangeError('later'); })(); Promise.reject(new Error('handled')).catch(() => {});</script>",
+        ),
+    );
+    h.net.respond("GET", &format!("{ORIGIN}/app.js"), ScriptedResponse::new(200, "text/javascript", b"var ok = 1;
+new URLSearchParamz(location.search);
+var notReached = 1;"));
+    h.page.navigate(&format!("{ORIGIN}/page"));
+    h.settle();
+    let errors = |h: &mut Harness| -> Vec<(String, String)> {
+        h.page.take_events().into_iter().filter_map(|e| if let PageEvent::ScriptError { message, url, line: None } = e { Some((message, url)) } else { None }).collect()
+    };
+    assert_eq!(
+        errors(&mut h),
+        [
+            ("Uncaught ReferenceError: URLSearchParamz is not defined".to_string(), format!("{ORIGIN}/app.js")),
+            ("Uncaught (in promise) RangeError: later".to_string(), format!("{ORIGIN}/page")),
+        ]
+    );
+    let log: Vec<String> = h.page.take_log().into_iter().filter(|e| e.level == LogLevel::Error).map(|e| e.text).collect();
+    assert_eq!(log, [format!("Uncaught ReferenceError: URLSearchParamz is not defined ({ORIGIN}/app.js)"), format!("Uncaught (in promise) RangeError: later ({ORIGIN}/page)")]);
+    // An error in a listener.
+    h.click_id("b");
+    h.settle();
+    assert_eq!(errors(&mut h), [("Uncaught ReferenceError: undefinedFunction is not defined".to_string(), format!("{ORIGIN}/page"))]);
+    // A page that handles its errors: the host gets no event.
+    h.page
+        .eval("globalThis.seen = []; onerror = (message, source) => { seen.push(message + ' @ ' + source.split('/').pop()); return true; }; onunhandledrejection = (e) => { seen.push('rejection ' + e.reason); e.preventDefault(); }; 0")
+        .unwrap();
+    h.page.eval("setTimeout(() => { throw new Error('caught by the page'); }, 0); Promise.reject('r'); 0").unwrap();
+    h.clock.advance(1.0);
+    h.settle();
+    assert_eq!(eval(&mut h, "return seen;"), r#"["rejection r","Uncaught Error: caught by the page @ page"]"#);
+    assert_eq!(errors(&mut h), []);
+}
+
+#[test]
+fn the_small_globals_do_their_work() {
+    let mut h = harness("<!doctype html><title>t</title><body></body>");
+    let out = eval(
+        &mut h,
+        "const a = crypto.getRandomValues(new Uint8Array(32)), b = crypto.getRandomValues(new Uint32Array(8));
+         const id = crypto.randomUUID();
+         let bad = '';
+         try { crypto.getRandomValues(new Float32Array(2)); } catch (e) { bad = e.name; }
+         globalThis.got = [];
+         addEventListener('message', (e) => got.push([e.data.n, e.origin, e.source === window]));
+         postMessage({ n: 1 }, '*'); postMessage({ n: 2 }, 'http://else.test'); postMessage({ n: 3 }, location.origin);
+         requestIdleCallback((deadline) => got.push(['idle', deadline.didTimeout, deadline.timeRemaining() > 0]));
+         cancelIdleCallback(requestIdleCallback(() => got.push('canceled')));
+         status = 5;
+         const t = performance.timing;
+         return [new Set(a).size > 8, a !== b, b.some((n) => n > 65535), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id), id !== crypto.randomUUID(), bad,
+                 status, t.navigationStart > 0, t.domLoading >= t.navigationStart, t.loadEventStart >= t.domInteractive, t.domInteractive > 0, got.length];",
+    );
+    assert_eq!(out, r#"[true,true,true,true,true,"TypeMismatchError","5",true,true,true,true,0]"#);
+    h.clock.advance(1.0);
+    h.settle();
+    assert_eq!(eval(&mut h, "return got;"), format!(r#"[[1,"{ORIGIN}",true],[3,"{ORIGIN}",true],["idle",false,true]]"#));
+}
+
+#[test]
+fn an_assignment_to_a_property_of_style_changes_the_element() {
+    // The inline cache of the engine must not take the write: the object calculates its properties.
+    let mut h = harness("<!doctype html><body><div id=a style='height:50px'>a</div><div id=b data-x=1>b</div></body>");
+    let out = eval(
+        &mut h,
+        "const a = document.getElementById('a'), b = document.getElementById('b');
+         for (const el of [a, b, a, b]) { el.style.width = '77px'; el.style.color = 'red'; el.dataset.y = '2'; }
+         a.style.marginTop = '3px';
+         const read = (el) => [el.style.width, el.style.color, el.dataset.y];
+         return [a.getAttribute('style'), b.getAttribute('style'), b.getAttribute('data-y'), read(a), read(b), a.getBoundingClientRect().width, Object.keys(b.dataset)];",
+    );
+    assert_eq!(out, r#"["height: 50px; width: 77px; color: red; margin-top: 3px;","width: 77px; color: red;","2",["77px","red","2"],["77px","red","2"],77,["x","y"]]"#);
+}
