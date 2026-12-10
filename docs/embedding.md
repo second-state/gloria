@@ -1,0 +1,794 @@
+# The embedding guide
+
+This guide is for the author of a host program. A host program links Gloria, implements the host interfaces, and
+shows the picture. The design of the library is in [browser-design.md](browser-design.md). The terms are in
+[CONTEXT.md](../CONTEXT.md).
+
+The example program of this guide is `crates/gloria-ref/examples/minimal_host.rs`. The guide quotes it. A test
+(`crates/gloria-ref/tests/embedding_doc.rs`) compares each quoted block with the file.
+
+```sh
+cargo run -p gloria-ref --example minimal_host
+```
+
+## 1. What a host links
+
+| Crate | Necessary | Contents |
+|---|---|---|
+| `gloria` | yes | The page, the host interfaces, the display list. It depends on `gloria-js`. |
+| `gloria-js` | yes (through `gloria`) | The engine. A host names it only in the engine setup (section 3.5). |
+| `gloria-locale-data` | no | CLDR tables for `Intl`. Without it `Intl` has only the root locale. |
+| `gloria-tzif` | no | A reader for the TZif files of the system, and a wall clock with the system time zone. |
+| `gloria-ref` | no | The reference backend. A host uses it as an example, or for pictures in tests. |
+
+The crates are not on crates.io. A host uses path dependencies or git dependencies.
+
+**The Rust version.** The code of `gloria` and `gloria-js` needs Rust 1.86 (trait upcasting). The versions of the
+third-party crates in `Cargo.lock` need more: `zune-png` 0.5.2 needs 1.87, and `cosmic-text` 0.19 (only
+`gloria-ref`) needs 1.89. The workspace was checked with 1.91.1 and 1.98. Rust 1.85 does not build it.
+
+There is no `unsafe` code in the crates of this repository.
+
+## 2. The life of a page
+
+A `Page` is one browsing context: one document at a time, a session history, a cookie jar.
+
+1. Make the host interfaces and the page (`Page::new`).
+2. Give the page the optional parts: the engine setup, the dialogs, the clipboard, the saved cookies.
+3. Call `Page::navigate(url)`, or `Page::load_html(html, base_url)` for a document that the host has.
+4. Run the loop: send input with `handle_event`, call `pump`, read `take_events`, paint when `Pump::needs_paint` is true.
+5. Drop the page. The drop cancels nothing in the host network: cancel the open requests of the host yourself.
+
+<!-- minimal_host: create -->
+```rust
+    // The host interfaces. `ScriptedNetwork` and `ManualClock` are clones of one shared state: the host keeps one
+    // clone and gives the other one to the page.
+    let network = ScriptedNetwork::new();
+    network.respond("GET", "http://portal.test/login", ScriptedResponse::html(LOGIN));
+    network.respond("POST", "http://portal.test/login", ScriptedResponse::redirect(303, "/welcome").header("Set-Cookie", "session=abc; Path=/; Max-Age=3600"));
+    network.respond("GET", "http://portal.test/welcome", ScriptedResponse::html(WELCOME));
+    let clock = ManualClock::new();
+    let hosts = Hosts::new(Box::new(FixedText::new()), Box::new(network.clone()), Box::new(clock.clone()));
+    let mut page = Page::new(hosts, Viewport { width: 320.0, height: 240.0, device_pixel_ratio: 1.0 });
+    // The locale data and the time zone data of the engine. Without them `Intl` has only the root locale.
+    page.set_engine_setup(gloria_ref::engine_setup());
+    page.set_dialogs(Box::new(PrintDialogs));
+    // The cookies that the host saved in its last run.
+    page.set_cookies(CookieJar::deserialize(""));
+```
+
+```rust
+pub struct Viewport { pub width: f32, pub height: f32, pub device_pixel_ratio: f32 }   // CSS pixels
+pub struct Hosts { pub text: Box<dyn TextHost>, pub network: Box<dyn Network>, pub clock: Box<dyn Clock> }
+
+impl Page {
+    pub fn new(hosts: Hosts, viewport: Viewport) -> Page;
+    pub fn navigate(&mut self, url: &str);
+    pub fn load_html(&mut self, html: &str, base_url: &str);
+    pub fn pump(&mut self) -> Pump;
+    pub fn is_loading(&self) -> bool;
+    pub fn handle_event(&mut self, event: InputEvent);
+    pub fn display_list(&self) -> &DisplayList;
+    pub fn take_dirty(&mut self) -> Option<Rect>;
+    pub fn take_events(&mut self) -> Vec<PageEvent>;
+    pub fn url(&self) -> &str;
+    pub fn title(&self) -> &str;
+}
+```
+
+`navigate` only starts the request. The page keeps its document until the response is complete.
+
+### The pump loop
+
+`Page::pump` does all work of the page that waits: it reads the network events (`Network::poll`, until `None`),
+continues the parse, runs the scripts, the timers that are due, and the animation frame callbacks, and then it
+makes the style, the layout, and the display list current. It does not block.
+
+```rust
+pub struct Pump {
+    pub needs_paint: bool,          // the display list changed in this call
+    pub next_timer: Option<f64>,    // a time of `Clock::now`; call `pump` again at this time
+    pub loading: bool,              // a request is open
+    pub text_input_changed: bool,   // `Page::text_input_state` changed in this call
+}
+```
+
+Call `pump`:
+
+- after each `handle_event` (one `pump` for a group of input events is sufficient);
+- when the network of the host has a new event for `poll`;
+- when `Clock::now` reaches `Pump::next_timer`;
+- after `navigate`, `load_html`, `set_viewport`, `scroll_to`, `go_back`, and each other function that changes the page.
+
+Between two calls the host sleeps. The time to sleep is `next_timer - clock.now()`, or without limit if
+`next_timer` is `None`. An input event and a network event end the sleep.
+
+- `next_timer` is the earliest of: a timer of a script, the caret of a text control (each 530 ms), and a `Refresh`. A page that asked for an animation frame gives the current
+  time: call `pump` at the next frame of the display, not in a busy loop.
+- `loading` says only that a request is open. It does not say that `poll` has an event now.
+- `pump` with nothing to do is cheap, but it is not free: do not call it in a busy loop.
+
+The loop of a real host (`wait` is a function of the host that sleeps until an input event, a network event, or a
+time limit):
+
+```rust
+loop {
+    for event in input.drain() { page.handle_event(event); }
+    let pump = page.pump();
+    for event in page.take_events() { /* section 6 */ }
+    if pump.needs_paint { draw(page.display_list()); }
+    let timeout = pump.next_timer.map(|t| (t - clock.now()).max(0.0));
+    wait(timeout);
+}
+```
+
+The loop of the example program. Its network answers in `start`, so it pumps again while a request is open:
+
+<!-- minimal_host: pump -->
+```rust
+/// One turn of the loop of the host: `pump`, then the events, then the picture.
+/// A real host calls this function after each input event, after each event of its network, and at the time
+/// of `Pump::next_timer`. Between the calls it sleeps.
+fn turn(page: &mut Page) -> bool {
+    let pump = page.pump();
+    read_events(page);
+    if pump.needs_paint {
+        // The display list changed. This host paints only at the end of `main`.
+        page.take_dirty();
+    }
+    // This network answers in `start`. Thus the host pumps again while a request is open.
+    pump.loading || pump.needs_paint
+}
+
+fn settle(page: &mut Page) {
+    while turn(page) {}
+}
+```
+
+## 3. The host interfaces
+
+The types are in `gloria::host`, `gloria::page`, and `gloria::paint`. The page calls a host interface only inside
+a function of `Page` that the host called. Thus a host interface never runs on a thread that the host did not select.
+
+### 3.1 Text
+
+```rust
+pub struct FontId(pub u32);
+pub struct FontQuery<'a> { pub families: &'a [String], pub weight: u16, pub italic: bool }
+pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, pub x_height: f32 }
+
+pub trait TextHost {
+    fn font(&mut self, query: &FontQuery) -> FontId;
+    fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
+    fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
+    fn shape(&mut self, _font: FontId, _size: f32, _text: &str) -> Vec<Glyph> { Vec::new() }
+}
+```
+
+The contract:
+
+- `font` selects a font for a list of families (in order of preference), a weight (100 to 900), and a style.
+  The same query must return the same id. The host makes the ids. An id is valid as long as the page lives.
+  The generic names are `serif`, `sans-serif`, `monospace`, `cursive`, `fantasy`, and `system-ui`.
+  The host always returns a font: if it has none of the families, it returns its default font.
+- The host does the fallback for the characters that the selected font does not have (Chinese text in a Latin font).
+- `metrics` gives the metrics of the first font of the selection at a size. All numbers are positive CSS pixels.
+- `measure` gives the advance width of a text on one line. The text has no line breaks. The page adds
+  `letter-spacing` and `word-spacing` itself.
+- All sizes are CSS pixels. The device pixel ratio is not in them.
+- `measure` and the drawing of a `DisplayItem::Text` must use the same font selection and the same shaping.
+  If they do not agree, text overlaps or has gaps.
+- The page calls `measure` many times in one layout. The page caches the results for one layout only: a host
+  with slow shaping keeps its own cache.
+- The page does not call `shape` now. Do not implement it.
+
+`gloria::host::FixedText` is a Text interface for tests: each character is 0.5 em wide (1 em for a wide character).
+`gloria_ref::CosmicText` is an implementation with cosmic-text and the fonts of the system.
+
+### 3.2 Paint: the host walks the display list
+
+There is no painter trait. `Page::display_list()` gives the list of the last `pump`. The host draws the items in
+order: a later item is above an earlier one.
+
+```rust
+pub struct DisplayList { pub items: Vec<DisplayItem>, pub background: Color }
+```
+
+**Coordinate spaces.**
+
+- All coordinates of the items are CSS pixels **in the viewport**: the scroll offsets are applied. The point
+  (0, 0) is the top left corner of the viewport. An item can be outside of the viewport: clip to the viewport.
+- The host multiplies each coordinate by `Viewport::device_pixel_ratio` to get device pixels. The page uses the
+  ratio only for media queries and `devicePixelRatio`.
+- Snap the edges of rectangles to device pixels, so that boxes that touch have no gap.
+- A `Color` has 8 bits for each of `r`, `g`, `b`, `a`. The alpha is not premultiplied.
+- `Radii` has four corners in the order top-left, top-right, bottom-right, bottom-left. Each corner has a
+  horizontal and a vertical radius. `Radii::is_zero` says that the rectangle has sharp corners.
+- The arrays of a border have the order top, right, bottom, left.
+
+Fill the viewport with `DisplayList::background` first, or with white if it is transparent.
+
+| Item | How to draw it |
+|---|---|
+| `Rect { rect, color, radii }` | Fill the rounded rectangle with the color. |
+| `Border { rect, widths, colors, styles, radii }` | `rect` is the border box. Draw the four sides between the border box and the box that is smaller by `widths`. A side with the style `None` or `Hidden` is not drawn (`BorderStyle::is_visible`). `Solid` is the minimum; a host can draw `Dashed`, `Dotted`, `Double`, `Groove`, `Ridge`, `Inset`, and `Outset` as `Solid` at first. Two sides with different colors meet at a diagonal line in the corner. |
+| `Gradient { rect, radii, gradient }` | Fill the rounded rectangle with a linear gradient. `gradient.start` and `gradient.end` are points in the same coordinates as `rect`. A stop is `(position, color)` with a position from 0 to 1. Before the first stop and after the last stop the color stays. |
+| `Shadow { rect, radii, offset, blur, spread, color, inset }` | An outer shadow (`inset` false): `rect` is the border box. Grow it by `spread`, move it by `offset`, blur it with a Gaussian blur of standard deviation `blur / 2`, and draw it only outside of the border box. An inset shadow: `rect` is the padding box, and the shadow is drawn only inside of it. A host without blur draws nothing, or a rectangle with a low alpha. |
+| `Text { origin, text, font, size, color, letter_spacing, word_spacing, width }` | One run of text on one line. `origin` is the left end of the baseline. Shape `text` with the font selection `font` at `size` CSS pixels, and draw it in `color`. Add `letter_spacing` after each character and `word_spacing` after each space. `width` is the width that the layout used: a host can use it to check its shaping. All text is left to right. |
+| `Line { from, to, width, color, style }` | A straight line for a text decoration, with the center on the two points. `style` is `Solid`, `Dashed`, `Dotted`, or `Double`. |
+| `Image { rect, image, source, radii }` | Draw the part `source` (in pixels of the image) of the image into `rect`, clipped to the rounded rectangle. `Page::image(image)` gives the pixels. A repeated background is more than one item. |
+| `PushClip { rect, radii }` … `PopClip` | The items between the two are drawn only inside of the rounded rectangle. Clips nest: the result is the intersection. |
+| `PushTransform { matrix }` … `PopTransform` | `matrix` is `[a, b, c, d, e, f]` as in CSS `matrix()`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`. It applies to the items between the two, in viewport coordinates, before the transforms that are open. |
+| `PushOpacity { opacity, bounds }` … `PopOpacity` | Draw the items between the two into a separate layer. Then blend the layer with the opacity. `bounds` contains all the items: a host can make the layer of this size. |
+
+- The push items and the pop items are balanced.
+- The enum is `#[non_exhaustive]`. A host must ignore an item that it does not know.
+- The page draws the form controls, the caret, the selection, the open list of a `select`, and the message of
+  the form validation with these items. The host draws no controls of its own.
+- Scroll bars are not in the list. A host can draw them from `scroll_offset`, `content_size`, and `viewport`.
+
+**Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
+premultiplied, rows from top to bottom. Gloria decodes PNG and JPEG. An `ImageId` is valid for one document: after
+`PageEvent::NavigationCommitted` the host drops its own forms of the images.
+
+**When to paint.** Paint when `Pump::needs_paint` is true. `Page::take_dirty()` gives the region that changed
+since the last call; now it is always the full viewport.
+
+The walk of the example program:
+
+<!-- minimal_host: paint -->
+```rust
+/// Paint: the host walks the display list. This host prints each item. A real host draws it.
+/// All coordinates are CSS pixels in the viewport. A real host multiplies them by the device pixel ratio.
+fn paint(list: &DisplayList, page: &Page) {
+    println!("  background {:?}", list.background);
+    for item in &list.items {
+        match item {
+            DisplayItem::Rect { rect, color, .. } => println!("  rect {} {color:?}", at(rect)),
+            DisplayItem::Border { rect, widths, .. } => println!("  border {} top width {}", at(rect), widths.top),
+            DisplayItem::Gradient { rect, gradient, .. } => println!("  gradient {} {} stops", at(rect), gradient.stops.len()),
+            DisplayItem::Shadow { rect, blur, .. } => println!("  shadow {} blur {blur}", at(rect)),
+            DisplayItem::Text { origin, text, size, .. } => println!("  text ({}, {}) {size}px {text:?}", origin.x, origin.y),
+            DisplayItem::Line { from, to, .. } => println!("  line ({}, {}) to ({}, {})", from.x, from.y, to.x, to.y),
+            DisplayItem::Image { rect, image, .. } => {
+                // `Page::image` gives the pixels: 8-bit RGBA, not premultiplied.
+                let size = page.image(*image).map(|i| (i.width, i.height));
+                println!("  image {} pixels {size:?}", at(rect));
+            }
+            DisplayItem::PushClip { rect, .. } => println!("  push clip {}", at(rect)),
+            DisplayItem::PopClip => println!("  pop clip"),
+            DisplayItem::PushTransform { matrix } => println!("  push transform {matrix:?}"),
+            DisplayItem::PopTransform => println!("  pop transform"),
+            DisplayItem::PushOpacity { opacity, .. } => println!("  push opacity {opacity}"),
+            DisplayItem::PopOpacity => println!("  pop opacity"),
+            // The enum is `#[non_exhaustive]`: a host ignores an item that it does not know.
+            _ => {}
+        }
+    }
+}
+
+fn at(rect: &Rect) -> String {
+    format!("({}, {}, {}x{})", rect.x, rect.y, rect.width, rect.height)
+}
+```
+
+`gloria_ref::render` (`crates/gloria-ref/src/raster.rs`) is a full rasterizer for the list with tiny-skia.
+
+### 3.3 Network
+
+```rust
+pub struct RequestId(pub u32);
+pub enum ResourceKind { Document, StyleSheet, Image, Script, Font, Other }
+pub struct Request { pub url: String, pub method: String, pub headers: Vec<(String, String)>, pub body: Vec<u8>, pub kind: ResourceKind }
+
+pub enum NetworkEvent {
+    Response { status: u16, headers: Vec<(String, String)>, url: String },
+    Data(Vec<u8>),
+    Done,
+    Error(String),
+}
+
+pub trait Network {
+    fn start(&mut self, id: RequestId, request: Request);
+    fn cancel(&mut self, id: RequestId);
+    fn poll(&mut self) -> Option<(RequestId, NetworkEvent)>;
+}
+```
+
+The contract of the host:
+
+- `start` returns immediately. It does not block and it does not call the page. The id is unique in the page.
+- `poll` returns the next event that is ready, or `None`. It does not block. The page calls it in `pump` until
+  it returns `None`.
+- The events of one request have this order: one `Response`, then zero or more `Data`, then `Done`.
+  `Error` can come at each point, and it is the last event of the request.
+- After `cancel(id)`, `poll` must not return an event for that id. A cancel of an id that is complete is not an error.
+- The host wakes its loop when an event becomes ready, and then the loop calls `pump`.
+
+**Requests.** `Request::url` is an absolute URL with the scheme `http:`, `https:`, or `file:`.
+The page does not send `data:`, `about:`, and `javascript:` URLs to the host. `method` is in upper case.
+
+| Header | Who makes it |
+|---|---|
+| `Accept`, `Accept-Language`, `User-Agent` | The page (`Page::settings_mut()`: `NavSettings { user_agent, accept_language, max_redirects }`). |
+| `Cookie` | The page, from its cookie jar. **The host must not add cookies of its own.** |
+| `Referer`, `Origin` | The page. |
+| `Content-Type` | The page, for a request with a body. |
+| `Host`, `Content-Length`, `Connection`, `Accept-Encoding`, `Transfer-Encoding` | The host. |
+
+The host sends the headers of the request as they are. If the host sends `Accept-Encoding`, it decodes the body
+before it gives `Data`, and it removes `Content-Encoding` and `Content-Length` from the response headers.
+
+**Responses.** `status` is the HTTP status. `headers` has one item for each header line: do not join two
+`Set-Cookie` lines into one. The names of headers are compared without case. `url` is the URL of the request, or
+an empty string. A host for local files gives status 200 (status 0 is also read as success).
+
+**Redirects: the page follows them.** The host gives a response with the status 301, 302, 303, 307, or 308 and its
+`Location` header to the page as a normal `Response`. The page then cancels the request and starts a new one. The
+page changes the method as the Fetch Standard says, stores the `Set-Cookie` headers of each step, sends the
+cookies of the new URL, counts the redirects (`max_redirects`, default 20), and sends `PageEvent::Redirected`.
+A host with an HTTP library turns the redirect handling of the library off.
+
+A host that cannot turn it off gives the last response and puts the last URL into `Response::url`. The page then
+uses that URL as the URL of the document. The cookies of the steps between are lost for the page, and the
+`Cookie` header of the later steps is not correct. A network login often sets a cookie in a redirect: do not use
+this mode for it.
+
+**Cookies: the page owns them.** The page reads `Set-Cookie` from each response and makes the `Cookie` header
+of each request. The host only moves the header lines. Section 8 says how to save the jar.
+
+**Errors.** `Error(text)` is for a request without a response: DNS, connection, TLS, a time limit of the host.
+The text is for a person: the error page of the engine shows it. For a document the page sends
+`PageEvent::LoadFailed` and shows an error page. A sub-resource that fails is not shown.
+An HTTP error status (404, 500) is not an `Error`: it is a `Response`.
+The host has the time limits of connections. The page has no time limit of its own.
+
+**TLS.** The host checks certificates. A certificate that is not valid is an `Error`. A network login page often
+has such a certificate; whether the user can continue is a decision of the host.
+
+`gloria::host::ScriptedNetwork` is a network in memory for tests and for the example. `gloria::host::NoNetwork`
+fails each request. `gloria_ref::FileNetwork` reads local files.
+
+### 3.4 Clock
+
+```rust
+pub trait Clock {
+    fn now(&self) -> f64;              // monotonic, in milliseconds
+    fn unix_time(&self) -> i64 { /* the clock of the system */ }   // seconds since 1970-01-01T00:00:00Z
+}
+```
+
+- `now` never goes back. Its zero point is free. Timers, the caret, `performance.now()`, and the times in `Pump`
+  use it.
+- `unix_time` is the time of day. Only the expiry of cookies uses it. A device without a correct time of day
+  still works, but persistent cookies can expire too early or too late.
+- `Date` and `Temporal` of scripts do not use this trait: they use the clock of the engine (section 3.5).
+
+`gloria::host::StdClock` uses `std::time::Instant`. `gloria::host::ManualClock` is a clock that a test moves.
+
+### 3.5 Locale data, time zone data, and the wall clock of the engine
+
+`gloria` has no data tables. The page makes a new engine for each document, so the host gives a function that
+the page calls for each engine:
+
+```rust
+pub type EngineSetup = Box<dyn FnMut(&mut gloria_js::Engine)>;
+impl Page { pub fn set_engine_setup(&mut self, setup: EngineSetup); }
+
+impl gloria_js::Engine {
+    pub fn set_locale_data(&mut self, data: Box<dyn gloria_js::LocaleData>);     // Intl
+    pub fn set_clock(&mut self, clock: Box<dyn gloria_js::Clock>);               // Date, Temporal: wall time and the system time zone
+    pub fn set_time_zone_data(&mut self, data: Box<dyn gloria_js::TimeZoneData>); // named time zones
+}
+```
+
+- `set_engine_setup` runs the function at once for the current engine, and again for each new document.
+- Without locale data, `Intl` has only the root locale. Without time zone data, a named time zone gives an error
+  in a script. Without a clock, the engine uses the clock of the system and the time zone `UTC`.
+- `gloria_ref::engine_setup()` is a complete setup with `gloria_locale_data::Cldr` and
+  `gloria_tzif::ZoneInfo::system()`. A host with less storage implements `LocaleData` for the locales that it needs.
+- Do not use the setup function for other changes of the engine. The page sets the module loader and the step limit.
+
+### 3.6 Clipboard
+
+```rust
+pub trait Clipboard {
+    fn read_text(&mut self) -> Option<String>;
+    fn write_text(&mut self, text: &str);
+}
+impl Page { pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>); }
+```
+
+Optional. The page calls it for cut, copy, and paste in a text control (`Page::cut`, `copy`, `paste`, and
+Ctrl+X, Ctrl+C, Ctrl+V). Without it the page keeps the text in itself, so copy and paste work in one page.
+A password field does not copy.
+
+### 3.7 Dialogs
+
+<!-- minimal_host: dialogs -->
+```rust
+/// The dialogs of `alert`, `confirm`, and `prompt`. Each function returns when the user closed the dialog.
+struct PrintDialogs;
+
+impl Dialogs for PrintDialogs {
+    fn alert(&mut self, message: &str) {
+        println!("alert: {message}");
+    }
+    fn confirm(&mut self, message: &str) -> bool {
+        println!("confirm: {message}");
+        true
+    }
+    fn prompt(&mut self, message: &str, default: &str) -> Option<String> {
+        println!("prompt: {message}");
+        Some(default.to_string())
+    }
+}
+```
+
+Optional (`Page::set_dialogs`). The functions are synchronous: the script waits for the result. Thus the host
+shows the dialog and runs its own event loop inside the function until the user answers. The host must not call
+the page from inside the function. Without dialogs, `alert` does nothing, `confirm` gives `false`, and `prompt`
+gives `null`.
+
+## 4. Input
+
+```rust
+pub enum InputEvent {
+    PointerMove { x: f32, y: f32 },
+    PointerDown { x: f32, y: f32, button: PointerButton },   // Primary, Secondary, Middle
+    PointerUp { x: f32, y: f32, button: PointerButton },
+    PointerLeave,
+    PointerCancel,
+    Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    KeyDown { key: Key, modifiers: Modifiers },
+    KeyUp { key: Key, modifiers: Modifiers },
+    Text(String),
+    Composition { text: String, cursor: usize },
+    CompositionEnd,
+}
+impl Page { pub fn handle_event(&mut self, event: InputEvent); }
+```
+
+All places are CSS pixels in the viewport: device pixels divided by the device pixel ratio.
+`handle_event` dispatches the DOM events of the input first. Then it does the default action, if no listener
+canceled the event. The changes show after the next `pump`.
+
+### 4.1 Pointer and touch
+
+- A touch is a pointer: a touch down is `PointerDown` with `PointerButton::Primary`, and a touch up is `PointerUp`.
+  Multi-touch is not implemented.
+- A mouse sends `PointerMove` for the hover state. A touch screen sends `PointerMove` only while the finger is
+  down, and `PointerLeave` after the touch up, so that no element keeps the hover state.
+- A press and a release on the same element are a click. The page counts the presses itself: two presses in
+  500 ms at one place select a word, and three select all the text.
+- **A touch that becomes a scroll.** The host decides that a touch is a scroll gesture when the finger moved more
+  than a small distance. It then sends `PointerCancel` and no `PointerUp`: the page dispatches `pointercancel`,
+  ends the active state, and dispatches no `click`. The host sends the movement as `Wheel` events (section 5).
+  The `PointerDown` already moved the focus. A host that does not want this sends `PointerDown` and `PointerUp`
+  together when the finger goes up without a move.
+
+<!-- minimal_host: input -->
+```rust
+fn touch(page: &mut Page, clock: &ManualClock, (x, y): (f32, f32)) {
+    // Two touches with less than 500 ms between them are a double click. The clock of this program is manual.
+    clock.advance(1000.0);
+    page.handle_event(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+    page.handle_event(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+    settle(page);
+}
+
+fn type_text(page: &mut Page, text: &str) {
+    // The on-screen keyboard sends committed text. It does not send `KeyDown` for a character.
+    page.handle_event(InputEvent::Text(text.to_string()));
+    settle(page);
+}
+
+fn press(page: &mut Page, key: Key) {
+    page.handle_event(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default() });
+    page.handle_event(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+    settle(page);
+}
+```
+
+### 4.2 Keys and text
+
+```rust
+pub enum Key { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, Tab, Enter, Escape,
+               Backspace, Delete, Space, Character(char), Other(String) }
+pub struct Modifiers { pub shift: bool, pub ctrl: bool, pub alt: bool, pub meta: bool }
+```
+
+- **Text is not a key.** A key that makes a character sends `InputEvent::Text` with the character. `KeyDown` with
+  `Key::Character` is only for shortcuts (Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V) and for the `keydown` listeners of a script.
+  A hardware keyboard sends `KeyDown`, then `Text`, then `KeyUp`. An on-screen keyboard can send only `Text`.
+- The keys with a default action: Tab and Shift+Tab (the focus), Enter (a new line in a `textarea`, the
+  submission of a form in a one-line field, the activation of a button or a link), Space (a button, a check box),
+  Backspace and Delete, the arrow keys, Home, End, PageUp, PageDown, Escape (closes the list of a `select`).
+  Ctrl or Alt with an arrow key or with Backspace moves or deletes one word.
+- `Key::Other(name)` is for each other key. The name is the value of `KeyboardEvent.key` (`"F5"`, `"Shift"`).
+- `gloria::input::parse_key("Shift+Tab")` makes a key from a name, for tests.
+
+### 4.3 The input method (IME)
+
+- `Composition { text, cursor }` sets the text that the input method composes now. The control shows it with a
+  line under it. It is not in the value. `cursor` is the byte offset of the caret in `text`.
+- `Text(text)` commits text and ends the composition.
+- `CompositionEnd` ends the composition without text.
+- `TextInputState::caret` is the place for the candidate window.
+
+### 4.4 The on-screen keyboard
+
+```rust
+impl Page { pub fn text_input_state(&self) -> Option<TextInputState>; }
+
+pub struct TextInputState {
+    pub node: NodeId,
+    pub rect: Rect,                      // the border box of the control in the viewport
+    pub caret: Rect,                     // the caret in the viewport
+    pub kind: TextInputKind,             // Text, Password, Email, Number, Tel, Url, Search, Multiline
+    pub enter_key_hint: EnterKeyHint,    // Enter, Done, Go, Next, Previous, Search, Send
+    pub value: String,
+    pub selection: (usize, usize),       // the start and the end, byte offsets in `value`
+}
+```
+
+The state is `Some` while a text control that the user can change has the focus. The state is the state at the
+last `pump`. `Pump::text_input_changed` and `PageEvent::TextInputChanged` say that it changed: the focus moved, or
+the value, the selection, or the place of the control changed.
+
+How to drive an on-screen keyboard:
+
+1. After each `pump` with `text_input_changed`, read `text_input_state()`.
+2. `Some(state)` and the keyboard is hidden: show the keyboard. Select its layout from `state.kind`
+   (digits for `Number` and `Tel`, `@` for `Email`). Do not show or learn the text of a `Password` control.
+   Put the label of `state.enter_key_hint` on the Enter key.
+3. `Some(state)` and the keyboard shows: change the layout if `kind` changed.
+4. `None`: hide the keyboard.
+5. When the keyboard covers a part of the screen, call `Page::set_viewport` with the height that stays visible.
+   The next `pump` scrolls the page so that the control with the focus shows. Set the old height when the
+   keyboard hides.
+6. A character key sends `InputEvent::Text`. Backspace sends `KeyDown` and `KeyUp` with `Key::Backspace`.
+   The Enter key sends `Key::Enter`: the page submits the form or adds a line. A "next" key sends `Key::Tab`.
+7. A "hide keyboard" key calls `page.focus_element(None, false)`: the control loses the focus, and the state
+   becomes `None`.
+
+A control with `inputmode="none"` gives `None`: the page has its own keyboard. `readonly` and `disabled` controls
+give `None`.
+
+Other functions for a host that has its own editing UI: `Page::focused`, `focus_element(node, ring)`,
+`focus_next(backward)`, `insert_text`, `select_all`, `copy`, `cut`, `paste`,
+`set_text_selection(node, anchor, focus)` (byte offsets).
+
+## 5. Scrolling
+
+```rust
+impl Page {
+    pub fn scroll_offset(&self) -> Point;         // of the viewport
+    pub fn scroll_to(&mut self, x: f32, y: f32);  // clamped to the content
+    pub fn scroll_by(&mut self, dx: f32, dy: f32);
+    pub fn content_size(&self) -> Size;           // the scrollable area of the page
+    pub fn viewport(&self) -> Viewport;
+    pub fn set_viewport(&mut self, viewport: Viewport);
+}
+```
+
+- `InputEvent::Wheel { x, y, dx, dy }` scrolls the deepest scroll container at the place that can move in the
+  direction: the open list of a `select`, the text of a text control, an element with `overflow`, or the
+  viewport. A positive `dy` scrolls down. The numbers are CSS pixels. A script can cancel the `wheel` event.
+- A touch drag is a sequence of `Wheel` events at the place of the finger, with the negative movement of the
+  finger. The host does the inertia: it sends more `Wheel` events after the finger went up.
+- `scroll_to` and `scroll_by` move only the viewport. A scroll of the viewport dispatches `scroll`.
+- The scroll offset is in the display list: a scroll makes a new list at the next `pump` (only the paint stage
+  runs). There are no scroll layers.
+- The page scrolls itself for: a fragment (`#id`), the focus, `scrollIntoView`, a history entry that comes back.
+
+## 6. The events of the page
+
+`Page::take_events()` returns the events since the last call, in order. Read it after each `pump`. The enum is
+`#[non_exhaustive]`: ignore an event that the host does not know.
+
+| Event | Meaning | What a host does |
+|---|---|---|
+| `NavigationStarted { url }` | The page sent the request for a document. | Show progress. |
+| `Redirected { from, to }` | A response sent the navigation to another URL. | Nothing, or show the URL. |
+| `NavigationCommitted { url, status }` | The page shows a new document. `status` is the HTTP status; 0 is an error page of the engine. | Drop the cached images. Check the URL (section 7). |
+| `NavigationAborted { url }` | The navigation ended and the page keeps its document: status 204 or 205, `Page::stop`, or content that is not a document. | End the progress. |
+| `UrlChanged { url }` | `Page::url` changed: a new document, or a new fragment in the same document. | Show the URL. |
+| `TitleChanged { title }` | `Page::title` changed. | Show the title. |
+| `LoadFinished { url }` | The document, its style sheets, its images, and its scripts are complete. | End the progress. Run the connectivity probe (section 7). |
+| `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
+| `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
+| `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`). | Open it in another program, or ignore it. |
+| `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder. The page read it as windows-1252. | Nothing. |
+| `TextInputChanged` | `text_input_state` changed. | Section 4.4. |
+| `ValidationFailed { node, problem, message }` | A form submission stopped: a control is not valid. The page shows `message` near the control. | Nothing. |
+
+<!-- minimal_host: events -->
+```rust
+/// Reads the events of the page. Returns true if a document is complete: then a host of a network login
+/// runs its connectivity probe again.
+fn read_events(page: &mut Page) -> bool {
+    let mut finished = false;
+    for event in page.take_events() {
+        match event {
+            PageEvent::LoadFinished { url } => {
+                println!("event: the load of {url} is complete");
+                finished = true;
+            }
+            PageEvent::TextInputChanged => match page.text_input_state() {
+                Some(state) => println!("event: show the keyboard for {:?}, the Enter key is {:?}", state.kind, state.enter_key_hint),
+                None => println!("event: hide the keyboard"),
+            },
+            other => println!("event: {other:?}"),
+        }
+    }
+    for line in page.take_log() {
+        println!("console {:?}: {}", line.level, line.text);
+    }
+    finished
+}
+```
+
+The session history: `can_go_back`, `can_go_forward`, `go_back`, `go_forward`, `reload`, `stop`, and
+`history() -> (Vec<&str>, usize)` (the URLs and the index of the current entry).
+
+## 7. How to know that a network login is done
+
+A captive portal does not tell the browser that the login is complete. The page cannot know it. The host knows
+it from its **connectivity probe**: a request to a URL of the host with a known answer (for example a URL that
+returns status 204), sent outside of the page. While the portal is closed, the probe gets a redirect or other
+content. The first probe also gives the URL of the login page.
+
+The pattern:
+
+1. The probe fails. Open the page with the URL from the redirect of the probe (or with the probe URL: the portal
+   answers with its login page).
+2. After each `PageEvent::LoadFinished`, and after each `PageEvent::NavigationCommitted`, run the probe again.
+   A login ends with a navigation or with a `fetch` of a script, so also run the probe at an interval of some
+   seconds while the page shows.
+3. The probe has the known answer: the login is done. Save the cookies (section 8), close the page, and tell the system.
+4. The user closes the page first: the login is not done.
+
+```rust
+let mut probe_due = false;
+for event in page.take_events() {
+    match event {
+        PageEvent::NavigationCommitted { .. } | PageEvent::LoadFinished { .. } => probe_due = true,
+        _ => {}
+    }
+}
+if probe_due || clock.now() >= next_probe {
+    next_probe = clock.now() + 5000.0;
+    start_probe();              // a request of the host, not of the page
+}
+if probe_succeeded() {
+    save(page.cookies().serialize(false));
+    close_the_login_window();
+}
+```
+
+- Do not send the probe through the page: the probe must not change the document, and it must not use the cookies.
+- Do not decide from the URL or from the text of the page. Each portal has its own pages. A URL pattern is only
+  a hint for when to probe.
+- Some portals open the network only some seconds after the last page. Keep the probe interval until the page closes.
+
+## 8. Cookies
+
+```rust
+impl Page {
+    pub fn cookies(&self) -> &CookieJar;
+    pub fn cookies_mut(&mut self) -> &mut CookieJar;
+    pub fn set_cookies(&mut self, cookies: CookieJar);
+}
+impl CookieJar {
+    pub fn serialize(&self, include_session: bool) -> String;
+    pub fn deserialize(text: &str) -> CookieJar;
+}
+```
+
+- The jar is in memory. The host saves it: `page.cookies().serialize(false)` gives a text with one line for each
+  persistent cookie. `false` leaves the session cookies out: they end with the run.
+- At the start, `page.set_cookies(CookieJar::deserialize(&text))`. A line that the function cannot read is ignored.
+- There is no event for a change of the jar. Save after each `LoadFinished`, and before the host drops the page.
+- The text has the values of the cookies: store it as a secret of the user.
+- One jar belongs to one page. Two pages that must share cookies do not exist yet in the API.
+- `CookieJar::clear` and `remove_session_cookies` are for a "forget" function of the host.
+
+<!-- minimal_host: cookies -->
+```rust
+    // The host saves this text. `false`: the session cookies are not in the text.
+    let saved = page.cookies().serialize(false);
+    println!("cookies to save: {} line(s)", saved.lines().count());
+```
+
+## 9. The console log, the step budget, memory, threads, errors
+
+**The console log.** `Page::take_log() -> Vec<LogEntry>` gives the lines since the last call:
+`LogEntry { level: LogLevel, text: String }` with the levels `Debug`, `Log`, `Info`, `Warn`, `Error`. The log has
+the output of `console`, the errors that no script caught, and the errors of the page (a script that did not
+load, a task that used more steps than the budget). Take the log regularly: the page does not limit its length.
+
+**The step budget.** `Page::set_step_budget(steps)` limits the interpreter steps of one task (one script, one
+callback of a timer, one event). The default is `gloria::page::DEFAULT_STEP_BUDGET` (200 000 000). A task that
+uses more stops, the log gets an `Error` line, and the page continues with the next task. 0 means no limit: then
+a script with an endless loop blocks `pump` and `handle_event` for all time. There is no limit of wall time.
+
+**Memory.** Each document has its own engine with its own heap. A navigation drops the engine of the old
+document with all its objects, timers, and listeners. The engine collects garbage on its own while scripts run.
+`Page::gc()` collects now and returns the number of items that it freed; a host does not need it. There is no limit
+for the size of the heap, of a response, or of a decoded image.
+
+**Threads.** `Page` is not `Send` and not `Sync`: it holds `Rc` values and the boxes of the host interfaces.
+Make the page on the thread that uses it, and call all its functions from that thread. A host with a network
+thread or a render thread sends data over channels: `Network::poll` reads a channel with `try_recv`, and the
+painter gets a clone of the `DisplayList` (it is plain data, and it is `Send`).
+Two pages on two threads do not share state.
+
+**Errors.** No function of `Page` returns an error, and the page does not panic for bad input of a document or
+of the network. A problem arrives as data:
+
+| Problem | Where it arrives |
+|---|---|
+| A document request fails | `PageEvent::LoadFailed`, and an error page |
+| An HTTP error status without a body | An error page; `NavigationCommitted` has the status |
+| A sub-resource fails | A `script` element gets an `error` event; an image shows its `alt` text; a style sheet is not applied |
+| A script throws | `LogEntry` with `LogLevel::Error`, and the `error` event of the window |
+| A script uses too many steps | `LogEntry` with `LogLevel::Error` |
+| A feature that is not implemented | The script gets a JavaScript error, or the declaration of CSS is ignored (browser-design.md, section 12) |
+
+`Page::eval(source) -> Result<String, String>` runs a script of the host in the document, for tests and tools.
+
+## 10. The example program
+
+`crates/gloria-ref/examples/minimal_host.rs` has all blocks of this guide in one program. Its `main` after the
+set-up: it navigates, touches the email field, types, moves the focus with Tab, types the access code, and
+submits with Enter. Then it prints the URL, the requests that the network saw, and the display list.
+
+The output ends with:
+
+```text
+url: http://portal.test/welcome
+title: Connected
+request: GET http://portal.test/login (0 bytes)
+request: POST http://portal.test/login (35 bytes)
+request: GET http://portal.test/welcome (0 bytes)
+cookies to save: 2 line(s)
+display list:
+  background Color { r: 255, g: 255, b: 255, a: 255 }
+  text (8, 28.8) 16px "You are connected."
+```
+
+## 11. Stable and expected to change
+
+Nothing is stable before the first host uses it. "Expected to stay" means that a change needs a reason from a host.
+
+| Part | State |
+|---|---|
+| `TextHost` (`font`, `metrics`, `measure`) | Expected to stay. |
+| `TextHost::shape`, `Glyph` | Expected to change: not used now. A glyph run item can replace it. |
+| `Network`, `Request`, `NetworkEvent` | Expected to stay. `ResourceKind` can get variants. A body that streams can come. |
+| Redirects and cookies in the page | Expected to stay. |
+| `Clock` | Expected to stay. |
+| `Clipboard`, `Dialogs` | Expected to stay. `Dialogs` can get an asynchronous form. |
+| `set_engine_setup`, `gloria_js::LocaleData`, `TimeZoneData`, `Clock` | Expected to change: the data traits follow the engine. |
+| `DisplayItem`, `DisplayList` | The variants stay. New variants will come (filters, glyph runs). `#[non_exhaustive]`. |
+| Coordinates of the display list in the viewport | Expected to change if scroll layers come (browser-design.md, section 13). |
+| `Page::new`, `navigate`, `load_html`, `pump`, `Pump`, `handle_event`, `display_list`, `image` | Expected to stay. `Pump` can get fields. |
+| `take_dirty` | Expected to change: it will give a smaller region. |
+| `InputEvent`, `Key`, `Modifiers` | Expected to stay. Variants for multi-touch can come. |
+| `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
+| `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
+| `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
+| `NavSettings` | Fields will come. |
+| `take_log`, `LogEntry`, `set_step_budget`, `eval`, `gc` | Expected to change. |
+| `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. |
+| The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
+| The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |
+
+## 12. What the example found
+
+The work on the example program changed the API:
+
+- `InputEvent::PointerCancel` is new. Without it a touch host could not end a press without a click.
+- `Page::set_viewport` now keeps the text control with the focus in view. Without it the on-screen keyboard
+  covered the control that the user edits.

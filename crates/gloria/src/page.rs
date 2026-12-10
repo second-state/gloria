@@ -128,6 +128,10 @@ pub enum InputEvent {
     PointerDown { x: f32, y: f32, button: PointerButton },
     PointerUp { x: f32, y: f32, button: PointerButton },
     PointerLeave,
+    /// The press of the primary button does not end in a click: a touch became a scroll gesture, or the system
+    /// took the pointer. The page dispatches `pointercancel`, ends the active state and the selection drag, and
+    /// dispatches no `click`.
+    PointerCancel,
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
@@ -1629,11 +1633,18 @@ impl Page {
         self.c.images.get(id.0 as usize)
     }
 
+    /// Sets the size of the viewport. If a text control has the focus, the next `pump` scrolls the page so that
+    /// the control shows.
     pub fn set_viewport(&mut self, viewport: Viewport) {
         if viewport != self.c.viewport {
             self.c.viewport = viewport;
             // Media queries and viewport units read the viewport.
             self.c.style_dirty = true;
+            // A host makes the viewport smaller when it shows its on-screen keyboard: the control that the user
+            // edits stays in view.
+            if self.editable_focus().is_some() {
+                self.input.reveal_focus = true;
+            }
             if self.phase == Phase::Complete {
                 self.dispatch_window_event(DomEvent::new("resize", false, false));
             }
@@ -1801,6 +1812,12 @@ impl Page {
                 self.pointer_move_default(x, y);
             }
             InputEvent::PointerLeave => self.set_hover(None),
+            InputEvent::PointerCancel => {
+                if let Some(t) = self.dom.document_data().active {
+                    self.dispatch_event(t, DomEvent::pointer("PointerEvent", "pointercancel", 0.0, 0.0, PointerButton::Primary, false));
+                }
+                self.pointer_cancel_default();
+            }
             InputEvent::PointerDown { x, y, button } => {
                 let go = match self.element_at(x, y) {
                     Some(t) => {

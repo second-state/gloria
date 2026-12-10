@@ -202,3 +202,25 @@ fn the_functions_of_a_script_call_the_page() {
     h.settle();
     assert_eq!(h.page.title(), "two");
 }
+
+/// A touch that becomes a scroll gesture: the host cancels the pointer, and the button gets no `click`.
+#[test]
+fn a_canceled_pointer_does_not_click() {
+    let mut h = harness(&format!(
+        "{PLAIN}<button id=b>Go</button><script>
+        const b = document.getElementById('b');
+        for (const t of ['pointerdown', 'pointercancel', 'pointerup', 'click']) b.addEventListener(t, (e) => console.log(e.type));
+        </script>"
+    ));
+    let r = h.rect("b");
+    let (x, y) = (r.x + 5.0, r.y + 5.0);
+    h.down(x, y);
+    assert!(h.page.dom().state(h.id("b")).contains(gloria::dom::ElementState::ACTIVE));
+    h.page.handle_event(gloria::page::InputEvent::PointerCancel);
+    h.settle();
+    assert!(!h.page.dom().state(h.id("b")).contains(gloria::dom::ElementState::ACTIVE));
+    assert_eq!(log(&mut h), ["pointerdown", "pointercancel"]);
+    // A cancel without a press does nothing.
+    h.page.handle_event(gloria::page::InputEvent::PointerCancel);
+    assert_eq!(log(&mut h), Vec::<String>::new());
+}

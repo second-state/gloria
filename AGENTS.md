@@ -4,7 +4,7 @@ Gloria is a web browser engine in Rust. It is small, and it will have a JIT. It 
 The first user is QingOS. The first use is the login page of a Wi-Fi network on a device.
 
 Read [docs/design.md](docs/design.md) first. Then read [docs/js-engine-design.md](docs/js-engine-design.md)
-and [docs/browser-design.md](docs/browser-design.md).
+and [docs/browser-design.md](docs/browser-design.md). The guide for the author of a host is [docs/embedding.md](docs/embedding.md).
 The terms are in [CONTEXT.md](CONTEXT.md).
 
 ## Language
@@ -106,6 +106,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
+- `docs/embedding.md` is the embedding guide. It quotes `crates/gloria-ref/examples/minimal_host.rs`, and the test
+  `crates/gloria-ref/tests/embedding_doc.rs` compares the two. Change them together.
 
 How the work is organized: a new built-in is one new file in `crates/gloria-js/src/builtins/`. It keeps its
 prototypes in `vm.realm.intrinsics`. It adds `ObjectKind` variants in `heap.rs`. An exotic object adds one dispatch

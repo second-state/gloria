@@ -514,6 +514,7 @@ pub enum InputEvent {
     PointerDown { x: f32, y: f32, button: PointerButton },
     PointerUp { x: f32, y: f32, button: PointerButton },
     PointerLeave,
+    PointerCancel,                                               // a press that does not end in a click
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
     KeyDown { key: Key, modifiers: Modifiers },
     KeyUp { key: Key, modifiers: Modifiers },
@@ -522,6 +523,9 @@ pub enum InputEvent {
 ```
 
 - Touch is a pointer: a touch down is `PointerDown` with `PointerButton::Primary`. Multi-touch is not in this round.
+  A touch that becomes a scroll gesture sends `PointerCancel` and then `Wheel` events.
+- `set_viewport` keeps the text control with the focus in view: a host makes the viewport smaller for its on-screen keyboard.
+- [embedding.md](embedding.md) is the guide for the author of a host: the contract of each host interface, the loop, and an example program.
 - `handle_event` dispatches the DOM events of the input, and then it does the default action of the event if no listener
   canceled it (see "Scripts" and "Interaction and navigation").
 - The dirty region is the full viewport after each change in this round.
@@ -683,7 +687,8 @@ impl Page {
 
 ## 11. Stable and not stable
 
-Nothing is stable before the first host uses it. The order of expected change, from low to high:
+Nothing is stable before the first host uses it. [embedding.md](embedding.md), section 11, has the table for a host.
+The order of expected change, from low to high:
 
 | Part | State |
 |---|---|
