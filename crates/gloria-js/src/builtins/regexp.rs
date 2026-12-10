@@ -1,7 +1,6 @@
 //! RegExp (ES2025 22.2.4 to 22.2.9, Annex B.2.4, and the legacy static properties), and %RegExpStringIteratorPrototype%.
 //!
 //! The matcher is `crate::regexp`. This file connects it to objects, `lastIndex`, and the well-known symbols.
-//! Not implemented: the realm checks of the legacy features (there is only one realm).
 
 use std::rc::Rc;
 
@@ -146,13 +145,7 @@ fn create(vm: &mut Vm, new_target: Value, pattern: Value, flags: Value) -> JsRes
     let legacy = vm.same_value(new_target, ctor);
     let default = vm.realm.intrinsics["RegExpPrototype"];
     // Read the prototype first, as RegExpAlloc does.
-    let mut proto = Value::obj(default);
-    if let Some(nt) = new_target.as_obj() {
-        let p = vm.get(nt, PropKey::Atom(vm.names.prototype), new_target)?;
-        if p.is_object() {
-            proto = p;
-        }
-    }
+    let proto = Value::obj(vm.proto_from_ctor(new_target, default)?);
     let (source, flags) = pattern_strings(vm, pattern, flags)?;
     let regex = compile(vm, &source, &flags)?;
     let o = alloc_object(vm, proto, RegExpData { regex, source, flags, legacy }, Value::ZERO);
@@ -216,6 +209,9 @@ fn regexp_compile(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         return vm.type_err("RegExp.prototype.compile cannot be used on an instance of a RegExp subclass");
     }
     let o = this.as_obj().unwrap();
+    if vm.heap.obj(o).realm != vm.heap.realm_id {
+        return vm.type_err("RegExp.prototype.compile cannot be used on a RegExp object of a different realm");
+    }
     let (pattern, flags) = (arg(args, 0), arg(args, 1));
     let (source, flags) = if let Some(d) = data(vm, pattern) {
         let r = (d.source.clone(), d.flags.clone());
@@ -322,7 +318,9 @@ fn builtin_exec(vm: &mut Vm, o: ObjId, sv: Value) -> JsResult<Value> {
         let k = vm.key("indices");
         vm.heap.add_prop(a, k, WEC, Value::obj(ia), Value::UNDEFINED);
     }
-    if legacy {
+    if vm.heap.obj(o).realm != vm.heap.realm_id {
+        // A RegExp object of a different realm does not change the legacy static properties.
+    } else if legacy {
         vm.regexp_legacy.input = Some(s.clone());
         vm.regexp_legacy.last = Some((s, caps));
     } else {

@@ -311,3 +311,11 @@ fn mapped_arguments() {
     assert_eq!(eval("function f(a){ delete arguments[0]; arguments[0] = 5; return a } f(1)"), "1");
     assert_eq!(eval("function f(a){ Object.defineProperty(arguments, '0', {writable: false}); a = 9; return arguments[0] } f(1)"), "1");
 }
+
+#[test]
+fn annex_b_strings() {
+    assert_eq!(eval("'x'.bold() + 'y'.anchor('a\"b') + 'z'.fontsize(3)"), "<b>x</b><a name=\"a&quot;b\">y</a><font size=\"3\">z</font>");
+    assert_eq!(eval("String.prototype.trimLeft === String.prototype.trimStart && ' a '.trimRight() === ' a'"), "true");
+    assert_eq!(eval("escape('a b\\u00e9\\u4e2d@') + unescape('%41%u4E2D%zz%u12')"), "a%20b%E9%u4E2D@A\u{4e2d}%zz%u12");
+    assert_eq!(eval("var G = Object.getPrototypeOf(async function(){}).constructor; typeof new G('await 1') + G.name"), "functionAsyncFunction");
+}

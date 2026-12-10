@@ -142,6 +142,21 @@ Cost: the compiler must allocate registers, and the instructions are wider.
   If the module has a top-level `await`, the body is an async function.
   The host loads module source through a callback (`Engine::set_module_loader`). The engine does not read files.
   The engine loads the full module graph before it links. `import.defer` and `import.source` are **not implemented.**
+- Realms: one engine can have more than one realm (`Vm::create_realm`). All realms use one heap and one GC.
+  - `vm.realm` is the current realm. The other realms are parked in `vm.realms`. A parked realm holds its built-in objects,
+    its global declaration table, its legacy RegExp values, and its module records. The GC treats all realms as roots.
+  - The well-known symbols, the symbol registry, the property names, and the shapes are the same in all realms.
+  - Each object records the id of the realm that was current when it was made (`Object::realm`, 16 bits in bytes
+    that were padding). For a function object, this is the realm of the function.
+  - A call or a construct of a closure or a native function of a different realm changes the current realm
+    (`Vm::switch_realm`) and restores it on return and on a throw. The fast paths of `Call` and `New` in the interpreter
+    compare the realm id of the callee with the current id. If they are different, they use `Vm::call` or `Vm::construct`.
+    A generator resumes in the realm of its function. A bound function and a proxy have no realm of their own.
+  - The fallback prototype of GetPrototypeFromConstructor: `Vm::default_proto_for` finds the role of the default
+    object in the current realm and returns the object with the same role in the realm of `new.target`.
+  - ShadowRealm (`builtins/shadowrealm.rs`) holds a realm id. A wrapped function is a native closure in the realm
+    that receives it.
+  - Known debt: a realm is not collected. The realm id has 16 bits.
 
 ## 6. How the baseline JIT will connect to Cranelift
 

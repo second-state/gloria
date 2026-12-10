@@ -281,6 +281,11 @@ pub enum ObjectKind {
     Namespace(Vec<(PropKey, CellId)>),
     /// A Temporal object. It holds no heap values.
     Temporal(Box<crate::builtins::temporal::TemporalData>),
+    /// An object with the `[[IsHTMLDDA]]` slot (Annex B.3.6), such as `document.all`. `typeof` gives "undefined",
+    /// ToBoolean gives false, and the object is loosely equal to `null` and `undefined`. A call returns `null`.
+    HtmlDda,
+    /// A ShadowRealm object: the id of its realm.
+    ShadowRealm(u16),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -295,6 +300,9 @@ pub struct Object {
     pub shape: ShapeId,
     pub slots: Vec<Value>,
     pub extensible: bool,
+    /// The realm that was current when the object was made. For a function, it is the realm of the function.
+    /// The field uses bytes that were padding before.
+    pub realm: u16,
     pub kind: ObjectKind,
     /// Private elements. They are not properties: no shape, no prototype chain, no proxy trap.
     pub private: Vec<(SymId, PrivateElement)>,
@@ -344,6 +352,10 @@ pub struct Heap {
     pub gc_count: usize,
     /// The name of the script or module that the compiler compiles now. `import()` and `import.meta` record it.
     pub referrer: Atom,
+    /// The current realm. Each new object records it. `Vm::switch_realm` changes it.
+    pub realm_id: u16,
+    /// An object with the `[[IsHTMLDDA]]` slot exists. `ToBoolean`, `typeof`, and `==` look at the object kind only then.
+    pub has_html_dda: bool,
 }
 
 impl Default for Heap {
@@ -369,6 +381,8 @@ impl Heap {
             gc_threshold: 200_000,
             gc_count: 0,
             referrer: Atom(0),
+            realm_id: 0,
+            has_html_dda: false,
         };
         heap.referrer = heap.atom("");
         heap
@@ -631,7 +645,7 @@ impl Heap {
     pub fn alloc_object(&mut self, proto: Value, kind: ObjectKind) -> ObjId {
         let shape = self.root_shape(proto);
         self.allocated += 2;
-        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, kind, private: Vec::new() }))
+        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, kind, private: Vec::new() }))
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
@@ -884,6 +898,8 @@ impl Heap {
                 }
             }
             ObjectKind::Ordinary
+            | ObjectKind::HtmlDda
+            | ObjectKind::ShadowRealm(_)
             | ObjectKind::Native { .. }
             | ObjectKind::Error
             | ObjectKind::Boolean(_)
@@ -954,6 +970,12 @@ mod tests {
             assert_eq!(h.obj(o).slots[slot as usize], Value::int(i));
         }
         assert_eq!(h.shape_keys(h.obj(o).shape).len(), 200);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn the_realm_field_does_not_grow_the_object() {
+        assert_eq!(std::mem::size_of::<Object>(), std::mem::size_of::<ObjectKind>() + 56);
     }
 
     #[test]

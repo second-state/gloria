@@ -15,6 +15,7 @@ mod number;
 pub mod promise;
 pub(crate) mod proxy;
 pub(crate) mod regexp;
+mod shadowrealm;
 mod string;
 pub(crate) mod temporal;
 pub(crate) mod typedarray;
@@ -35,7 +36,8 @@ pub(crate) fn arg(args: &[Value], i: usize) -> Value {
 }
 
 /// Create the basic objects: the prototypes, the global object, and the common symbols. `install` adds the functions and other items later.
-pub fn bootstrap(heap: &mut Heap) -> Realm {
+/// A second realm gets the well-known symbols of `shared`: all realms have the same symbols.
+pub fn bootstrap(heap: &mut Heap, shared: Option<&Realm>) -> Realm {
     let object_proto = heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
     let op = Value::obj(object_proto);
     fn noop(_: &mut Vm, _: Value, _: &[Value]) -> JsResult<Value> {
@@ -60,26 +62,29 @@ pub fn bootstrap(heap: &mut Heap) -> Realm {
     let generator_proto = heap.alloc_object(Value::obj(iterator_proto), ObjectKind::Ordinary);
     let generator_function_proto = heap.alloc_object(Value::obj(function_proto), ObjectKind::Ordinary);
     let global = heap.alloc_object(op, ObjectKind::Ordinary);
-    let mut sym = |name: &str| {
-        let d: Rc<[u16]> = format!("Symbol.{name}").encode_utf16().collect();
-        heap.new_symbol(Some(d))
+    let mut sym = |name: &str, old: fn(&Realm) -> SymId| match shared {
+        Some(r) => old(r),
+        None => {
+            let d: Rc<[u16]> = format!("Symbol.{name}").encode_utf16().collect();
+            heap.new_symbol(Some(d))
+        }
     };
     Realm {
-        sym_iterator: sym("iterator"),
-        sym_has_instance: sym("hasInstance"),
-        sym_to_primitive: sym("toPrimitive"),
-        sym_to_string_tag: sym("toStringTag"),
-        sym_species: sym("species"),
-        sym_is_concat_spreadable: sym("isConcatSpreadable"),
-        sym_unscopables: sym("unscopables"),
-        sym_async_iterator: sym("asyncIterator"),
-        sym_dispose: sym("dispose"),
-        sym_async_dispose: sym("asyncDispose"),
-        sym_match: sym("match"),
-        sym_match_all: sym("matchAll"),
-        sym_replace: sym("replace"),
-        sym_search: sym("search"),
-        sym_split: sym("split"),
+        sym_iterator: sym("iterator", |r| r.sym_iterator),
+        sym_has_instance: sym("hasInstance", |r| r.sym_has_instance),
+        sym_to_primitive: sym("toPrimitive", |r| r.sym_to_primitive),
+        sym_to_string_tag: sym("toStringTag", |r| r.sym_to_string_tag),
+        sym_species: sym("species", |r| r.sym_species),
+        sym_is_concat_spreadable: sym("isConcatSpreadable", |r| r.sym_is_concat_spreadable),
+        sym_unscopables: sym("unscopables", |r| r.sym_unscopables),
+        sym_async_iterator: sym("asyncIterator", |r| r.sym_async_iterator),
+        sym_dispose: sym("dispose", |r| r.sym_dispose),
+        sym_async_dispose: sym("asyncDispose", |r| r.sym_async_dispose),
+        sym_match: sym("match", |r| r.sym_match),
+        sym_match_all: sym("matchAll", |r| r.sym_match_all),
+        sym_replace: sym("replace", |r| r.sym_replace),
+        sym_search: sym("search", |r| r.sym_search),
+        sym_split: sym("split", |r| r.sym_split),
         global,
         object_proto,
         function_proto,
@@ -754,7 +759,9 @@ fn object_proto_set_proto(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<
 
 // ---- Function ----
 
-fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+/// CreateDynamicFunction. `K`: 0 is a function, 1 is a generator, 2 is an async function, 3 is an async generator.
+fn function_ctor<const K: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let nt = vm.new_target;
     let mut params = Vec::new();
     for a in args.iter().take(args.len().saturating_sub(1)) {
         params.push(vm.to_rust_string(*a)?);
@@ -763,8 +770,33 @@ fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         Some(b) => vm.to_rust_string(*b)?,
         None => String::new(),
     };
-    let src = format!("(function anonymous({}\n) {{\n{}\n}})", params.join(","), body);
-    vm.eval_source(&src, false)
+    let prefix = ["function", "function*", "async function", "async function*"][K];
+    let src = format!("({prefix} anonymous({}\n) {{\n{}\n}})", params.join(","), body);
+    let f = vm.eval_source(&src, false)?;
+    // The prototype comes from `new.target`. The function itself is in the current realm.
+    if let (Some(fo), true) = (f.as_obj(), nt.is_object()) {
+        let default = vm.heap.proto_of(fo);
+        if let Some(d) = default.as_obj() {
+            let p = vm.proto_from_ctor(nt, d)?;
+            if p != d {
+                vm.heap.set_proto(fo, Value::obj(p));
+            }
+        }
+    }
+    Ok(f)
+}
+
+/// Make the constructor of a kind of function that is not a global: %GeneratorFunction%, %AsyncFunction%, %AsyncGeneratorFunction%.
+pub(crate) fn install_function_ctor(vm: &mut Vm, name: &str, kind: usize, proto: ObjId) {
+    let funcs: [NativeFn; 4] = [function_ctor::<0>, function_ctor::<1>, function_ctor::<2>, function_ctor::<3>];
+    let c = vm.make_native(name, 1, funcs[kind], true);
+    vm.heap.add_prop(c, PropKey::Atom(vm.names.prototype), 0, Value::obj(proto), Value::UNDEFINED);
+    vm.heap.add_prop(proto, PropKey::Atom(vm.names.constructor), CONFIGURABLE, Value::obj(c), Value::UNDEFINED);
+    let g = vm.realm.global;
+    let k = vm.key("Function");
+    if let Ok(function) = vm.get(g, k, Value::obj(g)) {
+        vm.heap.set_proto(c, function);
+    }
 }
 
 fn function_proto_call(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
@@ -1105,15 +1137,18 @@ fn host_eval_script(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value
     vm.eval_source(&src, false)
 }
 
+/// `$262.createRealm()`: make a realm and return its `$262` object.
 fn host_create_realm(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    vm.unsupported("$262.createRealm")
+    let id = vm.create_realm()?;
+    Ok(vm.in_realm(id, install_test_host))
 }
 
 fn host_detach(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     arraybuffer::host_detach(vm, arg(args, 0))
 }
 
-pub fn install_test_host(vm: &mut Vm) {
+/// Install `print` and `$262` in the current realm. Return the `$262` object.
+pub fn install_test_host(vm: &mut Vm) -> Value {
     let g = vm.realm.global;
     vm.method(g, "print", 1, host_print);
     let h = vm.new_object();
@@ -1122,10 +1157,14 @@ pub fn install_test_host(vm: &mut Vm) {
     vm.method(h, "evalScript", 1, host_eval_script);
     vm.method(h, "createRealm", 0, host_create_realm);
     vm.method(h, "detachArrayBuffer", 1, host_detach);
+    let dda = vm.heap.alloc_object(Value::obj(vm.realm.function_proto), ObjectKind::HtmlDda);
+    vm.heap.has_html_dda = true;
+    vm.data(h, "IsHTMLDDA", Value::obj(dda), WC);
     let agent = vm.new_object();
     atomics::install_test_agent(vm, agent);
     vm.data(h, "agent", Value::obj(agent), WC);
     vm.data(g, "$262", Value::obj(h), WC);
+    Value::obj(h)
 }
 
 // ---- Install ----
@@ -1236,7 +1275,7 @@ pub fn install(vm: &mut Vm) {
     vm.heap.add_prop(object_proto, k, CONFIGURABLE | ACCESSOR, getp, setp);
 
     // Function
-    vm.make_ctor("Function", 1, function_ctor, function_proto);
+    vm.make_ctor("Function", 1, function_ctor::<0>, function_proto);
     vm.method(function_proto, "call", 1, function_proto_call);
     vm.method(function_proto, "apply", 2, function_proto_apply);
     vm.method(function_proto, "bind", 1, function_proto_bind);
@@ -1322,10 +1361,12 @@ pub fn install(vm: &mut Vm) {
     let tag = vm.str("GeneratorFunction");
     vm.heap.add_prop(gfp, PropKey::Symbol(sym_to_string_tag), CONFIGURABLE, tag, Value::UNDEFINED);
     vm.heap.add_prop(gfp, PropKey::Atom(vm.names.prototype), CONFIGURABLE, Value::obj(gp), Value::UNDEFINED);
+    install_function_ctor(vm, "GeneratorFunction", 1, gfp);
 
     array::install(vm);
     promise::install(vm);
     string::install(vm);
+    legacy::install_strings(vm);
     number::install(vm);
     bigint::install(vm);
     collections::install(vm);
@@ -1341,5 +1382,6 @@ pub fn install(vm: &mut Vm) {
     atomics::install(vm);
     regexp::install(vm);
     temporal::install(vm);
+    shadowrealm::install(vm);
     array::install_from_async(vm);
 }

@@ -73,6 +73,13 @@ fn species_create(vm: &mut Vm, original: ObjId, len: f64) -> JsResult<ObjId> {
         return array_create(vm, len);
     }
     let mut c = vm.get(original, PropKey::Atom(vm.names.constructor), Value::obj(original))?;
+    // The %Array% of a different realm is not used: the result is an array of the current realm.
+    if vm.realms.len() > 1 && vm.is_constructor(c) {
+        let r = vm.function_realm(c)?;
+        if r != vm.heap.realm_id && c.as_obj() == vm.realm_ref(r).intrinsics.get("Array").copied() {
+            c = Value::UNDEFINED;
+        }
+    }
     if let Some(co) = c.as_obj() {
         c = vm.get(co, PropKey::Symbol(vm.realm.sym_species), c)?;
         if c.is_null() {
@@ -1215,6 +1222,7 @@ pub fn install_from_async(vm: &mut Vm) {
 pub fn install(vm: &mut Vm) {
     let proto = vm.realm.array_proto;
     let c = vm.make_ctor("Array", 1, array_ctor, proto);
+    vm.realm.intrinsics.insert("Array", c);
     vm.method(c, "isArray", 1, array_is_array);
     vm.method(c, "of", 0, array_of);
     vm.method(c, "from", 1, array_from);
