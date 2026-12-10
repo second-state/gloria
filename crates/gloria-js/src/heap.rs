@@ -292,6 +292,8 @@ pub enum ObjectKind {
     ShadowRealm(u16),
     /// The object that `JSON.rawJSON` makes. Its `rawJSON` property holds the text.
     RawJson,
+    /// An object of ECMA-402: `Intl.Locale`, a service object, or a helper object of a service.
+    Intl(Box<crate::builtins::intl::IntlObject>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -898,6 +900,8 @@ impl Heap {
             ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
             ObjectKind::RegExp(_) | ObjectKind::Temporal(_) | ObjectKind::RawJson => {}
+            ObjectKind::RegExp(_) | ObjectKind::Temporal(_) => {}
+            ObjectKind::Intl(i) => t.work.extend_from_slice(&i.values),
             ObjectKind::Namespace { exports, .. } => {
                 for (_, c) in exports {
                     t.work.push(Value::cell(*c));

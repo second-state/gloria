@@ -28,6 +28,8 @@ Options:
   --step-limit <N>     Step limit for each test (default: 50000000)
   --depth <N>          Number of directory levels in the table (default: 2)
   --include-intl       Also run test/intl402
+  --intl-only          Run only test/intl402. Use it with --save-to and --summary: the Intl results have their own files.
+                       Not permitted with --save.
   --include-staging    Also run test/staging
   --save               Save the results to test262-results/latest.txt and compare with the old results.
                        Not permitted with a path filter.
@@ -50,6 +52,7 @@ struct Options {
     step_limit: u64,
     depth: usize,
     include_intl: bool,
+    intl_only: bool,
     include_staging: bool,
     save: Option<PathBuf>,
     compare: Option<PathBuf>,
@@ -66,6 +69,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
         step_limit: 50_000_000,
         depth: 2,
         include_intl: false,
+        intl_only: false,
         include_staging: false,
         save: None,
         compare: None,
@@ -87,6 +91,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
             "--step-limit" => options.step_limit = number(value()?)?,
             "--depth" => options.depth = number(value()?)?.max(1) as usize,
             "--include-intl" => options.include_intl = true,
+            "--intl-only" => {
+                options.include_intl = true;
+                options.intl_only = true;
+            }
             "--include-staging" => options.include_staging = true,
             "--save" => options.save = Some(DEFAULT_SAVE.into()),
             "--save-to" => options.save = Some(value()?.into()),
@@ -100,6 +108,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
     // The default file is the baseline for the pass-to-fail check. A partial run must not replace it.
     if !options.filters.is_empty() && options.save.as_deref() == Some(Path::new(DEFAULT_SAVE)) {
         return Err("--save needs a full run. Remove the path filter, or use --save-to <file>.".into());
+    }
+    // The default file holds the results of the main run. The Intl results must not replace them.
+    if options.intl_only && options.save.as_deref() == Some(Path::new(DEFAULT_SAVE)) {
+        return Err("--intl-only is not permitted with --save. Use --save-to <file>.".into());
     }
     Ok(Some(options))
 }
@@ -185,6 +197,7 @@ fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64) -> 
         engine.set_step_limit(step_limit);
         engine.install_test_host();
         engine.set_module_loader(Box::new(load_module));
+        engine.set_locale_data(Box::new(gloria_locale_data::Cldr));
         engine
     };
     // The module loader gives canonical paths. A test that imports itself must get the same name.
@@ -251,6 +264,9 @@ fn real_main() -> Result<ExitCode, String> {
             continue;
         }
         if !options.filters.is_empty() && !options.filters.iter().any(|f| name.contains(f.as_str())) {
+            continue;
+        }
+        if options.intl_only && !name.starts_with("intl402/") {
             continue;
         }
         // INTERPRETING.md: without ECMA-402, skip both `intl402` and `staging/intl402`.
