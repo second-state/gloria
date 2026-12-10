@@ -95,6 +95,15 @@ fn new_uint8(vm: &mut Vm, bytes: &[u8]) -> JsResult<Value> {
     Ok(Value::obj(o))
 }
 
+/// Create a Uint8Array on a new immutable ArrayBuffer that holds the bytes.
+/// This is the default export of a bytes module.
+pub fn new_immutable_uint8(vm: &mut Vm, bytes: &[u8]) -> JsResult<Value> {
+    let v = new_uint8(vm, bytes)?;
+    let d = typed_array(&vm.heap, v.as_obj().expect("the value is a new typed array")).expect("the object is a new typed array");
+    buf_mut(&mut vm.heap, d.buffer).immutable = true;
+    Ok(v)
+}
+
 /// Write the bytes, throw the error if there is one, and return `{ read, written }`.
 fn finish_set(vm: &mut Vm, d: &ViewData, result: Decoded) -> JsResult<Value> {
     let (read, bytes, error) = result;

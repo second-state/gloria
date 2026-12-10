@@ -338,8 +338,9 @@ fn top_level_await_and_evaluation_order() {
     // The same file as a text module is a different module. It does not run.
     e.eval_module("import text from 'fast' with { type: 'text' }; import * as ns from 'json' with { type: 'text' }; print(text); print(ns.default.length);", "text").unwrap();
     assert_eq!(e.take_output(), ["print('fast');", "13"]);
-    let r = e.eval_module("import b from 'fast' with { type: 'bytes' };", "bytes");
-    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+    // A bytes module gives the bytes of the file on an immutable buffer.
+    e.eval_module("import b from 'fast' with { type: 'bytes' }; print(b.length + ' ' + b[0] + ' ' + b.buffer.immutable);", "bytes").unwrap();
+    assert_eq!(e.take_output(), ["14 112 true"]);
     let r = e.eval_module("await null; throw new RangeError('late');", "throws");
     assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "RangeError"), "{r:?}");
 }

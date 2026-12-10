@@ -22,7 +22,7 @@ pub(crate) mod shared;
 mod string;
 pub(crate) mod temporal;
 pub(crate) mod typedarray;
-mod uint8array;
+pub mod uint8array;
 mod uri;
 
 use std::rc::Rc;

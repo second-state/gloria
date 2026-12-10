@@ -28,6 +28,7 @@ pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, ModuleData)
 pub enum ModuleData {
     /// The bytes of the module file. The engine decodes them as UTF-8 for a JavaScript module,
     /// a JSON module (`type: "json"`), and a text module (`type: "text"`).
+    /// A bytes module (`type: "bytes"`) gives them as a Uint8Array on an immutable ArrayBuffer.
     Bytes(Vec<u8>),
     /// A module that the host compiled from a format that is not JavaScript, for example WebAssembly.
     /// The engine gives it a module source object for `import source` and `import.source()`.
@@ -119,6 +120,8 @@ enum ModuleType {
     Json,
     /// `type: "text"`. The default export is the text of the file.
     Text,
+    /// `type: "bytes"`. The default export is a Uint8Array on an immutable ArrayBuffer.
+    Bytes,
 }
 
 /// The result of ResolveExport.
@@ -287,13 +290,15 @@ pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str)
     Ok(m)
 }
 
-/// Add the record of a JSON module or a text module. Its only export is `default`.
-fn add_value_record(vm: &mut Vm, name: &str, ty: ModuleType, source: &str) -> JsResult<usize> {
-    let value = if ty == ModuleType::Json {
-        let text: Vec<u16> = source.encode_utf16().collect();
-        crate::builtins::json::parse_text(vm, &text)?
-    } else {
-        vm.str(source)
+/// Add the record of a JSON module, a text module, or a bytes module. Its only export is `default`.
+fn add_value_record(vm: &mut Vm, name: &str, ty: ModuleType, bytes: &[u8]) -> JsResult<usize> {
+    let value = match ty {
+        ModuleType::Json => {
+            let text: Vec<u16> = decode_utf8(bytes).encode_utf16().collect();
+            crate::builtins::json::parse_text(vm, &text)?
+        }
+        ModuleType::Bytes => crate::builtins::uint8array::new_immutable_uint8(vm, bytes)?,
+        _ => vm.str(&decode_utf8(bytes)),
     };
     let name: Rc<str> = Rc::from(name);
     let mut r = new_record(name.clone());
@@ -328,8 +333,7 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
         None => ModuleType::JavaScript,
         Some("json") => ModuleType::Json,
         Some("text") => ModuleType::Text,
-        // The default export of a bytes module is a Uint8Array on an immutable ArrayBuffer.
-        Some("bytes") => return vm.unsupported("import attribute type bytes: it needs immutable ArrayBuffer"),
+        Some("bytes") => ModuleType::Bytes,
         Some(other) => return vm.type_err(&format!("The module type '{other}' is not supported")),
     };
     let Some(mut loader) = vm.modules.loader.take() else {
@@ -344,16 +348,17 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
     if let Some(m) = vm.modules.by_name.get(&(Rc::from(name.as_str()), ty)) {
         return Ok(*m);
     }
-    let source = match data {
-        ModuleData::Bytes(bytes) => decode_utf8(&bytes),
+    let bytes = match data {
+        ModuleData::Bytes(bytes) => bytes,
         ModuleData::HostSource { .. } if ty != ModuleType::JavaScript => {
             return vm.type_err(&format!("The module '{name}' does not have the type that the import requests"));
         }
         ModuleData::HostSource { class_name } => return Ok(add_host_source_record(vm, &name, &class_name)),
     };
     if ty != ModuleType::JavaScript {
-        return add_value_record(vm, &name, ty, &source);
+        return add_value_record(vm, &name, ty, &bytes);
     }
+    let source = decode_utf8(&bytes);
     let module = match parse_module(&source) {
         Ok(m) => m,
         Err(ParseError::Syntax { message, .. }) => return vm.throw(ErrorType::Syntax, &format!("{name}: {message}")),
