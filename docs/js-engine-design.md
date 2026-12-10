@@ -238,6 +238,8 @@ Not now. This section says what the design keeps ready for it.
   binary use it. The engine does not depend on it. `scripts/get-cldr.sh` fetches the pinned CLDR release.
   `scripts/gen-locale-data.py` generates the tables. The list of locales is in `scripts/locale_data/common.py`.
   A table has the data of a locale only where it is different from the data of its parent locale.
+  The options `--locales en,zh --out DIR` write the tables for a list of locales into DIR, for a host that needs
+  a small data crate. The tables of all locales are 5.5 MB of source text. The tables of `en` and `zh` are 0.5 MB.
 - Limits:
   - The `best fit` matcher is the `lookup` matcher.
   - `Intl.Collator` compares with a root order that the engine calculates. It is not the CLDR root order

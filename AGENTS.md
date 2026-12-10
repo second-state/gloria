@@ -52,7 +52,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 
 - Test262: 49081 of 49083 tests pass (99.996 %; the summary rounds this to 100.0 %). `staging` is not included.
   The two tests that fail have a loop that is longer than the step limit of the runner.
-- `intl402`: 3147 of 3421 tests pass (92.0 %). The results are in `test262-results/intl402.txt`.
+- `intl402`: 3421 of 3421 tests pass (100.0 %). The results are in `test262-results/intl402.txt`.
 - Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
   `with`, direct `eval`, mapped arguments objects, modules, `import()`, `using`, `await using`. `using` and `await using` declarations.
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,

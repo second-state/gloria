@@ -41,6 +41,8 @@ PARTS = [
 ]
 
 TABLES = "crates/gloria-locale-data/src/tables/"
+# The parts that write only tables of the engine. They do not run with --out. `segment` needs the Unicode Character Database.
+ENGINE_ONLY = ("engine_tables", "segment")
 
 
 def main():
@@ -60,6 +62,8 @@ def main():
         sys.exit(f"cannot find CLDR JSON in {cldr}. Run scripts/get-cldr.sh first, or give --cldr.")
     ctx = common.Context(cldr, ROOT)
     for name in args or PARTS:
+        if out_dir is not None and name in ENGINE_ONLY:
+            continue
         try:
             module = importlib.import_module(f"locale_data.{name}")
         except ModuleNotFoundError as error:
