@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:59 UTC
+- Date: 2026-12-10 14:16 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -23,7 +23,7 @@
 | built-ins/BigInt | 76 | 77 | 98.7% |
 | built-ins/Boolean | 50 | 51 | 98.0% |
 | built-ins/DataView | 547 | 560 | 97.7% |
-| built-ins/Date | 599 | 610 | 98.2% |
+| built-ins/Date | 607 | 610 | 99.5% |
 | built-ins/DisposableStack | 92 | 93 | 98.9% |
 | built-ins/Error | 88 | 93 | 94.6% |
 | built-ins/FinalizationRegistry | 46 | 47 | 97.9% |
@@ -53,7 +53,7 @@
 | built-ins/StringIteratorPrototype | 7 | 7 | 100.0% |
 | built-ins/SuppressedError | 21 | 22 | 95.5% |
 | built-ins/Symbol | 81 | 98 | 82.7% |
-| built-ins/Temporal | 0 | 4627 | 0.0% |
+| built-ins/Temporal | 4625 | 4627 | 100.0% |
 | built-ins/ThrowTypeError | 12 | 14 | 85.7% |
 | built-ins/TypedArray | 1444 | 1453 | 99.4% |
 | built-ins/TypedArrayConstructors | 712 | 744 | 95.7% |
@@ -101,4 +101,4 @@
 | language/statements | 9141 | 9452 | 96.7% |
 | language/types | 111 | 113 | 98.2% |
 | language/white-space | 67 | 67 | 100.0% |
-| **Total** | **42590** | **49083** | **86.8%** |
+| **Total** | **47223** | **49083** | **96.2%** |

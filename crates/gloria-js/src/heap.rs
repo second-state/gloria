@@ -279,6 +279,8 @@ pub enum ObjectKind {
     RegExpStringIter { regexp: Value, string: Value, global: bool, unicode: bool, done: bool },
     /// A module namespace object: the export names in code unit order, and the box of each binding.
     Namespace(Vec<(PropKey, CellId)>),
+    /// A Temporal object. It holds no heap values.
+    Temporal(Box<crate::builtins::temporal::TemporalData>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -875,7 +877,7 @@ impl Heap {
             ObjectKind::DisposableStack(d) => d.trace(&mut t.work),
             ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
-            ObjectKind::RegExp(_) => {}
+            ObjectKind::RegExp(_) | ObjectKind::Temporal(_) => {}
             ObjectKind::Namespace(exports) => {
                 for (_, c) in exports {
                     t.work.push(Value::cell(*c));

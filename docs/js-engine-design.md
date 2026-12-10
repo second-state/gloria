@@ -164,7 +164,7 @@ Not now. This section says what the design keeps ready for it.
 
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
-- Temporal.
+- Temporal: named time zones and calendars other than `iso8601`.
 - ArrayBuffer, typed arrays, DataView, and Atomics are implemented. The parts that need more than one agent report "not implemented".
 - Direct `eval`: the parameters with default values do not have a scope of their own. Only the SyntaxError for a `var` with the name of a parameter is implemented.
 

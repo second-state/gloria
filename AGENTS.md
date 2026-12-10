@@ -49,14 +49,16 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 
 2026-12-10. The numbers are from `docs/test262-summary.md`.
 
-- Test262: 42590 of 49083 tests pass (86.8 %). `intl402` and `staging` are not included.
+- Test262: 47223 of 49083 tests pass (96.2 %). `intl402` and `staging` are not included.
 - Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
   `with`, direct `eval`, mapped arguments objects, modules, `import()`.
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
-  DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics.
-- In work on branches (one agent each): Temporal; `using` declarations.
-- Not started: `$262.createRealm`, ShadowRealm, `import.defer`, `import.source`, `$262.agent`.
+  DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
+- In work on branches (one agent each): `using` declarations; realms and ShadowRealm; `import defer` and `import source`.
+- Temporal has only the `iso8601` calendar, `UTC`, and fixed offsets. A named time zone gives `Unsupported`:
+  the engine has no time zone database. `Temporal.Now` reads the system clock directly; it must become a host interface.
+- Not started: `$262.agent`, `Atomics.waitAsync`.
 - `Array.fromAsync` is JavaScript source that the engine evaluates at start. `String.prototype.normalize` is not done:
   it needs the Unicode normalization tables.
 - The host loads module source with `Engine::set_module_loader`. The load is synchronous.
