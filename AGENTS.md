@@ -41,6 +41,7 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 cargo test --workspace && cargo clippy --workspace
 scripts/get-test262.sh
 cargo run --release -p test262 -- --save        # run all tests and compare with the last report
+cargo run --release -p test262 -- --save --intl-temporal   # the same, and intl402/Temporal in a separate report
 ```
 
 The number of tests that change from pass to fail must be zero. If it is not zero, give the reason in the commit message.

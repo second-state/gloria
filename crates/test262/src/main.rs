@@ -28,6 +28,8 @@ Options:
   --step-limit <N>     Step limit for each test (default: 50000000)
   --depth <N>          Number of directory levels in the table (default: 2)
   --include-intl       Also run test/intl402
+  --intl-temporal      Also run test/intl402/Temporal and report it separately. The totals do not change.
+                       With --save, the results are in intl402-temporal.txt in the same directory.
   --include-staging    Also run test/staging
   --save               Save the results to test262-results/latest.txt and compare with the old results.
                        Not permitted with a path filter.
@@ -41,6 +43,8 @@ The exit code is 1 when a test changes from pass to fail.
 ";
 
 const DEFAULT_SAVE: &str = "test262-results/latest.txt";
+/// The tests of Temporal that need calendars and time zones. The option --intl-temporal reports them separately.
+const INTL_TEMPORAL: &str = "intl402/Temporal/";
 /// The stack of each thread. It is large so that deep engine recursion does not overflow.
 const STACK_SIZE: usize = 256 << 20;
 
@@ -50,6 +54,7 @@ struct Options {
     step_limit: u64,
     depth: usize,
     include_intl: bool,
+    intl_temporal: bool,
     include_staging: bool,
     save: Option<PathBuf>,
     compare: Option<PathBuf>,
@@ -66,6 +71,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
         step_limit: 50_000_000,
         depth: 2,
         include_intl: false,
+        intl_temporal: false,
         include_staging: false,
         save: None,
         compare: None,
@@ -87,6 +93,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
             "--step-limit" => options.step_limit = number(value()?)?,
             "--depth" => options.depth = number(value()?)?.max(1) as usize,
             "--include-intl" => options.include_intl = true,
+            "--intl-temporal" => options.intl_temporal = true,
             "--include-staging" => options.include_staging = true,
             "--save" => options.save = Some(DEFAULT_SAVE.into()),
             "--save-to" => options.save = Some(value()?.into()),
@@ -261,6 +268,11 @@ fn real_main() -> Result<ExitCode, String> {
         // INTERPRETING.md: without ECMA-402, skip both `intl402` and `staging/intl402`.
         if !options.include_intl && (name.starts_with("intl402/") || name.starts_with("staging/intl402/")) {
             skipped_intl += 1;
+            // These tests run, but they are not in the totals: the count of skipped tests stays the same.
+            if options.intl_temporal && name.starts_with(INTL_TEMPORAL) {
+                paths.push(path);
+                names.push(name);
+            }
         } else if !options.include_staging && name.starts_with("staging/") {
             skipped_staging += 1;
         } else {
@@ -275,8 +287,10 @@ fn real_main() -> Result<ExitCode, String> {
     let elapsed = start.elapsed();
     let mut skipped_can_block = 0;
     let mut records = Vec::new();
+    let mut intl_temporal = Vec::new();
     for (path, outcome) in names.into_iter().zip(outcomes) {
         match outcome {
+            Outcome::Done(fail) if !options.include_intl && path.starts_with(INTL_TEMPORAL) => intl_temporal.push(Record { path, fail }),
             Outcome::Done(fail) => records.push(Record { path, fail }),
             Outcome::CanBlockSkipped => skipped_can_block += 1,
         }
@@ -344,6 +358,25 @@ fn real_main() -> Result<ExitCode, String> {
     }
 
     let mut code = ExitCode::SUCCESS;
+    if options.intl_temporal && !options.include_intl {
+        let passed = intl_temporal.iter().filter(|r| r.fail.is_none()).count();
+        println!("\n{INTL_TEMPORAL} (not in the totals): {passed} of {} tests pass", intl_temporal.len());
+        print!("{}", report::table(&report::rows(&intl_temporal, 3)));
+        if let Some(path) = &options.save {
+            let path = path.with_file_name("intl402-temporal.txt");
+            let old = fs::read_to_string(&path).ok().map(|text| report::parse_results(&text));
+            let header = [format!("Test262 commit: {commit}"), format!("Date: {date}"), format!("Total: {}, pass: {passed}", intl_temporal.len())];
+            write_file(&path, &report::results_file(&intl_temporal, &header))?;
+            println!("Results saved to {}", path.display());
+            if let Some(old) = old {
+                let comparison = report::compare(&old, &intl_temporal);
+                print!("\n{}", report::comparison_text(&comparison, "the previous results of intl402/Temporal"));
+                if !comparison.regressions.is_empty() {
+                    code = ExitCode::FAILURE;
+                }
+            }
+        }
+    }
     if let (Some(old), Some(path)) = (old, old_path) {
         let comparison = report::compare(&old, &records);
         // After the new results are saved, the old results are in previous.txt.
