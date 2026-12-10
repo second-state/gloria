@@ -8,3 +8,4 @@ publish.workspace = true
 
 [dependencies]
 gloria-js = { path = "../gloria-js" }
+gloria-locale-data = { path = "../gloria-locale-data" }

@@ -10,6 +10,7 @@ mod dataview;
 mod date;
 pub(crate) mod decorators;
 pub(crate) mod disposable;
+pub mod intl;
 pub(crate) mod iterator;
 pub(crate) mod json;
 mod legacy;
@@ -1409,5 +1410,6 @@ pub fn install(vm: &mut Vm) {
     regexp::install(vm);
     temporal::install(vm);
     shadowrealm::install(vm);
+    intl::install(vm);
     array::install_from_async(vm);
 }

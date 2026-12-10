@@ -685,7 +685,7 @@ fn ta_join(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(vm.heap.str_from_u16(&out))
 }
 
-fn ta_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+fn ta_to_locale_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let (_, d, len) = validate(vm, this)?;
     let key = vm.key("toLocaleString");
     let mut out: Vec<u16> = Vec::new();
@@ -696,7 +696,7 @@ fn ta_to_locale_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Va
         }
         if let Some(v) = read(&mut vm.heap, &d, k) {
             let f = vm.get_v(v, key)?;
-            let s = vm.call(f, v, &[])?;
+            let s = vm.call(f, v, &[arg(args, 0), arg(args, 1)])?;
             out.extend_from_slice(&vm.to_u16(s)?);
         }
     }
