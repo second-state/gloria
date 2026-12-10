@@ -525,6 +525,19 @@ impl Matcher {
         self.depth -= 1;
     }
 
+    /// Makes the ancestors of `node` the ancestors of the matcher.
+    pub(crate) fn set_ancestors(&mut self, dom: &Dom, node: NodeId) {
+        if self.depth > 0 {
+            self.ancestors.clear();
+            self.depth = 0;
+        }
+        let mut cur = dom.parent_element(node);
+        while let Some(n) = cur {
+            self.enter(dom, n);
+            cur = dom.parent_element(n);
+        }
+    }
+
     /// The same as `matches`, for the cascade: `enter` and `leave` gave the matcher the ancestors of `node`, and
     /// `hashes` comes from `ancestor_hashes`. In quirks mode the function does not use the hashes, because
     /// classes and ids match without case.

@@ -865,7 +865,7 @@ impl FromSv for DecorLines {
 }
 
 /// The computed values of all properties.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
     /// True if `display` was inline-level before the box became a block (CSS 2.2 section 9.7).

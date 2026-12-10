@@ -1,6 +1,7 @@
 //! The cascade: from the style sheets and the DOM tree to one `ComputedStyle` for each element.
 
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
+use super::invalidate::Features;
 use super::select::{Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, Stylesheet};
 use super::values::Ctx;
@@ -9,7 +10,7 @@ use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector};
 use std::borrow::{Borrow, Cow};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +98,24 @@ pub(crate) struct RuleSet {
     has_pseudo: [bool; Pseudo::COUNT],
     /// The `@keyframes` rules whose media queries match. The last rule with a name wins.
     keyframes: HashMap<String, Rc<Keyframes>>,
+    sheets: Vec<(Origin, Rc<Stylesheet>)>,
     device: Device,
+    /// What the selectors read, for `invalidate`.
+    pub(crate) features: Features,
+}
+
+/// An element whose style changed in `RuleSet::restyle`.
+pub(crate) struct Restyled {
+    pub node: NodeId,
+}
+
+/// The state of a pass that computes the styles of a part of the document.
+struct Partial {
+    /// The roots of `RuleSet::restyle`.
+    roots: HashMap<NodeId, bool>,
+    /// The elements that the pass computed.
+    done: HashSet<NodeId>,
+    changed: Vec<Restyled>,
 }
 
 impl RuleSet {
@@ -110,7 +128,9 @@ impl RuleSet {
             other: Vec::new(),
             has_pseudo: [false; Pseudo::COUNT],
             keyframes: HashMap::new(),
+            sheets: sheets.to_vec(),
             device,
+            features: Features::default(),
         };
         let mut order = 0;
         for (origin, sheet) in sheets {
@@ -133,6 +153,7 @@ impl RuleSet {
                     }
                     let index = set.rules.len() as u32;
                     set.bucket(selector).push(index);
+                    set.features.add(selector);
                     set.rules.push(Rule {
                         selector: selector.clone(),
                         hashes: super::select::ancestor_hashes(selector),
@@ -201,14 +222,13 @@ impl RuleSet {
         out.dedup();
     }
 
-    /// Computes the style of each element, as `Stylist::style_document` does. For an element with a transition or
-    /// an animation, `animator` gets the style of the cascade and gives the style with the effects: that style goes
-    /// into the style slot, and the children inherit from it.
-    pub(crate) fn style_document(&self, dom: &mut Dom, mut animator: Option<&mut Animator>) {
-        if let Some(a) = animator.as_deref_mut() {
-            a.begin_pass();
-        }
-        let mut cx = Cx {
+    /// True if the rule set comes from these style sheets (the same objects) and this device.
+    pub(crate) fn is_for(&self, sheets: &[(Origin, Rc<Stylesheet>)], device: Device) -> bool {
+        self.device == device && self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1))
+    }
+
+    fn context<'a>(&'a self, dom: &Dom, animator: Option<&'a mut Animator>, partial: Option<Partial>) -> Cx<'a> {
+        Cx {
             animator,
             rules: self,
             matcher: Matcher::new(),
@@ -221,15 +241,69 @@ impl RuleSet {
             initial: ComputedStyle::initial(),
             quirks: dom.quirks_mode() == QuirksMode::Quirks,
             scratch: Vec::new(),
-        };
+            partial,
+        }
+    }
+
+    /// Computes the style of each element, as `Stylist::style_document` does. For an element with a transition or
+    /// an animation, `animator` gets the style of the cascade and gives the style with the effects: that style goes
+    /// into the style slot, and the children inherit from it.
+    pub(crate) fn style_document(&self, dom: &mut Dom, mut animator: Option<&mut Animator>) {
+        if let Some(a) = animator.as_deref_mut() {
+            a.begin_pass();
+        }
+        let mut cx = self.context(dom, animator, None);
         let Some(root) = dom.root_element() else {
             return;
         };
         let initial = Rc::new(ComputedStyle::initial());
-        cx.style_element(dom, root, &initial, None);
+        cx.style_element(dom, root, &initial, None, true);
         if let Some(a) = cx.animator {
             a.end_pass();
         }
+    }
+
+    /// Computes the styles of a part of the document. The other elements have current styles in their style slots.
+    /// For a root with `true`, the function computes the style of the root and of all its descendants. For a root
+    /// with `false`, it computes the style of the root, and the styles of the children of each element whose style
+    /// changed. Returns the elements whose style changed.
+    pub(crate) fn restyle(&self, dom: &mut Dom, roots: &[(NodeId, bool)], mut animator: Option<&mut Animator>) -> Vec<Restyled> {
+        let Some(root) = dom.root_element() else {
+            return Vec::new();
+        };
+        if let Some(a) = animator.as_deref_mut() {
+            a.begin_pass();
+        }
+        let mut map: HashMap<NodeId, bool> = HashMap::new();
+        for (node, all) in roots {
+            *map.entry(*node).or_default() |= *all;
+        }
+        // An ancestor comes before its descendants: the style of the parent of a root is current.
+        let depth = |n: NodeId| std::iter::successors(dom.parent(n), |p| dom.parent(*p)).count();
+        let mut order: Vec<(usize, NodeId)> = map.keys().map(|n| (depth(*n), *n)).collect();
+        order.sort_unstable();
+        let mut cx = self.context(dom, animator, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
+        cx.ctx.rem = dom.style(root).map_or(16.0, |s| s.font_size);
+        let initial = Rc::new(ComputedStyle::initial());
+        for (_, node) in order {
+            if cx.partial.as_ref().is_some_and(|p| p.done.contains(&node)) {
+                continue;
+            }
+            let parent = match dom.parent_element(node) {
+                Some(p) => dom.style(p).filter(|s| s.display != Display::None).cloned().map(|s| (s.display, s)),
+                None if node == root => None,
+                // The element is not in the document.
+                None => continue,
+            };
+            cx.matcher.set_ancestors(dom, node);
+            match parent {
+                Some((display, style)) => cx.style_element(dom, node, &style, Some(display), false),
+                None if node == root => cx.style_element(dom, node, &initial, None, false),
+                // The parent has no box.
+                None => cx.clear(dom, node, true),
+            }
+        }
+        cx.partial.map(|p| p.changed).unwrap_or_default()
     }
 }
 
@@ -243,6 +317,8 @@ struct Cx<'a> {
     quirks: bool,
     /// The list of `RuleSet::candidates`. The context keeps it, so that each element does not allocate it.
     scratch: Vec<u32>,
+    /// `None` in a pass for the full document.
+    partial: Option<Partial>,
 }
 
 impl<'a> Cx<'a> {
@@ -252,8 +328,15 @@ impl<'a> Cx<'a> {
         node: NodeId,
         parent: &Rc<ComputedStyle>,
         parent_display: Option<Display>,
+        all: bool,
     ) {
         let is_root = parent_display.is_none();
+        // `all`: the pass computes the styles of all descendants.
+        let mut all = all;
+        if let Some(p) = &mut self.partial {
+            all |= p.roots.get(&node) == Some(&true);
+            p.done.insert(node);
+        }
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, parent, is_root);
         if is_root {
@@ -263,8 +346,10 @@ impl<'a> Cx<'a> {
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
         if let Some(animator) = self.animator.take() {
-            // An element without a box has no effects: the animator drops them at the end of the pass.
-            if style.display != Display::None && (style.has_effects() || animator.has(node)) {
+            // An element without a box has no effects.
+            if style.display == Display::None {
+                animator.drop_effects(node);
+            } else if style.has_effects() || animator.has(node) {
                 style = animator.restyle(node, style, dom.style(node), parent, &*self);
             }
             self.animator = Some(animator);
@@ -272,8 +357,21 @@ impl<'a> Cx<'a> {
                 self.ctx.rem = style.font_size;
             }
         }
-        let style = Rc::new(style);
-        dom.set_style(node, Some(style.clone()));
+        let old = dom.style(node).cloned();
+        // A partial pass keeps the object of a style that did not change: the fragment tree has the same object.
+        let style = match &old {
+            Some(o) if self.partial.is_some() && **o == style => o.clone(),
+            _ => Rc::new(style),
+        };
+        let changed = !old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &style));
+        if changed {
+            dom.set_style(node, Some(style.clone()));
+            // All lengths in `rem` read the font size of the root element.
+            if is_root && old.as_ref().is_none_or(|o| o.font_size != style.font_size) {
+                all = true;
+            }
+        }
+        let mut pseudo_changed = false;
 
         let text_control = dom.is_html(node, "input") || dom.is_html(node, "textarea");
         let block_container = matches!(
@@ -325,16 +423,26 @@ impl<'a> Cx<'a> {
                     }
                 }
             }
-            dom.set_pseudo_style(node, pseudo, slot);
+            if self.partial.is_none() {
+                dom.set_pseudo_style(node, pseudo, slot);
+            } else if dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref() {
+                dom.set_pseudo_style(node, pseudo, slot);
+                pseudo_changed = true;
+            }
+        }
+        if let Some(p) = &mut self.partial {
+            if changed || pseudo_changed {
+                p.changed.push(Restyled { node });
+            }
         }
 
         if style.display == Display::None {
             // The descendants of a box without display have no style.
-            for d in dom.descendants(node) {
-                if dom.is_element(d) {
-                    dom.set_style(d, None);
-                }
-            }
+            self.clear(dom, node, false);
+            return;
+        }
+        if !all && !changed {
+            // The children read only the style of their parent, and their selectors match as before.
             return;
         }
         let children: Vec<NodeId> = dom
@@ -343,9 +451,34 @@ impl<'a> Cx<'a> {
             .collect();
         self.matcher.enter(dom, node);
         for c in children {
-            self.style_element(dom, c, &style, Some(style.display));
+            self.style_element(dom, c, &style, Some(style.display), all);
         }
         self.matcher.leave(dom, node);
+    }
+
+    /// Removes the styles and the effects of the descendants of an element without a box, and of the element
+    /// itself with `this`.
+    fn clear(&mut self, dom: &mut Dom, node: NodeId, this: bool) {
+        let mut nodes = dom.descendants(node);
+        if this {
+            nodes.push(node);
+        }
+        for d in nodes {
+            if !dom.is_element(d) {
+                continue;
+            }
+            if let Some(a) = self.animator.as_deref_mut() {
+                a.drop_effects(d);
+            }
+            let had_style = dom.style(d).is_some();
+            dom.set_style(d, None);
+            if let Some(p) = &mut self.partial {
+                p.done.insert(d);
+                if had_style {
+                    p.changed.push(Restyled { node: d });
+                }
+            }
+        }
     }
 
     /// The declarations that apply to the element (or to its pseudo-element), in cascade order.
@@ -690,7 +823,8 @@ fn presentational_hints(dom: &Dom, node: NodeId) -> Vec<Declaration> {
     let Some(el) = dom.element(node) else {
         return Vec::new();
     };
-    if el.name.ns != html5ever::ns!(html) || el.attrs.is_empty() {
+    // A cell without attributes gets the `cellpadding` of its table.
+    if el.name.ns != html5ever::ns!(html) {
         return Vec::new();
     }
     let name: &str = &el.name.local;

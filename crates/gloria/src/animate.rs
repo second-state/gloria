@@ -444,7 +444,7 @@ pub(crate) enum Damage {
     Paint,
     /// Layout and the display list.
     Layout,
-    /// The cascade: an inherited property changed, so the descendants need new styles.
+    /// The cascade and layout: an inherited property changed, so the descendants need new styles.
     Inherit,
 }
 
@@ -784,7 +784,13 @@ impl Animator {
         self.pass += 1;
     }
 
-    /// Drops the effects of the elements that the cascade pass did not see: they have no style (`display: none`).
+    /// Drops the effects of an element that has no box.
+    pub(crate) fn drop_effects(&mut self, node: NodeId) {
+        self.elements.remove(&node);
+    }
+
+    /// Drops the effects of the elements that a cascade pass for the full document did not see: they are not in
+    /// the document. A pass for a part of the document does not call this function.
     pub(crate) fn end_pass(&mut self) {
         let pass = self.pass;
         self.elements.retain(|_, el| el.pass == pass);
@@ -951,7 +957,8 @@ impl Animator {
     /// Moves the time to `now`: makes the events, removes the transitions that ended, and writes the style of each
     /// element with an effect into its style slot. With `restyle_follows` the cascade runs after this call, so the
     /// function does not write the slots. Returns the damage, and for each element with the damage `Paint` the old
-    /// and the new style of its slot.
+    /// and the new style of its slot. For each element with the damage `Inherit`, the function asks the document
+    /// for new styles for the descendants.
     pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool) -> (Damage, Vec<Patch>) {
         let mut damage = Damage::None;
         let mut patches = Vec::new();
@@ -992,8 +999,10 @@ impl Animator {
             }
             let new = Rc::new(new);
             dom.set_style(node, Some(new.clone()));
-            if d == Damage::Paint {
-                patches.push((old, new));
+            match d {
+                Damage::Paint => patches.push((old, new)),
+                Damage::Inherit => crate::dom::request_restyle(dom, node),
+                _ => {}
             }
             damage = damage.max(d);
         }
@@ -1058,12 +1067,12 @@ fn patch_fragments(root: &mut Fragment, patches: &[Patch]) -> bool {
 /// `Page::pump` calls it before style and layout.
 pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
     let now = core.hosts.clock.now();
-    let restyle_follows = !core.style_is_current(dom);
+    let restyle_follows = core.full_restyle_follows(dom);
     let (damage, patches) = core.animator.tick(now, dom, restyle_follows);
     match damage {
         Damage::None => {}
-        Damage::Inherit => core.style_dirty = true,
-        Damage::Layout => core.layout_dirty = true,
+        // `tick` asked for the new styles of the descendants.
+        Damage::Inherit | Damage::Layout => core.layout_dirty = true,
         Damage::Paint => {
             // Only paint properties changed: the fragment tree stays, and its fragments get the new styles.
             let patched = !core.layout_dirty && core.fragment.as_mut().is_some_and(|root| patch_fragments(root, &patches));

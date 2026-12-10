@@ -5,7 +5,8 @@
 //! layout, the timers, and the console log. The page holds it (`Page::c`). While a script runs, it is in the host
 //! state of the VM, so that a native function can reach it. Each document gets a new engine.
 
-use crate::css::cascade::{Origin, Stylist};
+use crate::css::cascade::{Origin, RuleSet};
+use crate::css::invalidate;
 use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
@@ -411,9 +412,11 @@ pub(crate) struct Core {
     pub(crate) layout_dirty: bool,
     pub(crate) paint_dirty: bool,
     pub(crate) dirty: bool,
-    /// The version of the tree that the style, the layout, and the fragment tree come from.
-    seen_version: Option<u64>,
+    /// The version of the tree that the fragment tree comes from.
     seen_tree: Option<u64>,
+    /// The rule set of the last cascade pass (`Core::rule_set`).
+    rules: Option<Rc<RuleSet>>,
+    quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
     pub(crate) animator: crate::animate::Animator,
@@ -729,51 +732,81 @@ impl Core {
         }
     }
 
-    /// True if the styles in the style slots come from the current document: the next `update_layout` does not
-    /// run the cascade.
-    pub(crate) fn style_is_current(&self, dom: &Dom) -> bool {
-        !self.style_dirty && self.seen_version == Some(dom.version())
+    /// True if the next `update_layout` computes the styles of all elements.
+    pub(crate) fn full_restyle_follows(&self, dom: &Dom) -> bool {
+        self.style_dirty || crate::dom::changes_unknown(dom)
+    }
+
+    /// The rule set of the style sheets of the page for the device of now. The page keeps it until a style sheet
+    /// or the device changes; then all elements need new styles.
+    fn rule_set(&mut self) -> Rc<RuleSet> {
+        let mut sheets = vec![(Origin::UserAgent, self.ua_sheet.clone())];
+        if self.quirks {
+            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone()));
+        }
+        let mut author = Vec::new();
+        for &slot in &self.top_slots {
+            self.flatten(slot, &mut author);
+        }
+        sheets.extend(author.into_iter().map(|s| (Origin::Author, s)));
+        let device = self.device();
+        match &self.rules {
+            Some(r) if r.is_for(&sheets, device) => r.clone(),
+            _ => {
+                self.style_dirty = true;
+                let rules = Rc::new(RuleSet::new(&sheets, device));
+                self.rules = Some(rules.clone());
+                rules
+            }
+        }
     }
 
     /// Makes the style and the layout current. A native function calls it before it reads a value of the layout.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
-        if self.seen_version != Some(dom.version()) {
-            self.seen_version = Some(dom.version());
-            self.seen_tree = Some(dom.tree_version());
+        self.seen_tree = Some(dom.tree_version());
+        // The changes of the document since the last call say which elements need new styles.
+        let changes = crate::dom::take_changes(dom);
+        if changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
             self.collect(dom);
-            self.style_dirty = true;
         }
+        let rules = self.rule_set();
+        let mut roots = Vec::new();
+        match &changes {
+            None => self.style_dirty = true,
+            Some(changes) if !self.style_dirty && !changes.is_empty() => {
+                let inv = invalidate::invalidate(dom, &rules.features, changes);
+                self.style_dirty |= inv.full;
+                self.layout_dirty |= inv.layout;
+                self.paint_dirty |= inv.paint;
+                roots = inv.roots;
+            }
+            Some(_) => {}
+        }
+        // The cascade gives each element with a transition or an animation to the animator.
+        let mut styled: Vec<NodeId> = Vec::new();
         if self.style_dirty {
             self.style_dirty = false;
-            let device = self.device();
-            let mut stylist = Stylist::new(device);
-            stylist.add(Origin::UserAgent, self.ua_sheet.clone());
-            if self.quirks {
-                stylist.add(Origin::UserAgent, Rc::new(parse_stylesheet(QUIRKS_CSS, true)));
-            }
-            let mut sheets = Vec::new();
-            for &slot in &self.top_slots {
-                self.flatten(slot, &mut sheets);
-            }
-            for sheet in sheets {
-                stylist.add(Origin::Author, sheet);
-            }
-            // The cascade gives each element with a transition or an animation to the animator.
             self.animator.sync(self.hosts.clock.now());
-            stylist.rule_set().style_document(dom, Some(&mut self.animator));
-            // The background images of the computed styles.
-            let mut wanted = Vec::new();
-            for n in dom.descendants(dom.document()) {
-                // Also the images of list markers and of generated content.
-                let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(n, p));
-                for style in dom.style(n).into_iter().chain(pseudos) {
-                    style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
-                }
-            }
-            for target in wanted {
-                self.load_image(&target);
-            }
+            rules.style_document(dom, Some(&mut self.animator));
+            styled = dom.descendants(dom.document());
             self.layout_dirty = true;
+        } else if !roots.is_empty() {
+            self.animator.sync(self.hosts.clock.now());
+            let changed = rules.restyle(dom, &roots, Some(&mut self.animator));
+            styled = changed.iter().map(|c| c.node).collect();
+            self.layout_dirty |= !changed.is_empty();
+        }
+        // The background images of the new computed styles.
+        let mut wanted = Vec::new();
+        for n in styled {
+            // Also the images of list markers and of generated content.
+            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(n, p));
+            for style in dom.style(n).into_iter().chain(pseudos) {
+                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
+            }
+        }
+        for target in wanted {
+            self.load_image(&target);
         }
         if self.layout_dirty {
             self.layout_dirty = false;
@@ -1000,8 +1033,9 @@ impl Page {
             layout_dirty: false,
             paint_dirty: false,
             dirty: false,
-            seen_version: None,
             seen_tree: None,
+            rules: None,
+            quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),
             reduced_motion: false,
@@ -1394,7 +1428,6 @@ impl Page {
         core.image_urls.clear();
         core.scroll = Point::default();
         core.fragment = None;
-        core.seen_version = None;
         core.seen_tree = None;
         core.control_items.clear();
         core.animator = Default::default();
@@ -1976,6 +2009,55 @@ impl Page {
 
     pub fn dom(&self) -> &Dom {
         &self.dom
+    }
+
+    /// A test of the incremental update: computes the styles, the layout, and the display list of the document again
+    /// from nothing, and compares them with the state that the page has. Returns the first difference.
+    #[doc(hidden)]
+    pub fn check_incremental(&mut self) -> Result<(), String> {
+        const PSEUDOS: [Pseudo; 7] =
+            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
+        type Styles = Vec<(NodeId, Vec<Option<Rc<crate::style::ComputedStyle>>>)>;
+        fn snapshot(page: &Page) -> (Styles, String, DisplayList) {
+            let dom = &page.dom;
+            let styles = dom
+                .descendants(dom.document())
+                .into_iter()
+                .filter(|n| dom.is_element(*n))
+                .map(|n| (n, std::iter::once(dom.style(n)).chain(PSEUDOS.iter().map(|p| dom.pseudo_style(n, *p))).map(|s| s.cloned()).collect()))
+                .collect();
+            (styles, page.dump_layout(), page.c.list.clone())
+        }
+        fn difference(what: &str, a: &str, b: &str) -> String {
+            let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+            let part = |s: &str| s.chars().skip(s[..at].chars().count().saturating_sub(120)).take(240).collect::<String>();
+            format!("{what} is different.\nincremental: {}\nfull:        {}", part(a), part(b))
+        }
+        self.update();
+        let dirty = self.c.dirty;
+        let incremental = snapshot(self);
+        self.c.style_dirty = true;
+        self.update();
+        self.c.dirty = dirty;
+        let full = snapshot(self);
+        if incremental.0.len() != full.0.len() {
+            return Err("the number of elements is different".to_string());
+        }
+        for ((node, a), (_, b)) in incremental.0.iter().zip(&full.0) {
+            for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                if a.as_deref() != b.as_deref() {
+                    let name = self.dom.element(*node).map(|e| format!("<{} id={:?} class={:?}>", e.name.local, e.id(), e.classes())).unwrap_or_default();
+                    return Err(difference(&format!("style slot {i} of {name}"), &format!("{a:?}"), &format!("{b:?}")));
+                }
+            }
+        }
+        if incremental.1 != full.1 {
+            return Err(difference("the layout", &incremental.1, &full.1));
+        }
+        if incremental.2 != full.2 {
+            return Err(difference("the display list", &format!("{:?}", incremental.2), &format!("{:?}", full.2)));
+        }
+        Ok(())
     }
 
     /// The layout tree as text, for tests.

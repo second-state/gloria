@@ -115,7 +115,7 @@ fn generated() -> String {
     let _ = writeln!(css, "li.item:nth-child(5n) span.tag {{ font-weight: bold; }}");
     let _ = writeln!(css, ".sec:nth-child(3n+1) > h2 {{ color: #333; }}");
     let _ = writeln!(css, ".hl {{ background: #ff0; color: #00f; }}");
-    let _ = writeln!(css, ".wide {{ padding: 6px; }}");
+    let _ = writeln!(css, "li.wide {{ padding: 6px; }}");
     let mut rules = 13;
     let mut k = 0;
     while rules < 500 {
