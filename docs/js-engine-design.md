@@ -429,6 +429,11 @@ active calls.
     A ShadowRealm object counts as an object of its realm. A collection of the young items frees no realm.
   - A host that holds only the id of a realm must also hold an object of the realm in a handle, for example the
     global object. The realm id has 16 bits: one engine has 65535 realms at most at one time.
+  - A host that keeps state for each realm gives the engine two functions (`Vm::set_realm_hooks`, `RealmHooks`):
+    `entered` runs after each change of the current realm, and `freed` runs when the GC drops a realm.
+    `Vm::enter_realm`, `leave_realm`, `current_realm`, `realm_global`, `realm_count`, and `object_realm` are public.
+    `Vm::cross_realm_caller` gives the realm whose code called the function that runs now, if that is another realm.
+    The page uses them for frames (`docs/browser-design.md`, section 9).
 
 ## 6. How the baseline JIT will connect to Cranelift
 

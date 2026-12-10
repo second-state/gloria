@@ -178,6 +178,16 @@ impl Realm {
     }
 }
 
+/// The functions that a host gives the engine with `Vm::set_realm_hooks`.
+#[derive(Clone, Copy)]
+pub struct RealmHooks {
+    /// The current realm changed from the first id to the second id. The call comes after the change.
+    pub entered: fn(&mut Vm, u16, u16),
+    /// The GC freed the realm with this id. A later `create_realm` can give the id to a new realm.
+    /// The function must not allocate in the heap.
+    pub freed: fn(&mut Vm, u16),
+}
+
 /// The state of a realm that is not the current realm.
 pub(crate) struct ParkedRealm {
     realm: Realm,
@@ -217,6 +227,11 @@ pub struct Vm {
     free_realms: Vec<u16>,
     /// The realms that the engine left with `enter_realm` and goes back to. The GC does not free them.
     realm_stack: Vec<u16>,
+    /// The functions of the host for a change of the current realm and for a realm that the GC freed.
+    realm_hooks: Option<RealmHooks>,
+    /// One item for each active call of a function of another realm: the number of frames at the call and the
+    /// realm of the caller.
+    cross_calls: Vec<(usize, u16)>,
     pub names: Names,
     pub(crate) stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
@@ -337,6 +352,8 @@ impl Vm {
             realms: vec![None],
             free_realms: Vec::new(),
             realm_stack: Vec::new(),
+            realm_hooks: None,
+            cross_calls: Vec::new(),
             names,
             stack: Vec::new(),
             frames: Vec::new(),
@@ -376,14 +393,14 @@ impl Vm {
 
     /// Make `to` the current realm. Return the id of the realm that was current. The caller gives that id to
     /// `leave_realm` later. Until then, the GC does not free the realm that was current.
-    pub(crate) fn enter_realm(&mut self, to: u16) -> u16 {
+    pub fn enter_realm(&mut self, to: u16) -> u16 {
         let from = self.switch_realm(to);
         self.realm_stack.push(from);
         from
     }
 
     /// Go back to the realm that `enter_realm` left.
-    pub(crate) fn leave_realm(&mut self, from: u16) {
+    pub fn leave_realm(&mut self, from: u16) {
         let top = self.realm_stack.pop();
         debug_assert_eq!(top, Some(from));
         self.switch_realm(from);
@@ -403,8 +420,46 @@ impl Vm {
             self.modules.loader = loader;
             self.realms[from as usize] = Some(old);
             self.heap.realm_id = to;
+            if let Some(hooks) = self.realm_hooks {
+                (hooks.entered)(self, from, to);
+            }
         }
         from
+    }
+
+    /// Set the functions that the engine calls when the current realm changes and when the GC frees a realm.
+    /// A host that keeps state for each realm uses them.
+    pub fn set_realm_hooks(&mut self, hooks: Option<RealmHooks>) {
+        self.realm_hooks = hooks;
+    }
+
+    /// The id of the current realm.
+    pub fn current_realm(&self) -> u16 {
+        self.heap.realm_id
+    }
+
+    /// The global object of a realm, or `None` if the realm does not exist.
+    pub fn realm_global(&self, id: u16) -> Option<ObjId> {
+        if id == self.heap.realm_id {
+            return Some(self.realm.global);
+        }
+        self.realms.get(id as usize)?.as_ref().map(|p| p.realm.global)
+    }
+
+    /// The number of realms that exist.
+    pub fn realm_count(&self) -> usize {
+        1 + self.realms.iter().filter(|p| p.is_some()).count()
+    }
+
+    /// The realm of an object: the realm that was current when the object was made.
+    pub fn object_realm(&self, o: ObjId) -> u16 {
+        self.heap.obj(o).realm
+    }
+
+    /// If code of another realm called the innermost active bytecode function, the id of that realm.
+    /// A function of a host reads it to learn which realm sent a call (the source of a message, for example).
+    pub fn cross_realm_caller(&self) -> Option<u16> {
+        self.cross_calls.last().filter(|c| c.0 + 1 == self.frames.len()).map(|c| c.1)
     }
 
     /// Make a new realm with its own global object and built-in objects. The current realm does not change.
@@ -483,7 +538,9 @@ impl Vm {
     #[cold]
     fn call_cross(&mut self, realm: u16, f: Value, this: Value, args: &[Value]) -> JsResult<Value> {
         let from = self.enter_realm(realm);
+        self.cross_calls.push((self.frames.len(), from));
         let r = self.call(f, this, args);
+        self.cross_calls.pop();
         self.leave_realm(from);
         r
     }
@@ -1012,6 +1069,9 @@ impl Vm {
                     self.realms[id] = None;
                     self.free_realms.push(id as u16);
                     self.intl.fallback_symbols.remove(&(id as u16));
+                    if let Some(hooks) = self.realm_hooks {
+                        (hooks.freed)(self, id as u16);
+                    }
                 }
             }
             freed
