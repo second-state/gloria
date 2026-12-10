@@ -10,7 +10,7 @@ use crate::css::invalidate;
 use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
-use crate::geom::{Point, Rect, Size};
+use crate::geom::{Color, Point, Rect, Size};
 use crate::host::{Clock, Entropy, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
 use crate::html::{DocumentParser, ParseStep};
 use crate::input::InputState;
@@ -265,13 +265,13 @@ pub(crate) struct ScriptErrorInfo {
 
 /// One style sheet of the document, in document order. The sheets that it imports come before its own rules.
 #[derive(Default)]
-struct SheetSlot {
+pub(crate) struct SheetSlot {
     sheet: Option<Rc<Stylesheet>>,
     imports: Vec<usize>,
 }
 
 /// A `style` element or a `link` element with its sheet. The key says if the source changed.
-struct DocSheet {
+pub(crate) struct DocSheet {
     node: NodeId,
     key: String,
     slot: usize,
@@ -325,7 +325,7 @@ pub(crate) struct Load {
 }
 
 /// The state of the image of one URL.
-enum ImageState {
+pub(crate) enum ImageState {
     Loading,
     Failed,
     Ready(ImageInfo),
@@ -361,12 +361,143 @@ pub(crate) enum Action {
     Refresh(String),
     /// `history.pushState` and `history.replaceState`. `state` is JSON text.
     PushState { url: String, state: Option<String>, replace: bool },
-    /// `window.open(url)`.
-    Open(String),
+    /// `window.open(url, name)`.
+    Open(String, String),
     /// `window.close()`.
     Close,
     /// `reportValidity()` of a control that is not valid: the page shows the message.
     ReportValidity(NodeId, String),
+}
+
+/// The parts of the `sandbox` attribute of a frame that the page enforces. A true field forbids the thing.
+/// A frame with a `sandbox` attribute that does not have `allow-same-origin` and `allow-scripts` does not load.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sandbox {
+    pub forms: bool,
+    pub top_navigation: bool,
+    pub modals: bool,
+    pub popups: bool,
+}
+
+impl Sandbox {
+    /// Reads the attribute. `None`: the frame must not load, because the page cannot give it an opaque origin or
+    /// stop its scripts.
+    pub(crate) fn parse(value: Option<&str>, inherited: Sandbox) -> Option<Sandbox> {
+        let Some(value) = value else { return Some(inherited) };
+        let has = |token: &str| value.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(token));
+        if !has("allow-same-origin") || !has("allow-scripts") {
+            return None;
+        }
+        Some(Sandbox {
+            forms: inherited.forms || !has("allow-forms"),
+            top_navigation: inherited.top_navigation || !has("allow-top-navigation"),
+            modals: inherited.modals || !has("allow-modals"),
+            popups: inherited.popups || !has("allow-popups"),
+        })
+    }
+}
+
+/// One `iframe` element of a document that a frame shows, and its frame. The frame of the page (the top frame)
+/// has the id 0 and no record.
+pub(crate) struct FrameRec {
+    pub id: u32,
+    /// The id of the frame whose document has the element.
+    pub parent: u32,
+    /// The realm of the document of the frame. `None`: the frame shows nothing (the page did not load its URL).
+    pub realm: Option<u16>,
+    pub element: NodeId,
+    /// The handles keep the element and the global object of the frame in the heap while the record exists.
+    pub(crate) element_root: Handle,
+    pub(crate) global_root: Option<Handle>,
+    /// The number of frames around this frame.
+    pub depth: u32,
+    /// The `src` and `srcdoc` attributes that the page loaded last. `None`: the page did not start the load.
+    pub(crate) key: Option<(Option<String>, Option<String>)>,
+    /// The `name` attribute for which the window of the parent has a property.
+    pub(crate) name: String,
+    pub sandbox: Sandbox,
+    /// Why the frame never loads a document: it is too deep, or its `sandbox` attribute asks for an opaque origin.
+    pub(crate) never: Option<&'static str>,
+}
+
+/// The largest number of frames around a frame.
+pub(crate) const MAX_FRAME_DEPTH: u32 = 8;
+
+/// Declares the part of `Core` that belongs to one document. Each frame has one. The fields of the frame of the
+/// current realm are in `Core`; `Core::swap_frame` exchanges them with a `FrameCore` (see `dom::FrameEntry`).
+macro_rules! frame_core {
+    ($($name:ident: $ty:ty = $init:expr,)*) => {
+        pub(crate) struct FrameCore {
+            $(pub(crate) $name: $ty,)*
+        }
+        impl Default for FrameCore {
+            fn default() -> FrameCore {
+                FrameCore { $($name: $init,)* }
+            }
+        }
+        impl Core {
+            pub(crate) fn swap_frame(&mut self, f: &mut FrameCore) {
+                $(std::mem::swap(&mut self.$name, &mut f.$name);)*
+            }
+        }
+    };
+}
+
+frame_core! {
+    frame_id: u32 = 0,
+    dead: bool = false,
+    fallback_base: Option<String> = None,
+    sandbox: Sandbox = Sandbox::default(),
+    frames_version: Option<u64> = None,
+    trampoline: Value = Value::UNDEFINED,
+    phase: Phase = Phase::Complete,
+    scripts: Vec<Script> = Vec::new(),
+    waiting: Option<usize> = None,
+    module_wait: Option<usize> = None,
+    deferred: VecDeque<usize> = VecDeque::new(),
+    load_reported: bool = true,
+    has_focus: bool = false,
+    viewport: Viewport = Viewport { width: 300.0, height: 150.0, device_pixel_ratio: 1.0 },
+    url: String = String::new(),
+    base_url: String = String::new(),
+    title: String = String::new(),
+    quirks: bool = false,
+    slots: Vec<SheetSlot> = Vec::new(),
+    top_slots: Vec<usize> = Vec::new(),
+    doc_sheets: Vec<DocSheet> = Vec::new(),
+    loads: HashMap<RequestId, Load> = HashMap::new(),
+    outbox: Vec<(RequestId, String, ResourceKind)> = Vec::new(),
+    image_urls: HashMap<String, ImageState> = HashMap::new(),
+    fragment: Option<Fragment> = None,
+    derived: Vec<tree::Derived> = Vec::new(),
+    list: DisplayList = DisplayList::default(),
+    content: Size = Size::default(),
+    has_sticky: bool = false,
+    scroll: Point = Point::default(),
+    style_dirty: bool = false,
+    layout_dirty: bool = false,
+    paint_dirty: bool = false,
+    dirty: bool = false,
+    seen_tree: Option<u64> = None,
+    rules: Option<Rc<RuleSet>> = None,
+    control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
+    animator: crate::animate::Animator = Default::default(),
+    timers: Vec<Timer> = Vec::new(),
+    timer_nesting: u32 = 0,
+    frame_requested: bool = false,
+    time_origin: f64 = 0.0,
+    parser: Option<DocumentParser> = None,
+    actions: VecDeque<Action> = VecDeque::new(),
+    dynamic_scripts: Vec<NodeId> = Vec::new(),
+    fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
+    referrer: String = String::new(),
+    nav_state: Option<String> = None,
+    image_waiters: Vec<(NodeId, String)> = Vec::new(),
+    resource_events: Vec<(NodeId, bool)> = Vec::new(),
+    sheet_done: Vec<(usize, bool)> = Vec::new(),
+    image_done: Vec<(String, bool)> = Vec::new(),
+    reselect: bool = false,
+    observing: bool = false,
 }
 
 /// The largest number of `@import` steps from a sheet of the document.
@@ -418,6 +549,47 @@ pub(crate) struct CoreHosts {
 pub(crate) struct Core {
     pub(crate) hosts: CoreHosts,
     pub(crate) dialogs: Option<Box<dyn Dialogs>>,
+    // ---- Frames ----
+    /// The realm of the frame whose fields are in this struct now (see `FrameCore`).
+    pub(crate) realm: u16,
+    /// The frames of the `iframe` elements of all documents of the page.
+    pub(crate) frames: Vec<FrameRec>,
+    pub(crate) next_frame_id: u32,
+    /// The ids of the images that no document uses any more.
+    free_images: Vec<u32>,
+    /// The ids of the images of a document that went away. A display list can have them until the next update.
+    pub(crate) stale_images: Vec<u32>,
+    /// The URL of the document of the top frame when the page committed it. Its origin is the origin of each
+    /// document of the page: a frame loads only a document of this origin.
+    pub(crate) top_url: String,
+    /// The id of the frame of this state: 0 for the top frame.
+    pub(crate) frame_id: u32,
+    /// True for the state of a document that the page does not show any more. `js::core` gives no state then.
+    pub(crate) dead: bool,
+    /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
+    pub(crate) fallback_base: Option<String>,
+    pub(crate) sandbox: Sandbox,
+    /// The version of the tree at the last search for `iframe` elements.
+    pub(crate) frames_version: Option<u64>,
+    /// The function that runs a closure of Rust as a native function (see `Page::task`).
+    pub(crate) trampoline: Value,
+    pub(crate) phase: Phase,
+    scripts: Vec<Script>,
+    /// The script that the parser waits for.
+    waiting: Option<usize>,
+    /// The module record of a deferred module script whose graph the page loads now. The next deferred script
+    /// waits for it.
+    module_wait: Option<usize>,
+    deferred: VecDeque<usize>,
+    /// False while the `iframe` element of the frame did not get the `load` event of this document.
+    pub(crate) load_reported: bool,
+    /// True if the keyboard goes to this frame: it is the top frame, or its `iframe` element has the focus in
+    /// a frame for which this is true.
+    pub(crate) has_focus: bool,
+    /// The place holder VMs of parsers (see `DocumentParser`) that no parser uses now. A parser holds its VM
+    /// in a `Box`, so the list keeps the boxes.
+    #[allow(clippy::vec_box)]
+    pub(crate) spares: Vec<Box<Vm>>,
     pub(crate) viewport: Viewport,
     pub(crate) url: String,
     pub(crate) base_url: String,
@@ -469,8 +641,6 @@ pub(crate) struct Core {
     /// The parser of the document, while the document loads. It is here, and not in `Page`, because
     /// `document.write` gives its text to the parser while a script runs.
     pub(crate) parser: Option<DocumentParser>,
-    /// The place holder VM of the parser, while the page has no parser (see `DocumentParser`).
-    spare_vm: Option<Box<Vm>>,
     pub(crate) actions: VecDeque<Action>,
     /// The `script` elements that a script put into the document and that the page must load or run.
     pub(crate) dynamic_scripts: Vec<NodeId>,
@@ -632,9 +802,18 @@ impl Core {
     pub(crate) fn install_image(&mut self, target: &str, bytes: &[u8]) {
         let state = match crate::image::decode(bytes) {
             Some(image) => {
-                let info = ImageInfo { id: ImageId(self.images.len() as u32), width: image.width, height: image.height };
-                self.images.push(image);
-                ImageState::Ready(info)
+                let (width, height) = (image.width, image.height);
+                let id = match self.free_images.pop() {
+                    Some(id) => {
+                        self.images[id as usize] = image;
+                        id
+                    }
+                    None => {
+                        self.images.push(image);
+                        self.images.len() as u32 - 1
+                    }
+                };
+                ImageState::Ready(ImageInfo { id: ImageId(id), width, height })
             }
             None => ImageState::Failed,
         };
@@ -683,8 +862,12 @@ impl Core {
     /// Reads the base URL of the document. The parser calls it before it resolves the URL of a script, because a
     /// `base` element before the script changes that URL.
     pub(crate) fn refresh_base(&mut self, dom: &Dom) {
-        // Without a `base` element the base URL is the URL of the document.
-        self.base_url = self.url.clone();
+        // Without a `base` element the base URL is the URL of the document. A document with the URL `about:blank`
+        // or `about:srcdoc` has the base URL of its parent.
+        self.base_url = match &self.fallback_base {
+            Some(base) if self.url.starts_with("about:") => base.clone(),
+            _ => self.url.clone(),
+        };
         // The first `base` element with an `href` gives the base URL.
         let nodes = dom.descendants(dom.document());
         if let Some(href) = nodes.iter().find(|n| dom.is_html(**n, "base") && dom.has_attr(**n, "href")).and_then(|n| dom.attr(*n, "href")) {
@@ -966,6 +1149,7 @@ impl Core {
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
+            frames: &HashMap::new(),
             scrollbars: false,
         };
         let path = crate::paint::build::hit_test(root, &input, x, y);
@@ -1049,7 +1233,7 @@ impl<T> DerefMut for Lent<T> {
 
 /// How a script runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ScriptMode {
+pub(crate) enum ScriptMode {
     /// The parser waits for the script.
     Blocking,
     /// The script runs after the parse, in document order.
@@ -1058,14 +1242,14 @@ enum ScriptMode {
     Async,
 }
 
-enum ScriptState {
+pub(crate) enum ScriptState {
     Loading,
     Ready(String),
     Failed,
     Done,
 }
 
-struct Script {
+pub(crate) struct Script {
     node: NodeId,
     module: bool,
     mode: ScriptMode,
@@ -1078,7 +1262,7 @@ struct Script {
 
 /// The steps of the load of a document.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd)]
-enum Phase {
+pub(crate) enum Phase {
     Parsing,
     /// The parse is complete. The deferred scripts run.
     Deferred,
@@ -1092,24 +1276,32 @@ pub struct Page {
     /// The engine with the document.
     pub(crate) dom: Doc,
     pub(crate) c: Lent<Core>,
-    /// The version of the tree at the last search for `iframe` elements that did not get their `load` event.
-    frames_version: Option<u64>,
-    /// The function that runs a closure of Rust as a native function (see `task`).
-    trampoline: Handle,
     engine_setup: Option<EngineSetup>,
     step_budget: u64,
-    phase: Phase,
-    scripts: Vec<Script>,
-    /// The script that the parser waits for.
-    waiting: Option<usize>,
-    /// The module record of a deferred module script whose graph the page loads now. The next deferred script
-    /// waits for it.
-    module_wait: Option<usize>,
-    deferred: VecDeque<usize>,
     /// More than zero while the page handles an input event or runs a task. A navigation that replaces the
     /// document at once (`about:`, `data:`, `javascript:`) waits until the count is zero.
-    busy: u32,
-    later: Vec<(NavRequest, NavKind)>,
+    pub(crate) busy: u32,
+    /// The navigations that wait, with the id of their frame.
+    pub(crate) later: Vec<(u32, NavRequest, NavKind)>,
+    /// The id of the frame whose state is in `input` and `nav` now, and whose document is `dom.document()`.
+    pub(crate) frame: u32,
+    /// The frames that the page left with `enter_frame`: the id, the realm, and the number of events at that time.
+    pub(crate) frame_stack: Vec<(u32, u16, usize)>,
+    /// The interaction state and the navigation state of the frames that are not the current frame.
+    pub(crate) sides: HashMap<u32, (InputState, NavState)>,
+    /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
+    pub(crate) frame_loaded: Vec<u32>,
+    /// The frames that the page must unload because their navigation went to a document that they must not show:
+    /// the id, the URL, and the reason. The page unloads a frame when it leaves the frame.
+    pub(crate) frame_blocked: Vec<(u32, String, String)>,
+    /// A file of a module came: each frame continues its module loads.
+    modules_came: bool,
+    /// The frames whose display list must have a new list of a child frame, or must lose one.
+    pub(crate) repaint: Vec<u32>,
+    /// The display lists of the frames, by the ids of the frames. The list of a frame is in the list of its parent.
+    pub(crate) frame_lists: HashMap<u32, Rc<DisplayList>>,
+    /// The Tab key went past the last element (false) or the first element (true) of a child frame.
+    pub(crate) tab_out: Option<bool>,
     /// The state of user interaction: the caret, the selection drag, the list of a `select` (see `crate::input`).
     pub(crate) input: InputState,
     /// The session history, the cookies, and the navigation that waits for its response (see `crate::navigate`).
@@ -1126,6 +1318,26 @@ impl Page {
             hosts: CoreHosts { text: hosts.text, network, clock: hosts.clock, entropy: hosts.entropy },
             dialogs: None,
             viewport,
+            realm: 0,
+            frames: Vec::new(),
+            next_frame_id: 1,
+            free_images: Vec::new(),
+            stale_images: Vec::new(),
+            top_url: String::new(),
+            frame_id: 0,
+            dead: false,
+            fallback_base: None,
+            sandbox: Sandbox::default(),
+            frames_version: None,
+            trampoline: Value::UNDEFINED,
+            phase: Phase::Complete,
+            scripts: Vec::new(),
+            waiting: None,
+            module_wait: None,
+            deferred: VecDeque::new(),
+            load_reported: true,
+            has_focus: true,
+            spares: Vec::new(),
             url: String::new(),
             base_url: String::new(),
             title: String::new(),
@@ -1163,7 +1375,6 @@ impl Page {
             frame_requested: false,
             time_origin,
             parser: None,
-            spare_vm: None,
             actions: VecDeque::new(),
             dynamic_scripts: Vec::new(),
             task: None,
@@ -1192,21 +1403,23 @@ impl Page {
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
-        let (engine, trampoline) = new_engine(&mut core, &mut engine_setup, step_budget);
+        let engine = new_engine(&mut core, &mut engine_setup, step_budget);
         Page {
             dom: Doc(Some(engine)),
             c: Lent(Some(Box::new(core))),
-            frames_version: None,
-            trampoline,
             engine_setup,
             step_budget,
-            phase: Phase::Complete,
-            scripts: Vec::new(),
-            waiting: None,
-            module_wait: None,
-            deferred: VecDeque::new(),
             busy: 0,
             later: Vec::new(),
+            frame: 0,
+            frame_stack: Vec::new(),
+            sides: HashMap::new(),
+            frame_loaded: Vec::new(),
+            frame_blocked: Vec::new(),
+            modules_came: false,
+            repaint: Vec::new(),
+            frame_lists: HashMap::new(),
+            tab_out: None,
             input: InputState::new(),
             nav: NavState::new(),
             events: Vec::new(),
@@ -1250,28 +1463,17 @@ impl Page {
 
     /// The nodes that the page holds outside of the heap. The GC must keep them while a script runs.
     fn held_nodes(&self) -> Vec<NodeId> {
-        let mut held: Vec<NodeId> = self.scripts.iter().filter(|s| !matches!(s.state, ScriptState::Done)).map(|s| s.node).collect();
+        let c = &self.c;
+        let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator);
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
-        held.extend(self.c.image_waiters.iter().map(|(n, _)| *n));
-        held.extend(self.c.resource_events.iter().map(|(n, _)| *n));
-        for action in &self.c.actions {
-            match action {
-                Action::Activate(n) | Action::ReportValidity(n, _) => held.push(*n),
-                Action::Submit { form, submitter, .. } => {
-                    held.push(*form);
-                    held.extend(*submitter);
-                }
-                Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(_) | Action::Close => {}
-            }
-        }
-        held.extend(self.c.dynamic_scripts.iter().copied());
-        held.extend(self.c.animator.nodes());
         held
     }
 
     fn lend(&mut self) {
-        let held = self.held_nodes();
+        let mut held = self.held_nodes();
+        // A script of this frame can change the document of each other frame.
+        held.extend(self.other_held_nodes());
         self.dom.document_data_mut().pinned.extend(held);
         self.c.history_length = self.nav.entries.len();
         let core = self.c.0.take().expect("the page holds its state: a task does not start in a task");
@@ -1280,6 +1482,7 @@ impl Page {
 
     fn take_back(&mut self) {
         self.c.0 = dom::state_mut(&mut self.dom).page.take();
+        dom::sync_page(&mut self.dom, &mut self.c);
     }
 
     /// Runs Rust code that uses JavaScript values as one task: the code runs as a native function, so the GC keeps
@@ -1306,11 +1509,9 @@ impl Page {
             Ok(Value::UNDEFINED)
         }));
         self.busy += 1;
+        let trampoline = self.c.trampoline;
         self.lend();
-        let handle = self.trampoline;
-        let engine = self.dom.engine();
-        let trampoline = engine.value(handle);
-        let result = engine.call(trampoline, Value::UNDEFINED, &[]);
+        let result = self.dom.engine().call(trampoline, Value::UNDEFINED, &[]);
         self.take_back();
         self.task_error(result.err());
         self.after_task();
@@ -1341,6 +1542,18 @@ impl Page {
         // A script can remove a node that the page holds. The page forgets it before the GC can collect it.
         self.forget_removed_nodes();
         self.dom.document_data_mut().pinned.clear();
+        self.forget_in_other_frames();
+        for ScriptErrorInfo { message, url, line, column, stack } in std::mem::take(&mut self.c.script_errors) {
+            self.events.push(PageEvent::ScriptError { message, url, line, column, stack });
+        }
+        if let Some(origin) = self.c.storage_changed.take() {
+            self.events.push(PageEvent::StorageChanged { origin });
+        }
+        self.frame_work();
+    }
+
+    /// The work for one frame after a task, and in each `pump`: a script of another frame can ask for it.
+    pub(crate) fn frame_work(&mut self) {
         self.sync_focus();
         self.flush_requests();
         while let Some(node) = self.c.dynamic_scripts.pop() {
@@ -1348,16 +1561,10 @@ impl Page {
                 self.start_script(node, false);
             }
         }
-        for ScriptErrorInfo { message, url, line, column, stack } in std::mem::take(&mut self.c.script_errors) {
-            self.events.push(PageEvent::ScriptError { message, url, line, column, stack });
-        }
-        if let Some(origin) = self.c.storage_changed.take() {
-            self.events.push(PageEvent::StorageChanged { origin });
-        }
         while let Some(action) = self.c.actions.pop_front() {
             match action {
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
-                Action::Open(url) => self.events.push(PageEvent::OpenUrlRequest { url }),
+                Action::Open(url, name) => self.open_window(url, &name),
                 Action::Close => self.events.push(PageEvent::CloseRequest),
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
@@ -1380,7 +1587,7 @@ impl Page {
         }
     }
 
-    fn forget_removed_nodes(&mut self) {
+    pub(crate) fn forget_removed_nodes(&mut self) {
         let dom: &Dom = &self.dom;
         let gone = |n: &NodeId| !dom.is_connected(*n);
         let (focus, hover, active) = {
@@ -1424,7 +1631,7 @@ impl Page {
     }
 
     /// Gives the network the requests that the document asked for.
-    fn flush_requests(&mut self) {
+    pub(crate) fn flush_requests(&mut self) {
         // The files of modules that the engine asked for in the last task.
         let wanted = std::mem::take(&mut self.c.module_files.borrow_mut().wanted);
         for url in wanted {
@@ -1526,14 +1733,14 @@ impl Page {
         if self.busy == 0 {
             return false;
         }
-        self.later.push((request.clone(), kind));
+        self.later.push((self.frame, request.clone(), kind));
         true
     }
 
     fn run_later(&mut self) {
-        if self.busy == 0 {
-            for (request, kind) in std::mem::take(&mut self.later) {
-                self.navigate_with(request, kind);
+        if self.busy == 0 && self.frame_stack.is_empty() {
+            for (frame, request, kind) in std::mem::take(&mut self.later) {
+                self.in_frame(frame, move |page| page.navigate_with(request, kind));
             }
         }
     }
@@ -1550,8 +1757,28 @@ impl Page {
     /// Replaces the document of the page. `crate::navigate` calls this function and then changes the session history.
     /// The old document goes away with its engine: its timers, its listeners, and its global object.
     pub(crate) fn install_document(&mut self, html: &str, base_url: &str) {
-        self.frames_version = None;
+        if self.frame != 0 {
+            return self.install_frame_document(html, base_url);
+        }
+        debug_assert!(self.frame_stack.is_empty(), "the document of the page changes while the page is not in a frame");
+        // The frames go away with the engine. Their requests end here.
+        let open: Vec<RequestId> = dom::state(&self.dom).frames.values().flat_map(|e| e.core.loads.keys().chain(e.core.fetches.keys()).copied().collect::<Vec<_>>()).collect();
+        for id in open {
+            self.c.hosts.network.cancel(id);
+        }
+        self.sides.clear();
+        self.frame_loaded.clear();
+        self.frame_blocked.clear();
+        self.repaint.clear();
+        self.frame_lists.clear();
+        self.later.clear();
         let core = &mut *self.c;
+        core.frames.clear();
+        core.stale_images.clear();
+        core.frames_version = None;
+        core.top_url = base_url.to_string();
+        core.realm = 0;
+        core.free_images.clear();
         core.cancel_loads();
         core.cancel_fetches();
         core.url = base_url.to_string();
@@ -1569,7 +1796,7 @@ impl Page {
         core.animator = Default::default();
         core.timers.clear();
         core.frame_requested = false;
-        let spare = core.parser.take().map(DocumentParser::into_spare).or(core.spare_vm.take());
+        let spare = core.parser.take().map(DocumentParser::into_spare).or_else(|| core.spares.pop());
         core.actions.clear();
         core.dynamic_scripts.clear();
         core.observing = false;
@@ -1578,21 +1805,20 @@ impl Page {
         core.sheet_done.clear();
         core.image_done.clear();
         core.time_origin = core.hosts.clock.now();
-        self.scripts.clear();
-        self.deferred.clear();
-        self.waiting = None;
-        self.later.clear();
+        self.c.scripts.clear();
+        self.c.deferred.clear();
+        self.c.waiting = None;
+        self.c.module_wait = None;
         // The state of the interaction has nodes of the old document.
         self.input.reset();
         self.nav.target = None;
 
-        let (engine, trampoline) = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget);
+        let engine = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget);
         self.dom = Doc(Some(engine));
-        self.trampoline = trampoline;
         let mut parser = DocumentParser::new(&self.dom, spare.unwrap_or_else(|| Box::new(Vm::new())));
         parser.push(html);
         self.c.parser = Some(parser);
-        self.phase = Phase::Parsing;
+        self.c.phase = Phase::Parsing;
         self.advance();
         // The title and the style sheets of the part of the document that is parsed.
         self.c.update_layout(&mut self.dom);
@@ -1636,13 +1862,13 @@ impl Page {
             (None, true) if module => ScriptMode::Defer,
             (None, _) => ScriptMode::Blocking,
         };
-        let index = self.scripts.len();
+        let index = self.c.scripts.len();
         match src {
             None => {
                 let text = self.dom.text_content(node);
                 let url = self.c.url.clone();
                 let line = self.dom.source_line(node).saturating_sub(1);
-                self.scripts.push(Script { node, module, mode, url, line, state: ScriptState::Ready(text) });
+                self.c.scripts.push(Script { node, module, mode, url, line, state: ScriptState::Ready(text) });
             }
             Some(src) => {
                 self.c.refresh_base(&self.dom);
@@ -1656,7 +1882,7 @@ impl Page {
                         ScriptState::Loading
                     }
                 };
-                self.scripts.push(Script { node, module, mode, url, line: 0, state });
+                self.c.scripts.push(Script { node, module, mode, url, line: 0, state });
             }
         }
         match mode {
@@ -1666,11 +1892,11 @@ impl Page {
                 None
             }
             ScriptMode::Defer => {
-                self.deferred.push_back(index);
+                self.c.deferred.push_back(index);
                 None
             }
             ScriptMode::Async => {
-                if !matches!(self.scripts[index].state, ScriptState::Loading) {
+                if !matches!(self.c.scripts[index].state, ScriptState::Loading) {
                     self.run_script(index, false);
                 }
                 None
@@ -1688,7 +1914,7 @@ impl Page {
     }
 
     fn run_script(&mut self, index: usize, parser: bool) {
-        let script = &mut self.scripts[index];
+        let script = &mut self.c.scripts[index];
         let (node, module, url, line) = (script.node, script.module, script.url.clone(), script.line);
         let state = std::mem::replace(&mut script.state, ScriptState::Done);
         let external = self.dom.has_attr(node, "src");
@@ -1712,7 +1938,7 @@ impl Page {
         if module {
             // The engine loads the graph of the module through the module loader of the page. The link and the
             // evaluation run in a job: in this task if the page has each file, or after the last file came.
-            let deferred = self.scripts[index].mode == ScriptMode::Defer;
+            let deferred = self.c.scripts[index].mode == ScriptMode::Defer;
             let record = self.task(move |vm| match vm.start_module(&text, &url, line, 0) {
                 Ok(start) => {
                     let on_rejected = vm.make_native_closure("", 1, module_failed, Vec::new());
@@ -1725,7 +1951,7 @@ impl Page {
                 }
             });
             if deferred {
-                self.module_wait = record.flatten();
+                self.c.module_wait = record.flatten();
             }
         } else {
             self.task(move |vm| {
@@ -1740,7 +1966,7 @@ impl Page {
             p.leave_script();
             // The text of `document.write` had a script that must load: the parser waits for it.
             if let Some(written) = p.take_blocked() {
-                self.waiting = self.start_script(written, true);
+                self.c.waiting = self.start_script(written, true);
             }
         }
         if external && self.dom.is_connected(node) {
@@ -1749,34 +1975,35 @@ impl Page {
     }
 
     /// Continues the load of the document as far as it can go without a network event.
-    fn advance(&mut self) {
+    pub(crate) fn advance(&mut self) {
         loop {
-            if let Some(i) = self.waiting {
-                if matches!(self.scripts[i].state, ScriptState::Loading) {
+            if let Some(i) = self.c.waiting {
+                if matches!(self.c.scripts[i].state, ScriptState::Loading) {
                     return;
                 }
-                self.waiting = None;
+                self.c.waiting = None;
                 self.run_script(i, true);
                 // The script can leave a script of `document.write` that the parser must wait for.
                 continue;
             }
-            match self.phase {
+            match self.c.phase {
                 Phase::Parsing => {
                     let Some(mut parser) = self.c.parser.take() else {
-                        self.phase = Phase::Complete;
+                        self.c.phase = Phase::Complete;
                         continue;
                     };
                     match parser.step(&mut self.dom) {
                         ParseStep::Script(node) => {
                             self.c.parser = Some(parser);
-                            self.waiting = self.start_script(node, true);
+                            self.c.waiting = self.start_script(node, true);
                         }
                         ParseStep::Input => {
                             parser.end(&mut self.dom);
-                            self.c.spare_vm = Some(parser.into_spare());
+                            let spare = parser.into_spare();
+                            self.c.keep_spare(spare);
                             self.upgrade_custom_elements();
                             self.dom.document_data_mut().ready_state = ReadyState::Interactive;
-                            self.phase = Phase::Deferred;
+                            self.c.phase = Phase::Deferred;
                             let document = self.dom.document();
                             self.dispatch_event(document, DomEvent::new("readystatechange", false, false));
                         }
@@ -1784,15 +2011,15 @@ impl Page {
                 }
                 // The deferred scripts run in the order of the document. A module script runs after the page
                 // has each file of its graph.
-                Phase::Deferred if self.module_wait.is_some_and(|record| self.dom.engine().vm().module_is_loading(record)) => return,
-                Phase::Deferred => match self.deferred.front().copied() {
-                    Some(i) if matches!(self.scripts[i].state, ScriptState::Loading) => return,
+                Phase::Deferred if self.c.module_wait.is_some_and(|record| self.dom.engine().vm().module_is_loading(record)) => return,
+                Phase::Deferred => match self.c.deferred.front().copied() {
+                    Some(i) if matches!(self.c.scripts[i].state, ScriptState::Loading) => return,
                     Some(i) => {
-                        self.deferred.pop_front();
+                        self.c.deferred.pop_front();
                         self.run_script(i, false);
                     }
                     None => {
-                        self.phase = Phase::Settling;
+                        self.c.phase = Phase::Settling;
                         // The parser holds no nodes any more.
                         self.dom.document_data_mut().parser_nodes.clear();
                         let document = self.dom.document();
@@ -1804,16 +2031,22 @@ impl Page {
                     self.c.update_layout(&mut self.dom);
                     self.flush_requests();
                     // The elements get their `load` events before the window gets its event.
+                    // The `iframe` elements of the document get their frames: the `load` event waits for them.
+                    self.sync_frames();
                     self.resource_events();
-                    if !self.c.loads.is_empty() {
+                    if !self.c.loads.is_empty() || self.child_frames_load() {
                         return;
                     }
-                    self.phase = Phase::Complete;
+                    self.c.phase = Phase::Complete;
                     self.dom.document_data_mut().ready_state = ReadyState::Complete;
                     let document = self.dom.document();
                     self.dispatch_event(document, DomEvent::new("readystatechange", false, false));
                     self.dispatch_window_event(DomEvent::new("load", false, false));
                     self.dispatch_window_event(DomEvent::new("pageshow", false, false));
+                    if self.frame != 0 && !std::mem::replace(&mut self.c.load_reported, true) {
+                        // The `iframe` element of this frame gets its `load` event.
+                        self.frame_loaded.push(self.frame);
+                    }
                 }
                 Phase::Complete => return,
             }
@@ -1825,7 +2058,7 @@ impl Page {
             // `crate::navigate` handles the events of a document request.
             Pending::Document => {}
             Pending::Script(index) => {
-                let Some(script) = self.scripts.get_mut(index) else { return };
+                let Some(script) = self.c.scripts.get_mut(index) else { return };
                 script.url = load.url;
                 script.state = if ok { ScriptState::Ready(crate::navigate::decode_subresource(&load.data, self.c.encoding)) } else { ScriptState::Failed };
                 if script.mode == ScriptMode::Async {
@@ -1837,6 +2070,8 @@ impl Page {
                 self.c.module_files.borrow_mut().files.insert(asked, result);
                 // The engine asks again for each module that waits. It links and evaluates a graph that is complete.
                 self.task(|vm| vm.continue_module_loads());
+                // The frames have one module map: a module of another frame can wait for the same file.
+                self.modules_came = !self.c.frames.is_empty();
             }
             Pending::Sheet { .. } | Pending::Image => self.c.finish(load, ok),
         }
@@ -1845,7 +2080,7 @@ impl Page {
     /// The CORS check for the file of a module script (Fetch Standard, section 4.9, with the credentials mode
     /// `same-origin`). A classic script has no such check. A file that does not come from a server has no check.
     fn module_cors_ok(&self, url: &str, headers: &[(String, String)]) -> bool {
-        let (Ok(document), Ok(file)) = (Url::parse(&self.c.url, None), Url::parse(url, None)) else { return true };
+        let (Ok(document), Ok(file)) = (Url::parse(self.c.origin_url(), None), Url::parse(url, None)) else { return true };
         if !matches!(file.scheme(), "http" | "https") || document.origin().same_origin(&file.origin()) {
             return true;
         }
@@ -1856,17 +2091,76 @@ impl Page {
     /// Handles the network events that are ready, runs the timers that are due and the animation frame callbacks,
     /// then updates style, layout, and the display list one time.
     pub fn pump(&mut self) -> Pump {
+        debug_assert!(self.frame == 0 && self.frame_stack.is_empty(), "the host calls pump when the page is in no frame");
         self.run_later();
-        self.flush_requests();
+        self.sync_all_frames();
+        // A script of one frame can ask for work in each other frame.
+        self.each_frame(false, |page| page.frame_work());
+        self.run_later();
         while let Some((id, event)) = self.c.hosts.network.poll() {
+            // The event goes to the frame that sent the request.
+            if let Some(frame) = self.frame_of_request(id) {
+                self.in_frame(frame, move |page| page.net_event(id, event));
+            }
+        }
+        if std::mem::take(&mut self.modules_came) {
+            self.each_frame(false, |page| {
+                page.task(|vm| vm.continue_module_loads());
+            });
+        }
+        // A child frame comes before its parent: the `load` event of a document waits for its child frames.
+        self.each_frame(true, |page| page.stage_before_update());
+        self.run_later();
+        self.each_frame(false, |page| {
+            page.nav_before_update();
+            page.input_before_update();
+        });
+        self.sync_all_frames();
+        let mut needs_paint = self.update();
+        self.each_frame(true, |page| page.stage_after_update());
+        self.sync_all_frames();
+        needs_paint |= self.update();
+        // The observers of the layout. A callback can change the document: then the stages run again.
+        for _ in 0..4 {
+            let called = std::cell::Cell::new(false);
+            self.each_frame(false, |page| {
+                if page.c.observing {
+                    let out = page.task(|vm| {
+                        let out = js::hook(vm, "observe", &[])?;
+                        Ok(vm.to_boolean(out))
+                    });
+                    called.set(called.get() || out == Some(true));
+                }
+            });
+            if !called.get() {
+                break;
+            }
+            needs_paint |= self.update();
+        }
+        // No display list has the images of the documents that went away.
+        let core = &mut *self.c;
+        core.free_images.append(&mut core.stale_images);
+        let text_input_changed = self.update_text_input();
+        let next_timer = self.min_over_frames(|page| {
+            let script_timer = if page.c.frame_requested { Some(page.c.clock_now()) } else { page.c.timers.iter().map(|t| t.due).reduce(f64::min) };
+            // While a transition or an animation runs, the page asks for the next frame.
+            let effect_timer = page.c.animator.next_wake();
+            [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
+        });
+        Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
+    }
+
+    /// Handles one network event of a request of the current frame.
+    fn net_event(&mut self, id: RequestId, event: NetworkEvent) {
+        {
             // Navigation sees each event first: it keeps the events of a document request, stores cookies, and
             // follows the redirects of sub-resources.
-            let Some(event) = self.network_event(id, event) else { continue };
+            let Some(event) = self.network_event(id, event) else { return };
             match event {
                 NetworkEvent::Response { status, url, headers } => {
                     let is_module = match self.c.loads.get(&id).map(|load| &load.what) {
                         Some(Pending::Module(_)) => true,
-                        Some(Pending::Script(index)) => self.scripts.get(*index).is_some_and(|s| s.module),
+                        Some(Pending::Script(index)) => self.c.scripts.get(*index).is_some_and(|s| s.module),
                         _ => false,
                     };
                     let status = if is_module && !self.module_cors_ok(&url, &headers) {
@@ -1907,6 +2201,10 @@ impl Page {
             }
             self.flush_requests();
         }
+    }
+
+    /// The work of `pump` for one frame before style and layout.
+    fn stage_before_update(&mut self) {
         self.resource_events();
         self.advance();
         self.run_timers();
@@ -1921,10 +2219,10 @@ impl Page {
                 Ok(())
             });
         }
-        self.run_later();
-        self.nav_before_update();
-        self.input_before_update();
-        let mut needs_paint = self.update();
+    }
+
+    /// The work of `pump` for one frame after style and layout.
+    fn stage_after_update(&mut self) {
         // These steps need the layout. They can move the focus and scroll the page: then the stages run again.
         self.input_after_update();
         // A load can end in the update (an image of a `data:` URL): the `load` event can be due now.
@@ -1933,27 +2231,6 @@ impl Page {
         self.nav_after_update();
         // The events of the transitions and the animations that the update started.
         self.dispatch_effect_events();
-        needs_paint |= self.update();
-        // The observers of the layout. A callback can change the document: then the stages run again.
-        for _ in 0..4 {
-            if !self.c.observing {
-                break;
-            }
-            let called = self.task(|vm| {
-                let out = js::hook(vm, "observe", &[])?;
-                Ok(vm.to_boolean(out))
-            });
-            if called != Some(true) {
-                break;
-            }
-            needs_paint |= self.update();
-        }
-        let text_input_changed = self.update_text_input();
-        let script_timer = if self.c.frame_requested { Some(self.c.clock_now()) } else { self.c.timers.iter().map(|t| t.due).reduce(f64::min) };
-        // While a transition or an animation runs, the page asks for the next frame.
-        let effect_timer = self.c.animator.next_wake();
-        let next_timer = [self.input_next_timer(), self.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min);
-        Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
     /// Dispatches `load` and `error` at the `link` and `img` elements whose resource is complete.
@@ -1983,19 +2260,20 @@ impl Page {
                 events.extend(nodes.into_iter().map(|n| (n, *ok)));
             }
         }
-        // An `iframe` has no document (it is an empty box), but a script that waits for its `load` event must go on.
-        if self.frames_version != Some(self.dom.version()) {
-            self.frames_version = Some(self.dom.version());
-            let dom: &Dom = &self.dom;
-            let frames: Vec<NodeId> = dom.descendants(dom.document()).into_iter().filter(|n| dom.is_html(*n, "iframe")).collect();
-            for n in frames {
-                if js::node::slot(&self.dom, n.value(), js::node::SLOT_STARTED) != Value::TRUE {
-                    js::node::set_slot(&mut self.dom, n.value(), js::node::SLOT_STARTED, Value::TRUE);
-                    events.push((n, true));
-                }
+        // The `iframe` elements of this document whose frame has a document that is complete, or shows nothing.
+        let me = self.frame;
+        let (mine, other): (Vec<u32>, Vec<u32>) =
+            std::mem::take(&mut self.frame_loaded).into_iter().partition(|id| self.c.frames.iter().any(|f| f.id == *id && f.parent == me));
+        self.frame_loaded = other;
+        for id in mine {
+            if let Some(f) = self.c.frames.iter().find(|f| f.id == id) {
+                events.push((f.element, true));
             }
         }
         for (node, ok) in events {
+            if !self.dom.is_connected(node) && self.dom.is_html(node, "iframe") {
+                continue;
+            }
             self.dispatch_event(node, DomEvent::new(if ok { "load" } else { "error" }, false, false));
         }
     }
@@ -2034,7 +2312,7 @@ impl Page {
 
     /// True if a request is not complete: a request of the document, or a request of a script.
     pub fn is_loading(&self) -> bool {
-        !self.c.loads.is_empty() || !self.c.fetches.is_empty()
+        !self.c.loads.is_empty() || !self.c.fetches.is_empty() || self.frames_loading()
     }
 
     /// Tells the page if the host shows it. A change dispatches `visibilitychange` at the document.
@@ -2077,12 +2355,16 @@ impl Page {
     }
 
     /// Runs the stages that are not current. Returns true if the display list changed.
-    fn update(&mut self) -> bool {
+    pub(crate) fn update(&mut self) -> bool {
         let old_title = self.c.title.clone();
         self.c.update_layout(&mut self.dom);
         self.flush_requests();
         if old_title != self.c.title {
             self.events.push(PageEvent::TitleChanged { title: self.c.title.clone() });
+        }
+        // The child frames get their viewports from this layout, and this display list has their lists.
+        if !self.c.frames.is_empty() && self.update_child_frames() {
+            self.c.paint_dirty = true;
         }
         if !self.c.paint_dirty {
             return false;
@@ -2090,6 +2372,8 @@ impl Page {
         self.c.paint_dirty = false;
         self.c.update_sticky(&self.dom);
         self.c.control_items = self.paint_controls();
+        let frames = self.child_lists();
+        let top = self.frame == 0;
         let core = &mut *self.c;
         core.list = match &core.fragment {
             Some(f) => {
@@ -2108,9 +2392,15 @@ impl Page {
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
+                    frames: &frames,
                     scrollbars: core.scrollbars,
                 };
-                build(f, &input)
+                let mut list = build(f, &input);
+                // The canvas of a frame has no color of its own: the document around the frame shows through it.
+                if !top && !crate::paint::build::has_canvas_color(f, &self.dom) {
+                    list.background = Color::TRANSPARENT;
+                }
+                list
             }
             None => DisplayList::default(),
         };
@@ -2149,6 +2439,11 @@ impl Page {
     /// Sets the size of the viewport. If a text control has the focus, the next `pump` scrolls the page so that
     /// the control shows.
     pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.apply_viewport(viewport);
+    }
+
+    /// Sets the viewport of the current frame.
+    pub(crate) fn apply_viewport(&mut self, viewport: Viewport) {
         if viewport != self.c.viewport {
             self.c.viewport = viewport;
             // Media queries and viewport units read the viewport.
@@ -2159,7 +2454,7 @@ impl Page {
             if self.editable_focus().is_some() {
                 self.input.reveal_focus = true;
             }
-            if self.phase == Phase::Complete {
+            if self.c.phase == Phase::Complete {
                 self.dispatch_window_event(DomEvent::new("resize", false, false));
             }
         }
@@ -2344,10 +2639,11 @@ impl Page {
     }
 
     /// Scrolls the deepest scroll container at the point that can move in the direction, or the viewport.
-    pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+    /// Returns false if nothing scrolled.
+    pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
         // The open list of a `select` and the text of a text control scroll first.
         if self.popup_wheel(x, y, dy) || self.wheel_text(x, y, dx, dy) {
-            return;
+            return true;
         }
         let path = self.c.hit_path(&self.dom, x, y);
         for hit in path.iter().rev() {
@@ -2358,10 +2654,12 @@ impl Page {
                 self.dom.set_scroll_offset(node, new);
                 self.c.paint_dirty = true;
                 self.dispatch_event(node, DomEvent::new("scroll", false, false));
-                return;
+                return true;
             }
         }
+        let old = self.c.scroll;
         self.scroll_by(dx, dy);
+        self.c.scroll != old
     }
 
     /// The element that gets the events of the keyboard: the element with the focus, or the body.
@@ -2378,8 +2676,14 @@ impl Page {
     pub fn handle_event(&mut self, event: InputEvent) {
         self.run_later();
         self.busy += 1;
-        // The hit test needs the layout of the current tree.
-        self.update_layout();
+        self.route_event(event);
+        self.busy -= 1;
+        self.run_later();
+    }
+
+    /// Handles an input event in the current frame. Returns false for a wheel event that scrolled nothing.
+    pub(crate) fn handle_local(&mut self, event: InputEvent) -> bool {
+        let mut used = true;
         match event {
             InputEvent::PointerMove { x, y } => {
                 if let Some(t) = self.element_at(x, y) {
@@ -2447,7 +2751,7 @@ impl Page {
                 };
                 // ==== default action ====
                 if go {
-                    self.wheel(x, y, dx, dy);
+                    used = self.wheel(x, y, dx, dy);
                 }
             }
             InputEvent::KeyDown { key, modifiers } => {
@@ -2479,8 +2783,7 @@ impl Page {
             InputEvent::Composition { text, cursor } => self.set_composition(&text, cursor),
             InputEvent::CompositionEnd => self.end_composition(),
         }
-        self.busy -= 1;
-        self.run_later();
+        used
     }
 
     /// The default action of a key that no element used: the viewport scrolls. Returns true if the key is a scroll key.
@@ -2503,6 +2806,33 @@ impl Page {
     }
 }
 
+/// The nodes that the state of one frame holds outside of the heap.
+pub(crate) fn held_nodes(
+    scripts: &[Script],
+    image_waiters: &[(NodeId, String)],
+    resource_events: &[(NodeId, bool)],
+    actions: &VecDeque<Action>,
+    dynamic_scripts: &[NodeId],
+    animator: &crate::animate::Animator,
+) -> Vec<NodeId> {
+    let mut held: Vec<NodeId> = scripts.iter().filter(|s| !matches!(s.state, ScriptState::Done)).map(|s| s.node).collect();
+    held.extend(image_waiters.iter().map(|(n, _)| *n));
+    held.extend(resource_events.iter().map(|(n, _)| *n));
+    for action in actions {
+        match action {
+            Action::Activate(n) | Action::ReportValidity(n, _) => held.push(*n),
+            Action::Submit { form, submitter, .. } => {
+                held.push(*form);
+                held.extend(*submitter);
+            }
+            Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::Close => {}
+        }
+    }
+    held.extend(dynamic_scripts.iter().copied());
+    held.extend(animator.nodes());
+    held
+}
+
 /// The handler for the promise of a module script that is rejected: the page reports the error as it reports an
 /// error of a classic script.
 fn module_failed(vm: &mut Vm, _: Value, args: &[Value]) -> JsResult<Value> {
@@ -2512,7 +2842,7 @@ fn module_failed(vm: &mut Vm, _: Value, args: &[Value]) -> JsResult<Value> {
 
 
 /// Makes the engine of a document: the DOM tree and the bindings.
-fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> (Box<Engine>, Handle) {
+fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> Box<Engine> {
     let mut engine = Box::new(Engine::new());
     if let Some(setup) = setup {
         setup(&mut engine);
@@ -2547,9 +2877,11 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     }));
     let vm = engine.vm();
     dom::install(vm);
-    js::install(vm);
-    let trampoline = js::window::trampoline(vm);
-    let trampoline = vm.root(trampoline);
+    if let Err(error) = js::install(vm) {
+        panic!("the bindings failed: {error}");
+    }
+    core.trampoline = js::js(vm).trampoline;
+    core.realm = vm.current_realm();
     engine.set_step_limit(step_budget);
-    (engine, trampoline)
+    engine
 }

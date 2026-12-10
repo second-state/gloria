@@ -57,6 +57,11 @@ pub enum PageEvent {
     StorageChanged { origin: String },
     /// A form submission stopped because a control is not valid.
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
+    /// The page did not load a document into a frame, and the frame shows nothing: the document does not have
+    /// the origin of the document of the page, a header of the response forbids a frame, or the `sandbox`
+    /// attribute asks for a thing that the page cannot do. `url` is the URL of the document and `reason` is a
+    /// text for a person. The console log has the same text.
+    FrameBlocked { url: String, reason: String },
 }
 
 /// The settings of the requests of a page.
@@ -325,6 +330,38 @@ fn error_page(url: &str, heading: &str, detail: &str) -> String {
     )
 }
 
+/// Tells whether the headers of a response forbid a frame with the document. Each document around the frame has
+/// the origin of the page, and the document has it also. Thus `SAMEORIGIN` and `'self'` allow the frame.
+/// `frame-ancestors` is used in place of `X-Frame-Options` if the response has the two. A source of
+/// `frame-ancestors` that is not `'self'`, `*`, or the origin of the page does not match.
+fn frame_forbidden(headers: &[(String, String)], top_url: &str) -> Option<&'static str> {
+    let origin = Url::parse(top_url, None).map(|u| u.origin().serialize()).unwrap_or_default();
+    let mut has_ancestors = false;
+    for value in header_values(headers, "content-security-policy") {
+        for policy in value.split(',') {
+            for directive in policy.split(';') {
+                let mut tokens = directive.split_ascii_whitespace();
+                if !tokens.next().is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors")) {
+                    continue;
+                }
+                has_ancestors = true;
+                let allowed = tokens.any(|source| source.eq_ignore_ascii_case("'self'") || source == "*" || source.trim_end_matches('/').eq_ignore_ascii_case(&origin));
+                if !allowed {
+                    return Some("the frame-ancestors directive of the response forbids the frame");
+                }
+            }
+        }
+    }
+    if has_ancestors {
+        return None;
+    }
+    let mut options = header_values(headers, "x-frame-options").into_iter().flat_map(|v| v.split(',')).map(|t| t.trim().to_ascii_lowercase());
+    if options.any(|t| t == "deny") {
+        return Some("the X-Frame-Options header of the response forbids the frame");
+    }
+    None
+}
+
 fn is_image_bytes(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
 }
@@ -346,7 +383,7 @@ impl Core {
     /// Stores the cookies of the `Set-Cookie` headers of a response.
     pub(crate) fn store_cookies(&mut self, url: &str, headers: &[(String, String)], top_level: bool) {
         let Ok(target) = Url::parse(url, None) else { return };
-        let same = top_level || Url::parse(&self.url, None).is_ok_and(|d| same_site(&d, &target));
+        let same = top_level || Url::parse(self.origin_url(), None).is_ok_and(|d| same_site(&d, &target));
         let context = RequestContext { same_site: same, top_level_navigation: top_level, method: "GET" };
         let now = self.hosts.clock.unix_time();
         for value in header_values(headers, "set-cookie") {
@@ -359,7 +396,7 @@ impl Core {
         if !matches!(target.scheme(), "http" | "https") {
             return None;
         }
-        let document = Url::parse(&self.url, None).ok();
+        let document = Url::parse(self.origin_url(), None).ok();
         let context = RequestContext { same_site: document.as_ref().is_some_and(|d| same_site(d, target)), top_level_navigation: false, method };
         let now = self.hosts.clock.unix_time();
         self.cookies.cookie_header(target, &context, now)
@@ -547,11 +584,13 @@ impl Page {
     }
 
     /// The activation behavior of a link (`a` or `area` with `href`): the page navigates to the URL.
-    /// The `download` attribute and the `target` attribute are not read: the link opens in this page.
+    /// The `target` attribute names the frame that navigates. A target that names no frame is this frame: the
+    /// page has one view. The `download` attribute is not read.
     pub fn follow_link(&mut self, link: NodeId) {
         let Some(href) = self.dom.attr(link, "href") else { return };
         let url = resolve(&self.c.base_url, href.trim());
-        self.start_navigation(NavRequest::get(&url));
+        let target = self.dom.attr(link, "target").unwrap_or("").to_string();
+        self.navigate_target(&target, NavRequest::get(&url));
     }
 
     /// Starts a navigation that makes a new entry of the session history. A URL that differs from the URL of the
@@ -572,9 +611,18 @@ impl Page {
                 return;
             }
             Some("http" | "https" | "file" | "data" | "about") | None => {}
+            // A `blob:` URL would be a document. The page does not load one, and a frame must not show one.
+            Some("blob") if self.frame != 0 => return self.block_frame(&url, "a document with this scheme has an opaque origin"),
             Some(_) => {
                 self.events.push(PageEvent::OpenUrlRequest { url });
                 return;
+            }
+        }
+        // The origin check for the document of a frame, before the page sends a request.
+        if self.frame != 0 {
+            if let Err(reason) = self.c.frame_url_allowed(&url) {
+                self.cancel_navigation();
+                return self.block_frame(&url, reason);
             }
         }
         let is_get = request.method.eq_ignore_ascii_case("GET");
@@ -626,7 +674,11 @@ impl Page {
         }
         self.cancel_navigation();
         self.events.push(PageEvent::NavigationStarted { url: url.clone() });
-        let initiator = self.c.url.clone();
+        // A document with the URL `about:blank` or `about:srcdoc` sends the URL of its parent as the referrer.
+        let initiator = match &self.c.fallback_base {
+            Some(base) if self.c.url.starts_with("about:") => base.clone(),
+            _ => self.c.url.clone(),
+        };
         let mut pending = PendingNav { id: RequestId(0), kind, request, initiator, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new() };
         match scheme.as_deref() {
             Some("about") => {
@@ -685,7 +737,7 @@ impl Page {
                 // A navigation from the address bar or from `load_html` has no initiator: it is a same-site request.
                 let context = RequestContext {
                     same_site: initiator.as_ref().is_none_or(|i| !matches!(i.scheme(), "http" | "https") || same_site(i, &target)),
-                    top_level_navigation: true,
+                    top_level_navigation: self.frame == 0,
                     method: &request.method,
                 };
                 let now = self.c.hosts.clock.unix_time();
@@ -713,11 +765,11 @@ impl Page {
         };
         let mut headers = self.common_headers(accept);
         if let Ok(target) = Url::parse(url, None) {
-            if let Some(referrer) = referrer_for(&self.c.url, &target) {
+            if let Some(referrer) = referrer_for(self.c.origin_url(), &target) {
                 headers.push(("Referer".to_string(), referrer));
             }
             if matches!(target.scheme(), "http" | "https") {
-                let document = Url::parse(&self.c.url, None).ok();
+                let document = Url::parse(self.c.origin_url(), None).ok();
                 let context = RequestContext {
                     same_site: document.as_ref().is_some_and(|d| same_site(d, &target)),
                     top_level_navigation: false,
@@ -801,7 +853,21 @@ impl Page {
                     self.events.push(PageEvent::Redirected { from: pending.request.url.clone(), to: url.clone() });
                     pending.request.url = url;
                 }
-                self.store_cookies(&pending.request.url.clone(), &headers, true);
+                // The origin check for the document of a frame: the response, and the target of a redirect.
+                // The page reads nothing of a response that fails the check, and it does not store its cookies.
+                if self.frame != 0 {
+                    let redirect = match Self::redirect_target(status, &headers, &pending.request.url) {
+                        Some(Ok(to)) => Some(to),
+                        _ => None,
+                    };
+                    let failed = [Some(pending.request.url.clone()), redirect].into_iter().flatten().find_map(|u| self.c.frame_url_allowed(&u).err().map(|reason| (u, reason)));
+                    if let Some((url, reason)) = failed {
+                        self.c.hosts.network.cancel(pending.id);
+                        self.c.loads.remove(&pending.id);
+                        return self.block_frame(&url, reason);
+                    }
+                }
+                self.store_cookies(&pending.request.url.clone(), &headers, self.frame == 0);
                 match Self::redirect_target(status, &headers, &pending.request.url) {
                     Some(Ok(to)) => {
                         self.c.hosts.network.cancel(pending.id);
@@ -862,6 +928,12 @@ impl Page {
         if matches!(status, 204 | 205) {
             self.events.push(PageEvent::NavigationAborted { url });
             return;
+        }
+        // A response can forbid a frame (`X-Frame-Options`, and `frame-ancestors` of `Content-Security-Policy`).
+        if self.frame != 0 {
+            if let Some(reason) = frame_forbidden(&pending.headers, &self.c.top_url) {
+                return self.block_frame(&url, reason);
+            }
         }
         self.nav.next_referrer = Url::parse(&url, None).ok().and_then(|target| referrer_for(&pending.initiator, &target)).unwrap_or_default();
         let mime = http::extract_mime_type(&header_values(&pending.headers, "content-type"));
@@ -933,6 +1005,12 @@ impl Page {
     /// Makes a document the document of the page, and changes the session history.
     pub(crate) fn commit(&mut self, html: &str, url: &str, kind: NavKind, status: u16) {
         self.cancel_navigation();
+        // The origin check for the document of a frame. Each document of a frame comes through this function.
+        if self.frame != 0 {
+            if let Err(reason) = self.c.frame_url_allowed(url) {
+                return self.block_frame(url, reason);
+            }
+        }
         self.save_scroll();
         let old_scroll = self.c.scroll;
         let old_title = std::mem::take(&mut self.c.title);

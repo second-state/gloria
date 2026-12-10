@@ -1,5 +1,5 @@
 //! The loading of sub-resources that a script starts or reads: style sheets and images that a script inserts,
-//! the `Image` constructor, `img.complete`, `noscript`, `base`, `template`, modules, and `iframe`.
+//! the `Image` constructor, `img.complete`, `noscript`, `base`, `template`, modules, and the `load` event of an `iframe`.
 
 mod common;
 
@@ -161,8 +161,9 @@ fn a_module_script_loads_its_imports() {
 }
 
 #[test]
-fn an_iframe_is_an_empty_box_with_a_load_event() {
+fn an_iframe_gets_a_load_event_and_the_window_waits_for_it() {
     let mut h = empty();
+    h.net.respond("GET", &format!("{ORIGIN}/inner"), ScriptedResponse::html("<!doctype html><title>inner</title>"));
     h.net.respond(
         "GET",
         &format!("{ORIGIN}/page"),
@@ -181,10 +182,10 @@ fn an_iframe_is_an_empty_box_with_a_load_event() {
     h.page.navigate(&format!("{ORIGIN}/page"));
     h.settle();
     h.settle();
-    let out = eval(&mut h, "const f = document.getElementById('f'); return [log, f.getBoundingClientRect().width, f.contentDocument ?? null, f.contentWindow ?? null];");
-    assert_eq!(out, r#"[["frame load","window load","late frame load"],204,null,null]"#);
-    // The page does not ask for the document of the frame.
-    assert!(!h.net.take_requests().iter().any(|r| r.url.ends_with("/inner")));
+    let out = eval(&mut h, "const f = document.getElementById('f'); return [log, f.getBoundingClientRect().width, f.contentDocument.title, f.contentWindow.parent === window];");
+    assert_eq!(out, r#"[["frame load","window load","late frame load"],204,"inner",true]"#);
+    // The page asks for the document of the frame one time. The other tests of frames are in `frames.rs`.
+    assert_eq!(h.net.take_requests().iter().filter(|r| r.url.ends_with("/inner")).count(), 1);
 }
 
 #[test]

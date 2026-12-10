@@ -337,10 +337,23 @@ impl HostObject for Target {
     }
 }
 
+/// The state of one frame while its realm is not the current realm: its document, its bindings, and the part of
+/// the state of the page that belongs to one document. For the frame of the current realm, the three values are
+/// in `DomState` and in `page::Core`, and the entry holds the values of no frame.
+pub(crate) struct FrameEntry {
+    document: NodeId,
+    js: Option<Box<crate::js::Js>>,
+    pub(crate) core: Box<crate::page::FrameCore>,
+}
+
 /// The state of the DOM tree in the host state of the VM.
 pub struct DomState {
-    /// The document that the page shows. The heap can have more documents: each node knows its owner document.
+    /// The document of the current frame. The heap can have more documents: each node knows its owner document.
     document: NodeId,
+    /// The frames of the page, by the id of their realm. The entry of a realm goes away when the GC frees the realm.
+    pub(crate) frames: std::collections::HashMap<u16, FrameEntry>,
+    /// The realm of the frame whose document and bindings are in this struct now.
+    pub(crate) current: u16,
     /// A number that grows with each change to the tree, to an attribute, to a text, or to a state.
     version: u64,
     /// The number of changes of the version that changed only the state of an element (`set_state`).
@@ -379,13 +392,86 @@ impl DocumentData {
 pub fn install(vm: &mut Vm) {
     let live = Rc::new(Cell::new(0));
     let node_proto = vm.realm.object_proto;
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), version: 0, state_changes: 0, live, node_proto, js: None, page: None }));
+    let current = vm.current_realm();
+    let mut frames = std::collections::HashMap::new();
+    frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, live, node_proto, js: None, page: None }));
+    vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
     let document = alloc(vm, None, NodeData::Document(Box::new(data)));
     state_mut(vm).document = document;
     // The handle is never released: the document lives as long as the VM.
     vm.root(document.value());
+}
+
+/// The engine changed the current realm. If the new realm is the realm of a frame, the document and the bindings
+/// of that frame become the current ones, and also the state of the page for one document.
+fn realm_entered(vm: &mut Vm, _from: u16, to: u16) {
+    let Some(s) = vm.host_state_mut::<DomState>() else { return };
+    if to == s.current || !s.frames.contains_key(&to) {
+        return;
+    }
+    for realm in [s.current, to] {
+        if let Some(entry) = s.frames.get_mut(&realm) {
+            std::mem::swap(&mut s.document, &mut entry.document);
+            std::mem::swap(&mut s.js, &mut entry.js);
+        }
+    }
+    s.current = to;
+    if let Some(core) = s.page.as_deref_mut() {
+        sync_core(&mut s.frames, to, core);
+    }
+}
+
+/// The GC freed a realm: the state of its frame goes away.
+fn realm_freed(vm: &mut Vm, id: u16) {
+    if let Some(s) = vm.host_state_mut::<DomState>() {
+        s.frames.remove(&id);
+    }
+}
+
+/// Gives `core` the state of the frame `current`, if it has the state of another frame.
+fn sync_core(frames: &mut std::collections::HashMap<u16, FrameEntry>, current: u16, core: &mut crate::page::Core) {
+    if core.realm == current {
+        return;
+    }
+    for realm in [core.realm, current] {
+        if let Some(entry) = frames.get_mut(&realm) {
+            core.swap_frame(&mut entry.core);
+        }
+    }
+    core.realm = current;
+}
+
+/// Makes the state of the page the state of the frame of the current realm. The realm can change while the VM
+/// does not have the state of the page; the code that gets the state back calls this function.
+pub(crate) fn sync_page(vm: &mut Vm, core: &mut crate::page::Core) {
+    let s = state_mut(vm);
+    sync_core(&mut s.frames, s.current, core);
+}
+
+/// Makes a realm with an empty document for a frame. The document is not a root: the caller keeps it in a handle
+/// until the bindings of the realm keep it. Returns the id of the realm and the document.
+pub(crate) fn create_frame_realm(vm: &mut Vm, core: Box<crate::page::FrameCore>) -> Option<(u16, NodeId)> {
+    let realm = vm.create_realm().ok()?;
+    let from = vm.enter_realm(realm);
+    let mut data = DocumentData::new(true, "text/html");
+    data.shown = true;
+    let document = alloc(vm, None, NodeData::Document(Box::new(data)));
+    vm.leave_realm(from);
+    state_mut(vm).frames.insert(realm, FrameEntry { document, js: None, core });
+    Some((realm, document))
+}
+
+/// The document of a frame.
+pub(crate) fn frame_document(vm: &Vm, realm: u16) -> Option<NodeId> {
+    let s = state(vm);
+    if s.current == realm {
+        Some(s.document)
+    } else {
+        s.frames.get(&realm).map(|e| e.document)
+    }
 }
 
 /// Makes a VM that has an empty document and no bindings.
@@ -453,10 +539,13 @@ fn changes_mut(vm: &mut Vm) -> &mut Option<Vec<Change>> {
     }
 }
 
-/// Records a change of an unknown kind.
-fn touch(vm: &mut Vm) {
+/// Records a change of an unknown kind in the document of a node.
+fn touch(vm: &mut Vm, n: NodeId) {
     state_mut(vm).version += 1;
-    *changes_mut(vm) = None;
+    let document = node(vm, n).document.unwrap_or(n);
+    if let NodeData::Document(d) = &mut node_mut(vm, document).data {
+        d.changes = None;
+    }
 }
 
 /// Records a change.
@@ -466,18 +555,17 @@ fn note(vm: &mut Vm, change: Change) {
 }
 
 fn push_change(vm: &mut Vm, change: Change) {
-    // The page lays out only the document that it shows. A change in another document is not recorded: the list
-    // would keep the nodes of that document alive until the next layout.
-    let shown = state(vm).document;
-    if let [Some(n), _] = change.nodes() {
-        if n != shown && node(vm, n).document != Some(shown) {
-            return;
-        }
+    // The page lays out only the documents that it shows: the document of each frame. A change in another
+    // document is not recorded: the list would keep the nodes of that document alive.
+    let [Some(n), _] = change.nodes() else { return };
+    let document = node(vm, n).document.unwrap_or(n);
+    let NodeData::Document(d) = &mut node_mut(vm, document).data else { return };
+    if !d.shown {
+        return;
     }
-    let changes = changes_mut(vm);
-    match changes {
+    match &mut d.changes {
         Some(list) if list.len() < MAX_CHANGES => list.push(change),
-        _ => *changes = None,
+        changes => *changes = None,
     }
 }
 
@@ -1276,7 +1364,7 @@ pub trait DomTree {
                 }
             }
             e.refresh();
-            touch(self.vm_mut());
+            touch(self.vm_mut(), n);
         }
     }
 

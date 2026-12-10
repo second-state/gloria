@@ -223,10 +223,13 @@
     visibilityState: { get() { return $.state('visible') ? 'visible' : 'hidden'; }, enumerable: true, configurable: true },
   });
   // The page has one view. The host gets the URL (`PageEvent::OpenUrlRequest`) and decides; the script gets no window.
-  expose('open', (url = '') => {
+  // A name of a frame navigates that frame, and the result is its window.
+  expose('open', (url = '', name = '') => {
     url = String(url);
-    if (url !== '' && url !== 'about:blank') $.state('open', url);
-    return null;
+    name = String(name);
+    const frame = name === '' || name.toLowerCase() === '_blank' ? null : $.frameTarget(name);
+    if (frame !== null ? url !== '' : url !== '' && url !== 'about:blank') $.state('open', url, name);
+    return frame;
   });
   expose('close', () => { $.state('close'); });
 })

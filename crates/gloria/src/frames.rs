@@ -1,0 +1,924 @@
+//! Frames: the documents of the `iframe` elements (docs/browser-design.md, section 9).
+//!
+//! A page has one engine. Each frame has its own realm and its own document in the heap of that engine.
+//! A frame loads only a document that has the origin of the document of the page: `Core::frame_url_allowed` is
+//! the one check, and `Page::commit` calls it for each document of a frame. A frame whose navigation fails the
+//! check shows nothing: the page unloads its document and tells the host (`PageEvent::FrameBlocked`).
+
+use crate::dom::{self, Dom, DomTree, NodeId, ReadyState};
+use crate::geom::Point;
+use crate::html::DocumentParser;
+use crate::input::InputState;
+use crate::js;
+use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
+use crate::net::url::Url;
+use crate::page::{Core, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, MAX_FRAME_DEPTH};
+use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
+use gloria_js::{JsResult, Value, Vm};
+use std::rc::Rc;
+
+/// The realm of the document of the page.
+pub(crate) const TOP_REALM: u16 = 0;
+
+fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+impl Core {
+    /// Keeps the place holder VM of a parser for the next parser.
+    pub(crate) fn keep_spare(&mut self, vm: Box<Vm>) {
+        if self.spares.len() < 2 {
+            self.spares.push(vm);
+        }
+    }
+
+    /// The URL whose origin is the origin of the document. A document of a frame with the URL `about:blank` or
+    /// `about:srcdoc` has the origin of the document of the page.
+    pub(crate) fn origin_url(&self) -> &str {
+        if self.frame_id != 0 && self.url.starts_with("about:") {
+            &self.top_url
+        } else {
+            &self.url
+        }
+    }
+
+    /// The origin check for the document of a frame. A frame shows `about:blank`, `about:srcdoc`, or a document
+    /// with an HTTP URL that has the origin of the document of the page. Each other URL has another origin or an
+    /// opaque origin (`data:`, `blob:`, `file:`), and the frame does not show it.
+    pub(crate) fn frame_url_allowed(&self, url: &str) -> Result<(), &'static str> {
+        let Ok(target) = Url::parse(url, None) else { return Err("the URL of the document has no origin") };
+        match target.scheme() {
+            "about" if matches!(without_fragment(url), "about:blank" | "about:srcdoc") => Ok(()),
+            "http" | "https" => match Url::parse(&self.top_url, None) {
+                Ok(top) if top.origin().same_origin(&target.origin()) => Ok(()),
+                _ => Err("the document does not have the origin of the page"),
+            },
+            _ => Err("a document with this scheme has an opaque origin"),
+        }
+    }
+
+    /// Stops the requests of a document that goes away, and keeps what the next document can use.
+    pub(crate) fn release(&mut self, mut old: FrameCore) {
+        for id in old.loads.keys().chain(old.fetches.keys()) {
+            self.hosts.network.cancel(*id);
+        }
+        if let Some(parser) = old.parser.take() {
+            self.keep_spare(parser.into_spare());
+        }
+        for state in old.image_urls.values() {
+            if let ImageState::Ready(info) = state {
+                self.stale_images.push(info.id.0);
+            }
+        }
+    }
+
+    /// The frame that a `target` attribute or the name of `window.open` names, for a navigation from the frame
+    /// of this state. `None`: the name is `_blank`, or no frame has the name.
+    pub(crate) fn target_frame(&self, target: &str) -> Option<u32> {
+        let me = self.frame_id;
+        let target = target.trim();
+        if target.is_empty() || target.eq_ignore_ascii_case("_self") {
+            Some(me)
+        } else if target.eq_ignore_ascii_case("_parent") {
+            Some(self.frames.iter().find(|f| f.id == me).map_or(0, |f| f.parent))
+        } else if target.eq_ignore_ascii_case("_top") {
+            Some(0)
+        } else if target.eq_ignore_ascii_case("_blank") {
+            None
+        } else {
+            self.frames.iter().find(|f| f.name == target && f.never.is_none()).map(|f| f.id)
+        }
+    }
+
+    /// The realm of a frame, if the frame shows a document.
+    pub(crate) fn realm_of(&self, id: u32) -> Option<u16> {
+        if id == 0 {
+            Some(TOP_REALM)
+        } else {
+            self.frames.iter().find(|f| f.id == id).and_then(|f| f.realm)
+        }
+    }
+}
+
+/// The id of the frame that shows a document.
+pub(crate) fn frame_of_document(vm: &Vm, core: &Core, document: NodeId) -> Option<u32> {
+    if dom::frame_document(vm, TOP_REALM) == Some(document) {
+        return Some(0);
+    }
+    core.frames.iter().find(|f| f.realm.is_some_and(|r| dom::frame_document(vm, r) == Some(document))).map(|f| f.id)
+}
+
+/// The getter of a property of a window that gives a child frame: `window[0]`, or `window.name`.
+/// The data of the function is the index or the name.
+fn child_frame_get(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    let key = vm.callee_data().first().copied().unwrap_or(Value::UNDEFINED);
+    let name = if key.is_string() { Some(vm.to_rust_string(key)?) } else { None };
+    let index = key.as_num().map(|n| n as usize);
+    let Some(core) = js::core(vm) else { return Ok(Value::UNDEFINED) };
+    let me = core.frame_id;
+    let mut children = core.frames.iter().filter(|f| f.parent == me);
+    let realm = match &name {
+        Some(name) => children.find(|f| f.name == *name).and_then(|f| f.realm),
+        None => index.and_then(|i| children.nth(i)).and_then(|f| f.realm),
+    };
+    Ok(realm.and_then(|r| vm.realm_global(r)).map_or(Value::UNDEFINED, Value::obj))
+}
+
+/// The setter of such a property: the property becomes a data property, as a declaration of a script expects.
+fn child_frame_set(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let key = vm.callee_data().first().copied().unwrap_or(Value::UNDEFINED);
+    let key = vm.to_key(key)?;
+    let global = vm.realm.global;
+    vm.define_data(global, key, args.first().copied().unwrap_or(Value::UNDEFINED), gloria_js::heap::WEC)?;
+    Ok(Value::UNDEFINED)
+}
+
+/// Gives the window of a frame the properties for its child frames: one for each index, and one for each name
+/// that the window does not have.
+fn define_window_properties(vm: &mut Vm, core: &Core, frame: u32) {
+    let Some(realm) = core.realm_of(frame) else { return };
+    let children: Vec<&FrameRec> = core.frames.iter().filter(|f| f.parent == frame).collect();
+    let names: Vec<String> = children.iter().filter(|f| !f.name.is_empty()).map(|f| f.name.clone()).collect();
+    let count = children.len();
+    let from = vm.enter_realm(realm);
+    let global = vm.realm.global;
+    let define = |vm: &mut Vm, name: &str, data: Value| {
+        let key = vm.key(name);
+        if !vm.has_own(global, key) {
+            let get = vm.make_native_closure("", 0, child_frame_get, vec![data]);
+            let text = vm.str(name);
+            let set = vm.make_native_closure("", 1, child_frame_set, vec![text]);
+            vm.heap.add_prop(global, key, CONFIGURABLE | ACCESSOR, get, set);
+        }
+    };
+    for i in 0..count {
+        define(vm, &i.to_string(), Value::num(i as f64));
+    }
+    for name in names {
+        let data = vm.str(&name);
+        define(vm, &name, data);
+    }
+    vm.leave_realm(from);
+}
+
+/// Finds the record of an `iframe` element, or makes it. The element must be in the document of a frame.
+pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Option<usize> {
+    if !vm.is_html(element, "iframe") || !vm.is_connected(element) {
+        return None;
+    }
+    let document = vm.document_of(element);
+    let parent = frame_of_document(vm, core, document)?;
+    if let Some(at) = core.frames.iter().position(|f| f.element == element) {
+        return (core.frames[at].parent == parent).then_some(at);
+    }
+    let (depth, inherited) = match core.frames.iter().find(|f| f.id == parent) {
+        Some(p) => (p.depth + 1, p.sandbox),
+        None => (1, Sandbox::default()),
+    };
+    let sandbox = Sandbox::parse(vm.attr(element, "sandbox"), inherited);
+    let never = if depth > MAX_FRAME_DEPTH {
+        Some("the frame has too many frames around it")
+    } else if sandbox.is_none() {
+        Some("the sandbox attribute asks for an opaque origin or for no scripts, and the page cannot give that")
+    } else {
+        None
+    };
+    let id = core.next_frame_id;
+    core.next_frame_id += 1;
+    let element_root = vm.root(element.value());
+    let name = vm.attr(element, "name").unwrap_or("").to_string();
+    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, sandbox: sandbox.unwrap_or(inherited), never });
+    define_window_properties(vm, core, parent);
+    Some(core.frames.len() - 1)
+}
+
+/// Makes a realm with an empty document and the bindings for the frame of a record. The current realm does not
+/// change. The state of the page must not be in the VM (see `js::with_core`).
+fn make_realm(vm: &mut Vm, core: &mut Core, at: usize, new_core: FrameCore) -> Option<u16> {
+    let (realm, document) = dom::create_frame_realm(vm, Box::new(new_core))?;
+    // The document has no owner in the heap until the bindings keep it.
+    let document_root = vm.root(document.value());
+    let global_root = vm.realm_global(realm).map(|g| vm.root(Value::obj(g)));
+    let from = vm.enter_realm(realm);
+    let installed = js::install(vm);
+    let trampoline = if installed.is_ok() { js::js(vm).trampoline } else { Value::UNDEFINED };
+    vm.leave_realm(from);
+    vm.unroot(document_root);
+    let entry = dom::state_mut(vm).frames.get_mut(&realm);
+    match (installed, entry, global_root) {
+        (Ok(()), Some(entry), Some(global_root)) => {
+            entry.core.trampoline = trampoline;
+            let rec = &mut core.frames[at];
+            if let Some(old) = rec.global_root.replace(global_root) {
+                vm.unroot(old);
+            }
+            rec.realm = Some(realm);
+            Some(realm)
+        }
+        (installed, entry, global_root) => {
+            if let Some(entry) = entry {
+                entry.core.dead = true;
+            }
+            if let Some(root) = global_root {
+                vm.unroot(root);
+            }
+            core.log(LogLevel::Error, format!("The page cannot make the document of a frame: {}", installed.err().unwrap_or_default()));
+            None
+        }
+    }
+}
+
+/// Gives a frame that shows nothing its first document: `about:blank` with an `html`, a `head`, and a `body`
+/// element. A script reads it with `contentWindow` before the page loads the URL of the frame.
+/// Without `force`, a frame that the page did not load stays empty.
+pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, force: bool) -> Option<u16> {
+    let rec = &core.frames[at];
+    if rec.realm.is_some() {
+        return rec.realm;
+    }
+    if rec.never.is_some() || (rec.key.is_some() && !force) {
+        return None;
+    }
+    let (id, parent, sandbox) = (rec.id, rec.parent, rec.sandbox);
+    // The base URL of the document is the base URL of its parent.
+    let base = if core.frame_id == parent {
+        core.base_url.clone()
+    } else {
+        core.realm_of(parent).and_then(|r| dom::state(vm).frames.get(&r)).map(|e| e.core.base_url.clone()).unwrap_or_default()
+    };
+    let new_core = FrameCore {
+        frame_id: id,
+        url: "about:blank".to_string(),
+        base_url: base.clone(),
+        fallback_base: Some(base),
+        sandbox,
+        viewport: Viewport { width: 300.0, height: 150.0, device_pixel_ratio: core.viewport.device_pixel_ratio },
+        time_origin: core.hosts.clock.now(),
+        style_dirty: true,
+        ..Default::default()
+    };
+    let realm = make_realm(vm, core, at, new_core)?;
+    let from = vm.enter_realm(realm);
+    let document = vm.document();
+    let html = vm.create_html_element("html");
+    vm.append_child(document, html);
+    for name in ["head", "body"] {
+        let element = vm.create_html_element(name);
+        vm.append_child(html, element);
+    }
+    vm.document_data_mut().ready_state = ReadyState::Complete;
+    vm.leave_realm(from);
+    Some(realm)
+}
+
+/// The numbers of a page for the tests of the GC.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameStats {
+    /// The realms that exist in the engine.
+    pub realms: usize,
+    /// The nodes that exist in the heap, of all documents.
+    pub nodes: usize,
+    /// The frames that show a document.
+    pub frames: usize,
+    /// The timers of all frames.
+    pub timers: usize,
+}
+
+impl Page {
+    #[doc(hidden)]
+    pub fn frame_stats(&self) -> FrameStats {
+        let others: usize = dom::state(&self.dom).frames.values().map(|e| e.core.timers.len()).sum();
+        FrameStats {
+            realms: self.dom.realm_count(),
+            nodes: self.dom.live_nodes(),
+            frames: self.c.frames.iter().filter(|f| f.realm.is_some()).count(),
+            timers: self.c.timers.len() + others,
+        }
+    }
+
+    /// Runs a script in the document of a frame, as `Page::eval` does for the document of the page. `index`
+    /// counts the frames of the page that show a document, in the order of the records of the page. A host does
+    /// not need this function. The tests use it.
+    #[doc(hidden)]
+    pub fn eval_in_frame(&mut self, index: usize, source: &str) -> Result<String, String> {
+        let id = self.c.frames.iter().filter(|f| f.realm.is_some()).nth(index).map(|f| f.id);
+        let Some(id) = id else { return Err("the page has no such frame".to_string()) };
+        self.in_frame(id, |page| page.eval(source)).unwrap_or_else(|| Err("the frame shows nothing".to_string()))
+    }
+
+    // ---- The current frame ----
+
+    fn swap_side(&mut self, from: u32, to: u32) {
+        let (mut input, mut nav) = self.sides.remove(&to).unwrap_or_else(|| (InputState::new(), NavState::new()));
+        std::mem::swap(&mut self.input, &mut input);
+        std::mem::swap(&mut self.nav, &mut nav);
+        // The clipboard and the state for the on-screen keyboard belong to the page.
+        self.input.clipboard = input.clipboard.take();
+        self.input.own_clipboard = std::mem::take(&mut input.own_clipboard);
+        self.input.text_input = input.text_input.take();
+        self.sides.insert(from, (input, nav));
+    }
+
+    /// Makes a frame the current frame: its document is `self.dom.document()`, and its state is in `self.c`,
+    /// `self.input`, and `self.nav`. Returns false if the frame shows nothing. `leave_frame` goes back.
+    pub(crate) fn enter_frame(&mut self, id: u32) -> bool {
+        let Some(realm) = self.c.realm_of(id) else { return false };
+        let previous_realm = self.dom.enter_realm(realm);
+        dom::sync_page(&mut self.dom, &mut self.c);
+        let previous = self.frame;
+        self.swap_side(previous, id);
+        self.frame_stack.push((previous, previous_realm, self.events.len()));
+        self.frame = id;
+        true
+    }
+
+    pub(crate) fn leave_frame(&mut self) {
+        let Some((previous, previous_realm, mark)) = self.frame_stack.pop() else { return };
+        let left = self.frame;
+        if left != 0 {
+            // The events of a navigation tell the host about the document of the page, not about a frame.
+            let tail: Vec<PageEvent> = self.events.drain(mark.min(self.events.len())..).collect();
+            self.events.extend(tail.into_iter().filter(|e| {
+                !matches!(
+                    e,
+                    PageEvent::NavigationStarted { .. }
+                        | PageEvent::Redirected { .. }
+                        | PageEvent::NavigationCommitted { .. }
+                        | PageEvent::NavigationAborted { .. }
+                        | PageEvent::UrlChanged { .. }
+                        | PageEvent::TitleChanged { .. }
+                        | PageEvent::LoadFinished { .. }
+                        | PageEvent::LoadFailed { .. }
+                        | PageEvent::UnsupportedContent { .. }
+                        | PageEvent::CloseRequest
+                        | PageEvent::TextInputChanged
+                )
+            }));
+        }
+        self.dom.leave_realm(previous_realm);
+        dom::sync_page(&mut self.dom, &mut self.c);
+        self.swap_side(left, previous);
+        self.frame = previous;
+        // A navigation of the frame failed the origin check while the frame was the current frame.
+        if left != previous && !self.frame_stack.iter().any(|s| s.0 == left) {
+            while let Some(at) = self.frame_blocked.iter().position(|b| b.0 == left) {
+                let (_, url, reason) = self.frame_blocked.remove(at);
+                self.unload_frame(left);
+                self.report_block(left, url, reason);
+            }
+        }
+    }
+
+    /// Runs a function with a frame as the current frame. Returns `None` if the frame shows nothing.
+    pub(crate) fn in_frame<T>(&mut self, id: u32, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+        if id == self.frame {
+            return Some(f(self));
+        }
+        if !self.enter_frame(id) {
+            return None;
+        }
+        let out = f(self);
+        self.leave_frame();
+        Some(out)
+    }
+
+    /// The ids of the frames that show a document, the frame of the page first. A parent comes before its children.
+    fn frame_ids(&self) -> Vec<u32> {
+        let mut ids = vec![0];
+        ids.extend(self.c.frames.iter().filter(|f| f.realm.is_some()).map(|f| f.id));
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Runs a function for each frame that shows a document. `children_first` gives the order.
+    pub(crate) fn each_frame(&mut self, children_first: bool, f: impl Fn(&mut Page)) {
+        if self.c.frames.is_empty() {
+            return f(self);
+        }
+        let mut ids = self.frame_ids();
+        if children_first {
+            ids.reverse();
+        }
+        for id in ids {
+            self.in_frame(id, &f);
+        }
+    }
+
+    /// The smallest result of a function over all frames.
+    pub(crate) fn min_over_frames(&mut self, f: impl Fn(&mut Page) -> Option<f64>) -> Option<f64> {
+        let mut out = None;
+        for id in self.frame_ids() {
+            let t = self.in_frame(id, &f).flatten();
+            out = [out, t].into_iter().flatten().reduce(f64::min);
+        }
+        out
+    }
+
+    /// Reads the state of a frame.
+    fn peek<T>(&self, id: u32, f: impl FnOnce(&FrameCore) -> T) -> Option<T> {
+        let realm = self.c.realm_of(id)?;
+        dom::state(&self.dom).frames.get(&realm).map(|e| f(&e.core))
+    }
+
+    fn frame_url(&self, id: u32) -> String {
+        if id == self.frame {
+            self.c.url.clone()
+        } else {
+            self.peek(id, |c| c.url.clone()).unwrap_or_default()
+        }
+    }
+
+    // ---- The frames of a document ----
+
+    /// Makes the frames of all documents agree with their `iframe` elements.
+    pub(crate) fn sync_all_frames(&mut self) {
+        let mut queue = vec![0u32];
+        while let Some(id) = queue.pop() {
+            self.in_frame(id, |page| page.sync_frames());
+            queue.extend(self.c.frames.iter().filter(|f| f.parent == id && f.realm.is_some()).map(|f| f.id));
+        }
+    }
+
+    /// Makes the frames of the current document agree with its `iframe` elements: a new element gets a frame, an
+    /// element that left the document loses its frame, and a frame loads when `src` or `srcdoc` changed.
+    pub(crate) fn sync_frames(&mut self) {
+        let version = self.dom.version();
+        if self.c.frames_version == Some(version) {
+            return;
+        }
+        self.c.frames_version = Some(version);
+        let me = self.frame;
+        let dom: &Dom = &self.dom;
+        let elements: Vec<NodeId> = dom.descendants(dom.document()).into_iter().filter(|n| dom.is_html(*n, "iframe")).collect();
+        let gone: Vec<u32> = self.c.frames.iter().filter(|f| f.parent == me && !elements.contains(&f.element)).map(|f| f.id).collect();
+        for id in gone {
+            self.destroy_frame(id);
+        }
+        for element in elements {
+            // The element came from the document of another frame: its old frame goes away.
+            if let Some(old) = self.c.frames.iter().find(|f| f.element == element && f.parent != me).map(|f| f.id) {
+                self.destroy_frame(old);
+            }
+            let Some(at) = ensure_record(&mut self.dom, &mut self.c, element) else { continue };
+            let id = self.c.frames[at].id;
+            let name = self.dom.attr(element, "name").unwrap_or("").to_string();
+            if self.c.frames[at].name != name {
+                self.c.frames[at].name = name;
+                define_window_properties(&mut self.dom, &self.c, me);
+            }
+            let key = (self.dom.attr(element, "src").map(str::to_string), self.dom.attr(element, "srcdoc").map(str::to_string));
+            if self.c.frames[at].key.as_ref() != Some(&key) {
+                self.load_frame(id, key);
+            }
+        }
+        // `window[i]` is the frame of the `iframe` element with the index `i` in tree order: the records of
+        // this document get the order of their elements.
+        let dom: &Dom = &self.dom;
+        let order: Vec<NodeId> = dom.descendants(dom.document()).into_iter().filter(|n| dom.is_html(*n, "iframe")).collect();
+        let place = |f: &FrameRec| order.iter().position(|n| *n == f.element).unwrap_or(usize::MAX);
+        let frames = &mut self.c.frames;
+        let slots: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].parent == me).collect();
+        if !slots.windows(2).all(|w| place(&frames[w[0]]) <= place(&frames[w[1]])) {
+            let mut sorted = slots.clone();
+            sorted.sort_by_key(|i| place(&frames[*i]));
+            // `sorted[k]` is the slot of the record that goes to `slots[k]`.
+            let mut taken: Vec<Option<FrameRec>> = std::mem::take(frames).into_iter().map(Some).collect();
+            let moved: Vec<Option<FrameRec>> = sorted.iter().map(|i| taken[*i].take()).collect();
+            for (slot, rec) in slots.iter().zip(moved) {
+                taken[*slot] = rec;
+            }
+            *frames = taken.into_iter().flatten().collect();
+        }
+    }
+
+    /// The URLs of the documents of a frame and of the frames around it.
+    fn ancestor_urls(&self, mut id: u32) -> Vec<String> {
+        let mut out = Vec::new();
+        loop {
+            out.push(self.frame_url(id));
+            match self.c.frames.iter().find(|f| f.id == id) {
+                Some(f) => id = f.parent,
+                None => return out,
+            }
+        }
+    }
+
+    /// Starts the load of a child frame of the current frame for new values of `src` and `srcdoc`.
+    fn load_frame(&mut self, id: u32, key: (Option<String>, Option<String>)) {
+        let Some(at) = self.c.frames.iter().position(|f| f.id == id) else { return };
+        let first = self.c.frames[at].key.is_none();
+        self.c.frames[at].key = Some(key.clone());
+        let (src, srcdoc) = key;
+        let mut target = match &src {
+            Some(s) if !s.trim().is_empty() => resolve(&self.c.base_url, s.trim()),
+            _ => "about:blank".to_string(),
+        };
+        if srcdoc.is_some() {
+            target = "about:srcdoc".to_string();
+        }
+        if let Some(reason) = self.c.frames[at].never {
+            self.unload_frame(id);
+            return self.report_block(id, target, reason.to_string());
+        }
+        if Url::parse(&target, None).is_ok_and(|u| u.scheme() == "javascript") {
+            // The script would run in the first document of the frame. The page does not run it.
+            self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in the src attribute of a frame.".to_string());
+            target = "about:blank".to_string();
+        }
+        if !target.starts_with("about:") && self.ancestor_urls(self.frame).iter().any(|u| without_fragment(u) == without_fragment(&target)) {
+            self.unload_frame(id);
+            return self.report_block(id, target, "the frame would show the document of a frame around it".to_string());
+        }
+        // The origin check, before the frame gets a document and before the page sends a request.
+        if let Err(reason) = self.c.frame_url_allowed(&target) {
+            self.unload_frame(id);
+            return self.report_block(id, target, reason.to_string());
+        }
+        let fresh = self.c.frames[at].realm.is_none();
+        if ensure_initial_realm(&mut self.dom, &mut self.c, at, true).is_none() {
+            return self.report_block(id, target, "the page cannot make the document of the frame".to_string());
+        }
+        self.repaint.push(self.frame);
+        match srcdoc {
+            Some(html) => {
+                self.in_frame(id, move |page| page.commit(&html, "about:srcdoc", NavKind::New, 200));
+            }
+            // The frame shows its first document already.
+            None if target == "about:blank" && (first || fresh) => self.frame_loaded.push(id),
+            None => {
+                self.in_frame(id, move |page| page.navigate_with(NavRequest::get(&target), NavKind::New));
+            }
+        }
+    }
+
+    /// Records that a navigation of the current frame went to a document that the frame must not show. The page
+    /// unloads the frame when it leaves the frame.
+    pub(crate) fn block_frame(&mut self, url: &str, reason: &str) {
+        if !self.frame_blocked.iter().any(|b| b.0 == self.frame) {
+            self.frame_blocked.push((self.frame, url.to_string(), reason.to_string()));
+        }
+    }
+
+    /// Tells the host and the console log that a frame shows nothing.
+    fn report_block(&mut self, id: u32, url: String, reason: String) {
+        self.c.log(LogLevel::Warn, format!("The page did not load {url} into a frame: {reason}."));
+        self.events.push(PageEvent::FrameBlocked { url, reason });
+        // A script that waits for the `load` event of the element goes on.
+        self.frame_loaded.push(id);
+    }
+
+    /// Unloads the document of a frame that is not the current frame: its timers stop, the page cancels its
+    /// requests, and its child frames go away. The frame shows nothing after that. A script that kept the window
+    /// or a node of the document has objects that do nothing.
+    pub(crate) fn unload_frame(&mut self, id: u32) {
+        let children: Vec<u32> = self.c.frames.iter().filter(|f| f.parent == id).map(|f| f.id).collect();
+        for child in children {
+            self.destroy_frame(child);
+        }
+        let Some(at) = self.c.frames.iter().position(|f| f.id == id) else { return };
+        self.repaint.push(self.c.frames[at].parent);
+        self.frame_lists.remove(&id);
+        self.sides.remove(&id);
+        self.later.retain(|l| l.0 != id);
+        let Some(realm) = self.c.frames[at].realm.take() else { return };
+        if let Some(root) = self.c.frames[at].global_root.take() {
+            self.dom.unroot(root);
+        }
+        let Some(entry) = dom::state_mut(&mut self.dom).frames.get_mut(&realm) else { return };
+        let old = std::mem::replace(&mut *entry.core, FrameCore { dead: true, frame_id: id, ..Default::default() });
+        if let Some(document) = dom::frame_document(&self.dom, realm) {
+            self.dom.doc_data_mut(document).shown = false;
+        }
+        self.c.release(old);
+    }
+
+    /// Unloads a frame and removes its record: its `iframe` element left the document.
+    fn destroy_frame(&mut self, id: u32) {
+        self.unload_frame(id);
+        if let Some(at) = self.c.frames.iter().position(|f| f.id == id) {
+            let rec = self.c.frames.remove(at);
+            self.dom.unroot(rec.element_root);
+        }
+        self.frame_loaded.retain(|f| *f != id);
+        self.frame_blocked.retain(|b| b.0 != id);
+    }
+
+    /// Replaces the document of the current frame, which is not the frame of the page. The frame gets a new
+    /// realm: the old window and the old document stay in the heap while a script holds them, and they do nothing.
+    pub(crate) fn install_frame_document(&mut self, html: &str, url: &str) {
+        let id = self.frame;
+        let Some(&(_, previous_realm, _)) = self.frame_stack.last() else { return };
+        let Some(at) = self.c.frames.iter().position(|f| f.id == id) else { return };
+        let children: Vec<u32> = self.c.frames.iter().filter(|f| f.parent == id).map(|f| f.id).collect();
+        for child in children {
+            self.destroy_frame(child);
+        }
+        let Some(at) = self.c.frames.iter().position(|f| f.id == id).or(Some(at)) else { return };
+        let old_realm = self.c.realm;
+        let mut old = FrameCore { dead: true, frame_id: id, ..Default::default() };
+        self.c.swap_frame(&mut old);
+        let new_core = FrameCore {
+            frame_id: id,
+            url: url.to_string(),
+            base_url: url.to_string(),
+            viewport: old.viewport,
+            sandbox: old.sandbox,
+            has_focus: old.has_focus,
+            fallback_base: old.fallback_base.clone(),
+            nav_state: old.nav_state.take(),
+            referrer: std::mem::take(&mut old.referrer),
+            time_origin: self.c.hosts.clock.now(),
+            phase: Phase::Parsing,
+            load_reported: false,
+            style_dirty: true,
+            ..Default::default()
+        };
+        self.c.release(old);
+        // The state of the interaction has nodes of the old document.
+        self.input.reset();
+        self.nav.target = None;
+        self.dom.document_data_mut().shown = false;
+        self.dom.leave_realm(previous_realm);
+        dom::sync_page(&mut self.dom, &mut self.c);
+        let made = make_realm(&mut self.dom, &mut self.c, at, new_core);
+        let again = self.dom.enter_realm(made.unwrap_or(old_realm));
+        debug_assert_eq!(again, previous_realm);
+        dom::sync_page(&mut self.dom, &mut self.c);
+        let parent = self.c.frames[at].parent;
+        self.repaint.push(parent);
+        self.frame_lists.remove(&id);
+        if made.is_none() {
+            return self.block_frame(url, "the page cannot make the document of the frame");
+        }
+        let spare = self.c.spares.pop().unwrap_or_else(|| Box::new(Vm::new()));
+        let mut parser = DocumentParser::new(&self.dom, spare);
+        parser.push(html);
+        self.c.parser = Some(parser);
+        self.advance();
+        // The title and the style sheets of the part of the document that is parsed.
+        self.c.update_layout(&mut self.dom);
+        self.c.style_dirty = true;
+        self.flush_requests();
+    }
+
+    /// True if a child frame of the current frame is not complete. The `load` event of the window waits for it.
+    pub(crate) fn child_frames_load(&self) -> bool {
+        let me = self.frame;
+        self.c.frames.iter().filter(|f| f.parent == me).any(|f| {
+            f.key.is_none() || self.frame_loaded.contains(&f.id)
+                || self.peek(f.id, |c| c.phase != Phase::Complete || !c.loads.is_empty()).unwrap_or(false)
+        })
+    }
+
+    /// True if a request of a frame is not complete, or an `iframe` element waits for its `load` event.
+    pub(crate) fn frames_loading(&self) -> bool {
+        if self.c.frames.is_empty() {
+            return false;
+        }
+        !self.frame_loaded.is_empty() || dom::state(&self.dom).frames.values().any(|e| !e.core.loads.is_empty() || !e.core.fetches.is_empty())
+    }
+
+    /// The id of the frame that sent a request.
+    pub(crate) fn frame_of_request(&self, id: crate::host::RequestId) -> Option<u32> {
+        if self.c.loads.contains_key(&id) || self.c.fetches.contains_key(&id) {
+            return Some(self.frame);
+        }
+        if self.c.frames.is_empty() {
+            return None;
+        }
+        let frames = &dom::state(&self.dom).frames;
+        let owns = |realm: u16| frames.get(&realm).is_some_and(|e| e.core.loads.contains_key(&id) || e.core.fetches.contains_key(&id));
+        if owns(TOP_REALM) {
+            return Some(0);
+        }
+        self.c.frames.iter().find(|f| f.realm.is_some_and(owns)).map(|f| f.id)
+    }
+
+    // ---- The nodes that the page holds ----
+
+    /// The nodes that the state of the frames that are not the current frame holds.
+    pub(crate) fn other_held_nodes(&self) -> Vec<NodeId> {
+        let mut held = Vec::new();
+        if self.c.frames.is_empty() {
+            return held;
+        }
+        for (input, nav) in self.sides.values() {
+            held.extend(input.nodes());
+            held.extend(nav.target);
+        }
+        for entry in dom::state(&self.dom).frames.values() {
+            let c = &entry.core;
+            held.extend(crate::page::held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator));
+        }
+        held
+    }
+
+    /// A script of one frame can remove a node of each other frame: each frame forgets the nodes that left its document.
+    pub(crate) fn forget_in_other_frames(&mut self) {
+        if self.c.frames.is_empty() {
+            return;
+        }
+        let me = self.frame;
+        for id in self.frame_ids() {
+            if id != me {
+                self.in_frame(id, |page| page.forget_removed_nodes());
+            }
+        }
+    }
+
+    // ---- Navigation with a target ----
+
+    /// The frame that a `target` attribute or the name of `window.open` names, for a navigation from the current
+    /// frame. `None`: the name is `_blank`, or no frame has the name.
+    pub(crate) fn target_frame(&self, target: &str) -> Option<u32> {
+        self.c.target_frame(target)
+    }
+
+    /// Starts a navigation in the frame that a target names. A target that names no frame (`_blank`, or a name
+    /// that no frame has) names the current frame: the page has one view.
+    pub(crate) fn navigate_target(&mut self, target: &str, request: NavRequest) {
+        let me = self.frame;
+        match self.target_frame(target) {
+            Some(id) if id != me => {
+                // A frame around this frame: the `sandbox` attribute can forbid the navigation.
+                let around = self.ancestor_urls(me).len() > self.ancestor_urls(id).len();
+                if around && self.c.sandbox.top_navigation {
+                    self.c.log(LogLevel::Warn, "The sandbox attribute of the frame does not allow a navigation of a frame around it.".to_string());
+                    return;
+                }
+                // A frame that shows nothing gets its first document again, so that it can navigate.
+                if let Some(at) = self.c.frames.iter().position(|f| f.id == id && f.realm.is_none()) {
+                    ensure_initial_realm(&mut self.dom, &mut self.c, at, true);
+                }
+                self.later.push((id, request, NavKind::New));
+            }
+            _ => self.start_navigation(request),
+        }
+    }
+
+    /// `window.open(url, name)`: a name of a frame navigates the frame. Without such a name the host gets the
+    /// URL (`PageEvent::OpenUrlRequest`) and decides: the page does not open a second view.
+    pub(crate) fn open_window(&mut self, url: String, name: &str) {
+        let url = resolve(&self.c.base_url, &url);
+        let blank = name.trim().is_empty() || name.trim().eq_ignore_ascii_case("_blank");
+        if !blank && self.target_frame(name).is_some() {
+            self.navigate_target(name, NavRequest::get(&url));
+        } else if self.c.sandbox.popups {
+            self.c.log(LogLevel::Warn, "The sandbox attribute of the frame does not allow a new view.".to_string());
+        } else {
+            self.events.push(PageEvent::OpenUrlRequest { url });
+        }
+    }
+
+    // ---- Layout and paint ----
+
+    /// Gives each child frame of the current frame its viewport (the content box of its `iframe` element), and
+    /// updates it. Returns true if the display list of a child changed.
+    pub(crate) fn update_child_frames(&mut self) -> bool {
+        let me = self.frame;
+        let mut changed = false;
+        if self.repaint.contains(&me) {
+            self.repaint.retain(|f| *f != me);
+            changed = true;
+        }
+        let kids: Vec<(u32, NodeId)> = self.c.frames.iter().filter(|f| f.parent == me && f.realm.is_some()).map(|f| (f.id, f.element)).collect();
+        if kids.is_empty() {
+            return changed;
+        }
+        let boxes = self.boxes();
+        let focus = self.dom.document_data().focus;
+        let has_focus = self.c.has_focus;
+        let ratio = self.c.viewport.device_pixel_ratio;
+        for (id, element) in kids {
+            let content = boxes.get(&element).map(|b| b.content());
+            let focused = has_focus && focus == Some(element);
+            let list = self.in_frame(id, |page| {
+                if let Some(r) = content {
+                    page.apply_viewport(Viewport { width: r.width.max(0.0), height: r.height.max(0.0), device_pixel_ratio: ratio });
+                }
+                if page.c.has_focus != focused {
+                    page.c.has_focus = focused;
+                    page.c.paint_dirty = true;
+                }
+                page.update().then(|| Rc::new(page.c.list.clone()))
+            });
+            if let Some(Some(list)) = list {
+                self.frame_lists.insert(id, list);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The display lists of the child frames of the current frame, by their `iframe` elements.
+    pub(crate) fn child_lists(&self) -> std::collections::HashMap<NodeId, Rc<crate::paint::DisplayList>> {
+        let me = self.frame;
+        self.c.frames.iter().filter(|f| f.parent == me && f.realm.is_some()).filter_map(|f| Some((f.element, self.frame_lists.get(&f.id)?.clone()))).collect()
+    }
+
+    // ---- Input ----
+
+    /// The child frame of the current frame at a point of the viewport, with its `iframe` element and the point
+    /// in the viewport of the child frame.
+    fn frame_at(&self, x: f32, y: f32) -> Option<(u32, NodeId, Point)> {
+        let me = self.frame;
+        if self.input.popup.is_some() || !self.c.frames.iter().any(|f| f.parent == me && f.realm.is_some()) {
+            return None;
+        }
+        let n = self.element_at(x, y)?;
+        let id = self.c.frames.iter().find(|f| f.element == n && f.parent == me && f.realm.is_some())?.id;
+        let content = self.box_of(n)?.content();
+        content.contains(x, y).then(|| (id, n, Point::new(x - content.x, y - content.y)))
+    }
+
+    /// The child frame of the current frame whose `iframe` element has the focus.
+    pub(crate) fn focused_frame(&self) -> Option<(u32, NodeId)> {
+        let focus = self.dom.document_data().focus?;
+        let me = self.frame;
+        self.c.frames.iter().find(|f| f.element == focus && f.parent == me && f.realm.is_some()).map(|f| (f.id, f.element))
+    }
+
+    fn child_ids(&self) -> Vec<u32> {
+        let me = self.frame;
+        self.c.frames.iter().filter(|f| f.parent == me && f.realm.is_some()).map(|f| f.id).collect()
+    }
+
+    /// Gives an input event to the frame that it belongs to: a pointer event goes to the frame at its point, and
+    /// a keyboard event goes to the frame whose `iframe` element has the focus. Returns false for a wheel event
+    /// that scrolled nothing.
+    pub(crate) fn route_event(&mut self, event: InputEvent) -> bool {
+        // The hit test needs the layout of the current tree.
+        self.update_layout();
+        match event {
+            InputEvent::PointerMove { x, y } | InputEvent::PointerDown { x, y, .. } | InputEvent::PointerUp { x, y, .. } | InputEvent::Wheel { x, y, .. } => {
+                let Some((id, element, at)) = self.frame_at(x, y) else {
+                    // The pointer is not in a child frame: no element of a child frame has the pointer.
+                    let end = match event {
+                        InputEvent::PointerMove { .. } => Some(InputEvent::PointerLeave),
+                        InputEvent::PointerUp { .. } => Some(InputEvent::PointerCancel),
+                        _ => None,
+                    };
+                    if let Some(end) = end {
+                        for child in self.child_ids() {
+                            let end = end.clone();
+                            self.in_frame(child, move |page| page.route_event(end));
+                        }
+                    }
+                    return self.handle_local(event);
+                };
+                let inner = match event.clone() {
+                    InputEvent::PointerMove { .. } => {
+                        self.set_hover(Some(element));
+                        InputEvent::PointerMove { x: at.x, y: at.y }
+                    }
+                    InputEvent::PointerDown { button, .. } => {
+                        self.clear_validation();
+                        self.focus_element(Some(element), false);
+                        InputEvent::PointerDown { x: at.x, y: at.y, button }
+                    }
+                    InputEvent::PointerUp { button, .. } => {
+                        // A press that started in this document ends.
+                        self.pointer_cancel_default();
+                        InputEvent::PointerUp { x: at.x, y: at.y, button }
+                    }
+                    InputEvent::Wheel { dx, dy, .. } => InputEvent::Wheel { x: at.x, y: at.y, dx, dy },
+                    other => other,
+                };
+                let used = self.in_frame(id, move |page| page.route_event(inner)).unwrap_or(false);
+                if let (false, InputEvent::Wheel { dx, dy, .. }) = (used, &event) {
+                    // The frame did not scroll: the document around it scrolls.
+                    return self.wheel(x, y, *dx, *dy);
+                }
+                true
+            }
+            InputEvent::PointerLeave | InputEvent::PointerCancel => {
+                for child in self.child_ids() {
+                    let event = event.clone();
+                    self.in_frame(child, move |page| page.route_event(event));
+                }
+                self.handle_local(event)
+            }
+            InputEvent::KeyDown { .. } | InputEvent::KeyUp { .. } | InputEvent::Text(_) | InputEvent::Composition { .. } | InputEvent::CompositionEnd => {
+                let Some((id, _)) = self.focused_frame() else { return self.handle_local(event) };
+                self.in_frame(id, move |page| page.route_event(event));
+                // The Tab key went past the last element of the frame: the focus goes on in this document.
+                if let Some(backward) = self.tab_out.take() {
+                    self.focus_next(backward);
+                }
+                true
+            }
+        }
+    }
+
+    /// The state for the on-screen keyboard: the text control with the focus in the frame that has the focus,
+    /// in the coordinates of the viewport of the current frame.
+    pub(crate) fn text_input_in_frames(&mut self) -> Option<crate::input::TextInputState> {
+        let Some((id, element)) = self.focused_frame() else { return self.compute_text_input() };
+        let origin = self.box_of(element)?.content();
+        let mut state = self.in_frame(id, |page| page.text_input_in_frames()).flatten()?;
+        state.rect = state.rect.translate(origin.x, origin.y);
+        state.caret = state.caret.translate(origin.x, origin.y);
+        Some(state)
+    }
+}

@@ -144,7 +144,7 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     }
     if let Ok(parsed) = Url::parse(&target, None) {
         if !referrer.is_empty() {
-            let from = if referrer == "client" { c.url.clone() } else { referrer };
+            let from = if referrer == "client" { c.origin_url().to_string() } else { referrer };
             if let Some(value) = referrer_for(&from, &parsed) {
                 headers.push(("Referer".to_string(), value));
             }
@@ -569,7 +569,7 @@ fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let bytes = buffer_bytes(vm, arg(args, 1));
             let content_type = string(vm, arg(args, 2))?;
             let Some(c) = core(vm) else { return Ok(Value::NULL) };
-            let origin = Url::parse(&c.url, None).map(|u| u.origin().serialize()).unwrap_or_else(|_| "null".to_string());
+            let origin = Url::parse(c.origin_url(), None).map(|u| u.origin().serialize()).unwrap_or_else(|_| "null".to_string());
             let id: Vec<String> = (0..4).map(|_| format!("{:08x}", c.random())).collect();
             let target = format!("blob:{origin}/{}", id.join("-"));
             c.blobs.insert(target.clone(), (bytes, content_type));
@@ -606,7 +606,7 @@ fn env(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 fn cookie(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     let text = core(vm)
         .and_then(|c| {
-            let target = Url::parse(&c.url, None).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+            let target = Url::parse(c.origin_url(), None).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
             let now = c.hosts.clock.unix_time();
             Some(c.cookies.document_cookie(&target, true, now))
         })
@@ -617,7 +617,7 @@ fn cookie(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 fn set_cookie(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let value = string(vm, arg(args, 0))?;
     if let Some(c) = core(vm) {
-        if let Some(target) = Url::parse(&c.url, None).ok().filter(|u| matches!(u.scheme(), "http" | "https")) {
+        if let Some(target) = Url::parse(c.origin_url(), None).ok().filter(|u| matches!(u.scheme(), "http" | "https")) {
             let now = c.hosts.clock.unix_time();
             c.cookies.set_document_cookie(&value, &target, true, now, &no_public_suffix);
         }

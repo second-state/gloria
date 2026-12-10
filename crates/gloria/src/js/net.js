@@ -165,7 +165,8 @@
   expose('webkitURL', URL);
 
   // The URL of the document and the base URL of the document.
-  const documentParts = () => $.urlParse($.documentURL());
+  // The URL that gives the origin of the document: a document with the URL `about:srcdoc` has the origin of the page.
+  const documentParts = () => $.urlParse($.originURL());
   const baseHref = () => { const u = $.url(''); return u ? u[0] : undefined; };
   const resolveUrl = (input) => $.urlParse(usv(input), baseHref());
 

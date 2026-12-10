@@ -32,6 +32,7 @@ pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
     }
     let native = ((dom.is_html(n, "a") || dom.is_html(n, "area")) && dom.has_attr(n, "href"))
         || dom.is_html(n, "button")
+        || dom.is_html(n, "iframe")
         || dom.is_html(n, "select")
         || dom.is_html(n, "textarea")
         || (dom.is_html(n, "input") && !dom.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")))
@@ -174,12 +175,28 @@ impl Page {
     /// Sequential focus navigation: moves the focus to the next element of the order, or to the element before
     /// (`backward`). After the last element comes the first one. Returns false if no element can get the focus.
     pub fn focus_next(&mut self, backward: bool) -> bool {
+        self.focus_next_step(backward, 0)
+    }
+
+    /// `tries` counts the frames without an element for the focus that this call went through.
+    fn focus_next_step(&mut self, backward: bool, tries: u32) -> bool {
         let order = sequential_focus_order(&self.dom);
+        let at = self.dom.document_data().focus.and_then(|f| order.iter().position(|n| *n == f));
+        // In the document of a frame, the step after the last element goes back to the document around the frame.
+        let leaves = match (at, backward) {
+            (Some(i), false) => i + 1 == order.len(),
+            (Some(i), true) => i == 0,
+            (None, _) => order.is_empty(),
+        };
+        if self.frame != 0 && leaves {
+            self.focus_element(None, false);
+            self.tab_out = Some(backward);
+            return true;
+        }
         if order.is_empty() {
             return false;
         }
         let last = order.len() - 1;
-        let at = self.dom.document_data().focus.and_then(|f| order.iter().position(|n| *n == f));
         let next = match (at, backward) {
             (Some(i), false) => {
                 if i == last {
@@ -218,6 +235,18 @@ impl Page {
         };
         let target = order[next];
         self.focus_element(Some(target), true);
+        // An `iframe` element: the focus goes to the first element of its document, or to the last one.
+        if let Some((frame, _)) = self.focused_frame().filter(|(_, element)| *element == target) {
+            self.in_frame(frame, |page| {
+                page.focus_element(None, false);
+                page.focus_next_step(backward, 0);
+            });
+            if let Some(backward) = self.tab_out.take() {
+                // The document of the frame has no element for the focus.
+                return tries < 16 && self.focus_next_step(backward, tries + 1);
+            }
+            return true;
+        }
         // The keyboard selects the text of a one-line field, so that the next text replaces it.
         if text_control_kind(&self.dom, target).is_some_and(|k| k != TextInputKind::Multiline) {
             let length = self.dom.control_value(target).len();
@@ -239,7 +268,7 @@ impl Page {
         self.input.text_input.clone()
     }
 
-    fn compute_text_input(&mut self) -> Option<TextInputState> {
+    pub(crate) fn compute_text_input(&mut self) -> Option<TextInputState> {
         let n = self.editable_focus()?;
         let mut kind = text_control_kind(&self.dom, n)?;
         if kind != TextInputKind::Multiline && kind != TextInputKind::Password {
@@ -280,7 +309,7 @@ impl Page {
 
     /// Computes the state for the on-screen keyboard again. Returns true if it changed since the last call.
     pub(crate) fn update_text_input(&mut self) -> bool {
-        let state = self.compute_text_input();
+        let state = self.text_input_in_frames();
         if state == self.input.text_input {
             return false;
         }

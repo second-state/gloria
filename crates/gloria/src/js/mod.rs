@@ -9,6 +9,7 @@ pub(crate) mod collections;
 pub(crate) mod documents;
 pub mod digest;
 pub(crate) mod events;
+pub(crate) mod frames;
 pub(crate) mod globals;
 pub(crate) mod net;
 pub(crate) mod state;
@@ -158,6 +159,8 @@ pub struct Js {
     elements: HashMap<&'static str, ObjId>,
     /// The functions of the prelude that Rust calls.
     hooks: ObjId,
+    /// The function that runs the task of the page (see `Page::task`).
+    pub(crate) trampoline: Value,
     /// True if a `MutationObserver` observes a node. Then each change makes a record.
     pub(crate) observing: bool,
     /// True if the document has the definition of a custom element. Then each change of the tree calls the prelude.
@@ -270,16 +273,22 @@ pub(crate) fn dom_err<T>(vm: &mut Vm, name: &str, message: &str) -> JsResult<T> 
     Err(e)
 }
 
-/// The state of the page, if the VM belongs to a page.
+/// The state of the page for the document of the current realm, if the VM belongs to a page. A document that the
+/// page unloaded has no state: its timers, its requests, and its navigations do nothing.
 pub(crate) fn core(vm: &mut Vm) -> Option<&mut Core> {
-    dom::state_mut(vm).page.as_deref_mut()
+    dom::state_mut(vm).page.as_deref_mut().filter(|c| !c.dead)
 }
 
 /// Runs a function that needs the VM and the state of the page at the same time. The state leaves the VM for the call.
 /// The function must not run a script.
 pub(crate) fn with_core<T>(vm: &mut Vm, f: impl FnOnce(&mut Vm, &mut Core) -> T) -> Option<T> {
+    if dom::state(vm).page.as_ref().is_none_or(|c| c.dead) {
+        return None;
+    }
     let mut core = dom::state_mut(vm).page.take()?;
     let r = f(vm, &mut core);
+    // The function can go into the realm of another frame for a time.
+    dom::sync_page(vm, &mut core);
     dom::state_mut(vm).page = Some(core);
     Some(r)
 }
@@ -326,8 +335,12 @@ fn event_target_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(Value::obj(o))
 }
 
-/// Puts the bindings into a VM that has the state of the DOM tree. The global object becomes the window.
-pub fn install(vm: &mut Vm) {
+/// Puts the bindings into the current realm of a VM that has the state of the DOM tree. The global object becomes
+/// the window. The realm keeps the objects of the bindings and the document: they live as long as an object of
+/// the realm lives.
+pub fn install(vm: &mut Vm) -> Result<(), String> {
+    let anchor = vm.new_object();
+    vm.realm.intrinsics.insert("GloriaBindings", anchor);
     let tag = PropKey::Symbol(vm.realm.sym_to_string_tag);
     let mut protos = HashMap::new();
     let mut ctors: HashMap<&'static str, ObjId> = HashMap::new();
@@ -348,7 +361,7 @@ pub fn install(vm: &mut Vm) {
         }
         let text = vm.str(name);
         vm.heap.add_prop(proto, tag, CONFIGURABLE, text, Value::UNDEFINED);
-        vm.root(Value::obj(proto));
+        vm.data(anchor, name, Value::obj(proto), WEC);
         protos.insert(*name, proto);
         ctors.insert(*name, ctor);
     }
@@ -364,10 +377,14 @@ pub fn install(vm: &mut Vm) {
     vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target { js: Default::default() }));
     let document = vm.document();
     vm.heap.set_proto(ObjId(document.0), Value::obj(protos["Document"]));
+    vm.data(anchor, "document", document.value(), WEC);
     vm.data(global, "document", document.value(), ENUMERABLE | CONFIGURABLE);
-    for name in ["window", "self", "frames", "parent", "top"] {
+    for name in ["window", "self", "frames"] {
         vm.data(global, name, Value::obj(global), ENUMERABLE | CONFIGURABLE);
     }
+    frames::install(vm, &protos);
+    let trampoline = window::trampoline(vm);
+    vm.data(anchor, "trampoline", trampoline, WEC);
 
     // The prelude is a function that takes the internal functions and returns the functions that Rust calls.
     let internal = vm.new_object();
@@ -378,19 +395,21 @@ pub fn install(vm: &mut Vm) {
     net::install_internal(vm, internal);
     globals::install_internal(vm, internal);
     documents::install_internal(vm, internal);
+    frames::install_internal(vm, internal);
+    vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_url(true);
     state::install_internal(vm, internal);
     // The native functions that the prelude calls at its start need the state of the bindings.
-    dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
+    dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
     let hooks = match vm.eval_source(PRELUDE, false).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
-        Ok(h) => h.as_obj().expect("the prelude returns an object"),
+        Ok(h) => h.as_obj().ok_or("the prelude does not return an object")?,
         Err(e) => {
             let (name, message) = vm.error_info(e);
-            panic!("the prelude failed: {name:?}: {message}");
+            return Err(format!("the prelude failed: {name:?}: {message}"));
         }
     };
-    vm.root(Value::obj(hooks));
+    vm.data(anchor, "hooks", Value::obj(hooks), WEC);
     js_mut(vm).hooks = hooks;
     let key = vm.key("shared");
     let shared = vm.get(hooks, key, Value::obj(hooks)).unwrap_or(Value::UNDEFINED);
@@ -398,7 +417,8 @@ pub fn install(vm: &mut Vm) {
         let result = vm.eval_source(source, false).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
         if let Err(e) = result {
             let (error, message) = vm.error_info(e);
-            panic!("{name} failed: {error:?}: {message}");
+            return Err(format!("{name} failed: {error:?}: {message}"));
         }
     }
+    Ok(())
 }

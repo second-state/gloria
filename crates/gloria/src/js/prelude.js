@@ -1454,9 +1454,9 @@
     pageYOffset: () => $.viewport()[4],
     screenX: () => 0,
     screenY: () => 0,
-    length: () => 0,
+    length: () => $.frameCount(),
     closed: () => false,
-    origin: () => location.origin,
+    origin: () => $.pageOrigin() ?? location.origin,
     isSecureContext: () => location.protocol === 'https:',
   };
   for (const name of Object.keys(readOnly)) {

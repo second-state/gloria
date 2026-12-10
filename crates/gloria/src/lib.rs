@@ -6,6 +6,7 @@ pub mod animate;
 pub mod css;
 pub mod dom;
 pub mod forms;
+pub mod frames;
 pub mod geom;
 pub mod host;
 pub mod html;

@@ -460,9 +460,10 @@ impl Page {
 
     /// The work of `pump` before style and layout: the caret changes between shown and not shown.
     pub(crate) fn input_before_update(&mut self) {
+        // The caret shows only in the frame that gets the keys.
         let on = match self.editable_focus() {
-            Some(_) => (((self.c.hosts.clock.now() - self.input.blink_start) / BLINK).floor() as i64) % 2 == 0,
-            None => false,
+            Some(_) if self.c.has_focus => (((self.c.hosts.clock.now() - self.input.blink_start) / BLINK).floor() as i64) % 2 == 0,
+            _ => false,
         };
         if on != self.input.caret_on {
             self.input.caret_on = on;

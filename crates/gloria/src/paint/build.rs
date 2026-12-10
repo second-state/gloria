@@ -22,6 +22,9 @@ pub struct PaintInput<'a> {
     /// The display items of the text of the text controls, relative to the content box of each control.
     /// The builder paints them in place of the children of the box (see `crate::input::text`).
     pub controls: &'a HashMap<NodeId, Vec<DisplayItem>>,
+    /// The display lists of the child frames, by their `iframe` elements. The coordinates of a list are in the
+    /// viewport of its frame, and the builder puts the list into the content box of the element.
+    pub frames: &'a HashMap<NodeId, std::rc::Rc<DisplayList>>,
     /// True if the builder paints the scroll bars.
     pub scrollbars: bool,
 }
@@ -152,6 +155,18 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
     let mut b = Builder { input, items: Vec::new(), hit: None };
     b.context(root, Point::default(), true);
     DisplayList { items: b.items, background: canvas_color(root, input.dom) }
+}
+
+/// True if the root element or `body` gives the canvas a background color.
+pub(crate) fn has_canvas_color(root: &Fragment, dom: &Dom) -> bool {
+    let Some(html) = root.children.first().and_then(|f| f.as_box()) else { return false };
+    if !html.style.background_color.resolve(html.style.color).is_transparent() {
+        return true;
+    }
+    dom.root_element()
+        .and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body")))
+        .and_then(|b| dom.style(b))
+        .is_some_and(|s| !s.background_color.resolve(s.color).is_transparent())
 }
 
 /// The background of the canvas: the background color of the root element, or of `body` if the root has none.
@@ -818,7 +833,19 @@ impl<'a> Builder<'a> {
         }
         let content_box = padding_box.inset(&b.padding);
         match &b.content {
-            BoxContent::None => {}
+            BoxContent::None => {
+                if let Some(list) = b.node.and_then(|n| self.input.frames.get(&n)).filter(|_| self.hit.is_none()) {
+                    // The document of a frame: its display list, moved to the content box and clipped by it.
+                    self.items.push(DisplayItem::PushClip { rect: content_box, radii: radii.shrink(&b.border).shrink(&b.padding) });
+                    if !list.background.is_transparent() {
+                        self.items.push(DisplayItem::Rect { rect: content_box, color: list.background, radii: Radii::default() });
+                    }
+                    self.items.push(DisplayItem::PushTransform { matrix: [1.0, 0.0, 0.0, 1.0, content_box.x, content_box.y] });
+                    self.items.extend(list.items.iter().cloned());
+                    self.items.push(DisplayItem::PopTransform);
+                    self.items.push(DisplayItem::PopClip);
+                }
+            }
             BoxContent::Image(id, density) => {
                 let Some((iw, ih)) = (self.input.image_size)(*id) else { return };
                 self.replaced_image(*id, (iw as f32, ih as f32), *density, style, content_box, radii.shrink(&b.border).shrink(&b.padding));

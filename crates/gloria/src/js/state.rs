@@ -24,7 +24,8 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             let state = opt_string(vm, arg(args, 1))?;
             let url = string(vm, arg(args, 2))?;
             let replace = vm.to_boolean(arg(args, 3));
-            if let Some(c) = core(vm) {
+            // The prelude checked the URL. For the document of a frame, the origin check of frames is one more guard.
+            if let Some(c) = core(vm).filter(|c| c.frame_id == 0 || c.frame_url_allowed(&url).is_ok()) {
                 if c.base_url == c.url {
                     c.base_url = url.clone();
                 }
@@ -51,9 +52,9 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         "visible" => Ok(Value::bool(core(vm).is_none_or(|c| c.visible))),
         "open" => {
             let url = string(vm, arg(args, 1))?;
+            let name = string(vm, arg(args, 2))?;
             if let Some(c) = core(vm) {
-                let url = crate::navigate::resolve(&c.base_url, &url);
-                c.actions.push_back(Action::Open(url));
+                c.actions.push_back(Action::Open(url, name));
             }
             Ok(Value::UNDEFINED)
         }
@@ -86,7 +87,7 @@ fn storage(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let key = if args.len() > 2 { string(vm, arg(args, 2))? } else { String::new() };
     let value = if args.len() > 3 { string(vm, arg(args, 3))? } else { String::new() };
     let Some(c) = core(vm) else { return Ok(Value::NULL) };
-    let origin = storage_origin(&c.url);
+    let origin = storage_origin(c.origin_url());
     let area = if session { &mut c.session_storage } else { &mut c.storage };
     let mut changed = false;
     enum Out {

@@ -123,7 +123,8 @@ fn dialog(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let kind = string(vm, arg(args, 0))?;
     let message = string(vm, arg(args, 1))?;
     let default = string(vm, arg(args, 2))?;
-    let dialogs = core(vm).and_then(|c| c.dialogs.as_mut());
+    // The `sandbox` attribute of a frame can forbid dialogs.
+    let dialogs = core(vm).filter(|c| !c.sandbox.modals).and_then(|c| c.dialogs.as_mut());
     Ok(match (kind.as_str(), dialogs) {
         ("alert", Some(d)) => {
             d.alert(&message);
@@ -265,6 +266,12 @@ fn url(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// `$.documentURL()`: the URL of the document as the page got it.
 fn document_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     let url = core(vm).map(|c| c.url.clone()).unwrap_or_default();
+    Ok(vm.str(&url))
+}
+
+/// `$.originURL()`: the URL whose origin is the origin of the document (see `Core::origin_url`).
+fn origin_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let url = core(vm).map(|c| c.origin_url().to_string()).unwrap_or_default();
     Ok(vm.str(&url))
 }
 
@@ -434,6 +441,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("matchMedia", 1, match_media),
         ("url", 1, url),
         ("documentURL", 0, document_url),
+        ("originURL", 0, origin_url),
         ("innerText", 1, inner_text),
         ("page", 1, page),
     ];

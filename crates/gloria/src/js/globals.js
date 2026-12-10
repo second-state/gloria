@@ -456,11 +456,13 @@
     if (typeof options[Symbol.iterator] === 'function') return [...options];
     return options.transfer === undefined ? [] : [...options.transfer];
   };
-  // The page has one window: a message goes to the window that sent it.
+  // A script of another frame can call this function: the message goes to this window, and its source is the
+  // window of the script. The documents of all frames have the origin of the page.
   expose('postMessage', (message, options, transfer) => {
     const dictionary = options !== null && typeof options === 'object';
     const target = dictionary ? options.targetOrigin : options;
-    const origin = win.location.origin;
+    const source = $.frameCaller();
+    const origin = $.pageOrigin() ?? win.location.origin;
     let send = true;
     if (target !== undefined && target !== '*' && target !== '/') {
       const u = $.urlParse(String(target));
@@ -469,7 +471,7 @@
     }
     const data = S.serialize(message, false, dictionary ? transferOf(options) : transferOf(transfer));
     if (!send) return;
-    setTimer(false, () => dispatch.call(win, new MessageEvent('message', { data: S.deserialize(data), origin, source: win, ports: data.ports })), 0, []);
+    setTimer(false, () => dispatch.call(win, new MessageEvent('message', { data: S.deserialize(data), origin, source, ports: data.ports })), 0, []);
   });
 
   // ---- MessageChannel ----

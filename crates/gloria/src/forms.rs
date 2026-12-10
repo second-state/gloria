@@ -429,7 +429,10 @@ impl Page {
     /// Submits a form without validation and without a `submit` event: constructs the entry list and navigates
     /// the page. `form.submit()` of a script does this.
     pub(crate) fn submit_now(&mut self, form: NodeId, submitter: Option<NodeId>) {
-
+        if self.c.sandbox.forms {
+            self.c.log(crate::page::LogLevel::Warn, "The sandbox attribute of the frame does not allow a form submission.".to_string());
+            return;
+        }
         // The place of the click in an image button, relative to its box.
         let point = submitter
             .and_then(|s| self.box_of(s))
@@ -478,6 +481,7 @@ impl Page {
                 NavRequest::get(&format!("{path}?{}", serialize_urlencoded(&pairs)))
             }
         };
-        self.start_navigation(request);
+        let target = attr("formtarget", "target").unwrap_or("").to_string();
+        self.navigate_target(&target, request);
     }
 }
