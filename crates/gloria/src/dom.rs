@@ -85,6 +85,17 @@ pub struct Attr {
 pub enum Pseudo {
     Before,
     After,
+    /// The marker of a list item.
+    Marker,
+    /// The placeholder text of a text control.
+    Placeholder,
+    /// The selected text of a text control.
+    Selection,
+    FirstLetter,
+}
+
+impl Pseudo {
+    pub const COUNT: usize = 6;
 }
 
 #[derive(Debug)]
@@ -214,7 +225,7 @@ pub struct Node {
     document: Option<NodeId>,
     data: NodeData,
     style: Option<Rc<ComputedStyle>>,
-    pseudo_styles: [Option<Rc<ComputedStyle>>; 2],
+    pseudo_styles: [Option<Rc<ComputedStyle>>; Pseudo::COUNT],
     layout_rect: Option<Rect>,
     js: Option<Box<JsData>>,
     live: Rc<Cell<usize>>,
@@ -345,7 +356,7 @@ fn alloc(vm: &mut Vm, data: NodeData) -> NodeId {
         document,
         data,
         style: None,
-        pseudo_styles: [None, None],
+        pseudo_styles: Default::default(),
         layout_rect: None,
         js: None,
         live,

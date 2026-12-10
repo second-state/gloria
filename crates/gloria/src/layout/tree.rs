@@ -2,7 +2,10 @@
 
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo};
 use crate::paint::ImageId;
+use crate::css::counter::{counter_text, is_bullet, suffix};
 use crate::style::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// A decoded image that a box shows.
@@ -47,8 +50,11 @@ pub enum Control {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Marker {
-    Bullet(ListStyleType),
+    /// A drawn shape: `disc`, `circle`, or `square`.
+    Bullet(CounterStyle),
     Text(String),
+    /// The image of `list-style-image`.
+    Image(ImageInfo),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,7 +159,7 @@ impl Resources for NoResources {
 /// Builds the box tree of the document. Returns `None` if the root element makes no box.
 pub fn build(dom: &Dom, resources: &dyn Resources) -> Option<LayoutBox> {
     let root = dom.root_element()?;
-    let builder = Builder { dom, resources };
+    let builder = Builder { dom, resources, counters: RefCell::new(Counters::default()) };
     let mut boxes = builder.element(root);
     if boxes.is_empty() {
         return None;
@@ -164,6 +170,7 @@ pub fn build(dom: &Dom, resources: &dyn Resources) -> Option<LayoutBox> {
 struct Builder<'a> {
     dom: &'a Dom,
     resources: &'a dyn Resources,
+    counters: RefCell<Counters>,
 }
 
 fn transform_text(text: &str, transform: TextTransform) -> String {
@@ -203,66 +210,86 @@ fn kind_for(display: Display) -> BoxKind {
     }
 }
 
-fn roman(mut n: u32, upper: bool) -> String {
-    const TABLE: [(u32, &str); 13] = [
-        (1000, "m"),
-        (900, "cm"),
-        (500, "d"),
-        (400, "cd"),
-        (100, "c"),
-        (90, "xc"),
-        (50, "l"),
-        (40, "xl"),
-        (10, "x"),
-        (9, "ix"),
-        (5, "v"),
-        (4, "iv"),
-        (1, "i"),
-    ];
-    let mut out = String::new();
-    for (value, text) in TABLE {
-        while n >= value {
-            out.push_str(text);
-            n -= value;
+/// The counters of the document at one place of the walk through the tree (CSS Lists Level 3, section 4), and
+/// the depth of the quotation marks.
+#[derive(Default)]
+struct Counters {
+    /// The counters of each name, from the outermost one: the value, and the depth of the element that made it.
+    map: HashMap<String, Vec<(i32, usize)>>,
+    /// The number of ancestors of the element that the walk is at.
+    depth: usize,
+    quotes: usize,
+}
+
+impl Counters {
+    /// Makes a new counter. It replaces a counter that an earlier sibling made: the scope of that one ends here.
+    fn reset(&mut self, name: &str, value: i32) {
+        let depth = self.depth;
+        let stack = self.map.entry(name.to_string()).or_default();
+        match stack.last_mut() {
+            Some(top) if top.1 == depth => top.0 = value,
+            _ => stack.push((value, depth)),
         }
     }
-    if upper {
-        out.to_uppercase()
-    } else {
-        out
+
+    /// The innermost counter with a name. A name without a counter gets one with the value 0.
+    fn top(&mut self, name: &str) -> &mut i32 {
+        let depth = self.depth;
+        let stack = self.map.entry(name.to_string()).or_default();
+        if stack.is_empty() {
+            stack.push((0, depth));
+        }
+        let last = stack.len() - 1;
+        &mut stack[last].0
+    }
+
+    fn value(&self, name: &str) -> i32 {
+        self.map.get(name).and_then(|s| s.last()).map_or(0, |c| c.0)
+    }
+
+    /// Applies the counter properties of one box: the resets, then the increments, then the sets.
+    /// `list_item` has the values for the `list-item` counter that the element gives without a declaration.
+    fn apply(&mut self, style: &ComputedStyle, list_item: [Option<i32>; 3]) {
+        let lists = [&style.counter_reset, &style.counter_increment, &style.counter_set];
+        for (step, list) in lists.into_iter().enumerate() {
+            let mut all: Vec<(&str, i32)> = list.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+            if let Some(v) = list_item[step].filter(|_| !list.iter().any(|(n, _)| n == "list-item")) {
+                all.push(("list-item", v));
+            }
+            for (name, v) in all {
+                match step {
+                    0 => self.reset(name, v),
+                    1 => {
+                        let top = self.top(name);
+                        *top = top.saturating_add(v);
+                    }
+                    _ => *self.top(name) = v,
+                }
+            }
+        }
+    }
+
+    /// Ends the scope of the counters that the children of an element made.
+    fn leave_children(&mut self) {
+        let depth = self.depth;
+        for stack in self.map.values_mut() {
+            while stack.last().is_some_and(|c| c.1 >= depth) {
+                stack.pop();
+            }
+        }
+        self.depth -= 1;
     }
 }
 
-fn alpha(mut n: u32, upper: bool) -> String {
-    let mut out = Vec::new();
-    while n > 0 {
-        n -= 1;
-        out.push((if upper { b'A' } else { b'a' } + (n % 26) as u8) as char);
-        n /= 26;
-    }
-    out.iter().rev().collect()
+/// A part of the generated content of a box.
+enum Part {
+    Text(String),
+    Image(ImageInfo),
 }
 
-fn cjk(n: u32) -> String {
-    const DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-    n.to_string().chars().map(|c| DIGITS[c.to_digit(10).unwrap_or(0) as usize]).collect()
-}
-
-/// The text of the marker of a list item.
-pub fn marker_text(ty: ListStyleType, n: i32) -> Marker {
-    let positive = n.max(1) as u32;
-    let text = match ty {
-        ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => return Marker::Bullet(ty),
-        ListStyleType::None => String::new(),
-        ListStyleType::Decimal => format!("{n}."),
-        ListStyleType::DecimalLeadingZero => format!("{n:02}."),
-        ListStyleType::LowerAlpha => format!("{}.", alpha(positive, false)),
-        ListStyleType::UpperAlpha => format!("{}.", alpha(positive, true)),
-        ListStyleType::LowerRoman => format!("{}.", roman(positive, false)),
-        ListStyleType::UpperRoman => format!("{}.", roman(positive, true)),
-        ListStyleType::CjkDecimal => format!("{}、", cjk(positive)),
-    };
-    Marker::Text(text)
+fn is_punctuation(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(c, '\u{2018}'..='\u{201F}' | '\u{00AB}' | '\u{00BB}' | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{FF08}' | '\u{FF09}' | '\u{2014}' | '\u{2026}' | '\u{00A1}' | '\u{00BF}')
 }
 
 impl Builder<'_> {
@@ -270,30 +297,179 @@ impl Builder<'_> {
         self.dom.attr(node, name).and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| *v > 0).unwrap_or(default)
     }
 
-    /// The number of a list item: its position in the list, or its `value` attribute.
-    fn list_ordinal(&self, node: NodeId) -> i32 {
+    /// The values for the `list-item` counter that an element gives without a declaration: the reset of a list,
+    /// the increment of a list item, and the `value` attribute of an `li`.
+    fn list_item_counter(&self, node: NodeId, style: &ComputedStyle, html: bool, name: &str) -> [Option<i32>; 3] {
         let dom = self.dom;
-        let parent = dom.parent(node);
-        let start = parent
-            .filter(|p| dom.is_html(*p, "ol"))
-            .and_then(|p| dom.attr(p, "start"))
-            .and_then(|v| v.trim().parse::<i32>().ok())
-            .unwrap_or(1);
-        let mut n = start;
-        let Some(parent) = parent else { return n };
-        for c in dom.children(parent) {
-            if !dom.is_html(c, "li") || dom.style(c).is_none_or(|s| s.display == Display::None) {
-                continue;
+        let number = |n: NodeId, attr: &str| dom.attr(n, attr).and_then(|v| v.trim().parse::<i32>().ok());
+        let reversed = |n: NodeId| dom.is_html(n, "ol") && dom.has_attr(n, "reversed");
+        let reset = match name {
+            "ol" if html && reversed(node) => {
+                // A reversed list counts down to 1, or from its `start` attribute.
+                let items = || {
+                    dom.children(node).filter(|c| dom.style(*c).is_some_and(|s| s.display == Display::ListItem)).count() as i32
+                };
+                Some(number(node, "start").unwrap_or_else(items).saturating_add(1))
             }
-            if let Some(v) = dom.attr(c, "value").and_then(|v| v.trim().parse::<i32>().ok()) {
-                n = v;
+            "ol" if html => Some(number(node, "start").unwrap_or(1).saturating_sub(1)),
+            "ul" | "menu" | "dir" if html => Some(0),
+            _ => None,
+        };
+        let item = style.display == Display::ListItem;
+        let step = if dom.parent(node).is_some_and(reversed) { -1 } else { 1 };
+        let set = if item && html && name == "li" { number(node, "value") } else { None };
+        [reset, item.then_some(step), set]
+    }
+
+    /// The parts of the generated content of a box: the text, and the images that are loaded.
+    fn content_parts(&self, items: &[ContentItem], style: &ComputedStyle, node: NodeId) -> Vec<Part> {
+        let mut parts: Vec<Part> = Vec::new();
+        let mut counters = self.counters.borrow_mut();
+        for item in items {
+            let text = match item {
+                ContentItem::Text(t) => t.clone(),
+                ContentItem::Attr(name, fallback) => self.dom.attr(node, name).unwrap_or(fallback).to_string(),
+                ContentItem::Counter(name, ty) => counter_text(*ty, counters.value(name)),
+                ContentItem::Counters(name, separator, ty) => match counters.map.get(name).filter(|s| !s.is_empty()) {
+                    Some(stack) => stack.iter().map(|c| counter_text(*ty, c.0)).collect::<Vec<_>>().join(separator),
+                    None => counter_text(*ty, 0),
+                },
+                ContentItem::OpenQuote | ContentItem::NoOpenQuote => {
+                    counters.quotes += 1;
+                    match item {
+                        ContentItem::OpenQuote => style.quotes.mark(counters.quotes - 1, true).to_string(),
+                        _ => String::new(),
+                    }
+                }
+                ContentItem::CloseQuote | ContentItem::NoCloseQuote => {
+                    // A closing mark without an open quotation shows nothing.
+                    if counters.quotes == 0 {
+                        continue;
+                    }
+                    counters.quotes -= 1;
+                    match item {
+                        ContentItem::CloseQuote => style.quotes.mark(counters.quotes, false).to_string(),
+                        _ => String::new(),
+                    }
+                }
+                ContentItem::Image(url) => {
+                    if let Some(info) = self.resources.image(url) {
+                        parts.push(Part::Image(info));
+                    }
+                    continue;
+                }
+            };
+            match parts.last_mut() {
+                Some(Part::Text(t)) => t.push_str(&text),
+                _ => parts.push(Part::Text(text)),
             }
-            if c == node {
-                return n;
-            }
-            n += 1;
         }
-        n
+        parts
+    }
+
+    /// The marker of a list item and the style of its box. `node` is the list item.
+    fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>)> {
+        let own = self.dom.pseudo_style(node, Pseudo::Marker);
+        // The marker box has no box properties of its own in this implementation: only the text properties count.
+        let marker_style = match own {
+            Some(ms) => {
+                let mut s = ComputedStyle::anonymous(style, Display::Block);
+                s.color = ms.color;
+                s.font_family = ms.font_family.clone();
+                s.font_size = ms.font_size;
+                s.font_weight = ms.font_weight;
+                s.font_style = ms.font_style;
+                s.letter_spacing = ms.letter_spacing;
+                s.text_transform = ms.text_transform;
+                Rc::new(s)
+            }
+            None => Rc::new(ComputedStyle::anonymous(style, Display::Block)),
+        };
+        let marker = match own.map(|ms| &ms.content) {
+            Some(Content::None) => return None,
+            Some(Content::Items(items)) => {
+                let parts = self.content_parts(items, &marker_style, node);
+                match parts.into_iter().next()? {
+                    Part::Image(info) => Marker::Image(info),
+                    Part::Text(t) => Marker::Text(t),
+                }
+            }
+            _ => {
+                let image = match &style.list_style_image {
+                    BgImage::Url(url) => self.resources.image(url),
+                    _ => None,
+                };
+                let n = self.counters.borrow().value("list-item");
+                match (&style.list_style_type, image) {
+                    (_, Some(info)) => Marker::Image(info),
+                    (ListStyleType::None, None) => return None,
+                    (ListStyleType::Str(s), None) => Marker::Text(s.to_string()),
+                    (ListStyleType::Style(ty), None) if is_bullet(*ty) => Marker::Bullet(*ty),
+                    (ListStyleType::Style(ty), None) => Marker::Text(format!("{}{}", counter_text(*ty, n), suffix(*ty))),
+                }
+            }
+        };
+        Some((marker, marker_style))
+    }
+
+    /// Puts the first letter of the content of a block container into a box with the style of `::first-letter`.
+    /// Returns true when the search is at its end.
+    fn first_letter(&self, boxes: &mut Vec<LayoutBox>, style: &Rc<ComputedStyle>) -> bool {
+        for i in 0..boxes.len() {
+            let c = &mut boxes[i];
+            match &c.kind {
+                BoxKind::Marker(_) => continue,
+                BoxKind::Text(t) => {
+                    let start = t.len() - t.trim_start().len();
+                    if start == t.len() {
+                        continue;
+                    }
+                    // The letter, with the punctuation before it and after it.
+                    let rest = &t[start..];
+                    let mut end = 0;
+                    let mut letter = false;
+                    for (idx, ch) in rest.char_indices() {
+                        if is_punctuation(ch) {
+                            end = idx + ch.len_utf8();
+                        } else if !letter && !ch.is_whitespace() {
+                            letter = true;
+                            end = idx + ch.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    let (space, first, tail) = (t[..start].to_string(), rest[..end].to_string(), rest[end..].to_string());
+                    let text = |text: String| LayoutBox::new(c.style.clone(), c.node, BoxKind::Text(text));
+                    let mut new = Vec::new();
+                    if !space.is_empty() {
+                        new.push(text(space));
+                    }
+                    let mut b = LayoutBox::new(style.clone(), None, kind_for(style.display));
+                    let inner = Rc::new(ComputedStyle::anonymous(style, Display::Inline));
+                    b.children.push(LayoutBox::new(inner, c.node, BoxKind::Text(transform_text(&first, style.text_transform))));
+                    new.push(b);
+                    if !tail.is_empty() {
+                        new.push(text(tail));
+                    }
+                    boxes.splice(i..=i, new);
+                    return true;
+                }
+                _ if c.is_out_of_flow() || c.is_floating() => continue,
+                BoxKind::Inline => {
+                    if self.first_letter(&mut c.children, style) {
+                        return true;
+                    }
+                }
+                BoxKind::Block if c.control.is_none() && !c.is_inline_level() => {
+                    if self.first_letter(&mut c.children, style) {
+                        return true;
+                    }
+                }
+                // Other content comes first: the block has no first letter.
+                _ => return true,
+            }
+        }
+        false
     }
 
     fn text_box(&self, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
@@ -311,6 +487,8 @@ impl Builder<'_> {
         }
         let html = dom.element(node).is_some_and(|e| e.name.ns == html5ever::ns!(html));
         let name = dom.local_name(node).map(|n| n.to_string()).unwrap_or_default();
+        let list_item = self.list_item_counter(node, &style, html, &name);
+        self.counters.borrow_mut().apply(&style, list_item);
         if html {
             if let Some(b) = self.special(node, &name, &style) {
                 return vec![b];
@@ -329,22 +507,34 @@ impl Builder<'_> {
         if matches!(b.kind, BoxKind::Column | BoxKind::ColumnGroup) {
             b.span = (self.attr_u32(node, "span", 1).min(1000), 1);
         }
+        // The marker shows the counters as they are before the children change them.
+        let marker = if style.display == Display::ListItem { self.marker(node, &style) } else { None };
         let mut children = self.children(node, &style);
-        if style.display == Display::ListItem && style.list_style_type != ListStyleType::None {
-            let marker = marker_text(style.list_style_type, self.list_ordinal(node));
+        if b.kind == BoxKind::Block {
+            if let Some(letter) = dom.pseudo_style(node, Pseudo::FirstLetter) {
+                self.first_letter(&mut children, letter);
+            }
+        }
+        if let Some((marker, marker_style)) = marker {
             match style.list_style_position {
                 ListStylePosition::Outside => {
-                    let m = LayoutBox::anonymous(&style, Display::Block, BoxKind::Marker(marker));
-                    children.insert(0, m);
+                    children.insert(0, LayoutBox::new(marker_style, None, BoxKind::Marker(marker)));
                 }
                 ListStylePosition::Inside => {
-                    let text = match marker {
-                        Marker::Bullet(ListStyleType::Circle) => "\u{25E6} ".to_string(),
-                        Marker::Bullet(ListStyleType::Square) => "\u{25AA} ".to_string(),
-                        Marker::Bullet(_) => "\u{2022} ".to_string(),
-                        Marker::Text(t) => format!("{t} "),
-                    };
-                    children.insert(0, self.text_box(&style, None, &text));
+                    let inline = Rc::new(ComputedStyle::anonymous(&marker_style, Display::Inline));
+                    let text = |t: String| LayoutBox::new(inline.clone(), None, BoxKind::Text(t));
+                    // A marker in the line has a space after it. A string marker has only its own text.
+                    let string = matches!(style.list_style_type, ListStyleType::Str(_));
+                    match marker {
+                        Marker::Bullet(ty) => children.insert(0, text(format!("{} ", counter_text(ty, 0)))),
+                        Marker::Text(t) if string => children.insert(0, text(t)),
+                        Marker::Text(t) => children.insert(0, text(format!("{t} "))),
+                        Marker::Image(info) => {
+                            let image = Rc::new(ComputedStyle::anonymous(&marker_style, Display::InlineBlock));
+                            children.insert(0, text(" ".to_string()));
+                            children.insert(0, LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image(Some(info)))));
+                        }
+                    }
                 }
             }
         }
@@ -387,11 +577,23 @@ impl Builder<'_> {
     fn children(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Vec<LayoutBox> {
         let dom = self.dom;
         let mut out = Vec::new();
+        self.counters.borrow_mut().depth += 1;
         let pseudo = |p: Pseudo, out: &mut Vec<LayoutBox>| {
             if let Some(ps) = dom.pseudo_style(node, p) {
-                if let Content::Text(text) = &ps.content {
+                if let Content::Items(items) = &ps.content {
+                    self.counters.borrow_mut().apply(ps, [None; 3]);
                     let mut b = LayoutBox::new(ps.clone(), None, kind_for(ps.display));
-                    b.children.push(self.text_box(ps, None, text));
+                    for part in self.content_parts(items, ps, node) {
+                        match part {
+                            Part::Text(text) => b.children.push(self.text_box(ps, None, &text)),
+                            Part::Image(info) => {
+                                let image = Rc::new(ComputedStyle::anonymous(ps, Display::InlineBlock));
+                                b.children.push(LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image(Some(info)))));
+                            }
+                        }
+                    }
+                    let parts = std::mem::take(&mut b.children);
+                    b.children = self.fix_children(&b, parts);
                     out.push(b);
                 }
             }
@@ -410,6 +612,7 @@ impl Builder<'_> {
             }
         }
         pseudo(Pseudo::After, &mut out);
+        self.counters.borrow_mut().leave_children();
         out
     }
 

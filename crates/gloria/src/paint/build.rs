@@ -534,14 +534,14 @@ impl<'a> Builder<'a> {
                 let color = style.color;
                 let r = rect.width / 2.0;
                 match ty {
-                    ListStyleType::Circle => self.items.push(DisplayItem::Border {
+                    CounterStyle::Circle => self.items.push(DisplayItem::Border {
                         rect,
                         widths: Edges::new(1.0, 1.0, 1.0, 1.0),
                         colors: [color; 4],
                         styles: [BorderStyle::Solid; 4],
                         radii: Radii([(r, r); 4]),
                     }),
-                    ListStyleType::Square => self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }),
+                    CounterStyle::Square => self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }),
                     _ => self.items.push(DisplayItem::Rect { rect, color, radii: Radii([(r, r); 4]) }),
                 }
             }
@@ -564,7 +564,11 @@ impl<'a> Builder<'a> {
             ObjectFit::ScaleDown => (content.width / iw).min(content.height / ih).min(1.0),
         };
         let (w, h) = (iw * scale, ih * scale);
-        let dest = Rect::new(content.x + (content.width - w) / 2.0, content.y + (content.height - h) / 2.0, w, h);
+        // `object-position`: a percentage is a part of the space that the image does not use.
+        let [px, py] = style.object_position;
+        let dx = px.resolve(content.width - w);
+        let dy = py.resolve(content.height - h);
+        let dest = Rect::new(content.x + dx, content.y + dy, w, h);
         // The part of the image outside the content box is not drawn.
         self.push_clip(content, radii);
         self.items.push(DisplayItem::Image { rect: dest, image: id, source: whole, radii: Radii::ZERO });

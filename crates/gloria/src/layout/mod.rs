@@ -218,6 +218,32 @@ impl<'a> LayoutCx<'a> {
         style.height.resolve(cb_height).map(|v| Self::content_size(style, v.max(0.0), dims.bp_v()))
     }
 
+    /// The content-box height that `aspect-ratio` gives to a box with a known content-box width and without a
+    /// definite height. The ratio is the ratio of the box that `box-sizing` names.
+    pub fn ratio_height(&self, style: &ComputedStyle, content_w: f32, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
+        let r = style.aspect_ratio.ratio?;
+        if self.definite_height(style, cb_height, dims).is_some() {
+            return None;
+        }
+        Some(match style.box_sizing {
+            BoxSizing::ContentBox => content_w / r,
+            BoxSizing::BorderBox => ((content_w + dims.bp_h()) / r - dims.bp_v()).max(0.0),
+        })
+    }
+
+    /// The content-box width that `aspect-ratio` gives to a box with a definite height and with `width: auto`.
+    pub fn ratio_width(&self, style: &ComputedStyle, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
+        let r = style.aspect_ratio.ratio?;
+        if style.width != Size::Auto {
+            return None;
+        }
+        let h = self.definite_height(style, cb_height, dims)?;
+        Some(match style.box_sizing {
+            BoxSizing::ContentBox => h * r,
+            BoxSizing::BorderBox => ((h + dims.bp_v()) * r - dims.bp_h()).max(0.0),
+        })
+    }
+
     /// Applies `min-width` and `max-width` to a content-box width.
     pub fn clamp_width(&mut self, b: &'a LayoutBox, w: f32, cb_width: f32, dims: &Dims) -> f32 {
         let style = &b.style;
@@ -266,6 +292,12 @@ impl<'a> LayoutCx<'a> {
         // The box of an image that is not loaded has a default size, but no ratio.
         let missing = matches!(r, Replaced::Image(None));
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
+        // `aspect-ratio` replaces the ratio of the content, unless it has `auto` and the content has a ratio.
+        let ratio = match style.aspect_ratio {
+            AspectRatio { auto: true, .. } if ratio.is_some() => ratio,
+            AspectRatio { ratio: Some(r), .. } => Some(r),
+            _ => ratio,
+        };
         let w_spec = self.definite_width(style, cb.width, dims);
         let h_spec = self.definite_height(style, cb.height, dims);
         let min_w = style.min_width.resolve(Some(cb.width)).map(|v| Self::content_size(style, v, dims.bp_h())).unwrap_or(0.0);
@@ -417,7 +449,10 @@ impl<'a> LayoutCx<'a> {
                 let w = Self::content_size(style, lp.px.max(0.0), dims.bp_h());
                 (w, w)
             }
-            _ => self.intrinsic(b),
+            _ => match self.ratio_width(style, None, &dims) {
+                Some(w) if !matches!(b.kind, BoxKind::Replaced(_)) => (w, w),
+                _ => self.intrinsic(b),
+            },
         };
         if let Size::Lp(lp) = style.max_width {
             if !lp.has_percent() {
@@ -451,7 +486,7 @@ impl<'a> LayoutCx<'a> {
             Size::Lp(_) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             Size::MinContent => self.intrinsic(b).0,
             Size::MaxContent => self.intrinsic(b).1,
-            Size::Auto | Size::FitContent => match self.control_size(b).0 {
+            Size::Auto | Size::FitContent => match self.control_size(b).0.or_else(|| self.ratio_width(style, cb.height, dims)) {
                 Some(w) => w,
                 None => self.shrink_to_fit(b, available, dims),
             },

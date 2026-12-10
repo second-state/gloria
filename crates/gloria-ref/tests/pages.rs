@@ -96,3 +96,43 @@ fn grid_page() {
     assert!(nav.contains(" 110x"), "{nav}");
     assert!(dump.contains("block <main> 126,"), "{dump}");
 }
+
+#[test]
+fn features_page() {
+    use gloria::page::InputEvent;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("features.html");
+    let html = std::fs::read_to_string(&path).expect("the page");
+    let text = SharedText::new(CosmicText::new());
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()));
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
+    let pixmap = render_page(&page, &text);
+    let dump = page.dump_layout();
+    // The position and the size of the box of an element: the two last words of its line in the dump.
+    let geometry = |id: &str| -> (f32, f32, String) {
+        let line = dump.lines().find(|l| l.contains(&format!("#{id}>"))).unwrap_or_else(|| panic!("{id} has no box"));
+        let mut words = line.split_whitespace().rev();
+        let size = words.next().expect("a size").to_string();
+        let (x, y) = words.next().and_then(|p| p.split_once(',')).expect("a position");
+        (x.parse().expect("a number"), y.parse().expect("a number"), size)
+    };
+    // `aspect-ratio: 2 / 1` with a width of 120 pixels.
+    let (x, y, size) = geometry("ratio");
+    assert_eq!(size, "120x60");
+    assert_eq!(pixel(&pixmap, x as u32 + 60, y as u32 + 30), (0x24, 0x63, 0xeb));
+    // `min(100%, 200px)` and `clamp(50px, 25%, 400px)` in a box of 448 pixels.
+    assert_eq!(geometry("minw").2, "200x12");
+    assert_eq!(geometry("clampw").2, "112x12");
+    // The generated content, the counters, and the markers are in the tree.
+    for part in ["\"I. \"", "\"[note] \"", "\"\u{ab}\"", "\"\u{203a}\"", "\"20.\"", "\"\u{4e8c}\u{3001}\"", "\"\u{3b2}. \"", "\"-> \"", "\"D\""] {
+        assert!(dump.contains(part), "{part} is not in {dump}");
+    }
+    // The sticky header stays at the top of the viewport after a scroll.
+    assert_eq!(pixel(&pixmap, 470, 5), (0x14, 0x32, 0x4a));
+    page.handle_event(InputEvent::Wheel { x: 240.0, y: 400.0, dx: 0.0, dy: 300.0 });
+    gloria_ref::settle(&mut page);
+    assert_eq!(page.scroll_offset().y, 300.0);
+    let scrolled = render_page(&page, &text);
+    assert_eq!(pixel(&scrolled, 470, 5), (0x14, 0x32, 0x4a));
+    assert_eq!(pixel(&scrolled, x as u32 + 60, y as u32 + 30 - 300), (0x24, 0x63, 0xeb));
+}

@@ -94,7 +94,8 @@ impl<'a> LayoutCx<'a> {
             Size::Lp(lp) => lp.px == 0.0 && lp.percent == 0.0,
             _ => false,
         };
-        if !zero(s.height) || !zero(s.min_height) {
+        // A box with `aspect-ratio` has a height from its width.
+        if !zero(s.height) || !zero(s.min_height) || s.aspect_ratio.ratio.is_some() {
             return false;
         }
         b.children.iter().all(|c| match &c.kind {
@@ -308,12 +309,15 @@ impl<'a> LayoutCx<'a> {
         let mut frag = if independent {
             self.layout_box(c, content_w, cb, None)
         } else {
-            let inner_h = self.definite_height(style, cb.height, &dims);
+            let ratio_h = self.ratio_height(style, content_w, cb.height, &dims);
+            let inner_h = self.definite_height(style, cb.height, &dims).or(ratio_h);
             let collapse_top = dims.border.top == 0.0 && dims.padding.top == 0.0;
             let collapse_bottom = dims.border.bottom == 0.0 && dims.padding.bottom == 0.0 && inner_h.is_none();
             let content_origin = Point::new(origin.x + x + dims.content_x(), origin.y + cy + dims.content_y());
             let flow = self.layout_contents(c, content_w, inner_h, floats, content_origin, collapse_top, collapse_bottom);
-            let content_h = self.clamp_height(style, inner_h.unwrap_or(flow.height), cb.height, &dims);
+            // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
+            let grow = if ratio_h.is_some() && style.overflow_y == Overflow::Visible { flow.height } else { 0.0 };
+            let content_h = self.clamp_height(style, inner_h.unwrap_or(flow.height).max(grow), cb.height, &dims);
             if collapse_bottom && content_h <= flow.height {
                 bottom_margin.merge(flow.bottom_margin);
             }
@@ -388,6 +392,28 @@ impl<'a> LayoutCx<'a> {
                         children: Vec::new(),
                     }
                 }
+                Marker::Image(info) => {
+                    let (w, h) = (info.width as f32, info.height as f32);
+                    let gap = style.font_size * 0.3;
+                    let mut image = Fragment::new_box(
+                        Rect::new(ox - w - gap, baseline - h, w, h),
+                        BoxFrag {
+                            style: style.clone(),
+                            node: None,
+                            border: Edges::default(),
+                            padding: Edges::default(),
+                            content: BoxContent::Image(info.id),
+                            inline: false,
+                            first_baseline: None,
+                            last_baseline: None,
+                            overflow: Rect::default(),
+                            sticky: Default::default(),
+                            role: "marker",
+                        },
+                    );
+                    image.compute_overflow();
+                    image
+                }
                 Marker::Bullet(ty) => {
                     let size = (style.font_size * 0.35).round();
                     let gap = style.font_size * 0.55;
@@ -420,11 +446,16 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let dims = self.dims(style, cb.width);
         let mark = self.abs.len();
-        let inner_h = forced_height.or_else(|| self.definite_height(style, cb.height, &dims));
+        let ratio_h = if forced_height.is_none() { self.ratio_height(style, content_w, cb.height, &dims) } else { None };
+        let inner_h = forced_height.or_else(|| self.definite_height(style, cb.height, &dims)).or(ratio_h);
         let mut floats = FloatCtx::new();
         let flow = self.layout_contents(b, content_w, inner_h, &mut floats, Point::default(), false, false);
         let content_h = match inner_h {
             Some(h) if forced_height.is_some() => h,
+            // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
+            Some(h) if ratio_h.is_some() && style.overflow_y == Overflow::Visible => {
+                self.clamp_height(style, h.max(flow.height), cb.height, &dims)
+            }
             Some(h) => self.clamp_height(style, h, cb.height, &dims),
             None => {
                 let mut h = flow.height.max(floats.bottom());

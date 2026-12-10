@@ -8,7 +8,7 @@
 use crate::css::cascade::{Origin, Stylist};
 use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
-use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, QuirksMode, ReadyState};
+use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Point, Rect, Size};
 use crate::host::{Clock, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
 use crate::html::{DocumentParser, ParseStep};
@@ -20,7 +20,7 @@ use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::Url;
 use crate::paint::build::{build, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
-use crate::style::{BgImage, Cursor, PointerEvents, Position};
+use crate::style::{Cursor, PointerEvents, Position};
 use gloria_js::heap::WEC;
 use gloria_js::{Engine, EngineError, Handle, JsResult, Value, Vm};
 use std::cell::{Cell, RefCell};
@@ -740,8 +740,10 @@ impl Core {
             // The background images of the computed styles.
             let mut wanted = Vec::new();
             for n in dom.descendants(dom.document()) {
-                if let Some(BgImage::Url(u)) = dom.style(n).map(|s| &s.background_image) {
-                    wanted.push(resolve(&self.base_url, u));
+                // Also the images of list markers and of generated content.
+                let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(n, p));
+                for style in dom.style(n).into_iter().chain(pseudos) {
+                    style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
                 }
             }
             for target in wanted {

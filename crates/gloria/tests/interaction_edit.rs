@@ -338,3 +338,33 @@ fn the_host_clipboard_gets_the_text() {
     h.steps("Home Shift+Right Shift+Right Ctrl+c");
     assert_eq!(*store.borrow(), "ab");
 }
+
+#[test]
+fn the_placeholder_and_the_selection_take_the_styles_of_their_pseudo_elements() {
+    use gloria::geom::Color;
+    let mut h = harness(&format!(
+        "{PLAIN}<style>#t::placeholder{{color:#f00}} #t::selection{{background:#00f;color:#fff}}</style>
+        <input id=t placeholder=hint><br><input id=u placeholder=hint>"
+    ));
+    let texts = |h: &common::Harness| -> Vec<(String, f32, Color)> {
+        let items = &h.page.display_list().items;
+        let text = |i: &DisplayItem| match i {
+            DisplayItem::Text { text, origin, color, .. } => Some((text.clone(), origin.x, *color)),
+            _ => None,
+        };
+        items.iter().filter_map(text).collect()
+    };
+    // The second control has the color of the style sheet of the browser.
+    let hint = |color| ("hint".to_string(), 0.0, color);
+    assert_eq!(texts(&h), [hint(Color::rgb(255, 0, 0)), hint(Color::rgb(117, 117, 117))]);
+    h.click(4.0, 10.0);
+    h.text("abcd");
+    h.set_marked("t", "a[bc]d");
+    h.settle();
+    let black = Color::rgb(0, 0, 0);
+    let white = Color::rgb(255, 255, 255);
+    assert_eq!(texts(&h)[..3], [("a".to_string(), 0.0, black), ("bc".to_string(), 10.0, white), ("d".to_string(), 30.0, black)]);
+    let blue = Color::rgb(0, 0, 255);
+    let items = &h.page.display_list().items;
+    assert!(items.iter().any(|i| matches!(i, DisplayItem::Rect { rect, color, .. } if *color == blue && rect.width == 20.0)));
+}

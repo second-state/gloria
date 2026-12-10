@@ -122,10 +122,7 @@ fn cascade_order() {
     assert_eq!(b.border_widths().left, 2.0);
     assert_eq!(
         b.width,
-        Size::Lp(LP {
-            px: -20.0,
-            percent: 1.0
-        })
+        Size::Lp(LP::new(-20.0, 1.0))
     );
     assert_eq!(b.background_image, BgImage::Url("a.png".to_string()));
     assert_eq!(b.background_repeat, BgRepeat::NoRepeat);
@@ -202,7 +199,7 @@ fn selectors_and_pseudo_classes() {
     let before = dom
         .pseudo_style(by_id(&dom, "p"), gloria::dom::Pseudo::Before)
         .expect("p has ::before");
-    assert_eq!(before.content, Content::Text("x".to_string()));
+    assert_eq!(before.content, Content::text("x"));
     assert_eq!(before.color, Color::rgb(255, 0, 0));
     let root = dom.root_element().unwrap();
     assert_eq!(
@@ -302,6 +299,17 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("position", "sticky"),
         ("position", "-webkit-sticky"),
         ("text-overflow", "ellipsis"),
+        ("content", "counter(n, lower-roman) \": \" attr(title) open-quote url(a.png)"),
+        ("counter-reset", "a b 2"),
+        ("quotes", "\"<\" \">\""),
+        ("list-style-type", "simp-chinese-informal"),
+        ("list-style-type", "\"- \""),
+        ("list-style-image", "url(a.png)"),
+        ("aspect-ratio", "auto 16 / 9"),
+        ("object-position", "left 10px"),
+        ("width", "min(100%, 600px)"),
+        ("border-inline", "1px solid red"),
+        ("margin-block", "1px 2px"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }
@@ -320,9 +328,176 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("background-image", "radial-gradient(red, blue)"),
         ("writing-mode", "vertical-rl"),
         ("filter", "blur(2px)"),
+        ("content", "counter(n, nope)"),
+        ("content", "attr()"),
+        ("list-style-image", "linear-gradient(red, blue)"),
+        ("list-style-type", "ethiopic-numeric"),
+        ("aspect-ratio", "-1"),
+        ("quotes", "\"<\""),
+        ("counter-increment", "1"),
     ] {
         assert!(!supports_declaration(name, value), "{name}: {value}");
     }
     assert!(supports_text("(display: grid) and (not (display: ruby))"));
     assert!(!supports_text("(display: grid) and (grid-template-columns: subgrid)"));
+}
+
+#[test]
+fn generated_content_properties_parse_to_computed_values() {
+    let dom = styled(
+        "<style>
+        #a::before { content: 'x' attr(title) attr(t2, 'f') counter(c) counters(d, '.', upper-roman) open-quote close-quote no-open-quote no-close-quote url(i.png) / 'alt'; }
+        #a { counter-reset: c d 3; counter-increment: c 2 d; counter-set: none; quotes: '<' '>' '(' ')'; }
+        #b { quotes: none; list-style: square inside url(m.png); counter-reset: none; }
+        #c { list-style-type: '*'; list-style: none; }
+        #d { list-style-type: '*'; }
+        #b::before { content: none; }
+        #c::before { content: normal; }
+        #d::before { content: 'a' counter(); }
+        </style><p id=a><p id=b><p id=c><p id=d>",
+        800.0,
+    );
+    let text = |s: &str| ContentItem::Text(s.to_string());
+    let name = |s: &str| s.to_string();
+    let before = dom.pseudo_style(by_id(&dom, "a"), gloria::dom::Pseudo::Before).expect("a::before has a style");
+    let Content::Items(items) = &before.content else { panic!("content is a list") };
+    assert_eq!(
+        items.to_vec(),
+        vec![
+            text("x"),
+            ContentItem::Attr(name("title"), name("")),
+            ContentItem::Attr(name("t2"), name("f")),
+            ContentItem::Counter(name("c"), CounterStyle::Decimal),
+            ContentItem::Counters(name("d"), name("."), CounterStyle::UpperRoman),
+            ContentItem::OpenQuote,
+            ContentItem::CloseQuote,
+            ContentItem::NoOpenQuote,
+            ContentItem::NoCloseQuote,
+            ContentItem::Image(name("i.png")),
+        ]
+    );
+    let a = style(&dom, "a");
+    assert_eq!(a.counter_reset.to_vec(), vec![(name("c"), 0), (name("d"), 3)]);
+    assert_eq!(a.counter_increment.to_vec(), vec![(name("c"), 2), (name("d"), 1)]);
+    assert!(a.counter_set.is_empty());
+    assert_eq!(a.quotes.mark(0, true), "<");
+    assert_eq!(a.quotes.mark(1, false), ")");
+    // A deeper level uses the last pair.
+    assert_eq!(a.quotes.mark(5, true), "(");
+    let b = style(&dom, "b");
+    assert_eq!(b.quotes.mark(0, true), "");
+    assert_eq!(b.list_style_type, ListStyleType::Style(CounterStyle::Square));
+    assert_eq!(b.list_style_position, ListStylePosition::Inside);
+    assert_eq!(b.list_style_image, BgImage::Url(name("m.png")));
+    assert!(b.counter_reset.is_empty());
+    assert_eq!(style(&dom, "c").list_style_type, ListStyleType::None);
+    assert_eq!(style(&dom, "d").list_style_type, ListStyleType::Str("*".into()));
+    // `content: none`, `content: normal`, and a declaration that does not parse make no box.
+    for id in ["b", "c", "d"] {
+        assert!(dom.pseudo_style(by_id(&dom, id), gloria::dom::Pseudo::Before).is_none(), "{id}");
+    }
+    // The quotation marks of `auto`.
+    assert_eq!(style(&dom, "d").quotes.mark(0, true), "\u{201C}");
+    assert_eq!(style(&dom, "d").quotes.mark(1, false), "\u{2019}");
+}
+
+#[test]
+fn pseudo_elements_get_styles_only_where_they_apply() {
+    use gloria::dom::Pseudo;
+    let dom = styled(
+        "<style>
+        ::marker { color: red; }
+        ::placeholder { color: blue; font-style: italic; }
+        #t::-webkit-input-placeholder { color: lime; }
+        ::selection { background: yellow; color: black; }
+        p::first-letter { font-size: 40px; float: left; position: relative; }
+        span::first-letter { color: red; }
+        </style><ul><li id=li>x</li></ul><p id=p>text <span id=s>s</span></p><input id=i placeholder=a><textarea id=t></textarea>",
+        800.0,
+    );
+    let ps = |id: &str, p: Pseudo| dom.pseudo_style(by_id(&dom, id), p);
+    assert_eq!(ps("li", Pseudo::Marker).map(|s| s.color), Some(Color::rgb(255, 0, 0)));
+    assert!(ps("p", Pseudo::Marker).is_none());
+    assert_eq!(ps("i", Pseudo::Placeholder).map(|s| (s.color, s.font_style)), Some((Color::rgb(0, 0, 255), FontStyle::Italic)));
+    assert_eq!(ps("t", Pseudo::Placeholder).map(|s| s.color), Some(Color::rgb(0, 255, 0)));
+    assert!(ps("p", Pseudo::Placeholder).is_none());
+    assert_eq!(ps("i", Pseudo::Selection).map(|s| s.color), Some(Color::rgb(0, 0, 0)));
+    let letter = ps("p", Pseudo::FirstLetter).expect("p::first-letter has a style");
+    assert_eq!((letter.font_size, letter.float, letter.position), (40.0, Float::Left, Position::Static));
+    // An inline box has no first letter.
+    assert!(ps("s", Pseudo::FirstLetter).is_none());
+}
+
+#[test]
+fn logical_properties_map_to_the_physical_ones() {
+    let dom = styled(
+        "<style>
+        #a { margin-inline: 1px 2px; margin-block: 3px 4px; padding-inline: 5px; padding-block-start: 6px;
+             padding-block-end: 7px; inset-inline: 8px 9px; inset-block-start: 10px; inset-block-end: 11px;
+             border-inline: 2px solid red; border-block: 3px dashed lime;
+             inline-size: 100px; block-size: 50px; min-inline-size: 10px; max-block-size: 60px;
+             overflow-inline: hidden; overflow-block: scroll; }
+        #b { margin-inline-start: 1px; margin-inline-end: 2px; margin-block-start: 3px; margin-block-end: 4px;
+             padding-inline-start: 5px; padding-inline-end: 6px; inset-inline-start: 7px; inset-inline-end: 8px; inset-block: 9px;
+             border-inline-start: 1px solid red; border-inline-end-width: 2px; border-inline-end-style: solid;
+             border-block-start-color: blue; border-block-width: 4px 5px; border-block-style: solid; border-inline-color: lime;
+             border-start-start-radius: 3px; border-end-end-radius: 4px; }
+        </style><p id=a><p id=b>",
+        800.0,
+    );
+    let a = style(&dom, "a");
+    let px = |lp: LP| lp.px;
+    assert_eq!([a.margin_left, a.margin_right, a.margin_top, a.margin_bottom].map(|m| m.resolve(Some(0.0))), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+    assert_eq!([a.padding_left, a.padding_right, a.padding_top, a.padding_bottom].map(px), [5.0, 5.0, 6.0, 7.0]);
+    assert_eq!([a.left, a.right, a.top, a.bottom].map(|m| m.resolve(Some(0.0))), [Some(8.0), Some(9.0), Some(10.0), Some(11.0)]);
+    let w = a.border_widths();
+    assert_eq!((w.left, w.right, w.top, w.bottom), (2.0, 2.0, 3.0, 3.0));
+    assert_eq!((a.border_left_style, a.border_top_style), (BorderStyle::Solid, BorderStyle::Dashed));
+    assert_eq!(a.border_right_color.resolve(Color::BLACK), Color::rgb(255, 0, 0));
+    assert_eq!(a.border_bottom_color.resolve(Color::BLACK), Color::rgb(0, 255, 0));
+    assert_eq!((a.width, a.height), (Size::Lp(LP::px(100.0)), Size::Lp(LP::px(50.0))));
+    assert_eq!((a.min_width, a.max_height), (Size::Lp(LP::px(10.0)), Size::Lp(LP::px(60.0))));
+    assert_eq!((a.overflow_x, a.overflow_y), (Overflow::Hidden, Overflow::Scroll));
+    let b = style(&dom, "b");
+    assert_eq!([b.margin_left, b.margin_right, b.margin_top, b.margin_bottom].map(|m| m.resolve(Some(0.0))), [Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
+    assert_eq!([b.padding_left, b.padding_right].map(px), [5.0, 6.0]);
+    assert_eq!([b.left, b.right, b.top, b.bottom].map(|m| m.resolve(Some(0.0))), [Some(7.0), Some(8.0), Some(9.0), Some(9.0)]);
+    let w = b.border_widths();
+    assert_eq!((w.left, w.right, w.top, w.bottom), (1.0, 2.0, 4.0, 5.0));
+    assert_eq!(b.border_top_color.resolve(Color::BLACK), Color::rgb(0, 0, 255));
+    assert_eq!(b.border_left_color.resolve(Color::BLACK), Color::rgb(0, 255, 0));
+    assert_eq!(b.border_right_color.resolve(Color::BLACK), Color::rgb(0, 255, 0));
+}
+
+#[test]
+fn comparison_functions_and_ratios_parse_to_computed_values() {
+    let dom = styled(
+        "<style>
+        #a { width: min(100%, 600px); height: max(50px, 2em, 10px); margin-left: clamp(10px, 5%, 40px);
+             padding-left: min(10px, 30px); max-width: max(50%, 300px); min-width: calc(min(50%, 200px) + 10px);
+             aspect-ratio: 16 / 9; object-position: right 10px; object-fit: cover; }
+        #b { aspect-ratio: auto 2; object-position: 25% 75%; }
+        #c { aspect-ratio: auto; }
+        #d { aspect-ratio: 0; }
+        </style><p id=a><p id=b><p id=c><p id=d>",
+        800.0,
+    );
+    let a = style(&dom, "a");
+    let Size::Lp(w) = a.width else { panic!("width is a length") };
+    assert_eq!((w.resolve(1000.0), w.resolve(400.0)), (600.0, 400.0));
+    assert_eq!(a.height, Size::Lp(LP::px(50.0)));
+    assert_eq!([100.0, 400.0, 2000.0].map(|base| a.margin_left.resolve(Some(base))), [Some(10.0), Some(20.0), Some(40.0)]);
+    assert_eq!(a.padding_left, LP::px(10.0));
+    let Size::Lp(max) = a.max_width else { panic!("max-width is a length") };
+    assert_eq!((max.resolve(1000.0), max.resolve(400.0)), (500.0, 300.0));
+    let Size::Lp(min) = a.min_width else { panic!("min-width is a length") };
+    assert_eq!((min.resolve(1000.0), min.resolve(200.0)), (210.0, 110.0));
+    assert_eq!(a.aspect_ratio, AspectRatio { auto: false, ratio: Some(16.0 / 9.0) });
+    assert_eq!(a.object_position, [LP::percent(1.0), LP::px(10.0)]);
+    let b = style(&dom, "b");
+    assert_eq!(b.aspect_ratio, AspectRatio { auto: true, ratio: Some(2.0) });
+    assert_eq!(b.object_position, [LP::percent(0.25), LP::percent(0.75)]);
+    assert_eq!(style(&dom, "c").aspect_ratio, AspectRatio { auto: true, ratio: None });
+    // A ratio with a zero behaves as `auto`.
+    assert_eq!(style(&dom, "d").aspect_ratio.ratio, None);
 }

@@ -26,6 +26,11 @@ pub enum Sv {
     Areas(Rc<GridAreas>),
     GridLine(GridLine),
     AutoFlow(GridAutoFlow),
+    Content(Vec<ContentItem>),
+    Counters(Vec<(String, i32)>),
+    Quotes(Vec<(String, String)>),
+    /// `aspect-ratio`: the `auto` keyword and the ratio.
+    Ratio(bool, Option<f32>),
 }
 
 /// The value of a declaration of a longhand.
@@ -89,6 +94,11 @@ pub enum Syn {
     Areas,
     GridLine,
     AutoFlow,
+    ListType,
+    /// A list of counters. The number is the value of a counter without a number.
+    Counters(i32),
+    Quotes,
+    Ratio,
 }
 
 macro_rules! kw {
@@ -219,7 +229,12 @@ properties! {
     Transform, "transform", transform, false, Syn::Transform;
     TransformOrigin, "transform-origin", transform_origin, false, Syn::Position2;
     Content, "content", content, false, Syn::Content;
+    CounterReset, "counter-reset", counter_reset, false, Syn::Counters(0);
+    CounterIncrement, "counter-increment", counter_increment, false, Syn::Counters(1);
+    CounterSet, "counter-set", counter_set, false, Syn::Counters(0);
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
+    ObjectPosition, "object-position", object_position, false, Syn::Position2;
+    AspectRatio, "aspect-ratio", aspect_ratio, false, Syn::Ratio;
     Color, "color", color, true, Syn::Color;
     FontFamily, "font-family", font_family, true, Syn::Families;
     FontSize, "font-size", font_size, true, Syn::FontSize;
@@ -232,8 +247,10 @@ properties! {
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;
     WordSpacing, "word-spacing", word_spacing, true, Syn::Spacing;
     TextIndent, "text-indent", text_indent, true, Syn::Lp;
-    ListStyleType, "list-style-type", list_style_type, true, kw!(ListStyleType);
+    ListStyleType, "list-style-type", list_style_type, true, Syn::ListType;
     ListStylePosition, "list-style-position", list_style_position, true, kw!(ListStylePosition);
+    ListStyleImage, "list-style-image", list_style_image, true, Syn::Image;
+    Quotes, "quotes", quotes, true, Syn::Quotes;
     Cursor, "cursor", cursor, true, kw!(Cursor);
     Visibility, "visibility", visibility, true, kw!(Visibility);
     BorderCollapse, "border-collapse", border_collapse, true, kw!(BorderCollapse);
@@ -310,6 +327,14 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "border-right" | "border-inline-end" => side(1),
         "border-bottom" | "border-block-end" => side(2),
         "border-left" | "border-inline-start" => side(3),
+        "border-inline" => [side(3), side(1)].concat(),
+        "border-block" => [side(0), side(2)].concat(),
+        "border-inline-width" => vec![P::BorderLeftWidth, P::BorderRightWidth],
+        "border-inline-style" => vec![P::BorderLeftStyle, P::BorderRightStyle],
+        "border-inline-color" => vec![P::BorderLeftColor, P::BorderRightColor],
+        "border-block-width" => vec![P::BorderTopWidth, P::BorderBottomWidth],
+        "border-block-style" => vec![P::BorderTopStyle, P::BorderBottomStyle],
+        "border-block-color" => vec![P::BorderTopColor, P::BorderBottomColor],
         "background" => {
             vec![
                 P::BackgroundColor,
@@ -338,7 +363,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "grid-template" => vec![P::GridTemplateRows, P::GridTemplateColumns, P::GridTemplateAreas],
         "grid" => GRID.to_vec(),
         "overflow" => vec![P::OverflowX, P::OverflowY],
-        "list-style" => vec![P::ListStyleType, P::ListStylePosition],
+        "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
         _ => return None,
@@ -374,6 +399,20 @@ pub fn canonical_name(name: &str) -> &str {
         "border-start-end-radius" => "border-top-right-radius",
         "border-end-end-radius" => "border-bottom-right-radius",
         "border-end-start-radius" => "border-bottom-left-radius",
+        "border-inline-start-width" => "border-left-width",
+        "border-inline-start-style" => "border-left-style",
+        "border-inline-start-color" => "border-left-color",
+        "border-inline-end-width" => "border-right-width",
+        "border-inline-end-style" => "border-right-style",
+        "border-inline-end-color" => "border-right-color",
+        "border-block-start-width" => "border-top-width",
+        "border-block-start-style" => "border-top-style",
+        "border-block-start-color" => "border-top-color",
+        "border-block-end-width" => "border-bottom-width",
+        "border-block-end-style" => "border-bottom-style",
+        "border-block-end-color" => "border-bottom-color",
+        "overflow-inline" => "overflow-x",
+        "overflow-block" => "overflow-y",
         _ => name,
     };
     for prefix in ["-webkit-", "-moz-", "-ms-"] {
@@ -562,19 +601,56 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Shadows(list))
         }
         Syn::Transform => parse_transform(input).map(Sv::Transform),
-        Syn::Content => kw(input, &["normal", "none"]).or_else(|_| {
-            let mut text = String::new();
-            let mut any = false;
-            while let Ok(s) = input.try_parse(|i| i.expect_string_cloned()) {
-                text.push_str(&s);
-                any = true;
+        Syn::Content => kw(input, &["normal", "none"]).or_else(|_| parse_content(input).map(Sv::Content)),
+        Syn::ListType => ident_in(input, |s| ListStyleType::from_kw(s).is_some())
+            .map(Sv::Kw)
+            .or_else(|_| input.expect_string_cloned().map(|s| Sv::Str(s.to_string())).map_err(|_| ())),
+        Syn::Counters(default) => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Counters(Vec::new()));
             }
-            if any {
-                Ok(Sv::Str(text))
-            } else {
-                Err(())
+            let mut list = Vec::new();
+            while let Ok(name) = input.try_parse(|i| i.expect_ident_cloned()) {
+                let n = input.try_parse(|i| i.expect_integer()).unwrap_or(default);
+                list.push((name.to_string(), n));
             }
+            if list.is_empty() {
+                return Err(());
+            }
+            Ok(Sv::Counters(list))
+        }
+        Syn::Quotes => kw(input, &["auto", "none"]).or_else(|_| {
+            let mut pairs = Vec::new();
+            while let Ok(open) = input.try_parse(|i| i.expect_string_cloned()) {
+                let close = input.expect_string_cloned().map_err(|_| ())?;
+                pairs.push((open.to_string(), close.to_string()));
+            }
+            if pairs.is_empty() {
+                return Err(());
+            }
+            Ok(Sv::Quotes(pairs))
         }),
+        Syn::Ratio => {
+            let ratio = |i: &mut Parser| -> PR<f32> {
+                let w = parse_number(i)?;
+                let h = if i.try_parse(|i| i.expect_delim('/')).is_ok() { parse_number(i)? } else { 1.0 };
+                if w < 0.0 || h < 0.0 {
+                    return Err(());
+                }
+                Ok(w / h)
+            };
+            let mut auto = ident_in(input, |s| s == "auto").is_ok();
+            let r = input.try_parse(ratio).ok();
+            if !auto && r.is_some() {
+                auto = ident_in(input, |s| s == "auto").is_ok();
+            }
+            match r {
+                // A ratio with a zero or with an infinite value behaves as `auto`.
+                Some(v) => Ok(Sv::Ratio(auto, Some(v).filter(|v| v.is_finite() && *v > 0.0))),
+                None if auto => Ok(Sv::Ratio(true, None)),
+                None => Err(()),
+            }
+        }
         Syn::VAlign => kw(
             input,
             &[
@@ -612,6 +688,83 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::GridLine => grid::parse_grid_line(input).map(Sv::GridLine),
         Syn::AutoFlow => grid::parse_auto_flow(input).map(Sv::AutoFlow),
     }
+}
+
+/// Parses the list form of `content`: strings, `attr()`, `counter()`, `counters()`, the quote keywords, and images.
+fn parse_content(input: &mut Parser) -> PR<Vec<ContentItem>> {
+    let mut items = Vec::new();
+    loop {
+        if let Ok(s) = input.try_parse(|i| i.expect_string_cloned()) {
+            items.push(ContentItem::Text(s.to_string()));
+            continue;
+        }
+        if let Ok(url) = input.try_parse(|i| i.expect_url()) {
+            items.push(ContentItem::Image(url.to_string()));
+            continue;
+        }
+        if let Ok(k) = ident_in(input, |s| matches!(s, "open-quote" | "close-quote" | "no-open-quote" | "no-close-quote")) {
+            items.push(match k.as_str() {
+                "open-quote" => ContentItem::OpenQuote,
+                "close-quote" => ContentItem::CloseQuote,
+                "no-open-quote" => ContentItem::NoOpenQuote,
+                _ => ContentItem::NoCloseQuote,
+            });
+            continue;
+        }
+        let Ok(name) = input.try_parse(|i| i.expect_function().map(|n| n.to_ascii_lowercase())) else { break };
+        let item = input
+            .parse_nested_block(|i| {
+                let style = |i: &mut Parser| -> PR<CounterStyle> {
+                    if i.try_parse(|i| i.expect_comma()).is_err() {
+                        return Ok(CounterStyle::Decimal);
+                    }
+                    let s = parse_ident(i)?;
+                    CounterStyle::from_kw(&s).ok_or(())
+                };
+                let r: PR<ContentItem> = (|| match name.as_str() {
+                    "attr" => {
+                        let attr = i.expect_ident_cloned().map_err(|_| ())?.to_string();
+                        // The type of the attribute (`string`, `raw-string`) is read and dropped.
+                        let _ = i.try_parse(|i| i.expect_ident_cloned());
+                        let fallback = if i.try_parse(|i| i.expect_comma()).is_ok() {
+                            i.expect_string_cloned().map_err(|_| ())?.to_string()
+                        } else {
+                            String::new()
+                        };
+                        Ok(ContentItem::Attr(attr, fallback))
+                    }
+                    "counter" => {
+                        let counter = i.expect_ident_cloned().map_err(|_| ())?.to_string();
+                        Ok(ContentItem::Counter(counter, style(i)?))
+                    }
+                    "counters" => {
+                        let counter = i.expect_ident_cloned().map_err(|_| ())?.to_string();
+                        i.expect_comma().map_err(|_| ())?;
+                        let separator = i.expect_string_cloned().map_err(|_| ())?.to_string();
+                        Ok(ContentItem::Counters(counter, separator, style(i)?))
+                    }
+                    _ => Err(()),
+                })();
+                let r = r.and_then(|v| i.expect_exhausted().map(|_| v).map_err(|_| ()));
+                r.map_err(|_| i.new_custom_error::<(), ()>(()))
+            })
+            .map_err(|_| ())?;
+        items.push(item);
+    }
+    if items.is_empty() {
+        return Err(());
+    }
+    // The text for speech after `/` is read and dropped.
+    if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+        let mut any = false;
+        while input.try_parse(|i| i.expect_string_cloned()).is_ok() {
+            any = true;
+        }
+        if !any {
+            return Err(());
+        }
+    }
+    Ok(items)
 }
 
 fn decor_bit(s: &str) -> u8 {
@@ -972,6 +1125,11 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "padding-block" => two(input, P::PaddingTop, P::PaddingBottom, out),
         "inset-inline" => two(input, P::Left, P::Right, out),
         "inset-block" => two(input, P::Top, P::Bottom, out),
+        "border-inline-width" | "border-inline-style" | "border-inline-color" | "border-block-width"
+        | "border-block-style" | "border-block-color" => {
+            let props = shorthand(name).ok_or(())?;
+            two(input, props[0], props[1], out)
+        }
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
         "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
         "place-self" => two(input, P::AlignSelf, P::JustifySelf, out),
@@ -1038,7 +1196,9 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         | "border-block-start"
         | "border-block-end"
         | "border-inline-start"
-        | "border-inline-end" => {
+        | "border-inline-end"
+        | "border-inline"
+        | "border-block" => {
             let outline = name == "outline";
             let (mut width, mut style, mut color) = (None, None, None);
             let style_syn = if outline {
@@ -1078,14 +1238,16 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 out.push((P::OutlineStyle, style));
                 out.push((P::OutlineColor, color));
             } else {
-                let range = match name {
-                    "border" => 0..4,
-                    "border-top" | "border-block-start" => 0..1,
-                    "border-right" | "border-inline-end" => 1..2,
-                    "border-bottom" | "border-block-end" => 2..3,
-                    _ => 3..4,
+                let sides: &[usize] = match name {
+                    "border" => &[0, 1, 2, 3],
+                    "border-top" | "border-block-start" => &[0],
+                    "border-right" | "border-inline-end" => &[1],
+                    "border-bottom" | "border-block-end" => &[2],
+                    "border-inline" => &[3, 1],
+                    "border-block" => &[0, 2],
+                    _ => &[3],
                 };
-                for i in range {
+                for &i in sides {
                     out.push((BORDER_WIDTH[i], width.clone()));
                     out.push((BORDER_STYLE[i], style.clone()));
                     out.push((BORDER_COLOR[i], color.clone()));
@@ -1194,7 +1356,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "list-style" => {
-            let (mut ty, mut pos) = (None, None);
+            let (mut ty, mut pos, mut image) = (None, None, None);
             let mut any = false;
             for _ in 0..3 {
                 if pos.is_none() {
@@ -1215,10 +1377,12 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                         continue;
                     }
                 }
-                // The image of a list marker is not implemented: the value is read and dropped.
-                if input.try_parse(parse_image).is_ok() {
-                    any = true;
-                    continue;
+                if image.is_none() {
+                    if let Ok(v) = input.try_parse(parse_image) {
+                        image = Some(Sv::Image(v));
+                        any = true;
+                        continue;
+                    }
                 }
                 break;
             }
@@ -1227,6 +1391,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             }
             out.push((P::ListStyleType, ty.unwrap_or(kwv("disc"))));
             out.push((P::ListStylePosition, pos.unwrap_or(kwv("outside"))));
+            out.push((P::ListStyleImage, image.unwrap_or(Sv::Image(BgImage::None))));
             Ok(())
         }
         "text-decoration" => {
@@ -1522,13 +1687,14 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
         _ => {}
     }
     decls.iter().all(|d| match &d.decl {
+        // Only an image from a URL is a list marker.
+        Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
             (P::Display, "ruby" | "-webkit-box")
                 | (P::WhiteSpace, "break-spaces")
                 | (P::WordBreak, "keep-all")
                 | (P::BackgroundRepeat, "space" | "round")
-                | (P::ListStyleType, "simp-chinese-informal" | "trad-chinese-informal")
                 | (
                     P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,
                     "stretch" | "-webkit-fill-available" | "content"

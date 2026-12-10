@@ -1,0 +1,73 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x240
+    block <body> 0,0 400x240
+      block <ol#a> 0,0 400x48
+        block <li> 40,0 360x16
+          text "3." 19.2,0 16x16
+          line 40,0 360x16
+            text "x" 40,0 8x16
+        block <li> 40,16 360x16
+          text "7." 19.2,16 16x16
+          line 40,16 360x16
+            text "y" 40,16 8x16
+        block <li> 40,32 360x16
+          text "8." 19.2,32 16x16
+          line 40,32 360x16
+            text "z" 40,32 8x16
+      block <ol#b> 0,48 400x32
+        block <li> 40,48 360x16
+          text "2." 19.2,48 16x16
+          line 40,48 360x16
+            text "p" 40,48 8x16
+        block <li> 40,64 360x16
+          text "1." 19.2,64 16x16
+          line 40,64 360x16
+            text "q" 40,64 8x16
+      block <ul#c> 0,80 400x16
+        block <li> 40,80 360x16
+          text "α." 19.2,80 16x16
+          line 40,80 360x16
+            text "g" 40,80 8x16
+      block <ul#d> 0,96 400x16
+        block <li> 40,96 360x16
+          text "一、" 3.2,96 32x16
+          line 40,96 360x16
+            text "h" 40,96 8x16
+      block <ul#e> 0,112 400x16
+        block <li> 40,112 360x16
+          text ">>" 19.2,112 16x16
+          line 40,112 360x16
+            text "s" 40,112 8x16
+      block <ul#f> 0,128 400x32
+        block <li> 40,128 360x16
+          line 40,128 360x16
+            text "I. " 40,128 24x16
+            text "i" 64,128 8x16
+        block <li> 40,144 360x16
+          line 40,144 360x16
+            text "n" 40,144 8x16
+      block <ul#g> 0,160 400x16
+        block <li> 40,160 360x16
+          marker <anon> 33.2,171.8 2x1
+          line 40,160 360x16
+            text "m" 40,160 8x16
+      block <ul#h> 0,176 400x16
+        block <li> 40,176 360x16
+          text "@" 27.2,176 8x16
+          line 40,176 360x16
+            text "k" 40,176 8x16
+      block <ol#i> 0,192 400x48
+        block <li> 40,192 360x32
+          block <anon> 40,192 360x16
+            text "1." 19.2,192 16x16
+            line 40,192 360x16
+              text "1" 40,192 8x16
+          block <ol> 40,208 360x16
+            block <li> 80,208 320x16
+              text "1." 59.2,208 16x16
+              line 80,208 320x16
+                text "n1" 80,208 16x16
+        block <li> 40,224 360x16
+          text "2." 19.2,224 16x16
+          line 40,224 360x16
+            text "2" 40,224 8x16

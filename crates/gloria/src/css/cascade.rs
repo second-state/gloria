@@ -88,7 +88,13 @@ impl Stylist {
             },
             initial: ComputedStyle::initial(),
             quirks: dom.quirks_mode() == QuirksMode::Quirks,
+            has_pseudo: [false; Pseudo::COUNT],
         };
+        for rule in &cx.rules {
+            if let Some(slot) = rule.selector.pseudo_element().and_then(|p| super::select::pseudo_slot(*p)) {
+                cx.has_pseudo[slot as usize] = true;
+            }
+        }
         let Some(root) = dom.root_element() else {
             return;
         };
@@ -103,6 +109,8 @@ struct Cx<'a> {
     ctx: Ctx,
     initial: ComputedStyle,
     quirks: bool,
+    /// True for each pseudo-element that a selector of an active rule has.
+    has_pseudo: [bool; Pseudo::COUNT],
 }
 
 impl Cx<'_> {
@@ -123,14 +131,44 @@ impl Cx<'_> {
         let style = Rc::new(style);
         dom.set_style(node, Some(style.clone()));
 
-        for pseudo in [Pseudo::Before, Pseudo::After] {
-            let decls = self.collect(dom, node, Some(pseudo));
+        let text_control = dom.is_html(node, "input") || dom.is_html(node, "textarea");
+        let block_container = matches!(
+            style.display,
+            Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption
+        );
+        for pseudo in [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter] {
+            // Each pseudo-element has a style only on the boxes that use it.
+            let wanted = self.has_pseudo[pseudo as usize]
+                && match pseudo {
+                    Pseudo::Before | Pseudo::After => style.display != Display::None,
+                    Pseudo::Marker => style.display == Display::ListItem,
+                    Pseudo::Placeholder | Pseudo::Selection => text_control,
+                    Pseudo::FirstLetter => block_container,
+                };
             let mut slot = None;
-            if !decls.is_empty() {
-                let mut ps = self.compute(&decls, &style, false);
-                if matches!(ps.content, Content::Text(_)) && ps.display != Display::None {
-                    fix_display(&mut ps, false, Some(style.display));
-                    slot = Some(Rc::new(ps));
+            if wanted {
+                let decls = self.collect(dom, node, Some(pseudo));
+                if !decls.is_empty() {
+                    let mut ps = self.compute(&decls, &style, false);
+                    match pseudo {
+                        Pseudo::Before | Pseudo::After => {
+                            if matches!(ps.content, Content::Items(_)) && ps.display != Display::None {
+                                fix_display(&mut ps, false, Some(style.display));
+                                slot = Some(Rc::new(ps));
+                            }
+                        }
+                        Pseudo::FirstLetter => {
+                            // The box of the first letter is an inline box or a float.
+                            ps.position = Position::Static;
+                            if ps.float == Float::None {
+                                ps.display = Display::Inline;
+                            } else {
+                                fix_display(&mut ps, false, Some(style.display));
+                            }
+                            slot = Some(Rc::new(ps));
+                        }
+                        _ => slot = Some(Rc::new(ps)),
+                    }
                 }
             }
             dom.set_pseudo_style(node, pseudo, slot);

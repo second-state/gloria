@@ -53,12 +53,45 @@ keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "l
 keywords!(WhiteSpace {
     Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap" | "break-spaces", PreLine = "pre-line",
 });
-keywords!(ListStyleType {
+keywords!(CounterStyle {
     Disc = "disc", Circle = "circle", Square = "square", Decimal = "decimal",
     DecimalLeadingZero = "decimal-leading-zero", LowerAlpha = "lower-alpha" | "lower-latin",
     UpperAlpha = "upper-alpha" | "upper-latin", LowerRoman = "lower-roman", UpperRoman = "upper-roman",
-    CjkDecimal = "cjk-decimal" | "cjk-ideographic" | "simp-chinese-informal" | "trad-chinese-informal", None = "none",
+    LowerGreek = "lower-greek", ArabicIndic = "arabic-indic", Persian = "persian", Devanagari = "devanagari",
+    Bengali = "bengali", Thai = "thai", CjkDecimal = "cjk-decimal",
+    SimpChineseInformal = "simp-chinese-informal", SimpChineseFormal = "simp-chinese-formal",
+    TradChineseInformal = "trad-chinese-informal" | "cjk-ideographic", TradChineseFormal = "trad-chinese-formal",
+    Hiragana = "hiragana", Katakana = "katakana", HiraganaIroha = "hiragana-iroha", KatakanaIroha = "katakana-iroha",
+    DisclosureOpen = "disclosure-open", DisclosureClosed = "disclosure-closed",
 });
+
+/// The value of `list-style-type`: a counter style, a string, or `none`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListStyleType {
+    None,
+    Style(CounterStyle),
+    /// The text of the marker.
+    Str(Rc<str>),
+}
+
+impl ListStyleType {
+    pub fn from_kw(s: &str) -> Option<ListStyleType> {
+        if s == "none" {
+            return Some(ListStyleType::None);
+        }
+        CounterStyle::from_kw(s).map(ListStyleType::Style)
+    }
+}
+
+impl FromSv for ListStyleType {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<ListStyleType> {
+        match sv {
+            Sv::Kw(s) => ListStyleType::from_kw(s),
+            Sv::Str(s) => Some(ListStyleType::Str(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" });
 keywords!(FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" });
@@ -468,11 +501,36 @@ impl FromSv for Rc<[TransformOp<LP>]> {
     }
 }
 
+/// One part of the value of `content`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentItem {
+    Text(String),
+    /// `attr(name)`: the value of an attribute of the element, or the fallback.
+    Attr(String, String),
+    /// `counter(name, style)`: the value of the innermost counter with the name.
+    Counter(String, CounterStyle),
+    /// `counters(name, separator, style)`: the values of all counters with the name, from the outermost one.
+    Counters(String, String, CounterStyle),
+    OpenQuote,
+    CloseQuote,
+    NoOpenQuote,
+    NoCloseQuote,
+    /// `url()`: an image.
+    Image(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Normal,
     None,
-    Text(String),
+    Items(Rc<[ContentItem]>),
+}
+
+impl Content {
+    /// The value for one string.
+    pub fn text(s: &str) -> Content {
+        Content::Items(Rc::from(vec![ContentItem::Text(s.to_string())]))
+    }
 }
 
 impl FromSv for Content {
@@ -480,7 +538,75 @@ impl FromSv for Content {
         match sv {
             Sv::Kw(s) if s == "normal" => Some(Content::Normal),
             Sv::Kw(s) if s == "none" => Some(Content::None),
-            Sv::Str(s) => Some(Content::Text(s.clone())),
+            Sv::Content(items) => Some(Content::Items(items.clone().into())),
+            _ => None,
+        }
+    }
+}
+
+/// The value of `counter-reset`, `counter-increment`, or `counter-set`: the names and the numbers.
+pub type CounterList = Rc<[(String, i32)]>;
+
+impl FromSv for CounterList {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CounterList> {
+        match sv {
+            Sv::Counters(list) => Some(list.clone().into()),
+            _ => None,
+        }
+    }
+}
+
+/// The value of `quotes`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Quotes {
+    Auto,
+    None,
+    /// The opening and the closing quotation mark of each level.
+    Pairs(Rc<[(String, String)]>),
+}
+
+impl Quotes {
+    /// The quotation mark for a level of nesting. Level 0 is the outermost quotation.
+    pub fn mark(&self, level: usize, open: bool) -> &str {
+        const AUTO: [(&str, &str); 2] = [("\u{201C}", "\u{201D}"), ("\u{2018}", "\u{2019}")];
+        match self {
+            Quotes::None => "",
+            Quotes::Auto => {
+                let p = AUTO[level.min(1)];
+                if open { p.0 } else { p.1 }
+            }
+            Quotes::Pairs(pairs) => match pairs.get(level.min(pairs.len().saturating_sub(1))) {
+                Some(p) if open => &p.0,
+                Some(p) => &p.1,
+                None => "",
+            },
+        }
+    }
+}
+
+impl FromSv for Quotes {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Quotes> {
+        match sv {
+            Sv::Kw(s) if s == "auto" => Some(Quotes::Auto),
+            Sv::Kw(s) if s == "none" => Some(Quotes::None),
+            Sv::Quotes(pairs) => Some(Quotes::Pairs(pairs.clone().into())),
+            _ => None,
+        }
+    }
+}
+
+/// The value of `aspect-ratio`. `ratio` is the width divided by the height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AspectRatio {
+    /// True for `auto`: a replaced element with a natural ratio uses that ratio.
+    pub auto: bool,
+    pub ratio: Option<f32>,
+}
+
+impl FromSv for AspectRatio {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<AspectRatio> {
+        match sv {
+            Sv::Ratio(auto, ratio) => Some(AspectRatio { auto: *auto, ratio: *ratio }),
             _ => None,
         }
     }
@@ -641,7 +767,12 @@ pub struct ComputedStyle {
     pub transform: Rc<[TransformOp<LP>]>,
     pub transform_origin: [LP; 2],
     pub content: Content,
+    pub counter_reset: CounterList,
+    pub counter_increment: CounterList,
+    pub counter_set: CounterList,
     pub object_fit: ObjectFit,
+    pub object_position: [LP; 2],
+    pub aspect_ratio: AspectRatio,
 
     // Inherited properties.
     pub color: Color,
@@ -658,6 +789,8 @@ pub struct ComputedStyle {
     pub text_indent: LP,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
+    pub list_style_image: BgImage,
+    pub quotes: Quotes,
     pub cursor: Cursor,
     pub visibility: Visibility,
     pub border_collapse: BorderCollapse,
@@ -765,7 +898,12 @@ impl ComputedStyle {
             transform: Rc::from(Vec::new()),
             transform_origin: [LP::percent(0.5); 2],
             content: Content::Normal,
+            counter_reset: Rc::from(Vec::new()),
+            counter_increment: Rc::from(Vec::new()),
+            counter_set: Rc::from(Vec::new()),
             object_fit: ObjectFit::Fill,
+            object_position: [LP::percent(0.5); 2],
+            aspect_ratio: AspectRatio { auto: true, ratio: None },
             color: Color::BLACK,
             font_family: Rc::from(vec!["serif".to_string()]),
             font_size: 16.0,
@@ -778,8 +916,10 @@ impl ComputedStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_indent: LP::ZERO,
-            list_style_type: ListStyleType::Disc,
+            list_style_type: ListStyleType::Style(CounterStyle::Disc),
             list_style_position: ListStylePosition::Outside,
+            list_style_image: BgImage::None,
+            quotes: Quotes::Auto,
             cursor: Cursor::Auto,
             visibility: Visibility::Visible,
             border_collapse: BorderCollapse::Separate,
@@ -810,8 +950,10 @@ impl ComputedStyle {
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
             text_indent: parent.text_indent,
-            list_style_type: parent.list_style_type,
+            list_style_type: parent.list_style_type.clone(),
             list_style_position: parent.list_style_position,
+            list_style_image: parent.list_style_image.clone(),
+            quotes: parent.quotes.clone(),
             cursor: parent.cursor,
             visibility: parent.visibility,
             border_collapse: parent.border_collapse,
@@ -832,6 +974,23 @@ impl ComputedStyle {
         let mut s = ComputedStyle::inherit(parent);
         s.display = display;
         s
+    }
+
+    /// Calls `f` with the URL of each image that the style shows: the background, the list marker, and the
+    /// images of `content`.
+    pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
+        for image in [&self.background_image, &self.list_style_image] {
+            if let BgImage::Url(u) = image {
+                f(u);
+            }
+        }
+        if let Content::Items(items) = &self.content {
+            for item in items.iter() {
+                if let ContentItem::Image(u) = item {
+                    f(u);
+                }
+            }
+        }
     }
 
     /// The used border widths. A border with style `none` or `hidden` has no width.

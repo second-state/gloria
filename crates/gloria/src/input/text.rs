@@ -276,6 +276,9 @@ pub struct TextPaint {
     /// The offset of the caret in the shown text, if the caret shows now.
     pub caret: Option<usize>,
     pub focused: bool,
+    /// The colors of `::selection`, if a style sheet gives them: the background and the text.
+    pub selection_background: Option<Color>,
+    pub selection_color: Option<Color>,
     pub scroll: Point,
     /// The size of the content box.
     pub width: f32,
@@ -300,7 +303,7 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
             if x1 > x0 {
                 out.push(DisplayItem::Rect {
                     rect: Rect::new(x0 - p.scroll.x, line.y - p.scroll.y, x1 - x0, layout.line_height),
-                    color: if p.focused { SELECTION } else { SELECTION_INACTIVE },
+                    color: p.selection_background.unwrap_or(if p.focused { SELECTION } else { SELECTION_INACTIVE }),
                     radii: Radii::ZERO,
                 });
             }
@@ -311,17 +314,31 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
         if text.chars().all(char::is_whitespace) {
             continue;
         }
-        let width = layout.measure(host, line.start, line.end);
-        out.push(DisplayItem::Text {
-            origin: Point::new(-p.scroll.x, line.y - p.scroll.y + half_leading + layout.ascent),
-            text: text.to_string(),
-            font: layout.font,
-            size: layout.size,
-            color: p.color,
-            letter_spacing: 0.0,
-            word_spacing: 0.0,
-            width,
-        });
+        // The selected text has its own color if `::selection` gives one: then the line is three runs of text.
+        let selected = match (p.selection, p.selection_color) {
+            (Some((s, e)), Some(color)) if s < e && s < line.end && e > line.start => Some((s.max(line.start), e.min(line.end), color)),
+            _ => None,
+        };
+        let runs = match selected {
+            Some((s, e, color)) => vec![(line.start, s, p.color), (s, e, color), (e, line.end, p.color)],
+            None => vec![(line.start, line.end, p.color)],
+        };
+        for (start, end, color) in runs {
+            if layout.display[start..end].chars().all(char::is_whitespace) {
+                continue;
+            }
+            let x = layout.measure(host, line.start, start);
+            out.push(DisplayItem::Text {
+                origin: Point::new(x - p.scroll.x, line.y - p.scroll.y + half_leading + layout.ascent),
+                text: layout.display[start..end].to_string(),
+                font: layout.font,
+                size: layout.size,
+                color,
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
+                width: layout.measure(host, start, end),
+            });
+        }
     }
     if let Some((start, end)) = layout.preedit {
         // The composition has a line under it: the text is not in the value yet.

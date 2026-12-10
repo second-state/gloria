@@ -232,11 +232,34 @@ Round 1 (this round):
 `border-*-radius`, `background-color`, `background-image` (`url()`, `linear-gradient()`), `background-position`, `background-size`,
 `background-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
-`white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`, `flex-direction`,
+`white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
+`list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `transform` (2D), `content`, `word-break`,
-`overflow-wrap`, `text-overflow`, `pointer-events`, `object-fit`, and the custom properties.
+`overflow-wrap`, `text-overflow`, `pointer-events`, `object-fit`, `object-position`, `aspect-ratio`, `counter-reset`,
+`counter-increment`, `counter-set`, `quotes`, and the custom properties.
+
+`content` is `normal`, `none`, or a list of strings, `attr()`, `counter()`, `counters()`, `open-quote`, `close-quote`,
+`no-open-quote`, `no-close-quote`, and `url()` images. `list-style-type` is `none`, a string, or one of the counter styles
+in `css/counter.rs`: `disc`, `circle`, `square`, `decimal`, `decimal-leading-zero`, `lower-alpha`, `upper-alpha`,
+`lower-roman`, `upper-roman`, `lower-greek`, `arabic-indic`, `persian`, `devanagari`, `bengali`, `thai`, `cjk-decimal`,
+the four Chinese styles (`simp-chinese-informal`, `simp-chinese-formal`, `trad-chinese-informal`, `trad-chinese-formal`),
+`hiragana`, `katakana`, `hiragana-iroha`, `katakana-iroha`, `disclosure-open`, and `disclosure-closed`.
+`@counter-style` is not implemented.
+
+A length can be `min()`, `max()`, or `clamp()`. If one argument has a percentage, the computed value keeps the other
+arguments as limits (`LP::lo` and `LP::hi`), and layout compares them when it knows the base. If two or more arguments
+have a percentage, the function compares only their pixel parts.
+
+The logical properties map to the physical properties of a horizontal writing mode from left to right:
+`margin-`, `padding-`, `inset-`, and `border-` with `inline`, `block`, `inline-start`, `inline-end`, `block-start`, and
+`block-end` (for the border also with `-width`, `-style`, and `-color`), `inline-size`, `block-size` and their `min-`
+and `max-` forms, `overflow-inline`, `overflow-block`, and the four `border-start-start-radius` forms.
+
+The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
+`::placeholder` and `::selection` (on `input` and `textarea`), and `::first-letter`. The cascade computes the style of a
+pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
@@ -256,14 +279,13 @@ declaration and layout or paint reads the value. The parser accepts some values 
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
 `white-space: break-spaces`, `word-break: keep-all`, `background-repeat: space` and `round`,
-the two informal Chinese list styles, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
+a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
 `text-decoration`, and the attachment and the clip in `background`. A property that the engine does not know does not
 parse, so the answer is false (`filter`, `writing-mode`, `transition`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
 Later rounds: multi-column, transitions and animations, filters, 3D transforms,
-writing modes, `@layer`, `@container`, logical properties other than the `-inline`/`-block` margin and padding pairs,
-`::first-line`, `::first-letter`, counters.
+writing modes, `@layer`, `@container`, `::first-line`, `@counter-style`.
 
 ## 6. The layout model
 
@@ -275,8 +297,16 @@ It makes anonymous boxes:
 - A block container that has block-level children and inline-level children wraps each run of inline-level children in an anonymous block box.
 - A table gets the anonymous row groups, rows, and cells that CSS 2.2 section 17.2.1 requires.
 - The text of a flex container becomes an anonymous flex item.
-- `::before` and `::after` with a `content` string make a box.
-- A list item with a marker gets a marker box.
+- `::before` and `::after` with a `content` list make a box. Each run of text is a text box and each image is a replaced box.
+- A list item with a marker gets a marker box. The marker is a shape, text, or an image. With `list-style-position: inside`
+  the marker is text or an image at the start of the first line.
+- The builder keeps the counters while it walks the tree (CSS Lists Level 3, section 4): each element applies
+  `counter-reset`, then `counter-increment`, then `counter-set`. A counter is in scope for the element that makes it, the
+  descendants, and the later siblings with their descendants. `ol`, `ul`, `menu`, and `dir` reset the `list-item` counter
+  (`start` and `reversed` of `ol` give the value), a list item increments it, and `value` of `li` sets it.
+  The number of a marker is the value of `list-item`. The builder also keeps the depth of the quotation marks.
+- A block container with a `::first-letter` style gets an inline box or a float around the first letter of its first
+  text, with the punctuation next to the letter. Content that is not text before the letter stops the search.
 
 A box has a `ComputedStyle`, an optional `NodeId`, a kind, and children.
 
@@ -389,7 +419,11 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
 ### Replaced elements
 
 - `<img>`: the intrinsic size comes from the decoded image (PNG and JPEG through zune). Without an image, the box shows the `alt` text.
-- The sizes follow CSS 2.2 sections 10.3.2 and 10.6.2 with the intrinsic ratio. `object-fit` is `fill`, `contain`, `cover`, `none`, or `scale-down`.
+- The sizes follow CSS 2.2 sections 10.3.2 and 10.6.2 with the intrinsic ratio. `object-fit` is `fill`, `contain`, `cover`, `none`, or `scale-down`. `object-position` puts the image in the content box.
+- `aspect-ratio` replaces the intrinsic ratio of a replaced element, unless the value has `auto` and the content has a ratio.
+  A box that is not replaced, with a ratio and an `auto` height, gets its height from its width; the content can make it
+  taller if `overflow` is `visible`. A float, an inline-block, or an absolutely positioned box with a ratio, a definite
+  height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
 - `<canvas>`, `<video>`, `<iframe>`, `<svg>`, and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
 
 ### Form controls
@@ -435,6 +469,9 @@ pub enum DisplayItem {
   The item also carries the width that layout used.
 - An image item refers to a decoded image by `ImageId`. `Page::image(id)` returns the RGBA pixels. The host can cache its own form of the image.
 - The push and pop items are balanced.
+- A text control with a `::selection` style draws the selected text as a separate text item with the color of that style,
+  and the rectangle of the selection has the background color of that style. A placeholder has the color and the font of
+  `::placeholder`.
 
 Paint order follows CSS 2.2 appendix E: for each stacking context, the background and borders of the root, the children with
 negative `z-index`, the block backgrounds in flow, the floats, the inline content, the positioned descendants with `z-index: auto` or 0, and the children with positive `z-index`.
@@ -774,9 +811,10 @@ Implemented:
   flex layout (all of Flexbox Level 1 except `visibility: collapse` and the `content` keyword of `flex-basis`);
   grid layout (section 6, "Grid layout"; the tests are the three `grid-*.html` pages and `gloria-ref/pages/grid.html`); tables with automatic and fixed layout,
   `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG and JPEG;
-  list markers; the form controls `input`, `button`, `select`, `textarea`.
+  list markers with counter styles, strings, and images; generated content with counters and quotation marks;
+  `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
-  borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit`, clips, `opacity`, 2D transforms.
+  borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
 - The page: loading, `pump`, the viewport scroll offset, scroll containers, hit test, cursor, hover, active, focus, the toggle of check boxes and radio buttons.
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
@@ -794,8 +832,13 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Scroll bars are not drawn. A scroll container scrolls by the wheel only.
 - An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
   A block-level box out of flow in the middle of a line has its static position at the top of that line, not below it.
-- `::first-line`, `::first-letter`, `::marker`, `::placeholder` (a placeholder is drawn with a fixed gray), `counter()` and counters other than list items.
-- `content` supports strings and `attr()` only. `quotes` is not implemented.
+- `::first-line`. `::selection` outside of a text control. `::marker` uses only the color, the font properties, and `content`.
+  `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
+- `@counter-style` and the counter styles that are not in the list of section 5. `content` on an element (not a pseudo-element).
+  `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
+- `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
+  block in normal flow.
+- `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
 - Images: PNG and JPEG only. `srcset`, `picture`, SVG, GIF, WebP, and animated images are not implemented. `image-rendering` is not read.
 - A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.

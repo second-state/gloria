@@ -1,0 +1,28 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x281
+    block <body> 0,0 400x281
+      block <div#a> 0,0 100x50
+      block <div#b> 0,50 100x36
+        line 0,50 100x12
+          text "aa aa aa aa aa aa aa" 0,51 100x10
+        line 0,62 100x12
+          text "aa aa aa aa aa aa aa" 0,63 100x10
+        line 0,74 100x12
+          text "aa" 0,75 10x10
+      block <div#g> 0,86 100x25
+        line 0,86 100x12
+          text "aa aa aa aa aa aa aa" 0,87 100x10
+        line 0,98 100x12
+          text "aa aa aa aa aa aa aa" 0,99 100x10
+        line 0,110 100x12
+          text "aa" 0,111 10x10
+      block <div#c> 0,111 60x30
+      block <div#d> 0,141 200x20
+      block <div#e> 0,161 120x5
+      block <div#f> 0,166 80x80
+      block <div#h> 10,246 60x5
+      block <div> 0,251 400x30
+        line 0,251 400x30
+          replaced <img#i1> 0,251 60x20
+          replaced <img#i2> 60,251 60x30
+          replaced <img#i3> 120,251 60x20

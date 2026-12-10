@@ -110,11 +110,15 @@ impl selectors::parser::NonTSPseudoClass for PseudoClass {
     }
 }
 
-/// A pseudo-element in a selector. Only `::before` and `::after` make boxes. The others parse and match nothing.
+/// A pseudo-element in a selector. `Other` is a pseudo-element that parses and matches nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PseudoElement {
     Before,
     After,
+    Marker,
+    Placeholder,
+    Selection,
+    FirstLetter,
     Other,
 }
 
@@ -201,13 +205,11 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
         Ok(match name.to_ascii_lowercase().as_str() {
             "before" => PseudoElement::Before,
             "after" => PseudoElement::After,
-            "first-line"
-            | "first-letter"
-            | "placeholder"
-            | "selection"
-            | "marker"
-            | "backdrop"
-            | "file-selector-button" => PseudoElement::Other,
+            "marker" => PseudoElement::Marker,
+            "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" => PseudoElement::Placeholder,
+            "selection" | "-moz-selection" => PseudoElement::Selection,
+            "first-letter" => PseudoElement::FirstLetter,
+            "first-line" | "backdrop" | "file-selector-button" => PseudoElement::Other,
             n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
                 PseudoElement::Other
             }
@@ -450,6 +452,19 @@ impl<'a> selectors::Element for El<'a> {
     }
 }
 
+/// The style slot of a pseudo-element.
+pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
+    Some(match p {
+        PseudoElement::Before => Pseudo::Before,
+        PseudoElement::After => Pseudo::After,
+        PseudoElement::Marker => Pseudo::Marker,
+        PseudoElement::Placeholder => Pseudo::Placeholder,
+        PseudoElement::Selection => Pseudo::Selection,
+        PseudoElement::FirstLetter => Pseudo::FirstLetter,
+        PseudoElement::Other => return None,
+    })
+}
+
 /// The state that one matching run keeps.
 pub struct Matcher {
     caches: SelectorCaches,
@@ -479,9 +494,10 @@ impl Matcher {
     ) -> bool {
         let wanted = match selector.pseudo_element() {
             None => None,
-            Some(PseudoElement::Before) => Some(Pseudo::Before),
-            Some(PseudoElement::After) => Some(Pseudo::After),
-            Some(PseudoElement::Other) => return false,
+            Some(p) => match pseudo_slot(*p) {
+                Some(slot) => Some(slot),
+                None => return false,
+            },
         };
         if wanted != pseudo {
             return false;
