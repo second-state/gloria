@@ -272,7 +272,7 @@ Not now. This section says what the design keeps ready for it.
 
 ### Differences from this design on 2026-12-10
 
-- Inline caches are not implemented. Shapes and the transition tree are implemented.
+- Inline caches are implemented for `GetNamed`, `SetNamed`, `GetGlobal`, and `SetGlobal` (`ic.rs`). An accessor property, `in`, and `instanceof` have no cache.
 - The GC runs only at a safepoint and only when no native function runs.
   Reason: a native function holds values in Rust local variables. The GC cannot see them. Later, native functions need a method to register roots.
 - Generators: on a yield, the engine copies the registers and the handlers of the frame into the generator object. On a resume, it copies them back to the stack. There is no second stack.
