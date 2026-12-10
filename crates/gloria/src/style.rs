@@ -130,6 +130,7 @@ keywords!(OverflowWrap { Normal = "normal", Anywhere = "anywhere" | "break-word"
 keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
+keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(BgRepeat { Repeat = "repeat", RepeatX = "repeat-x", RepeatY = "repeat-y", NoRepeat = "no-repeat" | "space" | "round" });
 keywords!(Cursor {
     Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Move = "move", NotAllowed = "not-allowed",
@@ -734,6 +735,7 @@ pub struct ComputedStyle {
     pub text_decoration_color: CssColor,
     pub vertical_align: VerticalAlign,
     pub text_overflow: TextOverflow,
+    pub scrollbar_width: ScrollbarWidth,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub flex_grow: f32,
@@ -871,6 +873,7 @@ impl ComputedStyle {
             text_decoration_color: CssColor::Current,
             vertical_align: VerticalAlign::Baseline,
             text_overflow: TextOverflow::Clip,
+            scrollbar_width: ScrollbarWidth::Auto,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Nowrap,
             flex_grow: 0.0,

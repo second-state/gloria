@@ -210,3 +210,86 @@ fn transforms_of_three_dimensions_do_not_parse() {
         assert!(!supports_declaration(name, "initial"), "{name}");
     }
 }
+
+const THUMB: Color = Color::rgba(96, 96, 96, 170);
+const TRACK: Color = Color::rgba(128, 128, 128, 40);
+
+/// The rectangles of one color in the display list.
+fn rects_of(p: &Page, color: Color) -> Vec<Rect> {
+    let items = p.display_list().items.iter();
+    items.filter_map(|i| match i {
+        DisplayItem::Rect { rect, color: c, .. } if *c == color => Some(*rect),
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn a_scroll_container_has_a_scroll_bar_that_shows_the_scroll_offset() {
+    let mut p = page(&format!(
+        "{BASE}<style>#s{{overflow:auto;height:100px;width:200px}} #in{{height:400px}}</style><div id=s><div id=in></div></div>"
+    ));
+    // The track is 96 pixels long. One quarter of the content shows, so the thumb is 24 pixels long.
+    assert_eq!(rects_of(&p, THUMB), [Rect::new(192.0, 2.0, 6.0, 24.0)]);
+    assert_eq!(rects_of(&p, TRACK), []);
+    // The scroll bar takes no space: the content has the full width.
+    assert!(p.dump_layout().contains("block <div#s> 0,0 200x100"));
+    // Half of the scroll range moves the thumb to the middle of the free part of the track.
+    p.handle_event(InputEvent::Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 150.0 });
+    p.pump();
+    assert_eq!(rects_of(&p, THUMB), [Rect::new(192.0, 38.0, 6.0, 24.0)]);
+    p.handle_event(InputEvent::Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 1000.0 });
+    p.pump();
+    assert_eq!(rects_of(&p, THUMB), [Rect::new(192.0, 74.0, 6.0, 24.0)]);
+    // A host that draws its own scroll bars turns them off.
+    p.set_scrollbars(false);
+    p.pump();
+    assert_eq!(rects_of(&p, THUMB), []);
+}
+
+#[test]
+fn the_overflow_values_select_the_scroll_bars() {
+    let bars = |style: &str, extra: &str| {
+        let p = page(&format!(
+            "{BASE}<style>#s{{height:100px;width:200px;{style}}} #in{{height:400px;width:500px}} {extra}</style><div id=s><div id=in></div></div>"
+        ));
+        (rects_of(&p, THUMB), rects_of(&p, TRACK))
+    };
+    // Two bars leave the corner free: each track is 8 pixels shorter.
+    let (thumbs, tracks) = bars("overflow:auto", "");
+    assert_eq!(thumbs, [Rect::new(192.0, 2.0, 6.0, 22.0), Rect::new(2.0, 92.0, 75.2, 6.0)]);
+    assert_eq!(tracks, []);
+    // `scroll` always shows the track, also without content that overflows.
+    let (thumbs, tracks) = bars("overflow-y:scroll", "#in{height:10px;width:10px}");
+    assert_eq!(tracks, [Rect::new(192.0, 2.0, 6.0, 96.0)]);
+    assert_eq!(thumbs, [Rect::new(192.0, 2.0, 6.0, 96.0)]);
+    // `hidden` scrolls without a bar. One axis can have a bar and the other not.
+    assert_eq!(bars("overflow:hidden", "").0, []);
+    assert_eq!(bars("overflow-x:hidden;overflow-y:auto", "").0, [Rect::new(192.0, 2.0, 6.0, 24.0)]);
+    // A page hides the bars with `scrollbar-width` or with `::-webkit-scrollbar`.
+    assert_eq!(bars("overflow:auto;scrollbar-width:none", "").0, []);
+    assert_eq!(bars("overflow:auto", "#s::-webkit-scrollbar{display:none}").0, []);
+    assert_eq!(bars("overflow:auto", "::-webkit-scrollbar{width:0;height:0}").0, []);
+    assert_eq!(bars("overflow:auto;scrollbar-width:thin", "").0[0], Rect::new(194.0, 2.0, 4.0, 22.5));
+    // A border moves the bar to the padding box.
+    assert_eq!(bars("overflow-y:auto;border:10px solid", "#in{width:10px}").0, [Rect::new(202.0, 12.0, 6.0, 24.0)]);
+}
+
+#[test]
+fn the_viewport_has_a_scroll_bar() {
+    let mut p = page(&format!("{BASE}<div style='height:1000px'></div>"));
+    // The viewport is 400 by 300 pixels. The track is 296 pixels long, and 30 % of the page shows.
+    assert_eq!(rects_of(&p, THUMB), [Rect::new(392.0, 2.0, 6.0, 88.8)]);
+    p.scroll_to(0.0, 350.0);
+    p.pump();
+    assert_eq!(rects_of(&p, THUMB), [Rect::new(392.0, 105.6, 6.0, 88.8)]);
+    // A page that fits has no bar.
+    assert_eq!(rects_of(&page(&format!("{BASE}<div></div>")), THUMB), []);
+    // The root element and `body` give the properties of the viewport.
+    for style in ["html{overflow:hidden}", "body{overflow-y:hidden}", "html{scrollbar-width:none}", "body::-webkit-scrollbar{display:none}"] {
+        let p = page(&format!("{BASE}<style>{style}</style><div style='height:1000px'></div>"));
+        assert_eq!(rects_of(&p, THUMB), [], "{style}");
+    }
+    let p = page(&format!("{BASE}<style>html{{overflow-y:scroll}}</style><div></div>"));
+    assert_eq!(rects_of(&p, TRACK), [Rect::new(392.0, 2.0, 6.0, 296.0)]);
+}

@@ -136,7 +136,16 @@ impl Cx<'_> {
             style.display,
             Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot | Display::TableCell | Display::TableCaption
         );
-        for pseudo in [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter] {
+        let scrolls = style.clips_overflow() || is_root || dom.is_html(node, "body");
+        for pseudo in [
+            Pseudo::Before,
+            Pseudo::After,
+            Pseudo::Marker,
+            Pseudo::Placeholder,
+            Pseudo::Selection,
+            Pseudo::FirstLetter,
+            Pseudo::Scrollbar,
+        ] {
             // Each pseudo-element has a style only on the boxes that use it.
             let wanted = self.has_pseudo[pseudo as usize]
                 && match pseudo {
@@ -144,6 +153,7 @@ impl Cx<'_> {
                     Pseudo::Marker => style.display == Display::ListItem,
                     Pseudo::Placeholder | Pseudo::Selection => text_control,
                     Pseudo::FirstLetter => block_container,
+                    Pseudo::Scrollbar => scrolls,
                 };
             let mut slot = None;
             if wanted {

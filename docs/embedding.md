@@ -225,7 +225,9 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 - The enum is `#[non_exhaustive]`. A host must ignore an item that it does not know.
 - The page draws the form controls, the caret, the selection, the open list of a `select`, and the message of
   the form validation with these items. The host draws no controls of its own.
-- Scroll bars are not in the list. A host can draw them from `scroll_offset`, `content_size`, and `viewport`.
+- The scroll bars of the viewport and of the scroll containers are rectangles in the list. They take no space in
+  the layout. A host that draws its own scroll bars calls `Page::set_scrollbars(false)` and draws the bar of the
+  viewport from `scroll_offset`, `content_size`, and `viewport`.
 
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
 premultiplied, rows from top to bottom. Gloria decodes PNG and JPEG. An `ImageId` is valid for one document: after

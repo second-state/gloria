@@ -92,10 +92,12 @@ pub enum Pseudo {
     /// The selected text of a text control.
     Selection,
     FirstLetter,
+    /// `::-webkit-scrollbar`: a page hides the scroll bars of a box with it.
+    Scrollbar,
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 7;
 }
 
 #[derive(Debug)]

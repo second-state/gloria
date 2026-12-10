@@ -238,7 +238,7 @@ Round 1 (this round):
 `row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `text-overflow`, `pointer-events`, `object-fit`, `object-position`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, and the custom properties.
 
 `content` is `normal`, `none`, or a list of strings, `attr()`, `counter()`, `counters()`, `open-quote`, `close-quote`,
@@ -268,7 +268,8 @@ product of `translate`, `rotate`, `scale`, and the list of `transform`, in this 
 A percentage in a translation and in `transform-origin` is a part of the border box.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
-`::placeholder` and `::selection` (on `input` and `textarea`), and `::first-letter`. The cascade computes the style of a
+`::placeholder` and `::selection` (on `input` and `textarea`), `::first-letter`, and `::-webkit-scrollbar` (only to
+hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
@@ -424,7 +425,17 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
 - Each box fragment records its scrollable overflow rectangle.
 - `overflow: hidden`, `scroll`, `auto`, `clip` clip the content to the padding box.
 - The page keeps a scroll offset for the viewport and for each scroll container (by `NodeId`). The display list applies the offsets.
-- Scroll bars are not drawn and take no space in this round.
+- The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
+  they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
+  has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`
+  and `clip` have no bar. The viewport has the bars of `auto`, or of the `overflow` of the root element (of `body` if
+  the root has `visible`).
+- A bar is 6 pixels thick, 2 pixels from the edge of the padding box, with round ends. The length of the thumb is
+  the part of the content that shows (20 pixels or more), and its place is the scroll offset.
+- `scrollbar-width: none` and a `::-webkit-scrollbar` rule with `display: none` or a zero `width` or `height` hide
+  the bars. `scrollbar-width: thin` makes them 4 pixels thick. `Page::set_scrollbars(false)` removes all bars for a
+  host that draws its own.
+- The bars do not take pointer events: a drag of the thumb is not implemented.
 
 ### Replaced elements
 
@@ -619,6 +630,7 @@ impl Page {
     pub fn scroll_offset(&self) -> Point;
     pub fn scroll_to(&mut self, x: f32, y: f32);
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
+    pub fn set_scrollbars(&mut self, on: bool);                  // the scroll bars in the display list; on at the start
     pub fn content_size(&self) -> Size;
     pub fn title(&self) -> &str;
     pub fn url(&self) -> &str;
@@ -841,7 +853,7 @@ Implemented:
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
   borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
-- The page: loading, `pump`, the viewport scroll offset, scroll containers, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
+- The page: loading, `pump`, the viewport scroll offset, scroll containers with scroll bars, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
@@ -857,7 +869,11 @@ Not implemented. The style system ignores the declaration, or the stage does the
   They do not parse (section 5). A fixed box in a box with a transform has the viewport as its containing block.
 - More than one background layer: the first layer is used. Radial and conic gradients. `background-attachment`. `border-image`.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- Scroll bars are not drawn. A scroll container scrolls by the wheel only.
+- A drag of the thumb of a scroll bar, and a press on the track. `scrollbar-color`, `scrollbar-gutter`, and the
+  other `::-webkit-scrollbar` pseudo-elements. A positioned box in a scroll container that has no stacking context
+  is painted above the scroll bar of the container.
+- The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
+  viewport scrolls in each case. Only the scroll bars of the viewport read it.
 - An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
   A block-level box out of flow in the middle of a line has its static position at the top of that line, not below it.
 - `::first-line`. `::selection` outside of a text control. `::marker` uses only the color, the font properties, and `content`.

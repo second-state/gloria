@@ -415,6 +415,8 @@ pub(crate) struct Core {
     seen_version: Option<u64>,
     seen_tree: Option<u64>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
+    /// True if the display list has the scroll bars.
+    pub(crate) scrollbars: bool,
     // Scripts.
     pub(crate) log: Vec<LogEntry>,
     pub(crate) timers: Vec<Timer>,
@@ -818,6 +820,7 @@ impl Core {
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
+            scrollbars: false,
         };
         let path = crate::paint::build::hit_test(root, &input, x, y);
         path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), max_scroll: crate::paint::build::max_scroll(f) }).collect()
@@ -978,6 +981,7 @@ impl Page {
             seen_version: None,
             seen_tree: None,
             control_items: HashMap::new(),
+            scrollbars: true,
             log: Vec::new(),
             timers: Vec::new(),
             next_timer_id: 1,
@@ -1037,6 +1041,15 @@ impl Page {
     pub fn set_engine_setup(&mut self, mut setup: EngineSetup) {
         setup(self.dom.engine());
         self.engine_setup = Some(setup);
+    }
+
+    /// Turns the scroll bars in the display list on or off. They are on at the start. A host that draws its own
+    /// scroll bars turns them off.
+    pub fn set_scrollbars(&mut self, on: bool) {
+        if self.c.scrollbars != on {
+            self.c.scrollbars = on;
+            self.c.mark_paint();
+        }
     }
 
     /// Sets the dialogs of `alert`, `confirm`, and `prompt`.
@@ -1827,6 +1840,7 @@ impl Page {
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
+                    scrollbars: core.scrollbars,
                 };
                 build(f, &input)
             }

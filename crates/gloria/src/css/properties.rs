@@ -201,6 +201,7 @@ properties! {
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
     TextOverflow, "text-overflow", text_overflow, false, kw!(TextOverflow);
+    ScrollbarWidth, "scrollbar-width", scrollbar_width, false, kw!(ScrollbarWidth);
     FlexDirection, "flex-direction", flex_direction, false, kw!(FlexDirection);
     FlexWrap, "flex-wrap", flex_wrap, false, kw!(FlexWrap);
     FlexGrow, "flex-grow", flex_grow, false, Syn::NumNN;
