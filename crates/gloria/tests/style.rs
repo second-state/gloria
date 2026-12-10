@@ -15,6 +15,7 @@ fn styled(html: &str, width: f32) -> Dom {
         width,
         height: 600.0,
         device_pixel_ratio: 1.0,
+        reduced_motion: false,
     });
     stylist.add(Origin::UserAgent, Rc::new(parse_stylesheet(UA_CSS, false)));
     for n in dom.descendants(dom.document()) {
@@ -652,4 +653,130 @@ fn text_shadow_and_clip_path_parse_to_computed_values() {
         ClipPath::Ellipse(ShapeRadius::FarthestSide, ShapeRadius::Length(px(5.0)), [pct(0.5), pct(0.5)])
     );
     assert_eq!(style(&dom, "e").clip_path, ClipPath::Polygon(vec![[px(0.0), px(0.0)], [pct(1.0), px(0.0)], [pct(0.5), px(10.0)]], false));
+}
+
+#[test]
+fn transition_properties_parse_to_lists() {
+    let dom = styled(
+        "<style>
+        #a { transition: width 1s, opacity 250ms ease-in 2s, margin .5s cubic-bezier(0.1, 0.7, 1, 0.1) -1s, steps(3, jump-start) 2s; }
+        #b { transition-property: width, height; transition-duration: 1s; transition-delay: 100ms, 200ms, 300ms; transition-timing-function: step-end; }
+        #c { -webkit-transition: all 300ms linear; transition: width 1s, none; }
+        #d { transition: none; }
+        #e { transition: -1s; transition-duration: -1s; transition-property: none, width; }
+        </style><p id=a><span id=in></span><p id=b><p id=c><p id=d><p id=e>",
+        800.0,
+    );
+    let name = |n: &str| TransitionProperty::Name(Rc::from(n));
+    let a = style(&dom, "a");
+    assert_eq!(a.transition_property.0[..], [name("width"), name("opacity"), name("margin"), TransitionProperty::All]);
+    assert_eq!(a.transition_duration.0[..], [1000.0, 250.0, 500.0, 2000.0]);
+    assert_eq!(a.transition_delay.0[..], [0.0, 2000.0, -1000.0, 0.0]);
+    assert_eq!(
+        a.transition_timing_function.0[..],
+        [Easing::EASE, Easing::CubicBezier(0.42, 0.0, 1.0, 1.0), Easing::CubicBezier(0.1, 0.7, 1.0, 0.1), Easing::Steps(3, StepPosition::Start)]
+    );
+    assert!(a.has_effects());
+    // The transition properties are not inherited.
+    assert!(!style(&dom, "in").has_effects());
+    let b = style(&dom, "b");
+    assert_eq!(b.transition_property.0[..], [name("width"), name("height")]);
+    // A list that is shorter repeats.
+    assert_eq!(*b.transition_duration.get(1), 1000.0);
+    assert_eq!(*b.transition_delay.get(1), 200.0);
+    assert_eq!(*b.transition_timing_function.get(1), Easing::Steps(1, StepPosition::End));
+    // `none` in a list with other items is not valid: the declaration with the prefix stays.
+    let c = style(&dom, "c");
+    assert_eq!(c.transition_property.0[..], [TransitionProperty::All]);
+    assert_eq!(c.transition_duration.0[..], [300.0]);
+    assert_eq!(c.transition_timing_function.0[..], [Easing::Linear]);
+    assert_eq!(style(&dom, "d").transition_property.0[..], [TransitionProperty::None]);
+    // A negative duration is not valid.
+    let e = style(&dom, "e");
+    assert_eq!(e.transition_duration.0[..], [0.0]);
+    assert_eq!(e.transition_property.0[..], [TransitionProperty::All]);
+    assert!(!e.has_effects());
+}
+
+#[test]
+fn animation_properties_and_keyframes_parse() {
+    let dom = styled(
+        "<style>
+        #a { animation: spin 1s linear infinite, 2s ease-out 500ms 2.5 alternate both paused Fade; }
+        #b { animation-name: a, none, \"b c\"; animation-duration: 1s, 2s; animation-iteration-count: infinite, 0; animation-direction: reverse;
+             animation-fill-mode: forwards; animation-play-state: paused; animation-delay: -1s; animation-timing-function: steps(4); }
+        #c { animation: 1s none; }
+        #d { -webkit-animation: 3s reverse backwards ease-in-out normal; }
+        </style><p id=a><p id=b><p id=c><p id=d>",
+        800.0,
+    );
+    let name = |n: &str| Some(Rc::<str>::from(n));
+    let a = style(&dom, "a");
+    assert_eq!(a.animation_name.0[..], [name("spin"), name("Fade")]);
+    assert_eq!(a.animation_duration.0[..], [1000.0, 2000.0]);
+    assert_eq!(a.animation_delay.0[..], [0.0, 500.0]);
+    assert_eq!(a.animation_timing_function.0[..], [Easing::Linear, Easing::CubicBezier(0.0, 0.0, 0.58, 1.0)]);
+    assert_eq!(a.animation_iteration_count.0[..], [f32::INFINITY, 2.5]);
+    assert_eq!(a.animation_direction.0[..], [AnimationDirection::Normal, AnimationDirection::Alternate]);
+    assert_eq!(a.animation_fill_mode.0[..], [AnimationFillMode::None, AnimationFillMode::Both]);
+    assert_eq!(a.animation_play_state.0[..], [AnimationPlayState::Running, AnimationPlayState::Paused]);
+    let b = style(&dom, "b");
+    assert_eq!(b.animation_name.0[..], [name("a"), None, name("b c")]);
+    assert_eq!(*b.animation_duration.get(2), 1000.0);
+    assert_eq!(b.animation_iteration_count.0[..], [f32::INFINITY, 0.0]);
+    assert_eq!(b.animation_direction.0[..], [AnimationDirection::Reverse]);
+    assert_eq!(b.animation_fill_mode.0[..], [AnimationFillMode::Forwards]);
+    assert_eq!(b.animation_delay.0[..], [-1000.0]);
+    assert_eq!(b.animation_timing_function.0[..], [Easing::Steps(4, StepPosition::End)]);
+    let c = style(&dom, "c");
+    assert_eq!(c.animation_name.0[..], [None]);
+    assert!(!c.has_effects());
+    // In the shorthand a word is the name only if no other part can take it: `reverse` is the direction, so the
+    // second keyword of the direction, `normal`, is the name.
+    let d = style(&dom, "d");
+    assert_eq!(d.animation_direction.0[..], [AnimationDirection::Reverse]);
+    assert_eq!(d.animation_fill_mode.0[..], [AnimationFillMode::Backwards]);
+    assert_eq!(d.animation_name.0[..], [name("normal")]);
+
+    let sheet = parse_stylesheet(
+        "@keyframes spin { to { transform: rotate(360deg) } }
+         @-webkit-keyframes \"two words\" { 50%, from { opacity: 0; animation-timing-function: ease-in; color: red !important } 25% { width: 10px } 120% { width: 0 } bad { width: 1px } }
+         @media (min-width: 100px) { @keyframes inner { from { top: 0 } } }
+         @keyframes { from { top: 0 } }
+         p { color: red }",
+        false,
+    );
+    let names: Vec<&str> = sheet.keyframes.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, ["spin", "two words", "inner"]);
+    assert_eq!(sheet.rules.len(), 1);
+    let spin = &sheet.keyframes[0];
+    assert_eq!(spin.frames.len(), 1);
+    assert_eq!(spin.frames[0].offset, 1.0);
+    assert_eq!(spin.frames[0].declarations.len(), 1);
+    // The keyframes are in the order of their offsets. A keyframe with a selector that is not valid is dropped.
+    let two = &sheet.keyframes[1];
+    let offsets: Vec<f32> = two.frames.iter().map(|f| f.offset).collect();
+    assert_eq!(offsets, [0.0, 0.25, 0.5]);
+    assert_eq!(two.frames[0].easing, Some(Easing::CubicBezier(0.42, 0.0, 1.0, 1.0)));
+    // The timing function and the `!important` declaration are not values of the keyframe.
+    assert_eq!(two.frames[0].declarations.len(), 1);
+    assert_eq!(two.frames[1].easing, None);
+    assert_eq!(sheet.keyframes[2].media.len(), 1);
+}
+
+#[test]
+fn media_queries_read_the_reduced_motion_setting() {
+    use gloria::css::sheet::MediaList;
+    let device = |reduced_motion| Device { width: 800.0, height: 600.0, device_pixel_ratio: 1.0, reduced_motion };
+    for (query, plain, reduced) in [
+        ("(prefers-reduced-motion: reduce)", false, true),
+        ("(prefers-reduced-motion: no-preference)", true, false),
+        ("(prefers-reduced-motion)", false, true),
+        ("not all and (prefers-reduced-motion: reduce)", true, false),
+        ("(prefers-reduced-motion: other)", false, false),
+    ] {
+        let list = MediaList::parse_str(query);
+        assert_eq!(list.matches(&device(false)), plain, "{query}");
+        assert_eq!(list.matches(&device(true)), reduced, "{query}");
+    }
 }

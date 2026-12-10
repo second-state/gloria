@@ -8,6 +8,7 @@ use cssparser::{
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
 };
 use selectors::SelectorList;
+use crate::style::Easing;
 use std::rc::Rc;
 
 /// The numbers that media queries read.
@@ -17,6 +18,8 @@ pub struct Device {
     pub width: f32,
     pub height: f32,
     pub device_pixel_ratio: f32,
+    /// True if the user asked for less motion: `(prefers-reduced-motion: reduce)` matches.
+    pub reduced_motion: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +29,8 @@ enum Feature {
     AspectRatio(Cmp, f32),
     Resolution(Cmp, f32),
     Orientation(bool),
+    /// `prefers-reduced-motion`: true for the value `reduce`.
+    ReducedMotion(bool),
     /// A feature with a fixed answer.
     Const(bool),
 }
@@ -122,6 +127,7 @@ impl Feature {
             Feature::AspectRatio(c, v) => c.eval(d.width / d.height.max(1.0), *v),
             Feature::Resolution(c, v) => c.eval(d.device_pixel_ratio, *v),
             Feature::Orientation(portrait) => (d.height >= d.width) == *portrait,
+            Feature::ReducedMotion(reduce) => d.reduced_motion == *reduce,
             Feature::Const(b) => *b,
         }
     }
@@ -217,6 +223,9 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
     }
     let name = parse_ident(input)?;
     if input.is_exhausted() {
+        if name == "prefers-reduced-motion" {
+            return Ok(Feature::ReducedMotion(true));
+        }
         // A feature without a value is true if its value is not zero or `none`.
         return Ok(Feature::Const(
             matches!(
@@ -250,7 +259,8 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
                 ("orientation", "portrait") => Feature::Orientation(true),
                 ("orientation", "landscape") => Feature::Orientation(false),
                 ("prefers-color-scheme", w) => Feature::Const(w == "light"),
-                ("prefers-reduced-motion", w) => Feature::Const(w == "no-preference"),
+                ("prefers-reduced-motion", "reduce") => Feature::ReducedMotion(true),
+                ("prefers-reduced-motion", "no-preference") => Feature::ReducedMotion(false),
                 ("prefers-contrast", w) => Feature::Const(w == "no-preference"),
                 ("hover" | "any-hover", w) => Feature::Const(w == "hover"),
                 ("pointer" | "any-pointer", w) => Feature::Const(w == "fine"),
@@ -313,9 +323,28 @@ pub struct FontFace {
     pub src: String,
 }
 
+/// One keyframe of an `@keyframes` rule.
+pub struct Keyframe {
+    /// The place of the keyframe in one iteration: 0 for `from` and 1 for `to`.
+    pub offset: f32,
+    /// The value of `animation-timing-function` in the keyframe. It applies from this keyframe to the next one.
+    pub easing: Option<Easing>,
+    /// The declarations without `!important` and without the animation properties.
+    pub declarations: Vec<Declaration>,
+}
+
+/// An `@keyframes` rule. The keyframes are in the order of their offsets.
+pub struct Keyframes {
+    pub name: String,
+    pub frames: Vec<Keyframe>,
+    /// The media lists of the `@media` rules around this rule. All of them must match.
+    pub media: Vec<Rc<MediaList>>,
+}
+
 #[derive(Default)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
+    pub keyframes: Vec<Rc<Keyframes>>,
     pub imports: Vec<Import>,
     pub font_faces: Vec<FontFace>,
 }
@@ -447,6 +476,8 @@ enum AtPrelude {
     Media(MediaList),
     Import(String, MediaList),
     FontFace,
+    /// `@keyframes` with the name of the animation.
+    Keyframes(String),
     Supports(bool),
     /// A rule with a block of rules that always applies (`@layer`, `@document`).
     Group,
@@ -554,6 +585,14 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 AtPrelude::Import(url, MediaList::parse(input))
             }
             "font-face" => AtPrelude::FontFace,
+            "keyframes" | "-webkit-keyframes" | "-moz-keyframes" => {
+                let name = match input.next()?.clone() {
+                    Token::Ident(name) | Token::QuotedString(name) => name.to_string(),
+                    _ => return Err(input.new_custom_error(())),
+                };
+                input.expect_exhausted()?;
+                AtPrelude::Keyframes(name)
+            }
             "supports" => AtPrelude::Supports(supports_condition(input)),
             "layer" | "document" | "-moz-document" => {
                 while input.next().is_ok() {}
@@ -606,11 +645,86 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 }
                 self.sheet.font_faces.push(face);
             }
+            AtPrelude::Keyframes(name) => {
+                let mut frames = Vec::new();
+                let mut parser = KeyframeParser { quirk: self.quirk };
+                for list in RuleBodyParser::new(input, &mut parser).flatten() {
+                    frames.extend(list);
+                }
+                // A stable sort: keyframes with the same offset keep the order of the rule.
+                frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+                self.sheet.keyframes.push(Rc::new(Keyframes { name, frames, media: self.media.clone() }));
+            }
             AtPrelude::Supports(false) | AtPrelude::Skip | AtPrelude::Import(..) => {
                 while input.next().is_ok() {}
             }
         }
         Ok(())
+    }
+}
+
+/// The parser of the keyframes in the block of an `@keyframes` rule.
+struct KeyframeParser {
+    quirk: bool,
+}
+
+impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
+    /// The offsets of the selector: `from`, `to`, and percentages.
+    type Prelude = Vec<f32>;
+    type QualifiedRule = Vec<Keyframe>;
+    type Error = ();
+
+    fn parse_prelude<'t>(&mut self, input: &mut Parser<'i, 't>) -> Result<Vec<f32>, ParseError<'i, ()>> {
+        input.parse_comma_separated(|i| match i.next()?.clone() {
+            Token::Ident(word) if word.eq_ignore_ascii_case("from") => Ok(0.0),
+            Token::Ident(word) if word.eq_ignore_ascii_case("to") => Ok(1.0),
+            Token::Percentage { unit_value, .. } if (0.0..=1.0).contains(&unit_value) => Ok(unit_value),
+            _ => Err(i.new_custom_error(())),
+        })
+    }
+
+    fn parse_block<'t>(
+        &mut self,
+        offsets: Vec<f32>,
+        _start: &ParserState,
+        input: &mut Parser<'i, 't>,
+    ) -> Result<Vec<Keyframe>, ParseError<'i, ()>> {
+        use super::properties::{PValue, Prop, Sv};
+        let mut easing = None;
+        let mut declarations = Vec::new();
+        for d in parse_declaration_block(input, self.quirk) {
+            match &d.decl {
+                _ if d.important => {}
+                Decl::Longhand(Prop::AnimationTimingFunction, PValue::Value(Sv::List(list))) => {
+                    if let Some(Sv::Easing(e)) = list.first() {
+                        easing = Some(*e);
+                    }
+                }
+                Decl::Longhand(p, _) if p.name().starts_with("animation-") || p.name().starts_with("transition-") => {}
+                _ => declarations.push(d),
+            }
+        }
+        Ok(offsets.into_iter().map(|offset| Keyframe { offset, easing, declarations: declarations.clone() }).collect())
+    }
+}
+
+impl<'i> AtRuleParser<'i> for KeyframeParser {
+    type Prelude = ();
+    type AtRule = Vec<Keyframe>;
+    type Error = ();
+}
+
+impl<'i> DeclarationParser<'i> for KeyframeParser {
+    type Declaration = Vec<Keyframe>;
+    type Error = ();
+}
+
+impl<'i> RuleBodyItemParser<'i, Vec<Keyframe>, ()> for KeyframeParser {
+    fn parse_declarations(&self) -> bool {
+        false
+    }
+    fn parse_qualified(&self) -> bool {
+        true
     }
 }
 

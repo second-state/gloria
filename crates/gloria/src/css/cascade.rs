@@ -2,8 +2,9 @@
 
 use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::select::{Impl, Matcher};
-use super::sheet::{parse_declaration, parse_style_attribute, Device, Stylesheet};
+use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, Stylesheet};
 use super::values::Ctx;
+use crate::animate::{Animator, KeyframeSource};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
 use selectors::parser::Selector;
@@ -76,8 +77,33 @@ impl Stylist {
 
     /// Computes the style of each element of the document and puts it into the style slot.
     pub fn style_document(&self, dom: &mut Dom) {
+        self.style_document_animated(dom, None);
+    }
+
+    /// The `@keyframes` rules whose media queries match. The last rule with a name wins.
+    fn active_keyframes(&self) -> HashMap<&str, &Keyframes> {
+        let mut out = HashMap::new();
+        for (_, sheet) in &self.sheets {
+            for k in &sheet.keyframes {
+                if k.media.iter().all(|m| m.matches(&self.device)) {
+                    out.insert(k.name.as_str(), &**k);
+                }
+            }
+        }
+        out
+    }
+
+    /// Computes the style of each element, as `style_document` does. For an element with a transition or an
+    /// animation, `animator` gets the style of the cascade and gives the style with the effects: that style goes
+    /// into the style slot, and the children inherit from it.
+    pub(crate) fn style_document_animated(&self, dom: &mut Dom, mut animator: Option<&mut Animator>) {
         let rules = self.active_rules();
+        if let Some(a) = animator.as_deref_mut() {
+            a.begin_pass();
+        }
         let mut cx = Cx {
+            animator,
+            keyframes: self.active_keyframes(),
             rules,
             matcher: Matcher::new(),
             ctx: Ctx {
@@ -100,10 +126,16 @@ impl Stylist {
         };
         let initial = Rc::new(ComputedStyle::initial());
         cx.style_element(dom, root, &initial, None);
+        if let Some(a) = cx.animator {
+            a.end_pass();
+        }
     }
 }
 
 struct Cx<'a> {
+    /// The transitions and the animations of the document, if the caller has them.
+    animator: Option<&'a mut Animator>,
+    keyframes: HashMap<&'a str, &'a Keyframes>,
     rules: Vec<ActiveRule<'a>>,
     matcher: Matcher,
     ctx: Ctx,
@@ -128,6 +160,18 @@ impl Cx<'_> {
             self.ctx.rem = style.font_size;
         }
         fix_display(&mut style, is_root, parent_display);
+        // ==== The hook of the transitions and the animations ====
+        // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
+        if let Some(animator) = self.animator.take() {
+            // An element without a box has no effects: the animator drops them at the end of the pass.
+            if style.display != Display::None && (style.has_effects() || animator.has(node)) {
+                style = animator.restyle(node, style, dom.style(node), parent, &*self);
+            }
+            self.animator = Some(animator);
+            if is_root {
+                self.ctx.rem = style.font_size;
+            }
+        }
         let style = Rc::new(style);
         dom.set_style(node, Some(style.clone()));
 
@@ -264,6 +308,33 @@ impl Cx<'_> {
             style.custom = Rc::new(map);
         }
 
+        self.apply_declarations(&mut style, decls, parent, is_root);
+
+        // Step 5: the values that depend on other properties.
+        let own = style.text_decoration_line;
+        let propagates = !(style.is_floating()
+            || style.is_out_of_flow()
+            || matches!(
+                style.display,
+                Display::InlineBlock | Display::InlineTable | Display::InlineFlex | Display::InlineGrid
+            ));
+        if own.0 != 0 {
+            style.decor_color = style.text_decoration_color.resolve(style.color);
+            style.decor_lines =
+                DecorLines(own.0 | if propagates { parent.decor_lines.0 } else { 0 });
+        } else if !propagates {
+            style.decor_lines = DecorLines(0);
+        }
+        if style.is_out_of_flow() {
+            style.float = Float::None;
+        }
+        style.opacity = style.opacity.clamp(0.0, 1.0);
+        style
+    }
+
+    /// Applies the declarations that are not custom properties to a style, in order. `style` has its custom
+    /// properties. Returns the longhands that the declarations set.
+    fn apply_declarations(&self, style: &mut ComputedStyle, decls: &[Declaration], parent: &ComputedStyle, is_root: bool) -> Vec<Prop> {
         // Step 2: the declarations with `var()` become longhands.
         let mut longhands: Vec<(Prop, PValue)> = Vec::new();
         for d in decls {
@@ -312,7 +383,7 @@ impl Cx<'_> {
                     }
                 }
                 (Prop::FontSize | Prop::FontWeight, v) => {
-                    self.apply(&mut style, *p, v, parent, &ctx)
+                    self.apply(style, *p, v, parent, &ctx)
                 }
                 _ => {}
             }
@@ -325,30 +396,10 @@ impl Cx<'_> {
         }
         for (p, v) in &longhands {
             if !matches!(p, Prop::FontSize | Prop::FontWeight) {
-                self.apply(&mut style, *p, v, parent, &ctx);
+                self.apply(style, *p, v, parent, &ctx);
             }
         }
-
-        // Step 5: the values that depend on other properties.
-        let own = style.text_decoration_line;
-        let propagates = !(style.is_floating()
-            || style.is_out_of_flow()
-            || matches!(
-                style.display,
-                Display::InlineBlock | Display::InlineTable | Display::InlineFlex | Display::InlineGrid
-            ));
-        if own.0 != 0 {
-            style.decor_color = style.text_decoration_color.resolve(style.color);
-            style.decor_lines =
-                DecorLines(own.0 | if propagates { parent.decor_lines.0 } else { 0 });
-        } else if !propagates {
-            style.decor_lines = DecorLines(0);
-        }
-        if style.is_out_of_flow() {
-            style.float = Float::None;
-        }
-        style.opacity = style.opacity.clamp(0.0, 1.0);
-        style
+        longhands.into_iter().map(|(p, _)| p).collect()
     }
 
     fn apply(
@@ -371,6 +422,18 @@ impl Cx<'_> {
                 }
             }
         }
+    }
+}
+
+impl KeyframeSource for Cx<'_> {
+    fn keyframes(&self, name: &str) -> Option<&Keyframes> {
+        self.keyframes.get(name).copied()
+    }
+
+    fn keyframe_style(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> (ComputedStyle, Vec<Prop>) {
+        let mut style = base.clone();
+        let props = self.apply_declarations(&mut style, decls, parent, false);
+        (style, props)
     }
 }
 

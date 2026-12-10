@@ -134,6 +134,71 @@ keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
 keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
+keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
+keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
+keywords!(AnimationPlayState { Running = "running", Paused = "paused" });
+
+/// Where a `steps()` timing function changes its value in each step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepPosition {
+    Start,
+    End,
+    None,
+    Both,
+}
+
+/// A timing function of a transition or of an animation. `crate::animate` evaluates it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Easing {
+    Linear,
+    /// The two control points of the curve: x1, y1, x2, y2.
+    CubicBezier(f32, f32, f32, f32),
+    Steps(u32, StepPosition),
+}
+
+impl Easing {
+    pub const EASE: Easing = Easing::CubicBezier(0.25, 0.1, 0.25, 1.0);
+}
+
+impl FromSv for Easing {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Easing> {
+        match sv {
+            Sv::Easing(e) => Some(*e),
+            _ => None,
+        }
+    }
+}
+
+/// One item of `transition-property`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransitionProperty {
+    All,
+    None,
+    /// The name of a longhand or of a shorthand, in lower case. A name that the engine does not know matches nothing.
+    Name(Rc<str>),
+}
+
+impl FromSv for TransitionProperty {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<TransitionProperty> {
+        match sv {
+            Sv::Kw(s) if s == "all" => Some(TransitionProperty::All),
+            Sv::Kw(s) if s == "none" => Some(TransitionProperty::None),
+            Sv::Kw(s) => Some(TransitionProperty::Name(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
+
+/// One item of `animation-name`: the name of an `@keyframes` rule, or `None` for `none`.
+impl FromSv for Option<Rc<str>> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<Rc<str>>> {
+        match sv {
+            Sv::Kw(s) if s == "none" => Some(None),
+            Sv::Str(s) => Some(Some(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
 
 /// The value of `background-repeat` for one layer: one mode for each axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -910,6 +975,22 @@ pub struct ComputedStyle {
     pub object_fit: ObjectFit,
     pub object_position: [LP; 2],
     pub aspect_ratio: AspectRatio,
+    /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
+    /// The times are in milliseconds.
+    pub transition_property: Layers<TransitionProperty>,
+    pub transition_duration: Layers<f32>,
+    pub transition_delay: Layers<f32>,
+    pub transition_timing_function: Layers<Easing>,
+    /// The lists of the animation properties. A list that is shorter than `animation_name` repeats (`get`).
+    pub animation_name: Layers<Option<Rc<str>>>,
+    pub animation_duration: Layers<f32>,
+    pub animation_delay: Layers<f32>,
+    pub animation_timing_function: Layers<Easing>,
+    /// The number of iterations. `infinite` is `f32::INFINITY`.
+    pub animation_iteration_count: Layers<f32>,
+    pub animation_direction: Layers<AnimationDirection>,
+    pub animation_fill_mode: Layers<AnimationFillMode>,
+    pub animation_play_state: Layers<AnimationPlayState>,
 
     // Inherited properties.
     pub color: Color,
@@ -1050,6 +1131,18 @@ impl ComputedStyle {
             object_fit: ObjectFit::Fill,
             object_position: [LP::percent(0.5); 2],
             aspect_ratio: AspectRatio { auto: true, ratio: None },
+            transition_property: Layers::one(TransitionProperty::All),
+            transition_duration: Layers::one(0.0),
+            transition_delay: Layers::one(0.0),
+            transition_timing_function: Layers::one(Easing::EASE),
+            animation_name: Layers::one(None),
+            animation_duration: Layers::one(0.0),
+            animation_delay: Layers::one(0.0),
+            animation_timing_function: Layers::one(Easing::EASE),
+            animation_iteration_count: Layers::one(1.0),
+            animation_direction: Layers::one(AnimationDirection::Normal),
+            animation_fill_mode: Layers::one(AnimationFillMode::None),
+            animation_play_state: Layers::one(AnimationPlayState::Running),
             color: Color::BLACK,
             font_family: Rc::from(vec!["serif".to_string()]),
             font_size: 16.0,
@@ -1199,6 +1292,14 @@ impl ComputedStyle {
     /// True if `transform`, `translate`, `rotate`, or `scale` changes the box.
     pub fn has_transform(&self) -> bool {
         !self.transform.is_empty() || self.translate != [LP::ZERO; 2] || self.rotate != 0.0 || self.scale != [1.0; 2]
+    }
+
+    /// True if the style asks for a transition or for an animation: a transition with a time, or the name of an
+    /// animation. The cascade gives only such an element to `crate::animate`.
+    pub fn has_effects(&self) -> bool {
+        self.animation_name.0.iter().any(|n| n.is_some())
+            || self.transition_duration.0.iter().any(|d| *d > 0.0)
+            || self.transition_delay.0.iter().any(|d| *d > 0.0)
     }
 
     /// True if the box makes a stacking context.

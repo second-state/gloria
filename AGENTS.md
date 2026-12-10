@@ -111,6 +111,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
+- Transitions and animations of CSS are done (`crates/gloria/src/animate.rs`; `docs/browser-design.md`, section 5,
+  "Transitions and animations"). The cascade gives each element with an effect to `Animator::restyle`, and `Page::pump`
+  calls `Animator::tick` for each frame. The tests are `crates/gloria/tests/animation.rs`.
+  `crates/gloria-ref/pages/spinner.html` is a page with a spinner; `--do "wait 250; shot a.png"` shows a frame of it.
 - `docs/embedding.md` is the embedding guide. It quotes `crates/gloria-ref/examples/minimal_host.rs`, and the test
   `crates/gloria-ref/tests/embedding_doc.rs` compares the two. Change them together.
 

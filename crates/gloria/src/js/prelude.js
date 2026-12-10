@@ -187,7 +187,20 @@
     constructor(type, init) { super(type, init); this.#d = fill(init, errorF); }
     static { props(this, errorF, (o) => o.#d); }
   }
-  const eventClasses = { Event, CustomEvent, UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, SubmitEvent, ErrorEvent };
+  const transitionF = { propertyName: '', elapsedTime: 0, pseudoElement: '' };
+  class TransitionEvent extends Event {
+    #d;
+    constructor(type, init) { super(type, init); this.#d = fill(init, transitionF); }
+    static { props(this, transitionF, (o) => o.#d); }
+  }
+  const animationF = { animationName: '', elapsedTime: 0, pseudoElement: '' };
+  class AnimationEvent extends Event {
+    #d;
+    constructor(type, init) { super(type, init); this.#d = fill(init, animationF); }
+    static { props(this, animationF, (o) => o.#d); }
+  }
+  const eventClasses = { Event, CustomEvent, UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, SubmitEvent, ErrorEvent,
+    TransitionEvent, AnimationEvent };
   for (const name of Object.keys(eventClasses)) {
     if (name !== 'Event') {
       Object.defineProperty(eventClasses[name].prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -253,7 +266,8 @@
 
   const elementHandlers = ['abort', 'beforeinput', 'blur', 'change', 'click', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
-    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'reset', 'resize', 'scroll', 'select', 'submit', 'toggle', 'wheel'];
+    'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'reset', 'resize', 'scroll', 'select', 'submit', 'toggle', 'wheel',
+    'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
   const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
     'pagehide', 'message', 'online', 'offline', 'storage'];
   const handlerAccessor = (target, kind, forward) => Object.defineProperty(target, 'on' + kind, {

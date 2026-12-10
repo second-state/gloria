@@ -48,6 +48,8 @@ The modules of `gloria`:
 
 Each step is a pure function of the step before it and of the host interfaces. A change to the DOM tree marks the
 page dirty. The next `pump` runs steps 3 to 6 again for the full page. Incremental style and layout are not implemented.
+Transitions and animations are the exception: a frame of an effect that changes only paint properties runs only
+step 6 (section 5, "Transitions and animations").
 
 All layout numbers are `f32` CSS pixels. The device pixel ratio is applied only by the host when it draws.
 
@@ -185,7 +187,8 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
 ### Parsing
 
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
-  (recorded, not used), `@supports` (the condition is evaluated with the property parser). Other at-rules are skipped.
+  (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
+  `@-webkit-keyframes`. Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -239,7 +242,9 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `aspect-ratio`, `counter-reset`,
-`counter-increment`, `counter-set`, `quotes`, and the custom properties.
+`counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
+`transition-timing-function`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
+`animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
 
 `content` is `normal`, `none`, or a list of strings, `attr()`, `counter()`, `counters()`, `open-quote`, `close-quote`,
 `no-open-quote`, `no-close-quote`, and `url()` images. `list-style-type` is `none`, a string, or one of the counter styles
@@ -274,7 +279,7 @@ pseudo-element only on an element that can use it, and only if a selector of an 
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `inset`.
+`outline`, `text-decoration`, `inset`, `transition`, `animation`.
 
 Grid: `display: grid` and `inline-grid`, `grid-template-columns`, `grid-template-rows`, `grid-template-areas`,
 `grid-auto-columns`, `grid-auto-rows`, `grid-auto-flow`, `grid-row-start`, `grid-row-end`, `grid-column-start`,
@@ -292,11 +297,86 @@ that the other declarations of a fallback stay: `css::properties::has_effect` ha
 `white-space: break-spaces`, `word-break: keep-all`,
 a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, and the style of a line in
 `text-decoration`. `background-clip: text` does not parse. A property that the engine does not know does not
-parse, so the answer is false (`filter`, `writing-mode`, `transition`, and so on).
+parse, so the answer is false (`filter`, `writing-mode`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
-Later rounds: multi-column, transitions and animations, filters, 3D transforms,
+Later rounds: multi-column, filters, 3D transforms,
 writing modes, `@layer`, `@container`, `::first-line`, `@counter-style`.
+
+### Transitions and animations
+
+`crate::animate` has the `Animator` of the page. It holds each transition and each animation that runs. An effect
+is a transition or an animation.
+
+**The values.** A timing function is `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `cubic-bezier()`,
+`steps()`, `step-start`, or `step-end`. `linear()` with stops does not parse. The properties with values that the
+engine interpolates are in `animate::ANIMATABLE`: `opacity`, the sizes, the offsets, the margins, the paddings, the
+border widths and colors, the radii, `background-color`, `color`, the outline, `font-size`, `line-height`,
+`letter-spacing`, `word-spacing`, `text-indent`, the gaps, the flex factors, `box-shadow`, `text-shadow`,
+`transform`, `transform-origin`, `translate`, `rotate`, `scale`, `object-position`, `border-spacing`, and
+`visibility`. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
+functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
+matrices: each matrix is a rotation, a shear, and a scale, and these parts are interpolated. If a translation of
+such a list has a percentage, the value changes at the middle. `auto`, a content keyword, and a length with the
+limits of `min()` or `max()` have no values between them and another value. `visibility` is `visible` for the full
+time when one end is `visible`.
+
+**Transitions.** The cascade gives the style of an element to `Animator::restyle` if the style has a transition
+with a time or the name of an animation, or if the element has an effect. `restyle` compares each property of
+`ANIMATABLE` with the style before the change. That style is the result of the cascade of the last pass, without
+the effects. A property whose value changed, and that `transition-property` names (also with `all` or with a
+shorthand), starts a transition if the two values have values between them and the duration plus the delay is
+more than zero. A property with a transition that runs starts the new transition from its value of now. If the
+new end is the start of the old transition, the new transition is shorter: it takes the part of the duration that
+the old transition used (CSS Transitions, section 3.1). A property that is not in `ANIMATABLE` has no transition.
+An element that had no box (`display: none`) starts no transition.
+
+**Animations.** `animation-name` makes one animation for each name that has an `@keyframes` rule in a style sheet
+whose media query matches. The last rule with a name wins. An animation stays while the name stays, so a change of
+another property does not start it again. A keyframe is the style of the cascade with the declarations of the
+keyframe; `var()` and `em` are resolved for the element. `!important` declarations and the animation properties in
+a keyframe are dropped, but `animation-timing-function` in a keyframe is the timing function from that keyframe to
+the next one. A property without a keyframe at 0% or at 100% uses the value of the style of the cascade there.
+A property that is not in `ANIMATABLE` takes the value of the nearer keyframe (it changes at the middle);
+`display`, `position`, and `float` in a keyframe are dropped. The delay (also negative), the iteration count (also
+a fraction and `infinite`), the direction, the fill mode, and the play state are those of CSS Animations Level 1.
+An animation wins over a transition of the same property.
+
+**The style slot.** The style slot of an element holds the style with the effects, and the children inherit from
+it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the
+style of the cascade (the base style) of each element that has an effect.
+
+**Time.** The time of the effects is the time of the Clock at the last `Animator::tick`. `Page::pump` calls `tick`
+one time, after the timers and before the animation frame callbacks. `tick` makes the events, removes the
+transitions that ended, and writes the style with the effects into the slot of each element with an effect. It
+returns the `Damage`, which says which stages must run again:
+
+| Damage | Properties whose value changed | What runs |
+|---|---|---|
+| `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow` | The display list. The fragments of the element get the new style (`animate::patch_fragments`): layout does not run |
+| `Layout` | The other properties that are not inherited | Layout and the display list |
+| `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on) and `text-decoration-color` | The cascade, layout, and the display list |
+
+While an effect runs, `Pump::next_timer` is not later than the time of `tick` plus 16 ms. While all effects are in
+their delay, it is the end of the first delay. A paused animation and an animation that ended ask for nothing, so
+a page without a running effect does not wake the host.
+
+**Events.** `transitionrun`, `transitionstart`, `transitionend`, `transitioncancel` (`TransitionEvent` with
+`propertyName` and `elapsedTime`), `animationstart`, `animationiteration`, `animationend`, and `animationcancel`
+(`AnimationEvent` with `animationName` and `elapsedTime`). They bubble. `elapsedTime` is in seconds. The page
+dispatches them in `pump`: after `tick`, and after the update of the style that started an effect. A `cancel` event
+is not sent for an element that lost its box or left the document.
+
+**Reduced motion.** `Page::set_reduced_motion(true)` makes `(prefers-reduced-motion: reduce)` match, in style
+sheets and in `matchMedia`. The page still runs each effect: a style sheet turns them off with the media query.
+
+Not implemented: effects on pseudo-elements; `linear()`; `transition-behavior`; `@starting-style`;
+`animation-composition` and `animation-timeline`; the Web Animations API (`element.animate`, `getAnimations`);
+interpolation of gradients, `clip-path`, `background-position`, `background-size`, `z-index`, and `font-weight`
+(they change at the middle of an animation and have no transition). A length in `em` in a keyframe uses the font
+size of the style of the cascade, also when the keyframe sets the font size. A change of an inherited property by
+an effect starts a transition of that property on a descendant that has a transition for it, as the specification
+says.
 
 ## 6. The layout model
 
@@ -465,7 +545,9 @@ Editing (the caret, selection, the input method), the list of a `select`, and fo
 ## 7. The display list
 
 The display list is a `Vec<DisplayItem>` in paint order. All coordinates are CSS pixels in the coordinate space of the page,
-after scroll offsets. The items:
+after scroll offsets. A frame of a transition or an animation that changes only paint properties builds the display list
+again from the same fragment tree: the fragments of the element get the new style, and layout does not run (section 5,
+"Transitions and animations"). The items:
 
 ```rust
 pub enum DisplayItem {
@@ -641,7 +723,9 @@ pub trait Clock {
 ```
 
 The page owns the timer queue. `Page::pump` runs the timers that are due and returns the time of the next timer. The host sleeps until
-that time or until an input or network event comes. The timers of scripts, the animation frames, the caret, and a refresh make timers.
+that time or until an input or network event comes. The timers of scripts, the animation frames, the caret, a refresh, and the
+transitions and animations of CSS make timers. While a transition or an animation runs, the time is 16 ms after the time of the
+current `pump` (section 5, "Transitions and animations").
 The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the host sets it in the engine setup (section 9).
 
 ### What the interaction adds to the host interfaces
@@ -681,6 +765,7 @@ impl Page {
     pub fn scroll_to(&mut self, x: f32, y: f32);
     pub fn scroll_by(&mut self, dx: f32, dy: f32);
     pub fn set_scrollbars(&mut self, on: bool);                  // the scroll bars in the display list; on at the start
+    pub fn set_reduced_motion(&mut self, reduce: bool);          // the answer of `(prefers-reduced-motion: reduce)`
     pub fn content_size(&self) -> Size;
     pub fn title(&self) -> &str;
     pub fn url(&self) -> &str;
@@ -712,6 +797,9 @@ pub enum InputEvent {
 - `handle_event` dispatches the DOM events of the input, and then it does the default action of the event if no listener
   canceled it (see "Scripts" and "Interaction and navigation").
 - The dirty region is the full viewport after each change in this round.
+- The order in `pump`: the network events, the timers of scripts, the transitions and animations of CSS (they get the
+  time of the Clock, and their events are dispatched), the animation frame callbacks, then style, layout, and the
+  display list.
 
 ### Interaction and navigation
 
@@ -903,6 +991,8 @@ Implemented:
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
   borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
+- Transitions and animations of CSS (section 5, "Transitions and animations"; the tests are `crates/gloria/tests/animation.rs`
+  and the page `gloria-ref/pages/spinner.html`).
 - The page: loading, `pump`, the viewport scroll offset, scroll containers with scroll bars, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
@@ -914,7 +1004,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
 - Tab characters in `white-space: pre` are spaces.
-- `subgrid`, multi-column, transitions, animations.
+- `subgrid`, multi-column.
+- The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
 - `filter`, `backdrop-filter`, `mix-blend-mode`, `mask` and its longhands. They do not parse.
 - `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
   The radii of `inset(... round ...)` have no second list after a `/`.
@@ -944,6 +1035,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
 - Selector matching tests each rule against each element. There is no rule hash and no style sharing.
 - A change of state or of the viewport computes the style and the layout of the full document again. The dirty region is the full viewport.
+  A frame of a transition or an animation computes only what its `Damage` needs.
 
 ### Scripts and the DOM bindings
 
@@ -1035,7 +1127,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout) | `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `ShadowRoot`, `attachShadow`, `customElements`, `element.animate` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `MessageChannel`, `navigator.serviceWorker` |

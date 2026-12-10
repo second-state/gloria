@@ -415,6 +415,10 @@ pub(crate) struct Core {
     seen_version: Option<u64>,
     seen_tree: Option<u64>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
+    /// The transitions and the animations of the document (see `crate::animate`).
+    pub(crate) animator: crate::animate::Animator,
+    /// True if the user asked for less motion (`Page::set_reduced_motion`).
+    pub(crate) reduced_motion: bool,
     /// True if the display list has the scroll bars.
     pub(crate) scrollbars: bool,
     // Scripts.
@@ -715,6 +719,22 @@ impl Core {
         }
     }
 
+    /// The numbers that media queries read.
+    pub(crate) fn device(&self) -> Device {
+        Device {
+            width: self.viewport.width,
+            height: self.viewport.height,
+            device_pixel_ratio: self.viewport.device_pixel_ratio,
+            reduced_motion: self.reduced_motion,
+        }
+    }
+
+    /// True if the styles in the style slots come from the current document: the next `update_layout` does not
+    /// run the cascade.
+    pub(crate) fn style_is_current(&self, dom: &Dom) -> bool {
+        !self.style_dirty && self.seen_version == Some(dom.version())
+    }
+
     /// Makes the style and the layout current. A native function calls it before it reads a value of the layout.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
         if self.seen_version != Some(dom.version()) {
@@ -725,7 +745,7 @@ impl Core {
         }
         if self.style_dirty {
             self.style_dirty = false;
-            let device = Device { width: self.viewport.width, height: self.viewport.height, device_pixel_ratio: self.viewport.device_pixel_ratio };
+            let device = self.device();
             let mut stylist = Stylist::new(device);
             stylist.add(Origin::UserAgent, self.ua_sheet.clone());
             if self.quirks {
@@ -738,7 +758,9 @@ impl Core {
             for sheet in sheets {
                 stylist.add(Origin::Author, sheet);
             }
-            stylist.style_document(dom);
+            // The cascade gives each element with a transition or an animation to the animator.
+            self.animator.sync(self.hosts.clock.now());
+            stylist.style_document_animated(dom, Some(&mut self.animator));
             // The background images of the computed styles.
             let mut wanted = Vec::new();
             for n in dom.descendants(dom.document()) {
@@ -981,6 +1003,8 @@ impl Page {
             seen_version: None,
             seen_tree: None,
             control_items: HashMap::new(),
+            animator: Default::default(),
+            reduced_motion: false,
             scrollbars: true,
             log: Vec::new(),
             timers: Vec::new(),
@@ -1089,6 +1113,7 @@ impl Page {
             }
         }
         held.extend(self.c.dynamic_scripts.iter().copied());
+        held.extend(self.c.animator.nodes());
         held
     }
 
@@ -1212,6 +1237,7 @@ impl Page {
             }
         }
         self.c.dynamic_scripts.retain(|n| !gone(n));
+        self.c.animator.forget(&gone);
         if focus.is_some() || hover.is_some() || active.is_some() {
             // The focus fixup of the HTML Standard: the document has no focused element. No event fires.
             for (n, state) in [(focus, ElementState::FOCUS), (focus, ElementState::FOCUS_VISIBLE), (hover, ElementState::HOVER), (active, ElementState::ACTIVE)] {
@@ -1371,6 +1397,7 @@ impl Page {
         core.seen_version = None;
         core.seen_tree = None;
         core.control_items.clear();
+        core.animator = Default::default();
         core.timers.clear();
         core.frame_requested = false;
         core.written.clear();
@@ -1659,6 +1686,9 @@ impl Page {
         self.resource_events();
         self.advance();
         self.run_timers();
+        // The transitions and the animations get the time of the Clock, and their events are dispatched.
+        crate::animate::sample(&mut self.c, &mut self.dom);
+        self.dispatch_effect_events();
         // The animation frame callbacks run before style and layout.
         if std::mem::take(&mut self.c.frame_requested) {
             self.task(|vm| {
@@ -1677,6 +1707,8 @@ impl Page {
         self.resource_events();
         self.advance();
         self.nav_after_update();
+        // The events of the transitions and the animations that the update started.
+        self.dispatch_effect_events();
         needs_paint |= self.update();
         // The observers of the layout. A callback can change the document: then the stages run again.
         for _ in 0..4 {
@@ -1694,7 +1726,9 @@ impl Page {
         }
         let text_input_changed = self.update_text_input();
         let script_timer = if self.c.frame_requested { Some(self.c.clock_now()) } else { self.c.timers.iter().map(|t| t.due).reduce(f64::min) };
-        let next_timer = [self.input_next_timer(), self.nav_next_timer(), script_timer].into_iter().flatten().reduce(f64::min);
+        // While a transition or an animation runs, the page asks for the next frame.
+        let effect_timer = self.c.animator.next_wake();
+        let next_timer = [self.input_next_timer(), self.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -1797,6 +1831,16 @@ impl Page {
     /// Gives the page the items of `localStorage` that the host saved. Call it before the first navigation.
     pub fn set_storage(&mut self, storage: crate::storage::WebStorage) {
         self.c.storage = storage;
+    }
+
+    /// Tells the page if the user asked for less motion. The value is the answer of the media query
+    /// `(prefers-reduced-motion: reduce)`. The page still runs transitions and animations: a style sheet turns
+    /// them off with the media query.
+    pub fn set_reduced_motion(&mut self, reduce: bool) {
+        if self.c.reduced_motion != reduce {
+            self.c.reduced_motion = reduce;
+            self.c.style_dirty = true;
+        }
     }
 
     /// Tells the page if the device has a network. A change dispatches `online` or `offline` at the window.

@@ -226,3 +226,44 @@ fn paint_page() {
     assert_eq!(pixel(&scrolled, x + 75, y + 25 - 300), stripe(y + 25 - 300));
     assert_eq!(id_at(&page, x as f32 + 5.0, y as f32 - 295.0).as_deref(), Some("fixed"));
 }
+
+#[test]
+fn spinner_page_moves_with_the_clock() {
+    use gloria_ref::{run_script, settle, ManualClock};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("spinner.html");
+    let text = SharedText::new(CosmicText::new());
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
+    page.navigate(&format!("file://{}", path.to_str().expect("a path in UTF-8")));
+    settle(&mut page);
+    let (accent, ring) = ((0x24, 0x63, 0xeb), (0xdb, 0xe4, 0xff));
+    // The ring has its center at 240,146. The segment with the accent color starts at the top.
+    let start = render_page(&page, &text);
+    assert_eq!(pixel(&start, 240, 118), accent);
+    assert_eq!(pixel(&start, 240, 174), ring);
+    // The bar has no width at the start.
+    assert_eq!(pixel(&start, 100, 290), (0xe4, 0xe7, 0xec));
+    // The page asks for the next frame while the animations run.
+    assert_eq!(page.pump().next_timer, Some(16.0));
+    // After half of a turn the segment is at the bottom.
+    run_script(&mut page, &text, &clock, "wait 500").expect("the steps");
+    let half = render_page(&page, &text);
+    assert_eq!(pixel(&half, 240, 118), ring);
+    assert_eq!(pixel(&half, 240, 174), accent);
+    // After 2 seconds the bar has half of its width.
+    run_script(&mut page, &text, &clock, "wait 1500").expect("the steps");
+    let later = render_page(&page, &text);
+    assert_eq!(pixel(&later, 240, 118), accent);
+    assert_eq!(pixel(&later, 100, 290), accent);
+    assert_eq!(pixel(&later, 300, 290), (0xe4, 0xe7, 0xec));
+    // The pointer on the button starts the transition of its color.
+    let before = pixel(&later, 240, 350);
+    run_script(&mut page, &text, &clock, "move 240,336; wait 150").expect("the steps");
+    let middle = pixel(&render_page(&page, &text), 240, 350);
+    run_script(&mut page, &text, &clock, "wait 150").expect("the steps");
+    let end = pixel(&render_page(&page, &text), 240, 350);
+    assert_eq!(before, accent);
+    assert_eq!(end, (0xb4, 0x23, 0x18));
+    assert!(middle != before && middle != end, "{middle:?}");
+}

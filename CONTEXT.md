@@ -22,3 +22,4 @@ Use one name for one concept. Read this page before you write documents or code.
 | test runner | `crates/test262`. It runs Test262 and makes a report. | |
 | report | The result file that the test runner saves. | |
 | not implemented | A feature for which the engine returns `Unsupported`. The test runner counts it as a failure. | |
+| effect | A transition or an animation of CSS that an element has. The `Animator` of a page holds the effects. | tween |

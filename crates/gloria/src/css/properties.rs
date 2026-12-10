@@ -34,8 +34,26 @@ pub enum Sv {
     Ratio(bool, Option<f32>),
     /// `background-repeat` of one layer: the modes of the two axes.
     Repeat(RepeatMode, RepeatMode),
-    /// The values of a background property for the layers.
+    /// The values of a background property for the layers, or the items of a transition or animation property.
     List(Vec<Sv>),
+    Easing(Easing),
+}
+
+/// The syntax of one item of a transition or animation property. The value of the property is a list with commas.
+#[derive(Clone, Copy)]
+pub enum ItemSyn {
+    /// A time. The value is `Sv::Num` in milliseconds.
+    Time,
+    /// A time that is not negative.
+    TimeNN,
+    Easing,
+    /// `all`, `none`, or the name of a property.
+    TransitionProperty,
+    /// `none`, or the name of an `@keyframes` rule.
+    AnimationName,
+    /// A number that is not negative, or `infinite`.
+    Count,
+    Kw(fn(&str) -> bool),
 }
 
 /// The syntax of the value of one layer of a background property.
@@ -125,6 +143,8 @@ pub enum Syn {
     Counters(i32),
     Quotes,
     Ratio,
+    /// A list with commas of items of a transition or animation property.
+    Items(ItemSyn),
 }
 
 macro_rules! kw {
@@ -270,6 +290,18 @@ properties! {
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ObjectPosition, "object-position", object_position, false, Syn::Position2;
     AspectRatio, "aspect-ratio", aspect_ratio, false, Syn::Ratio;
+    TransitionProperty, "transition-property", transition_property, false, Syn::Items(ItemSyn::TransitionProperty);
+    TransitionDuration, "transition-duration", transition_duration, false, Syn::Items(ItemSyn::TimeNN);
+    TransitionDelay, "transition-delay", transition_delay, false, Syn::Items(ItemSyn::Time);
+    TransitionTimingFunction, "transition-timing-function", transition_timing_function, false, Syn::Items(ItemSyn::Easing);
+    AnimationName, "animation-name", animation_name, false, Syn::Items(ItemSyn::AnimationName);
+    AnimationDuration, "animation-duration", animation_duration, false, Syn::Items(ItemSyn::TimeNN);
+    AnimationDelay, "animation-delay", animation_delay, false, Syn::Items(ItemSyn::Time);
+    AnimationTimingFunction, "animation-timing-function", animation_timing_function, false, Syn::Items(ItemSyn::Easing);
+    AnimationIterationCount, "animation-iteration-count", animation_iteration_count, false, Syn::Items(ItemSyn::Count);
+    AnimationDirection, "animation-direction", animation_direction, false, Syn::Items(ItemSyn::Kw(|s| AnimationDirection::from_kw(s).is_some()));
+    AnimationFillMode, "animation-fill-mode", animation_fill_mode, false, Syn::Items(ItemSyn::Kw(|s| AnimationFillMode::from_kw(s).is_some()));
+    AnimationPlayState, "animation-play-state", animation_play_state, false, Syn::Items(ItemSyn::Kw(|s| AnimationPlayState::from_kw(s).is_some()));
     Color, "color", color, true, Syn::Color;
     FontFamily, "font-family", font_family, true, Syn::Families;
     FontSize, "font-size", font_size, true, Syn::FontSize;
@@ -340,6 +372,23 @@ const GRID: [Prop; 6] = [
     P::GridAutoFlow,
 ];
 
+const TRANSITION: [Prop; 4] = [
+    P::TransitionProperty,
+    P::TransitionDuration,
+    P::TransitionTimingFunction,
+    P::TransitionDelay,
+];
+const ANIMATION: [Prop; 8] = [
+    P::AnimationDuration,
+    P::AnimationTimingFunction,
+    P::AnimationDelay,
+    P::AnimationIterationCount,
+    P::AnimationDirection,
+    P::AnimationFillMode,
+    P::AnimationPlayState,
+    P::AnimationName,
+];
+
 /// The longhands of a shorthand, or `None` if the name is not a shorthand.
 pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
     let side = |i: usize| vec![BORDER_WIDTH[i], BORDER_STYLE[i], BORDER_COLOR[i]];
@@ -404,6 +453,8 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
+        "transition" => TRANSITION.to_vec(),
+        "animation" => ANIMATION.to_vec(),
         _ => return None,
     })
 }
@@ -601,6 +652,17 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             let mut list = vec![parse_layer(layer, input)?];
             while input.try_parse(|i| i.expect_comma()).is_ok() {
                 list.push(parse_layer(layer, input)?);
+            }
+            Ok(Sv::List(list))
+        }
+        Syn::Items(item) => {
+            let mut list = vec![parse_item(item, input)?];
+            while input.try_parse(|i| i.expect_comma()).is_ok() {
+                list.push(parse_item(item, input)?);
+            }
+            // `none` is a value of `transition-property` only when it is the one item.
+            if matches!(item, ItemSyn::TransitionProperty) && list.len() > 1 && list.contains(&kwv("none")) {
+                return Err(());
             }
             Ok(Sv::List(list))
         }
@@ -1484,6 +1546,225 @@ fn four_sides(input: &mut Parser, syn: Syn, quirk: bool) -> PR<[Sv; 4]> {
     Ok([a, b, c, d])
 }
 
+/// Parses a time. The result is in milliseconds.
+fn parse_time(input: &mut Parser) -> PR<f32> {
+    match input.next().map_err(|_| ())?.clone() {
+        Token::Dimension { value, ref unit, .. } => match unit.to_ascii_lowercase().as_str() {
+            "s" => Ok(value * 1000.0),
+            "ms" => Ok(value),
+            _ => Err(()),
+        },
+        _ => Err(()),
+    }
+}
+
+/// Parses a timing function: a keyword, `cubic-bezier()`, or `steps()`. `linear()` with stops is not implemented.
+pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
+    if let Ok(word) = input.try_parse(parse_ident) {
+        return Ok(match word.as_str() {
+            "linear" => Easing::Linear,
+            "ease" => Easing::EASE,
+            "ease-in" => Easing::CubicBezier(0.42, 0.0, 1.0, 1.0),
+            "ease-out" => Easing::CubicBezier(0.0, 0.0, 0.58, 1.0),
+            "ease-in-out" => Easing::CubicBezier(0.42, 0.0, 0.58, 1.0),
+            "step-start" => Easing::Steps(1, StepPosition::Start),
+            "step-end" => Easing::Steps(1, StepPosition::End),
+            _ => return Err(()),
+        });
+    }
+    let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
+    let function = |i: &mut Parser| -> PR<Easing> {
+        match name.as_str() {
+            "cubic-bezier" => {
+                let mut p = [0.0; 4];
+                for (k, v) in p.iter_mut().enumerate() {
+                    if k > 0 {
+                        i.expect_comma().map_err(|_| ())?;
+                    }
+                    *v = parse_number(i)?;
+                }
+                if !(0.0..=1.0).contains(&p[0]) || !(0.0..=1.0).contains(&p[2]) {
+                    return Err(());
+                }
+                Ok(Easing::CubicBezier(p[0], p[1], p[2], p[3]))
+            }
+            "steps" => {
+                let count = i.expect_integer().map_err(|_| ())?;
+                let position = if i.try_parse(|i| i.expect_comma()).is_ok() {
+                    match parse_ident(i)?.as_str() {
+                        "jump-start" | "start" => StepPosition::Start,
+                        "jump-end" | "end" => StepPosition::End,
+                        "jump-none" => StepPosition::None,
+                        "jump-both" => StepPosition::Both,
+                        _ => return Err(()),
+                    }
+                } else {
+                    StepPosition::End
+                };
+                if count < 1 || (count < 2 && position == StepPosition::None) {
+                    return Err(());
+                }
+                Ok(Easing::Steps(count as u32, position))
+            }
+            _ => Err(()),
+        }
+    };
+    input.parse_nested_block(|i| function(i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
+}
+
+fn is_wide_keyword(s: &str) -> bool {
+    ["inherit", "initial", "unset", "revert", "revert-layer", "default"].iter().any(|w| s.eq_ignore_ascii_case(w))
+}
+
+/// Parses one item of a transition or animation property.
+fn parse_item(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
+    let non_negative = |n: f32| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) };
+    match item {
+        ItemSyn::Time => parse_time(input).map(Sv::Num),
+        ItemSyn::TimeNN => parse_time(input).and_then(non_negative),
+        ItemSyn::Easing => parse_easing(input).map(Sv::Easing),
+        ItemSyn::TransitionProperty => {
+            let name = parse_ident(input)?;
+            if is_wide_keyword(&name) {
+                return Err(());
+            }
+            Ok(kwv(canonical_name(&name)))
+        }
+        ItemSyn::AnimationName => {
+            if let Ok(name) = input.try_parse(|i| i.expect_string().map(|s| s.to_string()).map_err(|_| ())) {
+                return Ok(Sv::Str(name));
+            }
+            // The name of an animation keeps its case.
+            let name = input.expect_ident().map_err(|_| ())?.to_string();
+            if name.eq_ignore_ascii_case("none") {
+                Ok(kwv("none"))
+            } else if is_wide_keyword(&name) {
+                Err(())
+            } else {
+                Ok(Sv::Str(name))
+            }
+        }
+        ItemSyn::Count => ident_in(input, |s| s == "infinite")
+            .map(|_| Sv::Num(f32::INFINITY))
+            .or_else(|_| parse_number(input).and_then(non_negative)),
+        ItemSyn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
+    }
+}
+
+/// Parses the value of `transition`: a list with commas. Each item has a property, a duration, a timing function,
+/// and a delay, in any order. The first time is the duration.
+fn parse_transition(input: &mut Parser, out: &mut Out) -> PR<()> {
+    let mut lists: [Vec<Sv>; 4] = Default::default();
+    loop {
+        let mut item: [Option<Sv>; 4] = Default::default();
+        let mut found = false;
+        loop {
+            if item[2].is_none() {
+                if let Ok(e) = input.try_parse(parse_easing) {
+                    item[2] = Some(Sv::Easing(e));
+                    found = true;
+                    continue;
+                }
+            }
+            if item[3].is_none() {
+                if let Ok(t) = input.try_parse(parse_time) {
+                    let at = if item[1].is_none() { 1 } else { 3 };
+                    if at == 1 && t < 0.0 {
+                        return Err(());
+                    }
+                    item[at] = Some(Sv::Num(t));
+                    found = true;
+                    continue;
+                }
+            }
+            if item[0].is_none() {
+                if let Ok(p) = input.try_parse(|i| parse_item(ItemSyn::TransitionProperty, i)) {
+                    item[0] = Some(p);
+                    found = true;
+                    continue;
+                }
+            }
+            break;
+        }
+        if !found {
+            return Err(());
+        }
+        let defaults = [kwv("all"), Sv::Num(0.0), Sv::Easing(Easing::EASE), Sv::Num(0.0)];
+        for ((list, value), default) in lists.iter_mut().zip(item).zip(defaults) {
+            list.push(value.unwrap_or(default));
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
+    if lists[0].len() > 1 && lists[0].contains(&kwv("none")) {
+        return Err(());
+    }
+    out.extend(TRANSITION.into_iter().zip(lists.map(Sv::List)));
+    Ok(())
+}
+
+/// Parses the value of `animation`: a list with commas. Each item has the parts of the eight longhands in any
+/// order. The first time is the duration. A word that is a keyword of another part is not the name.
+fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
+    const DURATION: usize = 0;
+    const DELAY: usize = 2;
+    const NAME: usize = 7;
+    let mut lists: [Vec<Sv>; 8] = Default::default();
+    loop {
+        let mut item: [Option<Sv>; 8] = Default::default();
+        let mut found = false;
+        'parts: loop {
+            if item[DELAY].is_none() {
+                if let Ok(t) = input.try_parse(parse_time) {
+                    let at = if item[DURATION].is_none() { DURATION } else { DELAY };
+                    if at == DURATION && t < 0.0 {
+                        return Err(());
+                    }
+                    item[at] = Some(Sv::Num(t));
+                    found = true;
+                    continue;
+                }
+            }
+            for (at, prop) in ANIMATION.iter().enumerate() {
+                if at == DURATION || at == DELAY || item[at].is_some() {
+                    continue;
+                }
+                let Syn::Items(syn) = prop.syntax() else { continue };
+                if let Ok(v) = input.try_parse(|i| parse_item(syn, i)) {
+                    // `none` is the value of the fill mode, which comes first. The name stays `none`.
+                    item[at] = Some(v);
+                    found = true;
+                    continue 'parts;
+                }
+            }
+            break;
+        }
+        if !found {
+            return Err(());
+        }
+        let defaults = [
+            Sv::Num(0.0),
+            Sv::Easing(Easing::EASE),
+            Sv::Num(0.0),
+            Sv::Num(1.0),
+            kwv("normal"),
+            kwv("none"),
+            kwv("running"),
+            kwv("none"),
+        ];
+        debug_assert_eq!(ANIMATION[NAME], P::AnimationName);
+        for ((list, value), default) in lists.iter_mut().zip(item).zip(defaults) {
+            list.push(value.unwrap_or(default));
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
+    out.extend(ANIMATION.into_iter().zip(lists.map(Sv::List)));
+    Ok(())
+}
+
 type Out = Vec<(Prop, Sv)>;
 
 fn kwv(s: &str) -> Sv {
@@ -1524,6 +1805,8 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let props = shorthand(name).ok_or(())?;
             two(input, props[0], props[1], out)
         }
+        "transition" => parse_transition(input, out),
+        "animation" => parse_animation(input, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
         "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
         "place-self" => two(input, P::AlignSelf, P::JustifySelf, out),

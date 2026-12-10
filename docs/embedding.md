@@ -81,8 +81,8 @@ impl Page {
 ### The pump loop
 
 `Page::pump` does all work of the page that waits: it reads the network events (`Network::poll`, until `None`),
-continues the parse, runs the scripts, the timers that are due, and the animation frame callbacks, and then it
-makes the style, the layout, and the display list current. It does not block.
+continues the parse, runs the scripts, the timers that are due, the transitions and animations of CSS, and the
+animation frame callbacks, and then it makes the style, the layout, and the display list current. It does not block.
 
 ```rust
 pub struct Pump {
@@ -103,8 +103,12 @@ Call `pump`:
 Between two calls the host sleeps. The time to sleep is `next_timer - clock.now()`, or without limit if
 `next_timer` is `None`. An input event and a network event end the sleep.
 
-- `next_timer` is the earliest of: a timer of a script, the caret of a text control (each 530 ms), and a `Refresh`. A page that asked for an animation frame gives the current
+- `next_timer` is the earliest of: a timer of a script, the caret of a text control (each 530 ms), a `Refresh`, and the next
+  frame of a transition or an animation of CSS. A page that asked for an animation frame gives the current
   time: call `pump` at the next frame of the display, not in a busy loop.
+- While a transition or an animation of CSS runs, `next_timer` is 16 ms after the time of the `pump`. Each such `pump`
+  gives a new display list (`needs_paint` is true). When the last one ends, the page asks for no more frames. A host
+  with a display that has its own frame signal can call `pump` at that signal while `next_timer` is that near.
 - `loading` says only that a request is open. It does not say that `poll` has an event now.
 - `pump` with nothing to do is cheap, but it is not free: do not call it in a busy loop.
 
@@ -363,6 +367,10 @@ A synchronous `XMLHttpRequest` and the file of a module script (`<script type=mo
 For this, `poll` must make progress without a return to the loop of the host (a host that fills a channel from an
 I/O thread does). The loop ends after `NavSettings::sync_request_limit_ms` (default 10000) or after the `timeout`
 of the request; the script then gets an exception. The page keeps the events of other requests for the next `pump`.
+
+`Page::set_reduced_motion(bool)` tells the page that the user of the device asked for less motion. Then the media
+query `(prefers-reduced-motion: reduce)` matches, and the style sheet of a page can turn its animations off. The
+page does not stop animations itself.
 
 `Page::set_online(bool)` sets `navigator.onLine` and sends the `online` or `offline` event to the scripts. The
 page does not stop requests while the value is false.

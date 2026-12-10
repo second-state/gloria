@@ -2,7 +2,7 @@
 //! and the scripts that a script puts into the document. The prelude makes the interfaces from these functions.
 
 use super::{arg, core, node_arg, nv, string, this_el, with_core, R};
-use crate::css::sheet::{Device, MediaList};
+use crate::css::sheet::MediaList;
 use crate::dom::{DomTree, NodeId};
 use crate::geom::Point;
 use crate::net::url::Url;
@@ -235,7 +235,7 @@ fn hit_test(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 fn match_media(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let query = string(vm, arg(args, 0))?;
     let Some(c) = core(vm) else { return Ok(Value::FALSE) };
-    let device = Device { width: c.viewport.width, height: c.viewport.height, device_pixel_ratio: c.viewport.device_pixel_ratio };
+    let device = c.device();
     Ok(Value::bool(MediaList::parse_str(&query).matches(&device)))
 }
 
