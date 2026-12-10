@@ -40,6 +40,13 @@ Gloria uses only these third-party crates:
 
 - The JIT is a baseline JIT. It uses Cranelift.
 - The JIT is the last step. The interpreter comes first.
+- The JIT has a switch. The default is off. The interpreter must be complete and correct without the JIT.
+  - A Cargo feature removes the JIT and Cranelift from the build. A device that does not use the JIT does not pay for the code size.
+  - A run-time option of the engine turns the JIT on when the feature is in the build.
+  - The Test262 runner runs the suite two times: with the JIT off and with the JIT on. The two results must be the same.
+- Reason: the first use is a short page with little JavaScript. A baseline JIT helps only code that runs many times.
+  It costs code size, memory for machine code, and compile time. Some devices do not permit memory that is writable and executable.
+  Measure on the device before the default changes.
 - The layout of the data in the interpreter must be correct for the JIT: values, shapes, inline caches, registers.
 
 ## 5. One GC
