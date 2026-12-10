@@ -1217,6 +1217,30 @@ impl ComputedStyle {
         }
     }
 
+    /// True if a box with the style `new` has the same layout as a box with this style: the two styles are equal,
+    /// or they are different only in properties that paint reads and layout does not read. A property that is not
+    /// in the list of this function counts as a property that layout reads.
+    pub(crate) fn same_layout(&self, new: &ComputedStyle) -> bool {
+        let mut s = self.clone();
+        macro_rules! copy {
+            ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };
+        }
+        copy!(
+            color visibility cursor pointer_events opacity z_index
+            border_top_color border_right_color border_bottom_color border_left_color
+            border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
+            background_color background_image background_position background_size background_repeat background_origin
+            background_clip background_attachment
+            text_decoration_line text_decoration_color decor_lines decor_color
+            outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
+            transform transform_origin translate rotate scale object_position
+            transition_property transition_duration transition_delay transition_timing_function
+            animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
+            animation_direction animation_fill_mode animation_play_state
+        );
+        s == *new
+    }
+
     /// The style of an anonymous box that has `parent` as its parent.
     pub fn anonymous(parent: &ComputedStyle, display: Display) -> ComputedStyle {
         let mut s = ComputedStyle::inherit(parent);

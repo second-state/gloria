@@ -17,7 +17,7 @@ use crate::css::sheet::Keyframes;
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::Color;
-use crate::layout::fragment::{FragKind, Fragment};
+use crate::layout::tree::Patch;
 use crate::page::{Core, DomEvent, EventField, Page};
 use crate::style::*;
 use std::collections::HashMap;
@@ -444,7 +444,7 @@ pub(crate) enum Damage {
     Paint,
     /// Layout and the display list.
     Layout,
-    /// The cascade and layout: an inherited property changed, so the descendants need new styles.
+    /// An inherited property changed, so the descendants need new styles.
     Inherit,
 }
 
@@ -462,9 +462,6 @@ fn damage_of(p: Prop) -> Damage {
         _ => Damage::Layout,
     }
 }
-
-/// The old and the new style of a style slot.
-pub(crate) type Patch = (Rc<ComputedStyle>, Rc<ComputedStyle>);
 
 /// An event of a transition or of an animation that the page dispatches.
 pub(crate) struct EffectEvent {
@@ -956,9 +953,9 @@ impl Animator {
 
     /// Moves the time to `now`: makes the events, removes the transitions that ended, and writes the style of each
     /// element with an effect into its style slot. With `restyle_follows` the cascade runs after this call, so the
-    /// function does not write the slots. Returns the damage, and for each element with the damage `Paint` the old
-    /// and the new style of its slot. For each element with the damage `Inherit`, the function asks the document
-    /// for new styles for the descendants.
+    /// function does not write the slots. Returns the damage (`None`, `Paint`, or `Layout`), and for each element
+    /// whose new style needs no layout the old and the new style of its slot. For each element with a change of an
+    /// inherited property, the function asks the document for new styles for the descendants.
     pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool) -> (Damage, Vec<Patch>) {
         let mut damage = Damage::None;
         let mut patches = Vec::new();
@@ -999,12 +996,15 @@ impl Animator {
             }
             let new = Rc::new(new);
             dom.set_style(node, Some(new.clone()));
-            match d {
-                Damage::Paint => patches.push((old, new)),
-                Damage::Inherit => crate::dom::request_restyle(dom, node),
-                _ => {}
+            if d == Damage::Inherit {
+                crate::dom::request_restyle(dom, node);
             }
-            damage = damage.max(d);
+            if d == Damage::Paint || (d == Damage::Inherit && old.same_layout(&new)) {
+                patches.push((old, new));
+                damage = damage.max(Damage::Paint);
+            } else {
+                damage = damage.max(Damage::Layout);
+            }
         }
         if !restyle_follows {
             // An element whose effects ended has its base values in the slot now. Before a cascade pass the element
@@ -1036,33 +1036,6 @@ impl Animator {
     }
 }
 
-/// Puts new styles into the fragment tree: each fragment that has the old style of a pair gets the new style.
-/// Returns false if a pair found no fragment: then the fragment tree does not show the element as the style slot
-/// has it, and layout must run.
-fn patch_fragments(root: &mut Fragment, patches: &[Patch]) -> bool {
-    fn walk(f: &mut Fragment, map: &HashMap<*const ComputedStyle, usize>, patches: &[Patch], found: &mut [bool]) {
-        let style = match &mut f.kind {
-            FragKind::Box(b) => Some(&mut b.style),
-            FragKind::Text(t) => Some(&mut t.style),
-            FragKind::Line => None,
-        };
-        if let Some(style) = style {
-            if let Some(&i) = map.get(&Rc::as_ptr(style)) {
-                *style = patches[i].1.clone();
-                found[i] = true;
-            }
-        }
-        for c in &mut f.children {
-            walk(c, map, patches, found);
-        }
-    }
-    // The key is the address of the old style. The pair holds the old style, so the address is not used again.
-    let map: HashMap<*const ComputedStyle, usize> = patches.iter().enumerate().map(|(i, (old, _))| (Rc::as_ptr(old), i)).collect();
-    let mut found = vec![false; patches.len()];
-    walk(root, &map, patches, &mut found);
-    found.iter().all(|f| *f)
-}
-
 /// Samples the effects of the page at the time of the Clock and marks the stages that must run again.
 /// `Page::pump` calls it before style and layout.
 pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
@@ -1071,17 +1044,9 @@ pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
     let (damage, patches) = core.animator.tick(now, dom, restyle_follows);
     match damage {
         Damage::None => {}
-        // `tick` asked for the new styles of the descendants.
         Damage::Inherit | Damage::Layout => core.layout_dirty = true,
-        Damage::Paint => {
-            // Only paint properties changed: the fragment tree stays, and its fragments get the new styles.
-            let patched = !core.layout_dirty && core.fragment.as_mut().is_some_and(|root| patch_fragments(root, &patches));
-            if patched {
-                core.paint_dirty = true;
-            } else {
-                core.layout_dirty = true;
-            }
-        }
+        // Only paint properties changed: the fragment tree stays, and its fragments get the new styles.
+        Damage::Paint => core.patch_styles(&patches),
     }
 }
 

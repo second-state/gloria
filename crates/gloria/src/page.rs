@@ -403,6 +403,8 @@ pub(crate) struct Core {
     pub(crate) images: Vec<Image>,
     image_urls: HashMap<String, ImageState>,
     pub(crate) fragment: Option<Fragment>,
+    /// The styles of the fragments without an element (`tree::Derived`).
+    derived: Vec<tree::Derived>,
     pub(crate) list: DisplayList,
     pub(crate) content: Size,
     /// True if the fragment tree has a box with `position: sticky`.
@@ -761,6 +763,20 @@ impl Core {
         }
     }
 
+    /// Puts the new styles of elements into the fragment tree, for styles that need no layout (`tree::patch_styles`).
+    /// If the fragment tree is not current or does not have a style, layout runs.
+    pub(crate) fn patch_styles(&mut self, pairs: &[tree::Patch]) {
+        if pairs.is_empty() {
+            return;
+        }
+        let patched = !self.layout_dirty && self.fragment.as_mut().is_some_and(|root| tree::patch_styles(root, &mut self.derived, pairs));
+        if patched {
+            self.paint_dirty = true;
+        } else {
+            self.layout_dirty = true;
+        }
+    }
+
     /// Makes the style and the layout current. A native function calls it before it reads a value of the layout.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
         self.seen_tree = Some(dom.tree_version());
@@ -794,7 +810,18 @@ impl Core {
             self.animator.sync(self.hosts.clock.now());
             let changed = rules.restyle(dom, &roots, Some(&mut self.animator));
             styled = changed.iter().map(|c| c.node).collect();
-            self.layout_dirty |= !changed.is_empty();
+            // Layout runs only if a new style can give a different box tree or a different fragment tree.
+            let pairs: Option<Vec<_>> = changed
+                .into_iter()
+                .map(|c| match (c.old, c.new) {
+                    (Some(old), Some(new)) if !c.pseudo && old.same_layout(&new) => Some((old, new)),
+                    _ => None,
+                })
+                .collect();
+            match pairs {
+                Some(pairs) => self.patch_styles(&pairs),
+                None => self.layout_dirty = true,
+            }
         }
         // The background images of the new computed styles.
         let mut wanted = Vec::new();
@@ -812,7 +839,9 @@ impl Core {
             self.layout_dirty = false;
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls };
             let size = Size::new(self.viewport.width, self.viewport.height);
-            self.fragment = tree::build(dom, &resources).map(|root| crate::layout::layout_document(&root, self.hosts.text.as_mut(), size));
+            let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
+            self.derived = derived.unwrap_or_default();
+            self.fragment = root.map(|root| crate::layout::layout_document(&root, self.hosts.text.as_mut(), size));
             if let Some(f) = &self.fragment {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 crate::layout::store_rects(dom, f);
@@ -1025,6 +1054,7 @@ impl Page {
             images: Vec::new(),
             image_urls: HashMap::new(),
             fragment: None,
+            derived: Vec::new(),
             list: DisplayList::default(),
             content: Size::default(),
             has_sticky: false,
@@ -2018,7 +2048,17 @@ impl Page {
         const PSEUDOS: [Pseudo; 7] =
             [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
         type Styles = Vec<(NodeId, Vec<Option<Rc<crate::style::ComputedStyle>>>)>;
-        fn snapshot(page: &Page) -> (Styles, String, DisplayList) {
+        fn fragment_styles(f: &Fragment, out: &mut Vec<Rc<crate::style::ComputedStyle>>) {
+            match &f.kind {
+                fragment::FragKind::Box(b) => out.push(b.style.clone()),
+                fragment::FragKind::Text(t) => out.push(t.style.clone()),
+                fragment::FragKind::Line => {}
+            }
+            for c in &f.children {
+                fragment_styles(c, out);
+            }
+        }
+        fn snapshot(page: &Page) -> (Styles, String, DisplayList, Vec<Rc<crate::style::ComputedStyle>>) {
             let dom = &page.dom;
             let styles = dom
                 .descendants(dom.document())
@@ -2026,7 +2066,11 @@ impl Page {
                 .filter(|n| dom.is_element(*n))
                 .map(|n| (n, std::iter::once(dom.style(n)).chain(PSEUDOS.iter().map(|p| dom.pseudo_style(n, *p))).map(|s| s.cloned()).collect()))
                 .collect();
-            (styles, page.dump_layout(), page.c.list.clone())
+            let mut fragments = Vec::new();
+            if let Some(f) = &page.c.fragment {
+                fragment_styles(f, &mut fragments);
+            }
+            (styles, page.dump_layout(), page.c.list.clone(), fragments)
         }
         fn difference(what: &str, a: &str, b: &str) -> String {
             let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
@@ -2053,6 +2097,9 @@ impl Page {
         }
         if incremental.1 != full.1 {
             return Err(difference("the layout", &incremental.1, &full.1));
+        }
+        if let Some((a, b)) = incremental.3.iter().zip(&full.3).find(|(a, b)| a != b) {
+            return Err(difference("the style of a fragment", &format!("{a:?}"), &format!("{b:?}")));
         }
         if incremental.2 != full.2 {
             return Err(difference("the display list", &format!("{:?}", incremental.2), &format!("{:?}", full.2)));

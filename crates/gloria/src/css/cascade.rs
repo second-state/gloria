@@ -107,6 +107,11 @@ pub(crate) struct RuleSet {
 /// An element whose style changed in `RuleSet::restyle`.
 pub(crate) struct Restyled {
     pub node: NodeId,
+    /// The style slot before and after. `None` is an element without a style: a part of a tree without boxes.
+    pub old: Option<Rc<ComputedStyle>>,
+    pub new: Option<Rc<ComputedStyle>>,
+    /// True if the style of a pseudo-element changed.
+    pub pseudo: bool,
 }
 
 /// The state of a pass that computes the styles of a part of the document.
@@ -432,7 +437,7 @@ impl<'a> Cx<'a> {
         }
         if let Some(p) = &mut self.partial {
             if changed || pseudo_changed {
-                p.changed.push(Restyled { node });
+                p.changed.push(Restyled { node, old, new: Some(style.clone()), pseudo: pseudo_changed });
             }
         }
 
@@ -470,12 +475,12 @@ impl<'a> Cx<'a> {
             if let Some(a) = self.animator.as_deref_mut() {
                 a.drop_effects(d);
             }
-            let had_style = dom.style(d).is_some();
+            let old = dom.style(d).cloned();
             dom.set_style(d, None);
             if let Some(p) = &mut self.partial {
                 p.done.insert(d);
-                if had_style {
-                    p.changed.push(Restyled { node: d });
+                if old.is_some() {
+                    p.changed.push(Restyled { node: d, old, new: None, pseudo: false });
                 }
             }
         }

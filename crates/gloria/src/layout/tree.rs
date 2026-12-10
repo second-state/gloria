@@ -1,5 +1,6 @@
 //! The box tree: the boxes that the elements and the text nodes of the DOM tree make.
 
+use super::fragment::{FragKind, Fragment};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo};
 use crate::paint::ImageId;
 use crate::css::counter::{counter_text, is_bullet, suffix};
@@ -95,10 +96,6 @@ impl LayoutBox {
         LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1) }
     }
 
-    fn anonymous(parent: &ComputedStyle, display: Display, kind: BoxKind) -> LayoutBox {
-        LayoutBox::new(Rc::new(ComputedStyle::anonymous(parent, display)), None, kind)
-    }
-
     /// True for a box that takes part in an inline formatting context.
     pub fn is_inline_level(&self) -> bool {
         match self.kind {
@@ -158,19 +155,105 @@ impl Resources for NoResources {
 
 /// Builds the box tree of the document. Returns `None` if the root element makes no box.
 pub fn build(dom: &Dom, resources: &dyn Resources) -> Option<LayoutBox> {
+    build_with_derived(dom, resources).map(|(root, _)| root)
+}
+
+/// Builds the box tree, and gives the styles that the builder made for the boxes without an element.
+pub(crate) fn build_with_derived(dom: &Dom, resources: &dyn Resources) -> Option<(LayoutBox, Vec<Derived>)> {
     let root = dom.root_element()?;
-    let builder = Builder { dom, resources, counters: RefCell::new(Counters::default()) };
+    let builder = Builder { dom, resources, counters: RefCell::new(Counters::default()), derived: RefCell::new(Vec::new()) };
     let mut boxes = builder.element(root);
     if boxes.is_empty() {
         return None;
     }
-    Some(boxes.remove(0))
+    Some((boxes.remove(0), builder.derived.into_inner()))
+}
+
+/// A style that the tree builder made from another style, for a box without an element: a text box, an anonymous
+/// box, a marker. `patch_styles` makes it again when the other style changes.
+pub(crate) struct Derived {
+    from: Rc<ComputedStyle>,
+    style: Rc<ComputedStyle>,
+    /// For the style of a marker box: the style of `::marker`, if the list item has one.
+    marker: Option<Option<Rc<ComputedStyle>>>,
+}
+
+impl Derived {
+    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>) -> ComputedStyle {
+        let mut s = ComputedStyle::anonymous(from, display);
+        // The marker box has no box properties of its own in this implementation: only the text properties count.
+        if let Some(Some(ms)) = marker {
+            s.color = ms.color;
+            s.font_family = ms.font_family.clone();
+            s.font_size = ms.font_size;
+            s.font_weight = ms.font_weight;
+            s.font_style = ms.font_style;
+            s.letter_spacing = ms.letter_spacing;
+            s.text_transform = ms.text_transform;
+        }
+        s
+    }
+}
+
+/// The old and the new style of an element.
+pub(crate) type Patch = (Rc<ComputedStyle>, Rc<ComputedStyle>);
+
+/// Puts new styles into the fragment tree after a change that needs no layout. Each fragment that has the old
+/// style of a pair gets the new style, and the styles that the builder made from an old style are made again from
+/// the new style. Returns false if a pair found no fragment and no style made from it: then the fragment tree
+/// does not show the element as the style slot has it, and layout must run.
+pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: &[Patch]) -> bool {
+    // The key is the address of an old style. The value holds the old style, so the address is not used again.
+    let mut map: HashMap<*const ComputedStyle, (Patch, bool)> = pairs.iter().map(|p| (Rc::as_ptr(&p.0), (p.clone(), false))).collect();
+    // A style comes after the style that it is made from.
+    for d in derived.iter_mut() {
+        let Some((pair, found)) = map.get_mut(&Rc::as_ptr(&d.from)) else { continue };
+        *found = true;
+        let from = pair.1.clone();
+        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker));
+        let old = std::mem::replace(&mut d.style, style.clone());
+        d.from = from;
+        map.insert(Rc::as_ptr(&old), ((old, style), true));
+    }
+    fn walk(f: &mut Fragment, map: &mut HashMap<*const ComputedStyle, (Patch, bool)>) -> bool {
+        // The style of the wrapper box of a table with a caption comes from the style of the table (`layout::table`).
+        let wrapper = matches!(&f.kind, FragKind::Box(b) if b.role == "table-wrapper");
+        let mut table = None;
+        for c in &mut f.children {
+            if walk(c, map) && wrapper {
+                if let FragKind::Box(b) = &c.kind {
+                    if matches!(b.style.display, Display::Table | Display::InlineTable) {
+                        table = Some(b.style.clone());
+                    }
+                }
+            }
+        }
+        let style = match &mut f.kind {
+            FragKind::Box(b) => &mut b.style,
+            FragKind::Text(t) => &mut t.style,
+            FragKind::Line => return false,
+        };
+        if let Some(table) = table {
+            *style = Rc::new(ComputedStyle::anonymous(&table, Display::Block));
+        }
+        match map.get_mut(&Rc::as_ptr(style)) {
+            Some((pair, found)) => {
+                *style = pair.1.clone();
+                *found = true;
+                true
+            }
+            None => false,
+        }
+    }
+    walk(root, &mut map);
+    map.values().all(|(_, found)| *found)
 }
 
 struct Builder<'a> {
     dom: &'a Dom,
     resources: &'a dyn Resources,
     counters: RefCell<Counters>,
+    derived: RefCell<Vec<Derived>>,
 }
 
 fn transform_text(text: &str, transform: TextTransform) -> String {
@@ -370,21 +453,7 @@ impl Builder<'_> {
     /// The marker of a list item and the style of its box. `node` is the list item.
     fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>)> {
         let own = self.dom.pseudo_style(node, Pseudo::Marker);
-        // The marker box has no box properties of its own in this implementation: only the text properties count.
-        let marker_style = match own {
-            Some(ms) => {
-                let mut s = ComputedStyle::anonymous(style, Display::Block);
-                s.color = ms.color;
-                s.font_family = ms.font_family.clone();
-                s.font_size = ms.font_size;
-                s.font_weight = ms.font_weight;
-                s.font_style = ms.font_style;
-                s.letter_spacing = ms.letter_spacing;
-                s.text_transform = ms.text_transform;
-                Rc::new(s)
-            }
-            None => Rc::new(ComputedStyle::anonymous(style, Display::Block)),
-        };
+        let marker_style = self.derive(style, Display::Block, Some(own.cloned()));
         let marker = match own.map(|ms| &ms.content) {
             Some(Content::None) => return None,
             Some(Content::Items(items)) => {
@@ -445,7 +514,7 @@ impl Builder<'_> {
                         new.push(text(space));
                     }
                     let mut b = LayoutBox::new(style.clone(), None, kind_for(style.display));
-                    let inner = Rc::new(ComputedStyle::anonymous(style, Display::Inline));
+                    let inner = self.anonymous(style, Display::Inline);
                     b.children.push(LayoutBox::new(inner, c.node, BoxKind::Text(transform_text(&first, style.text_transform))));
                     new.push(b);
                     if !tail.is_empty() {
@@ -472,9 +541,21 @@ impl Builder<'_> {
         false
     }
 
+    /// Makes the style of a box without an element from the style `from`, and records it for `patch_styles`.
+    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>) -> Rc<ComputedStyle> {
+        let style = Rc::new(Derived::make(from, display, &marker));
+        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker });
+        style
+    }
+
+    /// The style of an anonymous box that has a box with the style `from` as its parent.
+    fn anonymous(&self, from: &Rc<ComputedStyle>, display: Display) -> Rc<ComputedStyle> {
+        self.derive(from, display, None)
+    }
+
     fn text_box(&self, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
         // A text box has the inherited properties of its parent and no box properties.
-        let s = Rc::new(ComputedStyle::anonymous(style, Display::Inline));
+        let s = self.anonymous(style, Display::Inline);
         LayoutBox::new(s, node, BoxKind::Text(transform_text(text, style.text_transform)))
     }
 
@@ -521,7 +602,7 @@ impl Builder<'_> {
                     children.insert(0, LayoutBox::new(marker_style, None, BoxKind::Marker(marker)));
                 }
                 ListStylePosition::Inside => {
-                    let inline = Rc::new(ComputedStyle::anonymous(&marker_style, Display::Inline));
+                    let inline = self.anonymous(&marker_style, Display::Inline);
                     let text = |t: String| LayoutBox::new(inline.clone(), None, BoxKind::Text(t));
                     // A marker in the line has a space after it. A string marker has only its own text.
                     let string = matches!(style.list_style_type, ListStyleType::Str(_));
@@ -530,7 +611,7 @@ impl Builder<'_> {
                         Marker::Text(t) if string => children.insert(0, text(t)),
                         Marker::Text(t) => children.insert(0, text(format!("{t} "))),
                         Marker::Image(info) => {
-                            let image = Rc::new(ComputedStyle::anonymous(&marker_style, Display::InlineBlock));
+                            let image = self.anonymous(&marker_style, Display::InlineBlock);
                             children.insert(0, text(" ".to_string()));
                             children.insert(0, LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image(Some(info)))));
                         }
@@ -587,7 +668,7 @@ impl Builder<'_> {
                         match part {
                             Part::Text(text) => b.children.push(self.text_box(ps, None, &text)),
                             Part::Image(info) => {
-                                let image = Rc::new(ComputedStyle::anonymous(ps, Display::InlineBlock));
+                                let image = self.anonymous(ps, Display::InlineBlock);
                                 b.children.push(LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image(Some(info)))));
                             }
                         }
@@ -755,7 +836,7 @@ impl Builder<'_> {
                 let mut run: Vec<LayoutBox> = Vec::new();
                 let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
                     if run.iter().any(|c| !c.is_collapsible_space()) {
-                        let mut anon = LayoutBox::anonymous(style, Display::Block, BoxKind::Block);
+                        let mut anon = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
                         anon.children = std::mem::take(run);
                         out.push(anon);
                     }
@@ -793,7 +874,7 @@ impl Builder<'_> {
         let mut run: Vec<LayoutBox> = Vec::new();
         let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
             if run.iter().any(|c| !c.is_collapsible_space()) {
-                let mut anon = LayoutBox::anonymous(style, display, kind.clone());
+                let mut anon = LayoutBox::new(self.anonymous(style, display), None, kind.clone());
                 let kids = std::mem::take(run);
                 anon.children = self.fix_children(&anon, kids);
                 out.push(anon);
@@ -825,7 +906,7 @@ impl Builder<'_> {
                 run.pop();
             }
             if !run.is_empty() {
-                let mut table = LayoutBox::anonymous(style, Display::Table, BoxKind::Table);
+                let mut table = LayoutBox::new(self.anonymous(style, Display::Table), None, BoxKind::Table);
                 let kids = std::mem::take(run);
                 table.children = self.fix_children(&table, kids);
                 out.push(table);
@@ -855,7 +936,7 @@ impl Builder<'_> {
         let mut run: Vec<LayoutBox> = Vec::new();
         let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
             if run.iter().any(|c| !c.is_collapsible_space() && !neutral(c)) {
-                let mut anon = LayoutBox::anonymous(style, Display::Block, BoxKind::Block);
+                let mut anon = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
                 anon.children = std::mem::take(run);
                 out.push(anon);
             } else {
