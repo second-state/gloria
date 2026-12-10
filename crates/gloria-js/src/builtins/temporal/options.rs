@@ -2,7 +2,7 @@
 
 use super::calendar::{Digits, ShowCalendar};
 use super::round::*;
-use super::timezone::OffsetOption;
+use super::timezone::{Disambiguation, OffsetOption};
 use super::getp;
 use crate::interp::{JsResult, Vm};
 use crate::value::Value;
@@ -74,9 +74,10 @@ pub fn overflow_reject(vm: &mut Vm, opts: Opts) -> JsResult<bool> {
     Ok(choice(vm, opts, "overflow", &["constrain", "reject"], 0)? == 1)
 }
 
-/// GetTemporalDisambiguationOption. The time zones of the engine have no ambiguous times, thus the value has no effect.
-pub fn disambiguation(vm: &mut Vm, opts: Opts) -> JsResult<()> {
-    choice(vm, opts, "disambiguation", &["compatible", "earlier", "later", "reject"], 0).map(|_| ())
+/// GetTemporalDisambiguationOption.
+pub fn disambiguation(vm: &mut Vm, opts: Opts) -> JsResult<Disambiguation> {
+    let all = [Disambiguation::Compatible, Disambiguation::Earlier, Disambiguation::Later, Disambiguation::Reject];
+    Ok(all[choice(vm, opts, "disambiguation", &["compatible", "earlier", "later", "reject"], 0)?])
 }
 
 /// GetTemporalOffsetOption.

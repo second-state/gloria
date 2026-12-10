@@ -37,7 +37,7 @@ pub fn to_date_time(vm: &mut Vm, item: Value, options: Value) -> JsResult<(IsoDa
     if item.is_object() {
         let dt = match tdata(vm, item) {
             Some(TemporalData::DateTime(d, t)) => Some((d, t)),
-            Some(TemporalData::Zoned(ns, tz)) => Some(tz.datetime_for(ns)),
+            Some(TemporalData::Zoned(ns, tz)) => Some(tz.datetime_for(&vm.zones, ns)),
             Some(TemporalData::Date(d)) => Some((d, MIDNIGHT)),
             _ => None,
         };
@@ -191,7 +191,7 @@ fn difference(vm: &mut Vm, this: Value, args: &[Value], since: bool) -> JsResult
     if (date, time) == (d2, t2) {
         return new_duration(vm, [0.0; 10]);
     }
-    let internal = rg(vm, difference_plain_rounded((date, time), (d2, t2), s.largest, s.inc, s.smallest, s.mode))?;
+    let internal = rg(vm, difference_plain_rounded(&vm.zones, (date, time), (d2, t2), s.largest, s.inc, s.smallest, s.mode))?;
     let mut d = rg(vm, from_internal(&internal, s.largest))?;
     if since {
         d = negate(&d);
@@ -242,8 +242,8 @@ fn to_zoned_date_time(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Valu
     let (date, time) = this_dt(vm, this)?;
     let tz = to_time_zone(vm, arg(args, 0))?;
     let opts = options_object(vm, arg(args, 1))?;
-    disambiguation(vm, opts)?;
-    let ns = rg(vm, tz.epoch_ns_for(date, time))?;
+    let disambiguation = disambiguation(vm, opts)?;
+    let ns = rg(vm, tz.epoch_ns_for(&vm.zones, date, time, disambiguation))?;
     Ok(create(vm, "TemporalZonedDateTimePrototype", TemporalData::Zoned(ns, tz)))
 }
 

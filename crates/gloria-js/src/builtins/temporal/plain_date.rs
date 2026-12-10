@@ -8,7 +8,7 @@ use super::options::*;
 use super::parse::{parse_iso, Format};
 use super::plain_time::to_time;
 use super::round::*;
-use super::timezone::to_time_zone;
+use super::timezone::{to_time_zone, Disambiguation};
 use super::{arg, class, create, create_nt, getp, rg, tdata, value_of, TemporalData};
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
@@ -77,7 +77,7 @@ pub fn to_date(vm: &mut Vm, item: Value, options: Value) -> JsResult<IsoDate> {
     if item.is_object() {
         let d = match tdata(vm, item) {
             Some(TemporalData::Date(d)) | Some(TemporalData::DateTime(d, _)) => Some(d),
-            Some(TemporalData::Zoned(ns, tz)) => Some(tz.datetime_for(ns).0),
+            Some(TemporalData::Zoned(ns, tz)) => Some(tz.datetime_for(&vm.zones, ns).0),
             _ => None,
         };
         if let Some(d) = d {
@@ -109,7 +109,7 @@ pub fn date_difference(vm: &mut Vm, one: IsoDate, two: IsoDate, s: &DiffSettings
     let date = date_until(one, two, s.largest);
     let mut dur = Internal { date, time: 0 };
     if s.smallest != no_round || s.inc != 1 {
-        let rel = Relative { date: one, time: MIDNIGHT, tz: None };
+        let rel = Relative::plain(&vm.zones, one, MIDNIGHT);
         dur = rg(vm, round_relative(dur, utc_epoch_ns(two, MIDNIGHT), &rel, s.largest, s.inc, s.smallest, s.mode))?;
     }
     Ok(dur)
@@ -253,13 +253,13 @@ fn to_zoned_date_time(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Valu
         to_time_zone(vm, tz)?
     };
     let ns = if time.is_undefined() {
-        rg(vm, tz.start_of_day(date))?
+        rg(vm, tz.start_of_day(&vm.zones, date))?
     } else {
         let t = to_time(vm, time, Value::UNDEFINED)?;
         if !datetime_within_limits(date, t) {
             return vm.range_err("The date and time are outside of the supported range");
         }
-        rg(vm, tz.epoch_ns_for(date, t))?
+        rg(vm, tz.epoch_ns_for(&vm.zones, date, t, Disambiguation::Compatible))?
     };
     Ok(create(vm, "TemporalZonedDateTimePrototype", TemporalData::Zoned(ns, tz)))
 }

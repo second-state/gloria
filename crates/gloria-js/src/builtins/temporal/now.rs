@@ -30,7 +30,8 @@ fn zone_argument(vm: &mut Vm, v: Value) -> JsResult<TimeZone> {
 
 fn time_zone_id(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
     let tz = system_time_zone(vm)?;
-    Ok(vm.str(&tz.id()))
+    let id = tz.id(&vm.zones);
+    Ok(vm.str(&id))
 }
 
 fn instant(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
@@ -40,7 +41,7 @@ fn instant(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
 
 fn plain_date_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
-    let (d, t) = tz.datetime_for(system_ns(vm));
+    let (d, t) = tz.datetime_for(&vm.zones, system_ns(vm));
     new_date_time(vm, d, t)
 }
 
@@ -52,12 +53,14 @@ fn zoned_date_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 
 fn plain_date_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
-    new_date(vm, tz.datetime_for(system_ns(vm)).0)
+    let date = tz.datetime_for(&vm.zones, system_ns(vm)).0;
+    new_date(vm, date)
 }
 
 fn plain_time_iso(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let tz = zone_argument(vm, arg(args, 0))?;
-    Ok(new_time(vm, tz.datetime_for(system_ns(vm)).1))
+    let time = tz.datetime_for(&vm.zones, system_ns(vm)).1;
+    Ok(new_time(vm, time))
 }
 
 pub fn install(vm: &mut Vm, temporal: ObjId) {

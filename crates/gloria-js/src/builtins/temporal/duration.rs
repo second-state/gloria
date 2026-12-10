@@ -6,7 +6,7 @@ use super::fields::{calendar_of_bag, canonicalize_calendar, datetime_from_fields
 use super::options::*;
 use super::parse::{parse_duration, parse_iso, parse_offset, Format};
 use super::round::*;
-use super::timezone::{from_identifier, interpret_offset, OffsetBehaviour, OffsetOption, TimeZone};
+use super::timezone::{from_identifier, interpret_offset, Disambiguation, OffsetBehaviour, OffsetOption, TimeZone};
 use super::{arg, class, create, create_nt, getp, rg, tdata, value_of, TemporalData};
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
@@ -128,6 +128,7 @@ pub fn relative_to(vm: &mut Vm, opts: Opts) -> JsResult<RelativeTo> {
     }
     let (date, time, tz, offset, mut behaviour);
     behaviour = OffsetBehaviour::Option;
+    let mut match_minutes = false;
     if v.is_object() {
         match tdata(vm, v) {
             Some(TemporalData::Zoned(ns, tz)) => return Ok(RelativeTo::Zoned(ns, tz)),
@@ -151,6 +152,7 @@ pub fn relative_to(vm: &mut Vm, opts: Opts) -> JsResult<RelativeTo> {
             None => None,
         };
         offset = p.offset.map(|o| o.ns as i128);
+        match_minutes = !p.offset.is_some_and(|o| o.has_seconds);
         if p.z {
             behaviour = OffsetBehaviour::Exact;
         } else if offset.is_none() {
@@ -166,7 +168,7 @@ pub fn relative_to(vm: &mut Vm, opts: Opts) -> JsResult<RelativeTo> {
         }
         return Ok(RelativeTo::Plain(date));
     };
-    let ns = rg(vm, interpret_offset(date, time, behaviour, offset.unwrap_or(0), tz, OffsetOption::Reject))?;
+    let ns = rg(vm, interpret_offset(&vm.zones, date, time, behaviour, offset.unwrap_or(0), tz, Disambiguation::Compatible, OffsetOption::Reject, match_minutes))?;
     Ok(RelativeTo::Zoned(ns, tz))
 }
 
@@ -208,8 +210,8 @@ fn compare(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let ord = |a: i128, b: i128| Value::int(a.cmp(&b) as i32);
     if let RelativeTo::Zoned(ns, tz) = rel {
         if l1.is_date() || l2.is_date() {
-            let a = rg(vm, add_zoned(ns, tz, &i1, false))?;
-            let b = rg(vm, add_zoned(ns, tz, &i2, false))?;
+            let a = rg(vm, add_zoned(&vm.zones, ns, tz, &i1, false))?;
+            let b = rg(vm, add_zoned(&vm.zones, ns, tz, &i2, false))?;
             return Ok(ord(a, b));
         }
     }
@@ -328,8 +330,8 @@ fn round(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     }
     match rel {
         RelativeTo::Zoned(ns, tz) => {
-            let target = rg(vm, add_zoned(ns, tz, &to_internal(&d), false))?;
-            let internal = rg(vm, difference_zoned_rounded(ns, target, tz, largest, inc, smallest, mode))?;
+            let target = rg(vm, add_zoned(&vm.zones, ns, tz, &to_internal(&d), false))?;
+            let internal = rg(vm, difference_zoned_rounded(&vm.zones, ns, target, tz, largest, inc, smallest, mode))?;
             let largest = if largest.is_date() { Unit::Hour } else { largest };
             let r = rg(vm, from_internal(&internal, largest))?;
             new_duration(vm, r)
@@ -339,7 +341,7 @@ fn round(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
             let (days, target_time) = balance_time(internal.time);
             let date_duration = DateDuration { days, ..internal.date };
             let target_date = rg(vm, date_add(date, &date_duration, false))?;
-            let internal = rg(vm, difference_plain_rounded((date, MIDNIGHT), (target_date, target_time), largest, inc, smallest, mode))?;
+            let internal = rg(vm, difference_plain_rounded(&vm.zones, (date, MIDNIGHT), (target_date, target_time), largest, inc, smallest, mode))?;
             let r = rg(vm, from_internal(&internal, largest))?;
             new_duration(vm, r)
         }
@@ -369,15 +371,15 @@ fn total(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let UnitOpt::Unit(unit) = unit else { return vm.range_err("The unit is required") };
     let total = match rel {
         RelativeTo::Zoned(ns, tz) => {
-            let target = rg(vm, add_zoned(ns, tz, &to_internal(&d), false))?;
-            rg(vm, difference_zoned_total(ns, target, tz, unit))?
+            let target = rg(vm, add_zoned(&vm.zones, ns, tz, &to_internal(&d), false))?;
+            rg(vm, difference_zoned_total(&vm.zones, ns, target, tz, unit))?
         }
         RelativeTo::Plain(date) => {
             let internal = to_internal_24h(&d);
             let (days, target_time) = balance_time(internal.time);
             let date_duration = DateDuration { days, ..internal.date };
             let target_date = rg(vm, date_add(date, &date_duration, false))?;
-            rg(vm, difference_plain_total(date, MIDNIGHT, target_date, target_time, unit))?
+            rg(vm, difference_plain_total(&vm.zones, date, MIDNIGHT, target_date, target_time, unit))?
         }
         RelativeTo::None => {
             if default_largest(&d).is_calendar() || unit.is_calendar() {

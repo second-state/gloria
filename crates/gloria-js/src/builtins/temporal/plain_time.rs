@@ -37,7 +37,7 @@ pub fn to_time(vm: &mut Vm, item: Value, options: Value) -> JsResult<Time> {
     if item.is_object() {
         let t = match tdata(vm, item) {
             Some(TemporalData::Time(t)) | Some(TemporalData::DateTime(_, t)) => Some(t),
-            Some(TemporalData::Zoned(ns, tz)) => Some(tz.datetime_for(ns).1),
+            Some(TemporalData::Zoned(ns, tz)) => Some(tz.datetime_for(&vm.zones, ns).1),
             _ => None,
         };
         if let Some(t) = t {

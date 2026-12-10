@@ -2,8 +2,8 @@
 //!
 //! Limits of this implementation:
 //! - The only calendar is `iso8601`. Another calendar identifier gives a RangeError.
-//! - The time zones are `UTC` and the fixed offsets (`+01:00`). The engine has no time zone database.
-//!   A named time zone reports "not implemented". It never gives a wrong result.
+//! - The engine knows the time zones `UTC` and the fixed offsets (`+01:00`). The rules of a named time zone come
+//!   from the host (`clock.rs`). Without them a named time zone reports "not implemented". It never gives a wrong result.
 //! - `toLocaleString` gives the same text as `toString`.
 //!
 //! The records hold plain numbers. Totals of nanoseconds are `i128`, never `f64`.
@@ -132,6 +132,30 @@ fn i128_to_big(vm: &mut Vm, v: i128) -> Value {
 
 pub(crate) fn instant_from_epoch_ms(vm: &mut Vm, ms: f64) -> JsResult<Value> {
     instant::from_epoch_ms(vm, ms)
+}
+
+/// The UTC offset of the system time zone at a time value of `Date`, in milliseconds.
+pub(crate) fn system_offset_ms(vm: &mut Vm, t: f64) -> JsResult<f64> {
+    let tz = now::system_time_zone(vm)?;
+    Ok((tz.offset_ns(&vm.zones, t as i128 * 1_000_000) / 1_000_000) as f64)
+}
+
+/// The time value of a local time in the system time zone: the `UTC(t)` of ECMA-262. In a gap, the offset is
+/// the offset before the gap. In an overlap, the result is the first of the two instants.
+pub(crate) fn system_utc_ms(vm: &mut Vm, t: f64) -> JsResult<f64> {
+    let tz = now::system_time_zone(vm)?;
+    if !matches!(tz, TimeZone::Named(_)) {
+        return Ok(t - (tz.offset_ns(&vm.zones, 0) / 1_000_000) as f64);
+    }
+    // A local time this far from the limit cannot give a time value in the permitted range.
+    if !t.is_finite() || t.abs() > 8.64e15 + 2.0 * 86_400_000.0 {
+        return Ok(f64::NAN);
+    }
+    let (date, time) = calendar::datetime_from_epoch_ns(t.floor() as i128 * 1_000_000);
+    match tz.epoch_ns_for(&vm.zones, date, time, timezone::Disambiguation::Compatible) {
+        Ok(ns) => Ok(ns.div_euclid(1_000_000) as f64),
+        Err(_) => Ok(f64::NAN),
+    }
 }
 
 pub fn install(vm: &mut Vm) {

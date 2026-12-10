@@ -155,6 +155,16 @@ Cost: the compiler must allocate registers, and the instructions are wider.
   `import source` gives the module source object of a module. A JavaScript module has none, thus the link step throws
   a SyntaxError. Only a module that the host compiled has one (`ModuleData::HostSource`).
   `type: "bytes"` is **not implemented**: it needs immutable ArrayBuffers.
+- Time: the engine has no time zone rules and does not read the system clock without the host (`clock.rs`).
+  - `Engine::set_clock` gives the clock: the time now, and the identifier of the system time zone.
+    `Date` and `Temporal.Now` use it. The default is the system clock and `UTC`.
+  - `Engine::set_time_zone_data` gives the time zone data: the identifiers with their primary identifiers,
+    the UTC offset at an instant, and the next and previous transition. The times are seconds since the epoch.
+    The engine finds the gaps and the overlaps from the offsets. It ignores a transition that keeps the offset.
+  - Without time zone data, a named time zone reports "not implemented". `UTC` and the fixed offsets need no data.
+  - `Temporal` uses the definition of the proposal after its corrections of 2026: a difference on one date is a
+    time, `round` to the day always gives the start of a day, and the relative instant of a rounding is not
+    converted to a wall-clock time and back.
 - Realms: one engine can have more than one realm (`Vm::create_realm`). All realms use one heap and one GC.
   - `vm.realm` is the current realm. The other realms are parked in `vm.realms`. A parked realm holds its built-in objects,
     its global declaration table, its legacy RegExp values, and its module records. The GC treats all realms as roots.
@@ -192,7 +202,7 @@ Not now. This section says what the design keeps ready for it.
 
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
-- Temporal: named time zones and calendars other than `iso8601`.
+- Temporal: calendars other than `iso8601`.
 - ArrayBuffer, typed arrays, DataView, and Atomics are implemented.
 - An agent is a second engine on its own thread. Each engine has its own heap. Two engines share only the bytes of a
   SharedArrayBuffer. The bytes and the waiter list of the buffer are behind a mutex (`builtins/shared.rs`).
