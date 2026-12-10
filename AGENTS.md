@@ -20,6 +20,8 @@ The terms are in [CONTEXT.md](CONTEXT.md).
 - **Third-party crates**: only html5ever, cssparser, selectors, wasmtime, zune-*, cosmic-text, tiny-skia.
   Only the reference backend uses cosmic-text and tiny-skia. The `gloria` and `gloria-js` crates do not depend on them.
   Crates that contain only data tables are an exception (`encoding_rs`, the Unicode tables).
+  The crates that these crates need are accepted (owner decision, 2026-12-11). `Cargo.lock` pins the versions.
+  Read the change of `Cargo.lock` when a version changes. Do not add a direct dependency that is not in the list.
   Do not use Boa, Stylo, taffy, blitz-dom, or regress. The test runner does not add third-party crates.
 - **Gloria is a library.** It does not depend on the UI toolkit of a host.
   Text, paint, network, and clock are interfaces. The host implements them.
