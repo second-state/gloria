@@ -1,7 +1,7 @@
 //! Number and Math.
-//! Not implemented: `toExponential` and `toPrecision`.
 
 use super::arg;
+use crate::bigint::BigInt;
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
 use crate::numconv;
@@ -53,6 +53,69 @@ fn number_value_of(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value>
     Ok(Value::num(this_number(vm, this)?))
 }
 
+/// The exact decimal digits of a finite number `x >= 0`. The value is `0.d1d2d3... * 10^exp`. The first digit is not zero.
+/// Zero gives no digits.
+fn exact_digits(x: f64) -> (Vec<u8>, i32) {
+    // A binary64 number has at most 1074 digits after the decimal point. Rust prints them all exactly.
+    let s = format!("{x:.1074}");
+    let (int, frac) = s.split_once('.').unwrap_or((&s, ""));
+    let mut digits: Vec<u8> = int.bytes().chain(frac.bytes()).map(|b| b - b'0').collect();
+    let lead = digits.iter().take_while(|d| **d == 0).count();
+    digits.drain(..lead);
+    while digits.last() == Some(&0) {
+        digits.pop();
+    }
+    (digits, int.len() as i32 - lead as i32)
+}
+
+/// Keep the first `n` digits. A tie rounds away from zero: the specification selects the larger of the two candidates.
+fn round_digits(mut digits: Vec<u8>, exp: &mut i32, n: usize) -> Vec<u8> {
+    let up = digits.get(n).is_some_and(|d| *d >= 5);
+    digits.resize(n, 0);
+    if up {
+        for i in (0..n).rev() {
+            if digits[i] < 9 {
+                digits[i] += 1;
+                return digits;
+            }
+            digits[i] = 0;
+        }
+        // All digits were 9: the value is now a 1 with one more digit before the point.
+        digits.insert(0, 1);
+        digits.truncate(n.max(1));
+        *exp += 1;
+    }
+    digits
+}
+
+fn digit_text(digits: &[u8]) -> String {
+    digits.iter().map(|d| (b'0' + d) as char).collect()
+}
+
+/// Exponential notation: `d.ddde+N`. `exp` is the exponent of the `0.ddd` form.
+fn exponential(digits: &[u8], exp: i32) -> String {
+    let e = exp - 1;
+    let mut s = digit_text(&digits[..1]);
+    if digits.len() > 1 {
+        s.push('.');
+        s.push_str(&digit_text(&digits[1..]));
+    }
+    format!("{s}e{}{}", if e < 0 { '-' } else { '+' }, e.abs())
+}
+
+/// Fixed notation of `0.ddd * 10^exp` with all the digits.
+fn fixed(digits: &[u8], exp: i32) -> String {
+    let text = digit_text(digits);
+    if exp <= 0 {
+        return format!("0.{}{text}", "0".repeat(-exp as usize));
+    }
+    let exp = exp as usize;
+    if exp >= text.len() {
+        return format!("{text}{}", "0".repeat(exp - text.len()));
+    }
+    format!("{}.{}", &text[..exp], &text[exp..])
+}
+
 fn number_to_fixed(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let n = this_number(vm, this)?;
     let f = vm.to_integer(arg(args, 0))?;
@@ -62,12 +125,88 @@ fn number_to_fixed(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> 
     if !n.is_finite() || n.abs() >= 1e21 {
         return Ok(vm.str(&numconv::number_to_string(n)));
     }
-    // Rust `{:.N}` uses the exact decimal expansion and then rounds. This matches the "closest n" that the specification requires.
-    let mut s = format!("{:.*}", f as usize, n);
-    if s.starts_with('-') && s[1..].chars().all(|c| c == '0' || c == '.') {
-        s.remove(0);
+    let f = f as i32;
+    let (digits, mut exp) = exact_digits(n.abs());
+    // Keep the digits before the point and `f` digits after it.
+    let keep = exp + f;
+    let digits = if keep < 0 { Vec::new() } else { round_digits(digits, &mut exp, keep as usize) };
+    let mut s = if digits.iter().all(|d| *d == 0) {
+        "0".to_string()
+    } else {
+        // After a carry the list can have one more digit than `keep`. The point stays at `exp`.
+        let int_len = exp.max(0) as usize;
+        let mut all = vec![0u8; (-exp).max(0) as usize];
+        all.extend_from_slice(&digits);
+        all.resize(int_len + f as usize, 0);
+        let int = if int_len == 0 { "0".to_string() } else { digit_text(&all[..int_len]) };
+        let frac = digit_text(&all[int_len..]);
+        if frac.is_empty() {
+            int
+        } else {
+            format!("{int}.{frac}")
+        }
+    };
+    if s == "0" && f > 0 {
+        s = format!("0.{}", "0".repeat(f as usize));
+    }
+    if n < 0.0 {
+        s.insert(0, '-');
     }
     Ok(vm.str(&s))
+}
+
+fn number_to_exponential(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let n = this_number(vm, this)?;
+    let f = vm.to_integer(arg(args, 0))?;
+    if !n.is_finite() {
+        return Ok(vm.str(&numconv::number_to_string(n)));
+    }
+    if !(0.0..=100.0).contains(&f) {
+        return vm.range_err("toExponential() argument must be between 0 and 100");
+    }
+    let x = n.abs();
+    let (digits, exp) = if x == 0.0 {
+        (vec![0u8; if arg(args, 0).is_undefined() { 1 } else { f as usize + 1 }], 1)
+    } else if arg(args, 0).is_undefined() {
+        // As many digits as necessary: the shortest digits that read back as the same number.
+        let s = format!("{x:e}");
+        let (mantissa, e) = s.split_once('e').unwrap_or((&s, "0"));
+        let digits: Vec<u8> = mantissa.bytes().filter(|b| b.is_ascii_digit()).map(|b| b - b'0').collect();
+        (digits, e.parse::<i32>().unwrap_or(0) + 1)
+    } else {
+        let (digits, mut exp) = exact_digits(x);
+        let digits = round_digits(digits, &mut exp, f as usize + 1);
+        (digits, exp)
+    };
+    let s = exponential(&digits, exp);
+    Ok(vm.str(&if n < 0.0 { format!("-{s}") } else { s }))
+}
+
+fn number_to_precision(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
+    let n = this_number(vm, this)?;
+    if arg(args, 0).is_undefined() {
+        return Ok(vm.str(&numconv::number_to_string(n)));
+    }
+    let p = vm.to_integer(arg(args, 0))?;
+    if !n.is_finite() {
+        return Ok(vm.str(&numconv::number_to_string(n)));
+    }
+    if !(1.0..=100.0).contains(&p) {
+        return vm.range_err("toPrecision() argument must be between 1 and 100");
+    }
+    let p = p as usize;
+    let x = n.abs();
+    let (digits, exp) = if x == 0.0 {
+        (vec![0u8; p], 1)
+    } else {
+        let (digits, mut exp) = exact_digits(x);
+        let digits = round_digits(digits, &mut exp, p);
+        (digits, exp)
+    };
+    // `e` is the exponent of the first digit.
+    let e = exp - 1;
+    let s = if e < -6 || e >= p as i32 { exponential(&digits, exp) } else { fixed(&digits, exp) };
+    Ok(vm.str(&if n < 0.0 { format!("-{s}") } else { s }))
 }
 
 fn number_is_nan(_vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -127,9 +266,16 @@ math1!(math_round, |x| {
     } else if (-0.5..0.0).contains(&x) {
         -0.0
     } else {
-        (x + 0.5).floor()
+        // `x + 0.5` is not exact for a large `x`. The difference from the floor is exact.
+        let f = x.floor();
+        if x - f >= 0.5 {
+            f + 1.0
+        } else {
+            f
+        }
     }
 });
+math1!(math_f16round, |x| super::arraybuffer::f16_bits_to_f64(super::arraybuffer::f64_to_f16_bits(x)));
 math1!(math_clz32, |x| numconv::to_uint32(x).leading_zeros() as f64);
 
 fn math_atan2(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -203,6 +349,85 @@ fn math_hypot(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::num(sum.sqrt() * max))
 }
 
+/// The correctly rounded number for `mag * 2^-1074`, where `mag` is not negative.
+fn scaled_to_f64(mag: &BigInt) -> f64 {
+    let pow2 = |e: i64| f64::from_bits(((e + 1023) as u64) << 52);
+    let bits = mag.bit_length();
+    if bits <= 53 {
+        // An integer below 2^53 times the smallest number is exact.
+        return mag.magnitude_u64().unwrap_or(0) as f64 * f64::from_bits(1);
+    }
+    // Keep 54 bits: 53 bits of the result and one bit for the rounding. The bits below them only say "not zero".
+    let k = BigInt::from_u64(bits - 54);
+    let top = mag.shr(&k).unwrap_or_else(|_| BigInt::zero());
+    let sticky = top.shl(&k).map_or(true, |back| back != *mag);
+    let t = top.magnitude_u64().unwrap_or(0);
+    let mut m = t >> 1;
+    if t & 1 == 1 && (sticky || m & 1 == 1) {
+        m += 1;
+    }
+    // The result is `m * 2^e`. It is a normal number or infinity. Two exact steps keep each factor in range.
+    let e = bits as i64 - 54 + 1 - 1074;
+    if e < -1022 {
+        m as f64 * pow2(e + 100) * pow2(-100)
+    } else {
+        m as f64 * pow2(e)
+    }
+}
+
+/// Math.sumPrecise: the sum of the numbers as if the arithmetic had no rounding, then one rounding at the end.
+/// Each number is an integer times 2^-1074. A BigInt holds the exact sum of these integers.
+fn math_sum_precise(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let items = arg(args, 0);
+    if items.is_nullish() {
+        return vm.type_err("Math.sumPrecise called on null or undefined");
+    }
+    let mut sum = BigInt::zero();
+    let (mut nan, mut pos_inf, mut neg_inf, mut only_minus_zero) = (false, false, false, true);
+    vm.iterate(items, &mut |vm, v| {
+        let Some(x) = v.as_num() else { return vm.type_err("Math.sumPrecise: the value is not a number") };
+        if x != 0.0 || x.is_sign_positive() {
+            only_minus_zero = false;
+        }
+        if x.is_nan() {
+            nan = true;
+        } else if x.is_infinite() {
+            if x > 0.0 {
+                pos_inf = true;
+            } else {
+                neg_inf = true;
+            }
+        } else if x != 0.0 {
+            let bits = x.to_bits();
+            let exp = (bits >> 52) & 0x7ff;
+            let frac = bits & ((1 << 52) - 1);
+            // A subnormal number has the exponent field 0 and no hidden bit.
+            let (mant, shift) = if exp == 0 { (frac, 0) } else { (frac | (1 << 52), exp - 1) };
+            let mut term = BigInt::from_u64(mant).shl(&BigInt::from_u64(shift)).unwrap_or_else(|_| BigInt::zero());
+            if x < 0.0 {
+                term = term.neg();
+            }
+            if let Ok(s) = sum.add(&term) {
+                sum = s;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Value::num(if nan || (pos_inf && neg_inf) {
+        f64::NAN
+    } else if pos_inf {
+        f64::INFINITY
+    } else if neg_inf {
+        f64::NEG_INFINITY
+    } else if only_minus_zero {
+        -0.0
+    } else if sum.is_negative() {
+        -scaled_to_f64(&sum.neg())
+    } else {
+        scaled_to_f64(&sum)
+    }))
+}
+
 fn math_random(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
     // xorshift. The seed comes from the step count. This is enough for tests. It is not for security use.
     let mut x = vm.steps.wrapping_mul(0x9E3779B97F4A7C15) ^ 0x2545F4914F6CDD1D;
@@ -242,6 +467,8 @@ pub fn install(vm: &mut Vm) {
     vm.method(proto, "toLocaleString", 0, number_to_locale_string);
     vm.method(proto, "valueOf", 0, number_value_of);
     vm.method(proto, "toFixed", 1, number_to_fixed);
+    vm.method(proto, "toExponential", 1, number_to_exponential);
+    vm.method(proto, "toPrecision", 1, number_to_precision);
 
     let m = vm.new_object();
     for (name, v) in [
@@ -274,6 +501,8 @@ pub fn install(vm: &mut Vm) {
         ("expm1", 1, math_expm1),
         ("floor", 1, math_floor),
         ("fround", 1, math_fround),
+        ("f16round", 1, math_f16round),
+        ("sumPrecise", 1, math_sum_precise),
         ("hypot", 2, math_hypot),
         ("imul", 2, math_imul),
         ("log", 1, math_log),

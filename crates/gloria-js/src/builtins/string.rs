@@ -155,6 +155,35 @@ fn string_at(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(vm.heap.str_from_u16(&s[k as usize..k as usize + 1]))
 }
 
+/// The position of the first surrogate that has no partner.
+fn lone_surrogate(s: &[u16], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < s.len() {
+        match s[i] {
+            0xD800..=0xDBFF if matches!(s.get(i + 1), Some(0xDC00..=0xDFFF)) => i += 2,
+            0xD800..=0xDFFF => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn string_is_well_formed(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let s = this_str(vm, this)?;
+    Ok(Value::bool(lone_surrogate(&s, 0).is_none()))
+}
+
+fn string_to_well_formed(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    let s = this_str(vm, this)?;
+    let mut out = s.to_vec();
+    let mut from = 0;
+    while let Some(i) = lone_surrogate(&out, from) {
+        out[i] = 0xFFFD;
+        from = i + 1;
+    }
+    Ok(vm.heap.str_from_u16(&out))
+}
+
 fn string_index_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     let needle = vm.to_u16(arg(args, 0))?;
@@ -496,6 +525,8 @@ pub fn install(vm: &mut Vm) {
     vm.method(c, "fromCharCode", 1, string_from_char_code);
     vm.method(c, "fromCodePoint", 1, string_from_code_point);
     vm.method(c, "raw", 1, string_raw);
+    vm.method(proto, "isWellFormed", 0, string_is_well_formed);
+    vm.method(proto, "toWellFormed", 0, string_to_well_formed);
     for (name, len, f) in [
         ("toString", 0, string_to_string as NativeFn),
         ("valueOf", 0, string_to_string),

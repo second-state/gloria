@@ -2,9 +2,6 @@
 //!
 //! The object operations in `ops.rs` call the functions in the first section of this file.
 //! Each function returns `None` when the key is not a numeric key. Then the ordinary operation continues.
-//!
-//! Known debt:
-//! - `[[PreventExtensions]]` is ordinary. The specification rejects it for a view that tracks the length of its buffer.
 
 use std::cmp::Ordering;
 
@@ -158,6 +155,14 @@ pub fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
     out.extend(keys.iter().filter(|(k, _)| matches!(k, PropKey::Atom(_))).map(|(k, _)| *k));
     out.extend(keys.iter().filter(|(k, _)| matches!(k, PropKey::Symbol(_))).map(|(k, _)| *k));
     out
+}
+
+/// `[[PreventExtensions]]` fails for a typed array whose length can change (IsTypedArrayFixedLength is false).
+/// The elements of such an array come and go. Thus the object cannot become "not extensible".
+pub fn can_prevent_extensions(vm: &Vm, o: ObjId) -> bool {
+    let Some(d) = typed_array(&vm.heap, o) else { return true };
+    let b = buf(&vm.heap, d.buffer);
+    d.length.is_some() && (b.max_len.is_none() || b.shared)
 }
 
 /// The length that an array iterator uses, if `o` is a typed array. A view that is out of bounds throws a TypeError.
