@@ -5,7 +5,9 @@
 //! - All top-level bindings of a module are in boxes. A module function gets the boxes as upvalues.
 //!   An import of a name is an upvalue that points at the box of the module that declares the name.
 //!   Thus an import is a live binding without a new mechanism.
-//! - The engine loads the full module graph before it links. The load step is synchronous.
+//! - The engine loads the full module graph before it links. A loader that has the data of each module gives a
+//!   load step that is synchronous. A loader can also answer `ModuleData::Pending`: then the load of that graph
+//!   waits, and the host calls `Vm::continue_module_loads` when it has more data (see `Waiting`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -34,6 +36,30 @@ pub enum ModuleData {
     /// The engine gives it a module source object for `import source` and `import.source()`.
     /// `class_name` is the value of `Symbol.toStringTag` of that object. The module has no exports.
     HostSource { class_name: String },
+    /// The host does not have the data now, for example because it reads the file from a network. The engine
+    /// keeps the load of the module graph and goes on with the other requests of the graph, so the host learns
+    /// about each file that it can get at the same time. The host calls `Vm::continue_module_loads` when it has
+    /// data that it did not have before. The engine then asks again, with the same arguments.
+    /// Only `Vm::start_module` and `import()` can wait. `Engine::eval_module` gives an error for this answer.
+    Pending,
+}
+
+/// A load that waits for the host (`ModuleData::Pending`).
+enum Waiting {
+    /// The graph of the module with this index. The promise is fulfilled when the graph is loaded.
+    Graph(usize, ObjId),
+    /// The first module of an `import()`. The fields are the arguments of `load_module`, the promise of the call,
+    /// and the phase.
+    Import { specifier: String, attributes: Vec<(Name, Name)>, referrer: String, promise: ObjId, phase: ImportPhase },
+}
+
+/// The result of `Vm::start_module`.
+#[derive(Clone, Copy)]
+pub struct ModuleStart {
+    /// The promise of the evaluation. It is rejected if the load, the link, or the evaluation fails.
+    pub promise: ObjId,
+    /// The index of the module record, for `Vm::module_is_loading`.
+    pub record: usize,
 }
 
 impl From<String> for ModuleData {
@@ -109,6 +135,7 @@ pub struct Modules {
     /// The key is the resolved name and the type of the module.
     by_name: HashMap<(Rc<str>, ModuleType), usize>,
     async_count: u64,
+    waiting: Vec<Waiting>,
 }
 
 /// The type of a module. The import attribute `type` selects it.
@@ -143,6 +170,11 @@ impl Modules {
                 roots.push(Value::obj(o));
             }
             roots.extend(r.error);
+        }
+        for w in &self.waiting {
+            match w {
+                Waiting::Graph(_, p) | Waiting::Import { promise: p, .. } => roots.push(Value::obj(*p)),
+            }
         }
     }
 
@@ -328,7 +360,8 @@ fn add_host_source_record(vm: &mut Vm, name: &str, class_name: &str) -> usize {
 }
 
 /// Ask the host for one module and return its record. The record is new if the host did not give this module before.
-fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referrer: &str) -> JsResult<usize> {
+/// The result is `None` if the host does not have the data now.
+fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referrer: &str) -> JsResult<Option<usize>> {
     // The engine knows only the attribute `type`. It ignores other attributes.
     let ty = attributes.iter().find(|(k, _)| &**k == "type").map(|(_, v)| v.clone());
     let ty = match ty.as_deref() {
@@ -348,17 +381,18 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
         Err(message) => return vm.type_err(&format!("Cannot load the module '{specifier}': {message}")),
     };
     if let Some(m) = vm.modules.by_name.get(&(Rc::from(name.as_str()), ty)) {
-        return Ok(*m);
+        return Ok(Some(*m));
     }
     let bytes = match data {
+        ModuleData::Pending => return Ok(None),
         ModuleData::Bytes(bytes) => bytes,
         ModuleData::HostSource { .. } if ty != ModuleType::JavaScript => {
             return vm.type_err(&format!("The module '{name}' does not have the type that the import requests"));
         }
-        ModuleData::HostSource { class_name } => return Ok(add_host_source_record(vm, &name, &class_name)),
+        ModuleData::HostSource { class_name } => return Ok(Some(add_host_source_record(vm, &name, &class_name))),
     };
     if ty != ModuleType::JavaScript {
-        return add_value_record(vm, &name, ty, &bytes);
+        return add_value_record(vm, &name, ty, &bytes).map(Some);
     }
     let source = decode_utf8(&bytes);
     let module = match parse_module(&source) {
@@ -369,37 +403,181 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
         }
         Err(ParseError::Unsupported(what)) => return vm.unsupported(&what),
     };
-    add_source_record(vm, &name, &module, &source, (0, 0))
+    add_source_record(vm, &name, &module, &source, (0, 0)).map(Some)
 }
 
-/// Load all modules that the module `m` requests, directly or not.
-pub fn load_graph(vm: &mut Vm, m: usize) -> JsResult<()> {
+/// Load all modules that the module `m` requests, directly or not. The result is false if the host does not have
+/// the data of a module now: then the graph is not complete, and a later call goes on.
+pub fn load_graph(vm: &mut Vm, m: usize) -> JsResult<bool> {
+    let mut visited = Vec::new();
+    let result = load_requests(vm, m, &mut visited);
+    if !matches!(result, Ok(true)) {
+        // The next load of these modules must try again.
+        for v in visited {
+            rec(vm, v).load_done = false;
+        }
+    }
+    result
+}
+
+fn load_requests(vm: &mut Vm, m: usize, visited: &mut Vec<usize>) -> JsResult<bool> {
     if rec(vm, m).load_done {
-        return Ok(());
+        return Ok(true);
     }
     rec(vm, m).load_done = true;
+    visited.push(m);
+    let mut complete = true;
     for i in 0..rec(vm, m).requests.len() {
         let r = rec(vm, m);
         let (request, referrer) = (r.requests[i].clone(), r.name.clone());
-        let result = match load_module(vm, &request.specifier, &request.attributes, &referrer) {
-            Ok(target) => {
+        // The engine asks the host one time for each request of a module.
+        let target = match r.loaded[i] {
+            Some(target) => Some(target),
+            None => load_module(vm, &request.specifier, &request.attributes, &referrer)?,
+        };
+        match target {
+            Some(target) => {
                 rec(vm, m).loaded[i] = Some(target);
                 // A source phase import uses only the module itself.
-                if request.phase == ImportPhase::Source {
-                    Ok(())
-                } else {
-                    load_graph(vm, target)
+                if request.phase != ImportPhase::Source {
+                    complete &= load_requests(vm, target, visited)?;
                 }
             }
-            Err(e) => Err(e),
+            // The host does not have this module now. The other requests still go to the host.
+            None => complete = false,
+        }
+    }
+    Ok(complete)
+}
+
+impl Vm {
+    /// Start the module `source`. `name` is the resolved name of the module, and `line` and `column` say where the
+    /// text is in the file `name` (see `Engine::eval_module_at`). The function parses the module and starts the load
+    /// of its graph. The link and the evaluation run in a job: at once if the loader has each module, or after
+    /// the calls of `continue_module_loads` that complete the graph.
+    /// An error of the parse is the error of this function. Each later error rejects the promise.
+    pub fn start_module(&mut self, source: &str, name: &str, line: u32, column: u32) -> JsResult<ModuleStart> {
+        let module = match parse_module(source) {
+            Ok(m) => m,
+            Err(ParseError::Syntax { message, pos, .. }) => {
+                let file = self.heap.atom(name);
+                return Err(self.syntax_error_at(&message, source, pos, Some((file, line, column))));
+            }
+            Err(ParseError::Unsupported(what)) => return self.unsupported(&what),
         };
-        if let Err(e) = result {
-            // The next load of this module must try again.
-            rec(vm, m).load_done = false;
-            return Err(e);
+        let m = add_source_record(self, name, &module, source, (line, column))?;
+        let p = new_promise(self);
+        let start = new_promise(self);
+        let data = vec![Value::int(m as i32), Value::obj(p)];
+        let on_loaded = self.make_native_closure("", 0, on_static_loaded, data.clone());
+        let on_failed = self.make_native_closure("", 1, on_dynamic_rejected, data);
+        perform_then(self, start, on_loaded, on_failed, None);
+        wait_for_graph(self, m, start)?;
+        Ok(ModuleStart { promise: p, record: m })
+    }
+
+    /// The host has module data that it did not have at an answer `ModuleData::Pending`. The engine asks again
+    /// for each load that waits. The host runs the jobs after this call.
+    pub fn continue_module_loads(&mut self) -> JsResult<()> {
+        // A waiting load stays in the list while the engine works on it, so that the GC keeps its promise.
+        let mut i = 0;
+        while i < self.modules.waiting.len() {
+            let done = match &self.modules.waiting[i] {
+                Waiting::Graph(m, start) => {
+                    let (m, start) = (*m, *start);
+                    match load_graph(self, m) {
+                        Ok(true) => {
+                            settle(self, start, 1, Value::UNDEFINED);
+                            true
+                        }
+                        Ok(false) => false,
+                        Err(e) if self.fatal.is_some() => return Err(e),
+                        Err(e) => {
+                            settle(self, start, 2, e);
+                            true
+                        }
+                    }
+                }
+                Waiting::Import { specifier, attributes, referrer, promise, phase } => {
+                    let (specifier, attributes, referrer, p, phase) = (specifier.clone(), attributes.clone(), referrer.clone(), *promise, *phase);
+                    match load_module(self, &specifier, &attributes, &referrer) {
+                        Ok(Some(m)) => {
+                            import_loaded(self, m, p, phase)?;
+                            true
+                        }
+                        Ok(None) => false,
+                        Err(e) if self.fatal.is_some() => return Err(e),
+                        Err(e) => {
+                            settle(self, p, 2, e);
+                            true
+                        }
+                    }
+                }
+            };
+            if done {
+                self.modules.waiting.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// True while the graph of a module of `start_module` waits for the host.
+    pub fn module_is_loading(&self, record: usize) -> bool {
+        self.modules.waiting.iter().any(|w| matches!(w, Waiting::Graph(m, _) if *m == record))
+    }
+
+    /// True while a load of a module waits for the host.
+    pub fn has_waiting_module_loads(&self) -> bool {
+        !self.modules.waiting.is_empty()
+    }
+
+    /// `promise.then(on_fulfilled, on_rejected)` without a result promise. The promise then has a handler, so
+    /// the engine does not report a rejection of it as not handled.
+    pub fn promise_then(&mut self, promise: ObjId, on_fulfilled: Value, on_rejected: Value) {
+        perform_then(self, promise, on_fulfilled, on_rejected, None);
+    }
+}
+
+/// Load the graph of `m`, then settle `start`. If the host does not have a module now, the load waits.
+fn wait_for_graph(vm: &mut Vm, m: usize, start: ObjId) -> JsResult<()> {
+    match load_graph(vm, m) {
+        Ok(true) => settle(vm, start, 1, Value::UNDEFINED),
+        Ok(false) => vm.modules.waiting.push(Waiting::Graph(m, start)),
+        Err(e) => {
+            if vm.fatal.is_some() {
+                return Err(e);
+            }
+            settle(vm, start, 2, e);
         }
     }
     Ok(())
+}
+
+/// The graph of a module of `Vm::start_module` is loaded: link it and evaluate it.
+fn on_static_loaded(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    let data = vm.callee_data();
+    let m = callee_module(vm);
+    let p = data[1].as_obj().expect("no promise");
+    if let Err(e) = link(vm, m) {
+        if vm.fatal.is_some() {
+            return Err(e);
+        }
+        settle(vm, p, 2, e);
+        return Ok(Value::UNDEFINED);
+    }
+    let done = evaluate(vm, m)?;
+    let on_fulfilled = vm.make_native_closure("", 0, on_static_fulfilled, data.clone());
+    let on_rejected = vm.make_native_closure("", 1, on_dynamic_rejected, data);
+    perform_then(vm, done, on_fulfilled, on_rejected, None);
+    Ok(Value::UNDEFINED)
+}
+
+fn on_static_fulfilled(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
+    let p = vm.callee_data()[1].as_obj().expect("no promise");
+    settle(vm, p, 1, Value::UNDEFINED);
+    Ok(Value::UNDEFINED)
 }
 
 // ---- Link ----
@@ -946,7 +1124,15 @@ pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Optio
         }
     }
     let referrer = vm.heap.atom_to_rust(referrer);
-    let m = reject_on_error!(vm, p, load_module(vm, &spec, &attributes, &referrer));
+    match reject_on_error!(vm, p, load_module(vm, &spec, &attributes, &referrer)) {
+        Some(m) => import_loaded(vm, m, p, phase)?,
+        None => vm.modules.waiting.push(Waiting::Import { specifier: spec, attributes, referrer, promise: p, phase }),
+    }
+    Ok(Value::obj(p))
+}
+
+/// The steps of `import()` after the host gave the module `m`. `p` is the promise of the call.
+fn import_loaded(vm: &mut Vm, m: usize, p: ObjId, phase: ImportPhase) -> JsResult<()> {
     if phase == ImportPhase::Source {
         // GetModuleSource. The engine does not load the modules that the module requests.
         match rec(vm, m).cells.get(SOURCE_BINDING).copied() {
@@ -960,24 +1146,15 @@ pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Optio
                 settle(vm, p, 2, e);
             }
         }
-        return Ok(Value::obj(p));
+        return Ok(());
     }
     // The specification loads the graph, then links and evaluates in a later job.
     let start = new_promise(vm);
-    match load_graph(vm, m) {
-        Ok(()) => settle(vm, start, 1, Value::UNDEFINED),
-        Err(e) => {
-            if vm.fatal.is_some() {
-                return Err(e);
-            }
-            settle(vm, start, 2, e);
-        }
-    }
     let data = vec![Value::int(m as i32), Value::obj(p), Value::bool(phase == ImportPhase::Defer)];
     let on_loaded = vm.make_native_closure("", 0, on_dynamic_loaded, data.clone());
     let on_failed = vm.make_native_closure("", 1, on_dynamic_rejected, data);
     perform_then(vm, start, on_loaded, on_failed, None);
-    Ok(Value::obj(p))
+    wait_for_graph(vm, m, start)
 }
 
 /// The graph of a dynamic import is loaded: link it and evaluate it.

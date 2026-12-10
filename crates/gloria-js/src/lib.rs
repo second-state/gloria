@@ -35,7 +35,7 @@ pub use host::{Handle, HostHooks};
 pub use interp::{JsResult, Vm};
 pub use ops::Prop;
 pub use value::{ObjId, Value};
-pub use module::{ModuleData, ModuleLoader};
+pub use module::{ModuleData, ModuleLoader, ModuleStart};
 pub use stack::ErrorReport;
 
 /// A position in the source text of a script. The line and the column start at 1. The column counts UTF-16 code units.
@@ -271,7 +271,9 @@ impl Engine {
         self.vm.clear_kept_objects();
         let vm = &mut self.vm;
         let result = module::add_source_record(vm, name, &parsed, source, (line, column)).and_then(|m| {
-            module::load_graph(vm, m)?;
+            if !module::load_graph(vm, m)? {
+                return vm.unsupported("The module loader gave ModuleData::Pending to Engine::eval_module. Use Vm::start_module.");
+            }
             module::link(vm, m)?;
             module::evaluate(vm, m)
         });

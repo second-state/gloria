@@ -192,7 +192,7 @@ setTimeout(function later() {
     assert_eq!(
         errors(&mut h),
         [
-            ("Uncaught (in promise) TypeError: Cannot read properties of null (reading 'x')".to_string(), "m.js".to_string(), Some(2), Some(8)),
+            ("Uncaught TypeError: Cannot read properties of null (reading 'x')".to_string(), "m.js".to_string(), Some(2), Some(8)),
             ("Uncaught ReferenceError: undefinedName is not defined".to_string(), "page".to_string(), Some(8), Some(3)),
         ]
     );

@@ -374,6 +374,13 @@ active calls.
   The callback gives the bytes of the file (`ModuleData::Bytes`). The engine decodes them for a JavaScript module,
   a JSON module, and a text module (`type: "text"`).
   The engine loads the full module graph before it links.
+  The callback can also answer `ModuleData::Pending`: the host does not have the file now. The engine then goes on
+  with the other requests of the graph, and it keeps the load in a list (`module::Waiting`). The host calls
+  `Vm::continue_module_loads` when it has more data. The engine asks again for each request that has no module, with
+  the same arguments; it does not ask again for a request that has its module. `Vm::start_module` starts a module
+  in this way and gives the promise of its evaluation: the link and the evaluation run in a job. `import()` waits
+  in the same way. `Engine::eval_module` is for a loader that has each file: it gives `Unsupported` for `Pending`.
+  The test runner uses `Engine::eval_module`.
   `import defer` gives a second namespace object of the module. Its internal methods evaluate the module at the first use
   of the export list. A module of the deferred graph that has a top-level `await` is evaluated with the importer.
   `import source` gives the module source object of a module. A JavaScript module has none, thus the link step throws

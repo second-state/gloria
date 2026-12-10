@@ -72,8 +72,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - More than one realm in one engine is done (`Vm::create_realm`, `$262.createRealm`, ShadowRealm). A realm is not collected.
 - Only the test host can start an agent (`$262.agent`). A host has no interface for this.
 - `Array.fromAsync` is JavaScript source that the engine evaluates at start.
-- The host loads module data with `Engine::set_module_loader`. The load is synchronous. The loader gives `ModuleData`:
-  the bytes of the file, or a module that the host compiled and that has only a module source object.
+- The host loads module data with `Engine::set_module_loader`. The loader gives `ModuleData`: the bytes of the file,
+  a module that the host compiled and that has only a module source object, or `Pending` (the host calls
+  `Vm::continue_module_loads` when it has the file). `Engine::eval_module` needs a loader that does not answer
+  `Pending`; `Vm::start_module` and `import()` wait. The page loads the files of modules through its event loop.
 - Done for modules: `import defer`, `import.defer()`, `import source`, `import.source()`, `type: "json"`, `type: "text"`, `type: "bytes"`.
 - Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
   decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and

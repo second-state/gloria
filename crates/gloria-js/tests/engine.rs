@@ -559,3 +559,94 @@ fn a_new_array_element_obeys_the_prototype_chain() {
     assert_eq!(eval("var a = []; a[100000] = 1; a[0] = 2; a[1] = 3; a.length + ':' + a[0] + a[1]"), "100001:23");
     assert_eq!(eval("class A extends Array {} var a = new A(); a[0] = 1; a[1] = 2; a.length + ':' + (a instanceof A)"), "2:true");
 }
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// An engine with a loader that has a file only after the test puts its name into the list. The log has each
+/// question of the engine.
+#[allow(clippy::type_complexity)]
+fn waiting_engine(files: &'static [(&'static str, &'static str)]) -> (Engine, Rc<RefCell<Vec<String>>>, Rc<RefCell<Vec<String>>>) {
+    let ready = Rc::new(RefCell::new(Vec::new()));
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (have, log) = (ready.clone(), asked.clone());
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.set_module_loader(Box::new(move |specifier, _referrer| {
+        log.borrow_mut().push(specifier.to_string());
+        if !have.borrow().iter().any(|n: &String| n == specifier) {
+            return Ok((specifier.to_string(), ModuleData::Pending));
+        }
+        match files.iter().find(|(n, _)| *n == specifier) {
+            Some((n, s)) => Ok((n.to_string(), s.to_string().into())),
+            None => Err("no such file".into()),
+        }
+    }));
+    (e, ready, asked)
+}
+
+#[test]
+fn a_module_graph_waits_for_the_host() {
+    let files = &[("a", "import 'c'; print('a'); export const a = 1;"), ("b", "import 'c'; print('b');"), ("c", "print('c');")];
+    let (mut e, ready, asked) = waiting_engine(files);
+    let start = e.vm().start_module("import { a } from 'a'; import 'b'; print('main ' + a);", "main", 0, 0).ok().unwrap();
+    e.run_jobs().unwrap();
+    // The engine asks for the two files at the same time, and no module runs.
+    assert_eq!(*asked.borrow(), ["a", "b"]);
+    assert!(e.vm().module_is_loading(start.record));
+    assert!(e.take_output().is_empty());
+    ready.borrow_mut().push("a".into());
+    e.vm().continue_module_loads().ok().unwrap();
+    e.run_jobs().unwrap();
+    // `a` is loaded now, so the engine learns about `c`.
+    assert_eq!(asked.borrow()[2..], ["a", "c", "b"]);
+    assert!(e.take_output().is_empty());
+    ready.borrow_mut().extend(["b".to_string(), "c".to_string()]);
+    e.vm().continue_module_loads().ok().unwrap();
+    // The engine does not ask again for the request of `main` that it has. Each of `a` and `b` asks for `c`.
+    assert_eq!(asked.borrow()[5..], ["c", "b", "c"]);
+    assert!(!e.vm().module_is_loading(start.record));
+    e.run_jobs().unwrap();
+    assert_eq!(e.take_output(), ["c", "a", "b", "main 1"]);
+    assert!(!e.vm().has_waiting_module_loads());
+}
+
+#[test]
+fn a_dynamic_import_waits_for_the_host() {
+    let files = &[("x", "import 'y'; export const x = 'X';"), ("y", "print('y');")];
+    let (mut e, ready, _asked) = waiting_engine(files);
+    e.eval_script("import('x').then((ns) => print('got ' + ns.x), (e) => print('failed ' + e.name)); import('none').catch((e) => print('none: ' + e.name));").unwrap();
+    e.run_jobs().unwrap();
+    assert!(e.take_output().is_empty());
+    ready.borrow_mut().extend(["x".to_string(), "none".to_string()]);
+    e.vm().continue_module_loads().ok().unwrap();
+    e.run_jobs().unwrap();
+    // `x` waits for `y`. The file `none` does not exist: its promise is rejected.
+    assert_eq!(e.take_output(), ["none: TypeError"]);
+    ready.borrow_mut().push("y".into());
+    e.vm().continue_module_loads().ok().unwrap();
+    e.run_jobs().unwrap();
+    assert_eq!(e.take_output(), ["y", "got X"]);
+    // `eval_module` does not wait.
+    let r = e.eval_module("import 'later';", "m");
+    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+}
+
+#[test]
+fn a_module_of_start_module_reports_its_errors_through_the_promise() {
+    let files = &[("bad", "export const a = 1;")];
+    let (mut e, ready, _asked) = waiting_engine(files);
+    ready.borrow_mut().push("bad".into());
+    // An error of the parse is the error of the call.
+    assert!(e.vm().start_module("let let = 1;", "main", 0, 0).is_err());
+    // An error of the link rejects the promise.
+    let start = e.vm().start_module("import { missing } from 'bad';", "main2", 0, 0).ok().unwrap();
+    let on_rejected = e.vm().make_native_closure("", 1, |vm, _, args| {
+        let name = vm.error_info(args[0]).0.unwrap_or_default();
+        vm.output.push(name);
+        Ok(gloria_js::Value::UNDEFINED)
+    }, Vec::new());
+    e.vm().promise_then(start.promise, gloria_js::Value::UNDEFINED, on_rejected);
+    e.run_jobs().unwrap();
+    assert_eq!(e.take_output(), ["SyntaxError"]);
+}

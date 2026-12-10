@@ -356,7 +356,8 @@ a response that the other origin did not permit. The host does none of this: it 
 The page follows the redirects of these requests also. `Page::is_loading` is true while such a request is open.
 `data:` and `blob:` URLs do not go to the host.
 
-A synchronous `XMLHttpRequest` and the file of a module script (`<script type=module>`, `import`) block the page: the page calls `Network::poll` in a loop until the request ends.
+A synchronous `XMLHttpRequest` blocks the page: the page calls `Network::poll` in a loop until the request ends.
+The file of a module script (`<script type=module>`, `import`) is a normal request: it does not block.
 For this, `poll` must make progress without a return to the loop of the host (a host that fills a channel from an
 I/O thread does). The loop ends after `NavSettings::sync_request_limit_ms` (default 10000) or after the `timeout`
 of the request; the script then gets an exception. The page keeps the events of other requests for the next `pump`.

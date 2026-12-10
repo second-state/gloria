@@ -284,6 +284,20 @@ pub(crate) enum Pending {
     Image,
     /// The index of the script in `Page::scripts`.
     Script(usize),
+    /// A file of a module that the engine asked for. The text is the URL that the engine asked for.
+    Module(String),
+}
+
+/// The files of the modules of one document. The module loader of the engine and the page share it.
+#[derive(Default)]
+pub(crate) struct ModuleFiles {
+    /// The key is the URL that the engine asked for. The value has the URL after redirects and the bytes, or the
+    /// reason of the failure.
+    files: HashMap<String, Result<(String, Vec<u8>), String>>,
+    /// The URLs that the engine asked for and that the page did not request yet.
+    wanted: Vec<String>,
+    /// The URLs that the engine asked for.
+    asked: std::collections::HashSet<String>,
 }
 
 impl Pending {
@@ -292,7 +306,7 @@ impl Pending {
             Pending::Document => ResourceKind::Document,
             Pending::Sheet { .. } => ResourceKind::StyleSheet,
             Pending::Image => ResourceKind::Image,
-            Pending::Script(_) => ResourceKind::Script,
+            Pending::Script(_) | Pending::Module(_) => ResourceKind::Script,
         }
     }
 }
@@ -453,6 +467,7 @@ pub(crate) struct Core {
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
     /// The `blob:` URLs of the document: the bytes and the MIME type.
     pub(crate) blobs: HashMap<String, (Vec<u8>, String)>,
+    pub(crate) module_files: Rc<RefCell<ModuleFiles>>,
     /// `navigator.onLine`.
     pub(crate) online: bool,
     /// `document.referrer`.
@@ -617,7 +632,7 @@ impl Core {
                 let ready = matches!(self.image_urls.get(&load.url), Some(ImageState::Ready(_)));
                 self.image_done.push((load.url, ready));
             }
-            Pending::Document | Pending::Script(_) => {}
+            Pending::Document | Pending::Script(_) | Pending::Module(_) => {}
         }
     }
 
@@ -983,6 +998,9 @@ pub struct Page {
     scripts: Vec<Script>,
     /// The script that the parser waits for.
     waiting: Option<usize>,
+    /// The module record of a deferred module script whose graph the page loads now. The next deferred script
+    /// waits for it.
+    module_wait: Option<usize>,
     deferred: VecDeque<usize>,
     /// More than zero while the page handles an input event or runs a task. A navigation that replaces the
     /// document at once (`about:`, `data:`, `javascript:`) waits until the count is zero.
@@ -1044,6 +1062,7 @@ impl Page {
             settings: crate::navigate::NavSettings::default(),
             fetches: HashMap::new(),
             blobs: HashMap::new(),
+            module_files: Rc::default(),
             online: true,
             referrer: String::new(),
             nav_state: None,
@@ -1072,6 +1091,7 @@ impl Page {
             phase: Phase::Complete,
             scripts: Vec::new(),
             waiting: None,
+            module_wait: None,
             deferred: VecDeque::new(),
             busy: 0,
             later: Vec::new(),
@@ -1277,6 +1297,11 @@ impl Page {
 
     /// Gives the network the requests that the document asked for.
     fn flush_requests(&mut self) {
+        // The files of modules that the engine asked for in the last task.
+        let wanted = std::mem::take(&mut self.c.module_files.borrow_mut().wanted);
+        for url in wanted {
+            self.c.request(&url, Pending::Module(url.clone()));
+        }
         for (id, url, kind) in std::mem::take(&mut self.c.outbox) {
             if self.c.loads.contains_key(&id) {
                 let request = self.subresource_request(&url, kind);
@@ -1545,14 +1570,23 @@ impl Page {
         self.dom.document_data_mut().pinned.push(node);
         self.c.parsing = parser;
         if module {
-            // A module runs at the top level of the engine. The engine runs the jobs of the module.
-            self.busy += 1;
-            self.lend();
-            let result = self.dom.engine().eval_module_at(&text, &url, line, 0);
-            self.take_back();
-            self.task_error(result.err());
-            self.after_task();
-            self.busy -= 1;
+            // The engine loads the graph of the module through the module loader of the page. The link and the
+            // evaluation run in a job: in this task if the page has each file, or after the last file came.
+            let deferred = self.scripts[index].mode == ScriptMode::Defer;
+            let record = self.task(move |vm| match vm.start_module(&text, &url, line, 0) {
+                Ok(start) => {
+                    let on_rejected = vm.make_native_closure("", 1, module_failed, Vec::new());
+                    vm.promise_then(start.promise, Value::UNDEFINED, on_rejected);
+                    Ok(Some(start.record))
+                }
+                Err(e) => {
+                    js::events::report(vm, e)?;
+                    Ok(None)
+                }
+            });
+            if deferred {
+                self.module_wait = record.flatten();
+            }
         } else {
             self.task(move |vm| {
                 if let Err(e) = vm.eval_script_at(&text, &url, line, 0) {
@@ -1606,6 +1640,9 @@ impl Page {
                         }
                     }
                 }
+                // The deferred scripts run in the order of the document. A module script runs after the page
+                // has each file of its graph.
+                Phase::Deferred if self.module_wait.is_some_and(|record| self.dom.engine().vm().module_is_loading(record)) => return,
                 Phase::Deferred => match self.deferred.front().copied() {
                     Some(i) if matches!(self.scripts[i].state, ScriptState::Loading) => return,
                     Some(i) => {
@@ -1653,8 +1690,25 @@ impl Page {
                     self.run_script(index, false);
                 }
             }
+            Pending::Module(asked) => {
+                let result = if ok { Ok((load.url, load.data)) } else { Err("the file did not load".to_string()) };
+                self.c.module_files.borrow_mut().files.insert(asked, result);
+                // The engine asks again for each module that waits. It links and evaluates a graph that is complete.
+                self.task(|vm| vm.continue_module_loads());
+            }
             Pending::Sheet { .. } | Pending::Image => self.c.finish(load, ok),
         }
+    }
+
+    /// The CORS check for the file of a module script (Fetch Standard, section 4.9, with the credentials mode
+    /// `same-origin`). A classic script has no such check. A file that does not come from a server has no check.
+    fn module_cors_ok(&self, url: &str, headers: &[(String, String)]) -> bool {
+        let (Ok(document), Ok(file)) = (Url::parse(&self.c.url, None), Url::parse(url, None)) else { return true };
+        if !matches!(file.scheme(), "http" | "https") || document.origin().same_origin(&file.origin()) {
+            return true;
+        }
+        let allowed = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin")).map(|(_, value)| value.trim());
+        allowed == Some("*") || allowed == Some(document.origin().serialize().as_str())
     }
 
     /// Handles the network events that are ready, runs the timers that are due and the animation frame callbacks,
@@ -1667,7 +1721,18 @@ impl Page {
             // follows the redirects of sub-resources.
             let Some(event) = self.network_event(id, event) else { continue };
             match event {
-                NetworkEvent::Response { status, url, .. } => {
+                NetworkEvent::Response { status, url, headers } => {
+                    let is_module = match self.c.loads.get(&id).map(|load| &load.what) {
+                        Some(Pending::Module(_)) => true,
+                        Some(Pending::Script(index)) => self.scripts.get(*index).is_some_and(|s| s.module),
+                        _ => false,
+                    };
+                    let status = if is_module && !self.module_cors_ok(&url, &headers) {
+                        self.c.log(LogLevel::Error, format!("The module {url} is from another origin, and its response does not allow this origin."));
+                        403
+                    } else {
+                        status
+                    };
                     if let Some(load) = self.c.loads.get_mut(&id) {
                         load.status = status;
                         // The URL after redirects is the base of the resource. Images keep the URL that the page asked for.
@@ -2210,46 +2275,13 @@ impl Page {
     }
 }
 
-/// The longest time in milliseconds that the page waits for the file of a module.
-const MODULE_WAIT_MS: u128 = 10_000;
-
-/// Reads one file through the Network interface and waits for it. The module loader of the engine is synchronous,
-/// so the page calls `Network::poll` in a loop, as it does for a synchronous `XMLHttpRequest`. The events of other
-/// requests stay for the next `pump`.
-fn fetch_now(shared: &SharedNetwork, next: &Cell<u32>, url: &str) -> Result<Vec<u8>, String> {
-    if let Some(bytes) = data_url(url) {
-        return Ok(bytes);
-    }
-    let id = RequestId(next.get());
-    next.set(id.0 + 1);
-    let mut network = shared.network.borrow_mut();
-    network.start(id, Request::get(url, ResourceKind::Script));
-    let mut data = Vec::new();
-    let start = std::time::Instant::now();
-    while start.elapsed().as_millis() < MODULE_WAIT_MS {
-        let Some((got, event)) = network.poll() else {
-            // The host reads its sockets in `poll`, or on another thread.
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            continue;
-        };
-        if got != id {
-            shared.backlog.borrow_mut().push_back((got, event));
-            continue;
-        }
-        match event {
-            NetworkEvent::Response { status, .. } if !(200..300).contains(&status) && status != 0 => {
-                network.cancel(id);
-                return Err(format!("the status of {url} is {status}"));
-            }
-            NetworkEvent::Response { .. } => {}
-            NetworkEvent::Data(bytes) => data.extend_from_slice(&bytes),
-            NetworkEvent::Done => return Ok(data),
-            NetworkEvent::Error(e) => return Err(e),
-        }
-    }
-    network.cancel(id);
-    Err(format!("the module {url} is not ready: the network did not answer in 10 seconds"))
+/// The handler for the promise of a module script that is rejected: the page reports the error as it reports an
+/// error of a classic script.
+fn module_failed(vm: &mut Vm, _: Value, args: &[Value]) -> JsResult<Value> {
+    js::events::report(vm, args.first().copied().unwrap_or(Value::UNDEFINED))?;
+    Ok(Value::UNDEFINED)
 }
+
 
 /// Makes the engine of a document: the DOM tree and the bindings.
 fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> (Box<Engine>, Handle) {
@@ -2262,17 +2294,28 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     let mut seed = [0u8; 16];
     core.hosts.entropy.fill(&mut seed);
     engine.set_random_seed(seed);
-    let (network, next) = (core.hosts.network.clone(), core.next_request.clone());
-    // The module map of the document: the page asks for the file of a URL one time.
-    let files: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+    // The module map of the document. The loader does not wait: for a file that the page does not have, it
+    // notes the URL and answers `Pending`. The page requests the file as each other resource, so the request
+    // has the cookies and the `Referer` header, and it follows redirects. See `Page::finish`.
+    core.module_files = Rc::default();
+    let files = core.module_files.clone();
     engine.set_module_loader(Box::new(move |specifier, referrer| {
         let url = resolve(referrer, specifier);
-        if let Some(bytes) = files.borrow().get(&url) {
-            return Ok((url, gloria_js::ModuleData::Bytes(bytes.clone())));
+        let mut files = files.borrow_mut();
+        match files.files.get(&url) {
+            Some(Ok((final_url, bytes))) => return Ok((final_url.clone(), gloria_js::ModuleData::Bytes(bytes.clone()))),
+            Some(Err(reason)) => return Err(reason.clone()),
+            None => {}
         }
-        let bytes = fetch_now(&network, &next, &url)?;
-        files.borrow_mut().insert(url.clone(), bytes.clone());
-        Ok((url, gloria_js::ModuleData::Bytes(bytes)))
+        if let Some(bytes) = data_url(&url) {
+            files.files.insert(url.clone(), Ok((url.clone(), bytes.clone())));
+            return Ok((url, gloria_js::ModuleData::Bytes(bytes)));
+        }
+        // The engine asks again while the request is open. The page requests a file one time.
+        if files.asked.insert(url.clone()) {
+            files.wanted.push(url.clone());
+        }
+        Ok((url, gloria_js::ModuleData::Pending))
     }));
     let vm = engine.vm();
     dom::install(vm);

@@ -638,8 +638,16 @@ impl Page {
   scripts run after the parse, in document order. `async` scripts run when their load is complete. A script that a script
   puts into the document runs at once if it is inline. Then come `readystatechange`, `DOMContentLoaded`, and, when the
   style sheets, the images, and the scripts are complete, `load` and `pageshow`.
-- **Modules.** The module loader reads a file through `Network` and waits for it in `poll`. A network that does not answer
-  in the same `poll` gives an error for the module.
+- **Modules.** The module loader of the page does not wait. For a file that the page does not have, it notes the URL
+  and answers `ModuleData::Pending`. The engine goes on with the other imports of the graph, so the page learns
+  about each file that it can request at the same time. After the task, the page requests each file as it requests
+  each other resource (`Pending::Module`): the request has the cookies and the `Referer` header, and the page follows
+  its redirects. When a file is complete, the page puts it into the module map of the document and runs
+  `Vm::continue_module_loads` as a task. The engine links and evaluates a graph that is complete in a job of that task.
+  The name of a module is its URL after redirects. A file of another origin needs `Access-Control-Allow-Origin`
+  with `*` or the origin of the document; this check is also for a module script with `src`. The next deferred
+  script waits while the page loads the graph of a module script. An error of the load, the link, or the
+  evaluation of a module script goes to `window.onerror`, as an error of a classic script does.
 - **Timers.** `setTimeout` and `setInterval` use `Clock`. `pump` runs the timers that are due, in the order of their times,
   and then the callbacks of `requestAnimationFrame`, before style and layout. `Pump::next_timer` includes them. A timer
   that is nested more than 5 levels has a delay of 4 ms or more.
@@ -836,9 +844,9 @@ Not implemented:
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
 - The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
-- The loader of modules is synchronous: the page waits in `Network::poll` for the file of a module (at most 10
-  seconds), as it does for a synchronous `XMLHttpRequest`. The request of a module has no cookies and no
-  `Referer`, and the page does not follow its redirects. Import maps are not implemented.
+- Import maps are not implemented. The page does not check the MIME type of the file of a module.
+  A module script that fails to load gets no `error` event at its element: the error goes to `window.onerror`.
+  A module script runs in a task, so the GC does not collect while the body of the module runs.
 - An image loads when a script sets `img.src` (also for `new Image()`), or when the element is in the document.
   `setAttribute('src', ...)` on an image that is not in the document does not start a load. `srcset` is not read.
 - A `link` element with a style sheet in a `data:` URL gets no `load` event.
