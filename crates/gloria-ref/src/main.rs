@@ -1,18 +1,23 @@
 //! The development command of the reference backend: it paints one page to a PNG file.
 //!
 //! `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`
+//!
+//! `--do` runs input steps before the picture (see `script.rs`):
+//!
+//! `cargo run -p gloria-ref -- page.html --do "click 120,300; type hello; key Tab; shot a.png; wait 600; shot b.png"`
 
-use gloria::host::StdClock;
+use gloria::host::ManualClock;
 use gloria::page::{Hosts, Page, Viewport};
-use gloria_ref::{load_page, render_page, save_png, CosmicText, FileNetwork, SharedText};
+use gloria_ref::{render_page, run_script, save_png, settle, CosmicText, FileNetwork, SharedText};
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref PAGE.html [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full]";
+const USAGE: &str = "usage: gloria-ref PAGE.html [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--do STEPS]";
 
 fn main() -> ExitCode {
     let mut input = None;
     let mut out = None;
+    let mut steps = None;
     let (mut width, mut height, mut scale) = (480.0f32, 800.0f32, 1.0f32);
     let (mut dump, mut full) = (false, false);
     let mut args = std::env::args().skip(1);
@@ -38,6 +43,7 @@ fn main() -> ExitCode {
                 None => return ExitCode::FAILURE,
             },
             "--out" => out = args.next(),
+            "--do" => steps = args.next(),
             "--dump" => dump = true,
             "--full" => full = true,
             _ if arg.starts_with("--") => {
@@ -51,22 +57,32 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    let html = match std::fs::read(&input) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+    // The page loads the file through the network, so that links and forms of the page have a URL to start from.
+    let url = match std::fs::canonicalize(&input) {
+        Ok(path) => file_url(&path.to_string_lossy()),
         Err(error) => {
             eprintln!("{input}: {error}");
             return ExitCode::FAILURE;
         }
     };
 
+    // The clock moves only with the `wait` step, so that two runs give the same pictures.
+    let clock = ManualClock::new();
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(StdClock::new()) };
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()) };
     let mut page = Page::new(hosts, Viewport { width, height, device_pixel_ratio: scale });
-    load_page(&mut page, &html, &input);
+    page.navigate(&url);
+    settle(&mut page);
     if full {
         let content = page.content_size();
         page.set_viewport(Viewport { width, height: content.height.max(height), device_pixel_ratio: scale });
         page.pump();
+    }
+    if let Some(steps) = steps {
+        if let Err(error) = run_script(&mut page, &text, &clock, &steps) {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
     }
     if dump {
         print!("{}", page.dump_layout());
@@ -79,4 +95,17 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// The `file:` URL of an absolute path.
+fn file_url(path: &str) -> String {
+    let mut url = String::from("file://");
+    for c in path.chars() {
+        match c {
+            '%' | '#' | '?' | ' ' => url.push_str(&format!("%{:02X}", c as u32)),
+            '\\' => url.push('/'),
+            _ => url.push(c),
+        }
+    }
+    url
 }

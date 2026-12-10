@@ -51,6 +51,8 @@ ol { list-style-type: decimal; margin: 1em 0; padding-left: 40px; }
 li { display: list-item; }
 dd { margin-left: 40px; }
 summary { cursor: pointer; }
+details > summary:first-of-type::before { content: "\25B8\00A0"; }
+details[open] > summary:first-of-type::before { content: "\25BE\00A0"; }
 details:not([open]) > :not(summary) { display: none; }
 
 hr { color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden; }
@@ -85,7 +87,10 @@ input[type=hidden i] { display: none; }
 textarea { padding: 2px; white-space: pre-wrap; overflow-wrap: break-word; font-family: monospace; cursor: text;
   overflow: auto; vertical-align: text-bottom; box-sizing: content-box; }
 select { padding: 1px 20px 1px 4px; border-radius: 4px; overflow: hidden; }
-select[multiple], select[size] { padding: 0; }
+select[multiple], select[size]:not([size="1"], [size="0"]) { padding: 0; border-radius: 2px; overflow-y: auto; white-space: nowrap; }
+select[multiple] option:checked, select[size] option:checked { background-color: #cecece; }
+select[multiple]:focus option:checked, select[size]:focus option:checked { background-color: #1a73e8; color: #ffffff; }
+option:disabled { color: #9a9a9a; }
 button, input:is([type=button i], [type=submit i], [type=reset i]) {
   padding: 1px 6px; background-color: #efefef; border: 1px solid #767676; border-radius: 3px; text-align: center;
   cursor: default; box-sizing: border-box; overflow: visible;
@@ -102,8 +107,9 @@ input[type=range i], input[type=color i], input[type=file i], input[type=image i
 input:disabled, select:disabled, textarea:disabled, button:disabled { color: #808080; background-color: #f4f4f4;
   border-color: #c4c4c4; }
 input:is([type=checkbox i], [type=radio i]):disabled { background-color: #e6e6e6; }
-:is(input, textarea, select, button):focus { outline: 2px solid #1a73e8; outline-offset: 0; }
-a:focus { outline: 2px solid #1a73e8; }
+:focus-visible { outline: 2px solid #1a73e8; outline-offset: 0; }
+input:is([type=checkbox i], [type=radio i]):focus-visible { outline-offset: 2px; }
+a:focus-visible, summary:focus-visible { outline-offset: 1px; }
 label { cursor: default; }
 option { white-space: nowrap; padding: 0 2px; }
 optgroup { font-weight: bold; }

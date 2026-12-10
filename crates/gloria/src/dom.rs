@@ -41,6 +41,10 @@ impl ElementState {
     pub const FOCUS: ElementState = ElementState(4);
     pub const CHECKED: ElementState = ElementState(8);
     pub const DISABLED: ElementState = ElementState(16);
+    /// The element has the focus and the user agent shows a focus ring (`:focus-visible`).
+    pub const FOCUS_VISIBLE: ElementState = ElementState(32);
+    /// The element is the target of the fragment of the URL (`:target`).
+    pub const TARGET: ElementState = ElementState(64);
     pub fn contains(self, other: ElementState) -> bool {
         self.0 & other.0 == other.0
     }
@@ -67,6 +71,12 @@ pub struct ElementData {
     classes: Vec<String>,
     state: ElementState,
     template_contents: Option<NodeId>,
+    /// The value of a text control after a change by the user or by a script. `None`: the value comes from the content.
+    value: Option<String>,
+    /// The selectedness of an `option` after a change. `None`: the selectedness comes from the `selected` attribute.
+    selected: Option<bool>,
+    /// The selection of a text control: the anchor and the focus, as byte offsets in the value.
+    selection: (usize, usize),
 }
 
 impl ElementData {
@@ -361,6 +371,9 @@ impl Dom {
             classes: Vec::new(),
             state: ElementState::default(),
             template_contents: None,
+            value: None,
+            selected: None,
+            selection: (0, 0),
         };
         e.refresh();
         if e.attr("checked").is_some() {
@@ -482,6 +495,136 @@ impl Dom {
             }
             e.refresh();
             self.version += 1;
+        }
+    }
+
+    pub fn remove_attr(&mut self, n: NodeId, name: &str) {
+        if let NodeData::Element(e) = &mut self.node_mut(n).data {
+            let before = e.attrs.len();
+            e.attrs.retain(|a| !(a.name.ns.is_empty() && &*a.name.local == name));
+            if e.attrs.len() != before {
+                e.refresh();
+                self.version += 1;
+            }
+        }
+    }
+
+    // The state of form controls.
+
+    fn element_mut(&mut self, n: NodeId) -> Option<&mut ElementData> {
+        match &mut self.node_mut(n).data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The value of a form control. An `input` has its changed value or its `value` attribute. A `textarea` has its
+    /// changed value or its text content. A `select` has the value of its first selected option.
+    /// An `option` has its `value` attribute or its text.
+    pub fn control_value(&self, n: NodeId) -> String {
+        let Some(e) = self.element(n) else { return String::new() };
+        if let Some(v) = &e.value {
+            return v.clone();
+        }
+        if self.is_html(n, "textarea") {
+            self.text_content(n)
+        } else if self.is_html(n, "select") {
+            let options = self.select_options(n);
+            self.selected_index(n).and_then(|i| options.get(i)).map(|o| self.control_value(*o)).unwrap_or_default()
+        } else if self.is_html(n, "option") {
+            match e.attr("value") {
+                Some(v) => v.to_string(),
+                None => self.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+            }
+        } else {
+            e.attr("value").unwrap_or("").to_string()
+        }
+    }
+
+    /// Sets the value of a text control. The value does not come from the content after this call.
+    pub fn set_control_value(&mut self, n: NodeId, value: &str) {
+        if let Some(e) = self.element_mut(n) {
+            if e.value.as_deref() != Some(value) {
+                e.value = Some(value.to_string());
+                self.version += 1;
+            }
+        }
+    }
+
+    /// True if the user or a script changed the value of the text control.
+    pub fn has_changed_value(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.value.is_some())
+    }
+
+    /// Makes the value of a text control come from the content again. A form reset uses this function.
+    pub fn reset_control_value(&mut self, n: NodeId) {
+        if let Some(e) = self.element_mut(n) {
+            if e.value.take().is_some() || e.selected.take().is_some() {
+                self.version += 1;
+            }
+        }
+    }
+
+    /// The checkedness of a check box or of a radio button.
+    pub fn checked(&self, n: NodeId) -> bool {
+        self.state(n).contains(ElementState::CHECKED)
+    }
+
+    pub fn set_checked(&mut self, n: NodeId, on: bool) {
+        self.set_state(n, ElementState::CHECKED, on);
+    }
+
+    /// The `option` elements of a `select`, in tree order.
+    pub fn select_options(&self, select: NodeId) -> Vec<NodeId> {
+        self.descendants(select).into_iter().filter(|n| self.is_html(*n, "option")).collect()
+    }
+
+    /// The selectedness of an `option`.
+    pub fn option_selected(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.selected.unwrap_or_else(|| e.attr("selected").is_some()))
+    }
+
+    pub fn set_option_selected(&mut self, n: NodeId, on: bool) {
+        if self.option_selected(n) != on {
+            if let Some(e) = self.element_mut(n) {
+                e.selected = Some(on);
+                self.version += 1;
+            }
+        }
+    }
+
+    /// The index of the first selected option of a `select`. A drop-down list without a selected option shows its
+    /// first option that is not disabled.
+    pub fn selected_index(&self, select: NodeId) -> Option<usize> {
+        let options = self.select_options(select);
+        if let Some(i) = options.iter().position(|o| self.option_selected(*o)) {
+            return Some(i);
+        }
+        let list_box = self.has_attr(select, "multiple")
+            || self.attr(select, "size").and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|s| s > 1);
+        if list_box {
+            return None;
+        }
+        options.iter().position(|o| !self.has_attr(*o, "disabled")).or(if options.is_empty() { None } else { Some(0) })
+    }
+
+    /// Selects one option of a `select` and removes the selectedness of the others. `None` selects no option.
+    pub fn set_selected_index(&mut self, select: NodeId, index: Option<usize>) {
+        for (i, o) in self.select_options(select).into_iter().enumerate() {
+            self.set_option_selected(o, Some(i) == index);
+        }
+    }
+
+    /// The selection of a text control: the anchor and the focus, as byte offsets in the value.
+    /// The two are equal when the selection is only a caret.
+    pub fn selection(&self, n: NodeId) -> (usize, usize) {
+        self.element(n).map(|e| e.selection).unwrap_or_default()
+    }
+
+    /// Sets the selection of a text control. The function does not change the version: the tree is the same.
+    pub fn set_selection(&mut self, n: NodeId, anchor: usize, focus: usize) {
+        if let Some(e) = self.element_mut(n) {
+            e.selection = (anchor, focus);
         }
     }
 
