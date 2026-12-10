@@ -145,6 +145,8 @@ pub struct Vm {
     pub(crate) regexp_legacy: crate::builtins::regexp::LegacyStatics,
     /// The module records and the module loader of the host.
     pub modules: crate::module::Modules,
+    /// The async waits of `Atomics.waitAsync`, and the state of the test host.
+    pub(crate) events: crate::builtins::atomics::Events,
 }
 
 impl Vm {
@@ -193,6 +195,7 @@ impl Vm {
             templates: HashMap::new(),
             regexp_legacy: Default::default(),
             modules: Default::default(),
+            events: Default::default(),
         };
         crate::builtins::install(&mut vm);
         vm
@@ -558,6 +561,7 @@ impl Vm {
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
         roots.extend(self.templates.values().copied());
         self.modules.trace(&mut roots);
+        self.events.trace(&mut roots);
         for j in &self.jobs {
             j.trace(&mut roots);
         }

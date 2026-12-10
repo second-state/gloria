@@ -1,9 +1,10 @@
 //! Built-in library. Each built-in function is a Rust function: `fn(&mut Vm, this, args) -> JsResult<Value>`.
 
+pub(crate) mod agent;
 mod array;
 pub(crate) mod bigint;
 pub(crate) mod arraybuffer;
-mod atomics;
+pub(crate) mod atomics;
 pub(crate) mod collections;
 mod dataview;
 mod date;
@@ -15,6 +16,7 @@ mod number;
 pub mod promise;
 pub(crate) mod proxy;
 pub(crate) mod regexp;
+pub(crate) mod shared;
 mod string;
 pub(crate) mod temporal;
 pub(crate) mod typedarray;

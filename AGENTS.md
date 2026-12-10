@@ -58,7 +58,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - In work on branches (one agent each): `using` declarations; realms and ShadowRealm; `import defer` and `import source`.
 - Temporal has only the `iso8601` calendar, `UTC`, and fixed offsets. A named time zone gives `Unsupported`:
   the engine has no time zone database. `Temporal.Now` reads the system clock directly; it must become a host interface.
-- Not started: `$262.agent`, `Atomics.waitAsync`.
+- Only the test host can start an agent (`$262.agent`). A host has no interface for this.
 - `Array.fromAsync` is JavaScript source that the engine evaluates at start. `String.prototype.normalize` is not done:
   it needs the Unicode normalization tables.
 - The host loads module source with `Engine::set_module_loader`. The load is synchronous.

@@ -145,10 +145,18 @@ impl Engine {
         Err(EngineError::Thrown { name, message })
     }
 
-    /// Run all queued jobs (Promise callbacks).
+    /// Run all queued jobs (Promise callbacks). Then handle the events that are ready: an `Atomics.waitAsync`
+    /// that got a notification or that is past its timeout. Run the jobs again after each event.
+    /// This function does not sleep.
     pub fn run_jobs(&mut self) -> Result<(), EngineError> {
         self.vm.fatal = None;
-        builtins::promise::run_jobs(&mut self.vm).map_err(|_| self.vm.fatal.take().unwrap_or(EngineError::StepLimit))
+        builtins::atomics::run_events(&mut self.vm).map_err(|_| self.vm.fatal.take().unwrap_or(EngineError::StepLimit))
+    }
+
+    /// Sleep until `run_jobs` has an event to handle, for `max` at most. The result is false if no event can come:
+    /// then the function does not sleep. A host calls `run_jobs` and this function in a loop.
+    pub fn wait_for_event(&mut self, max: std::time::Duration) -> bool {
+        builtins::agent::wait_for_event(&mut self.vm, max)
     }
 
     /// Take the lines that `print` wrote.

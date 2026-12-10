@@ -165,7 +165,11 @@ Not now. This section says what the design keeps ready for it.
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
 - Temporal: named time zones and calendars other than `iso8601`.
-- ArrayBuffer, typed arrays, DataView, and Atomics are implemented. The parts that need more than one agent report "not implemented".
+- ArrayBuffer, typed arrays, DataView, and Atomics are implemented.
+- An agent is a second engine on its own thread. Each engine has its own heap. Two engines share only the bytes of a
+  SharedArrayBuffer. The bytes and the waiter list of the buffer are behind a mutex (`builtins/shared.rs`).
+  `Atomics.wait` puts the thread to sleep. `Engine::run_jobs` settles the promises of `Atomics.waitAsync`, and
+  `Engine::wait_for_event` sleeps until there is one to settle. Only the test host can start an agent (`builtins/agent.rs`).
 - Direct `eval`: the parameters with default values do not have a scope of their own. Only the SyntaxError for a `var` with the name of a parameter is implemented.
 
 ### Differences from this design on 2026-12-10

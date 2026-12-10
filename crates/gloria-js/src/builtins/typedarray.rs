@@ -51,7 +51,7 @@ pub fn read(heap: &mut Heap, d: &ViewData, i: usize) -> Option<Value> {
     }
     let (p, size) = (d.offset + i * d.ty.size(), d.ty.size());
     let mut bytes = [0u8; 8];
-    bytes[..size].copy_from_slice(&buf(heap, d.buffer).data[p..p + size]);
+    buf(heap, d.buffer).read(p, &mut bytes[..size]);
     Some(from_raw(heap, d.ty, &bytes))
 }
 
@@ -66,7 +66,7 @@ pub fn write(heap: &mut Heap, d: &ViewData, i: usize, raw: [u8; 8]) -> bool {
         return false;
     }
     let (p, size) = (d.offset + i * d.ty.size(), d.ty.size());
-    buf_mut(heap, d.buffer).data[p..p + size].copy_from_slice(&raw[..size]);
+    buf_mut(heap, d.buffer).write(p, &raw[..size]);
     true
 }
 
@@ -303,7 +303,7 @@ fn from_buffer(vm: &mut Vm, ty: ElemType, proto: ObjId, buffer: ObjId, byte_offs
     if b.detached {
         return vm.type_err("The ArrayBuffer is detached");
     }
-    let (total, fixed) = (b.data.len() as f64, b.max_len.is_none());
+    let (total, fixed) = (b.len() as f64, b.max_len.is_none());
     let length = match new_length {
         None if !fixed => {
             if offset > total {
@@ -331,9 +331,9 @@ fn from_buffer(vm: &mut Vm, ty: ElemType, proto: ObjId, buffer: ObjId, byte_offs
 fn copy_elements(vm: &mut Vm, dst: &ViewData, dst_start: usize, src: &ViewData, len: usize) {
     if src.ty == dst.ty {
         let size = src.ty.size();
-        let bytes = buf(&vm.heap, src.buffer).data[src.offset..src.offset + len * size].to_vec();
-        let p = dst.offset + dst_start * size;
-        buf_mut(&mut vm.heap, dst.buffer).data[p..p + len * size].copy_from_slice(&bytes);
+        let mut bytes = vec![0; len * size];
+        buf(&vm.heap, src.buffer).read(src.offset, &mut bytes);
+        buf_mut(&mut vm.heap, dst.buffer).write(dst.offset + dst_start * size, &bytes);
     } else {
         // The caller checked that the two views have the same content type. Thus no conversion can throw.
         let values: Vec<Value> = (0..len).map(|i| elem(vm, src, i)).collect();
@@ -712,19 +712,20 @@ fn ta_copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
             from += n - 1;
             to += n - 1;
         }
-        let data = &mut buf_mut(&mut vm.heap, d.buffer).data;
-        while n > 0 && from < limit && to < limit {
-            data[to] = data[from];
-            if back {
-                // The loop stops before the indexes go below zero, because `n` counts the bytes.
-                from = from.wrapping_sub(1);
-                to = to.wrapping_sub(1);
-            } else {
-                from += 1;
-                to += 1;
+        buf_mut(&mut vm.heap, d.buffer).with_bytes(|data| {
+            while n > 0 && from < limit && to < limit {
+                data[to] = data[from];
+                if back {
+                    // The loop stops before the indexes go below zero, because `n` counts the bytes.
+                    from = from.wrapping_sub(1);
+                    to = to.wrapping_sub(1);
+                } else {
+                    from += 1;
+                    to += 1;
+                }
+                n -= 1;
             }
-            n -= 1;
-        }
+        });
     }
     Ok(this)
 }
@@ -779,13 +780,15 @@ fn ta_map(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 fn ta_reverse(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let (_, d, len) = validate(vm, this)?;
     let size = d.ty.size();
-    let data = &mut buf_mut(&mut vm.heap, d.buffer).data[d.offset..d.offset + len * size];
-    for i in 0..len / 2 {
-        let j = len - 1 - i;
-        for b in 0..size {
-            data.swap(i * size + b, j * size + b);
+    buf_mut(&mut vm.heap, d.buffer).with_bytes(|data| {
+        let data = &mut data[d.offset..d.offset + len * size];
+        for i in 0..len / 2 {
+            let j = len - 1 - i;
+            for b in 0..size {
+                data.swap(i * size + b, j * size + b);
+            }
         }
-    }
+    });
     Ok(this)
 }
 
@@ -843,10 +846,10 @@ fn ta_slice(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         let (mut from, mut to) = (d.offset + start * size, ad.offset);
         let end = to + count * size;
         while to < end {
-            let Some(b) = buf(&vm.heap, d.buffer).data.get(from).copied() else { break };
-            match buf_mut(&mut vm.heap, ad.buffer).data.get_mut(to) {
-                Some(slot) => *slot = b,
-                None => break,
+            let Some(b) = buf_mut(&mut vm.heap, d.buffer).with_bytes(|data| data.get(from).copied()) else { break };
+            let stored = buf_mut(&mut vm.heap, ad.buffer).with_bytes(|data| data.get_mut(to).map(|slot| *slot = b).is_some());
+            if !stored {
+                break;
             }
             from += 1;
             to += 1;
