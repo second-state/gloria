@@ -70,6 +70,43 @@ fn realm_rules_of_the_built_in_functions() {
 }
 
 #[test]
+fn a_script_that_fails_its_declaration_checks_makes_no_binding() {
+    assert_eq!(eval("let a; try { $262.evalScript('var b; let a;') } catch (e) { [e instanceof SyntaxError, typeof b] }"), "true,undefined");
+}
+
+#[test]
+fn shadow_realm_evaluate() {
+    assert_eq!(eval("var r = new ShadowRealm(); r.evaluate('var x = 2; x * 21') + typeof x"), "42undefined");
+    assert_eq!(eval("var r = new ShadowRealm(); r.evaluate('globalThis.y = 1'); r.evaluate('y') + typeof y"), "1undefined");
+    // An object cannot go across the boundary. A function goes across as a wrapped function.
+    assert_eq!(eval("var r = new ShadowRealm(); try { r.evaluate('({})') } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("var r = new ShadowRealm(); var f = r.evaluate('(function add(a, b){ return a + b })'); [typeof f, f(1, 2), f.name, f.length, Object.getPrototypeOf(f) === Function.prototype]"), "function,3,add,2,true");
+    assert_eq!(eval("var r = new ShadowRealm(); var f = r.evaluate('(function(g){ return g(20) + 1 })'); f(function(x){ return x * 2 })"), "41");
+    assert_eq!(eval("var r = new ShadowRealm(); var f = r.evaluate('(function(o){})'); try { f({}) } catch (e) { e instanceof TypeError }"), "true");
+    // An error of the ShadowRealm becomes a TypeError of the caller. A parse error is a SyntaxError of the caller.
+    assert_eq!(eval("var r = new ShadowRealm(); try { r.evaluate('throw new RangeError()') } catch (e) { e.constructor === TypeError }"), "true");
+    assert_eq!(eval("var r = new ShadowRealm(); try { r.evaluate('var 1') } catch (e) { e.constructor === SyntaxError }"), "true");
+    assert_eq!(eval("try { ShadowRealm.prototype.evaluate.call({}, '1') } catch (e) { e instanceof TypeError }"), "true");
+}
+
+#[test]
+fn shadow_realm_import_value() {
+    let mut e = Engine::new();
+    e.set_module_loader(Box::new(|spec, _| match spec {
+        "m" => Ok(("m".into(), "export var x = 5; export function f(a){ return a + x } export var o = {};".into())),
+        _ => Err("no such module".into()),
+    }));
+    e.eval_script("var out = []; var r = new ShadowRealm(); r.importValue('m', 'x').then(function(v){ out.push(v) }); \
+                   r.importValue('m', 'f').then(function(f){ out.push(f(1)) }); \
+                   r.importValue('m', 'o').catch(function(e){ out.push(e.constructor === TypeError) }); \
+                   r.importValue('m', 'none').catch(function(e){ out.push(e.constructor === TypeError) }); \
+                   r.importValue('z', 'x').catch(function(e){ out.push(e.constructor === TypeError) });")
+        .unwrap();
+    e.run_jobs().unwrap();
+    assert_eq!(e.eval_script("out.sort().join()").unwrap(), "5,6,true,true,true");
+}
+
+#[test]
 fn is_html_dda() {
     assert_eq!(eval("var d = $262.IsHTMLDDA; [typeof d, !d, d == null, d == undefined, d === undefined, d(), (d ?? 1) === d]"), "undefined,true,true,true,false,,true");
 }

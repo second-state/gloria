@@ -15,6 +15,7 @@ mod number;
 pub mod promise;
 pub(crate) mod proxy;
 pub(crate) mod regexp;
+mod shadowrealm;
 mod string;
 pub(crate) mod typedarray;
 mod uint8array;
@@ -1378,5 +1379,6 @@ pub fn install(vm: &mut Vm) {
     dataview::install(vm);
     atomics::install(vm);
     regexp::install(vm);
+    shadowrealm::install(vm);
     array::install_from_async(vm);
 }

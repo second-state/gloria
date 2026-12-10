@@ -153,6 +153,8 @@ pub(crate) struct ParkedRealm {
     realm: Realm,
     global_lex: HashMap<Atom, (Value, bool)>,
     regexp_legacy: crate::builtins::regexp::LegacyStatics,
+    /// Each realm has its own module records. The module loader of the host goes with the current realm.
+    modules: crate::module::Modules,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -170,7 +172,7 @@ pub struct Vm {
     pub heap: Heap,
     /// The current realm. Its id is `heap.realm_id`.
     pub realm: Realm,
-    /// All realms, by id. The item of the current realm is `None`: its state is in `realm`, `global_lex`, and `regexp_legacy`.
+    /// All realms, by id. The item of the current realm is `None`: its state is in `realm`, `global_lex`, `regexp_legacy`, and `modules`.
     pub(crate) realms: Vec<Option<ParkedRealm>>,
     pub names: Names,
     pub(crate) stack: Vec<Value>,
@@ -260,11 +262,14 @@ impl Vm {
         let from = self.heap.realm_id;
         if from != to {
             let p = self.realms[to as usize].take().expect("the realm is parked");
+            let loader = self.modules.loader.take();
             let old = ParkedRealm {
                 realm: std::mem::replace(&mut self.realm, p.realm),
                 global_lex: std::mem::replace(&mut self.global_lex, p.global_lex),
                 regexp_legacy: std::mem::replace(&mut self.regexp_legacy, p.regexp_legacy),
+                modules: std::mem::replace(&mut self.modules, p.modules),
             };
+            self.modules.loader = loader;
             self.realms[from as usize] = Some(old);
             self.heap.realm_id = to;
         }
@@ -282,7 +287,7 @@ impl Vm {
         self.heap.realm_id = id;
         let realm = crate::builtins::bootstrap(&mut self.heap, Some(&self.realm));
         self.heap.realm_id = from;
-        self.realms.push(Some(ParkedRealm { realm, global_lex: HashMap::new(), regexp_legacy: Default::default() }));
+        self.realms.push(Some(ParkedRealm { realm, global_lex: HashMap::new(), regexp_legacy: Default::default(), modules: Default::default() }));
         self.switch_realm(id);
         // The install code runs JavaScript. A collection must not occur before the realm is complete.
         self.native_depth += 1;
@@ -619,8 +624,55 @@ impl Vm {
         Ok(self.heap.alloc_object(Value::obj(proto), kind))
     }
 
+    /// The checks of GlobalDeclarationInstantiation. They run before the script makes its first binding.
+    /// Thus a script that fails here makes no binding.
+    fn check_global_declarations(&mut self, proto: &FunctionProto) -> JsResult<()> {
+        let g = self.realm.global;
+        let mut vars = Vec::new();
+        let mut funcs = Vec::new();
+        for i in proto.code.iter() {
+            let (name, lex) = match *i {
+                Instr::DeclGlobalLex { name, .. } => (name, true),
+                Instr::DeclGlobalVar { name } => {
+                    vars.push(name);
+                    (name, false)
+                }
+                Instr::DeclGlobalFunc { name, .. } => {
+                    funcs.push(name);
+                    (name, false)
+                }
+                _ => continue,
+            };
+            let restricted = lex && matches!(self.get_own_prop(g, PropKey::Atom(name)), Some(p) if p.flags() & CONFIGURABLE == 0);
+            if restricted || self.global_lex.contains_key(&name) {
+                let n = self.heap.atom_to_rust(name);
+                return self.throw(ErrorType::Syntax, &format!("Identifier '{n}' has already been declared"));
+            }
+        }
+        let extensible = self.heap.obj(g).extensible;
+        for name in funcs {
+            let ok = match self.get_own_prop(g, PropKey::Atom(name)) {
+                None => extensible,
+                Some(p) => {
+                    let flags = p.flags();
+                    flags & CONFIGURABLE != 0 || (flags & ACCESSOR == 0 && flags & WRITABLE != 0 && flags & ENUMERABLE != 0)
+                }
+            };
+            if !ok {
+                return self.type_err("Cannot declare global function");
+            }
+        }
+        for name in vars {
+            if !extensible && self.get_own_prop(g, PropKey::Atom(name)).is_none() {
+                return self.type_err("Cannot declare global variable: global object is not extensible");
+            }
+        }
+        Ok(())
+    }
+
     /// Run a compiled program (a script or eval).
     pub fn run_program(&mut self, proto: Rc<FunctionProto>) -> JsResult<Value> {
+        self.check_global_declarations(&proto)?;
         let base = self.stack_top();
         let nregs = proto.nregs as usize;
         if self.stack.len() < base + nregs {
@@ -724,6 +776,7 @@ impl Vm {
         for p in self.realms.iter().flatten() {
             p.realm.trace(&mut roots);
             roots.extend(p.global_lex.values().map(|(v, _)| *v));
+            p.modules.trace(&mut roots);
         }
         roots.extend(self.templates.values().copied());
         self.modules.trace(&mut roots);

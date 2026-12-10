@@ -282,6 +282,8 @@ pub enum ObjectKind {
     /// An object with the `[[IsHTMLDDA]]` slot (Annex B.3.6), such as `document.all`. `typeof` gives "undefined",
     /// ToBoolean gives false, and the object is loosely equal to `null` and `undefined`. A call returns `null`.
     HtmlDda,
+    /// A ShadowRealm object: the id of its realm.
+    ShadowRealm(u16),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -895,6 +897,7 @@ impl Heap {
             }
             ObjectKind::Ordinary
             | ObjectKind::HtmlDda
+            | ObjectKind::ShadowRealm(_)
             | ObjectKind::Native { .. }
             | ObjectKind::Error
             | ObjectKind::Boolean(_)
