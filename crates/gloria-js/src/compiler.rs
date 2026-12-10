@@ -156,6 +156,8 @@ enum Ref {
 
 struct Fs {
     code: Vec<Instr>,
+    /// The largest position in `code` that a jump can have as its target.
+    label: usize,
     nums: Vec<f64>,
     bigints: Vec<Rc<crate::bigint::BigInt>>,
     regexps: Vec<crate::builtins::regexp::RegExpData>,
@@ -372,6 +374,7 @@ impl<'h> Compiler<'h> {
             param_scope: None,
             param_tdz: Vec::new(),
             eval_sites: Vec::new(),
+            label: 0,
         }
     }
 
@@ -383,9 +386,13 @@ impl<'h> Compiler<'h> {
         fs.code.len() - 1
     }
     fn here(&mut self) -> usize {
-        self.fs().code.len()
+        let fs = self.fs();
+        fs.label = fs.code.len();
+        fs.code.len()
     }
     fn patch(&mut self, at: usize, to: usize) {
+        let fs = self.fs();
+        fs.label = fs.label.max(to);
         let to = to as u32;
         match &mut self.fs().code[at] {
             Instr::Jmp { target }
@@ -1884,10 +1891,7 @@ impl<'h> Compiler<'h> {
                     self.expr(e, t)?;
                     self.emit(Instr::Move { dst: c, src: t });
                 }
-                None => {
-                    let t = self.alloc()?;
-                    self.expr(e, t)?;
-                }
+                None => self.expr_discard(e)?,
             },
             Stmt::Block(b) => self.block(b)?,
             Stmt::VarDecl(d) => self.var_decl(d)?,
@@ -1984,12 +1988,7 @@ impl<'h> Compiler<'h> {
                         }
                         self.var_decl(d)?;
                     }
-                    Some(ForInit::Expr(e)) => {
-                        let m = self.mark();
-                        let t = self.alloc()?;
-                        self.expr(e, t)?;
-                        self.release(m);
-                    }
+                    Some(ForInit::Expr(e)) => self.expr_discard(e)?,
                     None => {}
                 }
                 // Each iteration has its own copy of the loop variables. The first copy is made after the
@@ -2014,10 +2013,7 @@ impl<'h> Compiler<'h> {
                     self.emit(Instr::CopyBox { reg: *reg });
                 }
                 if let Some(u) = update {
-                    let m = self.mark();
-                    let t = self.alloc()?;
-                    self.expr(u, t)?;
-                    self.release(m);
+                    self.expr_discard(u)?;
                 }
                 self.jmp_to(top);
                 self.end_target(Some(cont))?;
@@ -2639,6 +2635,45 @@ impl<'h> Compiler<'h> {
         }
     }
 
+    /// The register of a local variable that code can read and write without a check, and that no other
+    /// function and no dynamic scope can change.
+    fn plain_local(&mut self, n: &Name) -> R<Option<Reg>> {
+        if (self.dyn_depth != 0 && !self.dyn_scopes(n).is_empty()) || self.fs().param_tdz.iter().any(|p| p == n) {
+            return Ok(None);
+        }
+        Ok(match self.resolve(n)? {
+            Loc::Reg { reg, kind: LKind::Var | LKind::Func, .. } => Some(reg),
+            Loc::Reg { reg, kind: LKind::Let | LKind::Catch, ready: true } => Some(reg),
+            _ => None,
+        })
+    }
+
+    /// Evaluate an expression whose value is not used.
+    fn expr_discard(&mut self, e: &Expr) -> R<()> {
+        if let Expr::Update { op, arg, .. } = e {
+            if let Expr::Ident(n) = &**arg {
+                if let Some(reg) = self.plain_local(n)? {
+                    self.emit(match op {
+                        UpdateOp::Inc => Instr::Inc { dst: reg, src: reg },
+                        UpdateOp::Dec => Instr::Dec { dst: reg, src: reg },
+                    });
+                    return Ok(());
+                }
+            }
+        }
+        let m = self.mark();
+        let t = self.alloc()?;
+        self.expr(e, t)?;
+        self.release(m);
+        // The last instruction copies the value to the temporary register: remove it, if no jump has the
+        // position after it as its target.
+        let fs = self.fs();
+        if fs.label < fs.code.len() && matches!(fs.code.last(), Some(Instr::Move { dst, .. }) if *dst == t) {
+            fs.code.pop();
+        }
+        Ok(())
+    }
+
     /// Evaluate into a new temporary register.
     fn expr_tmp(&mut self, e: &Expr) -> R<Reg> {
         let t = self.alloc()?;
@@ -2841,6 +2876,23 @@ impl<'h> Compiler<'h> {
             Expr::Class(c) => self.class(c, dst, None)?,
             Expr::Unary { op, arg } => self.unary(*op, arg, dst)?,
             Expr::Update { op, prefix, arg } => {
+                if let Expr::Ident(n) = &**arg {
+                    if let Some(reg) = self.plain_local(n)?.filter(|reg| *reg != dst) {
+                        // Postfix: the result is the old value as a number.
+                        let src = if *prefix { reg } else { dst };
+                        if !*prefix {
+                            self.emit(Instr::ToNumeric { dst, src: reg });
+                        }
+                        self.emit(match op {
+                            UpdateOp::Inc => Instr::Inc { dst: reg, src },
+                            UpdateOp::Dec => Instr::Dec { dst: reg, src },
+                        });
+                        if *prefix {
+                            self.emit(Instr::Move { dst, src: reg });
+                        }
+                        return Ok(());
+                    }
+                }
                 let r = self.prepare_ref_expr(arg)?;
                 let old = self.alloc()?;
                 let new = self.alloc()?;
@@ -3295,6 +3347,24 @@ impl<'h> Compiler<'h> {
                 }
             },
             Some(AssignOp::Binary(bop)) => {
+                if let Pattern::Ident(n) = target {
+                    if let Some(reg) = self.plain_local(n)? {
+                        // Only an assignment in the value can change the variable before the operator reads it.
+                        let a = if is_simple(value) {
+                            reg
+                        } else {
+                            let a = self.alloc()?;
+                            self.emit(Instr::Move { dst: a, src: reg });
+                            a
+                        };
+                        let b = self.expr_any(value)?;
+                        self.emit(Instr::Bin { op: *bop, dst: reg, a, b });
+                        if reg != dst {
+                            self.emit(Instr::Move { dst, src: reg });
+                        }
+                        return Ok(());
+                    }
+                }
                 let r = self.prepare_ref(target)?;
                 let a = self.alloc()?;
                 self.ref_key_once(&r);

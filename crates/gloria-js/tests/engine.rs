@@ -516,3 +516,19 @@ fn a_string_that_grows_in_a_loop_is_a_rope() {
     // A rope on the left and on the right, and a rope as a property key.
     assert_eq!(eval("var a = 'x'.repeat(20) + 'y'.repeat(20), b = a + a, o = {}; o[b] = 1; (b + b).length + ',' + Object.keys(o)[0].length + ',' + (b in o)"), "160,80,true");
 }
+
+/// The compiler writes `x++` and `x += v` directly to the register of a local variable.
+#[test]
+fn update_and_compound_assignment_of_a_local_variable() {
+    let eval = |src: &str| Engine::new().eval_script(src).unwrap();
+    assert_eq!(eval("function f() { var x = 1; x += (x = 5); return x } f()"), "6");
+    assert_eq!(eval("function f() { var x = '3'; var y = x++; return typeof y + y + x } f()"), "number34");
+    assert_eq!(eval("function f() { var x = 2n; x++; ++x; x--; return String(x) } f()"), "3");
+    assert_eq!(eval("function f() { var x = 1; var y = (x++, x++) + ++x; return y * 10 + x } f()"), "64");
+    assert_eq!(eval("function f() { var x = {valueOf() { return 4 }}; x -= 1; return x } f()"), "3");
+    assert_eq!(eval("function f() { const x = 1; try { x++ } catch (e) { return e.name + x } } f()"), "TypeError1");
+    assert_eq!(eval("function f() { try { x += 1 } catch (e) { return e.name } let x = 1 } f()"), "ReferenceError");
+    assert_eq!(eval("function f(a) { arguments[0] = 10; a += 1; return a } f(1)"), "11");
+    assert_eq!(eval("function f(c) { var x = 0; c && x++; c || x--; return x } '' + f(true) + f(false)"), "1-1");
+    assert_eq!(eval("var n = 0; for (;;) { if (++n > 3) break } n"), "4");
+}
