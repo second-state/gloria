@@ -219,6 +219,8 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 | `Image { rect, image, source, radii }` | Draw the part `source` (in pixels of the image) of the image into `rect`, clipped to the rounded rectangle. `Page::image(image)` gives the pixels. A repeated background is more than one item. |
 | `PushClip { rect, radii }` … `PopClip` | The items between the two are drawn only inside of the rounded rectangle. Clips nest: the result is the intersection. |
 | `PushTransform { matrix }` … `PopTransform` | `matrix` is `[a, b, c, d, e, f]` as in CSS `matrix()`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`. It applies to the items between the two, in viewport coordinates, before the transforms that are open. |
+| `PushClipPolygon { points, even_odd }` … `PopClip` | The same, and the clip is a polygon. The points are in page coordinates. The fill rule is `evenodd` if `even_odd` is true, and `nonzero` if not. |
+| `PushBlur { radius, bounds }` … `PopBlur` | Draw the items between the two into a separate layer. Blur the layer with a Gaussian function with a standard deviation of `radius / 2`. Then draw the layer. `bounds` contains the items before the blur. The engine uses this for `text-shadow`. A host that cannot blur can draw the items without a layer. |
 | `PushOpacity { opacity, bounds }` … `PopOpacity` | Draw the items between the two into a separate layer. Then blend the layer with the opacity. `bounds` contains all the items: a host can make the layer of this size. |
 
 - The push items and the pop items are balanced.

@@ -236,7 +236,7 @@ Round 1 (this round):
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `transform`, `transform-origin`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `text-overflow`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, and the custom properties.
@@ -477,11 +477,14 @@ pub enum DisplayItem {
     Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },   // text decorations
     Image { rect: Rect, image: ImageId, source: Rect, radii: Radii },                // one tile; repeat makes more items
     PushClip { rect: Rect, radii: Radii },
+    PushClipPolygon { points: Vec<Point>, even_odd: bool },                          // `PopClip` ends it
     PopClip,
     PushTransform { matrix: [f32; 6] },
     PopTransform,
     PushOpacity { opacity: f32, bounds: Rect },
     PopOpacity,
+    PushBlur { radius: f32, bounds: Rect },
+    PopBlur,
 }
 ```
 
@@ -508,6 +511,18 @@ pub enum DisplayItem {
   in the two directions. A color between two stops is a linear mix with premultiplied alpha. A color hint of CSS
   becomes seven stops on its curve, so a host has only linear parts.
 
+- A shadow of `text-shadow` is a copy of the text item and of its decoration lines, with the color of the shadow and
+  at the offset of the shadow. The copies are before the text item; the first shadow of the list is the last copy.
+  A shadow with a blur is in a group: `PushBlur { radius, bounds }`, the copies, `PopBlur`. The host draws the group
+  into a separate layer and blurs the layer with a Gaussian function with a standard deviation of `radius / 2`.
+  `bounds` is the box of the text before the blur. The reference rasterizer uses three box blurs for the Gaussian
+  function, and it blurs after the current clip, not before it. A host that cannot blur can draw the group without
+  the blur: the shadow is then sharp.
+- `clip-path` makes a clip around all the items of the box and of its descendants. The reference box is always the
+  border box. `inset()`, `circle()`, and `ellipse()` give a `PushClip`: a circle or an ellipse is a rounded rectangle
+  with radii of half its size. `polygon()` gives a `PushClipPolygon` with the points in page coordinates. `PopClip`
+  ends the two kinds of clip. A box with a `clip-path` is a stacking context.
+
 ### Backgrounds
 
 `Builder::background` paints the background of a box. The color is first, with the clip of the last layer. Then the
@@ -531,7 +546,7 @@ shape of the box, and no clip. One layer makes 4096 tiles at most.
 
 Paint order follows CSS 2.2 appendix E: for each stacking context, the background and borders of the root, the children with
 negative `z-index`, the block backgrounds in flow, the floats, the inline content, the positioned descendants with `z-index: auto` or 0, and the children with positive `z-index`.
-`opacity` less than 1, a transform, and a `z-index` on a positioned box make a stacking context.
+`opacity` less than 1, a transform, a `clip-path`, and a `z-index` on a positioned box make a stacking context.
 
 ### The hit test
 
@@ -887,7 +902,7 @@ Implemented:
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
 - Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
-  borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
+  borders with radii, box shadows (outer and inset, with a spread), outlines with `outline-offset`, text shadows, `clip-path` with the basic shapes, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
 - The page: loading, `pump`, the viewport scroll offset, scroll containers with scroll bars, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
@@ -898,8 +913,11 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
-- Tab characters in `white-space: pre` are spaces. `text-shadow` is not drawn.
-- `subgrid`, multi-column, transitions, animations, filters, `clip-path`, masks, blend modes.
+- Tab characters in `white-space: pre` are spaces.
+- `subgrid`, multi-column, transitions, animations.
+- `filter`, `backdrop-filter`, `mix-blend-mode`, `mask` and its longhands. They do not parse.
+- `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
+  The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
   They do not parse (section 5). A fixed box in a box with a transform has the viewport as its containing block.
 - `border-image`, `background-clip: text`, `background-blend-mode`. They do not parse.

@@ -458,3 +458,93 @@ fn a_fixed_background_stays_in_the_viewport() {
     p.pump();
     assert_eq!(gradient(&p).map(|g| g.1), Some(GradientShape::Linear { start: Point::new(100.0, -40.0), end: Point::new(100.0, 260.0) }));
 }
+
+#[test]
+fn a_text_shadow_is_a_copy_of_the_text_below_the_text() {
+    let p = page(&format!(
+        "{BASE}<p style='margin:0;color:#010203;text-decoration:underline;text-shadow:2px 3px #ff0000, 0 0 4px #0000ff'>ab</p>"
+    ));
+    let items: Vec<String> = p
+        .display_list()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Text { origin, color, .. } => Some(format!("text {} {} {:02x}{:02x}{:02x}", origin.x, origin.y, color.r, color.g, color.b)),
+            DisplayItem::Line { color, .. } => Some(format!("line {:02x}{:02x}{:02x}", color.r, color.g, color.b)),
+            DisplayItem::PushBlur { radius, bounds } => Some(format!("blur {radius} {} {}", bounds.x, bounds.y)),
+            DisplayItem::PopBlur => Some("end".to_string()),
+            _ => None,
+        })
+        .collect();
+    let base = p.display_list().items.iter().find_map(|i| if let DisplayItem::Text { origin, .. } = i { Some(origin.y) } else { None }).expect("a text item");
+    // The last shadow of the list is first. A shadow with a blur is a group. The text is last.
+    let expected = [
+        "blur 4 0 0".to_string(),
+        format!("text 0 {base} 0000ff"),
+        "line 0000ff".to_string(),
+        "end".to_string(),
+        format!("text 2 {} ff0000", base + 3.0),
+        "line ff0000".to_string(),
+        format!("text 0 {base} 010203"),
+        "line 010203".to_string(),
+    ];
+    assert_eq!(items, expected);
+}
+
+#[test]
+fn clip_path_makes_a_clip_and_the_hit_test_reads_it() {
+    let clip = |shape: &str| {
+        let p = page(&format!("{BASE}<div id=a style='width:200px;height:100px;background:red;clip-path:{shape}'></div>"));
+        let items = &p.display_list().items;
+        let clip = items.iter().find_map(|i| match i {
+            DisplayItem::PushClip { rect, radii } => Some((*rect, radii.0[0], radii.0[1])),
+            _ => None,
+        });
+        assert!(matches!(items.last(), Some(DisplayItem::PopClip)), "{items:?}");
+        (p, clip)
+    };
+    let (p, c) = clip("inset(10px 20% 30px 5px round 4px 8px)");
+    assert_eq!(c, Some((Rect::new(5.0, 10.0, 155.0, 60.0), (4.0, 4.0), (8.0, 8.0))));
+    assert_eq!((id_at(&p, 50.0, 50.0), id_at(&p, 2.0, 50.0), id_at(&p, 50.0, 85.0)), ("a".to_string(), "body".to_string(), "body".to_string()));
+    // A circle is a rounded rectangle with radii of half its size. The default radius goes to the closest side.
+    let (p, c) = clip("circle()");
+    assert_eq!(c, Some((Rect::new(50.0, 0.0, 100.0, 100.0), (50.0, 50.0), (50.0, 50.0))));
+    assert_eq!((id_at(&p, 100.0, 50.0), id_at(&p, 55.0, 5.0), id_at(&p, 20.0, 50.0)), ("a".to_string(), "body".to_string(), "body".to_string()));
+    let (_, c) = clip("circle(20px at 30px 40px)");
+    assert_eq!(c, Some((Rect::new(10.0, 20.0, 40.0, 40.0), (20.0, 20.0), (20.0, 20.0))));
+    let (_, c) = clip("ellipse(farthest-side closest-side at 50px 20px)");
+    assert_eq!(c, Some((Rect::new(-100.0, 0.0, 300.0, 40.0), (150.0, 20.0), (150.0, 20.0))));
+
+    // A polygon has its own item.
+    let p = page(&format!("{BASE}<div id=a style='width:200px;height:100px;background:red;clip-path:polygon(50% 0, 100% 100%, 0 100%)'><p id=in style='margin:0;height:100px'></p></div>"));
+    let polygon = p.display_list().items.iter().find_map(|i| match i {
+        DisplayItem::PushClipPolygon { points, even_odd } => Some((points.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(), *even_odd)),
+        _ => None,
+    });
+    assert_eq!(polygon, Some((vec![(100.0, 0.0), (200.0, 100.0), (0.0, 100.0)], false)));
+    // The clip applies to the descendants too.
+    assert_eq!((id_at(&p, 100.0, 60.0), id_at(&p, 20.0, 20.0), id_at(&p, 180.0, 20.0)), ("in".to_string(), "body".to_string(), "body".to_string()));
+}
+
+#[test]
+fn shadows_and_outlines_have_their_geometry() {
+    let p = page(&format!(
+        "{BASE}<div style='margin:20px;outline:2px solid #00f;outline-offset:5px;box-shadow:inset 1px 2px 3px 4px #f00, 5px 6px 7px 8px #0f0'></div>
+         <div style='margin:20px;outline:2px solid #0ff;outline-offset:-10px'></div>"
+    ));
+    let items = &p.display_list().items;
+    let shadows: Vec<_> = items.iter().filter_map(|i| match i {
+        DisplayItem::Shadow { rect, offset, blur, spread, inset, .. } => Some((*rect, (offset.x, offset.y), *blur, *spread, *inset)),
+        _ => None,
+    }).collect();
+    let border_box = Rect::new(20.0, 20.0, 100.0, 100.0);
+    // The outer shadow is below the box, and the inset shadow is above its background.
+    assert_eq!(shadows, [(border_box, (5.0, 6.0), 7.0, 8.0, false), (border_box, (1.0, 2.0), 3.0, 4.0, true)]);
+    let outline = |color: Color| items.iter().find_map(|i| match i {
+        DisplayItem::Border { rect, widths, colors, .. } if colors[0] == color => Some((*rect, widths.top)),
+        _ => None,
+    });
+    // The outline is outside of the border box by the offset and by its width. A negative offset moves it in.
+    assert_eq!(outline(Color::rgb(0, 0, 255)), Some((Rect::new(13.0, 13.0, 114.0, 114.0), 2.0)));
+    assert_eq!(outline(Color::rgb(0, 255, 255)), Some((Rect::new(28.0, 148.0, 84.0, 84.0), 2.0)));
+}

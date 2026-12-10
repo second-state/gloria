@@ -136,3 +136,93 @@ fn features_page() {
     assert_eq!(pixel(&scrolled, 470, 5), (0x14, 0x32, 0x4a));
     assert_eq!(pixel(&scrolled, x as u32 + 60, y as u32 + 30 - 300), (0x24, 0x63, 0xeb));
 }
+
+#[test]
+fn paint_page() {
+    use gloria::dom::DomTree;
+    use gloria::page::InputEvent;
+    let (mut page, pixmap) = render("paint.html");
+    let dump = page.dump_layout();
+    // The position of the box of an element: the word before the size in its line of the dump.
+    let at = |id: &str| -> (u32, u32) {
+        let line = dump.lines().find(|l| l.contains(&format!("#{id}>"))).unwrap_or_else(|| panic!("{id} has no box"));
+        let (x, y) = line.split_whitespace().rev().nth(1).and_then(|p| p.split_once(',')).expect("a position");
+        (x.parse::<f32>().expect("a number") as u32, y.parse::<f32>().expect("a number") as u32)
+    };
+    let (red, green, blue, yellow) = ((0xe1, 0x1d, 0x48), (0x16, 0xa3, 0x4a), (0x24, 0x63, 0xeb), (0xfa, 0xcc, 0x15));
+    let page_color = (0xf4, 0xf5, 0xf7);
+    // A rotation of 90 degrees is clockwise: the top border of the box is at the right.
+    let (x, y) = at("rot90");
+    assert_eq!(pixel(&pixmap, x + 25 + 12, y + 15), (0xf5, 0x9e, 0x0b));
+    assert_eq!(pixel(&pixmap, x + 25 - 12, y + 15), blue);
+    // A linear gradient to the right, and a radial gradient from its center.
+    let (x, y) = at("lin");
+    let (left, right) = (pixel(&pixmap, x + 1, y + 25), pixel(&pixmap, x + 68, y + 25));
+    assert!(left.0 > 200 && left.2 < 90 && right.0 < 60 && right.2 > 210, "{left:?} {right:?}");
+    let (x, y) = at("rad");
+    let (middle, corner) = (pixel(&pixmap, x + 35, y + 25), pixel(&pixmap, x + 1, y + 1));
+    assert!(middle.1 > 190 && corner.1 < 60, "{middle:?} {corner:?}");
+    // A conic gradient starts at the top and goes clockwise.
+    let (x, y) = at("con");
+    assert_eq!(pixel(&pixmap, x + 37, y + 13), red);
+    assert_eq!(pixel(&pixmap, x + 37, y + 37), green);
+    assert_eq!(pixel(&pixmap, x + 13, y + 37), blue);
+    assert_eq!(pixel(&pixmap, x + 13, y + 13), (0x11, 0x11, 0x11));
+    assert_eq!(pixel(&pixmap, x + 1, y + 1), page_color);
+    // The gradient that repeats has stripes of 5 pixels around its center.
+    let (x, y) = at("reprad");
+    assert_eq!((pixel(&pixmap, x + 35, y + 25), pixel(&pixmap, x + 35 + 7, y + 25)), (blue, (255, 255, 255)));
+    // `background-clip: content-box` shows the color only in the content box.
+    let (x, y) = at("clip");
+    assert_eq!((pixel(&pixmap, x + 35, y + 25), pixel(&pixmap, x + 8, y + 25)), (blue, page_color));
+    // The top layer is a red dot. The layer below it is green in the right half.
+    let (x, y) = at("layers");
+    assert_eq!(pixel(&pixmap, x + 10, y + 10), red);
+    let half = pixel(&pixmap, x + 60, y + 25);
+    assert!(half.1 > half.0 && half.1 > half.2, "{half:?}");
+    // The tile at `right 6px bottom 4px`.
+    let (x, y) = at("corner");
+    assert_eq!((pixel(&pixmap, x + 54, y + 40), pixel(&pixmap, x + 67, y + 40)), (blue, (0xdf, 0xe5, 0xee)));
+    // The spread of two shadows without a blur, and an inset shadow.
+    let (x, y) = at("shspread");
+    assert_eq!((pixel(&pixmap, x - 3, y + 25), pixel(&pixmap, x - 8, y + 25)), (red, blue));
+    let (x, y) = at("shinset2");
+    assert_eq!((pixel(&pixmap, x + 35, y + 3), pixel(&pixmap, x + 35, y + 25)), (red, (255, 255, 255)));
+    // The outline is 5 pixels outside of the box.
+    let (x, y) = at("out");
+    assert_eq!((pixel(&pixmap, x - 6, y + 25), pixel(&pixmap, x - 3, y + 25)), (red, page_color));
+    // The clip paths cut the corners of the boxes.
+    for id in ["cpc", "cpe", "cpi", "cpp"] {
+        let (x, y) = at(id);
+        assert_eq!(pixel(&pixmap, x + 2, y + 2), page_color, "{id}");
+        assert_ne!(pixel(&pixmap, x + 35, y + 30), page_color, "{id}");
+    }
+    // The fixed background has stripes of 20 pixels from the top of the viewport.
+    let (x, y) = at("fixed");
+    let stripe = |y: u32| if (y / 20) % 2 == 0 { blue } else { yellow };
+    assert_eq!(pixel(&pixmap, x + 75, y + 25), stripe(y + 25));
+
+    // The hit test: the box with the larger `z-index` is above the other box.
+    let id_at = |page: &Page, x: f32, y: f32| page.hit_test(x, y).and_then(|n| page.dom().attr(n, "id").map(str::to_string));
+    let (x, y) = at("za");
+    assert_eq!(id_at(&page, x as f32 + 60.0, y as f32 + 20.0).as_deref(), Some("za"));
+    assert_eq!(id_at(&page, x as f32 + 100.0, y as f32 + 20.0).as_deref(), Some("zb"));
+    // The clip path takes the corner out of the hit test.
+    let (cx, cy) = at("cpc");
+    assert_ne!(id_at(&page, cx as f32 + 2.0, cy as f32 + 2.0).as_deref(), Some("cpc"));
+    assert_eq!(id_at(&page, cx as f32 + 35.0, cy as f32 + 25.0).as_deref(), Some("cpc"));
+
+    // After a scroll the thumb of the scroll bar of the viewport is lower, and the fixed background stays.
+    let thumb_rows = |pixmap: &tiny_skia::Pixmap| (0..800).filter(|y| pixel(pixmap, 476, *y) != page_color).collect::<Vec<u32>>();
+    let before = thumb_rows(&pixmap);
+    page.handle_event(InputEvent::Wheel { x: 240.0, y: 400.0, dx: 0.0, dy: 300.0 });
+    gloria_ref::settle(&mut page);
+    assert_eq!(page.scroll_offset().y, 300.0);
+    let text = SharedText::new(CosmicText::new());
+    let scrolled = render_page(&page, &text);
+    let after = thumb_rows(&scrolled);
+    assert!(!before.is_empty() && !after.is_empty() && after[0] > before[0], "{before:?} {after:?}");
+    let (x, y) = at("fixed");
+    assert_eq!(pixel(&scrolled, x + 75, y + 25 - 300), stripe(y + 25 - 300));
+    assert_eq!(id_at(&page, x as f32 + 5.0, y as f32 - 295.0).as_deref(), Some("fixed"));
+}

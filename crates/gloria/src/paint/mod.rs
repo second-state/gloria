@@ -125,6 +125,12 @@ pub enum DisplayItem {
         radii: Radii,
     },
     PopClip,
+    /// Starts a clip with the shape of a polygon. The points are in page coordinates. The fill rule is `evenodd`
+    /// if `even_odd` is true, and `nonzero` if not. The matching `PopClip` ends the clip.
+    PushClipPolygon {
+        points: Vec<Point>,
+        even_odd: bool,
+    },
     /// Starts a transform. The matrix is `[a, b, c, d, e, f]` as in CSS `matrix()`. It applies in page coordinates.
     PushTransform {
         matrix: [f32; 6],
@@ -136,6 +142,14 @@ pub enum DisplayItem {
         bounds: Rect,
     },
     PopOpacity,
+    /// Starts a group with a blur. The host draws the items up to the matching `PopBlur` together, then blurs the
+    /// group with a Gaussian function that has a standard deviation of `radius / 2`. `bounds` contains the items
+    /// before the blur.
+    PushBlur {
+        radius: f32,
+        bounds: Rect,
+    },
+    PopBlur,
 }
 
 /// The paint commands of one page.

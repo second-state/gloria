@@ -252,6 +252,55 @@ impl<'a> Builder<'a> {
         self.items.push(DisplayItem::PushClip { rect, radii });
     }
 
+    /// Starts the clip of `clip-path`. `rect` is the border box.
+    fn push_clip_path(&mut self, path: &ClipPath<LP>, rect: Rect) {
+        let (w, h) = (rect.width, rect.height);
+        let center = |at: &[LP; 2]| Point::new(rect.x + at[0].resolve(w), rect.y + at[1].resolve(h));
+        // The distances from the center to the two sides of one axis give a radius with a keyword.
+        let radius = |r: &ShapeRadius<LP>, near: f32, far: f32, base: f32| match r {
+            ShapeRadius::ClosestSide => near.abs().min(far.abs()),
+            ShapeRadius::FarthestSide => near.abs().max(far.abs()),
+            ShapeRadius::Length(l) => l.resolve(base).max(0.0),
+        };
+        let ellipse = |c: Point, rx: f32, ry: f32| (Rect::new(c.x - rx, c.y - ry, 2.0 * rx, 2.0 * ry), Radii([(rx, ry); 4]));
+        let (clip, radii) = match path {
+            ClipPath::None => return,
+            ClipPath::Inset(edges, radii) => {
+                let [top, right, bottom, left] = [edges[0].resolve(h), edges[1].resolve(w), edges[2].resolve(h), edges[3].resolve(w)];
+                let inner = Rect::new(rect.x + left, rect.y + top, (w - left - right).max(0.0), (h - top - bottom).max(0.0));
+                (inner, Radii(radii.each_ref().map(|r| (r.resolve(w), r.resolve(h)))))
+            }
+            ClipPath::Circle(r, at) => {
+                let c = center(at);
+                let near = [c.x - rect.x, rect.right() - c.x, c.y - rect.y, rect.bottom() - c.y];
+                let r = match r {
+                    ShapeRadius::ClosestSide => near.iter().fold(f32::MAX, |a, d| a.min(d.abs())),
+                    ShapeRadius::FarthestSide => near.iter().fold(0.0, |a: f32, d| a.max(d.abs())),
+                    // A percentage is a part of the diagonal of the box, divided by the square root of 2.
+                    ShapeRadius::Length(l) => l.resolve(w.hypot(h) / std::f32::consts::SQRT_2).max(0.0),
+                };
+                ellipse(c, r, r)
+            }
+            ClipPath::Ellipse(rx, ry, at) => {
+                let c = center(at);
+                ellipse(c, radius(rx, c.x - rect.x, rect.right() - c.x, w), radius(ry, c.y - rect.y, rect.bottom() - c.y, h))
+            }
+            ClipPath::Polygon(points, even_odd) => {
+                let points: Vec<Point> = points.iter().map(center).collect();
+                match &mut self.hit {
+                    Some(h) => {
+                        let inside = h.points.last().copied().flatten().is_some_and(|p| polygon_contains(&points, *even_odd, p));
+                        h.clips.push(inside);
+                        h.outside += usize::from(!inside);
+                    }
+                    None => self.items.push(DisplayItem::PushClipPolygon { points, even_odd: *even_odd }),
+                }
+                return;
+            }
+        };
+        self.push_clip(clip, radii);
+    }
+
     /// Ends a clip. A clip without items is removed from the list.
     fn pop_clip(&mut self) {
         if let Some(h) = &mut self.hit {
@@ -260,7 +309,7 @@ impl<'a> Builder<'a> {
             }
             return;
         }
-        if matches!(self.items.last(), Some(DisplayItem::PushClip { .. })) {
+        if matches!(self.items.last(), Some(DisplayItem::PushClip { .. } | DisplayItem::PushClipPolygon { .. })) {
             self.items.pop();
         } else {
             self.items.push(DisplayItem::PopClip);
@@ -328,6 +377,10 @@ impl<'a> Builder<'a> {
                 None => self.items.push(DisplayItem::PushTransform { matrix }),
             }
         }
+        let has_clip_path = group && style.clip_path != ClipPath::None;
+        if has_clip_path {
+            self.push_clip_path(&style.clip_path, rect);
+        }
         if has_opacity {
             let o = b.overflow.translate(pos.x, pos.y);
             self.items.push(DisplayItem::PushOpacity { opacity: style.opacity, bounds: o.union(&rect) });
@@ -357,6 +410,9 @@ impl<'a> Builder<'a> {
         self.scrollbars(f, pos);
         if has_opacity {
             self.items.push(DisplayItem::PopOpacity);
+        }
+        if has_clip_path {
+            self.pop_clip();
         }
         if has_transform {
             match &mut self.hit {
@@ -614,6 +670,33 @@ impl<'a> Builder<'a> {
         if style.visibility != Visibility::Visible || t.text.is_empty() {
             return;
         }
+        // The first shadow of the list is the top shadow. All shadows are below the text.
+        for s in style.text_shadow.iter().rev() {
+            let color = s.color.resolve(style.color);
+            if color.is_transparent() {
+                continue;
+            }
+            let at = Point::new(pos.x + s.x, pos.y + s.y);
+            let start = self.items.len();
+            if s.blur > 0.0 {
+                let bounds = Rect::new(at.x, at.y, f.rect.width, f.rect.height);
+                self.items.push(DisplayItem::PushBlur { radius: s.blur, bounds });
+            }
+            self.text_items(f, t, at, Some(color));
+            if s.blur > 0.0 {
+                if self.items.len() == start + 1 {
+                    self.items.pop();
+                } else {
+                    self.items.push(DisplayItem::PopBlur);
+                }
+            }
+        }
+        self.text_items(f, t, pos, None);
+    }
+
+    /// Makes the items of a text fragment and of its decoration lines. A shadow gives its color to all of them.
+    fn text_items(&mut self, f: &Fragment, t: &TextFrag, pos: Point, shadow: Option<Color>) {
+        let style = &t.style;
         let baseline = pos.y + t.ascent;
         if !t.text.chars().all(|c| c == ' ') {
             self.items.push(DisplayItem::Text {
@@ -621,7 +704,7 @@ impl<'a> Builder<'a> {
                 text: t.text.clone(),
                 font: t.font,
                 size: style.font_size,
-                color: style.color,
+                color: shadow.unwrap_or(style.color),
                 letter_spacing: style.letter_spacing,
                 word_spacing: style.word_spacing + t.justify,
                 width: f.rect.width,
@@ -635,7 +718,7 @@ impl<'a> Builder<'a> {
                     from: Point::new(pos.x, y),
                     to: Point::new(pos.x + f.rect.width, y),
                     width: thickness,
-                    color: style.decor_color,
+                    color: shadow.unwrap_or(style.decor_color),
                     style: BorderStyle::Solid,
                 });
             };
@@ -983,6 +1066,23 @@ impl<'a> Builder<'a> {
             self.pop_clip();
         }
     }
+}
+
+/// True if the point is in the polygon.
+fn polygon_contains(points: &[Point], even_odd: bool, p: Point) -> bool {
+    let mut winding = 0i32;
+    let mut crossings = 0u32;
+    for (i, a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        if (a.y <= p.y) != (b.y <= p.y) {
+            let x = a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
+            if x > p.x {
+                crossings += 1;
+                winding += if b.y > a.y { 1 } else { -1 };
+            }
+        }
+    }
+    if even_odd { crossings % 2 == 1 } else { winding != 0 }
 }
 
 /// The image of one background layer.

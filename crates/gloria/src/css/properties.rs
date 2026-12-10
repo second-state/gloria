@@ -18,6 +18,7 @@ pub enum Sv {
     Pair(Len, Len),
     SizePair(Box<Sv>, Box<Sv>),
     Shadows(Vec<ShadowSv>),
+    ClipPath(ClipPath<Len>),
     Transform(Vec<TransformOp<Len>>),
     Str(String),
     DecorLines(u8),
@@ -101,6 +102,9 @@ pub enum Syn {
     Radius,
     BorderSpacing,
     Shadows,
+    /// `text-shadow`: shadows without a spread and without `inset`.
+    TextShadows,
+    ClipPath,
     Transform,
     /// `transform-origin`: a position, and a length for the third axis that the engine drops.
     Origin,
@@ -252,6 +256,8 @@ properties! {
     OutlineColor, "outline-color", outline_color, false, Syn::Color;
     OutlineOffset, "outline-offset", outline_offset, false, Syn::Len;
     BoxShadow, "box-shadow", box_shadow, false, Syn::Shadows;
+    TextShadow, "text-shadow", text_shadow, true, Syn::TextShadows;
+    ClipPath, "clip-path", clip_path, false, Syn::ClipPath;
     Transform, "transform", transform, false, Syn::Transform;
     TransformOrigin, "transform-origin", transform_origin, false, Syn::Origin;
     Translate, "translate", translate, false, Syn::Translate;
@@ -633,12 +639,23 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             if ident_in(input, |s| s == "none").is_ok() {
                 return Ok(Sv::Shadows(Vec::new()));
             }
-            let mut list = vec![parse_shadow(input)?];
+            let mut list = vec![parse_shadow(input, false)?];
             while input.try_parse(|i| i.expect_comma()).is_ok() {
-                list.push(parse_shadow(input)?);
+                list.push(parse_shadow(input, false)?);
             }
             Ok(Sv::Shadows(list))
         }
+        Syn::TextShadows => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Shadows(Vec::new()));
+            }
+            let mut list = vec![parse_shadow(input, true)?];
+            while input.try_parse(|i| i.expect_comma()).is_ok() {
+                list.push(parse_shadow(input, true)?);
+            }
+            Ok(Sv::Shadows(list))
+        }
+        Syn::ClipPath => parse_clip_path(input).map(Sv::ClipPath),
         Syn::Transform => parse_transform(input).map(Sv::Transform),
         Syn::Origin => {
             let (x, y) = parse_position(input, 2)?;
@@ -1190,7 +1207,88 @@ fn parse_position_two(input: &mut Parser) -> PR<(Len, Len)> {
     })
 }
 
-fn parse_shadow(input: &mut Parser) -> PR<ShadowSv> {
+/// Parses the value of `clip-path`: `none` or one basic shape. The reference box is always the border box.
+fn parse_clip_path(input: &mut Parser) -> PR<ClipPath<Len>> {
+    if ident_in(input, |s| s == "none").is_ok() {
+        return Ok(ClipPath::None);
+    }
+    let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
+    let center = || (Len::Pct(0.5), Len::Pct(0.5));
+    let radius = |i: &mut Parser| -> PR<ShapeRadius<Len>> {
+        if let Ok(k) = ident_in(i, |s| s == "closest-side" || s == "farthest-side") {
+            return Ok(if k == "closest-side" { ShapeRadius::ClosestSide } else { ShapeRadius::FarthestSide });
+        }
+        parse_len_nonneg(i, true).map(ShapeRadius::Length)
+    };
+    let at = |i: &mut Parser| -> PR<(Len, Len)> {
+        if i.try_parse(|i| i.expect_ident_matching("at")).is_ok() { parse_position(i, 4) } else { Ok(center()) }
+    };
+    // One to four values give four values, as in `margin`.
+    let four = |v: Vec<Len>| -> [Len; 4] {
+        let get = |i: usize, fallback: usize| v.get(i).unwrap_or(&v[fallback]).clone();
+        [v[0].clone(), get(1, 0), get(2, 0), v.get(3).or(v.get(1)).unwrap_or(&v[0]).clone()]
+    };
+    let lengths = |i: &mut Parser, nonneg: bool| -> PR<[Len; 4]> {
+        let mut v = Vec::new();
+        while v.len() < 4 {
+            let one = i.try_parse(|i| if nonneg { parse_len_nonneg(i, true) } else { parse_len(i, true, false) });
+            match one {
+                Ok(l) => v.push(l),
+                Err(()) => break,
+            }
+        }
+        if v.is_empty() { Err(()) } else { Ok(four(v)) }
+    };
+    input
+        .parse_nested_block(|i| {
+            let r: PR<ClipPath<Len>> = (|| {
+                let shape = match name.as_str() {
+                    "inset" => {
+                        let edges = lengths(i, false)?;
+                        let radii = if i.try_parse(|i| i.expect_ident_matching("round")).is_ok() {
+                            lengths(i, true)?
+                        } else {
+                            [Len::ZERO, Len::ZERO, Len::ZERO, Len::ZERO]
+                        };
+                        ClipPath::Inset(edges, radii)
+                    }
+                    "circle" => {
+                        let r = i.try_parse(radius).unwrap_or(ShapeRadius::ClosestSide);
+                        let (x, y) = at(i)?;
+                        ClipPath::Circle(r, [x, y])
+                    }
+                    "ellipse" => {
+                        let radii = i.try_parse(|i| Ok::<_, ()>((radius(i)?, radius(i)?)));
+                        let (rx, ry) = radii.unwrap_or((ShapeRadius::ClosestSide, ShapeRadius::ClosestSide));
+                        let (x, y) = at(i)?;
+                        ClipPath::Ellipse(rx, ry, [x, y])
+                    }
+                    "polygon" => {
+                        let rule = i.try_parse(|i| {
+                            let k = ident_in(i, |s| s == "nonzero" || s == "evenodd")?;
+                            i.expect_comma().map_err(|_| ())?;
+                            Ok::<_, ()>(k == "evenodd")
+                        });
+                        let mut points = Vec::new();
+                        loop {
+                            points.push([parse_len(i, true, false)?, parse_len(i, true, false)?]);
+                            if i.try_parse(|i| i.expect_comma()).is_err() {
+                                break;
+                            }
+                        }
+                        ClipPath::Polygon(points, rule.unwrap_or(false))
+                    }
+                    _ => return Err(()),
+                };
+                i.expect_exhausted().map_err(|_| ())?;
+                Ok(shape)
+            })();
+            r.map_err(|_| i.new_custom_error::<(), ()>(()))
+        })
+        .map_err(|_: cssparser::ParseError<()>| ())
+}
+
+fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
     let mut color = None;
     let mut inset = false;
     let mut lengths: Vec<Len> = Vec::new();
@@ -1219,7 +1317,7 @@ fn parse_shadow(input: &mut Parser) -> PR<ShadowSv> {
         }
         break;
     }
-    if lengths.len() < 2 {
+    if lengths.len() < 2 || (text && (inset || lengths.len() > 3)) {
         return Err(());
     }
     let get = |i: usize| lengths.get(i).cloned().unwrap_or(Len::ZERO);

@@ -316,6 +316,15 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("background-repeat", "round no-repeat"),
         ("background-clip", "content-box, padding-box"),
         ("background-origin", "border-box"),
+        ("text-shadow", "1px 2px"),
+        ("text-shadow", "red 1px 2px 3px, 0 0 4px blue"),
+        ("outline-offset", "-3px"),
+        ("box-shadow", "inset 0 0 4px 2px red"),
+        ("clip-path", "inset(10px 20% round 5px)"),
+        ("clip-path", "circle()"),
+        ("clip-path", "circle(closest-side at 10px 20px)"),
+        ("clip-path", "ellipse(10px 40% at right 5px top)"),
+        ("clip-path", "polygon(evenodd, 0 0, 100% 0, 50% 100%)"),
         ("background-attachment", "fixed, local, scroll"),
         ("background-position", "right 10px bottom 5px"),
         ("background-position", "center top 10%"),
@@ -359,6 +368,15 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("border-image", "url(a.png) 30 round"),
         ("border-image-source", "url(a.png)"),
         ("backdrop-filter", "blur(2px)"),
+        ("text-shadow", "1px"),
+        ("text-shadow", "inset 1px 1px"),
+        ("text-shadow", "1px 1px 1px 1px red"),
+        ("clip-path", "url(#a)"),
+        ("clip-path", "path('M0 0')"),
+        ("clip-path", "circle(-1px)"),
+        ("clip-path", "polygon(0 0, 10px)"),
+        ("clip-path", "border-box"),
+        ("clip-path", "inset()"),
         ("mix-blend-mode", "multiply"),
         ("background-blend-mode", "multiply"),
         ("filter", "blur(2px)"),
@@ -603,4 +621,35 @@ fn background_layers_parse_to_lists() {
     // The position of a stop of a conic gradient is a part of one turn.
     let positions: Vec<Option<Len>> = g.stops.iter().map(|s| if let GradientStop::Color(_, p) = s { p.clone() } else { None }).collect();
     assert_eq!(positions, [Some(Len::Pct(0.0)), Some(Len::Pct(0.25)), Some(Len::Pct(0.5))]);
+}
+
+#[test]
+fn text_shadow_and_clip_path_parse_to_computed_values() {
+    let dom = styled(
+        "<style>
+        #a { font-size: 10px; color: red; text-shadow: 1em 2px 3px, blue 0 -1px; clip-path: inset(1em 10% round 2px 50%); }
+        #c { clip-path: circle(40% at 10px 25%); }
+        #d { clip-path: ellipse(farthest-side 5px); }
+        #e { clip-path: polygon(0 0, 100% 0, 50% 10px); }
+        </style><p id=a><span id=b></span><p id=c><p id=d><p id=e>",
+        800.0,
+    );
+    use gloria::css::values::CssColor;
+    let a = style(&dom, "a");
+    let first = Shadow { x: 10.0, y: 2.0, blur: 3.0, spread: 0.0, color: CssColor::Current, inset: false };
+    let second = Shadow { x: 0.0, y: -1.0, blur: 0.0, spread: 0.0, color: CssColor::Rgba(Color::rgb(0, 0, 255)), inset: false };
+    assert_eq!(a.text_shadow[..], [first, second]);
+    // `text-shadow` is inherited. `clip-path` is not inherited.
+    let b = style(&dom, "b");
+    assert_eq!(b.text_shadow.len(), 2);
+    assert_eq!(b.clip_path, ClipPath::None);
+    let (px, pct) = (LP::px, LP::percent);
+    assert_eq!(a.clip_path, ClipPath::Inset([px(10.0), pct(0.1), px(10.0), pct(0.1)], [px(2.0), pct(0.5), px(2.0), pct(0.5)]));
+    assert!(a.is_stacking_context());
+    assert_eq!(style(&dom, "c").clip_path, ClipPath::Circle(ShapeRadius::Length(pct(0.4)), [px(10.0), pct(0.25)]));
+    assert_eq!(
+        style(&dom, "d").clip_path,
+        ClipPath::Ellipse(ShapeRadius::FarthestSide, ShapeRadius::Length(px(5.0)), [pct(0.5), pct(0.5)])
+    );
+    assert_eq!(style(&dom, "e").clip_path, ClipPath::Polygon(vec![[px(0.0), px(0.0)], [pct(1.0), px(0.0)], [pct(0.5), px(10.0)]], false));
 }

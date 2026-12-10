@@ -28,6 +28,7 @@ pub fn render<'a>(
     let mut renderer = Renderer {
         layers: vec![base],
         opacities: Vec::new(),
+        blurs: Vec::new(),
         clips: Vec::new(),
         transforms: vec![Transform::from_scale(scale, scale)],
         images,
@@ -50,6 +51,8 @@ struct Renderer<'r, 'a> {
     /// The base picture and one picture for each open opacity group.
     layers: Vec<Pixmap>,
     opacities: Vec<f32>,
+    /// The radius and the bounds of each open blur group.
+    blurs: Vec<(f32, Rect)>,
     /// One mask for each open clip. Each mask is the intersection of all open clips.
     clips: Vec<Mask>,
     /// The last one maps CSS pixels to device pixels.
@@ -103,6 +106,16 @@ impl Renderer<'_, '_> {
                 let mask = self.clip_with(path_of(|p| push_rounded(p, rect, radii)).as_ref(), FillRule::Winding);
                 self.clips.push(mask);
             }
+            DisplayItem::PushClipPolygon { points, even_odd } => {
+                let path = path_of(|p| {
+                    for (i, point) in points.iter().enumerate() {
+                        if i == 0 { p.move_to(point.x, point.y) } else { p.line_to(point.x, point.y) }
+                    }
+                    p.close();
+                });
+                let rule = if *even_odd { FillRule::EvenOdd } else { FillRule::Winding };
+                self.clips.push(self.clip_with(path.as_ref(), rule));
+            }
             DisplayItem::PopClip => {
                 self.clips.pop();
             }
@@ -121,6 +134,12 @@ impl Renderer<'_, '_> {
                 self.opacities.push(if opacity.is_nan() { 1.0 } else { opacity.clamp(0.0, 1.0) });
             }
             DisplayItem::PopOpacity => self.pop_opacity(),
+            DisplayItem::PushBlur { radius, bounds } => {
+                let (width, height) = self.size();
+                self.layers.push(Pixmap::new(width, height).expect("the size of the base layer is valid"));
+                self.blurs.push((*radius, *bounds));
+            }
+            DisplayItem::PopBlur => self.pop_blur(),
             _ => {}
         }
     }
@@ -139,6 +158,60 @@ impl Renderer<'_, '_> {
         let paint = PixmapPaint { opacity, ..PixmapPaint::default() };
         let below = self.layers.last_mut().expect("a layer");
         below.draw_pixmap(0, 0, group.as_ref(), &paint, Transform::identity(), None);
+    }
+
+    /// Blurs the top layer and draws it on the layer below it. Three box blurs are an approximation of the
+    /// Gaussian function.
+    fn pop_blur(&mut self) {
+        if self.layers.len() < 2 {
+            return;
+        }
+        let mut group = self.layers.pop().expect("a group layer");
+        let Some((radius, bounds)) = self.blurs.pop() else { return };
+        let transform = self.transform();
+        let resolution = (transform.sx * transform.sy - transform.kx * transform.ky).abs().sqrt();
+        let sigma = radius.max(0.0) / 2.0 * resolution;
+        if sigma.is_finite() && sigma >= 0.05 {
+            let sizes = box_sizes(sigma);
+            let pad = sizes.iter().map(|s| s / 2).sum::<usize>() as f32 + 2.0;
+            // The part of the layer that the blur can change: the bounds in device pixels, and the reach of the blur.
+            let corners = [(bounds.x, bounds.y), (bounds.right(), bounds.y), (bounds.x, bounds.bottom()), (bounds.right(), bounds.bottom())];
+            let device = corners.map(|(x, y)| {
+                let mut p = tiny_skia::Point::from_xy(x, y);
+                transform.map_point(&mut p);
+                p
+            });
+            let (width, height) = (group.width() as usize, group.height() as usize);
+            let low = |v: [f32; 4], max: usize| (v.iter().fold(f32::MAX, |a, b| a.min(*b)) - pad).floor().clamp(0.0, max as f32) as usize;
+            let high = |v: [f32; 4], max: usize| (v.iter().fold(f32::MIN, |a, b| a.max(*b)) + pad).ceil().clamp(0.0, max as f32) as usize;
+            let (x0, x1) = (low(device.map(|p| p.x), width), high(device.map(|p| p.x), width));
+            let (y0, y1) = (low(device.map(|p| p.y), height), high(device.map(|p| p.y), height));
+            let (columns, rows) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+            if columns > 0 && rows > 0 {
+                let mut scratch = vec![0.0f32; columns * rows];
+                let mut plane = vec![0.0f32; columns * rows];
+                for channel in 0..4 {
+                    let data = group.data();
+                    for row in 0..rows {
+                        for column in 0..columns {
+                            plane[row * columns + column] = f32::from(data[((y0 + row) * width + x0 + column) * 4 + channel]);
+                        }
+                    }
+                    for size in sizes {
+                        box_pass(&plane, &mut scratch, columns, rows, size / 2, true);
+                        box_pass(&scratch, &mut plane, columns, rows, size / 2, false);
+                    }
+                    let data = group.data_mut();
+                    for row in 0..rows {
+                        for column in 0..columns {
+                            data[((y0 + row) * width + x0 + column) * 4 + channel] = (plane[row * columns + column] + 0.5).clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        let below = self.layers.last_mut().expect("a layer");
+        below.draw_pixmap(0, 0, group.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
 
     fn fill(&mut self, path: Option<Path>, paint: &Paint, rule: FillRule) {

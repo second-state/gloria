@@ -793,3 +793,42 @@ fn a_picture_with_all_items() {
         }
     }
 }
+
+#[test]
+fn a_blur_group_spreads_its_items() {
+    let square = rect(40.0, 40.0, 20.0, 20.0, RED);
+    let white = rect(0.0, 0.0, 100.0, 100.0, Color::rgb(255, 255, 255));
+    let blurred = vec![
+        white.clone(),
+        DisplayItem::PushBlur { radius: 8.0, bounds: Rect::new(40.0, 40.0, 20.0, 20.0) },
+        square.clone(),
+        DisplayItem::PopBlur,
+    ];
+    let p = draw(blurred, 100.0, 100.0, 1.0);
+    // The color goes out of the square, and the edge of the square is lighter than the edge of a sharp square.
+    let (outside, edge, middle, far) = (px(&p, 36, 50), px(&p, 41, 50), px(&p, 50, 50), px(&p, 10, 50));
+    assert!(outside.1 < 235 && outside.1 > 100, "{outside:?}");
+    assert!(edge.1 > 60 && edge.1 < 200, "{edge:?}");
+    assert!(middle.1 < 40, "{middle:?}");
+    assert_eq!(far, WHITE);
+    // The picture is symmetric.
+    assert!(near(px(&p, 36, 50), px(&p, 63, 50)) && near(px(&p, 50, 36), px(&p, 50, 63)));
+    // The items after the group are sharp.
+    let p = draw(vec![white, DisplayItem::PushBlur { radius: 8.0, bounds: Rect::new(0.0, 0.0, 1.0, 1.0) }, DisplayItem::PopBlur, square], 100.0, 100.0, 1.0);
+    assert_eq!((px(&p, 41, 50), px(&p, 38, 50)), ((255, 0, 0), WHITE));
+}
+
+#[test]
+fn a_polygon_clip_shows_only_the_inside_of_the_polygon() {
+    let triangle = vec![Point::new(50.0, 0.0), Point::new(100.0, 100.0), Point::new(0.0, 100.0)];
+    let items = vec![
+        rect(0.0, 0.0, 100.0, 100.0, Color::rgb(255, 255, 255)),
+        DisplayItem::PushClipPolygon { points: triangle, even_odd: false },
+        rect(0.0, 0.0, 100.0, 100.0, RED),
+        DisplayItem::PopClip,
+        rect(0.0, 0.0, 5.0, 5.0, BLUE),
+    ];
+    let p = draw(items, 100.0, 100.0, 1.0);
+    assert_eq!((px(&p, 50, 60), px(&p, 50, 95), px(&p, 20, 90)), ((255, 0, 0), (255, 0, 0), (255, 0, 0)));
+    assert_eq!((px(&p, 10, 30), px(&p, 90, 30), px(&p, 2, 2)), (WHITE, WHITE, (0, 0, 255)));
+}

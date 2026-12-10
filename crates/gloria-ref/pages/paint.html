@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Paint features</title>
+<style>
+  html { background: #f4f5f7; }
+  body { margin: 0; padding: 8px; font: 12px/1.3 sans-serif; color: #1c2733; }
+  h2 { font-size: 12px; margin: 10px 0 4px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .b { width: 70px; height: 50px; box-sizing: border-box; }
+
+  /* Transforms. The top border shows the direction of a rotation. */
+  .t { width: 50px; height: 30px; margin: 12px 10px; background: #2463eb; border-top: 6px solid #f59e0b; }
+  #rot { transform: rotate(30deg); }
+  #rot90 { rotate: 90deg; }
+  #scale { transform: scale(1.3, 0.6); }
+  #skew { transform: skewX(20deg); }
+  #move { transform: translate(50%, -10px); }
+  #origin { transform: rotate(45deg); transform-origin: left top; }
+  #matrix { transform: matrix(0.8, 0.3, -0.3, 0.8, 0, 0); }
+
+  /* Gradients. */
+  #lin { background: linear-gradient(to right, #e11d48, #2463eb); }
+  #lin45 { background: linear-gradient(45deg, #e11d48 30%, #facc15 30% 60%, #2463eb 60%); }
+  #hint { background: linear-gradient(to right, #111, 20%, #fff); }
+  #rad { background: radial-gradient(circle, #facc15, #e11d48); }
+  #radat { background: radial-gradient(ellipse closest-side at 30% 40%, #fff, #2463eb 80%, #0b1c3d); }
+  #con { background: conic-gradient(#e11d48 0 25%, #16a34a 0 50%, #2463eb 0 75%, #111 0); border-radius: 50%; width: 50px; }
+  #confrom { background: conic-gradient(from 90deg at 50% 50%, #fff, #2463eb); }
+  #replin { background: repeating-linear-gradient(45deg, #1c2733 0 6px, #facc15 6px 12px); }
+  #reprad { background: repeating-radial-gradient(circle at center, #2463eb 0 5px, #fff 5px 10px); }
+  #repcon { background: repeating-conic-gradient(#111 0 25%, #fff 0 50%) 0 0 / 20px 20px; }
+
+  /* Backgrounds. */
+  #layers { background: radial-gradient(circle 8px at 10px 10px, #e11d48 99%, transparent) no-repeat,
+                        linear-gradient(to right, transparent 50%, rgba(22, 163, 74, 0.6) 50%),
+                        linear-gradient(#fff, #9db4d3); }
+  #clip { background: #2463eb; background-clip: content-box; padding: 8px; border: 4px dashed #e11d48; }
+  #padclip { background: #16a34a; background-clip: padding-box; border: 6px solid rgba(225, 29, 72, 0.4); }
+  #origin2 { background: linear-gradient(#facc15, #e11d48) no-repeat content-box, #dfe5ee; padding: 10px; }
+  #corner { background: linear-gradient(#2463eb, #2463eb) right 6px bottom 4px / 20px 12px no-repeat, #dfe5ee; }
+  #space { background: url(dot.png) 0 0 / 16px 8px space, #fff; }
+  #round { background: url(dot.png) 0 0 / 16px 8px round, #fff; }
+  #wave { background: url(wave.png) center / cover; border-radius: 12px; }
+  #fixed { background: repeating-linear-gradient(#2463eb 0 20px, #facc15 20px 40px) fixed; width: 150px; }
+
+  /* Shadows and outlines. */
+  .s { background: #fff; margin: 10px 12px; }
+  #sh { box-shadow: 4px 4px 0 #1c2733; }
+  #shblur { box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5); border-radius: 8px; }
+  #shspread { box-shadow: 0 0 0 6px #e11d48, 0 0 0 10px #2463eb; }
+  #shinset { box-shadow: inset 0 0 8px 2px #2463eb; }
+  #shinset2 { box-shadow: inset 6px 6px 0 #e11d48; border-radius: 10px; }
+  #out { outline: 2px solid #e11d48; outline-offset: 5px; }
+  #outneg { outline: 2px dashed #2463eb; outline-offset: -8px; }
+  .ts { font: bold 22px sans-serif; margin: 4px 10px; }
+  #ts1 { text-shadow: 2px 2px 0 #facc15; }
+  #ts2 { color: #fff; text-shadow: 0 0 6px #2463eb, 0 0 2px #2463eb; }
+  #ts3 { text-shadow: 3px 3px 3px rgba(0, 0, 0, 0.5); }
+
+  /* Clip paths. */
+  .c { background: linear-gradient(135deg, #2463eb, #e11d48); }
+  #cpc { clip-path: circle(40%); }
+  #cpe { clip-path: ellipse(30px 15px at 50% 50%); }
+  #cpi { clip-path: inset(6px 10px round 8px); }
+  #cpp { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+
+  /* Scroll containers. */
+  .scroll { width: 140px; height: 70px; background: #fff; border: 1px solid #9aa7b4; }
+  #sauto { overflow: auto; }
+  #sboth { overflow: scroll; }
+  #shide { overflow: auto; scrollbar-width: none; }
+  .tall { height: 220px; background: linear-gradient(#fff, #9db4d3); }
+  .wide { width: 300px; height: 120px; background: linear-gradient(to right, #fff, #f1c0cb); }
+
+  /* The hit test: the box with the larger z-index is above. */
+  #stack { position: relative; height: 50px; }
+  #za, #zb { position: absolute; top: 0; width: 80px; height: 40px; }
+  #za { left: 0; z-index: 2; background: #e11d48; }
+  #zb { left: 40px; z-index: 1; background: #2463eb; }
+  #za:hover, #zb:hover { background: #facc15; }
+  #filler { height: 700px; }
+</style>
+</head>
+<body>
+<h2>Transforms</h2>
+<div class="row">
+  <div class="t" id="rot"></div><div class="t" id="rot90"></div><div class="t" id="scale"></div><div class="t" id="skew"></div>
+  <div class="t" id="move"></div><div class="t" id="origin"></div><div class="t" id="matrix"></div>
+</div>
+<h2>Gradients</h2>
+<div class="row">
+  <div class="b" id="lin"></div><div class="b" id="lin45"></div><div class="b" id="hint"></div><div class="b" id="rad"></div>
+  <div class="b" id="radat"></div><div class="b" id="con"></div><div class="b" id="confrom"></div><div class="b" id="replin"></div>
+  <div class="b" id="reprad"></div><div class="b" id="repcon"></div>
+</div>
+<h2>Backgrounds</h2>
+<div class="row">
+  <div class="b" id="layers"></div><div class="b" id="clip"></div><div class="b" id="padclip"></div><div class="b" id="origin2"></div>
+  <div class="b" id="corner"></div><div class="b" id="space"></div><div class="b" id="round"></div><div class="b" id="wave"></div>
+  <div class="b" id="fixed"></div>
+</div>
+<h2>Shadows and outlines</h2>
+<div class="row">
+  <div class="b s" id="sh"></div><div class="b s" id="shblur"></div><div class="b s" id="shspread"></div><div class="b s" id="shinset"></div>
+  <div class="b s" id="shinset2"></div><div class="b s" id="out"></div><div class="b s" id="outneg"></div>
+</div>
+<div class="row"><div class="ts" id="ts1">Shadow</div><div class="ts" id="ts2">Glow</div><div class="ts" id="ts3">Blur</div></div>
+<h2>Clip paths</h2>
+<div class="row">
+  <div class="b c" id="cpc"></div><div class="b c" id="cpe"></div><div class="b c" id="cpi"></div><div class="b c" id="cpp"></div>
+</div>
+<h2>Scroll bars</h2>
+<div class="row">
+  <div class="scroll" id="sauto"><div class="tall"></div></div>
+  <div class="scroll" id="sboth"><div class="wide"></div></div>
+  <div class="scroll" id="shide"><div class="tall"></div></div>
+</div>
+<h2>Stacking</h2>
+<div id="stack"><div id="za"></div><div id="zb"></div></div>
+<div id="filler"></div>
+</body>
+</html>

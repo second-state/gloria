@@ -552,6 +552,45 @@ impl FromSv for Rc<[Shadow]> {
     }
 }
 
+/// A radius of `circle()` or `ellipse()`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeRadius<L> {
+    ClosestSide,
+    FarthestSide,
+    Length(L),
+}
+
+/// The value of `clip-path`: a basic shape in the border box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClipPath<L> {
+    None,
+    /// The distances from the top, right, bottom, and left edges, and the radii of the four corners.
+    Inset([L; 4], [L; 4]),
+    Circle(ShapeRadius<L>, [L; 2]),
+    Ellipse(ShapeRadius<L>, ShapeRadius<L>, [L; 2]),
+    /// The points, and true for the fill rule `evenodd`.
+    Polygon(Vec<[L; 2]>, bool),
+}
+
+impl FromSv for ClipPath<LP> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<ClipPath<LP>> {
+        let Sv::ClipPath(path) = sv else { return None };
+        let lp = |l: &Len| l.to_lp(ctx);
+        let radius = |r: &ShapeRadius<Len>| match r {
+            ShapeRadius::ClosestSide => ShapeRadius::ClosestSide,
+            ShapeRadius::FarthestSide => ShapeRadius::FarthestSide,
+            ShapeRadius::Length(l) => ShapeRadius::Length(lp(l)),
+        };
+        Some(match path {
+            ClipPath::None => ClipPath::None,
+            ClipPath::Inset(edges, radii) => ClipPath::Inset(edges.each_ref().map(lp), radii.each_ref().map(lp)),
+            ClipPath::Circle(r, at) => ClipPath::Circle(radius(r), at.each_ref().map(lp)),
+            ClipPath::Ellipse(rx, ry, at) => ClipPath::Ellipse(radius(rx), radius(ry), at.each_ref().map(lp)),
+            ClipPath::Polygon(points, even_odd) => ClipPath::Polygon(points.iter().map(|p| p.each_ref().map(lp)).collect(), *even_odd),
+        })
+    }
+}
+
 /// One function of a `transform` list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransformOp<L> {
@@ -853,6 +892,9 @@ pub struct ComputedStyle {
     pub outline_color: CssColor,
     pub outline_offset: f32,
     pub box_shadow: Rc<[Shadow]>,
+    /// The shadows of the text. The spread is 0 and `inset` is false.
+    pub text_shadow: Rc<[Shadow]>,
+    pub clip_path: ClipPath<LP>,
     pub transform: Rc<[TransformOp<LP>]>,
     pub transform_origin: [LP; 2],
     /// The property `translate`.
@@ -994,6 +1036,8 @@ impl ComputedStyle {
             outline_color: CssColor::Current,
             outline_offset: 0.0,
             box_shadow: Rc::from(Vec::new()),
+            text_shadow: Rc::from(Vec::new()),
+            clip_path: ClipPath::None,
             transform: Rc::from(Vec::new()),
             transform_origin: [LP::percent(0.5); 2],
             translate: [LP::ZERO; 2],
@@ -1041,6 +1085,7 @@ impl ComputedStyle {
     pub fn inherit(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             color: parent.color,
+            text_shadow: parent.text_shadow.clone(),
             font_family: parent.font_family.clone(),
             font_size: parent.font_size,
             font_weight: parent.font_weight,
@@ -1160,6 +1205,7 @@ impl ComputedStyle {
     pub fn is_stacking_context(&self) -> bool {
         (self.is_positioned() && self.z_index.is_some())
             || self.opacity < 1.0
+            || self.clip_path != ClipPath::None
             || self.has_transform()
             || self.position == Position::Fixed
     }
