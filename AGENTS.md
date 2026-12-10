@@ -49,15 +49,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 
 2026-12-10. The numbers are from `docs/test262-summary.md`.
 
-- Test262: 31418 of 49083 tests pass (64.0 %). `intl402` and `staging` are not included.
-- Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names.
+- Test262: 40864 of 49083 tests pass (83.3 %). `intl402` and `staging` are not included.
+- Done in the language: ES2025 syntax, generators, async functions, async generators, `for await`, private names,
+  `with`, direct `eval`, mapped arguments objects, modules, `import()`.
 - Built-ins that are done: Object, Function, Array, String, Number, Math, Boolean, Symbol, Error, Reflect, Promise,
-  Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date.
-- In work on branches (one agent each): the regular expression engine, Proxy, typed arrays, BigInt, Iterator helpers
-  and DisposableStack, `with` and direct `eval`, modules.
-- Not started: Temporal, the RegExp built-in (it needs the engine), `using` declarations, `$262.createRealm`, ShadowRealm.
-- Known defects: an object literal key `'1'` is not an index key; `Object.defineProperty` on a dense array element
-  changes the wrong attributes; `vm.get` does not look at the prototype for a hole in an array.
+  Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
+  DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics.
+- In work on branches (one agent each): Temporal; BigInt typed arrays and `Symbol.species`.
+- Not started: `using` declarations, `$262.createRealm`, ShadowRealm, `import.defer`, `import.source`, `$262.agent`.
+- Known defects: `Object.defineProperty` on a dense array element changes the wrong attributes;
+  `vm.get` does not look at the prototype for a hole in an array.
+- The host loads module source with `Engine::set_module_loader`. The load is synchronous.
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
 - The GC does not collect while a native function runs. Change this before the DOM is connected.
 - Symbols are not collected. Each class evaluation makes one symbol for each private name.

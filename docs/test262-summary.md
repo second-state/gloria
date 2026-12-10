@@ -1,16 +1,16 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:48 UTC
+- Date: 2026-12-10 13:53 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
 |---|---:|---:|---:|
 | annexB/built-ins | 98 | 241 | 40.7% |
-| annexB/language | 346 | 845 | 40.9% |
+| annexB/language | 819 | 845 | 96.9% |
 | built-ins/AbstractModuleSource | 0 | 8 | 0.0% |
 | built-ins/AggregateError | 24 | 25 | 96.0% |
-| built-ins/Array | 2673 | 3089 | 86.5% |
+| built-ins/Array | 2678 | 3089 | 86.7% |
 | built-ins/ArrayBuffer | 189 | 221 | 85.5% |
 | built-ins/ArrayIteratorPrototype | 26 | 28 | 92.9% |
 | built-ins/AsyncDisposableStack | 103 | 104 | 99.0% |
@@ -39,9 +39,9 @@
 | built-ins/NaN | 6 | 6 | 100.0% |
 | built-ins/NativeErrors | 88 | 94 | 93.6% |
 | built-ins/Number | 309 | 340 | 90.9% |
-| built-ins/Object | 3323 | 3411 | 97.4% |
+| built-ins/Object | 3329 | 3411 | 97.6% |
 | built-ins/Promise | 642 | 732 | 87.7% |
-| built-ins/Proxy | 265 | 311 | 85.2% |
+| built-ins/Proxy | 274 | 311 | 88.1% |
 | built-ins/Reflect | 153 | 153 | 100.0% |
 | built-ins/RegExp | 1867 | 1879 | 99.4% |
 | built-ins/RegExpStringIteratorPrototype | 17 | 17 | 100.0% |
@@ -49,14 +49,14 @@
 | built-ins/SetIteratorPrototype | 11 | 11 | 100.0% |
 | built-ins/ShadowRealm | 0 | 64 | 0.0% |
 | built-ins/SharedArrayBuffer | 103 | 104 | 99.0% |
-| built-ins/String | 1188 | 1223 | 97.1% |
+| built-ins/String | 1189 | 1223 | 97.2% |
 | built-ins/StringIteratorPrototype | 7 | 7 | 100.0% |
 | built-ins/SuppressedError | 21 | 22 | 95.5% |
 | built-ins/Symbol | 80 | 98 | 81.6% |
 | built-ins/Temporal | 0 | 4627 | 0.0% |
 | built-ins/ThrowTypeError | 8 | 14 | 57.1% |
 | built-ins/TypedArray | 868 | 1453 | 59.7% |
-| built-ins/TypedArrayConstructors | 469 | 744 | 63.0% |
+| built-ins/TypedArrayConstructors | 470 | 744 | 63.2% |
 | built-ins/Uint8Array | 68 | 70 | 97.1% |
 | built-ins/WeakMap | 140 | 141 | 99.3% |
 | built-ins/WeakRef | 28 | 29 | 96.6% |
@@ -73,32 +73,32 @@
 | built-ins/parseInt | 55 | 55 | 100.0% |
 | built-ins/undefined | 8 | 8 | 100.0% |
 | harness | 115 | 117 | 98.3% |
-| language/arguments-object | 238 | 263 | 90.5% |
+| language/arguments-object | 263 | 263 | 100.0% |
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
-| language/comments | 51 | 52 | 98.1% |
+| language/comments | 52 | 52 | 100.0% |
 | language/computed-property-names | 44 | 48 | 91.7% |
 | language/destructuring | 17 | 19 | 89.5% |
-| language/directive-prologue | 58 | 62 | 93.5% |
-| language/eval-code | 157 | 347 | 45.2% |
+| language/directive-prologue | 62 | 62 | 100.0% |
+| language/eval-code | 346 | 347 | 99.7% |
 | language/export | 3 | 3 | 100.0% |
-| language/expressions | 10549 | 11240 | 93.9% |
-| language/function-code | 216 | 217 | 99.5% |
+| language/expressions | 10735 | 11240 | 95.5% |
+| language/function-code | 217 | 217 | 100.0% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
-| language/global-code | 36 | 42 | 85.7% |
-| language/identifier-resolution | 8 | 14 | 57.1% |
+| language/global-code | 37 | 42 | 88.1% |
+| language/identifier-resolution | 13 | 14 | 92.9% |
 | language/identifiers | 268 | 268 | 100.0% |
 | language/import | 23 | 129 | 17.8% |
 | language/keywords | 25 | 25 | 100.0% |
 | language/line-terminators | 41 | 41 | 100.0% |
-| language/literals | 531 | 536 | 99.1% |
+| language/literals | 532 | 536 | 99.3% |
 | language/module-code | 595 | 599 | 99.3% |
 | language/punctuators | 11 | 11 | 100.0% |
 | language/reserved-words | 27 | 27 | 100.0% |
 | language/rest-parameters | 20 | 21 | 95.2% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 80 | 80 | 100.0% |
-| language/statements | 8857 | 9452 | 93.7% |
-| language/types | 110 | 113 | 97.3% |
+| language/statements | 9110 | 9452 | 96.4% |
+| language/types | 111 | 113 | 98.2% |
 | language/white-space | 67 | 67 | 100.0% |
-| **Total** | **39702** | **49083** | **80.9%** |
+| **Total** | **40864** | **49083** | **83.3%** |

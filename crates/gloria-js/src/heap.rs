@@ -242,6 +242,9 @@ pub enum ObjectKind {
     /// A BigInt wrapper object.
     BigInt(BigId),
     Arguments,
+    /// The arguments object of a sloppy function with simple parameters. Item `i` is the box of the parameter
+    /// that element `i` shares its value with, or `None` when the element is not connected.
+    MappedArguments(Vec<Option<CellId>>),
     ForIn(Box<ForInState>),
     /// Array iterator: the array, the current index, the kind (0 keys, 1 values, 2 keys and values).
     ArrayIter { target: Value, index: u32, kind: u8 },
@@ -856,6 +859,7 @@ impl Heap {
                 }
             }
             ObjectKind::Host(h) => h.trace(t),
+            ObjectKind::MappedArguments(map) => t.work.extend(map.iter().flatten().map(|c| Value::cell(*c))),
             ObjectKind::Map(m) | ObjectKind::Set(m) => {
                 for (k, v) in m.iter() {
                     t.work.push(k);

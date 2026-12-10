@@ -154,6 +154,31 @@ impl Vm {
         Value::obj(o)
     }
 
+    /// Run the source of a direct `eval`. `site` describes the scope chain at the call. `cells` are the boxes of its variables.
+    /// `func`, `this` and `new_target` come from the frame of the caller.
+    pub(crate) fn direct_eval(&mut self, src: &str, site: &Rc<crate::compiler::EvalSite>, cells: Vec<CellId>, func: Option<ObjId>, this: Value, new_target: Value) -> JsResult<Value> {
+        use crate::compiler::{EVAL_NEW_TARGET, EVAL_NO_ARGUMENTS, EVAL_SUPER_CALL, EVAL_SUPER_PROP};
+        use crate::parser::{parse_eval, EvalOuter, ParseError};
+        let outer = EvalOuter {
+            strict: site.strict,
+            new_target: site.flags & EVAL_NEW_TARGET != 0,
+            super_prop: site.flags & EVAL_SUPER_PROP != 0,
+            super_call: site.flags & EVAL_SUPER_CALL != 0,
+            no_arguments: site.flags & EVAL_NO_ARGUMENTS != 0,
+            private_names: site.private_names.clone(),
+        };
+        let program = match parse_eval(src, &outer) {
+            Ok(p) => p,
+            Err(ParseError::Syntax { message, .. }) => return self.throw(ErrorType::Syntax, &message),
+            Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
+        };
+        let proto = match crate::compiler::compile_eval(&mut self.heap, &program, Rc::from(src), site) {
+            Ok(p) => p,
+            Err(w) => return self.unsupported(&w),
+        };
+        self.run_eval(proto, Rc::from(cells), func, this, new_target)
+    }
+
     /// Parse, compile, and run the source as a script. When `is_eval` is set, the outermost `let` and `const` are local.
     pub fn eval_source(&mut self, src: &str, is_eval: bool) -> JsResult<Value> {
         use crate::parser::{parse_script, ParseError};
@@ -646,7 +671,7 @@ fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
     let o = vm.to_object(this)?;
     let builtin = match &vm.heap.obj(o).kind {
         ObjectKind::Array(_) => "Array",
-        ObjectKind::Arguments => "Arguments",
+        ObjectKind::Arguments | ObjectKind::MappedArguments(_) => "Arguments",
         ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => "Function",
         ObjectKind::Error => "Error",
         ObjectKind::Boolean(_) => "Boolean",
@@ -1099,6 +1124,13 @@ pub fn install(vm: &mut Vm) {
     vm.data(g, "NaN", Value::NAN, 0);
     vm.data(g, "Infinity", Value::num(f64::INFINITY), 0);
     vm.method(g, "eval", 1, global_eval);
+    // `DirectEval` compares the called value with this object.
+    let k = vm.heap.atom("eval");
+    if let Some(crate::ops::Prop::Data { value, .. }) = vm.get_own_prop(g, PropKey::Atom(k)) {
+        if let Some(f) = value.as_obj() {
+            vm.realm.intrinsics.insert("eval", f);
+        }
+    }
     vm.method(g, "parseInt", 2, global_parse_int);
     vm.method(g, "parseFloat", 1, global_parse_float);
     vm.method(g, "isNaN", 1, global_is_nan);

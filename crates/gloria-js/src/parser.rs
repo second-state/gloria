@@ -36,24 +36,59 @@ pub fn parse_script(source: &str, force_strict: bool) -> Result<Program, ParseEr
     if source.len() >= u32::MAX as usize {
         return Err(ParseError::Unsupported("source is larger than 4 GB".into()));
     }
-    match parse_script_with(source, force_strict, SOFT_BUDGET) {
+    parse_eval(source, &EvalOuter { strict: force_strict, ..EvalOuter::default() })
+}
+
+/// What the code around a direct `eval` permits in the eval code.
+#[derive(Debug, Clone, Default)]
+pub struct EvalOuter {
+    /// The code around the call is strict.
+    pub strict: bool,
+    /// `new.target` is permitted: the call is in a function that is not an arrow function.
+    pub new_target: bool,
+    /// `super.x` is permitted.
+    pub super_prop: bool,
+    /// `super()` is permitted.
+    pub super_call: bool,
+    /// `arguments` is not permitted: the call is in a class field initializer or a static block.
+    pub no_arguments: bool,
+    /// The private names of the enclosing classes, without `#`.
+    pub private_names: Vec<String>,
+}
+
+/// Parse the source of a direct `eval`. `outer` describes the code around the call.
+pub fn parse_eval(source: &str, outer: &EvalOuter) -> Result<Program, ParseError> {
+    if source.len() >= u32::MAX as usize {
+        return Err(ParseError::Unsupported("source is larger than 4 GB".into()));
+    }
+    match parse_script_with(source, outer, SOFT_BUDGET) {
         // Deeply nested source is rare. When it occurs, parse again from the start on a thread with a large stack.
-        Err(ParseError::Unsupported(m)) if m == STACK_LOW => {
-            parse_on_big_stack(source, force_strict)
-        }
+        Err(ParseError::Unsupported(m)) if m == STACK_LOW => parse_on_big_stack(source, outer),
         r => r,
     }
 }
 
 fn parse_script_with(
     source: &str,
-    force_strict: bool,
+    outer: &EvalOuter,
     stack_budget: usize,
 ) -> Result<Program, ParseError> {
     let mut p = Parser::new(source, stack_budget)?;
-    p.f.strict = force_strict;
+    p.f.strict = outer.strict;
+    p.f.new_target = outer.new_target;
+    p.f.super_prop = outer.super_prop;
+    p.f.super_call = outer.super_call;
+    p.f.no_arguments = outer.no_arguments;
+    if !outer.private_names.is_empty() {
+        let mut class = ClassScope::default();
+        for n in &outer.private_names {
+            class.declared.insert(n.as_str().into(), PRIV_OTHER);
+        }
+        p.classes.push(class);
+    }
     p.scopes.push(Scope::new(true));
     let body = p.parse_body(Tk::Eof, true)?;
+    p.pop_class()?;
     Ok(Program {
         body,
         strict: p.f.strict,
@@ -68,15 +103,11 @@ struct Carry(Result<Program, ParseError>);
 // Then the thread keeps no copy of an `Rc`. Only one thread touches the reference counts at a time.
 unsafe impl Send for Carry {}
 
-fn parse_on_big_stack(source: &str, force_strict: bool) -> Result<Program, ParseError> {
+fn parse_on_big_stack(source: &str, outer: &EvalOuter) -> Result<Program, ParseError> {
     let low = || Err(ParseError::Unsupported(STACK_LOW.into()));
     std::thread::scope(|s| {
         let run = move || {
-            Carry(parse_script_with(
-                source,
-                force_strict,
-                BIG_STACK - (1 << 20),
-            ))
+            Carry(parse_script_with(source, outer, BIG_STACK - (1 << 20)))
         };
         match std::thread::Builder::new()
             .stack_size(BIG_STACK)

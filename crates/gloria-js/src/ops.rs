@@ -97,6 +97,13 @@ impl Vm {
                 let (_, c) = exports.iter().find(|(k, _)| *k == key)?;
                 return Some(Prop::Data { value: self.heap.cell(*c), flags: WRITABLE | ENUMERABLE });
             }
+            ObjectKind::MappedArguments(_) => {
+                if let Some(c) = self.mapped_cell(o, key) {
+                    if let Some((_, flags)) = self.heap.shape_lookup(obj.shape, key) {
+                        return Some(Prop::Data { value: self.heap.cell(c), flags });
+                    }
+                }
+            }
             _ => {}
         }
         let obj = self.heap.obj(o);
@@ -120,6 +127,23 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    /// The box of the parameter that the element `key` of a mapped arguments object shares its value with.
+    fn mapped_cell(&self, o: ObjId, key: PropKey) -> Option<CellId> {
+        match (&self.heap.obj(o).kind, key) {
+            (ObjectKind::MappedArguments(map), PropKey::Index(i)) => map.get(i as usize).copied().flatten(),
+            _ => None,
+        }
+    }
+
+    /// Disconnect the element `key` of a mapped arguments object from its parameter.
+    fn unmap_arg(&mut self, o: ObjId, key: PropKey) {
+        if let (ObjectKind::MappedArguments(map), PropKey::Index(i)) = (&mut self.heap.obj_mut(o).kind, key) {
+            if let Some(m) = map.get_mut(i as usize) {
+                *m = None;
+            }
+        }
     }
 
     /// Where an own property is stored: in the contiguous part of the array, or in the shape.
@@ -163,6 +187,28 @@ impl Vm {
                         return Ok(false);
                     }
                     return Ok(desc.value.is_none_or(|v| self.same_value(v, value)));
+                }
+            }
+            ObjectKind::MappedArguments(_) => {
+                if let Some(c) = self.mapped_cell(o, key) {
+                    let mut d = *desc;
+                    if d.is_data() && d.value.is_none() && d.writable == Some(false) {
+                        d.value = Some(self.heap.cell(c));
+                    }
+                    if !self.ordinary_define(o, key, &d) {
+                        return Ok(false);
+                    }
+                    if desc.is_accessor() {
+                        self.unmap_arg(o, key);
+                    } else {
+                        if let Some(v) = desc.value {
+                            self.heap.set_cell(c, v);
+                        }
+                        if desc.writable == Some(false) {
+                            self.unmap_arg(o, key);
+                        }
+                    }
+                    return Ok(true);
                 }
             }
             ObjectKind::String(_) => {
@@ -498,6 +544,9 @@ impl Vm {
                 }
                 return Ok(true);
             }
+            if let Some(c) = self.mapped_cell(r, key) {
+                self.heap.set_cell(c, value);
+            }
             if let Some((slot, _)) = self.heap.lookup(r, key) {
                 self.heap.obj_mut(r).slots[slot as usize] = value;
                 return Ok(true);
@@ -522,7 +571,7 @@ impl Vm {
         let ok = if let Some(o) = target.as_obj() {
             // Fast path: an own writable data property.
             let obj = self.heap.obj(o);
-            if !matches!(obj.kind, ObjectKind::Array(_) | ObjectKind::String(_)) {
+            if !matches!(obj.kind, ObjectKind::Array(_) | ObjectKind::String(_) | ObjectKind::MappedArguments(_)) {
                 if let Some((slot, flags)) = self.heap.shape_lookup(obj.shape, key) {
                     if flags & (ACCESSOR | WRITABLE) == WRITABLE {
                         self.heap.obj_mut(o).slots[slot as usize] = value;
@@ -579,6 +628,7 @@ impl Vm {
             }
         } else {
             self.heap.remove_prop(o, key);
+            self.unmap_arg(o, key);
         }
         Ok(true)
     }

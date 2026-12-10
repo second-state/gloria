@@ -868,6 +868,17 @@ pub fn install(vm: &mut Vm) {
     vm.heap.add_prop(proto, PropKey::Symbol(vm.realm.sym_iterator), WC, values, Value::UNDEFINED);
     vm.realm.array_values = values;
 
+    // `Array.prototype[Symbol.unscopables]`: a `with` statement does not see these methods.
+    let unscopables = vm.heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
+    for name in [
+        "at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed", "toSorted",
+        "toSpliced", "values",
+    ] {
+        let k = vm.heap.atom(name);
+        vm.heap.add_prop(unscopables, PropKey::Atom(k), WEC, Value::TRUE, Value::UNDEFINED);
+    }
+    vm.heap.add_prop(proto, PropKey::Symbol(vm.realm.sym_unscopables), CONFIGURABLE, Value::obj(unscopables), Value::UNDEFINED);
+
     let ip = vm.realm.array_iter_proto;
     let next = vm.method(ip, "next", 0, array_iter_next);
     vm.realm.array_iter_next = next;

@@ -128,7 +128,14 @@ Cost: the compiler must allocate registers, and the instructions are wider.
     The `String` methods `match`, `matchAll`, `replace`, `replaceAll`, `search`, and `split` call the method with the symbol.
   - The matcher gets the steps that remain before the step limit. The steps that it uses count as engine steps.
 - Generators: on a yield, the engine copies the registers of the frame into the heap. On a resume, it copies them back. `async` will use the same method. **`async` is not implemented.**
-- `with` and direct `eval`: the compiler cannot find the location of a variable. A function that contains them must use a slow path that looks up names. **Not implemented.**
+- `with` and direct `eval`: the compiler cannot find the location of each variable. Only the code that they touch pays for them.
+  - A function that contains a direct `eval`, and each function around it, puts all variables in boxes.
+    The call site has a static description of the scope chain: the names, their kinds, and where each box is.
+    `DirectEval` collects the boxes. The compiler compiles the eval code against the description. The boxes are the upvalues of the eval code.
+  - The object of a `with` statement is a dynamic scope object. The variables that sloppy eval code adds to a function are in a second kind of dynamic scope object.
+    A hidden variable in a box holds each object. Thus closures and eval code get it as an upvalue.
+  - A name that the compiler does not find before the lookup crosses a dynamic scope uses a slow path: `WithHas` or `DynHas` for each object, in order, then `DynGet` or `DynSet`, or the static location.
+  - A sloppy function with simple parameters has a mapped arguments object. Its parameters are in boxes. The object refers to the boxes.
 - Modules: all top-level bindings of a module are in boxes. The body of a module is a function. It gets the boxes as upvalues.
   An import of a name is an upvalue that points at the box of the module that declares the name. Thus an import is a live binding.
   A module namespace object holds the box of each export.
@@ -157,8 +164,9 @@ Not now. This section says what the design keeps ready for it.
 
 - Symbols and interned property names are not collected.
 - String concatenation copies the full string. There are no ropes.
-- `with`, direct `eval`, and Temporal.
+- Temporal.
 - ArrayBuffer, typed arrays, DataView, and Atomics are implemented. The parts that need BigInt or more than one agent report "not implemented".
+- Direct `eval`: the parameters with default values do not have a scope of their own. Only the SyntaxError for a `var` with the name of a parameter is implemented.
 
 ### Differences from this design on 2026-12-10
 
