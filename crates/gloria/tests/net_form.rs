@@ -8,7 +8,7 @@ fn url(s: &str) -> Url {
 }
 
 fn login() -> Vec<Entry> {
-    vec![Entry::text("user", "dragon"), Entry::text("pass word", "a&b=c \u{4f60}"), Entry::text("remember", "")]
+    vec![Entry::text("user", "alice"), Entry::text("pass word", "a&b=c \u{4f60}"), Entry::text("remember", "")]
 }
 
 #[test]
@@ -46,13 +46,13 @@ fn pairs_and_urlencoded() {
         ]
     );
     assert_eq!(encode_urlencoded(&entries), "a%0D%0Ab=c%0D%0Ad&up%0D%0Aload=my+file.txt&e=x%2By");
-    assert_eq!(encode_urlencoded(&login()), "user=dragon&pass+word=a%26b%3Dc+%E4%BD%A0&remember=");
+    assert_eq!(encode_urlencoded(&login()), "user=alice&pass+word=a%26b%3Dc+%E4%BD%A0&remember=");
     assert_eq!(encode_urlencoded(&[]), "");
 }
 
 #[test]
 fn text_plain() {
-    assert_eq!(encode_text_plain(&login()), "user=dragon\r\npass word=a&b=c \u{4f60}\r\nremember=\r\n");
+    assert_eq!(encode_text_plain(&login()), "user=alice\r\npass word=a&b=c \u{4f60}\r\nremember=\r\n");
     let entries = [Entry::text("m", "line1\nline2"), Entry::file("f", "a.bin", "", b"\0")];
     assert_eq!(encode_text_plain(&entries), "m=line1\r\nline2\r\nf=a.bin\r\n");
     assert_eq!(encode_text_plain(&[]), "");
@@ -135,13 +135,13 @@ fn attributes() {
 fn submission_get() {
     // (action, expected URL): GET replaces the query and keeps the fragment.
     let table = [
-        ("http://portal.test/login", "http://portal.test/login?user=dragon&pass+word=a%26b%3Dc+%E4%BD%A0&remember="),
-        ("https://portal.test/login?old=1#top", "https://portal.test/login?user=dragon&pass+word=a%26b%3Dc+%E4%BD%A0&remember=#top"),
-        ("file:///search.html?x", "file:///search.html?user=dragon&pass+word=a%26b%3Dc+%E4%BD%A0&remember="),
-        ("data:text/html,x?y", "data:text/html,x?user=dragon&pass+word=a%26b%3Dc+%E4%BD%A0&remember="),
+        ("http://portal.test/login", "http://portal.test/login?user=alice&pass+word=a%26b%3Dc+%E4%BD%A0&remember="),
+        ("https://portal.test/login?old=1#top", "https://portal.test/login?user=alice&pass+word=a%26b%3Dc+%E4%BD%A0&remember=#top"),
+        ("file:///search.html?x", "file:///search.html?user=alice&pass+word=a%26b%3Dc+%E4%BD%A0&remember="),
+        ("data:text/html,x?y", "data:text/html,x?user=alice&pass+word=a%26b%3Dc+%E4%BD%A0&remember="),
         ("ftp://host/file?x", "ftp://host/file?x"),
         ("javascript:go()", "javascript:go()"),
-        ("mailto:a@b?subject=s", "mailto:a@b?user=dragon&pass%20word=a%26b%3Dc%20%E4%BD%A0&remember="),
+        ("mailto:a@b?subject=s", "mailto:a@b?user=alice&pass%20word=a%26b%3Dc%20%E4%BD%A0&remember="),
     ];
     for (action, expected) in table {
         for enctype in [FormEnctype::Urlencoded, FormEnctype::Multipart, FormEnctype::TextPlain] {
@@ -164,7 +164,7 @@ fn submission_post() {
     assert_eq!(s.method, FormMethod::Post);
     let body = s.body.unwrap();
     assert_eq!(body.content_type, "application/x-www-form-urlencoded");
-    assert_eq!(body.bytes, b"user=dragon&pass+word=a%26b%3Dc+%E4%BD%A0&remember=");
+    assert_eq!(body.bytes, b"user=alice&pass+word=a%26b%3Dc+%E4%BD%A0&remember=");
 
     let s = build_submission(&action, FormMethod::Post, FormEnctype::Multipart, &login(), "B0");
     let body = s.body.unwrap();
