@@ -258,6 +258,10 @@ pub enum ObjectKind {
     FinalizationRegistry(Box<FinRegData>),
     /// A proxy. After revocation, `target` and `handler` are `null`. `callable` and `ctor` are the state of the target at creation.
     Proxy { target: Value, handler: Value, callable: bool, ctor: bool },
+    /// A RegExp object. It holds no heap values.
+    RegExp(Box<crate::builtins::regexp::RegExpData>),
+    /// %RegExpStringIterator%: the RegExp object, the string, and the flags of the iteration.
+    RegExpStringIter { regexp: Value, string: Value, global: bool, unicode: bool, done: bool },
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -844,6 +848,8 @@ impl Heap {
             ObjectKind::WeakRef(v) => t.work.push(*v),
             ObjectKind::FinalizationRegistry(r) => r.trace(t),
             ObjectKind::Proxy { target, handler, .. } => t.work.extend([*target, *handler]),
+            ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
+            ObjectKind::RegExp(_) => {}
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error

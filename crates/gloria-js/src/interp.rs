@@ -98,6 +98,11 @@ pub struct Realm {
     pub sym_is_concat_spreadable: SymId,
     pub sym_unscopables: SymId,
     pub sym_async_iterator: SymId,
+    pub sym_match: SymId,
+    pub sym_match_all: SymId,
+    pub sym_replace: SymId,
+    pub sym_search: SymId,
+    pub sym_split: SymId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -134,6 +139,8 @@ pub struct Vm {
     /// The global declaration table: top-level `let`, `const`, and classes. The value and "is it const".
     pub global_lex: HashMap<Atom, (Value, bool)>,
     templates: HashMap<(u32, u32), Value>,
+    /// The values of the legacy static properties of RegExp (`RegExp.$1`, `RegExp.lastMatch`, ...).
+    pub(crate) regexp_legacy: crate::builtins::regexp::LegacyStatics,
 }
 
 impl Vm {
@@ -180,6 +187,7 @@ impl Vm {
             output: Vec::new(),
             global_lex: HashMap::new(),
             templates: HashMap::new(),
+            regexp_legacy: Default::default(),
         };
         crate::builtins::install(&mut vm);
         vm
@@ -717,6 +725,7 @@ impl Vm {
                     Instr::LoadNum { dst, idx } => reg!(dst) = Value::num(proto.nums[idx as usize]),
                     Instr::LoadStr { dst, atom } => reg!(dst) = self.heap.atom_value(atom),
                     Instr::LoadBigInt { dst, idx } => reg!(dst) = self.heap.alloc_bigint(proto.bigints[idx as usize].clone()),
+                    Instr::NewRegExp { dst, idx } => reg!(dst) = crate::builtins::regexp::from_literal(self, &proto.regexps[idx as usize]),
                     Instr::LoadUndef { dst } => reg!(dst) = Value::UNDEFINED,
                     Instr::LoadNull { dst } => reg!(dst) = Value::NULL,
                     Instr::LoadBool { dst, v } => reg!(dst) = Value::bool(v),

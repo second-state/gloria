@@ -1098,7 +1098,18 @@ impl<'a> Parser<'a> {
                 self.tok = self.lx.rescan_regex(start, self.tok.nl_before)?;
                 let t = self.take()?;
                 match t.val {
-                    Val::Regex { pattern, flags } => Ok(Expr::Regex { pattern, flags }),
+                    Val::Regex { pattern, flags } => {
+                        use crate::regexp::{Flags, Regex, RegexError};
+                        let f = match Flags::parse(&flags) {
+                            Ok(f) => f,
+                            Err(m) => return self.err(start, &m),
+                        };
+                        match Regex::new(&pattern, f) {
+                            Ok(r) => Ok(Expr::Regex { pattern, flags, compiled: Rc::new(r) }),
+                            Err(RegexError::Syntax(m)) => self.err(start, &format!("invalid regular expression: {m}")),
+                            Err(RegexError::Unsupported(m)) => self.unsupported(&format!("regular expression: {m}")),
+                        }
+                    }
                     _ => self.unexpected(),
                 }
             }

@@ -8,6 +8,7 @@ mod json;
 mod number;
 pub mod promise;
 pub(crate) mod proxy;
+pub(crate) mod regexp;
 mod string;
 
 use std::rc::Rc;
@@ -62,6 +63,11 @@ pub fn bootstrap(heap: &mut Heap) -> Realm {
         sym_is_concat_spreadable: sym("isConcatSpreadable"),
         sym_unscopables: sym("unscopables"),
         sym_async_iterator: sym("asyncIterator"),
+        sym_match: sym("match"),
+        sym_match_all: sym("matchAll"),
+        sym_replace: sym("replace"),
+        sym_search: sym("search"),
+        sym_split: sym("split"),
         global,
         object_proto,
         function_proto,
@@ -632,6 +638,7 @@ fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
         ObjectKind::Number(_) => "Number",
         ObjectKind::String(_) => "String",
         ObjectKind::Date(_) => "Date",
+        ObjectKind::RegExp(_) => "RegExp",
         ObjectKind::Proxy { .. } => "",
         _ => "Object",
     };
@@ -1057,6 +1064,11 @@ pub fn install(vm: &mut Vm) {
         ("isConcatSpreadable", r.sym_is_concat_spreadable),
         ("unscopables", r.sym_unscopables),
         ("asyncIterator", r.sym_async_iterator),
+        ("match", r.sym_match),
+        ("matchAll", r.sym_match_all),
+        ("replace", r.sym_replace),
+        ("search", r.sym_search),
+        ("split", r.sym_split),
     ];
 
     // Global values and functions.
@@ -1217,4 +1229,5 @@ pub fn install(vm: &mut Vm) {
     json::install(vm);
     date::install(vm);
     proxy::install(vm);
+    regexp::install(vm);
 }

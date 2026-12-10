@@ -84,6 +84,7 @@ struct Fs {
     code: Vec<Instr>,
     nums: Vec<f64>,
     bigints: Vec<Rc<crate::bigint::BigInt>>,
+    regexps: Vec<crate::builtins::regexp::RegExpData>,
     protos: Vec<Rc<FunctionProto>>,
     upvals: Vec<UpvalDesc>,
     upval_names: Vec<(Name, LKind)>,
@@ -181,6 +182,7 @@ impl<'h> Compiler<'h> {
             code: Vec::new(),
             nums: Vec::new(),
             bigints: Vec::new(),
+            regexps: Vec::new(),
             protos: Vec::new(),
             upvals: Vec::new(),
             upval_names: Vec::new(),
@@ -496,6 +498,7 @@ impl<'h> Compiler<'h> {
             code: fs.code,
             nums: fs.nums,
             bigints: fs.bigints,
+            regexps: fs.regexps,
             protos: fs.protos,
             upvals: fs.upvals,
             nregs: fs.max_reg.max(nparams) + 1,
@@ -1641,7 +1644,12 @@ impl<'h> Compiler<'h> {
                 let idx = fs.bigints.len() as u32 - 1;
                 self.emit(Instr::LoadBigInt { dst, idx });
             }
-            Expr::Regex { .. } => return Err("regular expressions".into()),
+            Expr::Regex { pattern, flags, compiled } => {
+                let fs = self.fs();
+                fs.regexps.push(crate::builtins::regexp::RegExpData { regex: compiled.clone(), source: pattern.clone(), flags: flags.clone(), legacy: true });
+                let idx = fs.regexps.len() as u32 - 1;
+                self.emit(Instr::NewRegExp { dst, idx });
+            }
             Expr::Template { quasis, exprs } => {
                 let acc = self.alloc()?;
                 let s = self.alloc()?;
