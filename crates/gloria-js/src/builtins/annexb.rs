@@ -105,6 +105,12 @@ fn create_html<const I: usize>(vm: &mut Vm, this: Value, args: &[Value]) -> JsRe
     Ok(vm.heap.str_from_u16(&out))
 }
 
+/// Add `IsHTMLDDA` to the `$262` object of the test host.
+pub fn install_test_host(vm: &mut Vm, host: ObjId) {
+    let dda = vm.heap.alloc_object(Value::obj(vm.realm.function_proto), ObjectKind::HtmlDda);
+    vm.data(host, "IsHTMLDDA", Value::obj(dda), WC);
+}
+
 /// Call this after `String.prototype` has `trimStart` and `trimEnd`.
 pub fn install(vm: &mut Vm) {
     let g = vm.realm.global;

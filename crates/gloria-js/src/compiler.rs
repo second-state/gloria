@@ -1172,7 +1172,7 @@ impl<'h> Compiler<'h> {
             let has_param = f.params.iter().any(|p| matches!(&p.target, Pattern::Ident(n) if &**n == "arguments"));
             if (f.uses_arguments || self.fs().captured.contains(&args)) && !has_param {
                 let (r, boxed) = self.declare(&args, LKind::Var)?;
-                self.emit(Instr::CreateArguments { dst: r });
+                self.emit(Instr::CreateArguments { dst: r, unmapped: f.strict || !f.simple_params });
                 // A sloppy function with simple parameters: the arguments object and the parameters share values.
                 let can_see = f.uses_arguments || self.fs().captured.contains(scope::EVAL_ANY);
                 if !f.strict && f.simple_params && nparams > 0 && can_see {

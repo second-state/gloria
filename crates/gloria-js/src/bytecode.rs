@@ -182,7 +182,8 @@ pub enum Instr {
     SetFields { ctor: Reg, func: Reg },
     /// Run the field initializers of the current constructor on `this_reg`.
     InitFields { this_reg: Reg },
-    CreateArguments { dst: Reg },
+    /// `unmapped` is true for a strict function and for a function with parameters that are not simple.
+    CreateArguments { dst: Reg, unmapped: bool },
     CreateRest { dst: Reg, start: u16 },
 
     // Generators.

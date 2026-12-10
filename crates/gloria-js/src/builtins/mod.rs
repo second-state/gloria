@@ -9,6 +9,8 @@ pub(crate) mod collections;
 mod dataview;
 mod date;
 pub(crate) mod disposable;
+mod dynfn;
+mod modsource;
 pub(crate) mod iterator;
 pub(crate) mod json;
 mod legacy;
@@ -756,6 +758,7 @@ fn object_proto_set_proto(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<
 // ---- Function ----
 
 fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let (nt, callee) = (vm.new_target, vm.callee);
     let mut params = Vec::new();
     for a in args.iter().take(args.len().saturating_sub(1)) {
         params.push(vm.to_rust_string(*a)?);
@@ -765,7 +768,15 @@ fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         None => String::new(),
     };
     let src = format!("(function anonymous({}\n) {{\n{}\n}})", params.join(","), body);
-    vm.eval_source(&src, false)
+    let f = vm.eval_source(&src, false)?;
+    // A subclass gives its own prototype to the new function.
+    if !nt.is_undefined() && nt != callee {
+        let proto = vm.proto_from_ctor(nt, vm.realm.function_proto)?;
+        if let Some(o) = f.as_obj() {
+            vm.heap.set_proto(o, Value::obj(proto));
+        }
+    }
+    Ok(f)
 }
 
 fn function_proto_call(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
@@ -1123,6 +1134,8 @@ pub fn install_test_host(vm: &mut Vm) {
     vm.method(h, "evalScript", 1, host_eval_script);
     vm.method(h, "createRealm", 0, host_create_realm);
     vm.method(h, "detachArrayBuffer", 1, host_detach);
+    annexb::install_test_host(vm, h);
+    modsource::install_test_host(vm, h);
     let agent = vm.new_object();
     atomics::install_test_agent(vm, agent);
     vm.data(h, "agent", Value::obj(agent), WC);
@@ -1344,4 +1357,8 @@ pub fn install(vm: &mut Vm) {
     regexp::install(vm);
     temporal::install(vm);
     array::install_from_async(vm);
+    let k = vm.key("Function");
+    if let Ok(function) = vm.get(g, k, Value::obj(g)) {
+        dynfn::install(vm, function);
+    }
 }

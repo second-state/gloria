@@ -59,8 +59,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Temporal has only the `iso8601` calendar, `UTC`, and fixed offsets. A named time zone gives `Unsupported`:
   the engine has no time zone database. `Temporal.Now` reads the system clock directly; it must become a host interface.
 - Not started: `$262.agent`, `Atomics.waitAsync`.
-- `Array.fromAsync` is JavaScript source that the engine evaluates at start. `String.prototype.normalize` is not done:
-  it needs the Unicode normalization tables.
+- `Array.fromAsync` is JavaScript source that the engine evaluates at start. `String.prototype.normalize` uses
+  `normalize_tables.rs` (Unicode 17.0.0). `scripts/gen-normalize-tables.py` makes this file.
+- The source text of `eval` and of a dynamic function is a Rust string. Thus a lone surrogate in it is lost.
 - The host loads module source with `Engine::set_module_loader`. The load is synchronous.
 - Inline caches are not implemented. `GetNamed` has only one fast path: an own data property.
 - The GC does not collect while a native function runs. Change this before the DOM is connected.

@@ -739,8 +739,10 @@ fn ta_copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
             to += n - 1;
         }
         let data = &mut buf_mut(&mut vm.heap, d.buffer).data;
-        while n > 0 && from < limit && to < limit {
-            data[to] = data[from];
+        while n > 0 {
+            if from < limit && to < limit {
+                data[to] = data[from];
+            }
             if back {
                 // The loop stops before the indexes go below zero, because `n` counts the bytes.
                 from = from.wrapping_sub(1);

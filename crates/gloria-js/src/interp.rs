@@ -234,7 +234,7 @@ impl Vm {
 
     pub fn is_callable(&self, v: Value) -> bool {
         match v.as_obj() {
-            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } | ObjectKind::Proxy { callable: true, .. }),
+            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } | ObjectKind::Proxy { callable: true, .. } | ObjectKind::HtmlDda),
             None => false,
         }
     }
@@ -360,6 +360,7 @@ impl Vm {
                 self.call(target, bthis, &all)
             }
             ObjectKind::Proxy { .. } => crate::builtins::proxy::call(self, o, this, args),
+            ObjectKind::HtmlDda => Ok(Value::NULL),
             _ => self.type_err("not a function"),
         }
     }
@@ -428,6 +429,9 @@ impl Vm {
             let p = self.get(nt, PropKey::Atom(self.names.prototype), new_target)?;
             if let Some(p) = p.as_obj() {
                 proto = p;
+            } else if matches!(self.heap.obj(nt).kind, ObjectKind::Proxy { handler, .. } if handler.is_null()) {
+                // GetFunctionRealm throws for a revoked proxy.
+                return self.type_err("The proxy is revoked");
             }
         }
         Ok(self.heap.alloc_object(Value::obj(proto), kind))
@@ -1509,10 +1513,10 @@ impl Vm {
                             tri!(self.init_fields(this, fields));
                         }
                     }
-                    Instr::CreateArguments { dst } => {
+                    Instr::CreateArguments { dst, unmapped } => {
                         let args = self.frames[fi].args.clone();
                         let func = self.frames[fi].func;
-                        reg!(dst) = Value::obj(self.create_arguments(&args, func, proto.strict));
+                        reg!(dst) = Value::obj(self.create_arguments(&args, func, unmapped));
                     }
                     Instr::CreateRest { dst, start } => {
                         let args = &self.frames[fi].args;

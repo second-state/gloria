@@ -295,6 +295,9 @@ impl Vm {
             if let Some(p) = p.as_obj() {
                 return Ok(p);
             }
+            if matches!(self.heap.obj(nt).kind, ObjectKind::Proxy { handler, .. } if handler.is_null()) {
+                return self.type_err("The proxy is revoked");
+            }
         }
         Ok(default)
     }

@@ -612,7 +612,7 @@ fn afs_step(vm: &mut Vm, this: Value, args: &[Value], mode: i32) -> JsResult<Val
                 let k = vm.key("throw");
                 let m = vm.get_v(it, k)?;
                 if m.is_nullish() {
-                    let _ = vm.iter_close(it);
+                    vm.iter_close(it)?;
                     return vm.type_err("The iterator does not provide a 'throw' method");
                 }
                 vm.call(m, it, args)?

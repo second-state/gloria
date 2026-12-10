@@ -281,6 +281,12 @@ pub enum ObjectKind {
     Namespace(Vec<(PropKey, CellId)>),
     /// A Temporal object. It holds no heap values.
     Temporal(Box<crate::builtins::temporal::TemporalData>),
+    /// The object that `JSON.rawJSON` makes. Its `rawJSON` property holds the text.
+    RawJson,
+    /// An object with the [[IsHTMLDDA]] internal slot (Annex B.3.6), as `document.all` in a browser.
+    /// `typeof` gives "undefined", ToBoolean gives false, and it is loosely equal to `null` and `undefined`.
+    /// A call returns `null`.
+    HtmlDda,
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -877,7 +883,7 @@ impl Heap {
             ObjectKind::DisposableStack(d) => d.trace(&mut t.work),
             ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
-            ObjectKind::RegExp(_) | ObjectKind::Temporal(_) => {}
+            ObjectKind::RegExp(_) | ObjectKind::Temporal(_) | ObjectKind::RawJson | ObjectKind::HtmlDda => {}
             ObjectKind::Namespace(exports) => {
                 for (_, c) in exports {
                     t.work.push(Value::cell(*c));

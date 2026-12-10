@@ -468,9 +468,7 @@ fn array_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value>
     if vm.is_callable(j) {
         return vm.call(j, Value::obj(o), &[]);
     }
-    let k = vm.key("toString");
-    let f = vm.get(vm.realm.object_proto, k, Value::UNDEFINED)?;
-    vm.call(f, Value::obj(o), &[])
+    super::object_proto_to_string(vm, Value::obj(o), &[])
 }
 
 fn array_reverse(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
@@ -1050,8 +1048,8 @@ pub fn array_iter_step(vm: &mut Vm, it: ObjId) -> JsResult<Option<Value>> {
         }
         return Ok(None);
     }
-    if let ObjectKind::ArrayIter { index, .. } = &mut vm.heap.obj_mut(it).kind {
-        *index += 1;
+    if let ObjectKind::ArrayIter { index: next, .. } = &mut vm.heap.obj_mut(it).kind {
+        *next = index + 1;
     }
     let i = Value::num(index as f64);
     Ok(Some(match kind {

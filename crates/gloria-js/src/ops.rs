@@ -736,7 +736,15 @@ impl Vm {
         if let Some(b) = v.as_big() {
             return !self.heap.bigint(b).is_zero();
         }
+        if let Some(o) = v.as_obj() {
+            return !matches!(self.heap.obj(o).kind, ObjectKind::HtmlDda);
+        }
         !v.is_nullish() && !v.is_empty()
+    }
+
+    /// Whether the value is an object with the [[IsHTMLDDA]] internal slot.
+    pub fn is_html_dda(&self, v: Value) -> bool {
+        v.as_obj().is_some_and(|o| matches!(self.heap.obj(o).kind, ObjectKind::HtmlDda))
     }
 
     pub fn to_primitive(&mut self, v: Value, hint: &str) -> JsResult<Value> {
@@ -909,6 +917,8 @@ impl Vm {
             "symbol"
         } else if v.is_bigint() {
             "bigint"
+        } else if self.is_html_dda(v) {
+            "undefined"
         } else if self.is_callable(v) {
             "function"
         } else {
@@ -957,7 +967,7 @@ impl Vm {
             return Ok(true);
         }
         if a.is_nullish() || b.is_nullish() {
-            return Ok(false);
+            return Ok(self.is_html_dda(a) || self.is_html_dda(b));
         }
         if a.is_bigint() || b.is_bigint() {
             return self.bigint_loose_equals(a, b);
