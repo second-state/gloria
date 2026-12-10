@@ -193,6 +193,8 @@ struct Fs {
     blocked: Vec<*const Function>,
     /// While the parameters with default values are compiled: the names of all parameters.
     param_scope: Option<Vec<Name>>,
+    /// While the parameters with default values are compiled: the names of the parameters that have no value yet.
+    param_tdz: Vec<Name>,
     eval_sites: Vec<Rc<EvalSite>>,
 }
 
@@ -360,6 +362,7 @@ impl<'h> Compiler<'h> {
             annexb_flags: Vec::new(),
             blocked: Vec::new(),
             param_scope: None,
+            param_tdz: Vec::new(),
             eval_sites: Vec::new(),
         }
     }
@@ -833,8 +836,20 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// A default value reads or writes a parameter that has no value yet: throw ReferenceError.
+    fn param_tdz(&mut self, name: &str) -> bool {
+        if !self.fs().param_tdz.iter().any(|n| &**n == name) {
+            return false;
+        }
+        self.throw_error(ErrKind::Reference, &format!("Cannot access '{name}' before initialization"));
+        true
+    }
+
     /// Read a variable at its static location.
     fn load_var_static(&mut self, name: &str, dst: Reg) -> R<()> {
+        if self.param_tdz(name) {
+            return Ok(());
+        }
         let loc = self.load_raw(name, dst)?;
         let check = match loc {
             Loc::Reg { kind, ready, .. } => kind.tdz() && !ready,
@@ -862,6 +877,9 @@ impl<'h> Compiler<'h> {
 
     /// Write a variable at its static location.
     fn store_var_static(&mut self, name: &str, src: Reg) -> R<()> {
+        if self.param_tdz(name) {
+            return Ok(());
+        }
         let loc = self.resolve(name)?;
         let kind = match loc {
             Loc::Reg { kind, .. } | Loc::Box { kind, .. } | Loc::Upval { kind, .. } => kind,
@@ -1171,7 +1189,8 @@ impl<'h> Compiler<'h> {
             let this: Name = THIS.into();
             let nt: Name = NEW_TARGET.into();
             let cap_this = self.fs().captured.contains(&this);
-            if f.uses_this || cap_this || self.fs().is_derived {
+            // The constructor of a class reads `this` to run the field initializers.
+            if f.uses_this || cap_this || self.fs().is_derived || f.kind == FunctionKind::ClassConstructor {
                 let derived = self.fs().is_derived;
                 let (r, boxed) = self.declare(&this, if derived { LKind::Let } else { LKind::Var })?;
                 self.emit(if derived { Instr::LoadEmpty { dst: r } } else { Instr::LoadThis { dst: r } });
@@ -1238,6 +1257,40 @@ impl<'h> Compiler<'h> {
                 names.push("arguments".into());
             }
             self.fs().param_scope = Some(names);
+            // Declare all names first: a function in a default value can use a later parameter.
+            for (i, p) in f.params.iter().enumerate() {
+                match &p.target {
+                    Pattern::Ident(n) => {
+                        let (_, boxed) = self.declare_at(n, LKind::Var, i as Reg);
+                        if boxed {
+                            self.emit(Instr::MakeBox { reg: i as Reg });
+                        }
+                    }
+                    pat => {
+                        let mut names = Vec::new();
+                        pattern_names(pat, &mut names);
+                        for n in &names {
+                            self.declare_init(n, LKind::Var, false)?;
+                        }
+                    }
+                }
+            }
+            match &f.rest {
+                // A rest parameter that is not in a box gets its value later, directly.
+                Some(Pattern::Ident(n)) if !(self.fs().box_all || self.fs().captured.contains(n)) => {
+                    self.declare(n, LKind::Var)?;
+                }
+                Some(rest) => {
+                    let mut names = Vec::new();
+                    pattern_names(rest, &mut names);
+                    for n in &names {
+                        self.declare_init(n, LKind::Var, false)?;
+                    }
+                }
+                None => {}
+            }
+            // A default value must not read a parameter that has no value yet.
+            self.fs().param_tdz = param_names.clone();
         }
         let mut length = 0u16;
         let mut seen_default = false;
@@ -1249,16 +1302,8 @@ impl<'h> Compiler<'h> {
             if !seen_default {
                 length += 1;
             }
-            if let Some(d) = &p.default {
-                let j = self.emit(Instr::JmpNotUndef { src: reg, target: 0 });
-                match &p.target {
-                    Pattern::Ident(n) if is_anon_fn(d) => self.expr_named(d, reg, n)?,
-                    _ => self.expr(d, reg)?,
-                }
-                self.patch_here(j);
-            }
-            match &p.target {
-                Pattern::Ident(n) => {
+            if f.simple_params {
+                if let Pattern::Ident(n) = &p.target {
                     let (_, mut boxed) = self.declare_at(n, LKind::Var, reg);
                     if mapped_args.is_some() && !boxed {
                         self.fs().scopes.last_mut().unwrap().locals.last_mut().unwrap().boxed = true;
@@ -1268,12 +1313,41 @@ impl<'h> Compiler<'h> {
                         self.emit(Instr::MakeBox { reg });
                     }
                 }
+                continue;
+            }
+            match &p.target {
+                Pattern::Ident(n) => {
+                    if let Some(d) = &p.default {
+                        let top = self.funcs.len() - 1;
+                        let boxed = self.find_in_scope(top, 0, n).is_some_and(|l| l.boxed);
+                        let m = self.mark();
+                        let t = if boxed { self.alloc()? } else { reg };
+                        if boxed {
+                            self.emit(Instr::GetBox { dst: t, boxr: reg });
+                        }
+                        let j = self.emit(Instr::JmpNotUndef { src: t, target: 0 });
+                        if is_anon_fn(d) {
+                            self.expr_named(d, t, n)?;
+                        } else {
+                            self.expr(d, t)?;
+                        }
+                        if boxed {
+                            self.emit(Instr::SetBox { boxr: reg, src: t });
+                        }
+                        self.patch_here(j);
+                        self.release(m);
+                    }
+                    self.fs().param_tdz.retain(|x| x != n);
+                }
                 pat => {
+                    if let Some(d) = &p.default {
+                        let j = self.emit(Instr::JmpNotUndef { src: reg, target: 0 });
+                        self.expr(d, reg)?;
+                        self.patch_here(j);
+                    }
                     let mut names = Vec::new();
                     pattern_names(pat, &mut names);
-                    for n in &names {
-                        self.declare_init(n, LKind::Var, false)?;
-                    }
+                    self.fs().param_tdz.retain(|x| !names.contains(x));
                     self.bind_pattern(pat, reg, Bind::Assign)?;
                 }
             }
@@ -1295,29 +1369,24 @@ impl<'h> Compiler<'h> {
         }
         if let Some(rest) = &f.rest {
             self.fs().needs_args = true;
-            let m = self.mark();
-            match rest {
-                Pattern::Ident(n) => {
-                    let (r, boxed) = self.declare(n, LKind::Var)?;
+            self.fs().param_tdz.clear();
+            let top = self.funcs.len() - 1;
+            let direct = match rest {
+                Pattern::Ident(n) => self.find_in_scope(top, 0, n).filter(|l| !l.boxed).map(|l| l.reg),
+                _ => None,
+            };
+            match direct {
+                Some(r) => {
                     self.emit(Instr::CreateRest { dst: r, start: nparams });
-                    if boxed {
-                        self.emit(Instr::MakeBox { reg: r });
-                    }
                 }
-                pat => {
-                    let mut names = Vec::new();
-                    pattern_names(pat, &mut names);
-                    for n in &names {
-                        self.declare_init(n, LKind::Var, false)?;
-                    }
-                    let m2 = self.mark();
+                None => {
+                    let m = self.mark();
                     let t = self.alloc()?;
                     self.emit(Instr::CreateRest { dst: t, start: nparams });
-                    self.bind_pattern(pat, t, Bind::Assign)?;
-                    self.release(m2);
+                    self.bind_pattern(rest, t, Bind::Assign)?;
+                    self.release(m);
                 }
             }
-            let _ = m;
         }
 
         self.fs().param_scope = None;
@@ -1356,7 +1425,17 @@ impl<'h> Compiler<'h> {
             self.emit(Instr::GenStart);
         }
         self.declare_block(&f.body, true)?;
-        self.stmts_disposing(&f.body)?;
+        match (f.kind, hint, f.body.as_slice()) {
+            // The initializer of a class field: an anonymous function gets the name of the field.
+            (FunctionKind::ClassFieldInit, Some(h), [Stmt::Return(Some(e))]) if is_anon_fn(e) => {
+                let m = self.mark();
+                let t = self.alloc()?;
+                self.expr_named(e, t, h)?;
+                self.emit_return(t)?;
+                self.release(m);
+            }
+            _ => self.stmts_disposing(&f.body)?,
+        }
 
         // The return at the end.
         let m = self.mark();
@@ -3298,8 +3377,9 @@ impl<'h> Compiler<'h> {
         self.emit(Instr::ClassSetup { ctor, parent, proto });
 
         let mut fields: Option<Reg> = None;
-        // Static fields and static blocks: the register of the key, the index of the function, and whether it is a block.
-        let mut statics: Vec<(Reg, Option<u32>, bool, bool)> = Vec::new();
+        // Static fields and static blocks: the register of the key (`None` for a block), the index of the function,
+        // "the value gets the name of the key at run time", and "the key is a private name".
+        let mut statics: Vec<(Option<Reg>, Option<u32>, bool, bool)> = Vec::new();
         // The entries of the field list are triples: kind, key, value.
         // Kinds: 0 public field, 1 private field, 2 private method, 3 private getter, 4 private setter.
         // Private methods come first: an instance gets them before any field initializer runs.
@@ -3316,7 +3396,13 @@ impl<'h> Compiler<'h> {
             let mk = self.mark();
             let k = self.prop_key_reg(&m.key)?;
             let fr = self.alloc()?;
-            let idx = self.function(f, None, false)?;
+            let PropName::Private(pn) = &m.key else { unreachable!() };
+            let fname = match kind {
+                1 => format!("#{pn}"),
+                2 => format!("get #{pn}"),
+                _ => format!("set #{pn}"),
+            };
+            let idx = self.function(f, Some(&fname), false)?;
             self.emit(Instr::Closure { dst: fr, idx });
             self.emit(Instr::SetHome { func: fr, home: if m.is_static { ctor } else { proto } });
             if m.is_static {
@@ -3339,7 +3425,7 @@ impl<'h> Compiler<'h> {
                 self.emit(Instr::ArrayPush { arr, src: t });
                 let k = self.prop_key_reg(&m.key)?;
                 self.emit(Instr::ArrayPush { arr, src: k });
-                let idx = self.function(f, None, false)?;
+                let idx = self.function(f, Some(&fname), false)?;
                 self.emit(Instr::Closure { dst: t, idx });
                 self.emit(Instr::SetHome { func: t, home: proto });
                 self.emit(Instr::ArrayPush { arr, src: t });
@@ -3364,13 +3450,20 @@ impl<'h> Compiler<'h> {
                     self.release(mk);
                 }
                 ClassMemberKind::Field(init) => {
+                    // An anonymous function gets the name of the field. A key that is not a literal string gives the name at run time.
+                    let fname = match &m.key {
+                        PropName::Str(s) => Some(String::from_utf16_lossy(s)),
+                        PropName::Private(n) => Some(format!("#{n}")),
+                        _ => None,
+                    };
+                    let late_name = fname.is_none() && matches!(init.as_ref().map(|f| f.body.as_slice()), Some([Stmt::Return(Some(e))]) if is_anon_fn(e));
                     let init_idx = match init {
-                        Some(f) => Some(self.function(f, None, false)?),
+                        Some(f) => Some(self.function(f, fname.as_deref(), false)?),
                         None => None,
                     };
                     if m.is_static {
                         let k = self.prop_key_reg(&m.key)?;
-                        statics.push((k, init_idx, false, matches!(m.key, PropName::Private(_))));
+                        statics.push((Some(k), init_idx, late_name, matches!(m.key, PropName::Private(_))));
                     } else {
                         let arr = match fields {
                             Some(a) => a,
@@ -3383,7 +3476,8 @@ impl<'h> Compiler<'h> {
                         };
                         let mk = self.mark();
                         let t = self.alloc()?;
-                        self.emit(Instr::LoadInt { dst: t, v: if matches!(m.key, PropName::Private(_)) { 1 } else { 0 } });
+                        let kind = if matches!(m.key, PropName::Private(_)) { 1 } else { 0 };
+                        self.emit(Instr::LoadInt { dst: t, v: if late_name { kind | 8 } else { kind } });
                         self.emit(Instr::ArrayPush { arr, src: t });
                         let k = self.prop_key_reg(&m.key)?;
                         self.emit(Instr::ArrayPush { arr, src: k });
@@ -3403,8 +3497,7 @@ impl<'h> Compiler<'h> {
                 }
                 ClassMemberKind::StaticBlock(f) => {
                     let idx = self.function(f, None, false)?;
-                    let k = self.alloc()?;
-                    statics.push((k, Some(idx), true, false));
+                    statics.push((None, Some(idx), false, false));
                 }
             }
         }
@@ -3414,7 +3507,7 @@ impl<'h> Compiler<'h> {
         if let Some(n) = &c.name {
             self.init_lexical(n, ctor)?;
         }
-        for (k, idx, is_block, is_private) in statics {
+        for (k, idx, late_name, is_private) in statics {
             let mk = self.mark();
             let base = self.alloc()?;
             let this = self.alloc()?;
@@ -3430,10 +3523,15 @@ impl<'h> Compiler<'h> {
                     self.emit(Instr::LoadUndef { dst: v });
                 }
             }
-            if is_private {
-                self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: v, kind: 0 });
-            } else if !is_block {
-                self.emit(Instr::DefineIndexed { obj: ctor, key: k, src: v });
+            if let Some(k) = k {
+                if late_name {
+                    self.emit(Instr::SetFuncName { func: v, key: k });
+                }
+                if is_private {
+                    self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: v, kind: 0 });
+                } else {
+                    self.emit(Instr::DefineIndexed { obj: ctor, key: k, src: v });
+                }
             }
             self.release(mk);
         }

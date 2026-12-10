@@ -1901,6 +1901,8 @@ impl Vm {
         let Some(o) = this.as_obj() else { return Ok(()) };
         for pair in list.chunks(3) {
             let kind = pair[0].as_int().unwrap_or(0);
+            // The flag 8: the value is an anonymous function that gets the name of the key.
+            let (kind, late_name) = (kind & 7, kind & 8 != 0);
             if kind >= 2 {
                 self.define_private(this, pair[1], pair[2], (kind - 1) as u8)?;
                 continue;
@@ -1911,6 +1913,9 @@ impl Vm {
                 continue;
             }
             let key = self.to_key(pair[1])?;
+            if late_name {
+                self.set_function_name(v, key, "")?;
+            }
             let d = PropDesc { value: Some(v), writable: Some(true), enumerable: Some(true), configurable: Some(true), ..Default::default() };
             if !self.define_own(o, key, &d)? {
                 return self.type_err("Cannot define class field");
