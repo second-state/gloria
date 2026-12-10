@@ -791,7 +791,10 @@ pub fn array_iter_step(vm: &mut Vm, it: ObjId) -> JsResult<Option<Value>> {
         _ => return vm.type_err("next method called on incompatible receiver"),
     };
     let Some(t) = target.as_obj() else { return Ok(None) };
-    let len = len_of(vm, t)?;
+    let len = match super::typedarray::iter_len(vm, t) {
+        Some(r) => r?,
+        None => len_of(vm, t)?,
+    };
     if index as f64 >= len {
         if let ObjectKind::ArrayIter { target, .. } = &mut vm.heap.obj_mut(it).kind {
             *target = Value::UNDEFINED;

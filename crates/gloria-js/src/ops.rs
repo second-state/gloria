@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use crate::ast::BinaryOp;
+use crate::builtins::typedarray;
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
 use crate::numconv;
@@ -59,6 +60,7 @@ impl Vm {
     // ---- Own properties ----
 
     pub fn get_own_prop(&mut self, o: ObjId, key: PropKey) -> Option<Prop> {
+        if self.is_typed_array(o) { if let Some(r) = typedarray::get_own(self, o, key) { return r; } }
         let obj = self.heap.obj(o);
         match &obj.kind {
             ObjectKind::Array(a) => match key {
@@ -110,6 +112,7 @@ impl Vm {
 
     /// The specification [[DefineOwnProperty]]. Returns whether it succeeded.
     pub fn define_own(&mut self, o: ObjId, key: PropKey, desc: &PropDesc) -> JsResult<bool> {
+        if self.is_typed_array(o) { if let Some(r) = typedarray::define_own(self, o, key, desc)? { return Ok(r); } }
         match &self.heap.obj(o).kind {
             ObjectKind::Array(a) => {
                 if key == PropKey::Atom(self.names.length) {
@@ -343,6 +346,7 @@ impl Vm {
         let mut cur = o;
         let mut hops = 0u32;
         loop {
+            if self.is_typed_array(cur) { if let Some(r) = typedarray::get(self, cur, key, receiver)? { return Ok(r); } }
             match self.get_own_prop(cur, key) {
                 Some(Prop::Data { value, .. }) => return Ok(value),
                 Some(Prop::Accessor { get, .. }) => {
@@ -419,6 +423,7 @@ impl Vm {
         let mut cur = o;
         let mut found_on = None;
         loop {
+            if self.is_typed_array(cur) { if let Some(r) = typedarray::set(self, cur, key, value, receiver)? { return Ok(r); } }
             match self.get_own_prop(cur, key) {
                 Some(Prop::Data { flags, .. }) => {
                     if flags & WRITABLE == 0 {
@@ -518,6 +523,7 @@ impl Vm {
     }
 
     pub fn delete(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
+        if self.is_typed_array(o) { if let Some(r) = typedarray::delete(self, o, key)? { return Ok(r); } }
         let Some(cur) = self.get_own_prop(o, key) else { return Ok(true) };
         if cur.flags() & CONFIGURABLE == 0 {
             return Ok(false);
@@ -550,6 +556,7 @@ impl Vm {
     pub fn has_property(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
         let mut cur = o;
         loop {
+            if self.is_typed_array(cur) { if let Some(r) = typedarray::has(self, cur, key)? { return Ok(r); } }
             if self.has_own(cur, key) {
                 return Ok(true);
             }
@@ -562,6 +569,7 @@ impl Vm {
 
     /// Own keys: the indices from smallest to largest, then the strings (in insertion order), then the symbols.
     pub fn own_keys(&mut self, o: ObjId) -> Vec<PropKey> {
+        if self.is_typed_array(o) { return typedarray::own_keys(self, o); }
         let obj = self.heap.obj(o);
         let mut idx: Vec<u32> = Vec::new();
         let mut strs: Vec<PropKey> = Vec::new();

@@ -1,12 +1,16 @@
 //! Built-in library. Each built-in function is a Rust function: `fn(&mut Vm, this, args) -> JsResult<Value>`.
 
 mod array;
+pub(crate) mod arraybuffer;
+mod atomics;
 pub(crate) mod collections;
+mod dataview;
 mod date;
 mod json;
 mod number;
 pub mod promise;
 mod string;
+pub(crate) mod typedarray;
 
 use std::rc::Rc;
 
@@ -1001,8 +1005,8 @@ fn host_create_realm(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Val
     vm.unsupported("$262.createRealm")
 }
 
-fn host_detach(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    vm.unsupported("$262.detachArrayBuffer")
+fn host_detach(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    arraybuffer::host_detach(vm, arg(args, 0))
 }
 
 pub fn install_test_host(vm: &mut Vm) {
@@ -1194,4 +1198,8 @@ pub fn install(vm: &mut Vm) {
     collections::install(vm);
     json::install(vm);
     date::install(vm);
+    arraybuffer::install(vm);
+    typedarray::install(vm);
+    dataview::install(vm);
+    atomics::install(vm);
 }

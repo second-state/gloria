@@ -5,6 +5,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::builtins::arraybuffer::{BufferData, ViewData};
 use crate::builtins::collections::{CollIter, FinRegData, MapData};
 use crate::bytecode::FunctionProto;
 use crate::value::{CellId, ObjId, StrId, SymId, Value};
@@ -240,6 +241,11 @@ pub enum ObjectKind {
     WeakRef(Value),
     /// Known debt: the references are strong. The cleanup callback never runs.
     FinalizationRegistry(Box<FinRegData>),
+    /// An ArrayBuffer or a SharedArrayBuffer. The object owns the bytes.
+    ArrayBuffer(Box<BufferData>),
+    /// A typed array. It holds the buffer object.
+    TypedArray(ViewData),
+    DataView(ViewData),
 }
 
 pub struct Object {
@@ -781,6 +787,7 @@ impl Heap {
             ObjectKind::MapIter(i) | ObjectKind::SetIter(i) => t.work.push(i.target),
             ObjectKind::WeakRef(v) => t.work.push(*v),
             ObjectKind::FinalizationRegistry(r) => r.trace(t),
+            ObjectKind::TypedArray(d) | ObjectKind::DataView(d) => t.work.push(Value::obj(d.buffer)),
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error
@@ -788,6 +795,7 @@ impl Heap {
             | ObjectKind::Number(_)
             | ObjectKind::Date(_)
             | ObjectKind::Symbol(_)
+            | ObjectKind::ArrayBuffer(_)
             | ObjectKind::Arguments => {}
         }
     }
