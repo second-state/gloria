@@ -1,7 +1,7 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
-use super::{BorderStyle, DisplayItem, DisplayList, LinearGradient};
-use crate::css::values::CssColor;
+use super::{BorderStyle, DisplayItem, DisplayList, GradientShape};
+use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
 use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
@@ -700,20 +700,8 @@ impl<'a> Builder<'a> {
                 inset: false,
             });
         }
-        let bg = style.background_color.resolve(style.color);
-        if !bg.is_transparent() && !rect.is_empty() {
-            self.items.push(DisplayItem::Rect { rect, color: bg, radii });
-        }
+        self.background(f, b, rect, radii);
         let padding_box = rect.inset(&b.border);
-        match &style.background_image {
-            BgImage::None => {}
-            BgImage::Gradient(g) => self.gradient(g, style, rect, radii),
-            BgImage::Url(url) => {
-                if let Some(info) = (self.input.background)(url) {
-                    self.background_image(info, style, rect, padding_box, radii);
-                }
-            }
-        }
         for s in style.box_shadow.iter().rev().filter(|s| s.inset) {
             self.items.push(DisplayItem::Shadow {
                 rect: padding_box,
@@ -832,140 +820,347 @@ impl<'a> Builder<'a> {
         self.pop_clip();
     }
 
-    fn background_image(&mut self, info: ImageInfo, style: &ComputedStyle, border_box: Rect, area: Rect, radii: Radii) {
-        let (iw, ih) = (info.width as f32, info.height as f32);
-        if iw <= 0.0 || ih <= 0.0 || area.is_empty() {
-            return;
+    /// Paints the background color and the background layers of a box. `rect` is the border box.
+    fn background(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, radii: Radii) {
+        let style = &b.style;
+        let padding_box = rect.inset(&b.border);
+        let padding_radii = radii.shrink(&b.border);
+        let box_of = |kind: BgBox| match kind {
+            BgBox::BorderBox => (rect, radii),
+            BgBox::PaddingBox => (padding_box, padding_radii),
+            BgBox::ContentBox => (padding_box.inset(&b.padding), padding_radii.shrink(&b.padding)),
+        };
+        let layers = style.background_image.0.len();
+        // The color is below the images. It has the clip of the last layer.
+        let color = style.background_color.resolve(style.color);
+        let (clip, clip_radii) = box_of(*style.background_clip.get(layers - 1));
+        if !color.is_transparent() && !clip.is_empty() {
+            self.items.push(DisplayItem::Rect { rect: clip, color, radii: clip_radii });
         }
-        let (w, h) = match style.background_size {
-            BgSize::Cover => {
+        // The first layer of the list is the top layer.
+        for i in (0..layers).rev() {
+            let source = match &style.background_image.0[i] {
+                BgImage::None => continue,
+                BgImage::Url(url) => match (self.input.background)(url) {
+                    Some(info) if info.width > 0 && info.height > 0 => Tile::Image(info),
+                    _ => continue,
+                },
+                BgImage::Gradient(g) => Tile::Gradient(g),
+            };
+            let (mut clip, mut clip_radii) = box_of(*style.background_clip.get(i));
+            let origin = box_of(*style.background_origin.get(i)).0;
+            // The positioning area: the image has its place and its size in this rectangle.
+            let area = match style.background_attachment.get(i) {
+                BgAttachment::Scroll => origin,
+                // The image does not move when the page scrolls: the area is the viewport.
+                BgAttachment::Fixed => Rect::new(0.0, 0.0, self.input.viewport.width, self.input.viewport.height),
+                // The image moves with the content of a scroll container.
+                BgAttachment::Local => {
+                    let scroll = self.scroll_of(f);
+                    let max = max_scroll(f).unwrap_or_default();
+                    if *style.background_clip.get(i) == BgBox::BorderBox {
+                        (clip, clip_radii) = (padding_box, padding_radii);
+                    }
+                    Rect::new(origin.x - scroll.x, origin.y - scroll.y, origin.width + max.x, origin.height + max.y)
+                }
+            };
+            if !area.is_empty() && !clip.is_empty() {
+                self.background_layer(source, style, i, area, clip, clip_radii);
+            }
+        }
+    }
+
+    /// Paints the tiles of one background layer. `area` is the positioning area. The tiles show only in `clip`.
+    fn background_layer(&mut self, source: Tile, style: &ComputedStyle, i: usize, area: Rect, clip: Rect, clip_radii: Radii) {
+        // The natural size of an image. A gradient has no natural size and no ratio.
+        let natural = match source {
+            Tile::Image(info) => Some((info.width as f32, info.height as f32)),
+            Tile::Gradient(_) => None,
+        };
+        let size = *style.background_size.get(i);
+        let (mut w, mut h) = match (size, natural) {
+            (BgSize::Cover, Some((iw, ih))) => {
                 let s = (area.width / iw).max(area.height / ih);
                 (iw * s, ih * s)
             }
-            BgSize::Contain => {
+            (BgSize::Contain, Some((iw, ih))) => {
                 let s = (area.width / iw).min(area.height / ih);
                 (iw * s, ih * s)
             }
-            BgSize::Explicit(sw, sh) => {
-                match (sw.resolve(Some(area.width)), sh.resolve(Some(area.height))) {
-                    (Some(w), Some(h)) => (w, h),
-                    (Some(w), None) => (w, w * ih / iw),
-                    (None, Some(h)) => (h * iw / ih, h),
-                    (None, None) => (iw, ih),
-                }
-            }
+            (BgSize::Cover | BgSize::Contain, None) => (area.width, area.height),
+            (BgSize::Explicit(sw, sh), _) => match (sw.resolve(Some(area.width)), sh.resolve(Some(area.height)), natural) {
+                (Some(w), Some(h), _) => (w, h),
+                (Some(w), None, Some((iw, ih))) => (w, w * ih / iw),
+                (None, Some(h), Some((iw, ih))) => (h * iw / ih, h),
+                (None, None, Some(n)) => n,
+                (Some(w), None, None) => (w, area.height),
+                (None, Some(h), None) => (area.width, h),
+                (None, None, None) => (area.width, area.height),
+            },
         };
         if w < 0.5 || h < 0.5 {
             return;
         }
-        let x0 = area.x + style.background_position[0].percent * (area.width - w) + style.background_position[0].px;
-        let y0 = area.y + style.background_position[1].percent * (area.height - h) + style.background_position[1].px;
-        let (repeat_x, repeat_y) = match style.background_repeat {
-            BgRepeat::Repeat => (true, true),
-            BgRepeat::RepeatX => (true, false),
-            BgRepeat::RepeatY => (false, true),
-            BgRepeat::NoRepeat => (false, false),
+        let repeat = *style.background_repeat.get(i);
+        // `round` changes the size so that a whole number of tiles fills the area. An `auto` size on the other
+        // axis keeps the ratio of the image.
+        let (auto_w, auto_h) = match size {
+            BgSize::Explicit(sw, sh) => (sw.is_auto(), sh.is_auto()),
+            _ => (false, false),
         };
-        let start = |origin: f32, size: f32, min: f32, repeat: bool| {
-            if repeat {
-                origin - ((origin - min) / size).ceil() * size
-            } else {
-                origin
+        if repeat.x == RepeatMode::Round {
+            let fitted = area.width / (area.width / w).round().max(1.0);
+            if repeat.y != RepeatMode::Round && auto_h && natural.is_some() {
+                h *= fitted / w;
             }
-        };
-        let source = Rect::new(0.0, 0.0, iw, ih);
-        self.push_clip(border_box, radii);
-        let mut count = 0;
-        let mut y = start(y0, h, border_box.y, repeat_y);
-        'rows: while y < border_box.bottom() {
-            let mut x = start(x0, w, border_box.x, repeat_x);
-            while x < border_box.right() {
-                self.items.push(DisplayItem::Image { rect: Rect::new(x, y, w, h), image: info.id, source, radii: Radii::ZERO });
-                count += 1;
-                // A page cannot make a list without a limit with a very small tile.
-                if count >= 4096 {
-                    break 'rows;
-                }
-                if !repeat_x {
-                    break;
-                }
-                x += w;
-            }
-            if !repeat_y {
-                break;
-            }
-            y += h;
+            w = fitted;
         }
-        self.pop_clip();
-    }
-
-    fn gradient(&mut self, g: &Gradient, style: &ComputedStyle, rect: Rect, radii: Radii) {
-        if rect.is_empty() {
+        if repeat.y == RepeatMode::Round {
+            let fitted = area.height / (area.height / h).round().max(1.0);
+            if repeat.x != RepeatMode::Round && auto_w && natural.is_some() {
+                w *= fitted / h;
+            }
+            h = fitted;
+        }
+        let position = style.background_position.get(i);
+        let (x0, step_x, mut columns) = tile_axis(repeat.x, area.x, area.width, w, &position[0], clip.x, clip.right());
+        let (y0, step_y, mut rows) = tile_axis(repeat.y, area.y, area.height, h, &position[1], clip.y, clip.bottom());
+        // A page cannot make a list without a limit with a very small tile.
+        const MAX_TILES: usize = 4096;
+        columns = columns.min(MAX_TILES);
+        rows = rows.min(MAX_TILES / columns.max(1));
+        if columns == 0 || rows == 0 {
             return;
         }
-        let (w, h) = (rect.width, rect.height);
-        // The direction as a unit vector. An angle of 0 points up and grows clockwise.
-        let (dx, dy) = match g.angle {
-            GradientAngle::Degrees(deg) => {
-                let (s, c) = deg.to_radians().sin_cos();
-                (s, -c)
-            }
-            GradientAngle::Corner(x, y) => {
-                // The line goes to the corner so that the middle color line joins the two other corners.
-                let (vx, vy) = (x * h, y * w);
-                let len = (vx * vx + vy * vy).sqrt();
-                if len == 0.0 {
-                    (0.0, 1.0)
-                } else if x == 0.0 || y == 0.0 {
-                    (x, y)
-                } else {
-                    (vx / len, vy / len)
-                }
-            }
+        let tile = |column: usize, row: usize| Rect::new(x0 + column as f32 * step_x, y0 + row as f32 * step_y, w, h);
+        const NEAR: f32 = 0.01;
+        let contains = |outer: &Rect, inner: &Rect| {
+            inner.x >= outer.x - NEAR
+                && inner.y >= outer.y - NEAR
+                && inner.right() <= outer.right() + NEAR
+                && inner.bottom() <= outer.bottom() + NEAR
         };
-        let length = (w * dx).abs() + (h * dy).abs();
-        let center = Point::new(rect.x + w / 2.0, rect.y + h / 2.0);
-        let start = Point::new(center.x - dx * length / 2.0, center.y - dy * length / 2.0);
-        let end = Point::new(center.x + dx * length / 2.0, center.y + dy * length / 2.0);
-        // The positions of the stops as fractions of the line.
-        let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0 };
-        let n = g.stops.len();
-        let mut pos: Vec<Option<f32>> = g
-            .stops
-            .iter()
-            .map(|(_, p)| p.as_ref().map(|l| if length > 0.0 { l.to_px(&ctx, length) / length } else { 0.0 }))
-            .collect();
-        if pos[0].is_none() {
-            pos[0] = Some(0.0);
-        }
-        if pos[n - 1].is_none() {
-            pos[n - 1] = Some(1.0);
-        }
-        // A stop cannot be before the stop that precedes it. A stop without a position is spaced between its neighbors.
-        let mut max = f32::NEG_INFINITY;
-        for p in pos.iter_mut().flatten() {
-            *p = p.max(max);
-            max = *p;
-        }
-        let mut i = 0;
-        while i < n {
-            if pos[i].is_none() {
-                let before = pos[i - 1].unwrap_or(0.0);
-                let mut j = i;
-                while pos[j].is_none() {
-                    j += 1;
+        let first = tile(0, 0);
+        let one = columns == 1 && rows == 1;
+        if one && contains(&first, &clip) {
+            // One tile covers the box: the item has the shape of the box, and no clip is necessary.
+            match source {
+                Tile::Gradient(g) => {
+                    let gradient = resolve_gradient(g, style, first);
+                    self.items.push(DisplayItem::Gradient { rect: clip, radii: clip_radii, gradient });
+                    return;
                 }
-                let after = pos[j].unwrap_or(1.0);
-                #[allow(clippy::needless_range_loop)] // The index is part of the value.
-                for k in i..j {
-                    pos[k] = Some(before + (after - before) * (k - i + 1) as f32 / (j - i + 1) as f32);
+                Tile::Image(info) if contains(&clip, &first) => {
+                    let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
+                    self.items.push(DisplayItem::Image { rect: first, image: info.id, source, radii: clip_radii });
+                    return;
                 }
-                i = j;
+                Tile::Image(_) => {}
             }
-            i += 1;
         }
-        let stops: Vec<(f32, Color)> =
-            g.stops.iter().zip(pos).map(|((c, _), p)| (p.unwrap_or(0.0), c.resolve(style.color))).collect();
-        self.items.push(DisplayItem::Gradient { rect, radii, gradient: LinearGradient { start, end, stops } });
+        let last = tile(columns - 1, rows - 1);
+        let all = Rect::new(first.x, first.y, last.right() - first.x, last.bottom() - first.y);
+        let clipped = !(clip_radii.is_zero() && contains(&clip, &all));
+        if clipped {
+            self.push_clip(clip, clip_radii);
+        }
+        for row in 0..rows {
+            for column in 0..columns {
+                let rect = tile(column, row);
+                match source {
+                    Tile::Image(info) => {
+                        let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
+                        self.items.push(DisplayItem::Image { rect, image: info.id, source, radii: Radii::ZERO });
+                    }
+                    Tile::Gradient(g) => {
+                        let gradient = resolve_gradient(g, style, rect);
+                        self.items.push(DisplayItem::Gradient { rect, radii: Radii::ZERO, gradient });
+                    }
+                }
+            }
+        }
+        if clipped {
+            self.pop_clip();
+        }
     }
+}
+
+/// The image of one background layer.
+#[derive(Clone, Copy)]
+enum Tile<'g> {
+    Image(ImageInfo),
+    Gradient(&'g Gradient),
+}
+
+/// The places of the tiles of a background on one axis: the place of the first tile, the distance from one tile
+/// to the next, and the number of tiles. The tiles cover the part from `clip_start` to `clip_end`.
+fn tile_axis(mode: RepeatMode, area_start: f32, area_length: f32, size: f32, position: &LP, clip_start: f32, clip_end: f32) -> (f32, f32, usize) {
+    // A percentage of `background-position` is a part of the space that the image does not use.
+    let at = area_start + position.resolve(area_length - size);
+    let (base, step) = match mode {
+        RepeatMode::NoRepeat => return (at, size, 1),
+        RepeatMode::Repeat | RepeatMode::Round => (at, size),
+        RepeatMode::Space => {
+            // The tiles that fit have equal spaces between them. One tile is at the given position.
+            let count = (area_length / size).floor();
+            if count < 2.0 {
+                return (at, size, 1);
+            }
+            (area_start, size + (area_length - count * size) / (count - 1.0))
+        }
+    };
+    // A small number keeps a tile that only touches the clip out of the list.
+    const NEAR: f32 = 1e-3;
+    let first = base - ((base - clip_start) / step - NEAR).ceil() * step;
+    let count = ((clip_end - first) / step - NEAR).ceil().max(0.0) as usize;
+    (first, step, count)
+}
+
+/// The color between two colors: `t` is 0 for `a` and 1 for `b`. The alpha is premultiplied for the calculation.
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    let (alpha_a, alpha_b) = (f32::from(a.a) / 255.0, f32::from(b.a) / 255.0);
+    let alpha = alpha_a + (alpha_b - alpha_a) * t;
+    if alpha <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let channel = |x: u8, y: u8| {
+        let v = f32::from(x) * alpha_a * (1.0 - t) + f32::from(y) * alpha_b * t;
+        (v / alpha).round().clamp(0.0, 255.0) as u8
+    };
+    Color::rgba(channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b), (alpha * 255.0).round() as u8)
+}
+
+/// Changes a gradient of a style to the gradient of a display item. `rect` is the rectangle of the image
+/// (one tile of the background).
+fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::Gradient {
+    let (w, h) = (rect.width, rect.height);
+    let ctx = crate::css::values::Ctx { em: style.font_size, rem: style.font_size, vw: 0.0, vh: 0.0 };
+    let center = |at: &[crate::css::values::Len; 2]| Point::new(rect.x + at[0].to_px(&ctx, w), rect.y + at[1].to_px(&ctx, h));
+    // The shape, and the length that is the base of a stop position with a length.
+    let (shape, length) = match &g.kind {
+        GradientKind::Linear(angle) => {
+            // The direction as a unit vector. An angle of 0 points up and grows clockwise.
+            let (dx, dy) = match *angle {
+                GradientAngle::Degrees(deg) => {
+                    // A multiple of 90 degrees gives a line that is exactly horizontal or vertical.
+                    let exact = |v: f32| if v.abs() < 1e-6 { 0.0 } else { v };
+                    let (s, c) = deg.to_radians().sin_cos();
+                    (exact(s), -exact(c))
+                }
+                GradientAngle::Corner(x, y) => {
+                    // The line goes to the corner so that the middle color line joins the two other corners.
+                    let (vx, vy) = (x * h, y * w);
+                    let len = (vx * vx + vy * vy).sqrt();
+                    if len == 0.0 {
+                        (0.0, 1.0)
+                    } else if x == 0.0 || y == 0.0 {
+                        (x, y)
+                    } else {
+                        (vx / len, vy / len)
+                    }
+                }
+            };
+            let length = (w * dx).abs() + (h * dy).abs();
+            let middle = Point::new(rect.x + w / 2.0, rect.y + h / 2.0);
+            let start = Point::new(middle.x - dx * length / 2.0, middle.y - dy * length / 2.0);
+            let end = Point::new(middle.x + dx * length / 2.0, middle.y + dy * length / 2.0);
+            (GradientShape::Linear { start, end }, length)
+        }
+        GradientKind::Radial { ellipse, size, at } => {
+            let c = center(at);
+            // The distances from the center to the nearest and to the farthest side on each axis.
+            let (left, right) = ((c.x - rect.x).abs(), (rect.right() - c.x).abs());
+            let (top, bottom) = ((c.y - rect.y).abs(), (rect.bottom() - c.y).abs());
+            let (near_x, far_x, near_y, far_y) = (left.min(right), left.max(right), top.min(bottom), top.max(bottom));
+            let circle = |r: f32| (r, r);
+            let (rx, ry) = match (size, *ellipse) {
+                (RadialSize::Circle(r), _) => circle(r.to_px(&ctx, 0.0)),
+                (RadialSize::Ellipse(a, b), _) => (a.to_px(&ctx, w), b.to_px(&ctx, h)),
+                (RadialSize::ClosestSide, true) => (near_x, near_y),
+                (RadialSize::FarthestSide, true) => (far_x, far_y),
+                // The ellipse through a corner has the ratio of the ellipse that touches the sides.
+                (RadialSize::ClosestCorner, true) => (near_x * std::f32::consts::SQRT_2, near_y * std::f32::consts::SQRT_2),
+                (RadialSize::FarthestCorner, true) => (far_x * std::f32::consts::SQRT_2, far_y * std::f32::consts::SQRT_2),
+                (RadialSize::ClosestSide, false) => circle(near_x.min(near_y)),
+                (RadialSize::FarthestSide, false) => circle(far_x.max(far_y)),
+                (RadialSize::ClosestCorner, false) => circle(near_x.hypot(near_y)),
+                (RadialSize::FarthestCorner, false) => circle(far_x.hypot(far_y)),
+            };
+            // A shape without a size shows only the last color. A very small shape gives the same picture.
+            let (rx, ry) = (rx.max(0.01), ry.max(0.01));
+            (GradientShape::Radial { center: c, radius_x: rx, radius_y: ry }, rx)
+        }
+        GradientKind::Conic { from, at } => (GradientShape::Conic { center: center(at), angle: *from }, 1.0),
+    };
+
+    // The positions as parts of the length. An item without a color is a color hint.
+    let part = |l: &crate::css::values::Len| if length > 0.0 { l.to_px(&ctx, length) / length } else { 0.0 };
+    let mut items: Vec<(Option<Color>, Option<f32>)> = g
+        .stops
+        .iter()
+        .map(|s| match s {
+            GradientStop::Color(c, p) => (Some(c.resolve(style.color)), p.as_ref().map(part)),
+            GradientStop::Hint(p) => (None, Some(part(p))),
+        })
+        .collect();
+    let n = items.len();
+    if items[0].1.is_none() {
+        items[0].1 = Some(0.0);
+    }
+    if items[n - 1].1.is_none() {
+        items[n - 1].1 = Some(1.0);
+    }
+    // A stop cannot be before the stop that precedes it. A stop without a position is spaced between its neighbors.
+    let mut max = f32::NEG_INFINITY;
+    for p in items.iter_mut().filter_map(|i| i.1.as_mut()) {
+        *p = p.max(max);
+        max = *p;
+    }
+    let mut i = 0;
+    while i < n {
+        if items[i].1.is_none() {
+            let before = items[i - 1].1.unwrap_or(0.0);
+            let mut j = i;
+            while items[j].1.is_none() {
+                j += 1;
+            }
+            let after = items[j].1.unwrap_or(1.0);
+            for (k, item) in items[i..j].iter_mut().enumerate() {
+                item.1 = Some(before + (after - before) * (k + 1) as f32 / (j - i + 1) as f32);
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    let mut stops: Vec<(f32, Color)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let p = items[i].1.unwrap_or(0.0);
+        if let Some(color) = items[i].0 {
+            stops.push((p, color));
+            continue;
+        }
+        // A color hint: the color is the middle of the two colors at the hint. The curve between the two stops
+        // is `t ^ (log 0.5 / log hint)`. Seven stops on the curve replace the hint.
+        if i == 0 || i + 1 >= n {
+            continue;
+        }
+        let ((Some(a), Some(pa)), (Some(b), Some(pb))) = (items[i - 1], items[i + 1]) else { continue };
+        let span = pb - pa;
+        if span <= 0.0 {
+            continue;
+        }
+        let hint = (p - pa) / span;
+        if hint <= 0.0 {
+            stops.push((pa, b));
+        } else if hint >= 1.0 {
+            stops.push((pb, a));
+        } else {
+            let exponent = 0.5f32.ln() / hint.ln();
+            for k in 1..8 {
+                let t = k as f32 / 8.0;
+                stops.push((pa + span * t, mix(a, b, t.powf(exponent))));
+            }
+        }
+    }
+    super::Gradient { shape, stops, repeating: g.repeating }
 }

@@ -229,8 +229,8 @@ Round 1 (this round):
 
 `display`, `position`, `top`, `right`, `bottom`, `left`, `float`, `clear`, `box-sizing`, `width`, `height`, `min-width`,
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
-`border-*-radius`, `background-color`, `background-image` (`url()`, `linear-gradient()`), `background-position`, `background-size`,
-`background-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
+`border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
+`background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
 `white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
@@ -289,9 +289,9 @@ The parser expands a `repeat()` with a number. `subgrid` does not parse.
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
-`white-space: break-spaces`, `word-break: keep-all`, `background-repeat: space` and `round`,
-a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
-`text-decoration`, and the attachment and the clip in `background`. A property that the engine does not know does not
+`white-space: break-spaces`, `word-break: keep-all`,
+a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, and the style of a line in
+`text-decoration`. `background-clip: text` does not parse. A property that the engine does not know does not
 parse, so the answer is false (`filter`, `writing-mode`, `transition`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
@@ -471,7 +471,7 @@ after scroll offsets. The items:
 pub enum DisplayItem {
     Rect { rect: Rect, color: Color, radii: Radii },
     Border { rect: Rect, widths: Edges, colors: [Color; 4], styles: [BorderStyle; 4], radii: Radii },
-    Gradient { rect: Rect, radii: Radii, gradient: LinearGradient },
+    Gradient { rect: Rect, radii: Radii, gradient: Gradient },
     Shadow { rect: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool },
     Text { origin: Point, text: String, font: FontId, size: f32, color: Color, letter_spacing: f32, word_spacing: f32, width: f32 },
     Line { from: Point, to: Point, width: f32, color: Color, style: BorderStyle },   // text decorations
@@ -490,6 +490,41 @@ pub enum DisplayItem {
   The item also carries the width that layout used.
 - An image item refers to a decoded image by `ImageId`. `Page::image(id)` returns the RGBA pixels. The host can cache its own form of the image.
 - The push and pop items are balanced.
+- A gradient item has all the data that a host needs. The builder resolves the keywords, the lengths, and the color
+  hints of CSS:
+
+  ```rust
+  pub struct Gradient { pub shape: GradientShape, pub stops: Vec<(f32, Color)>, pub repeating: bool }
+  pub enum GradientShape {
+      Linear { start: Point, end: Point },                       // position 0 is at `start`, position 1 is at `end`
+      Radial { center: Point, radius_x: f32, radius_y: f32 },    // position 1 is on the ellipse with these radii
+      Conic { center: Point, angle: f32 },                       // position 0 is `angle` degrees clockwise from the top; 1 is one turn
+  }
+  ```
+
+  The points are in the coordinates of `rect`. The stops are in ascending order. A position can be less than 0 or more
+  than 1. Two stops can have the same position: the color changes sharply there. Before the first stop and after the
+  last stop the color stays, unless `repeating` is true: then the part from the first stop to the last stop repeats
+  in the two directions. A color between two stops is a linear mix with premultiplied alpha. A color hint of CSS
+  becomes seven stops on its curve, so a host has only linear parts.
+
+### Backgrounds
+
+`Builder::background` paints the background of a box. The color is first, with the clip of the last layer. Then the
+layers come from the last to the first: the first layer of the list is the top layer. Each background longhand is a
+list (`style::Layers`); a list that is shorter than `background-image` repeats.
+
+For each layer, `background-clip` gives the box that shows the layer, and `background-origin` gives the positioning
+area. `background-attachment: fixed` makes the viewport the positioning area, so the image does not move in a
+scroll. `local` makes the area the scroll extent of a scroll container, moved by its scroll offset; the clip is then
+the padding box. `background-size` gives the size of one tile in the area. A gradient has no natural size: `auto`,
+`cover`, and `contain` give it the size of the area. `background-repeat: round` changes the size so that a whole
+number of tiles fills the area. `space` puts the tiles that fit at equal distances; if only one tile fits,
+`background-position` gives its place.
+
+Each tile is one `Image` or `Gradient` item. A `PushClip` with the clip box surrounds the tiles if a tile goes
+outside of the box or the box has round corners. One gradient tile that covers the clip box is one item with the
+shape of the box, and no clip. One layer makes 4096 tiles at most.
 - A text control with a `::selection` style draws the selected text as a separate text item with the color of that style,
   and the rectangle of the selection has the background color of that style. A placeholder has the color and the font of
   `::placeholder`.
@@ -851,7 +886,7 @@ Implemented:
   `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG and JPEG;
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`.
-- Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, one background image or one linear gradient,
+- Paint: stacking contexts and `z-index`, the paint order of CSS 2.2 appendix E, background color, background layers with images and linear, radial, and conic gradients (section 7, "Backgrounds"),
   borders with radii, box shadows, outlines, text and its decoration lines, images with `object-fit` and `object-position`, clips, `opacity`, 2D transforms.
 - The page: loading, `pump`, the viewport scroll offset, scroll containers with scroll bars, the hit test in paint order (section 7), cursor, hover, active, focus, the toggle of check boxes and radio buttons.
 
@@ -867,7 +902,10 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `subgrid`, multi-column, transitions, animations, filters, `clip-path`, masks, blend modes.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
   They do not parse (section 5). A fixed box in a box with a transform has the viewport as its containing block.
-- More than one background layer: the first layer is used. Radial and conic gradients. `background-attachment`. `border-image`.
+- `border-image`, `background-clip: text`, `background-blend-mode`. They do not parse.
+- A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
+  gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
+  The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
 - A drag of the thumb of a scroll bar, and a press on the track. `scrollbar-color`, `scrollbar-gutter`, and the
   other `::-webkit-scrollbar` pseudo-elements. A positioned box in a scroll container that has no stacking context

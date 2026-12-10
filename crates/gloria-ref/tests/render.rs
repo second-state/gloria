@@ -2,7 +2,7 @@
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
 use gloria::host::{FontId, FontQuery, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
-use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Image, ImageId, LinearGradient};
+use gloria::paint::{BorderStyle, DisplayItem, DisplayList, Gradient, GradientShape, Image, ImageId};
 use gloria_ref::{CosmicText, FileNetwork, render, save_png};
 use tiny_skia::Pixmap;
 
@@ -250,10 +250,10 @@ fn a_gradient_goes_from_the_first_stop_to_the_last_stop() {
     let item = DisplayItem::Gradient {
         rect: Rect::new(0.0, 0.0, 100.0, 10.0),
         radii: Radii::ZERO,
-        gradient: LinearGradient {
-            start: Point::new(0.0, 0.0),
-            end: Point::new(100.0, 0.0),
+        gradient: Gradient {
+            shape: GradientShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(100.0, 0.0) },
             stops: vec![(0.0, RED), (1.0, BLUE)],
+            repeating: false,
         },
     };
     let p = draw(vec![item], 100.0, 10.0, 1.0);
@@ -261,6 +261,85 @@ fn a_gradient_goes_from_the_first_stop_to_the_last_stop() {
     assert!(left.0 > 240 && left.2 < 15, "{left:?}");
     assert!(middle.0.abs_diff(128) < 12 && middle.2.abs_diff(128) < 12, "{middle:?}");
     assert!(right.0 < 15 && right.2 > 240, "{right:?}");
+}
+
+fn gradient(shape: GradientShape, stops: &[(f32, Color)], repeating: bool) -> Pixmap {
+    let item = DisplayItem::Gradient {
+        rect: Rect::new(0.0, 0.0, 100.0, 100.0),
+        radii: Radii::ZERO,
+        gradient: Gradient { shape, stops: stops.to_vec(), repeating },
+    };
+    draw(vec![item], 100.0, 100.0, 1.0)
+}
+
+#[test]
+fn a_linear_gradient_uses_stops_outside_of_the_line_and_repeats() {
+    let line = GradientShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(100.0, 0.0) };
+    // The stops are at -100 and at 100 pixels: the left edge shows the middle of the two colors.
+    let p = gradient(line, &[(-1.0, RED), (1.0, BLUE)], false);
+    let (left, right) = (px(&p, 1, 50), px(&p, 98, 50));
+    assert!(left.0.abs_diff(128) < 12 && left.2.abs_diff(128) < 12, "{left:?}");
+    assert!(right.0 < 12 && right.2 > 243, "{right:?}");
+    // The colors stay before the first stop and after the last stop.
+    let p = gradient(line, &[(0.4, RED), (0.6, BLUE)], false);
+    assert_eq!((px(&p, 10, 50), px(&p, 90, 50)), ((255, 0, 0), (0, 0, 255)));
+    // A gradient that repeats: two stripes of 10 pixels each.
+    let p = gradient(line, &[(0.0, RED), (0.1, RED), (0.1, BLUE), (0.2, BLUE)], true);
+    for x in [5, 25, 45, 85] {
+        assert_eq!(px(&p, x, 50), (255, 0, 0), "{x}");
+        assert_eq!(px(&p, x + 10, 50), (0, 0, 255), "{x}");
+    }
+}
+
+#[test]
+fn a_radial_gradient_is_an_ellipse_around_its_center() {
+    // A circle of 40 pixels around the middle with a hard edge.
+    let circle = GradientShape::Radial { center: Point::new(50.0, 50.0), radius_x: 40.0, radius_y: 40.0 };
+    let p = gradient(circle, &[(0.0, RED), (1.0, RED), (1.0, BLUE)], false);
+    assert_eq!(px(&p, 50, 50), (255, 0, 0));
+    assert_eq!((px(&p, 85, 50), px(&p, 50, 15)), ((255, 0, 0), (255, 0, 0)));
+    assert_eq!((px(&p, 95, 50), px(&p, 50, 5), px(&p, 80, 80)), ((0, 0, 255), (0, 0, 255), (0, 0, 255)));
+    // An ellipse: 40 pixels wide and 20 pixels high.
+    let ellipse = GradientShape::Radial { center: Point::new(50.0, 50.0), radius_x: 40.0, radius_y: 20.0 };
+    let p = gradient(ellipse, &[(0.0, RED), (1.0, RED), (1.0, BLUE)], false);
+    assert_eq!((px(&p, 85, 50), px(&p, 50, 65)), ((255, 0, 0), (255, 0, 0)));
+    assert_eq!((px(&p, 50, 75), px(&p, 50, 25)), ((0, 0, 255), (0, 0, 255)));
+    // The color changes along the radius.
+    let p = gradient(circle, &[(0.0, RED), (1.0, BLUE)], false);
+    let middle = px(&p, 70, 50);
+    assert!(middle.0.abs_diff(128) < 12 && middle.2.abs_diff(128) < 12, "{middle:?}");
+    // Rings that repeat: red from 0 to 10, blue from 10 to 20, and so on.
+    let p = gradient(circle, &[(0.0, RED), (0.25, RED), (0.25, BLUE), (0.5, BLUE)], true);
+    assert_eq!((px(&p, 55, 50), px(&p, 65, 50), px(&p, 75, 50), px(&p, 85, 50)), ((255, 0, 0), (0, 0, 255), (255, 0, 0), (0, 0, 255)));
+    // The first stop is not at the center: the ring that repeats starts at 20 pixels.
+    let p = gradient(circle, &[(0.5, RED), (0.75, RED), (0.75, BLUE), (1.0, BLUE)], true);
+    assert_eq!((px(&p, 75, 50), px(&p, 85, 50), px(&p, 55, 50), px(&p, 65, 50)), ((255, 0, 0), (0, 0, 255), (255, 0, 0), (0, 0, 255)));
+}
+
+#[test]
+fn a_conic_gradient_starts_at_the_top_and_turns_clockwise() {
+    let quarters = [(0.0, RED), (0.25, RED), (0.25, GREEN), (0.5, GREEN), (0.5, BLUE), (0.75, BLUE), (0.75, Color::rgb(0, 0, 0)), (1.0, Color::rgb(0, 0, 0))];
+    let p = gradient(GradientShape::Conic { center: Point::new(50.0, 50.0), angle: 0.0 }, &quarters, false);
+    // The first quarter is from the top to the right: the top right part of the box.
+    assert_eq!(px(&p, 75, 25), (255, 0, 0));
+    assert_eq!(px(&p, 75, 75), (0, 128, 0));
+    assert_eq!(px(&p, 25, 75), (0, 0, 255));
+    assert_eq!(px(&p, 25, 25), (0, 0, 0));
+    // `from 90deg` turns the picture by one quarter.
+    let p = gradient(GradientShape::Conic { center: Point::new(50.0, 50.0), angle: 90.0 }, &quarters, false);
+    assert_eq!((px(&p, 75, 75), px(&p, 25, 75), px(&p, 25, 25), px(&p, 75, 25)), ((255, 0, 0), (0, 128, 0), (0, 0, 255), (0, 0, 0)));
+    // A gradient that repeats: 8 parts of 45 degrees.
+    let p = gradient(GradientShape::Conic { center: Point::new(50.0, 50.0), angle: 0.0 }, &[(0.0, RED), (0.125, RED), (0.125, BLUE), (0.25, BLUE)], true);
+    assert_eq!((px(&p, 60, 10), px(&p, 90, 40), px(&p, 90, 60), px(&p, 60, 90)), ((255, 0, 0), (0, 0, 255), (255, 0, 0), (0, 0, 255)));
+}
+
+#[test]
+fn a_gradient_to_transparent_keeps_its_color() {
+    // CSS mixes with premultiplied alpha: the middle of red and transparent is red with half of the alpha.
+    let line = GradientShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(100.0, 0.0) };
+    let p = gradient(line, &[(0.0, RED), (1.0, Color::rgba(0, 0, 255, 0))], false);
+    let middle = px(&p, 50, 50);
+    assert!(middle.0 > 240 && middle.1.abs_diff(128) < 20 && middle.2.abs_diff(128) < 30, "{middle:?}");
 }
 
 #[test]
@@ -634,10 +713,10 @@ fn a_picture_with_all_items() {
     items.push(DisplayItem::Gradient {
         rect: Rect::new(20.0, 230.0, 140.0, 40.0),
         radii: Radii([(20.0, 20.0); 4]),
-        gradient: LinearGradient {
-            start: Point::new(20.0, 230.0),
-            end: Point::new(160.0, 270.0),
+        gradient: Gradient {
+            shape: GradientShape::Linear { start: Point::new(20.0, 230.0), end: Point::new(160.0, 270.0) },
             stops: vec![(0.0, Color::rgb(255, 90, 90)), (0.5, Color::rgb(255, 200, 60)), (1.0, Color::rgb(60, 160, 255))],
+            repeating: false,
         },
     });
     let well = Rect::new(180.0, 230.0, 100.0, 40.0);

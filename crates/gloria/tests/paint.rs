@@ -23,7 +23,7 @@ fn id_at(p: &Page, x: f32, y: f32) -> String {
 }
 
 /// The first rectangle of one color in the display list.
-#[allow(dead_code)]
+
 fn rect_of(p: &Page, color: Color) -> Option<Rect> {
     p.display_list().items.iter().find_map(|i| match i {
         DisplayItem::Rect { rect, color: c, .. } if *c == color => Some(*rect),
@@ -292,4 +292,169 @@ fn the_viewport_has_a_scroll_bar() {
     }
     let p = page(&format!("{BASE}<style>html{{overflow-y:scroll}}</style><div></div>"));
     assert_eq!(rects_of(&p, TRACK), [Rect::new(392.0, 2.0, 6.0, 296.0)]);
+}
+
+use gloria::geom::Point;
+use gloria::paint::{Gradient, GradientShape};
+
+/// The gradient items of a page with one box `#g` of 200 by 100 pixels at (0, 0).
+fn gradients(style: &str) -> Vec<(Rect, Gradient)> {
+    let p = page(&format!("{BASE}<div id=g style='width:200px;height:100px;{style}'></div>"));
+    let items = p.display_list().items.iter();
+    items.filter_map(|i| match i {
+        DisplayItem::Gradient { rect, gradient, .. } => Some((*rect, gradient.clone())),
+        _ => None,
+    })
+    .collect()
+}
+
+fn rects(style: &str) -> Vec<Rect> {
+    gradients(style).into_iter().map(|g| g.0).collect()
+}
+
+const RED: Color = Color::rgb(255, 0, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+
+#[test]
+fn a_linear_gradient_has_its_line_and_its_stops() {
+    let g = gradients("background:linear-gradient(to right, red, blue)");
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].0, Rect::new(0.0, 0.0, 200.0, 100.0));
+    assert_eq!(g[0].1.shape, GradientShape::Linear { start: Point::new(0.0, 50.0), end: Point::new(200.0, 50.0) });
+    assert_eq!(g[0].1.stops, [(0.0, RED), (1.0, BLUE)]);
+    assert!(!g[0].1.repeating);
+    // The default direction is down. A length is a part of the line. Two positions make two stops.
+    let g = gradients("background:repeating-linear-gradient(red 0 10px, blue 10px 25%)");
+    assert_eq!(g[0].1.shape, GradientShape::Linear { start: Point::new(100.0, 0.0), end: Point::new(100.0, 100.0) });
+    assert_eq!(g[0].1.stops, [(0.0, RED), (0.1, RED), (0.1, BLUE), (0.25, BLUE)]);
+    assert!(g[0].1.repeating);
+    // A stop without a position is in the middle of its neighbors. A stop is not before the stop that precedes it.
+    let g = gradients("background:linear-gradient(90deg, red 20%, blue, red, blue 80%, red 10%)");
+    let positions: Vec<f32> = g[0].1.stops.iter().map(|s| (s.0 * 100.0).round()).collect();
+    assert_eq!(positions, [20.0, 40.0, 60.0, 80.0, 80.0]);
+    // A color hint becomes stops on its curve: at the hint the color is the middle of the two colors.
+    let g = gradients("background:linear-gradient(90deg, red, 25%, blue)");
+    let stops = &g[0].1.stops;
+    assert_eq!(stops.len(), 9);
+    assert_eq!((stops[0], stops[8]), ((0.0, RED), (1.0, BLUE)));
+    assert_eq!(stops[2], (0.25, Color::rgb(128, 0, 128)));
+}
+
+#[test]
+fn a_radial_gradient_has_its_center_and_its_radii() {
+    let shape = |style: &str| gradients(&format!("background:{style}"))[0].1.shape;
+    let round = |s: GradientShape| match s {
+        GradientShape::Radial { center, radius_x, radius_y } => (center.x, center.y, radius_x.round(), radius_y.round()),
+        _ => panic!("not a radial gradient"),
+    };
+    // The default is an ellipse to the farthest corner, around the center of the box.
+    assert_eq!(round(shape("radial-gradient(red, blue)")), (100.0, 50.0, 141.0, 71.0));
+    assert_eq!(round(shape("radial-gradient(circle, red, blue)")), (100.0, 50.0, 112.0, 112.0));
+    assert_eq!(round(shape("radial-gradient(circle closest-side at 25% 50%, red, blue)")), (50.0, 50.0, 50.0, 50.0));
+    assert_eq!(round(shape("radial-gradient(closest-side at 20px 30px, red, blue)")), (20.0, 30.0, 20.0, 30.0));
+    assert_eq!(round(shape("radial-gradient(farthest-side at 20px 30px, red, blue)")), (20.0, 30.0, 180.0, 70.0));
+    assert_eq!(round(shape("radial-gradient(circle farthest-side at 20px 30px, red, blue)")), (20.0, 30.0, 180.0, 180.0));
+    assert_eq!(round(shape("radial-gradient(circle closest-corner at 30px 40px, red, blue)")), (30.0, 40.0, 50.0, 50.0));
+    assert_eq!(round(shape("radial-gradient(40px at right 10px bottom 20px, red, blue)")), (190.0, 80.0, 40.0, 40.0));
+    assert_eq!(round(shape("radial-gradient(25% 50% at left top, red, blue)")), (0.0, 0.0, 50.0, 50.0));
+    // A length of a stop is a part of the horizontal radius.
+    let g = gradients("background:repeating-radial-gradient(circle 50px, red, blue 10px)");
+    assert_eq!(g[0].1.stops, [(0.0, RED), (0.2, BLUE)]);
+    assert!(g[0].1.repeating);
+}
+
+#[test]
+fn a_conic_gradient_has_its_center_and_its_angle() {
+    let g = gradients("background:conic-gradient(from 45deg at 25% 100%, red 90deg, blue 50% 0.75turn)");
+    assert_eq!(g[0].1.shape, GradientShape::Conic { center: Point::new(50.0, 100.0), angle: 45.0 });
+    assert_eq!(g[0].1.stops, [(0.25, RED), (0.5, BLUE), (0.75, BLUE)]);
+    let g = gradients("background:repeating-conic-gradient(red 0 25%, blue 0 50%)");
+    assert_eq!(g[0].1.shape, GradientShape::Conic { center: Point::new(100.0, 50.0), angle: 0.0 });
+    assert_eq!(g[0].1.stops, [(0.0, RED), (0.25, RED), (0.25, BLUE), (0.5, BLUE)]);
+    assert!(g[0].1.repeating);
+}
+
+#[test]
+fn background_tiles_follow_size_position_and_repeat() {
+    let image = "linear-gradient(red, blue)";
+    // One tile at a place from the right edge and from the bottom edge.
+    assert_eq!(rects(&format!("background:{image} right 10px bottom 5px / 50px 20px no-repeat")), [Rect::new(140.0, 75.0, 50.0, 20.0)]);
+    // A percentage is a part of the space that the tile does not use.
+    assert_eq!(rects(&format!("background:{image} 50% 100% / 50px 20px no-repeat")), [Rect::new(75.0, 80.0, 50.0, 20.0)]);
+    // The tiles repeat from the place of the first tile to the edges of the box.
+    let row = rects(&format!("background:{image} 25px 0 / 100px 100px repeat-x"));
+    assert_eq!(row, [Rect::new(-75.0, 0.0, 100.0, 100.0), Rect::new(25.0, 0.0, 100.0, 100.0), Rect::new(125.0, 0.0, 100.0, 100.0)]);
+    assert_eq!(rects(&format!("background:{image} 0 0 / 100px 50px")).len(), 4);
+    assert_eq!(rects(&format!("background:{image} 0 0 / 100px 50px repeat-y")), [Rect::new(0.0, 0.0, 100.0, 50.0), Rect::new(0.0, 50.0, 100.0, 50.0)]);
+    // `space`: three tiles of 60 pixels fit, with 10 pixels between them.
+    let xs = |style: &str| rects(style).iter().map(|r| (r.x, r.width)).collect::<Vec<_>>();
+    assert_eq!(xs(&format!("background:{image} 0 0 / 60px 100px space no-repeat")), [(0.0, 60.0), (70.0, 60.0), (140.0, 60.0)]);
+    // `round`: 200 / 60 is near 3, so each of the three tiles is 66.67 pixels wide.
+    let round = xs(&format!("background:{image} 0 0 / 60px 100px round no-repeat"));
+    assert_eq!(round.len(), 3);
+    assert!((round[1].0 - 66.667).abs() < 0.01 && (round[1].1 - 66.667).abs() < 0.01, "{round:?}");
+    // A size with one `auto` or with `cover` gives the full area to a gradient.
+    assert_eq!(rects(&format!("background:{image} 0 0 / 50px auto no-repeat")), [Rect::new(0.0, 0.0, 50.0, 100.0)]);
+    assert_eq!(rects(&format!("background:{image} 0 0 / cover no-repeat")), [Rect::new(0.0, 0.0, 200.0, 100.0)]);
+}
+
+#[test]
+fn background_boxes_and_layers() {
+    let boxed = "padding:10px;border:5px solid transparent;width:170px;height:70px;";
+    let image = "linear-gradient(red, blue)";
+    // The color has the clip of `background-clip`.
+    let color = |style: &str| {
+        let p = page(&format!("{BASE}<div style='{boxed}background-color:#0f0;{style}'></div>"));
+        rect_of(&p, Color::rgb(0, 255, 0))
+    };
+    assert_eq!(color(""), Some(Rect::new(0.0, 0.0, 200.0, 100.0)));
+    assert_eq!(color("background-clip:padding-box"), Some(Rect::new(5.0, 5.0, 190.0, 90.0)));
+    assert_eq!(color("background-clip:content-box"), Some(Rect::new(15.0, 15.0, 170.0, 70.0)));
+    // `background-origin` gives the box of the position and of the size.
+    let tile = |origin: &str| gradients(&format!("{boxed}background:{image} no-repeat;background-size:100% 100%;background-origin:{origin}"))[0].0;
+    assert_eq!(tile("border-box"), Rect::new(0.0, 0.0, 200.0, 100.0));
+    assert_eq!(tile("padding-box"), Rect::new(5.0, 5.0, 190.0, 90.0));
+    assert_eq!(tile("content-box"), Rect::new(15.0, 15.0, 170.0, 70.0));
+    // The image repeats below the border, and the clip cuts it at the border box.
+    let p = page(&format!("{BASE}<div style='{boxed}background:{image}'></div>"));
+    let clips: Vec<Rect> = p.display_list().items.iter().filter_map(|i| if let DisplayItem::PushClip { rect, .. } = i { Some(*rect) } else { None }).collect();
+    assert_eq!(clips, [Rect::new(0.0, 0.0, 200.0, 100.0)]);
+    assert_eq!(gradients(&format!("{boxed}background:{image}")).len(), 9);
+    // One tile that covers the clip has the shape of the clip.
+    assert_eq!(rects(&format!("{boxed}background:{image};background-clip:content-box")), [Rect::new(15.0, 15.0, 170.0, 70.0)]);
+
+    // The first layer of the list is the top layer: it is the last item.
+    let g = gradients("background:linear-gradient(red, red) 0 0 / 10px 10px no-repeat, conic-gradient(red, blue), radial-gradient(blue, red)");
+    assert_eq!(g.len(), 3);
+    assert!(matches!(g[0].1.shape, GradientShape::Radial { .. }));
+    assert!(matches!(g[1].1.shape, GradientShape::Conic { .. }));
+    assert_eq!(g[2].0, Rect::new(0.0, 0.0, 10.0, 10.0));
+}
+
+#[test]
+fn a_fixed_background_stays_in_the_viewport() {
+    let mut p = page(&format!(
+        "{BASE}<div id=g style='margin-top:50px;width:200px;height:100px;background:linear-gradient(red, blue) fixed'></div><div style='height:1000px'></div>"
+    ));
+    let gradient = |p: &Page| {
+        p.display_list().items.iter().find_map(|i| match i {
+            DisplayItem::Gradient { rect, gradient, .. } => Some((*rect, gradient.shape)),
+            _ => None,
+        })
+    };
+    // The line of the gradient is the height of the viewport (300 pixels). The box shows the part behind it.
+    let line = GradientShape::Linear { start: Point::new(200.0, 0.0), end: Point::new(200.0, 300.0) };
+    assert_eq!(gradient(&p), Some((Rect::new(0.0, 50.0, 200.0, 100.0), line)));
+    p.scroll_to(0.0, 30.0);
+    p.pump();
+    assert_eq!(gradient(&p), Some((Rect::new(0.0, 20.0, 200.0, 100.0), line)));
+
+    // A `local` background moves with the content of a scroll container.
+    let mut p = page(&format!(
+        "{BASE}<div id=s style='width:200px;height:100px;overflow:auto;background:linear-gradient(red, blue) local no-repeat'><div style='height:300px'></div></div>"
+    ));
+    assert_eq!(gradient(&p).map(|g| g.1), Some(GradientShape::Linear { start: Point::new(100.0, 0.0), end: Point::new(100.0, 300.0) }));
+    p.handle_event(InputEvent::Wheel { x: 50.0, y: 50.0, dx: 0.0, dy: 40.0 });
+    p.pump();
+    assert_eq!(gradient(&p).map(|g| g.1), Some(GradientShape::Linear { start: Point::new(100.0, -40.0), end: Point::new(100.0, 260.0) }));
 }

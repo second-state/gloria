@@ -124,10 +124,10 @@ fn cascade_order() {
         b.width,
         Size::Lp(LP::new(-20.0, 1.0))
     );
-    assert_eq!(b.background_image, BgImage::Url("a.png".to_string()));
-    assert_eq!(b.background_repeat, BgRepeat::NoRepeat);
-    assert_eq!(b.background_size, BgSize::Cover);
-    assert_eq!(b.background_position, [LP::percent(0.5), LP::percent(0.5)]);
+    assert_eq!(b.background_image, Layers::one(BgImage::Url("a.png".to_string())));
+    assert_eq!(b.background_repeat, Layers::one(BgRepeat::NO_REPEAT));
+    assert_eq!(b.background_size, Layers::one(BgSize::Cover));
+    assert_eq!(b.background_position, Layers::one([LP::percent(0.5), LP::percent(0.5)]));
     assert_eq!(b.font_style, FontStyle::Italic);
     assert_eq!(b.font_weight, 700);
     assert_eq!(b.font_size, 20.0);
@@ -310,6 +310,25 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("width", "min(100%, 600px)"),
         ("border-inline", "1px solid red"),
         ("margin-block", "1px 2px"),
+        ("background", "url(a.png) fixed"),
+        ("background", "url(a.png) local, linear-gradient(red, blue) content-box"),
+        ("background-repeat", "space"),
+        ("background-repeat", "round no-repeat"),
+        ("background-clip", "content-box, padding-box"),
+        ("background-origin", "border-box"),
+        ("background-attachment", "fixed, local, scroll"),
+        ("background-position", "right 10px bottom 5px"),
+        ("background-position", "center top 10%"),
+        ("background-image", "radial-gradient(red, blue)"),
+        ("background-image", "radial-gradient(circle closest-side at 10px 20%, red 10px, blue)"),
+        ("background-image", "radial-gradient(20px 30% at right 5px top, red, blue)"),
+        ("background-image", "repeating-radial-gradient(circle 10px, red, blue)"),
+        ("background-image", "conic-gradient(red, blue)"),
+        ("background-image", "conic-gradient(from 0.25turn at left top, red 0deg 90deg, blue 25% 100%)"),
+        ("background-image", "repeating-conic-gradient(red 0 15deg, blue 0 30deg)"),
+        ("background-image", "repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px)"),
+        ("background-image", "linear-gradient(red, 30%, blue)"),
+        ("background-image", "url(a.png), none, linear-gradient(red, blue)"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }
@@ -319,13 +338,34 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("display", "-webkit-box"),
         ("white-space", "break-spaces"),
         ("word-break", "keep-all"),
-        ("background-repeat", "space"),
         ("width", "stretch"),
         ("width", "none"),
         ("max-width", "auto"),
         ("text-decoration", "underline wavy"),
-        ("background", "url(a.png) fixed"),
-        ("background-image", "radial-gradient(red, blue)"),
+        ("background", "url(a.png) text"),
+        ("background-clip", "text"),
+        ("-webkit-background-clip", "text"),
+        ("background-image", "radial-gradient(red)"),
+        ("background-image", "radial-gradient(circle 50%, red, blue)"),
+        ("background-image", "radial-gradient(ellipse 10px, red, blue)"),
+        ("background-image", "conic-gradient(from 10px, red, blue)"),
+        ("background-image", "linear-gradient(red, 20%, 30%, blue)"),
+        ("background-image", "linear-gradient(20%, red, blue)"),
+        ("background-image", "linear-gradient(red, blue, 20%)"),
+        ("background-image", "-webkit-radial-gradient(center, red, blue)"),
+        ("background", "red, url(a.png)"),
+        ("background-position", "left 10px right 5px"),
+        ("background-position", "left right"),
+        ("border-image", "url(a.png) 30 round"),
+        ("border-image-source", "url(a.png)"),
+        ("backdrop-filter", "blur(2px)"),
+        ("mix-blend-mode", "multiply"),
+        ("background-blend-mode", "multiply"),
+        ("filter", "blur(2px)"),
+        ("background-image", "linear-gradient(in oklch, red, blue)"),
+        ("mask", "url(a.png)"),
+        ("mask-image", "linear-gradient(red, blue)"),
+        ("-webkit-mask-image", "linear-gradient(red, blue)"),
         ("writing-mode", "vertical-rl"),
         ("filter", "blur(2px)"),
         ("content", "counter(n, nope)"),
@@ -500,4 +540,67 @@ fn comparison_functions_and_ratios_parse_to_computed_values() {
     assert_eq!(style(&dom, "c").aspect_ratio, AspectRatio { auto: true, ratio: None });
     // A ratio with a zero behaves as `auto`.
     assert_eq!(style(&dom, "d").aspect_ratio.ratio, None);
+}
+
+#[test]
+fn background_layers_parse_to_lists() {
+    let dom = styled(
+        "<style>
+        #a { background: url(a.png) right 10px bottom 5px / 20px auto no-repeat fixed content-box,
+                         linear-gradient(red, blue) space round padding-box border-box, #123 none; }
+        #b { background-image: url(a.png), url(b.png), url(c.png); background-repeat: repeat-x, round;
+             background-position: 10px 20px; background-size: cover, 50%; background-clip: content-box;
+             background-origin: border-box, content-box; background-attachment: local; }
+        #c { background: red; }
+        #d { background-image: radial-gradient(circle farthest-side at 25% 10px, red, 30%, blue 80px);
+             background-position: top 3px right; }
+        #e { background-image: repeating-conic-gradient(from 90deg at 0 0, red 0 25%, blue 180deg); }
+        </style><p id=a><p id=b><p id=c><p id=d><p id=e>",
+        800.0,
+    );
+    let a = style(&dom, "a");
+    assert_eq!(a.background_color, gloria::css::values::CssColor::Rgba(Color::rgb(0x11, 0x22, 0x33)));
+    assert_eq!(a.background_image.0.len(), 3);
+    assert_eq!(a.background_image.0[0], BgImage::Url("a.png".to_string()));
+    assert!(matches!(a.background_image.0[1], BgImage::Gradient(_)));
+    assert_eq!(a.background_image.0[2], BgImage::None);
+    // `right 10px` is 100% - 10px.
+    assert_eq!(a.background_position.0[0], [LP::new(-10.0, 1.0), LP::new(-5.0, 1.0)]);
+    assert_eq!(a.background_position.0[1], [LP::ZERO, LP::ZERO]);
+    assert_eq!(a.background_size.0[0], BgSize::Explicit(Size::Lp(LP::px(20.0)), Size::Auto));
+    assert_eq!(a.background_repeat.0[..2], [BgRepeat::NO_REPEAT, BgRepeat { x: RepeatMode::Space, y: RepeatMode::Round }]);
+    assert_eq!(a.background_attachment.0[..], [BgAttachment::Fixed, BgAttachment::Scroll, BgAttachment::Scroll]);
+    // One box is the origin and the clip. Two boxes are the origin and then the clip.
+    assert_eq!(a.background_origin.0[..], [BgBox::ContentBox, BgBox::PaddingBox, BgBox::PaddingBox]);
+    assert_eq!(a.background_clip.0[..], [BgBox::ContentBox, BgBox::BorderBox, BgBox::BorderBox]);
+
+    let b = style(&dom, "b");
+    assert_eq!(b.background_image.0.len(), 3);
+    // A list that is shorter than the list of the images repeats.
+    assert_eq!(*b.background_repeat.get(0), BgRepeat { x: RepeatMode::Repeat, y: RepeatMode::NoRepeat });
+    assert_eq!(*b.background_repeat.get(1), BgRepeat { x: RepeatMode::Round, y: RepeatMode::Round });
+    assert_eq!(b.background_repeat.get(2), b.background_repeat.get(0));
+    assert_eq!(*b.background_position.get(2), [LP::px(10.0), LP::px(20.0)]);
+    assert_eq!(*b.background_size.get(1), BgSize::Explicit(Size::Lp(LP::percent(0.5)), Size::Auto));
+    assert_eq!((*b.background_clip.get(2), *b.background_origin.get(1)), (BgBox::ContentBox, BgBox::ContentBox));
+    assert_eq!(*b.background_attachment.get(1), BgAttachment::Local);
+
+    // The shorthand sets all the longhands again.
+    let c = style(&dom, "c");
+    assert_eq!(c.background_image, Layers::one(BgImage::None));
+    assert_eq!((c.background_clip.0[0], c.background_origin.0[0]), (BgBox::BorderBox, BgBox::PaddingBox));
+
+    use gloria::css::values::Len;
+    let d = style(&dom, "d");
+    let BgImage::Gradient(g) = &d.background_image.0[0] else { panic!("a gradient") };
+    assert_eq!(g.kind, GradientKind::Radial { ellipse: false, size: RadialSize::FarthestSide, at: [Len::Pct(0.25), Len::Px(10.0)] });
+    assert!(matches!(g.stops[..], [GradientStop::Color(_, None), GradientStop::Hint(Len::Pct(_)), GradientStop::Color(_, Some(Len::Px(80.0)))]));
+    assert_eq!(d.background_position.0[0], [LP::percent(1.0), LP::px(3.0)]);
+    let e = style(&dom, "e");
+    let BgImage::Gradient(g) = &e.background_image.0[0] else { panic!("a gradient") };
+    assert_eq!(g.kind, GradientKind::Conic { from: 90.0, at: [Len::Px(0.0), Len::Px(0.0)] });
+    assert!(g.repeating);
+    // The position of a stop of a conic gradient is a part of one turn.
+    let positions: Vec<Option<Len>> = g.stops.iter().map(|s| if let GradientStop::Color(_, p) = s { p.clone() } else { None }).collect();
+    assert_eq!(positions, [Some(Len::Pct(0.0)), Some(Len::Pct(0.25)), Some(Len::Pct(0.5))]);
 }

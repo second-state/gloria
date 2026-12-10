@@ -131,7 +131,57 @@ keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None 
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
-keywords!(BgRepeat { Repeat = "repeat", RepeatX = "repeat-x", RepeatY = "repeat-y", NoRepeat = "no-repeat" | "space" | "round" });
+keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
+keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box" });
+keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
+
+/// The value of `background-repeat` for one layer: one mode for each axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BgRepeat {
+    pub x: RepeatMode,
+    pub y: RepeatMode,
+}
+
+impl BgRepeat {
+    pub const REPEAT: BgRepeat = BgRepeat { x: RepeatMode::Repeat, y: RepeatMode::Repeat };
+    pub const NO_REPEAT: BgRepeat = BgRepeat { x: RepeatMode::NoRepeat, y: RepeatMode::NoRepeat };
+}
+
+impl FromSv for BgRepeat {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BgRepeat> {
+        match sv {
+            Sv::Repeat(x, y) => Some(BgRepeat { x: *x, y: *y }),
+            _ => None,
+        }
+    }
+}
+
+/// The values of one background property, one for each layer. The list is not empty.
+/// A list that is shorter than the list of the images repeats (`get`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layers<T>(pub Rc<[T]>);
+
+impl<T> Layers<T> {
+    pub fn one(value: T) -> Layers<T> {
+        Layers(Rc::from(vec![value]))
+    }
+    /// The value for the layer `i`.
+    pub fn get(&self, i: usize) -> &T {
+        &self.0[i % self.0.len()]
+    }
+}
+
+impl<T: FromSv> FromSv for Layers<T> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Layers<T>> {
+        match sv {
+            Sv::List(items) if !items.is_empty() => {
+                let values: Option<Vec<T>> = items.iter().map(|i| T::from_sv(i, ctx)).collect();
+                values.map(|v| Layers(Rc::from(v)))
+            }
+            _ => None,
+        }
+    }
+}
 keywords!(Cursor {
     Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Move = "move", NotAllowed = "not-allowed",
     Wait = "wait", Progress = "progress", Crosshair = "crosshair", Help = "help", Grab = "grab", Grabbing = "grabbing",
@@ -375,17 +425,50 @@ impl FromSv for VerticalAlign {
     }
 }
 
-/// A gradient as the style sheet gives it. The angle is in degrees; 0 is up and 90 is right.
+/// A gradient as the style sheet gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
-    pub angle: GradientAngle,
-    /// The color and the position of each stop. A stop without a position gets one at paint time.
-    pub stops: Vec<(CssColor, Option<Len>)>,
+    pub kind: GradientKind,
+    pub stops: Vec<GradientStop>,
     pub repeating: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum GradientKind {
+    Linear(GradientAngle),
+    /// `at` is the position of the center.
+    Radial { ellipse: bool, size: RadialSize, at: [Len; 2] },
+    /// `from` is the angle of position 0 in degrees; 0 is up and 90 is right.
+    Conic { from: f32, at: [Len; 2] },
+}
+
+/// The size of the shape of a radial gradient.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RadialSize {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+    /// The radius of a circle.
+    Circle(Len),
+    /// The two radii of an ellipse. A percentage is a part of the width and of the height of the image.
+    Ellipse(Len, Len),
+}
+
+/// One item of the list of stops of a gradient.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GradientStop {
+    /// A color and its position. A stop without a position gets one at paint time. For a conic gradient the
+    /// position is a percentage: a part of one turn.
+    Color(CssColor, Option<Len>),
+    /// A color hint: the position between two stops where the color is the middle of their colors.
+    Hint(Len),
+}
+
+/// The direction of a linear gradient.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GradientAngle {
+    /// Degrees; 0 is up and 90 is right.
     Degrees(f32),
     /// `to right top` and the other corners: the two numbers are -1, 0, or 1 for x and y.
     Corner(f32, f32),
@@ -727,10 +810,14 @@ pub struct ComputedStyle {
     pub z_index: Option<i32>,
     pub opacity: f32,
     pub background_color: CssColor,
-    pub background_image: BgImage,
-    pub background_position: [LP; 2],
-    pub background_size: BgSize,
-    pub background_repeat: BgRepeat,
+    /// The background layers. The first image is the top layer. The other lists repeat to the number of images.
+    pub background_image: Layers<BgImage>,
+    pub background_position: Layers<[LP; 2]>,
+    pub background_size: Layers<BgSize>,
+    pub background_repeat: Layers<BgRepeat>,
+    pub background_origin: Layers<BgBox>,
+    pub background_clip: Layers<BgBox>,
+    pub background_attachment: Layers<BgAttachment>,
     pub text_decoration_line: DecorLines,
     pub text_decoration_color: CssColor,
     pub vertical_align: VerticalAlign,
@@ -865,10 +952,13 @@ impl ComputedStyle {
             z_index: None,
             opacity: 1.0,
             background_color: CssColor::Rgba(Color::TRANSPARENT),
-            background_image: BgImage::None,
-            background_position: [LP::ZERO; 2],
-            background_size: BgSize::Explicit(Size::Auto, Size::Auto),
-            background_repeat: BgRepeat::Repeat,
+            background_image: Layers::one(BgImage::None),
+            background_position: Layers::one([LP::ZERO; 2]),
+            background_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
+            background_repeat: Layers::one(BgRepeat::REPEAT),
+            background_origin: Layers::one(BgBox::PaddingBox),
+            background_clip: Layers::one(BgBox::BorderBox),
+            background_attachment: Layers::one(BgAttachment::Scroll),
             text_decoration_line: DecorLines(0),
             text_decoration_color: CssColor::Current,
             vertical_align: VerticalAlign::Baseline,
@@ -991,7 +1081,7 @@ impl ComputedStyle {
     /// Calls `f` with the URL of each image that the style shows: the background, the list marker, and the
     /// images of `content`.
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
-        for image in [&self.background_image, &self.list_style_image] {
+        for image in self.background_image.0.iter().chain([&self.list_style_image]) {
             if let BgImage::Url(u) = image {
                 f(u);
             }

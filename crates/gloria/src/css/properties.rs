@@ -31,6 +31,21 @@ pub enum Sv {
     Quotes(Vec<(String, String)>),
     /// `aspect-ratio`: the `auto` keyword and the ratio.
     Ratio(bool, Option<f32>),
+    /// `background-repeat` of one layer: the modes of the two axes.
+    Repeat(RepeatMode, RepeatMode),
+    /// The values of a background property for the layers.
+    List(Vec<Sv>),
+}
+
+/// The syntax of the value of one layer of a background property.
+#[derive(Clone, Copy)]
+pub enum LayerSyn {
+    Image,
+    Position,
+    Size,
+    Repeat,
+    Box,
+    Attachment,
 }
 
 /// The value of a declaration of a longhand.
@@ -79,6 +94,8 @@ pub enum Syn {
     BorderWidth,
     Spacing,
     Image,
+    /// A list with one value for each background layer.
+    Layers(LayerSyn),
     Position2,
     BgSize,
     Radius,
@@ -193,10 +210,13 @@ properties! {
     ZIndex, "z-index", z_index, false, Syn::ZIndex;
     Opacity, "opacity", opacity, false, Syn::Num;
     BackgroundColor, "background-color", background_color, false, Syn::Color;
-    BackgroundImage, "background-image", background_image, false, Syn::Image;
-    BackgroundPosition, "background-position", background_position, false, Syn::Position2;
-    BackgroundSize, "background-size", background_size, false, Syn::BgSize;
-    BackgroundRepeat, "background-repeat", background_repeat, false, kw!(BgRepeat);
+    BackgroundImage, "background-image", background_image, false, Syn::Layers(LayerSyn::Image);
+    BackgroundPosition, "background-position", background_position, false, Syn::Layers(LayerSyn::Position);
+    BackgroundSize, "background-size", background_size, false, Syn::Layers(LayerSyn::Size);
+    BackgroundRepeat, "background-repeat", background_repeat, false, Syn::Layers(LayerSyn::Repeat);
+    BackgroundOrigin, "background-origin", background_origin, false, Syn::Layers(LayerSyn::Box);
+    BackgroundClip, "background-clip", background_clip, false, Syn::Layers(LayerSyn::Box);
+    BackgroundAttachment, "background-attachment", background_attachment, false, Syn::Layers(LayerSyn::Attachment);
     TextDecorationLine, "text-decoration-line", text_decoration_line, false, Syn::DecorLine;
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
@@ -351,6 +371,9 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundPosition,
                 P::BackgroundSize,
                 P::BackgroundRepeat,
+                P::BackgroundOrigin,
+                P::BackgroundClip,
+                P::BackgroundAttachment,
             ]
         }
         "font" => vec![
@@ -568,7 +591,14 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             kw(input, &["normal"]).or_else(|_| parse_len(input, false, false).map(Sv::Len))
         }
         Syn::Image => parse_image(input).map(Sv::Image),
-        Syn::Position2 => parse_position(input).map(|(x, y)| Sv::Pair(x, y)),
+        Syn::Layers(layer) => {
+            let mut list = vec![parse_layer(layer, input)?];
+            while input.try_parse(|i| i.expect_comma()).is_ok() {
+                list.push(parse_layer(layer, input)?);
+            }
+            Ok(Sv::List(list))
+        }
+        Syn::Position2 => parse_position(input, 4).map(|(x, y)| Sv::Pair(x, y)),
         Syn::BgSize => kw(input, &["cover", "contain"]).or_else(|_| {
             let one = |i: &mut Parser| {
                 ident_in(i, |s| s == "auto")
@@ -611,7 +641,7 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }
         Syn::Transform => parse_transform(input).map(Sv::Transform),
         Syn::Origin => {
-            let (x, y) = parse_position(input)?;
+            let (x, y) = parse_position(input, 2)?;
             let _ = input.try_parse(|i| parse_len(i, false, false));
             Ok(Sv::Pair(x, y))
         }
@@ -860,6 +890,27 @@ fn parse_families(input: &mut Parser) -> PR<Vec<String>> {
     Ok(out)
 }
 
+/// Parses the value of one layer of a background property.
+fn parse_layer(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
+    match layer {
+        LayerSyn::Image => parse_image(input).map(Sv::Image),
+        LayerSyn::Position => parse_position(input, 4).map(|(x, y)| Sv::Pair(x, y)),
+        LayerSyn::Size => parse_longhand(Syn::BgSize, input, false),
+        LayerSyn::Repeat => {
+            if let Ok(s) = ident_in(input, |s| matches!(s, "repeat-x" | "repeat-y")) {
+                let (x, y) = if s == "repeat-x" { (RepeatMode::Repeat, RepeatMode::NoRepeat) } else { (RepeatMode::NoRepeat, RepeatMode::Repeat) };
+                return Ok(Sv::Repeat(x, y));
+            }
+            let mode = |i: &mut Parser| ident_in(i, |s| RepeatMode::from_kw(s).is_some()).and_then(|s| RepeatMode::from_kw(&s).ok_or(()));
+            let x = mode(input)?;
+            let y = input.try_parse(mode).unwrap_or(x);
+            Ok(Sv::Repeat(x, y))
+        }
+        LayerSyn::Box => ident_in(input, |s| BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::Attachment => ident_in(input, |s| BgAttachment::from_kw(s).is_some()).map(Sv::Kw),
+    }
+}
+
 fn parse_image(input: &mut Parser) -> PR<BgImage> {
     if ident_in(input, |s| s == "none").is_ok() {
         return Ok(BgImage::None);
@@ -871,24 +922,147 @@ fn parse_image(input: &mut Parser) -> PR<BgImage> {
         .expect_function()
         .map_err(|_| ())?
         .to_ascii_lowercase();
-    let repeating = name.contains("repeating-");
-    if !matches!(
-        name.as_str(),
-        "linear-gradient" | "-webkit-linear-gradient" | "repeating-linear-gradient"
-    ) {
-        return Err(());
-    }
-    let legacy = name.starts_with("-webkit-");
+    let (base, repeating) = match name.strip_prefix("repeating-") {
+        Some(rest) => (rest, true),
+        None => (name.as_str(), false),
+    };
+    type Parts = (GradientKind, Vec<GradientStop>);
+    let parse: fn(&mut Parser) -> PR<Parts> = match base {
+        "linear-gradient" => |i| Ok((parse_linear_direction(i, false)?, parse_stops(i, false)?)),
+        "-webkit-linear-gradient" if !repeating => |i| Ok((parse_linear_direction(i, true)?, parse_stops(i, false)?)),
+        "radial-gradient" => |i| Ok((parse_radial_shape(i)?, parse_stops(i, false)?)),
+        "conic-gradient" => |i| Ok((parse_conic_shape(i)?, parse_stops(i, true)?)),
+        _ => return Err(()),
+    };
     input
         .parse_nested_block(|i| {
-            parse_linear_gradient(i, legacy, repeating)
-                .map_err(|_| i.new_custom_error::<(), ()>(()))
+            let r = parse(i).and_then(|v| i.expect_exhausted().map(|_| v).map_err(|_| ()));
+            r.map_err(|_| i.new_custom_error::<(), ()>(()))
         })
         .map_err(|_| ())
-        .map(|g| BgImage::Gradient(Rc::new(g)))
+        .map(|(kind, stops)| BgImage::Gradient(Rc::new(Gradient { kind, stops, repeating })))
 }
 
-fn parse_linear_gradient(input: &mut Parser, legacy: bool, repeating: bool) -> PR<Gradient> {
+/// Parses the shape, the size, and the center of a radial gradient, with the comma after them.
+fn parse_radial_shape(input: &mut Parser) -> PR<GradientKind> {
+    let mut ellipse: Option<bool> = None;
+    let mut extent: Option<RadialSize> = None;
+    let mut lengths: Vec<Len> = Vec::new();
+    loop {
+        if ellipse.is_none() {
+            if let Ok(s) = ident_in(input, |s| matches!(s, "circle" | "ellipse")) {
+                ellipse = Some(s == "ellipse");
+                continue;
+            }
+        }
+        if extent.is_none() && lengths.is_empty() {
+            if let Ok(s) = ident_in(input, |s| matches!(s, "closest-side" | "farthest-side" | "closest-corner" | "farthest-corner")) {
+                extent = Some(match s.as_str() {
+                    "closest-side" => RadialSize::ClosestSide,
+                    "farthest-side" => RadialSize::FarthestSide,
+                    "closest-corner" => RadialSize::ClosestCorner,
+                    _ => RadialSize::FarthestCorner,
+                });
+                continue;
+            }
+            if let Ok(first) = input.try_parse(|i| parse_len_nonneg(i, true)) {
+                lengths.push(first);
+                if let Ok(second) = input.try_parse(|i| parse_len_nonneg(i, true)) {
+                    lengths.push(second);
+                }
+                continue;
+            }
+        }
+        break;
+    }
+    let at = input.try_parse(|i| {
+        i.expect_ident_matching("at").map_err(|_| ())?;
+        parse_position(i, 4)
+    });
+    let any = ellipse.is_some() || extent.is_some() || !lengths.is_empty() || at.is_ok();
+    let size = match (lengths.len(), ellipse) {
+        // One length is the radius of a circle. A percentage has no base there.
+        (1, Some(true)) => return Err(()),
+        (1, _) if lengths[0].has_percent() => return Err(()),
+        (1, _) => RadialSize::Circle(lengths.remove(0)),
+        (2, Some(false)) => return Err(()),
+        (2, _) => {
+            let ry = lengths.remove(1);
+            RadialSize::Ellipse(lengths.remove(0), ry)
+        }
+        _ => extent.unwrap_or(RadialSize::FarthestCorner),
+    };
+    let ellipse = ellipse.unwrap_or(!matches!(size, RadialSize::Circle(_)));
+    if any {
+        input.expect_comma().map_err(|_| ())?;
+    }
+    let (x, y) = at.unwrap_or((Len::Pct(0.5), Len::Pct(0.5)));
+    Ok(GradientKind::Radial { ellipse, size, at: [x, y] })
+}
+
+/// Parses the start angle and the center of a conic gradient, with the comma after them.
+fn parse_conic_shape(input: &mut Parser) -> PR<GradientKind> {
+    let from = input.try_parse(|i| {
+        i.expect_ident_matching("from").map_err(|_| ())?;
+        parse_angle(i)
+    });
+    let at = input.try_parse(|i| {
+        i.expect_ident_matching("at").map_err(|_| ())?;
+        parse_position(i, 4)
+    });
+    if from.is_ok() || at.is_ok() {
+        input.expect_comma().map_err(|_| ())?;
+    }
+    let (x, y) = at.unwrap_or((Len::Pct(0.5), Len::Pct(0.5)));
+    Ok(GradientKind::Conic { from: from.unwrap_or(0.0), at: [x, y] })
+}
+
+/// Parses the list of the stops of a gradient: colors with zero, one, or two positions, and color hints.
+/// The position of a stop of a conic gradient is an angle or a percentage; the result is a part of one turn.
+fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
+    let position = |i: &mut Parser| -> PR<Len> {
+        if !conic {
+            return parse_len(i, true, false);
+        }
+        if let Ok(p) = i.try_parse(|i| i.expect_percentage()) {
+            return Ok(Len::Pct(p));
+        }
+        parse_angle(i).map(|degrees| Len::Pct(degrees / 360.0))
+    };
+    let mut stops = Vec::new();
+    let mut colors = 0;
+    loop {
+        match input.try_parse(parse_color) {
+            Ok(color) => {
+                let pos = input.try_parse(position).ok();
+                stops.push(GradientStop::Color(color, pos));
+                colors += 1;
+                // A stop can have two positions: that is two stops of the same color.
+                if let Ok(second) = input.try_parse(position) {
+                    stops.push(GradientStop::Color(color, Some(second)));
+                    colors += 1;
+                }
+            }
+            Err(()) => {
+                // A hint is between two colors.
+                if !matches!(stops.last(), Some(GradientStop::Color(..))) {
+                    return Err(());
+                }
+                stops.push(GradientStop::Hint(position(input)?));
+            }
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
+    if colors < 2 || !matches!(stops.last(), Some(GradientStop::Color(..))) {
+        return Err(());
+    }
+    Ok(stops)
+}
+
+/// Parses the direction of a linear gradient, with the comma after it.
+fn parse_linear_direction(input: &mut Parser, legacy: bool) -> PR<GradientKind> {
     let mut angle = GradientAngle::Degrees(180.0);
     let direction = input.try_parse(|i| -> PR<GradientAngle> {
         if let Ok(a) = i.try_parse(parse_angle) {
@@ -924,31 +1098,57 @@ fn parse_linear_gradient(input: &mut Parser, legacy: bool, repeating: bool) -> P
         angle = d;
         input.expect_comma().map_err(|_| ())?;
     }
-    let mut stops = Vec::new();
-    loop {
-        let color = parse_color(input)?;
-        let pos = input.try_parse(|i| parse_len(i, true, false)).ok();
-        stops.push((color, pos));
-        // A stop can have two positions: that is two stops of the same color.
-        if let Ok(second) = input.try_parse(|i| parse_len(i, true, false)) {
-            stops.push((color, Some(second)));
-        }
-        if input.try_parse(|i| i.expect_comma()).is_err() {
-            break;
+    Ok(GradientKind::Linear(angle))
+}
+
+/// Parses a position. With `max` 4 it has one to four values: with three or four values, a length after
+/// `left`, `right`, `top`, or `bottom` is the distance from that edge (`right 10px bottom 5px`).
+/// With `max` 2 the function reads two values at most.
+fn parse_position(input: &mut Parser, max: usize) -> PR<(Len, Len)> {
+    if max > 2 {
+        if let Ok(v) = input.try_parse(parse_position_edges) {
+            return Ok(v);
         }
     }
-    if stops.len() < 2 {
+    parse_position_two(input)
+}
+
+/// Parses the form of a position with three or four values.
+fn parse_position_edges(input: &mut Parser) -> PR<(Len, Len)> {
+    let (mut x, mut y): (Option<Len>, Option<Len>) = (None, None);
+    let mut centers = 0;
+    let mut offsets = 0;
+    for _ in 0..2 {
+        let word = ident_in(input, |s| matches!(s, "left" | "right" | "top" | "bottom" | "center"))?;
+        if word == "center" {
+            centers += 1;
+            continue;
+        }
+        let offset = input.try_parse(|i| parse_len(i, true, false)).ok();
+        offsets += usize::from(offset.is_some());
+        // The distance from the right edge or from the bottom edge is `100% - offset`.
+        let from_end = |o: Len| Len::Calc(Box::new(Calc::Sub(Box::new(Calc::Len(Len::Pct(1.0))), Box::new(Calc::Len(o)))));
+        let value = match (word.as_str(), offset) {
+            ("left" | "top", o) => o.unwrap_or(Len::Pct(0.0)),
+            (_, Some(o)) => from_end(o),
+            (_, None) => Len::Pct(1.0),
+        };
+        let slot = if matches!(word.as_str(), "left" | "right") { &mut x } else { &mut y };
+        if slot.is_some() {
+            return Err(());
+        }
+        *slot = Some(value);
+    }
+    // The form with two values has no offset: the other function reads it.
+    if offsets == 0 || centers == 2 {
         return Err(());
     }
-    Ok(Gradient {
-        angle,
-        stops,
-        repeating,
-    })
+    let center = Len::Pct(0.5);
+    Ok((x.unwrap_or(center.clone()), y.unwrap_or(center)))
 }
 
 /// Parses a position of one or two values: keywords, lengths, and percentages.
-fn parse_position(input: &mut Parser) -> PR<(Len, Len)> {
+fn parse_position_two(input: &mut Parser) -> PR<(Len, Len)> {
     #[derive(Clone)]
     enum Part {
         X(Len),
@@ -1591,75 +1791,53 @@ fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
     Ok(())
 }
 
+/// Parses the `background` shorthand: one or more layers. Only the last layer can have a color.
 fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
-    struct Layer {
-        color: Option<Sv>,
-        image: Option<Sv>,
-        position: Option<Sv>,
-        size: Option<Sv>,
-        repeat: Option<Sv>,
-    }
-    let mut first: Option<Layer> = None;
-    let mut color;
+    let layer_props = [
+        (P::BackgroundImage, LayerSyn::Image, Sv::Image(BgImage::None)),
+        (P::BackgroundPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+        (P::BackgroundSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
+        (P::BackgroundRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
+        (P::BackgroundOrigin, LayerSyn::Box, kwv("padding-box")),
+        (P::BackgroundClip, LayerSyn::Box, kwv("border-box")),
+        (P::BackgroundAttachment, LayerSyn::Attachment, kwv("scroll")),
+    ];
+    const POSITION: usize = 1;
+    const SIZE: usize = 2;
+    const ORIGIN: usize = 4;
+    const CLIP: usize = 5;
+    let mut lists: Vec<Vec<Sv>> = vec![Vec::new(); layer_props.len()];
+    let mut color = None;
     loop {
-        let mut layer = Layer {
-            color: None,
-            image: None,
-            position: None,
-            size: None,
-            repeat: None,
-        };
+        // A color is only in the last layer.
+        if color.is_some() {
+            return Err(());
+        }
+        let mut values: Vec<Option<Sv>> = vec![None; layer_props.len()];
         let mut any = false;
-        loop {
-            if layer.image.is_none() {
-                if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Image, i, false)) {
-                    layer.image = Some(v);
-                    any = true;
+        'layer: loop {
+            for (k, (_, syn, _)) in layer_props.iter().enumerate() {
+                // The size comes only after the position. The second box is the clip.
+                if k == SIZE || values[k].is_some() || (k == CLIP && values[ORIGIN].is_none()) {
                     continue;
                 }
-            }
-            if layer.repeat.is_none() {
-                if let Ok(v) =
-                    input.try_parse(|i| parse_longhand(P::BackgroundRepeat.syntax(), i, false))
-                {
-                    // The two-value form of `background-repeat` is read. Only the first value is used.
-                    let _ =
-                        input.try_parse(|i| parse_longhand(P::BackgroundRepeat.syntax(), i, false));
-                    layer.repeat = Some(v);
-                    any = true;
-                    continue;
-                }
-            }
-            if layer.position.is_none() {
-                if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Position2, i, false)) {
-                    layer.position = Some(v);
-                    if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                        layer.size = Some(parse_longhand(Syn::BgSize, input, false)?);
+                // `none` is an image, and a color name is not a position: the order of the tests has no effect.
+                if let Ok(v) = input.try_parse(|i| parse_layer(*syn, i)) {
+                    values[k] = Some(v);
+                    if k == POSITION && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                        values[SIZE] = Some(parse_layer(LayerSyn::Size, input)?);
                     }
                     any = true;
-                    continue;
+                    continue 'layer;
                 }
             }
-            if ident_in(input, |s| {
-                matches!(
-                    s,
-                    "scroll"
-                        | "fixed"
-                        | "local"
-                        | "border-box"
-                        | "padding-box"
-                        | "content-box"
-                        | "text"
-                )
-            })
-            .is_ok()
-            {
-                any = true;
-                continue;
+            // `text` is a clip that the engine does not implement. It is also an old name of a color.
+            if input.try_parse(|i| i.expect_ident_matching("text")).is_ok() {
+                return Err(());
             }
-            if layer.color.is_none() {
+            if color.is_none() {
                 if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, false)) {
-                    layer.color = Some(v);
+                    color = Some(v);
                     any = true;
                     continue;
                 }
@@ -1669,45 +1847,22 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         if !any {
             return Err(());
         }
-        color = layer.color.take();
-        if first.is_none() {
-            first = Some(layer);
+        // One box is the origin and the clip.
+        if values[CLIP].is_none() {
+            values[CLIP] = values[ORIGIN].clone();
+        }
+        for (k, v) in values.into_iter().enumerate() {
+            lists[k].push(v.unwrap_or_else(|| layer_props[k].2.clone()));
         }
         if input.try_parse(|i| i.expect_comma()).is_err() {
             break;
         }
     }
-    // Only the first layer of a list of backgrounds is used. The color comes from the last layer.
-    let layer = first.ok_or(())?;
-    out.push((
-        P::BackgroundColor,
-        color.unwrap_or(Sv::Color(CssColor::Rgba(crate::geom::Color::TRANSPARENT))),
-    ));
-    out.push((
-        P::BackgroundImage,
-        layer.image.unwrap_or(Sv::Image(BgImage::None)),
-    ));
-    out.push((
-        P::BackgroundPosition,
-        layer
-            .position
-            .unwrap_or(Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
-    ));
-    out.push((
-        P::BackgroundSize,
-        layer
-            .size
-            .unwrap_or(Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
-    ));
-    out.push((P::BackgroundRepeat, layer.repeat.unwrap_or(kwv("repeat"))));
-    Ok(())
-}
-
-/// For a list of backgrounds or positions: reads the rest of a comma list and drops it.
-fn skip_rest_of_list(input: &mut Parser) {
-    if input.try_parse(|i| i.expect_comma()).is_ok() {
-        while input.next().is_ok() {}
+    out.push((P::BackgroundColor, color.unwrap_or(Sv::Color(CssColor::Rgba(crate::geom::Color::TRANSPARENT)))));
+    for ((prop, _, _), list) in layer_props.iter().zip(lists) {
+        out.push((*prop, Sv::List(list)));
     }
+    Ok(())
 }
 
 /// Parses the value of one property (a longhand or a shorthand) and adds the longhands to `out`.
@@ -1749,15 +1904,6 @@ pub fn parse_property(
     match prop {
         Some(p) => {
             let v = parse_longhand(p.syntax(), input, quirk)?;
-            if matches!(
-                p,
-                P::BackgroundImage
-                    | P::BackgroundPosition
-                    | P::BackgroundSize
-                    | P::BackgroundRepeat
-            ) {
-                skip_rest_of_list(input);
-            }
             values.push((p, v));
         }
         None => parse_shorthand(name, input, quirk, &mut values)?,
@@ -1778,8 +1924,6 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
     match canonical_name(&name.to_ascii_lowercase()) {
         // The style of the line is read and dropped.
         "text-decoration" if ["wavy", "double", "dotted", "dashed"].iter().any(|w| has(w)) => return false,
-        // `background-attachment` and `background-clip` are read and dropped.
-        "background" if ["fixed", "local", "text"].iter().any(|w| has(w)) => return false,
         _ => {}
     }
     decls.iter().all(|d| match &d.decl {
@@ -1790,7 +1934,6 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
             (P::Display, "ruby" | "-webkit-box")
                 | (P::WhiteSpace, "break-spaces")
                 | (P::WordBreak, "keep-all")
-                | (P::BackgroundRepeat, "space" | "round")
                 | (
                     P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,
                     "stretch" | "-webkit-fill-available" | "content"
