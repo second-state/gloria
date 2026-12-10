@@ -13,6 +13,7 @@ pub mod lexer;
 pub mod numconv;
 pub mod ops;
 pub mod parser;
+pub mod regexp;
 pub mod scope;
 pub mod unicode;
 pub mod value;
