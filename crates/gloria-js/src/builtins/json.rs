@@ -392,6 +392,7 @@ fn serialize_property(vm: &mut Vm, st: &mut State, holder: ObjId, key: PropKey) 
             ObjectKind::Number(_) => value = Value::num(vm.to_number(value)?),
             ObjectKind::String(_) => value = vm.to_str(value)?,
             ObjectKind::Boolean(b) => value = Value::bool(b),
+            ObjectKind::BigInt(b) => value = Value::big(b),
             _ => {}
         }
     }

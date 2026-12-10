@@ -23,6 +23,8 @@ pub enum Instr {
     /// Get `nums[idx]` of the function.
     LoadNum { dst: Reg, idx: u32 },
     LoadStr { dst: Reg, atom: Atom },
+    /// Get `bigints[idx]` of the function.
+    LoadBigInt { dst: Reg, idx: u32 },
     LoadUndef { dst: Reg },
     LoadNull { dst: Reg },
     LoadBool { dst: Reg, v: bool },
@@ -212,6 +214,8 @@ pub struct UpvalDesc {
 pub struct FunctionProto {
     pub code: Vec<Instr>,
     pub nums: Vec<f64>,
+    /// The values of the BigInt literals.
+    pub bigints: Vec<Rc<crate::bigint::BigInt>>,
     pub protos: Vec<Rc<FunctionProto>>,
     pub upvals: Vec<UpvalDesc>,
     pub nregs: u16,

@@ -9,7 +9,15 @@ use crate::value::*;
 
 fn number_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = vm.new_target;
-    let n = if args.is_empty() { 0.0 } else { vm.to_number(args[0])? };
+    let n = if args.is_empty() {
+        0.0
+    } else {
+        let prim = vm.to_numeric(args[0])?;
+        match prim.as_num() {
+            Some(n) => n,
+            None => vm.big(prim).to_f64(),
+        }
+    };
     if nt.is_undefined() {
         return Ok(Value::num(n));
     }

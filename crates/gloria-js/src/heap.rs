@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use crate::builtins::collections::{CollIter, FinRegData, MapData};
 use crate::bytecode::FunctionProto;
-use crate::value::{CellId, ObjId, StrId, SymId, Value};
+use crate::bigint::BigInt;
+use crate::value::{BigId, CellId, ObjId, StrId, SymId, Value};
 
 /// An interned property name. One string has only one `Atom`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -235,6 +236,8 @@ pub enum ObjectKind {
     Date(f64),
     String(StrId),
     Symbol(SymId),
+    /// A BigInt wrapper object.
+    BigInt(BigId),
     Arguments,
     ForIn(Box<ForInState>),
     /// Array iterator: the array, the current index, the kind (0 keys, 1 values, 2 keys and values).
@@ -304,6 +307,8 @@ pub struct Heap {
     pub objects: Arena<Object>,
     pub strings: Arena<JsString>,
     pub cells: Arena<Value>,
+    /// The BigInt values. A value does not change after it is allocated.
+    pub bigints: Arena<Rc<BigInt>>,
     pub shapes: Vec<Shape>,
     roots_by_proto: HashMap<u64, ShapeId>,
     atoms: HashMap<Rc<[u16]>, Atom>,
@@ -328,6 +333,7 @@ impl Heap {
             objects: Arena::new(),
             strings: Arena::new(),
             cells: Arena::new(),
+            bigints: Arena::new(),
             shapes: Vec::new(),
             roots_by_proto: HashMap::new(),
             atoms: HashMap::new(),
@@ -367,7 +373,7 @@ impl Heap {
         }
         let data: Rc<[u16]> = Rc::from(s);
         let a = Atom(self.atom_strs.len() as u32);
-        // A string that is an array index must give an `Index` key, also when the string value comes from an atom.
+        // A string that is an array index has an index key, also when the string is interned (the literal `'1'` in `o['1']`).
         let key = array_index(s).map_or(PropKey::Atom(a), PropKey::Index);
         let sid = StrId(self.strings.alloc(JsString { data: data.clone(), key: Some(key) }));
         self.atom_strs.push(sid);
@@ -422,6 +428,17 @@ impl Heap {
     pub fn new_symbol(&mut self, description: Option<Rc<[u16]>>) -> SymId {
         self.symbols.push(SymbolData { description });
         SymId((self.symbols.len() - 1) as u32)
+    }
+
+    // ---- BigInts ----
+
+    pub fn alloc_bigint(&mut self, b: Rc<BigInt>) -> Value {
+        self.allocated += 1 + b.len() / 16;
+        Value::big(BigId(self.bigints.alloc(b)))
+    }
+    #[inline]
+    pub fn bigint(&self, id: BigId) -> &Rc<BigInt> {
+        self.bigints.get(id.0)
     }
 
     // ---- Boxes ----
@@ -710,6 +727,8 @@ impl Heap {
                     }
                 } else if let Some(s) = v.as_str() {
                     self.strings.mark(s.0);
+                } else if let Some(b) = v.as_big() {
+                    self.bigints.mark(b.0);
                 } else if let Some(c) = v.as_cell() {
                     if self.cells.mark(c.0) {
                         tracer.work.push(*self.cells.get(c.0));
@@ -738,7 +757,7 @@ impl Heap {
                 m.retain_keys(|k| k.as_obj().is_none_or(|k| marks[k.0 as usize]));
             }
         }
-        let freed = self.objects.sweep() + self.strings.sweep() + self.cells.sweep();
+        let freed = self.objects.sweep() + self.strings.sweep() + self.cells.sweep() + self.bigints.sweep();
         self.allocated = 0;
         self.gc_count += 1;
         freed
@@ -750,6 +769,8 @@ impl Heap {
             self.objects.marks[o.0 as usize]
         } else if let Some(s) = v.as_str() {
             self.strings.marks[s.0 as usize]
+        } else if let Some(b) = v.as_big() {
+            self.bigints.marks[b.0 as usize]
         } else {
             true
         }
@@ -780,6 +801,7 @@ impl Heap {
                 t.work.extend_from_slice(args);
             }
             ObjectKind::String(s) => t.work.push(Value::str(*s)),
+            ObjectKind::BigInt(b) => t.work.push(Value::big(*b)),
             ObjectKind::ForIn(st) => t.work.push(st.object),
             ObjectKind::ArrayIter { target, .. } | ObjectKind::StringIter { target, .. } => t.work.push(*target),
             ObjectKind::Generator(g) => {

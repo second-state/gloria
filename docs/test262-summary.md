@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 13:25 UTC
+- Date: 2026-12-10 13:27 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -10,7 +10,7 @@
 | annexB/language | 338 | 845 | 40.0% |
 | built-ins/AbstractModuleSource | 0 | 8 | 0.0% |
 | built-ins/AggregateError | 24 | 25 | 96.0% |
-| built-ins/Array | 2628 | 3089 | 85.1% |
+| built-ins/Array | 2629 | 3089 | 85.1% |
 | built-ins/ArrayBuffer | 0 | 221 | 0.0% |
 | built-ins/ArrayIteratorPrototype | 17 | 28 | 60.7% |
 | built-ins/AsyncDisposableStack | 0 | 104 | 0.0% |
@@ -18,9 +18,9 @@
 | built-ins/AsyncFunction | 11 | 18 | 61.1% |
 | built-ins/AsyncGeneratorFunction | 11 | 23 | 47.8% |
 | built-ins/AsyncGeneratorPrototype | 48 | 48 | 100.0% |
-| built-ins/AsyncIteratorPrototype | 3 | 13 | 23.1% |
+| built-ins/AsyncIteratorPrototype | 4 | 13 | 30.8% |
 | built-ins/Atomics | 0 | 387 | 0.0% |
-| built-ins/BigInt | 0 | 77 | 0.0% |
+| built-ins/BigInt | 76 | 77 | 98.7% |
 | built-ins/Boolean | 50 | 51 | 98.0% |
 | built-ins/DataView | 0 | 560 | 0.0% |
 | built-ins/Date | 595 | 610 | 97.5% |
@@ -31,25 +31,25 @@
 | built-ins/GeneratorFunction | 11 | 23 | 47.8% |
 | built-ins/GeneratorPrototype | 61 | 61 | 100.0% |
 | built-ins/Infinity | 6 | 6 | 100.0% |
-| built-ins/Iterator | 16 | 684 | 2.3% |
-| built-ins/JSON | 142 | 166 | 85.5% |
-| built-ins/Map | 200 | 204 | 98.0% |
+| built-ins/Iterator | 18 | 684 | 2.6% |
+| built-ins/JSON | 147 | 166 | 88.6% |
+| built-ins/Map | 202 | 204 | 99.0% |
 | built-ins/MapIteratorPrototype | 11 | 11 | 100.0% |
 | built-ins/Math | 311 | 327 | 95.1% |
 | built-ins/NaN | 6 | 6 | 100.0% |
 | built-ins/NativeErrors | 88 | 94 | 93.6% |
-| built-ins/Number | 307 | 340 | 90.3% |
-| built-ins/Object | 3227 | 3411 | 94.6% |
-| built-ins/Promise | 638 | 732 | 87.2% |
+| built-ins/Number | 309 | 340 | 90.9% |
+| built-ins/Object | 3235 | 3411 | 94.8% |
+| built-ins/Promise | 642 | 732 | 87.7% |
 | built-ins/Proxy | 257 | 311 | 82.6% |
 | built-ins/Reflect | 153 | 153 | 100.0% |
 | built-ins/RegExp | 1 | 1879 | 0.1% |
 | built-ins/RegExpStringIteratorPrototype | 0 | 17 | 0.0% |
-| built-ins/Set | 359 | 383 | 93.7% |
+| built-ins/Set | 381 | 383 | 99.5% |
 | built-ins/SetIteratorPrototype | 11 | 11 | 100.0% |
 | built-ins/ShadowRealm | 0 | 64 | 0.0% |
 | built-ins/SharedArrayBuffer | 0 | 104 | 0.0% |
-| built-ins/String | 974 | 1223 | 79.6% |
+| built-ins/String | 980 | 1223 | 80.1% |
 | built-ins/StringIteratorPrototype | 7 | 7 | 100.0% |
 | built-ins/SuppressedError | 0 | 22 | 0.0% |
 | built-ins/Symbol | 70 | 98 | 71.4% |
@@ -72,7 +72,7 @@
 | built-ins/parseFloat | 54 | 54 | 100.0% |
 | built-ins/parseInt | 55 | 55 | 100.0% |
 | built-ins/undefined | 8 | 8 | 100.0% |
-| harness | 100 | 117 | 85.5% |
+| harness | 101 | 117 | 86.3% |
 | language/arguments-object | 238 | 263 | 90.5% |
 | language/asi | 102 | 102 | 100.0% |
 | language/block-scope | 145 | 145 | 100.0% |
@@ -82,7 +82,7 @@
 | language/directive-prologue | 58 | 62 | 93.5% |
 | language/eval-code | 153 | 347 | 44.1% |
 | language/export | 0 | 3 | 0.0% |
-| language/expressions | 9890 | 11240 | 88.0% |
+| language/expressions | 10037 | 11240 | 89.3% |
 | language/function-code | 216 | 217 | 99.5% |
 | language/future-reserved-words | 55 | 55 | 100.0% |
 | language/global-code | 36 | 42 | 85.7% |
@@ -91,14 +91,14 @@
 | language/import | 6 | 129 | 4.7% |
 | language/keywords | 25 | 25 | 100.0% |
 | language/line-terminators | 41 | 41 | 100.0% |
-| language/literals | 313 | 536 | 58.4% |
+| language/literals | 333 | 536 | 62.1% |
 | language/module-code | 1 | 599 | 0.2% |
 | language/punctuators | 11 | 11 | 100.0% |
 | language/reserved-words | 26 | 27 | 96.3% |
 | language/rest-parameters | 20 | 21 | 95.2% |
 | language/source-text | 1 | 1 | 100.0% |
 | language/statementList | 64 | 80 | 80.0% |
-| language/statements | 8805 | 9452 | 93.2% |
+| language/statements | 8807 | 9452 | 93.2% |
 | language/types | 110 | 113 | 97.3% |
 | language/white-space | 42 | 67 | 62.7% |
-| **Total** | **32430** | **49083** | **66.1%** |
+| **Total** | **32729** | **49083** | **66.7%** |

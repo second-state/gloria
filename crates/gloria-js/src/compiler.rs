@@ -83,6 +83,7 @@ enum Ref {
 struct Fs {
     code: Vec<Instr>,
     nums: Vec<f64>,
+    bigints: Vec<Rc<crate::bigint::BigInt>>,
     protos: Vec<Rc<FunctionProto>>,
     upvals: Vec<UpvalDesc>,
     upval_names: Vec<(Name, LKind)>,
@@ -179,6 +180,7 @@ impl<'h> Compiler<'h> {
         Fs {
             code: Vec::new(),
             nums: Vec::new(),
+            bigints: Vec::new(),
             protos: Vec::new(),
             upvals: Vec::new(),
             upval_names: Vec::new(),
@@ -493,6 +495,7 @@ impl<'h> Compiler<'h> {
         FunctionProto {
             code: fs.code,
             nums: fs.nums,
+            bigints: fs.bigints,
             protos: fs.protos,
             upvals: fs.upvals,
             nregs: fs.max_reg.max(nparams) + 1,
@@ -1630,7 +1633,14 @@ impl<'h> Compiler<'h> {
             Expr::Null => {
                 self.emit(Instr::LoadNull { dst });
             }
-            Expr::BigInt(_) => return Err("BigInt".into()),
+            Expr::BigInt(d) => {
+                // The lexer gives decimal digits.
+                let b = crate::bigint::BigInt::parse(d.as_bytes(), 10).ok_or("a BigInt literal that is not decimal digits")?;
+                let fs = self.fs();
+                fs.bigints.push(Rc::new(b));
+                let idx = fs.bigints.len() as u32 - 1;
+                self.emit(Instr::LoadBigInt { dst, idx });
+            }
             Expr::Regex { .. } => return Err("regular expressions".into()),
             Expr::Template { quasis, exprs } => {
                 let acc = self.alloc()?;
