@@ -110,6 +110,9 @@ pub enum Instr {
     ToPropertyKey { dst: Reg, src: Reg },
     /// If `src` is `undefined` or `null`, throw TypeError.
     RequireCoercible { src: Reg },
+    /// Before `obj[key]` is read and then written: if `key` is an object, convert it to a property key.
+    /// If `obj` is `undefined` or `null`, throw TypeError before the conversion.
+    KeyOnce { obj: Reg, key: Reg },
 
     // Jumps.
     Jmp { target: u32 },
@@ -145,8 +148,11 @@ pub enum Instr {
     CopyRest { dst: Reg, src: Reg, excluded: Reg },
     DeleteNamed { dst: Reg, obj: Reg, name: Atom },
     DeleteIndexed { dst: Reg, obj: Reg, key: Reg },
-    GetSuper { dst: Reg, key: Reg, this: Reg },
-    SetSuper { key: Reg, this: Reg, src: Reg },
+    /// `dst` = the prototype of the home object of the function (the base of `super.x`).
+    SuperBase { dst: Reg },
+    /// `super[key]` with the base from `SuperBase`. The instruction converts `key` to a property key.
+    GetSuper { dst: Reg, base: Reg, key: Reg, this: Reg },
+    SetSuper { base: Reg, key: Reg, this: Reg, src: Reg },
 
     // Calls. `base` is the called function. `base+1` is `this`. `argc` arguments follow.
     Call { dst: Reg, base: Reg, argc: u16 },

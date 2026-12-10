@@ -1075,6 +1075,15 @@ impl Vm {
                         let k = tri!(self.to_key(reg!(src)));
                         reg!(dst) = self.heap.key_to_value(k);
                     }
+                    Instr::KeyOnce { obj, key } => {
+                        if reg!(key).is_object() {
+                            if reg!(obj).is_nullish() {
+                                throw!(self.make_error(ErrorType::Type, "Cannot read properties of undefined or null"));
+                            }
+                            let k = tri!(self.to_key(reg!(key)));
+                            reg!(key) = self.heap.key_to_value(k);
+                        }
+                    }
                     Instr::RequireCoercible { src } => {
                         if reg!(src).is_nullish() {
                             throw!(self.make_error(ErrorType::Type, "Cannot destructure 'undefined' or 'null'"));
@@ -1265,23 +1274,20 @@ impl Vm {
                         let k = tri!(self.to_key(k));
                         reg!(dst) = Value::bool(tri!(self.delete_v(o, k, proto.strict)));
                     }
-                    Instr::GetSuper { dst, key, this } => {
-                        let (k, t) = (reg!(key), reg!(this));
-                        let k = tri!(self.to_key(k));
-                        let home = tri!(self.super_base(fi));
-                        reg!(dst) = match home.as_obj() {
-                            Some(h) => tri!(self.get(h, k, t)),
-                            None => throw!(self.make_error(ErrorType::Type, "Cannot read properties of null")),
-                        };
+                    Instr::SuperBase { dst } => {
+                        reg!(dst) = tri!(self.super_base(fi));
                     }
-                    Instr::SetSuper { key, this, src } => {
-                        let (k, t, v) = (reg!(key), reg!(this), reg!(src));
+                    Instr::GetSuper { dst, base: b, key, this } => {
+                        let (home, k, t) = (reg!(b), reg!(key), reg!(this));
+                        let Some(h) = home.as_obj() else { throw!(self.make_error(ErrorType::Type, "Cannot read properties of null")) };
                         let k = tri!(self.to_key(k));
-                        let home = tri!(self.super_base(fi));
-                        let ok = match home.as_obj() {
-                            Some(h) => tri!(self.set(h, k, v, t)),
-                            None => throw!(self.make_error(ErrorType::Type, "Cannot set properties of null")),
-                        };
+                        reg!(dst) = tri!(self.get(h, k, t));
+                    }
+                    Instr::SetSuper { base: b, key, this, src } => {
+                        let (home, k, t, v) = (reg!(b), reg!(key), reg!(this), reg!(src));
+                        let Some(h) = home.as_obj() else { throw!(self.make_error(ErrorType::Type, "Cannot set properties of null")) };
+                        let k = tri!(self.to_key(k));
+                        let ok = tri!(self.set(h, k, v, t));
                         if !ok && proto.strict {
                             throw!(self.make_error(ErrorType::Type, "Cannot assign to read only property"));
                         }

@@ -121,6 +121,8 @@ enum Ctl {
     /// A scope with `using` declarations. `base` is the first of its six registers (see `dispose_begin`).
     /// `is_async` is true if the scope has an `await using` declaration.
     Dispose { base: Reg, is_async: bool },
+    /// The iterator of an array pattern, with its handler. A `yield` in the pattern can return through it.
+    PatternIter(Reg),
 }
 
 #[derive(Clone, Copy)]
@@ -144,7 +146,8 @@ enum Ref {
     Named { obj: Reg, name: Atom },
     Indexed { obj: Reg, key: Reg },
     Private { obj: Reg, key: Reg },
-    Super { key: Reg },
+    /// `super.x` and `super[x]`. `base` holds the prototype of the home object. `key` is not a property key yet.
+    Super { base: Reg, key: Reg, this: Reg },
     /// A name that a dynamic scope can hold. `env` holds the scope object that has the binding, or `undefined`.
     Dyn { name: Name, env: Reg },
 }
@@ -1708,7 +1711,7 @@ impl<'h> Compiler<'h> {
                     let inner = self.fs().scopes.split_off(depth);
                     let withs = inner.iter().filter(|s| s.with_var.is_some()).count() as u32;
                     self.dyn_depth -= withs;
-                    let r = self.block(&body);
+                    let r = self.finalizer(&body);
                     self.dyn_depth += withs;
                     self.fs().scopes.extend(inner);
                     self.fs().ctl.extend(saved);
@@ -1719,6 +1722,14 @@ impl<'h> Compiler<'h> {
                     self.iter_close(iter, false)?;
                 }
                 Ctl::Target { .. } => {}
+                Ctl::PatternIter(iter) => {
+                    let iter = *iter;
+                    self.emit(Instr::PopHandler);
+                    // `iter + 2` tells if the iterator is finished.
+                    let skip = self.emit(Instr::JmpTrue { cond: iter + 2, target: 0 });
+                    self.emit(Instr::IterClose { iter, suppress: false });
+                    self.patch_here(skip);
+                }
                 Ctl::Dispose { base, is_async } => {
                     let (base, is_async) = (*base, *is_async);
                     self.emit(Instr::PopHandler);
@@ -1762,7 +1773,33 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// The completion value of `if`, `switch`, `try`, `with` and the loops is never empty: it starts as `undefined`.
+    fn reset_completion(&mut self) {
+        if let Some(c) = self.fs().completion {
+            self.emit(Instr::LoadUndef { dst: c });
+        }
+    }
+
+    /// Compile a finalizer. If it ends normally, the completion value of the `try` statement stays.
+    fn finalizer(&mut self, body: &[Stmt]) -> R<()> {
+        let Some(c) = self.fs().completion else { return self.block(body) };
+        let m = self.mark();
+        let saved = self.alloc()?;
+        self.emit(Instr::Move { dst: saved, src: c });
+        self.emit(Instr::LoadUndef { dst: c });
+        self.block(body)?;
+        self.emit(Instr::Move { dst: c, src: saved });
+        self.release(m);
+        Ok(())
+    }
+
     fn stmt_inner(&mut self, s: &Stmt, labels: Vec<Name>) -> R<()> {
+        if matches!(
+            s,
+            Stmt::If { .. } | Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::ForIn { .. } | Stmt::ForOf { .. } | Stmt::Switch { .. } | Stmt::Try { .. }
+        ) {
+            self.reset_completion();
+        }
         match s {
             Stmt::Empty | Stmt::Debugger => {}
             Stmt::Expr(e) => match self.fs().completion {
@@ -2182,6 +2219,7 @@ impl<'h> Compiler<'h> {
             self.emit(Instr::PopHandler);
             let over = self.jmp();
             self.patch_here(ph);
+            self.reset_completion();
             self.push_scope();
             if let Some(p) = &h.param {
                 let mut names = Vec::new();
@@ -2202,7 +2240,7 @@ impl<'h> Compiler<'h> {
         if let Some(f) = finalizer {
             self.fs().ctl.pop();
             self.emit(Instr::PopHandler);
-            self.block(f)?;
+            self.finalizer(f)?;
             let end = self.jmp();
             self.patch_here(fin_handler.unwrap());
             self.block(f)?;
@@ -2249,6 +2287,7 @@ impl<'h> Compiler<'h> {
                 let v = self.alloc()?;
                 self.emit(Instr::GetIterator { iter, src });
                 let h = self.emit(Instr::PushHandler { target: 0, dst: exc });
+                self.fs().ctl.push(Ctl::PatternIter(iter));
                 for el in elems {
                     let m2 = self.mark();
                     // Evaluate the assignment target first, then get the next value.
@@ -2298,6 +2337,7 @@ impl<'h> Compiler<'h> {
                     }
                     self.release(m2);
                 }
+                self.fs().ctl.pop();
                 self.emit(Instr::PopHandler);
                 let fin = self.emit(Instr::JmpTrue { cond: done, target: 0 });
                 self.emit(Instr::IterClose { iter, suppress: false });
@@ -2386,27 +2426,30 @@ impl<'h> Compiler<'h> {
         }
     }
 
-    fn super_key(&mut self, prop: &MemberProp) -> R<Reg> {
+    /// The reference `super.x` or `super[x]`. The order is: read `this`, evaluate the key expression, read the
+    /// prototype of the home object. The conversion of the key to a property key occurs when the reference is used.
+    fn super_ref(&mut self, prop: &MemberProp) -> R<Ref> {
+        let this = self.alloc()?;
+        self.load_var(THIS, this)?;
         let key = self.alloc()?;
         match prop {
             MemberProp::Name(n) => {
                 let atom = self.atom(n);
                 self.emit(Instr::LoadStr { dst: key, atom });
             }
-            MemberProp::Computed(k) => {
-                self.expr(k, key)?;
-                self.emit(Instr::ToPropertyKey { dst: key, src: key });
-            }
+            MemberProp::Computed(k) => self.expr(k, key)?,
             MemberProp::Private(_) => return Err("private names".into()),
         }
-        Ok(key)
+        let base = self.alloc()?;
+        self.emit(Instr::SuperBase { dst: base });
+        Ok(Ref::Super { base, key, this })
     }
 
     fn prepare_ref_expr(&mut self, e: &Expr) -> R<Ref> {
         match e {
             Expr::Ident(n) => self.var_ref(n),
             Expr::Member { object, prop, .. } => self.member_ref(object, prop),
-            Expr::SuperMember(prop) => Ok(Ref::Super { key: self.super_key(prop)? }),
+            Expr::SuperMember(prop) => self.super_ref(prop),
             _ => Err("internal error: not an assignable target".into()),
         }
     }
@@ -2429,6 +2472,19 @@ impl<'h> Compiler<'h> {
         }
     }
 
+    /// A reference that is read and then written: convert its key to a property key only one time.
+    fn ref_key_once(&mut self, r: &Ref) {
+        match r {
+            Ref::Indexed { obj, key } => {
+                self.emit(Instr::KeyOnce { obj: *obj, key: *key });
+            }
+            Ref::Super { key, .. } => {
+                self.emit(Instr::ToPropertyKey { dst: *key, src: *key });
+            }
+            _ => {}
+        }
+    }
+
     fn ref_get(&mut self, r: &Ref, dst: Reg) -> R<()> {
         match r {
             Ref::Var(n) => self.load_var(n, dst)?,
@@ -2442,12 +2498,8 @@ impl<'h> Compiler<'h> {
             Ref::Private { obj, key } => {
                 self.emit(Instr::GetPrivate { dst, obj: *obj, key: *key });
             }
-            Ref::Super { key } => {
-                let m = self.mark();
-                let this = self.alloc()?;
-                self.load_var(THIS, this)?;
-                self.emit(Instr::GetSuper { dst, key: *key, this });
-                self.release(m);
+            Ref::Super { base, key, this } => {
+                self.emit(Instr::GetSuper { dst, base: *base, key: *key, this: *this });
             }
         }
         Ok(())
@@ -2466,12 +2518,8 @@ impl<'h> Compiler<'h> {
             Ref::Private { obj, key } => {
                 self.emit(Instr::SetPrivate { obj: *obj, key: *key, src });
             }
-            Ref::Super { key } => {
-                let m = self.mark();
-                let this = self.alloc()?;
-                self.load_var(THIS, this)?;
-                self.emit(Instr::SetSuper { key: *key, this, src });
-                self.release(m);
+            Ref::Super { base, key, this } => {
+                self.emit(Instr::SetSuper { base: *base, key: *key, this: *this, src });
             }
         }
         Ok(())
@@ -2689,6 +2737,7 @@ impl<'h> Compiler<'h> {
                 let r = self.prepare_ref_expr(arg)?;
                 let old = self.alloc()?;
                 let new = self.alloc()?;
+                self.ref_key_once(&r);
                 self.ref_get(&r, old)?;
                 self.emit(Instr::ToNumeric { dst: old, src: old });
                 self.emit(match op {
@@ -2779,8 +2828,8 @@ impl<'h> Compiler<'h> {
                 }
             }
             Expr::SuperMember(prop) => {
-                let key = self.super_key(prop)?;
-                self.ref_get(&Ref::Super { key }, dst)?;
+                let r = self.super_ref(prop)?;
+                self.ref_get(&r, dst)?;
             }
             Expr::SuperCall(args) => {
                 let derived = self.fs().is_derived;
@@ -3117,6 +3166,7 @@ impl<'h> Compiler<'h> {
             Some(AssignOp::Binary(bop)) => {
                 let r = self.prepare_ref(target)?;
                 let a = self.alloc()?;
+                self.ref_key_once(&r);
                 self.ref_get(&r, a)?;
                 let b = self.expr_tmp(value)?;
                 self.emit(Instr::Bin { op: *bop, dst: a, a, b });
@@ -3126,6 +3176,7 @@ impl<'h> Compiler<'h> {
             Some(AssignOp::Logical(lop)) => {
                 let r = self.prepare_ref(target)?;
                 let a = self.alloc()?;
+                self.ref_key_once(&r);
                 self.ref_get(&r, a)?;
                 let j = self.logical_jump(*lop, a);
                 match target {
@@ -3171,9 +3222,11 @@ impl<'h> Compiler<'h> {
             }
             Expr::SuperMember(prop) => {
                 let m = self.mark();
-                self.load_var(THIS, this)?;
-                let key = self.super_key(prop)?;
-                self.emit(Instr::GetSuper { dst: base, key, this });
+                let r = self.super_ref(prop)?;
+                self.ref_get(&r, base)?;
+                if let Ref::Super { this: t, .. } = r {
+                    self.emit(Instr::Move { dst: this, src: t });
+                }
                 self.release(m);
             }
             Expr::Ident(n) if !self.dyn_scopes(n).is_empty() => {

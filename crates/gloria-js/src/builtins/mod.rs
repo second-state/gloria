@@ -807,6 +807,17 @@ fn thrower(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
     vm.type_err("'caller', 'callee', and 'arguments' properties may not be accessed")
 }
 
+/// The getter and the setter of `caller` and `arguments` on Function.prototype. A sloppy function that `new` can call
+/// gets `undefined`. Each other function throws: strict functions, arrow functions, methods, generators, async functions.
+fn restricted_property(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
+    if let Some(ObjectKind::Closure(c)) = this.as_obj().map(|o| &vm.heap.obj(o).kind) {
+        if !c.proto.strict && c.proto.is_ctor {
+            return Ok(Value::UNDEFINED);
+        }
+    }
+    vm.type_err("'caller', 'callee', and 'arguments' properties may not be accessed")
+}
+
 // ---- Error ----
 
 fn error_ctor<const T: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -1145,6 +1156,11 @@ pub fn install(vm: &mut Vm) {
         vm.heap.obj_mut(o).extensible = false;
     }
     vm.realm.thrower = t;
+    for name in ["caller", "arguments"] {
+        let f = Value::obj(vm.make_native(name, 0, restricted_property, false));
+        let k = vm.key(name);
+        vm.heap.add_prop(function_proto, k, CONFIGURABLE | ACCESSOR, f, f);
+    }
 
     // Object
     let c = vm.make_ctor("Object", 1, object_ctor, object_proto);
