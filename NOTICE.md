@@ -1,0 +1,29 @@
+# Third-party data
+
+The code of Gloria has the license `MIT OR Apache-2.0`. Some data tables in this repository come from other sources.
+Those tables keep the license of their source.
+
+## Unicode data
+
+These files are generated from data of the Unicode Consortium. The license of the data is the Unicode License V3:
+<https://www.unicode.org/license.txt>. Copyright © Unicode, Inc.
+
+| Files | Source |
+|---|---|
+| `crates/gloria-locale-data/src/tables/` | CLDR (the `cldr-json` release that `scripts/get-cldr.sh` gets) |
+| `crates/gloria-js/src/builtins/intl/alias_tables.rs` | CLDR |
+| `crates/gloria-js/src/builtins/intl/numberformat/digits.rs` | CLDR |
+| `crates/gloria-js/src/builtins/intl/segment_tables.rs` | Unicode Character Database (`scripts/get-ucd.sh`) |
+| `crates/gloria-js/src/normalize_tables.rs` | Unicode Character Database, through the `unicodedata` module of Python |
+| `crates/gloria-js/src/regexp/tables.rs`, `strings_tables.rs` | Unicode property data, through the Test262 files |
+
+Each generated file names its source and its version at the top.
+
+## Test262
+
+The Test262 test suite is not in this repository. `scripts/get-test262.sh` gets it. It has its own license.
+
+## Before the repository becomes public
+
+- Put the full text of the Unicode License V3 into the repository. This file has only the link.
+- Check that each generated file names its source.
