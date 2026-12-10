@@ -2,10 +2,14 @@
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::time::{Duration, Instant};
 
 use gloria_js::{Engine, EngineError};
 
 use crate::metadata::{Metadata, Negative};
+
+/// The longest time that an async test sleeps for events (timers, and notifications from agents).
+const ASYNC_TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// The engine interface that the test runner uses. Unit tests implement it with a fake host.
 pub trait Host {
@@ -15,6 +19,8 @@ pub trait Host {
     /// Set the path of the scripts that follow. The module loader resolves `import()` in a script against it.
     fn set_script_name(&mut self, name: &str);
     fn run_jobs(&mut self) -> Result<(), EngineError>;
+    /// Sleep until `run_jobs` has more work, for `max` at most. The result is false if no more work can come.
+    fn wait_for_event(&mut self, max: Duration) -> bool;
     fn take_output(&mut self) -> Vec<String>;
 }
 
@@ -30,6 +36,9 @@ impl Host for Engine {
     }
     fn run_jobs(&mut self) -> Result<(), EngineError> {
         Engine::run_jobs(self)
+    }
+    fn wait_for_event(&mut self, max: Duration) -> bool {
+        Engine::wait_for_event(self, max)
     }
     fn take_output(&mut self) -> Vec<String> {
         Engine::take_output(self)
@@ -172,8 +181,17 @@ fn run_mode<H: Host>(
     }
     result.map_err(|e| from_error(&e))?;
     if is_async {
-        host.run_jobs().map_err(|e| from_error(&e))?;
-        let output = host.take_output();
+        // A test with agents or timers ends later than its promise jobs. Thus sleep until the test reports its result.
+        let start = Instant::now();
+        let mut output = Vec::new();
+        loop {
+            host.run_jobs().map_err(|e| from_error(&e))?;
+            output.extend(host.take_output());
+            let left = ASYNC_TIME_LIMIT.saturating_sub(start.elapsed());
+            if output.iter().any(|l| l.starts_with("Test262:Async")) || left.is_zero() || !host.wait_for_event(left) {
+                break;
+            }
+        }
         if let Some(line) = output.iter().find(|l| l.starts_with("Test262:AsyncTestFailure")) {
             return Err(Fail::new(Kind::AsyncFailure, line.clone()));
         }
@@ -272,6 +290,9 @@ mod tests {
         fn run_jobs(&mut self) -> Result<(), EngineError> {
             self.output.append(&mut self.jobs_output);
             Ok(())
+        }
+        fn wait_for_event(&mut self, _max: Duration) -> bool {
+            false
         }
         fn take_output(&mut self) -> Vec<String> {
             std::mem::take(&mut self.output)

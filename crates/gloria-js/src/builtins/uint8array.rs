@@ -78,7 +78,11 @@ fn decode_options(vm: &mut Vm, v: Value) -> JsResult<(bool, LastChunk)> {
 /// The bytes of the array now. A view that is out of bounds throws a TypeError.
 fn bytes_of(vm: &mut Vm, d: &ViewData) -> JsResult<Vec<u8>> {
     match view_length(&vm.heap, d) {
-        Some(len) => Ok(buf(&vm.heap, d.buffer).data[d.offset..d.offset + len].to_vec()),
+        Some(len) => {
+            let mut bytes = vec![0; len];
+            buf(&vm.heap, d.buffer).read(d.offset, &mut bytes);
+            Ok(bytes)
+        }
         None => vm.type_err("The typed array is detached or out of bounds"),
     }
 }
@@ -95,7 +99,7 @@ fn new_uint8(vm: &mut Vm, bytes: &[u8]) -> JsResult<Value> {
 fn finish_set(vm: &mut Vm, d: &ViewData, result: Decoded) -> JsResult<Value> {
     let (read, bytes, error) = result;
     let p = d.offset;
-    buf_mut(&mut vm.heap, d.buffer).data[p..p + bytes.len()].copy_from_slice(&bytes);
+    buf_mut(&mut vm.heap, d.buffer).write(p, &bytes);
     if let Some(msg) = error {
         return vm.throw(ErrorType::Syntax, msg);
     }

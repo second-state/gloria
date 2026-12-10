@@ -1,12 +1,13 @@
 //! ArrayBuffer and SharedArrayBuffer. Also the element types and the byte conversions that TypedArray, DataView, and Atomics use.
 //!
 //! Known debt:
-//! - The engine has one thread. A SharedArrayBuffer is a buffer with a flag. No other agent can see its bytes.
 //! - The immutable ArrayBuffer proposal (`transferToImmutable`, `sliceToImmutable`) is not implemented.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::arg;
+use super::shared::{lock, SharedBlock};
 use crate::bigint::BigInt;
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
@@ -15,13 +16,50 @@ use crate::value::*;
 /// The largest buffer that the engine allocates. A larger request throws a RangeError.
 pub const MAX_BYTES: f64 = (1u64 << 30) as f64;
 
-/// The bytes of an ArrayBuffer or a SharedArrayBuffer. The buffer object owns them.
+/// The data of an ArrayBuffer or a SharedArrayBuffer.
 pub struct BufferData {
+    /// The bytes of an ArrayBuffer. The buffer object owns them. It is empty for a SharedArrayBuffer.
     pub data: Vec<u8>,
     /// The maximum length of a resizable or growable buffer. `None` for a buffer of fixed length.
     pub max_len: Option<usize>,
     pub detached: bool,
     pub shared: bool,
+    /// The bytes of a SharedArrayBuffer. Other engines can hold the same block. It is `Some` only when `shared` is true.
+    pub block: Option<Arc<SharedBlock>>,
+}
+
+/// Code that can get a SharedArrayBuffer must use these functions and not `data`.
+impl BufferData {
+    /// The length in bytes now.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        match &self.block {
+            Some(b) => lock(&b.bytes).len(),
+            None => self.data.len(),
+        }
+    }
+
+    /// Copy `out.len()` bytes from position `p`. The caller checked the bounds.
+    pub fn read(&self, p: usize, out: &mut [u8]) {
+        match &self.block {
+            Some(b) => out.copy_from_slice(&lock(&b.bytes)[p..p + out.len()]),
+            None => out.copy_from_slice(&self.data[p..p + out.len()]),
+        }
+    }
+
+    /// Copy `src` to position `p`. The caller checked the bounds.
+    pub fn write(&mut self, p: usize, src: &[u8]) {
+        self.with_bytes(|data| data[p..p + src.len()].copy_from_slice(src))
+    }
+
+    /// Call `f` with all bytes. For a SharedArrayBuffer, no other engine can read or write the bytes during the call.
+    /// Thus `f` must be short, and it must not use a second buffer.
+    pub fn with_bytes<R>(&mut self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+        match &self.block {
+            Some(b) => f(&mut lock(&b.bytes)),
+            None => f(&mut self.data),
+        }
+    }
 }
 
 /// A view on a buffer: a TypedArray or a DataView. A DataView uses `Uint8` as its type, thus its length is in bytes.
@@ -264,7 +302,7 @@ pub fn view_length(heap: &Heap, d: &ViewData) -> Option<usize> {
     if b.detached {
         return None;
     }
-    let total = b.data.len();
+    let total = b.len();
     match d.length {
         Some(l) => (d.offset + l * d.ty.size() <= total).then_some(l),
         None => (d.offset <= total).then(|| (total - d.offset) / d.ty.size()),
@@ -304,7 +342,8 @@ pub fn alloc_buffer(vm: &mut Vm, proto: ObjId, len: f64, max: Option<f64>, share
     }
     let len = len as usize;
     vm.heap.allocated += len / 64;
-    let d = BufferData { data: vec![0; len], max_len: max.map(|m| m as usize), detached: false, shared };
+    let (data, block) = if shared { (Vec::new(), Some(SharedBlock::new(vec![0; len]))) } else { (vec![0; len], None) };
+    let d = BufferData { data, max_len: max.map(|m| m as usize), detached: false, shared, block };
     Ok(vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d))))
 }
 
@@ -312,6 +351,13 @@ pub fn alloc_buffer(vm: &mut Vm, proto: ObjId, len: f64, max: Option<f64>, share
 pub fn new_plain_buffer(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
     let proto = vm.realm.intrinsics["ArrayBufferPrototype"];
     alloc_buffer(vm, proto, len, None, false)
+}
+
+/// A new SharedArrayBuffer object for a block that a second engine holds also.
+pub fn new_shared_buffer(vm: &mut Vm, block: Arc<SharedBlock>, max_len: Option<usize>) -> ObjId {
+    let proto = vm.realm.intrinsics["SharedArrayBufferPrototype"];
+    let d = BufferData { data: Vec::new(), max_len, detached: false, shared: true, block: Some(block) };
+    vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d)))
 }
 
 /// DetachArrayBuffer.
@@ -418,13 +464,13 @@ fn ab_detached(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
 
 fn sab_byte_length(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let o = this_buffer(vm, this, true, "byteLength")?;
-    Ok(Value::num(buf(&vm.heap, o).data.len() as f64))
+    Ok(Value::num(buf(&vm.heap, o).len() as f64))
 }
 
 fn sab_max_byte_length(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let o = this_buffer(vm, this, true, "maxByteLength")?;
     let b = buf(&vm.heap, o);
-    Ok(Value::num(b.max_len.unwrap_or(b.data.len()) as f64))
+    Ok(Value::num(b.max_len.unwrap_or(b.len()) as f64))
 }
 
 fn sab_growable(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
@@ -439,7 +485,7 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value], shared: bool) -> JsResult<Val
     if buf(&vm.heap, o).detached {
         return vm.type_err("The ArrayBuffer is detached");
     }
-    let len = buf(&vm.heap, o).data.len() as f64;
+    let len = buf(&vm.heap, o).len() as f64;
     let rel = |vm: &mut Vm, v: Value, default: f64| -> JsResult<f64> {
         if v.is_undefined() {
             return Ok(default);
@@ -463,18 +509,18 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value], shared: bool) -> JsResult<Val
     if n == o {
         return vm.type_err("The species constructor returned the same buffer");
     }
-    if (buf(&vm.heap, n).data.len() as f64) < new_len {
+    if (buf(&vm.heap, n).len() as f64) < new_len {
         return vm.type_err("The new buffer is too small");
     }
     if buf(&vm.heap, o).detached {
         return vm.type_err("The ArrayBuffer is detached");
     }
     let (first, new_len) = (first as usize, new_len as usize);
-    let cur = buf(&vm.heap, o).data.len();
+    let cur = buf(&vm.heap, o).len();
     if first < cur {
-        let count = new_len.min(cur - first);
-        let bytes = buf(&vm.heap, o).data[first..first + count].to_vec();
-        buf_mut(&mut vm.heap, n).data[..count].copy_from_slice(&bytes);
+        let mut bytes = vec![0; new_len.min(cur - first)];
+        buf(&vm.heap, o).read(first, &mut bytes);
+        buf_mut(&mut vm.heap, n).write(0, &bytes);
     }
     Ok(new)
 }
@@ -505,10 +551,17 @@ fn sab_grow(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let o = this_buffer(vm, this, true, "grow")?;
     let Some(max) = buf(&vm.heap, o).max_len else { return vm.type_err("The SharedArrayBuffer is not growable") };
     let new_len = vm.to_index(arg(args, 0))?;
-    if new_len > max as f64 || new_len < buf(&vm.heap, o).data.len() as f64 {
+    if new_len > max as f64 {
         return vm.range_err("Invalid length for SharedArrayBuffer.prototype.grow");
     }
-    buf_mut(&mut vm.heap, o).data.resize(new_len as usize, 0);
+    // A second agent can grow the buffer at the same time. Thus the comparison and the change are one critical section.
+    let block = buf(&vm.heap, o).block.clone().expect("a SharedArrayBuffer has a block");
+    let mut bytes = lock(&block.bytes);
+    if new_len < bytes.len() as f64 {
+        drop(bytes);
+        return vm.range_err("Invalid length for SharedArrayBuffer.prototype.grow");
+    }
+    bytes.resize(new_len as usize, 0);
     Ok(Value::UNDEFINED)
 }
 

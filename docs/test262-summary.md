@@ -1,7 +1,7 @@
 # Test262 summary
 
 - Test262 commit: 6688321c936914503983d6145cd88f8ab3f3ec5a
-- Date: 2026-12-10 14:30 UTC
+- Date: 2026-12-10 14:40 UTC
 - Skipped: intl402 3421, staging 1487, CanBlockIsFalse 2
 
 | Dir | Pass | Total | Percent |
@@ -19,7 +19,7 @@
 | built-ins/AsyncGeneratorFunction | 23 | 23 | 100.0% |
 | built-ins/AsyncGeneratorPrototype | 48 | 48 | 100.0% |
 | built-ins/AsyncIteratorPrototype | 13 | 13 | 100.0% |
-| built-ins/Atomics | 222 | 387 | 57.4% |
+| built-ins/Atomics | 378 | 387 | 97.7% |
 | built-ins/BigInt | 77 | 77 | 100.0% |
 | built-ins/Boolean | 51 | 51 | 100.0% |
 | built-ins/DataView | 549 | 560 | 98.0% |
@@ -101,4 +101,4 @@
 | language/statements | 9435 | 9452 | 99.8% |
 | language/types | 113 | 113 | 100.0% |
 | language/white-space | 67 | 67 | 100.0% |
-| **Total** | **48559** | **49083** | **98.9%** |
+| **Total** | **48715** | **49083** | **99.3%** |

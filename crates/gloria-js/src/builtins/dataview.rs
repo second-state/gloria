@@ -27,7 +27,7 @@ fn ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     if buf(&vm.heap, buffer).detached {
         return vm.type_err("The ArrayBuffer is detached");
     }
-    let total = buf(&vm.heap, buffer).data.len() as f64;
+    let total = buf(&vm.heap, buffer).len() as f64;
     if offset > total {
         return vm.range_err("The start offset is outside the bounds of the buffer");
     }
@@ -47,7 +47,7 @@ fn ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     if buf(&vm.heap, buffer).detached {
         return vm.type_err("The ArrayBuffer is detached");
     }
-    let total = buf(&vm.heap, buffer).data.len() as f64;
+    let total = buf(&vm.heap, buffer).len() as f64;
     if offset > total || (!arg(args, 2).is_undefined() && length.is_some_and(|l| offset + l > total)) {
         return vm.range_err("The DataView is outside the bounds of the buffer");
     }
@@ -88,7 +88,7 @@ fn get_value<const T: usize>(vm: &mut Vm, this: Value, args: &[Value]) -> JsResu
     let p = position(vm, &d, index, ty)?;
     let mut bytes = [0u8; 8];
     let size = ty.size();
-    bytes[..size].copy_from_slice(&buf(&vm.heap, d.buffer).data[p..p + size]);
+    buf(&vm.heap, d.buffer).read(p, &mut bytes[..size]);
     if !little {
         bytes[..size].reverse();
     }
@@ -107,7 +107,7 @@ fn set_value<const T: usize>(vm: &mut Vm, this: Value, args: &[Value]) -> JsResu
     if !little {
         bytes[..size].reverse();
     }
-    buf_mut(&mut vm.heap, d.buffer).data[p..p + size].copy_from_slice(&bytes[..size]);
+    buf_mut(&mut vm.heap, d.buffer).write(p, &bytes[..size]);
     Ok(Value::UNDEFINED)
 }
 

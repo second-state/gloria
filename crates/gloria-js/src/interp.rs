@@ -200,6 +200,8 @@ pub struct Vm {
     pub modules: crate::module::Modules,
     /// The innermost active `[[Construct]]` of a closure of a different realm: the index of its frame and the realm of the caller.
     cross_construct: (usize, u16),
+    /// The async waits of `Atomics.waitAsync`, and the state of the test host.
+    pub(crate) events: crate::builtins::atomics::Events,
 }
 
 /// The kinds of a resource of a `using` declaration: `using`, `await using` with an async method, and
@@ -272,6 +274,7 @@ impl Vm {
             regexp_legacy: Default::default(),
             modules: Default::default(),
             cross_construct: (usize::MAX, 0),
+            events: Default::default(),
         };
         crate::builtins::install(&mut vm);
         vm
@@ -834,6 +837,7 @@ impl Vm {
         }
         roots.extend(self.templates.values().copied());
         self.modules.trace(&mut roots);
+        self.events.trace(&mut roots);
         for j in &self.jobs {
             j.trace(&mut roots);
         }
