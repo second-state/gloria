@@ -71,7 +71,6 @@ type R<T> = Result<T, &'static str>;
 fn rg<T>(vm: &mut Vm, r: R<T>) -> JsResult<T> {
     match r {
         Ok(v) => Ok(v),
-        Err(noniso::NO_DATA) => vm.unsupported(noniso::NO_DATA),
         Err(m) => vm.range_err(m),
     }
 }

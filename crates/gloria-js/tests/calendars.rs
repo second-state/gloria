@@ -1,6 +1,6 @@
 //! Temporal with calendars other than ISO 8601.
 
-use gloria_js::{Engine, EngineError};
+use gloria_js::Engine;
 
 fn eval(source: &str) -> String {
     Engine::new().eval_script(source).unwrap_or_else(|e| format!("error: {e}"))
@@ -83,10 +83,11 @@ fn year_month_and_month_day() {
 }
 
 #[test]
-fn a_chinese_year_outside_of_the_table_is_not_implemented() {
-    let mut e = Engine::new();
-    let r = e.eval_script("new Temporal.PlainDate(1800, 1, 1, 'chinese').year");
-    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
-    // The ISO fields of the date need no calendar data.
-    assert_eq!(e.eval_script("new Temporal.PlainDate(1800, 1, 1, 'chinese').toString()").unwrap(), "1800-01-01[u-ca=chinese]");
+fn a_chinese_year_outside_of_the_table_is_a_mean_year() {
+    // 1800-01-01 is before the first day of the Chinese year 1800: it is in the year 1799.
+    assert_eq!(eval("new Temporal.PlainDate(1800, 1, 1, 'chinese').year"), "1799");
+    assert_eq!(eval("new Temporal.PlainDate(1800, 1, 1, 'chinese').toString()"), "1800-01-01[u-ca=chinese]");
+    // The dates go to the calendar and back at the limits of Temporal.
+    let source = "const d = new Temporal.PlainDate(-271821, 4, 19, 'chinese'); Temporal.PlainDate.from({ calendar: 'chinese', year: d.year, monthCode: d.monthCode, day: d.day }).equals(d)";
+    assert_eq!(eval(source), "true");
 }
