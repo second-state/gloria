@@ -492,8 +492,34 @@
 
   const integerArrays = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'BigInt64Array', 'BigUint64Array'];
   const hex = (bytes, from, to) => Array.from(bytes.subarray(from, to), (b) => b.toString(16).padStart(2, '0')).join('');
-  // `crypto.subtle` is not implemented.
+  // `crypto.subtle` has `digest` only: login pages hash a password with it. The other functions of the Web
+  // Cryptography API (keys, signatures, encryption) are not defined, so a feature test for them gives the true answer.
+  const digestName = (algorithm) => {
+    const name = typeof algorithm === 'string' ? algorithm : algorithm !== null && typeof algorithm === 'object' ? algorithm.name : undefined;
+    if (typeof name !== 'string') throw new TypeError('The algorithm needs a name');
+    return name;
+  };
+  const subtle = Object.create(Object.prototype, {
+    digest: {
+      value(algorithm, data) {
+        // The function does not throw: an error rejects the promise.
+        return new Promise((resolve, reject) => {
+          const name = digestName(algorithm);
+          let bytes;
+          if (data instanceof ArrayBuffer) bytes = data.slice(0);
+          else if (ArrayBuffer.isView(data)) bytes = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+          else throw new TypeError('The data is not an ArrayBuffer and not a view of one');
+          const out = $.digest(name, bytes);
+          if (out === null) reject(new DOMException(`The algorithm ${name} is not supported`, 'NotSupportedError'));
+          else resolve(out);
+        });
+      },
+      writable: true, enumerable: true, configurable: true,
+    },
+    [Symbol.toStringTag]: { value: 'SubtleCrypto', configurable: true },
+  });
   const crypto = Object.create(Object.prototype, {
+    subtle: { get() { return subtle; }, enumerable: true, configurable: true },
     getRandomValues: {
       value(array) {
         if (!ArrayBuffer.isView(array) || !integerArrays.some((name) => array instanceof win[name])) fail('TypeMismatchError', 'The argument is not an integer typed array');

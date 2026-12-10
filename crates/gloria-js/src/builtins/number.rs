@@ -429,13 +429,13 @@ fn math_sum_precise(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value
 }
 
 fn math_random(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    // xorshift. The seed comes from the step count. This is enough for tests. It is not for security use.
-    let mut x = vm.steps.wrapping_mul(0x9E3779B97F4A7C15) ^ 0x2545F4914F6CDD1D;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    vm.steps += 1;
-    Ok(Value::num((x >> 11) as f64 / (1u64 << 53) as f64))
+    // xorshift128+: fast, and not for security use. The host gives the seed (`Engine::set_random_seed`).
+    let [mut a, b] = vm.random_state;
+    a ^= a << 23;
+    a ^= a >> 17;
+    a ^= b ^ (b >> 26);
+    vm.random_state = [b, a];
+    Ok(Value::num((a.wrapping_add(b) >> 11) as f64 / (1u64 << 53) as f64))
 }
 
 pub fn install(vm: &mut Vm) {

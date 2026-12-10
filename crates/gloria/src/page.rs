@@ -10,7 +10,7 @@ use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, QuirksMode, ReadyState};
 use crate::geom::{Point, Rect, Size};
-use crate::host::{Clock, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
+use crate::host::{Clock, Entropy, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
 use crate::html::{DocumentParser, ParseStep};
 use crate::input::InputState;
 use crate::js;
@@ -41,11 +41,13 @@ pub struct Hosts {
     pub text: Box<dyn TextHost>,
     pub network: Box<dyn Network>,
     pub clock: Box<dyn Clock>,
+    /// The random bytes of the operating system. There is no default: see `Entropy`.
+    pub entropy: Box<dyn Entropy>,
 }
 
 impl Hosts {
-    pub fn new(text: Box<dyn TextHost>, network: Box<dyn Network>, clock: Box<dyn Clock>) -> Hosts {
-        Hosts { text, network, clock }
+    pub fn new(text: Box<dyn TextHost>, network: Box<dyn Network>, clock: Box<dyn Clock>, entropy: Box<dyn Entropy>) -> Hosts {
+        Hosts { text, network, clock, entropy }
     }
 }
 
@@ -392,6 +394,7 @@ pub(crate) struct CoreHosts {
     pub(crate) text: Box<dyn TextHost>,
     pub(crate) network: SharedNetwork,
     pub(crate) clock: Box<dyn Clock>,
+    pub(crate) entropy: Box<dyn Entropy>,
 }
 
 /// The state of the page that the native functions of the bindings use. See the comment of the module.
@@ -452,7 +455,6 @@ pub(crate) struct Core {
     pub(crate) blobs: HashMap<String, (Vec<u8>, String)>,
     /// `navigator.onLine`.
     pub(crate) online: bool,
-    pub(crate) seed: u64,
     /// `document.referrer`.
     pub(crate) referrer: String,
     /// The state of the history entry of the document (JSON text): `history.state` of a document that comes back.
@@ -998,8 +1000,8 @@ impl Page {
     pub fn new(hosts: Hosts, viewport: Viewport) -> Page {
         let time_origin = hosts.clock.now();
         let network = SharedNetwork { network: Rc::new(RefCell::new(hosts.network)), backlog: Rc::new(RefCell::new(VecDeque::new())) };
-        let core = Core {
-            hosts: CoreHosts { text: hosts.text, network, clock: hosts.clock },
+        let mut core = Core {
+            hosts: CoreHosts { text: hosts.text, network, clock: hosts.clock, entropy: hosts.entropy },
             dialogs: None,
             viewport,
             url: String::new(),
@@ -1043,7 +1045,6 @@ impl Page {
             fetches: HashMap::new(),
             blobs: HashMap::new(),
             online: true,
-            seed: 0,
             referrer: String::new(),
             nav_state: None,
             visible: true,
@@ -1059,7 +1060,7 @@ impl Page {
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
-        let (engine, trampoline) = new_engine(&core, &mut engine_setup, step_budget);
+        let (engine, trampoline) = new_engine(&mut core, &mut engine_setup, step_budget);
         Page {
             dom: Doc(Some(engine)),
             c: Lent(Some(Box::new(core))),
@@ -1432,7 +1433,7 @@ impl Page {
         self.input.reset();
         self.nav.target = None;
 
-        let (engine, trampoline) = new_engine(&self.c, &mut self.engine_setup, self.step_budget);
+        let (engine, trampoline) = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget);
         self.dom = Doc(Some(engine));
         self.trampoline = trampoline;
         let mut parser = DocumentParser::new(self.dom.engine());
@@ -2251,11 +2252,16 @@ fn fetch_now(shared: &SharedNetwork, next: &Cell<u32>, url: &str) -> Result<Vec<
 }
 
 /// Makes the engine of a document: the DOM tree and the bindings.
-fn new_engine(core: &Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> (Box<Engine>, Handle) {
+fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> (Box<Engine>, Handle) {
     let mut engine = Box::new(Engine::new());
     if let Some(setup) = setup {
         setup(&mut engine);
     }
+    // `Math.random` is a fast generator. Its seed comes from the entropy of the host, so that two documents
+    // and two runs do not get the same numbers.
+    let mut seed = [0u8; 16];
+    core.hosts.entropy.fill(&mut seed);
+    engine.set_random_seed(seed);
     let (network, next) = (core.hosts.network.clone(), core.next_request.clone());
     // The module map of the document: the page asks for the file of a URL one time.
     let files: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());

@@ -481,7 +481,7 @@ The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; 
 ```rust
 pub struct Viewport { pub width: f32, pub height: f32, pub device_pixel_ratio: f32 }   // CSS pixels
 
-pub struct Hosts { pub text: Box<dyn TextHost>, pub network: Box<dyn Network>, pub clock: Box<dyn Clock> }
+pub struct Hosts { pub text: Box<dyn TextHost>, pub network: Box<dyn Network>, pub clock: Box<dyn Clock>, pub entropy: Box<dyn Entropy> }
 
 impl Page {
     pub fn new(hosts: Hosts, viewport: Viewport) -> Page;
@@ -851,7 +851,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `MessageChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `name`, `status`, `performance.now`, `mark`, `measure`, `timing`, `crypto.getRandomValues`, `crypto.randomUUID`, `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, `crypto.subtle`, `PerformanceObserver`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `name`, `status`, `performance.now`, `mark`, `measure`, `timing`, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `PerformanceObserver`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `CanvasRenderingContext2D`, `OffscreenCanvas`, `requestFullscreen` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` (false: no command is supported) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
@@ -862,8 +862,12 @@ Notes on the table:
   uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
 - `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
 - `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
-- `crypto` takes its bytes from `RandomState` of the Rust standard library (keys of the operating system, SipHash
-  of a counter). The host has no entropy interface yet.
+- `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same
+  interface gives the seed of `Math.random`, the boundary of a multipart body, and the names of `blob:` URLs.
+- `crypto.subtle` has only `digest`. The hash functions are in `js/digest.rs`. The promise resolves in a
+  microtask: the page computes the digest at the call. `btoa` and `atob` are native functions.
+  Measured in a release build for 100 kB (`tests/dom_hash.rs`): MD5 in the script of a page 25 ms, SHA-256 in
+  the script of a page 91 ms, `btoa` and then `atob` 3 ms.
 - `NodeIterator` does not move its reference node when a script removes that node.
 - An error that no code of the page handles, and a promise that is rejected without a handler, give
   `PageEvent::ScriptError` and a line in the console log. Both have the URL, the line, and the column

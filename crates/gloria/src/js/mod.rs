@@ -6,6 +6,7 @@
 //! one time for each document, before the first script of the document.
 
 pub(crate) mod collections;
+pub mod digest;
 pub(crate) mod events;
 pub(crate) mod globals;
 pub(crate) mod net;

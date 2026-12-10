@@ -12,6 +12,7 @@ use gloria::navigate::PageEvent;
 use gloria::net::cookie::CookieJar;
 use gloria::page::{Dialogs, Hosts, InputEvent, Key, Modifiers, Page, PointerButton, Viewport};
 use gloria::paint::{DisplayItem, DisplayList};
+use gloria_ref::OsEntropy;
 
 const LOGIN: &str = r#"<!DOCTYPE html>
 <title>Sign in</title>
@@ -165,7 +166,8 @@ fn main() {
     network.respond("POST", "http://portal.test/login", ScriptedResponse::redirect(303, "/welcome").header("Set-Cookie", "session=abc; Path=/; Max-Age=3600"));
     network.respond("GET", "http://portal.test/welcome", ScriptedResponse::html(WELCOME));
     let clock = ManualClock::new();
-    let hosts = Hosts::new(Box::new(FixedText::new()), Box::new(network.clone()), Box::new(clock.clone()));
+    let entropy = OsEntropy::new().expect("the system gives random bytes");
+    let hosts = Hosts::new(Box::new(FixedText::new()), Box::new(network.clone()), Box::new(clock.clone()), Box::new(entropy));
     let mut page = Page::new(hosts, Viewport { width: 320.0, height: 240.0, device_pixel_ratio: 1.0 });
     // The locale data and the time zone data of the engine. Without them `Intl` has only the root locale.
     page.set_engine_setup(gloria_ref::engine_setup());

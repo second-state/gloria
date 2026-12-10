@@ -4,6 +4,7 @@
 
 #![cfg(feature = "all-locales")]
 
+use gloria::host::TestEntropy;
 use gloria::page::{Hosts, Page, Viewport};
 use gloria_ref::{engine_setup, log_lines, run_script, settle, CosmicText, FileNetwork, ManualClock, SharedText};
 
@@ -12,7 +13,7 @@ fn a_script_builds_the_page_and_reacts_to_the_user() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pages/script.html");
     let clock = ManualClock::new();
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()) };
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
     let mut page = Page::new(hosts, Viewport { width: 600.0, height: 560.0, device_pixel_ratio: 1.0 });
     page.set_engine_setup(engine_setup());
     page.navigate(&format!("file://{path}"));

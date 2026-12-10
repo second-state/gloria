@@ -152,7 +152,6 @@ pub(crate) struct NavState {
     pub(crate) target: Option<NodeId>,
     /// The page sends `LoadFinished` when no request is open.
     finish: bool,
-    seed: u64,
 }
 
 impl NavState {
@@ -169,22 +168,9 @@ impl NavState {
             scroll_to_target: false,
             target: None,
             finish: false,
-            seed: 0,
         }
     }
 
-    /// A number for the boundary of a multipart body. It is not a secret.
-    pub fn random(&mut self) -> u32 {
-        if self.seed == 0 {
-            let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-            self.seed = time | 1;
-        }
-        // xorshift64.
-        self.seed ^= self.seed << 13;
-        self.seed ^= self.seed >> 7;
-        self.seed ^= self.seed << 17;
-        (self.seed >> 16) as u32
-    }
 }
 
 /// Resolves a URL reference against a base URL with the URL Standard. A base that is not a URL (a path of a

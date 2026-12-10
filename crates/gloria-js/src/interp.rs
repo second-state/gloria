@@ -236,6 +236,8 @@ pub struct Vm {
     pub fatal: Option<EngineError>,
     /// Where the last value that no handler of a run caught left the script (see `stack.rs`).
     pub(crate) throw_site: Option<crate::stack::ThrowSite>,
+    /// The state of the generator of `Math.random`. It is never all zero.
+    pub random_state: [u64; 2],
     pub output: Vec<String>,
     /// The global declaration table: top-level `let`, `const`, and classes. The value and "is it const".
     pub global_lex: HashMap<Atom, (Value, bool)>,
@@ -338,6 +340,7 @@ impl Vm {
             step_limit: 0,
             fatal: None,
             throw_site: None,
+            random_state: [0x9E37_79B9_7F4A_7C15, 0x2545_F491_4F6C_DD1D],
             output: Vec::new(),
             global_lex: HashMap::new(),
             templates: HashMap::new(),

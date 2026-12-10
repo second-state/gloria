@@ -7,7 +7,7 @@
 use gloria::dom::DomTree;
 use gloria::dom::NodeId;
 use gloria::geom::Rect;
-use gloria::host::{FixedText, ManualClock, ScriptedNetwork};
+use gloria::host::{FixedText, ManualClock, ScriptedNetwork, TestEntropy};
 use gloria::input::parse_key;
 use gloria::page::{Hosts, InputEvent, Page, PointerButton, Pump, Viewport};
 use gloria::paint::DisplayItem;
@@ -36,7 +36,7 @@ pub fn harness(html: &str) -> Harness {
 pub fn empty() -> Harness {
     let net = ScriptedNetwork::new();
     let clock = ManualClock::new();
-    let hosts = Hosts { text: Box::new(FixedText::new()), network: Box::new(net.clone()), clock: Box::new(clock.clone()) };
+    let hosts = Hosts { text: Box::new(FixedText::new()), network: Box::new(net.clone()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
     let page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
     Harness { page, net, clock }
 }

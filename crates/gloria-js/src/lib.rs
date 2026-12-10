@@ -131,6 +131,15 @@ impl Engine {
         self.vm.call(f, this, args).map_err(|v| self.vm.engine_error(v))
     }
 
+    /// Set the seed of `Math.random`. Without this call, each engine gives the same numbers. A host gives 16
+    /// bytes from the random number generator of its system. `Math.random` is a fast generator (xorshift128+).
+    /// It is not for security use, with any seed.
+    pub fn set_random_seed(&mut self, seed: [u8; 16]) {
+        let word = |i: usize| u64::from_le_bytes(seed[i..i + 8].try_into().expect("8 bytes"));
+        // The state must not be all zero. The constants keep the generator correct for a seed of zeros.
+        self.vm.random_state = [word(0) ^ 0x9E37_79B9_7F4A_7C15, word(8) | 1];
+    }
+
     /// Set the step limit. 0 means no limit. Each `eval_*` call restarts the count.
     pub fn set_step_limit(&mut self, steps: u64) {
         self.vm.step_limit = steps;

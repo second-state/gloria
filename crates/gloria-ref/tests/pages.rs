@@ -1,7 +1,7 @@
 //! The pages in `pages/` go through the full pipeline: parse, style, layout, display list, picture.
 //! The fonts are the fonts of the machine, so the tests read only pixels that do not depend on text.
 
-use gloria::host::StdClock;
+use gloria::host::{StdClock, TestEntropy};
 use gloria::page::{Hosts, Page, Viewport};
 use gloria_ref::{load_page, render_page, CosmicText, FileNetwork, SharedText};
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ fn render(name: &str) -> (Page, tiny_skia::Pixmap) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join(name);
     let html = std::fs::read_to_string(&path).expect("the page");
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()));
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
     let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
     load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
     let pixmap = render_page(&page, &text);
@@ -61,7 +61,7 @@ fn a_script_signs_in_on_the_login_page() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("login.html");
     let text = SharedText::new(CosmicText::new());
     let clock = ManualClock::new();
-    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()) };
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
     let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
     page.navigate(&format!("file://{}", path.to_str().expect("a path in UTF-8")));
     settle(&mut page);

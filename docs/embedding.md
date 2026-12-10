@@ -48,7 +48,8 @@ A `Page` is one browsing context: one document at a time, a session history, a c
     network.respond("POST", "http://portal.test/login", ScriptedResponse::redirect(303, "/welcome").header("Set-Cookie", "session=abc; Path=/; Max-Age=3600"));
     network.respond("GET", "http://portal.test/welcome", ScriptedResponse::html(WELCOME));
     let clock = ManualClock::new();
-    let hosts = Hosts::new(Box::new(FixedText::new()), Box::new(network.clone()), Box::new(clock.clone()));
+    let entropy = OsEntropy::new().expect("the system gives random bytes");
+    let hosts = Hosts::new(Box::new(FixedText::new()), Box::new(network.clone()), Box::new(clock.clone()), Box::new(entropy));
     let mut page = Page::new(hosts, Viewport { width: 320.0, height: 240.0, device_pixel_ratio: 1.0 });
     // The locale data and the time zone data of the engine. Without them `Intl` has only the root locale.
     page.set_engine_setup(gloria_ref::engine_setup());
@@ -59,7 +60,7 @@ A `Page` is one browsing context: one document at a time, a session history, a c
 
 ```rust
 pub struct Viewport { pub width: f32, pub height: f32, pub device_pixel_ratio: f32 }   // CSS pixels
-pub struct Hosts { pub text: Box<dyn TextHost>, pub network: Box<dyn Network>, pub clock: Box<dyn Clock> }
+pub struct Hosts { pub text: Box<dyn TextHost>, pub network: Box<dyn Network>, pub clock: Box<dyn Clock>, pub entropy: Box<dyn Entropy> }
 
 impl Page {
     pub fn new(hosts: Hosts, viewport: Viewport) -> Page;
@@ -447,6 +448,27 @@ shows the dialog and runs its own event loop inside the function until the user 
 the page from inside the function. Without dialogs, `alert` does nothing, `confirm` gives `false`, and `prompt`
 gives `null`.
 
+### 3.8 Entropy
+
+```rust
+pub trait Entropy {
+    fn fill(&mut self, bytes: &mut [u8]);
+}
+```
+
+- The page takes the bytes of `crypto.getRandomValues` and `crypto.randomUUID`, the seed of `Math.random`, the
+  boundary of a multipart body, and the names of `blob:` URLs from this interface.
+- **A host must give real entropy.** Pages make session tokens, nonces, and keys from these bytes. Use the random
+  number generator of the operating system or of the hardware. A counter, the time, or a generator with a seed
+  that the program has is not sufficient: a server or another page can then predict the values.
+- `Hosts` has no default for it. `gloria` cannot get entropy without the operating system, and a weak default
+  would be a security defect that nobody sees.
+- `fill` does not fail. A host that cannot give entropy must not make a page.
+- `Math.random` stays a fast generator (xorshift128+). The page gives it 16 bytes of entropy for each document.
+  It is not for security use.
+- `gloria_ref::OsEntropy::new()` reads `/dev/urandom`. It uses only the standard library, so it gives an error
+  on a system that is not Unix. `gloria::host::TestEntropy` gives the same bytes in each run: it is only for tests.
+
 ## 4. Input
 
 ```rust
@@ -818,6 +840,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `Network`, `Request`, `NetworkEvent` | Expected to stay. `ResourceKind` can get variants. A body that streams can come. |
 | Redirects and cookies in the page | Expected to stay. |
 | `Clock` | Expected to stay. |
+| `Entropy` | Expected to stay. |
 | `Clipboard`, `Dialogs` | Expected to stay. `Dialogs` can get an asynchronous form. |
 | `set_engine_setup`, `gloria_js::LocaleData`, `TimeZoneData`, `Clock` | Expected to change: the data traits follow the engine. |
 | `DisplayItem`, `DisplayList` | The variants stay. New variants will come (filters, glyph runs). `#[non_exhaustive]`. |

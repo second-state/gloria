@@ -74,7 +74,7 @@ fn main() -> ExitCode {
     // The clock moves only with the `wait` step, so that two runs give the same pictures.
     let clock = ManualClock::new();
     let text = SharedText::new(if fonts.is_empty() { CosmicText::new() } else { CosmicText::from_files(&fonts) });
-    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(clock.clone()));
+    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(clock.clone()), Box::new(gloria_ref::OsEntropy::new().expect("the system gives random bytes")));
     let mut page = Page::new(hosts, Viewport { width, height, device_pixel_ratio: scale });
     page.set_engine_setup(gloria_ref::engine_setup());
     page.navigate(&url);

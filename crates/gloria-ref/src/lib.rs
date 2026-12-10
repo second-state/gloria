@@ -4,6 +4,7 @@
 //! `CosmicText` is the Text interface, `render` draws a display list, and `FileNetwork` is the Network interface
 //! for local files.
 
+mod entropy;
 mod net;
 mod raster;
 mod script;
@@ -18,6 +19,8 @@ use gloria::page::Page;
 
 /// The network and the clock for tests are in `gloria`, so that the tests of `gloria` can use them.
 pub use gloria::host::{ManualClock, ScriptedNetwork, ScriptedResponse};
+pub use entropy::OsEntropy;
+pub use gloria::host::TestEntropy;
 pub use net::FileNetwork;
 pub use script::{run_script, settle};
 pub use raster::render;

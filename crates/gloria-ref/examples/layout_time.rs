@@ -4,7 +4,7 @@
 //!
 //! Each round changes the width of the viewport by one pixel. Thus the page computes all stages again.
 
-use gloria::host::StdClock;
+use gloria::host::{StdClock, TestEntropy};
 use gloria::page::{Hosts, Page, Viewport};
 use gloria_ref::{load_page, CosmicText, FileNetwork, SharedText};
 use std::time::Instant;
@@ -15,7 +15,7 @@ fn main() {
     for path in std::env::args().skip(1) {
         let html = std::fs::read_to_string(&path).expect("the page");
         let text = SharedText::new(CosmicText::new());
-        let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()));
+        let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
         let mut page = Page::new(hosts, Viewport { width: 480.0, height: 800.0, device_pixel_ratio: 1.0 });
         let start = Instant::now();
         load_page(&mut page, &html, &path);

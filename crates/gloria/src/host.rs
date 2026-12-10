@@ -131,6 +131,47 @@ pub trait Clock {
     }
 }
 
+/// The Entropy interface: the source of the bytes that a script cannot predict.
+///
+/// `crypto.getRandomValues`, `crypto.randomUUID`, the seed of `Math.random`, the boundary of a multipart body,
+/// and the names of `blob:` URLs use it. Pages make session tokens and nonces from these bytes. Thus the host
+/// must give bytes from the random number generator of the operating system or of the hardware. A counter,
+/// the time, or a generator with a seed of the program is not sufficient.
+pub trait Entropy {
+    /// Fills `bytes` with random bytes. The function does not fail: a host that cannot give entropy must not
+    /// start a page.
+    fn fill(&mut self, bytes: &mut [u8]);
+}
+
+/// A source of bytes for tests. The bytes are the same in each run, so a test gives the same result each time.
+/// It is not random: do not use it in a product.
+#[derive(Clone)]
+pub struct TestEntropy(u64);
+
+impl TestEntropy {
+    pub fn new() -> TestEntropy {
+        TestEntropy(0x9E37_79B9_7F4A_7C15)
+    }
+}
+
+impl Default for TestEntropy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Entropy for TestEntropy {
+    fn fill(&mut self, bytes: &mut [u8]) {
+        for b in bytes {
+            // xorshift64.
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            *b = (self.0 >> 32) as u8;
+        }
+    }
+}
+
 /// The clipboard of the host. The page calls it for cut, copy, and paste in a text control.
 /// A page without a clipboard keeps the text in itself.
 pub trait Clipboard {

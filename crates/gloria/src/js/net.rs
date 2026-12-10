@@ -64,17 +64,12 @@ impl Core {
         self.blobs.clear();
     }
 
-    /// A number that is not a secret: for the boundary of a multipart body and for the name of a `blob:` URL.
+    /// A number from the entropy of the host: for the boundary of a multipart body and for the name of a
+    /// `blob:` URL. A page must not be able to predict the name of a `blob:` URL of another document.
     pub(crate) fn random(&mut self) -> u32 {
-        if self.seed == 0 {
-            let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-            self.seed = time | 1;
-        }
-        // xorshift64.
-        self.seed ^= self.seed << 13;
-        self.seed ^= self.seed >> 7;
-        self.seed ^= self.seed << 17;
-        (self.seed >> 16) as u32
+        let mut bytes = [0u8; 4];
+        self.hosts.entropy.fill(&mut bytes);
+        u32::from_le_bytes(bytes)
     }
 }
 

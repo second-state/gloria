@@ -5,7 +5,7 @@
 //! With `GLORIA_PNG_DIR=<directory>` each step writes a PNG file, so that a person can look at the pages.
 
 use gloria::dom::DomTree;
-use gloria::host::{Request, ScriptedNetwork, ScriptedResponse};
+use gloria::host::{Request, ScriptedNetwork, ScriptedResponse, TestEntropy};
 use gloria::navigate::PageEvent;
 use gloria::page::{Hosts, InputEvent, Page, PointerButton, Viewport};
 use gloria::paint::DisplayItem;
@@ -24,7 +24,7 @@ fn host() -> Host {
     let net = ScriptedNetwork::new();
     let clock = ManualClock::new();
     let text = SharedText::new(CosmicText::new());
-    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(net.clone()), clock: Box::new(clock.clone()) };
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(net.clone()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
     let mut page = Page::new(hosts, Viewport { width: 420.0, height: 560.0, device_pixel_ratio: 1.0 });
     page.set_engine_setup(engine_setup());
     Host { page, net, clock, text }

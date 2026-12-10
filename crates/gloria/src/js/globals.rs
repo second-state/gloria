@@ -1,8 +1,6 @@
 //! The native functions of `globals.js`: the report of a script error, `CSS.supports`, random bytes for `crypto`,
 //! and the switch of the observers of the layout.
 
-use std::hash::{BuildHasher, Hasher};
-
 use super::{arg, core, string, R};
 use crate::page::LogLevel;
 use crate::dom::DomTree;
@@ -78,23 +76,50 @@ fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::bool(ok))
 }
 
-/// `$.randomBytes(count)`: an ArrayBuffer with bytes that a script cannot predict.
-///
-/// The source is `RandomState` of the standard library: the operating system gives its keys, and each number is
-/// SipHash of a counter with those keys. The engine has no other source of entropy without a new dependency.
+/// `$.randomBytes(count)`: an ArrayBuffer with bytes from the entropy of the host (`host::Entropy`).
 fn random_bytes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let count = (vm.to_number(arg(args, 0))? as usize).min(65536);
-    let state = std::collections::hash_map::RandomState::new();
-    let mut bytes = Vec::with_capacity(count + 8);
-    let mut counter = 0u64;
-    while bytes.len() < count {
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(counter);
-        bytes.extend_from_slice(&hasher.finish().to_le_bytes());
-        counter += 1;
+    let mut bytes = vec![0u8; count];
+    match core(vm) {
+        Some(c) => c.hosts.entropy.fill(&mut bytes),
+        None => return vm.type_err("The page has no entropy now"),
     }
-    bytes.truncate(count);
     vm.new_array_buffer(&bytes).map(Value::obj)
+}
+
+/// `$.btoa(text)`: the base64 text of a string that has one byte for each character, or `null` for a string
+/// with a character above U+00FF.
+fn btoa(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let mut bytes = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        match u8::try_from(c as u32) {
+            Ok(b) => bytes.push(b),
+            Err(_) => return Ok(Value::NULL),
+        }
+    }
+    Ok(vm.heap.str_from(&crate::net::http::base64_encode(&bytes)))
+}
+
+/// `$.atob(text)`: the string with one character for each byte of the base64 text (forgiving-base64 decode of
+/// the Infra Standard), or `null` for text that is not base64.
+fn atob(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    match crate::net::http::forgiving_base64_decode(&text) {
+        Some(bytes) => {
+            let out: String = bytes.iter().map(|&b| b as char).collect();
+            Ok(vm.heap.str_from(&out))
+        }
+        None => Ok(Value::NULL),
+    }
+}
+
+/// `$.digest(algorithm, bytes)`: the digest of an ArrayBuffer, or `null` for an algorithm that is not known.
+fn digest(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let name = string(vm, arg(args, 0))?;
+    let Some(algorithm) = super::digest::Algorithm::from_name(&name) else { return Ok(Value::NULL) };
+    let bytes = vm.array_buffer_bytes(arg(args, 1)).unwrap_or_default();
+    vm.new_array_buffer(&super::digest::digest(algorithm, &bytes)).map(Value::obj)
 }
 
 /// `$.observing(on)`: true while a `ResizeObserver` or an `IntersectionObserver` has a target. The page then calls
@@ -124,7 +149,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("randomBytes", 1, random_bytes), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

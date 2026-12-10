@@ -34,7 +34,7 @@ const FUNCTIONS: &str = "
     alert confirm prompt atob btoa structuredClone getComputedStyle matchMedia reportError
     scrollTo scrollBy scroll open close focus blur stop postMessage
     addEventListener removeEventListener dispatchEvent
-    CSS.supports CSS.escape crypto.getRandomValues crypto.randomUUID
+    CSS.supports CSS.escape crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     console.log console.error console.warn console.info console.debug console.table console.group console.groupEnd console.time console.timeEnd console.assert console.trace
     navigator.sendBeacon navigator.javaEnabled
@@ -58,7 +58,7 @@ const FUNCTIONS: &str = "
 /// Expressions that must have the type `object` and not be null.
 const OBJECTS: &str = "
     window self globalThis top parent frames document navigator screen location history performance console
-    localStorage sessionStorage crypto CSS
+    localStorage sessionStorage crypto crypto.subtle CSS
     document.documentElement document.head document.body document.defaultView
     document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
@@ -94,7 +94,9 @@ const ABSENT: &str = "
     TouchEvent CompositionEvent ontouchstart document.ontouchstart
     Range Selection getSelection document.getSelection document.createRange
     DOMParser XMLSerializer document.implementation document.styleSheets
-    customElements Audio visualViewport screen.orientation crypto.subtle
+    customElements Audio visualViewport screen.orientation
+    crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
+    crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey
     document.createElement('video').canPlayType document.all
 ";
 
@@ -298,4 +300,31 @@ fn an_assignment_to_a_property_of_style_changes_the_element() {
          return [a.getAttribute('style'), b.getAttribute('style'), b.getAttribute('data-y'), read(a), read(b), a.getBoundingClientRect().width, Object.keys(b.dataset)];",
     );
     assert_eq!(out, r#"["height: 50px; width: 77px; color: red; margin-top: 3px;","width: 77px; color: red;","2",["77px","red","2"],["77px","red","2"],77,["x","y"]]"#);
+}
+
+#[test]
+fn crypto_subtle_digest_gives_the_standard_digests() {
+    let mut h = harness("<!doctype html><body></body>");
+    h.page
+        .eval(
+            "globalThis.out = [];
+             const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+             const abc = new TextEncoder().encode('abc');
+             (async () => {
+               out.push(hex(await crypto.subtle.digest('SHA-1', abc)));
+               out.push(hex(await crypto.subtle.digest({ name: 'sha-256' }, abc.buffer)));
+               out.push(hex(await crypto.subtle.digest('SHA-384', new DataView(abc.buffer))).slice(0, 16));
+               out.push(hex(await crypto.subtle.digest('SHA-512', new Uint8Array([0, 97, 98, 99]).subarray(1))).slice(0, 16));
+               try { await crypto.subtle.digest('MD5', abc); } catch (e) { out.push(e.name); }
+               try { await crypto.subtle.digest('SHA-256', 'abc'); } catch (e) { out.push(e.name); }
+               out.push(crypto.subtle.digest('SHA-256', abc) instanceof Promise);
+             })();",
+        )
+        .unwrap();
+    h.settle();
+    assert_eq!(
+        h.page.eval("out.join(' ')").unwrap(),
+        "a9993e364706816aba3e25717850c26c9cd0d89d ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad \
+         cb00753f45a35e8b ddaf35a193617aba NotSupportedError TypeError true"
+    );
 }

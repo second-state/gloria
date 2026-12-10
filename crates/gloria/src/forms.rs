@@ -450,7 +450,7 @@ impl Page {
 
         let request = match Url::parse(&action, None) {
             Ok(url) => {
-                let boundary = generate_boundary(&mut || self.nav.random());
+                let boundary = generate_boundary(&mut || self.c.random());
                 let submission = build_submission(&url, method, enctype, &entries, &boundary);
                 let mut request = NavRequest::get(&submission.url.href());
                 if let Some(body) = submission.body {

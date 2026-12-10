@@ -4,12 +4,12 @@
 //! do not depend on the fonts of the machine. `GLORIA_BLESS=1 cargo test -p gloria --test layout` writes the dumps.
 
 use gloria::dom::DomTree;
-use gloria::host::{FixedText, NoNetwork, StdClock};
+use gloria::host::{FixedText, NoNetwork, StdClock, TestEntropy};
 use gloria::page::{Hosts, InputEvent, Page, PointerButton, Viewport};
 use std::path::PathBuf;
 
 fn page(html: &str) -> Page {
-    let hosts = Hosts::new(Box::new(FixedText::new()), Box::new(NoNetwork::new()), Box::new(StdClock::new()));
+    let hosts = Hosts::new(Box::new(FixedText::new()), Box::new(NoNetwork::new()), Box::new(StdClock::new()), Box::new(TestEntropy::new()));
     let mut page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
     page.load_html(html, "about:blank");
     page.pump();

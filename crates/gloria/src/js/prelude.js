@@ -1221,31 +1221,14 @@
 
   // ---- Window ----
 
-  const b64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   expose('btoa', (data) => {
-    const s = String(data);
-    let out = '';
-    for (let i = 0; i < s.length; i += 3) {
-      const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2);
-      if (a > 255 || b > 255 || c > 255) fail('InvalidCharacterError', 'The string has a character outside of Latin-1');
-      const n = (a << 16) | ((b || 0) << 8) | (c || 0);
-      out += b64[n >> 18] + b64[(n >> 12) & 63] + (i + 1 < s.length ? b64[(n >> 6) & 63] : '=') + (i + 2 < s.length ? b64[n & 63] : '=');
-    }
+    const out = $.btoa(String(data));
+    if (out === null) fail('InvalidCharacterError', 'The string has a character outside of Latin-1');
     return out;
   });
   expose('atob', (data) => {
-    let s = String(data).replace(/[\t\n\f\r ]/g, '');
-    if (s.length % 4 === 0) s = s.replace(/==?$/, '');
-    if (s.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(s)) fail('InvalidCharacterError', 'The string is not valid base64');
-    let out = '', bits = 0, buffer = 0;
-    for (const ch of s) {
-      buffer = (buffer << 6) | b64.indexOf(ch);
-      bits += 6;
-      if (bits >= 8) {
-        bits -= 8;
-        out += String.fromCharCode((buffer >> bits) & 255);
-      }
-    }
+    const out = $.atob(String(data));
+    if (out === null) fail('InvalidCharacterError', 'The string is not valid base64');
     return out;
   });
 
