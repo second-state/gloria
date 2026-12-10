@@ -435,7 +435,7 @@ pub fn install(vm: &mut Vm, temporal: ObjId) {
         ("total", 1, total),
         ("toString", 0, to_string),
         ("toJSON", 0, to_json),
-        ("toLocaleString", 0, to_json),
+        ("toLocaleString", 0, crate::builtins::intl::durationformat::temporal_duration_to_locale_string),
         ("valueOf", 0, value_of),
     ] {
         vm.method(proto, name, len, f);

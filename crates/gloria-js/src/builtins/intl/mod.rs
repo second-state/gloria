@@ -15,7 +15,7 @@ pub mod data;
 mod datetimeformat;
 pub(crate) mod decimal;
 mod displaynames;
-mod durationformat;
+pub(crate) mod durationformat;
 mod listformat;
 mod locale;
 pub(crate) mod numberformat;
