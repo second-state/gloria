@@ -10,7 +10,10 @@ use crate::metadata::{Metadata, Negative};
 /// The engine interface that the test runner uses. Unit tests implement it with a fake host.
 pub trait Host {
     fn eval_script(&mut self, source: &str) -> Result<String, EngineError>;
-    fn eval_module(&mut self, source: &str) -> Result<String, EngineError>;
+    /// `name` is the path of the module. The module loader resolves the imports against it.
+    fn eval_module(&mut self, source: &str, name: &str) -> Result<String, EngineError>;
+    /// Set the path of the scripts that follow. The module loader resolves `import()` in a script against it.
+    fn set_script_name(&mut self, name: &str);
     fn run_jobs(&mut self) -> Result<(), EngineError>;
     fn take_output(&mut self) -> Vec<String>;
 }
@@ -19,8 +22,11 @@ impl Host for Engine {
     fn eval_script(&mut self, source: &str) -> Result<String, EngineError> {
         Engine::eval_script(self, source)
     }
-    fn eval_module(&mut self, source: &str) -> Result<String, EngineError> {
-        Engine::eval_module(self, source)
+    fn eval_module(&mut self, source: &str, name: &str) -> Result<String, EngineError> {
+        Engine::eval_module(self, source, name)
+    }
+    fn set_script_name(&mut self, name: &str) {
+        Engine::set_script_name(self, name)
     }
     fn run_jobs(&mut self) -> Result<(), EngineError> {
         Engine::run_jobs(self)
@@ -122,6 +128,7 @@ fn run_mode<H: Host>(
     harness: &HashMap<String, String>,
     meta: &Metadata,
     source: &str,
+    name: &str,
     strict: bool,
 ) -> Result<(), Fail> {
     let mut host = new_host();
@@ -157,7 +164,8 @@ fn run_mode<H: Host>(
     } else {
         source
     };
-    let result = if meta.has_flag("module") { host.eval_module(text) } else { host.eval_script(text) };
+    host.set_script_name(name);
+    let result = if meta.has_flag("module") { host.eval_module(text, name) } else { host.eval_script(text) };
 
     if let Some(negative) = &meta.negative {
         return judge_negative(negative, result);
@@ -191,11 +199,13 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 ///
 /// `new_host` gives a new host each time: each mode uses a new engine.
 /// `harness` holds the files of the harness directory. The key is the file name.
+/// `name` is the path of the test file. The module loader of the host resolves imports against it.
 pub fn run_test<H: Host>(
     new_host: &impl Fn() -> H,
     harness: &HashMap<String, String>,
     meta: &Metadata,
     source: &str,
+    name: &str,
 ) -> Result<(), Fail> {
     let only_sloppy = meta.has_flag("noStrict") || meta.has_flag("raw") || meta.has_flag("module");
     let modes: &[bool] = if only_sloppy {
@@ -206,7 +216,7 @@ pub fn run_test<H: Host>(
         &[false, true]
     };
     for &strict in modes {
-        let result = catch_unwind(AssertUnwindSafe(|| run_mode(new_host, harness, meta, source, strict)))
+        let result = catch_unwind(AssertUnwindSafe(|| run_mode(new_host, harness, meta, source, name, strict)))
             .unwrap_or_else(|payload| Err(Fail::new(Kind::Panic, panic_message(payload.as_ref()))));
         if let Err(mut fail) = result {
             if modes.len() == 2 {
@@ -255,9 +265,10 @@ mod tests {
         fn eval_script(&mut self, source: &str) -> Result<String, EngineError> {
             self.eval(source)
         }
-        fn eval_module(&mut self, source: &str) -> Result<String, EngineError> {
+        fn eval_module(&mut self, source: &str, _name: &str) -> Result<String, EngineError> {
             self.eval(&format!("MODULE:{source}"))
         }
+        fn set_script_name(&mut self, _name: &str) {}
         fn run_jobs(&mut self) -> Result<(), EngineError> {
             self.output.append(&mut self.jobs_output);
             Ok(())
@@ -283,7 +294,7 @@ mod tests {
             output: Vec::new(),
             jobs_output: jobs.iter().map(|s| s.to_string()).collect(),
         };
-        let result = run_test(&new_host, &harness(), &parse(source), source);
+        let result = run_test(&new_host, &harness(), &parse(source), source, "test.js");
         let log = log.borrow().clone();
         (result, log)
     }

@@ -149,6 +149,14 @@ fn test262_commit(dir: &Path) -> String {
     }
 }
 
+/// The module loader of the test runner: resolve the specifier against the directory of the referrer and read the file.
+fn load_module(specifier: &str, referrer: &str) -> Result<(String, String), String> {
+    let dir = Path::new(referrer).parent().unwrap_or(Path::new(""));
+    let path = fs::canonicalize(dir.join(specifier)).map_err(|e| e.to_string())?;
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    Ok((path.to_string_lossy().into_owned(), String::from_utf8_lossy(&bytes).into_owned()))
+}
+
 /// The result of one finished test.
 enum Outcome {
     Done(Option<run::Fail>),
@@ -172,9 +180,12 @@ fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64) -> 
         let mut engine = Engine::new();
         engine.set_step_limit(step_limit);
         engine.install_test_host();
+        engine.set_module_loader(Box::new(load_module));
         engine
     };
-    Outcome::Done(run::run_test(&new_host, harness, &meta, &source).err())
+    // The module loader gives canonical paths. A test that imports itself must get the same name.
+    let name = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Outcome::Done(run::run_test(&new_host, harness, &meta, &source, &name.to_string_lossy()).err())
 }
 
 /// Run all tests on many threads. The results have the same order as `paths`.

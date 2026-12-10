@@ -345,3 +345,49 @@ pub enum ClassMemberKind {
     /// `static { ... }`. `key` is not used (it is `PropName::Num(0.0)`).
     StaticBlock(Rc<Function>),
 }
+
+/// A parsed module: the body and the import and export entries.
+///
+/// The parser changes each module item into an ordinary statement and records the entry here:
+/// - An `import` declaration becomes `Stmt::Empty`.
+/// - `export var x`, `export function f() {}` and the other declarations stay as the declaration.
+/// - `export default <expression>` becomes `const default = <expression>`. The name `default` is a
+///   reserved word. Thus no other binding can have this name.
+/// - `export default function () {}` and `export default class {}` get the name `default`.
+#[derive(Debug, Clone)]
+pub struct Module {
+    pub program: Program,
+    /// The modules that this module requests, in source order, without duplicates.
+    pub requests: Vec<ModuleRequest>,
+    pub imports: Vec<ImportEntry>,
+    pub exports: Vec<ExportEntry>,
+    /// The top level of the module contains `await` or `for await`.
+    pub has_tla: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleRequest {
+    pub specifier: Name,
+    /// The import attributes (`with { type: "json" }`), sorted by key.
+    pub attributes: Vec<(Name, Name)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportEntry {
+    /// The index in `Module::requests`.
+    pub request: u32,
+    /// The name that the other module exports. `None` for `import * as ns`.
+    pub name: Option<Name>,
+    pub local: Name,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExportEntry {
+    /// The module exports its own binding `local` with the name `export`.
+    Local { export: Name, local: Name },
+    /// The module exports again a name of another module. If `name` is `None`, the value is the
+    /// namespace object of the other module (`export * as ns from`).
+    Indirect { export: Name, request: u32, name: Option<Name> },
+    /// `export * from`.
+    Star { request: u32 },
+}

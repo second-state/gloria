@@ -63,3 +63,76 @@ fn async_functions_and_promises() {
     e.run_jobs().unwrap();
     assert_eq!(e.take_output(), ["sync", "r42"]);
 }
+
+/// An engine with a module loader that serves these files. The resolved name of a module is its specifier.
+fn module_engine(files: &[(&str, &str)]) -> Engine {
+    let files: Vec<(String, String)> = files.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect();
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.set_module_loader(Box::new(move |specifier, _referrer| match files.iter().find(|(n, _)| n == specifier) {
+        Some((n, s)) => Ok((n.clone(), s.clone())),
+        None => Err("no such file".into()),
+    }));
+    e
+}
+
+#[test]
+fn module_graph_with_a_cycle() {
+    let main = "import { read, bump, early, viaA } from 'b'; import * as ns from 'b'; \
+                export let count = 1; export function inc() { count++; } export function fromA() { return 'hoisted'; } \
+                bump(); bump(); \
+                print(read()); print(early); print(viaA); print(Object.keys(ns).join()); print(ns[Symbol.toStringTag]);";
+    let mut e = module_engine(&[
+        // `b` runs first. It can call `fromA` (a function declaration) but must not read `count` yet.
+        ("b", "import { count, inc, fromA } from 'main'; export function read() { return count; } export { inc as bump }; \
+               export let early; try { count; } catch (err) { early = err.name; } export const viaA = fromA();"),
+        // The engine asks the loader for `main` again when `b` imports it. The same name gives the same module.
+        ("main", main),
+    ]);
+    e.eval_module(main, "main").unwrap();
+    assert_eq!(e.take_output(), ["3", "ReferenceError", "hoisted", "bump,early,read,viaA", "Module"]);
+}
+
+#[test]
+fn module_link_errors() {
+    let mut e = module_engine(&[("a", "export var x;"), ("s1", "export var y = 1;"), ("s2", "export var y = 2;"), ("star", "export * from 's1'; export * from 's2';")]);
+    let r = e.eval_module("import { nothing } from 'a';", "m1");
+    assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "SyntaxError"), "{r:?}");
+    let r = e.eval_module("import { y } from 'star';", "m2");
+    assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "SyntaxError"), "{r:?}");
+    let r = e.eval_module("import 'missing';", "m3");
+    assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "TypeError"), "{r:?}");
+    let r = e.eval_module("export { a };", "m4");
+    assert!(matches!(r, Err(EngineError::Parse { .. })), "{r:?}");
+    let r = e.eval_module("import defer * as a from 'a';", "m5");
+    assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
+}
+
+#[test]
+fn top_level_await_and_evaluation_order() {
+    let mut e = module_engine(&[
+        ("slow", "print('slow 1'); await null; print('slow 2'); export const v = 1;"),
+        ("fast", "print('fast');"),
+        ("json", "{\"a\": [1, 2]}"),
+    ]);
+    e.eval_module("import { v } from 'slow'; import 'fast'; import data from 'json' with { type: 'json' }; print('main ' + v + data.a[1]); print(typeof import.meta);", "main").unwrap();
+    assert_eq!(e.take_output(), ["slow 1", "fast", "slow 2", "main 12", "object"]);
+    let r = e.eval_module("await null; throw new RangeError('late');", "throws");
+    assert!(matches!(&r, Err(EngineError::Thrown { name: Some(n), .. }) if n == "RangeError"), "{r:?}");
+}
+
+#[test]
+fn dynamic_import() {
+    let mut e = module_engine(&[("dep", "print('dep runs'); export default 42; export let n = 1; export function inc() { n++; }"), ("bad", "export {")]);
+    e.set_script_name("script");
+    e.eval_script(
+        "import('dep').then(ns => { ns.inc(); print(ns.default + ns.n); return import('dep'); }).then(ns => print(ns.n)); \
+         import('bad').catch(err => print(err.name)); import('missing').catch(err => print(err.name)); print('sync');",
+    )
+    .unwrap();
+    e.run_jobs().unwrap();
+    assert_eq!(e.take_output(), ["sync", "dep runs", "SyntaxError", "TypeError", "44", "2"]);
+    // In a module, with a top-level await.
+    e.eval_module("const ns = await import('dep'); print(ns.n);", "main").unwrap();
+    assert_eq!(e.take_output(), ["2"]);
+}

@@ -195,6 +195,11 @@ pub enum Instr {
     IterNext { dst: Reg, iter: Reg, done: u32 },
     /// Call `return` of the iterator. With `suppress`, ignore the error that it throws (an error is already in flight).
     IterClose { iter: Reg, suppress: bool },
+    /// `import(spec)`. `spec + 1` is the options argument when `has_options` is set.
+    /// `referrer` is the name of the script or module that contains the call.
+    ImportCall { dst: Reg, spec: Reg, has_options: bool, referrer: Atom },
+    /// `import.meta` of the module with the name `module`.
+    ImportMeta { dst: Reg, module: Atom },
     /// Template object: the two arrays `cooked` and `raw`. It is created only once for each site and stored in `templates[idx]` of the function.
     GetTemplate { dst: Reg, cooked: Reg, raw: Reg, idx: u32 },
 }

@@ -253,6 +253,8 @@ pub enum ObjectKind {
     WeakRef(Value),
     /// Known debt: the references are strong. The cleanup callback never runs.
     FinalizationRegistry(Box<FinRegData>),
+    /// A module namespace object: the export names in code unit order, and the box of each binding.
+    Namespace(Vec<(PropKey, CellId)>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -312,6 +314,8 @@ pub struct Heap {
     pub allocated: usize,
     pub gc_threshold: usize,
     pub gc_count: usize,
+    /// The name of the script or module that the compiler compiles now. `import()` and `import.meta` record it.
+    pub referrer: Atom,
 }
 
 impl Default for Heap {
@@ -322,7 +326,7 @@ impl Default for Heap {
 
 impl Heap {
     pub fn new() -> Heap {
-        Heap {
+        let mut heap = Heap {
             objects: Arena::new(),
             strings: Arena::new(),
             cells: Arena::new(),
@@ -335,7 +339,10 @@ impl Heap {
             allocated: 0,
             gc_threshold: 200_000,
             gc_count: 0,
-        }
+            referrer: Atom(0),
+        };
+        heap.referrer = heap.atom("");
+        heap
     }
 
     // ---- Strings and property names ----
@@ -817,6 +824,11 @@ impl Heap {
             ObjectKind::MapIter(i) | ObjectKind::SetIter(i) => t.work.push(i.target),
             ObjectKind::WeakRef(v) => t.work.push(*v),
             ObjectKind::FinalizationRegistry(r) => r.trace(t),
+            ObjectKind::Namespace(exports) => {
+                for (_, c) in exports {
+                    t.work.push(Value::cell(*c));
+                }
+            }
             ObjectKind::Ordinary
             | ObjectKind::Native { .. }
             | ObjectKind::Error

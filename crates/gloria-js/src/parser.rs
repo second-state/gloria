@@ -7,11 +7,12 @@
 
 mod expr;
 mod func;
+mod module;
 mod stmt;
 
 use stmt::Ctx;
 
-use crate::ast::{Name, Pattern, Program};
+use crate::ast::{Module, Name, Pattern, Program};
 use crate::lexer::{Kw, Lexer, Tk, Token};
 use std::collections::{HashMap, HashSet};
 
@@ -91,8 +92,42 @@ fn parse_on_big_stack(source: &str, force_strict: bool) -> Result<Program, Parse
 }
 
 /// Parse the source as a module.
-pub fn parse_module(_source: &str) -> Result<Program, ParseError> {
-    Err(ParseError::Unsupported("modules".into()))
+pub fn parse_module(source: &str) -> Result<Module, ParseError> {
+    if source.len() >= u32::MAX as usize {
+        return Err(ParseError::Unsupported("source is larger than 4 GB".into()));
+    }
+    match parse_module_with(source, SOFT_BUDGET) {
+        Err(ParseError::Unsupported(m)) if m == STACK_LOW => parse_module_on_big_stack(source),
+        r => r,
+    }
+}
+
+fn parse_module_with(source: &str, stack_budget: usize) -> Result<Module, ParseError> {
+    let mut p = Parser::new_with(source, stack_budget, true)?;
+    p.f.strict = true;
+    p.f.await_kw = true;
+    p.scopes.push(Scope::new(true));
+    p.parse_module_items()
+}
+
+/// Carry the result back from the parse thread. See `Carry`.
+struct CarryModule(Result<Module, ParseError>);
+
+// Safety: the same as for `Carry`.
+unsafe impl Send for CarryModule {}
+
+fn parse_module_on_big_stack(source: &str) -> Result<Module, ParseError> {
+    let low = || Err(ParseError::Unsupported(STACK_LOW.into()));
+    std::thread::scope(|s| {
+        let run = move || CarryModule(parse_module_with(source, BIG_STACK - (1 << 20)));
+        match std::thread::Builder::new().stack_size(BIG_STACK).spawn_scoped(s, run) {
+            Ok(h) => match h.join() {
+                Ok(c) => c.0,
+                Err(_) => low(),
+            },
+            Err(_) => low(),
+        }
+    })
 }
 
 /// The nesting limit. Above it, the parser reports a syntax error.
@@ -221,6 +256,8 @@ struct Parser<'a> {
     chain: u32,
     /// The position of the first legacy octal escape in the directive prologue.
     octal_pos: Option<u32>,
+    /// The parser reads a module. This holds the import and export entries.
+    module: Option<Box<module::ModuleState>>,
 }
 
 #[inline(never)]
@@ -231,7 +268,12 @@ fn stack_pos() -> usize {
 
 impl<'a> Parser<'a> {
     fn new(src: &'a str, stack_budget: usize) -> R<Parser<'a>> {
-        let mut lx = Lexer::new(src, true);
+        Parser::new_with(src, stack_budget, false)
+    }
+
+    /// A module does not permit HTML comments.
+    fn new_with(src: &'a str, stack_budget: usize, is_module: bool) -> R<Parser<'a>> {
+        let mut lx = Lexer::new(src, !is_module);
         let tok = lx.next_token()?;
         Ok(Parser {
             lx,
@@ -251,6 +293,7 @@ impl<'a> Parser<'a> {
             track: Track::default(),
             chain: 0,
             octal_pos: None,
+            module: is_module.then(Default::default),
         })
     }
 
@@ -414,7 +457,7 @@ impl<'a> Parser<'a> {
                 "`yield` is not permitted as an identifier in a generator",
             );
         }
-        if kw == Kw::Await && (self.f.await_kw || self.f.await_reserved) {
+        if kw == Kw::Await && (self.f.await_kw || self.f.await_reserved || self.module.is_some()) {
             return self.err(pos, "`await` is not permitted as an identifier here");
         }
         if binding && self.f.strict && (kw == Kw::Eval || kw == Kw::Arguments) {

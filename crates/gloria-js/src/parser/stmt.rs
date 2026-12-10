@@ -346,7 +346,7 @@ impl<'a> Parser<'a> {
     }
 
     /// If this token follows `let`, then `let` starts a declaration.
-    fn let_starts_decl(&self, pk: &Token) -> bool {
+    pub(super) fn let_starts_decl(&self, pk: &Token) -> bool {
         pk.kind == Tk::LBracket
             || pk.kind == Tk::LBrace
             || (pk.kind == Tk::Ident && !pk.kw.is_reserved())
@@ -433,7 +433,10 @@ impl<'a> Parser<'a> {
         }
         let f = self.parse_function(start, is_async, true)?;
         if let Some(name) = &f.name {
-            if self.at_fn_top() {
+            if self.at_module_top() {
+                // A function declaration at the top level of a module is a lexical declaration.
+                self.declare_lex(name, start, Bind::Lexical)?;
+            } else if self.at_fn_top() {
                 self.declare_var(name, start, false)?;
             } else {
                 let plain = !f.is_async && !f.is_generator;
@@ -500,6 +503,7 @@ impl<'a> Parser<'a> {
                 return self.err(self.tok.start, "a keyword must not contain an escape");
             }
             is_await = true;
+            self.note_top_level_await();
             self.next()?;
         }
         self.expect(Tk::LParen)?;
