@@ -6,6 +6,7 @@ mod date;
 mod json;
 mod number;
 pub mod promise;
+pub(crate) mod proxy;
 mod string;
 
 use std::rc::Rc;
@@ -318,11 +319,11 @@ fn object_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn object_get_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
-    Ok(vm.heap.proto_of(o))
+    vm.get_prototype_of(o)
 }
 
 /// OrdinarySetPrototypeOf. Returns whether it succeeded.
-fn set_prototype(vm: &mut Vm, o: ObjId, proto: Value) -> bool {
+pub(crate) fn set_prototype(vm: &mut Vm, o: ObjId, proto: Value) -> bool {
     if vm.heap.proto_of(o) == proto {
         return true;
     }
@@ -349,7 +350,7 @@ fn object_set_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResul
         return vm.type_err("Object prototype may only be an Object or null");
     }
     if let Some(o) = v.as_obj() {
-        if !set_prototype(vm, o, proto) {
+        if !vm.set_prototype_of(o, proto)? {
             return vm.type_err("Cannot set prototype");
         }
     }
@@ -371,8 +372,8 @@ fn object_create(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 fn define_properties(vm: &mut Vm, o: ObjId, props: Value) -> JsResult<()> {
     let p = vm.to_object(props)?;
     let mut descs = Vec::new();
-    for k in vm.own_keys(p) {
-        if let Some(pr) = vm.get_own_prop(p, k) {
+    for k in vm.own_property_keys(p)? {
+        if let Some(pr) = vm.get_own_property(p, k)? {
             if pr.flags() & ENUMERABLE != 0 {
                 let d = vm.get(p, k, Value::obj(p))?;
                 descs.push((k, vm.to_prop_desc(d)?));
@@ -402,7 +403,7 @@ fn object_define_properties(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResu
 fn object_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
     let k = vm.to_key(arg(args, 1))?;
-    Ok(match vm.get_own_prop(o, k) {
+    Ok(match vm.get_own_property(o, k)? {
         Some(p) => vm.from_prop(p),
         None => Value::UNDEFINED,
     })
@@ -411,8 +412,8 @@ fn object_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value])
 fn object_get_own_property_descriptors(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
     let out = vm.new_object();
-    for k in vm.own_keys(o) {
-        if let Some(p) = vm.get_own_prop(o, k) {
+    for k in vm.own_property_keys(o)? {
+        if let Some(p) = vm.get_own_property(o, k)? {
             let d = vm.from_prop(p);
             vm.define_data(out, k, d, WEC)?;
         }
@@ -420,35 +421,35 @@ fn object_get_own_property_descriptors(vm: &mut Vm, _this: Value, args: &[Value]
     Ok(Value::obj(out))
 }
 
-fn keys_array(vm: &mut Vm, o: ObjId, strings: bool) -> Value {
+fn keys_array(vm: &mut Vm, o: ObjId, strings: bool) -> JsResult<Value> {
     let mut out = Vec::new();
-    for k in vm.own_keys(o) {
+    for k in vm.own_property_keys(o)? {
         if matches!(k, PropKey::Symbol(_)) != strings {
             out.push(vm.heap.key_to_value(k));
         }
     }
-    Value::obj(vm.new_array(out))
+    Ok(Value::obj(vm.new_array(out)))
 }
 
 fn object_get_own_property_names(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
-    Ok(keys_array(vm, o, true))
+    keys_array(vm, o, true)
 }
 
 fn object_get_own_property_symbols(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
-    Ok(keys_array(vm, o, false))
+    keys_array(vm, o, false)
 }
 
 /// Shared by `Object.keys`, `values`, and `entries`: 0 is keys, 1 is values, 2 is key-value pairs.
 fn enumerable_own(vm: &mut Vm, v: Value, kind: u8) -> JsResult<Value> {
     let o = vm.to_object(v)?;
     let mut out = Vec::new();
-    for k in vm.own_keys(o) {
+    for k in vm.own_property_keys(o)? {
         if matches!(k, PropKey::Symbol(_)) {
             continue;
         }
-        let Some(p) = vm.get_own_prop(o, k) else { continue };
+        let Some(p) = vm.get_own_property(o, k)? else { continue };
         if p.flags() & ENUMERABLE == 0 {
             continue;
         }
@@ -482,8 +483,8 @@ fn object_assign(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
             continue;
         }
         let from = vm.to_object(*src)?;
-        for k in vm.own_keys(from) {
-            if let Some(p) = vm.get_own_prop(from, k) {
+        for k in vm.own_property_keys(from)? {
+            if let Some(p) = vm.get_own_property(from, k)? {
                 if p.flags() & ENUMERABLE != 0 {
                     let v = vm.get(from, k, Value::obj(from))?;
                     vm.put(Value::obj(to), k, v, true)?;
@@ -496,31 +497,36 @@ fn object_assign(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 /// Freeze an object (when `freeze` is true) or seal it.
 fn set_integrity(vm: &mut Vm, o: ObjId, freeze: bool) -> JsResult<()> {
-    vm.heap.obj_mut(o).extensible = false;
-    for k in vm.own_keys(o) {
-        let Some(p) = vm.get_own_prop(o, k) else { continue };
+    if !vm.prevent_extensions(o)? {
+        return vm.type_err("Cannot prevent extensions");
+    }
+    for k in vm.own_property_keys(o)? {
         let mut d = PropDesc { configurable: Some(false), ..Default::default() };
-        if freeze && matches!(p, Prop::Data { .. }) {
-            d.writable = Some(false);
+        if freeze {
+            match vm.get_own_property(o, k)? {
+                None => continue,
+                Some(Prop::Data { .. }) => d.writable = Some(false),
+                Some(Prop::Accessor { .. }) => {}
+            }
         }
         vm.define_or_throw(o, k, &d)?;
     }
     Ok(())
 }
 
-fn test_integrity(vm: &mut Vm, o: ObjId, frozen: bool) -> bool {
-    if vm.heap.obj(o).extensible {
-        return false;
+fn test_integrity(vm: &mut Vm, o: ObjId, frozen: bool) -> JsResult<bool> {
+    if vm.is_extensible(o)? {
+        return Ok(false);
     }
-    for k in vm.own_keys(o) {
-        if let Some(p) = vm.get_own_prop(o, k) {
+    for k in vm.own_property_keys(o)? {
+        if let Some(p) = vm.get_own_property(o, k)? {
             let f = p.flags();
             if f & CONFIGURABLE != 0 || (frozen && f & ACCESSOR == 0 && f & WRITABLE != 0) {
-                return false;
+                return Ok(false);
             }
         }
     }
-    true
+    Ok(true)
 }
 
 fn object_freeze(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -537,18 +543,29 @@ fn object_seal(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 }
 fn object_prevent_extensions(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     if let Some(o) = arg(args, 0).as_obj() {
-        vm.heap.obj_mut(o).extensible = false;
+        if !vm.prevent_extensions(o)? {
+            return vm.type_err("Cannot prevent extensions");
+        }
     }
     Ok(arg(args, 0))
 }
 fn object_is_frozen(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    Ok(Value::bool(arg(args, 0).as_obj().is_none_or(|o| test_integrity(vm, o, true))))
+    Ok(Value::bool(match arg(args, 0).as_obj() {
+        Some(o) => test_integrity(vm, o, true)?,
+        None => true,
+    }))
 }
 fn object_is_sealed(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    Ok(Value::bool(arg(args, 0).as_obj().is_none_or(|o| test_integrity(vm, o, false))))
+    Ok(Value::bool(match arg(args, 0).as_obj() {
+        Some(o) => test_integrity(vm, o, false)?,
+        None => true,
+    }))
 }
 fn object_is_extensible(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    Ok(Value::bool(arg(args, 0).as_obj().is_some_and(|o| vm.heap.obj(o).extensible)))
+    Ok(Value::bool(match arg(args, 0).as_obj() {
+        Some(o) => vm.is_extensible(o)?,
+        None => false,
+    }))
 }
 fn object_is(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::bool(vm.same_value(arg(args, 0), arg(args, 1))))
@@ -569,20 +586,21 @@ fn object_from_entries(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 fn object_has_own(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(arg(args, 0))?;
     let k = vm.to_key(arg(args, 1))?;
-    Ok(Value::bool(vm.has_own(o, k)))
+    Ok(Value::bool(vm.get_own_property(o, k)?.is_some()))
 }
 
 fn object_proto_has_own_property(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let k = vm.to_key(arg(args, 0))?;
     let o = vm.to_object(this)?;
-    Ok(Value::bool(vm.has_own(o, k)))
+    Ok(Value::bool(vm.get_own_property(o, k)?.is_some()))
 }
 
 fn object_proto_is_prototype_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let Some(mut v) = arg(args, 0).as_obj() else { return Ok(Value::FALSE) };
     let o = vm.to_object(this)?;
     loop {
-        match vm.heap.proto_of(v).as_obj() {
+        vm.tick(1)?;
+        match vm.get_prototype_of(v)?.as_obj() {
             None => return Ok(Value::FALSE),
             Some(p) if p == o => return Ok(Value::TRUE),
             Some(p) => v = p,
@@ -593,7 +611,7 @@ fn object_proto_is_prototype_of(vm: &mut Vm, this: Value, args: &[Value]) -> JsR
 fn object_proto_property_is_enumerable(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let k = vm.to_key(arg(args, 0))?;
     let o = vm.to_object(this)?;
-    Ok(Value::bool(vm.get_own_prop(o, k).is_some_and(|p| p.flags() & ENUMERABLE != 0)))
+    Ok(Value::bool(vm.get_own_property(o, k)?.is_some_and(|p| p.flags() & ENUMERABLE != 0)))
 }
 
 fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
@@ -613,8 +631,10 @@ fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
         ObjectKind::Number(_) => "Number",
         ObjectKind::String(_) => "String",
         ObjectKind::Date(_) => "Date",
+        ObjectKind::Proxy { .. } => "",
         _ => "Object",
     };
+    let builtin = if builtin.is_empty() { proxy::builtin_tag(vm, o)? } else { builtin };
     let tag = vm.get(o, PropKey::Symbol(vm.realm.sym_to_string_tag), this)?;
     let tag = match tag.as_str() {
         Some(s) => vm.heap.str_to_rust(s),
@@ -634,7 +654,7 @@ fn object_proto_value_of(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<
 
 fn object_proto_get_proto(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let o = vm.to_object(this)?;
-    Ok(vm.heap.proto_of(o))
+    vm.get_prototype_of(o)
 }
 
 fn object_proto_set_proto(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
@@ -643,7 +663,7 @@ fn object_proto_set_proto(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<
     }
     let proto = arg(args, 0);
     if let (Some(o), true) = (this.as_obj(), proto.is_object() || proto.is_null()) {
-        if !set_prototype(vm, o, proto) {
+        if !vm.set_prototype_of(o, proto)? {
             return vm.type_err("Cannot set prototype");
         }
     }
@@ -687,10 +707,10 @@ fn function_proto_bind(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Val
     let target = this.as_obj().unwrap();
     let bound_args = args.get(1..).unwrap_or(&[]).to_vec();
     let nbound = bound_args.len() as f64;
-    let proto = vm.heap.proto_of(target);
+    let proto = vm.get_prototype_of(target)?;
     let f = vm.heap.alloc_object(proto, ObjectKind::Bound { target: this, this: arg(args, 0), args: bound_args });
     let mut len = 0.0;
-    if vm.has_own(target, PropKey::Atom(vm.names.length)) {
+    if vm.get_own_property(target, PropKey::Atom(vm.names.length))?.is_some() {
         let l = vm.get(target, PropKey::Atom(vm.names.length), this)?;
         if let Some(n) = l.as_num() {
             len = if n == f64::INFINITY {
@@ -723,6 +743,7 @@ fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResu
             let n = if n.is_string() { vm.to_rust_string(n)? } else { String::new() };
             Ok(vm.str(&format!("function {n}() {{ [native code] }}")))
         }
+        ObjectKind::Proxy { callable: true, .. } => Ok(vm.str("function () { [native code] }")),
         _ => vm.type_err("Function.prototype.toString requires that 'this' be a Function"),
     }
 }
@@ -916,7 +937,7 @@ fn reflect_set(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 fn reflect_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = reflect_target(vm, arg(args, 0))?;
     let k = vm.to_key(arg(args, 1))?;
-    Ok(match vm.get_own_prop(o, k) {
+    Ok(match vm.get_own_property(o, k)? {
         Some(p) => vm.from_prop(p),
         None => Value::UNDEFINED,
     })
@@ -924,7 +945,7 @@ fn reflect_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value]
 
 fn reflect_get_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = reflect_target(vm, arg(args, 0))?;
-    Ok(vm.heap.proto_of(o))
+    vm.get_prototype_of(o)
 }
 
 fn reflect_set_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -933,7 +954,7 @@ fn reflect_set_prototype_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResu
     if !p.is_object() && !p.is_null() {
         return vm.type_err("Object prototype may only be an Object or null");
     }
-    Ok(Value::bool(set_prototype(vm, o, p)))
+    Ok(Value::bool(vm.set_prototype_of(o, p)?))
 }
 
 fn reflect_has(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -944,18 +965,17 @@ fn reflect_has(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn reflect_is_extensible(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = reflect_target(vm, arg(args, 0))?;
-    Ok(Value::bool(vm.heap.obj(o).extensible))
+    Ok(Value::bool(vm.is_extensible(o)?))
 }
 
 fn reflect_prevent_extensions(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = reflect_target(vm, arg(args, 0))?;
-    vm.heap.obj_mut(o).extensible = false;
-    Ok(Value::TRUE)
+    Ok(Value::bool(vm.prevent_extensions(o)?))
 }
 
 fn reflect_own_keys(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = reflect_target(vm, arg(args, 0))?;
-    let keys: Vec<Value> = vm.own_keys(o).into_iter().map(|k| vm.heap.key_to_value(k)).collect();
+    let keys: Vec<Value> = vm.own_property_keys(o)?.into_iter().map(|k| vm.heap.key_to_value(k)).collect();
     Ok(Value::obj(vm.new_array(keys)))
 }
 
@@ -1194,4 +1214,5 @@ pub fn install(vm: &mut Vm) {
     collections::install(vm);
     json::install(vm);
     date::install(vm);
+    proxy::install(vm);
 }

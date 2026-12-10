@@ -241,17 +241,17 @@ fn create_data_property(vm: &mut Vm, o: ObjId, key: PropKey, v: Value) -> JsResu
 }
 
 /// The own string keys that are enumerable now.
-fn enumerable_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
+fn enumerable_keys(vm: &mut Vm, o: ObjId) -> JsResult<Vec<PropKey>> {
     let mut out = Vec::new();
-    for k in vm.own_keys(o) {
+    for k in vm.own_property_keys(o)? {
         if matches!(k, PropKey::Symbol(_)) {
             continue;
         }
-        if vm.get_own_prop(o, k).is_some_and(|p| p.flags() & ENUMERABLE != 0) {
+        if vm.get_own_property(o, k)?.is_some_and(|p| p.flags() & ENUMERABLE != 0) {
             out.push(k);
         }
     }
-    out
+    Ok(out)
 }
 
 fn length_of(vm: &mut Vm, o: ObjId) -> JsResult<f64> {
@@ -270,7 +270,7 @@ fn internalize(vm: &mut Vm, src: &[u16], holder: ObjId, key: PropKey, reviver: V
     // The record applies only while the value is the value that the parser made.
     let rec = rec.filter(|r| vm.same_value(r.value, val));
     if let Some(o) = val.as_obj() {
-        if is_array(vm, val) {
+        if is_array(vm, val)? {
             let len = length_of(vm, o)?;
             let mut i = 0.0;
             while i < len {
@@ -285,7 +285,7 @@ fn internalize(vm: &mut Vm, src: &[u16], holder: ObjId, key: PropKey, reviver: V
                 i += 1.0;
             }
         } else {
-            for k in enumerable_keys(vm, o) {
+            for k in enumerable_keys(vm, o)? {
                 let sub = rec.and_then(|r| r.entries.iter().find(|(ek, _)| *ek == k).map(|(_, r)| r));
                 let v = internalize(vm, src, o, k, reviver, sub, depth + 1)?;
                 if v.is_undefined() {
@@ -423,7 +423,7 @@ fn serialize_property(vm: &mut Vm, st: &mut State, holder: ObjId, key: PropKey) 
         st.stack.push(o);
         let stepback = st.indent.clone();
         st.indent.extend_from_slice(&st.gap);
-        if is_array(vm, value) {
+        if is_array(vm, value)? {
             serialize_array(vm, st, o, &stepback)?;
         } else {
             serialize_object(vm, st, o, &stepback)?;
@@ -459,7 +459,7 @@ fn close(st: &mut State, empty: bool, stepback: &[u16], bracket: u16) {
 fn serialize_object(vm: &mut Vm, st: &mut State, o: ObjId, stepback: &[u16]) -> JsResult<()> {
     let keys = match &st.list {
         Some(l) => l.clone(),
-        None => enumerable_keys(vm, o),
+        None => enumerable_keys(vm, o)?,
     };
     st.out.push(0x7B);
     let mut first = true;
@@ -504,7 +504,7 @@ fn json_stringify(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> 
     if let Some(r) = replacer.as_obj() {
         if vm.is_callable(replacer) {
             st.replacer = replacer;
-        } else if is_array(vm, replacer) {
+        } else if is_array(vm, replacer)? {
             let mut list: Vec<PropKey> = Vec::new();
             let len = length_of(vm, r)?;
             let mut i = 0.0;

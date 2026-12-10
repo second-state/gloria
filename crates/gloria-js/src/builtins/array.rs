@@ -79,11 +79,12 @@ fn array_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn array_is_array(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    Ok(Value::bool(is_array(vm, arg(args, 0))))
+    Ok(Value::bool(is_array(vm, arg(args, 0))?))
 }
 
-pub fn is_array(vm: &Vm, v: Value) -> bool {
-    matches!(v.as_obj().map(|o| &vm.heap.obj(o).kind), Some(ObjectKind::Array(_)))
+pub fn is_array(vm: &mut Vm, v: Value) -> JsResult<bool> {
+    if v.as_obj().is_some_and(|o| vm.is_proxy(o)) { return super::proxy::is_array(vm, v.as_obj().unwrap()); }
+    Ok(matches!(v.as_obj().map(|o| &vm.heap.obj(o).kind), Some(ObjectKind::Array(_))))
 }
 
 fn array_of(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -311,7 +312,7 @@ fn array_concat(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
             Some(io) => {
                 let s = vm.get(io, PropKey::Symbol(vm.realm.sym_is_concat_spreadable), item)?;
                 if s.is_undefined() {
-                    is_array(vm, item)
+                    is_array(vm, item)?
                 } else {
                     vm.to_boolean(s)
                 }
@@ -744,7 +745,7 @@ fn flatten(vm: &mut Vm, out: ObjId, src: ObjId, depth: f64, n: &mut f64) -> JsRe
         vm.tick(2)?;
         if has_i(vm, src, k)? {
             let v = get_i(vm, src, k)?;
-            if depth > 0.0 && is_array(vm, v) {
+            if depth > 0.0 && is_array(vm, v)? {
                 flatten(vm, out, v.as_obj().unwrap(), depth - 1.0, n)?;
             } else {
                 let key = vm.key_from_f64(*n);

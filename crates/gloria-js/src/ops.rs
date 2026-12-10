@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use crate::ast::BinaryOp;
+use crate::builtins::proxy;
 use crate::heap::*;
 use crate::interp::{JsResult, Vm};
 use crate::numconv;
@@ -110,6 +111,7 @@ impl Vm {
 
     /// The specification [[DefineOwnProperty]]. Returns whether it succeeded.
     pub fn define_own(&mut self, o: ObjId, key: PropKey, desc: &PropDesc) -> JsResult<bool> {
+        if self.is_proxy(o) { return proxy::define_own(self, o, key, desc); }
         match &self.heap.obj(o).kind {
             ObjectKind::Array(a) => {
                 if key == PropKey::Atom(self.names.length) {
@@ -145,7 +147,7 @@ impl Vm {
     }
 
     /// A non-configurable property: is the descriptor compatible with the current state?
-    fn compatible(&self, cur: &Prop, desc: &PropDesc) -> bool {
+    pub(crate) fn compatible(&self, cur: &Prop, desc: &PropDesc) -> bool {
         let flags = cur.flags();
         if flags & CONFIGURABLE == 0 {
             if desc.configurable == Some(true) {
@@ -343,6 +345,7 @@ impl Vm {
         let mut cur = o;
         let mut hops = 0u32;
         loop {
+            if self.is_proxy(cur) { return proxy::get(self, cur, key, receiver); }
             match self.get_own_prop(cur, key) {
                 Some(Prop::Data { value, .. }) => return Ok(value),
                 Some(Prop::Accessor { get, .. }) => {
@@ -419,6 +422,7 @@ impl Vm {
         let mut cur = o;
         let mut found_on = None;
         loop {
+            if self.is_proxy(cur) { return proxy::set(self, cur, key, value, receiver); }
             match self.get_own_prop(cur, key) {
                 Some(Prop::Data { flags, .. }) => {
                     if flags & WRITABLE == 0 {
@@ -457,7 +461,7 @@ impl Vm {
             // Array length and similar properties.
             return self.define_own(r, key, &PropDesc { value: Some(value), ..Default::default() });
         }
-        match self.get_own_prop(r, key) {
+        match self.get_own_property(r, key)? {
             Some(Prop::Accessor { .. }) => Ok(false),
             Some(Prop::Data { flags, .. }) => {
                 if flags & WRITABLE == 0 {
@@ -518,6 +522,7 @@ impl Vm {
     }
 
     pub fn delete(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
+        if self.is_proxy(o) { return proxy::delete(self, o, key); }
         let Some(cur) = self.get_own_prop(o, key) else { return Ok(true) };
         if cur.flags() & CONFIGURABLE == 0 {
             return Ok(false);
@@ -550,6 +555,7 @@ impl Vm {
     pub fn has_property(&mut self, o: ObjId, key: PropKey) -> JsResult<bool> {
         let mut cur = o;
         loop {
+            if self.is_proxy(cur) { return proxy::has(self, cur, key); }
             if self.has_own(cur, key) {
                 return Ok(true);
             }
@@ -919,7 +925,8 @@ impl Vm {
         let p = self.get(co, PropKey::Atom(self.names.prototype), c)?;
         let Some(p) = p.as_obj() else { return self.type_err("Function has non-object prototype in instanceof check") };
         loop {
-            match self.heap.proto_of(o).as_obj() {
+            self.tick(1)?;
+            match self.get_prototype_of(o)?.as_obj() {
                 None => return Ok(false),
                 Some(x) if x == p => return Ok(true),
                 Some(x) => o = x,

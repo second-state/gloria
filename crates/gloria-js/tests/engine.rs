@@ -63,3 +63,19 @@ fn async_functions_and_promises() {
     e.run_jobs().unwrap();
     assert_eq!(e.take_output(), ["sync", "r42"]);
 }
+
+#[test]
+fn proxy_traps_and_invariants() {
+    assert_eq!(eval("var p = new Proxy({a: 1}, { get(t, k) { return k in t ? t[k] : 'none' } }); p.a + p.b"), "1none");
+    assert_eq!(eval("var t = {}; var p = new Proxy(t, {}); p.x = 2; p[0] = 3; Object.keys(p).join() + t.x"), "0,x2");
+    assert_eq!(eval("var p = new Proxy(function(a){ return a + 1 }, { apply(t, th, args) { return t(args[0]) * 2 } }); p(1)"), "4");
+    // The trap must not hide a property of the target that is not configurable.
+    assert_eq!(eval("var t = {}; Object.defineProperty(t, 'x', {value: 1}); var p = new Proxy(t, { has() { return false } }); try { 'x' in p } catch (e) { e instanceof TypeError }"), "true");
+    assert_eq!(eval("var r = Proxy.revocable({}, {}); r.revoke(); try { r.proxy.x } catch (e) { e instanceof TypeError }"), "true");
+}
+
+#[test]
+fn deep_proxy_chain_throws_range_error() {
+    assert_eq!(eval("var p = {}; for (var i = 0; i < 100000; i++) p = new Proxy(p, {}); try { p.x } catch (e) { e instanceof RangeError }"), "true");
+    assert_eq!(eval("var p = function(){}; for (var i = 0; i < 100000; i++) p = new Proxy(p, {}); try { p() } catch (e) { e instanceof RangeError }"), "true");
+}
