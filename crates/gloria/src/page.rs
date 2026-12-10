@@ -246,6 +246,18 @@ pub enum LogLevel {
 pub struct LogEntry {
     pub level: LogLevel,
     pub text: String,
+    /// The position of the call of `console`, or of the error: the URL of the script, the line, and the column.
+    /// It is `None` for a line that does not come from a script with a URL.
+    pub pos: Option<gloria_js::SourcePos>,
+}
+
+/// An error of a script that no code of the page handled. It becomes a `PageEvent::ScriptError`.
+pub(crate) struct ScriptErrorInfo {
+    pub message: String,
+    pub url: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub stack: Option<String>,
 }
 
 /// One style sheet of the document, in document order. The sheets that it imports come before its own rules.
@@ -458,7 +470,7 @@ pub(crate) struct Core {
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
     /// The errors of scripts of this task that no code handled: the message and the URL.
-    pub(crate) script_errors: Vec<(String, String)>,
+    pub(crate) script_errors: Vec<ScriptErrorInfo>,
     /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
     pub(crate) observing: bool,
     /// The origin whose `localStorage` a script changed in this task.
@@ -845,7 +857,26 @@ impl Core {
     }
 
     pub(crate) fn log(&mut self, level: LogLevel, text: String) {
-        self.log.push(LogEntry { level, text });
+        self.log.push(LogEntry { level, text, pos: None });
+    }
+
+    /// Records an error of a script that no code of the page handled: a line of the console log, and an event
+    /// for the host. Without a position, the URL is the URL of the document.
+    pub(crate) fn script_error(&mut self, message: String, pos: Option<gloria_js::SourcePos>, stack: Option<String>) {
+        let text = match &pos {
+            Some(p) => format!("{message} ({}:{}:{})", p.file, p.line, p.column),
+            None => message.clone(),
+        };
+        self.log_at(LogLevel::Error, text, pos.clone());
+        let (url, line, column) = match pos {
+            Some(p) => (p.file, Some(p.line), Some(p.column)),
+            None => (self.url.clone(), None, None),
+        };
+        self.script_errors.push(ScriptErrorInfo { message, url, line, column, stack });
+    }
+
+    pub(crate) fn log_at(&mut self, level: LogLevel, text: String, pos: Option<gloria_js::SourcePos>) {
+        self.log.push(LogEntry { level, text, pos });
     }
 }
 
@@ -917,6 +948,9 @@ struct Script {
     module: bool,
     mode: ScriptMode,
     url: String,
+    /// The number of lines of the file `url` before the text of the script. An inline script that the parser
+    /// of the document made has the line of its element here.
+    line: u32,
     state: ScriptState,
 }
 
@@ -1146,6 +1180,13 @@ impl Page {
         let text = match error {
             None => return,
             Some(EngineError::StepLimit) => "A script used more steps than the budget of a task. The page stopped it.".to_string(),
+            // An error of a module: the engine ran the module, so no code of the page saw the error.
+            Some(EngineError::Parse { name, message, pos }) => return self.c.script_error(format!("Uncaught {name}: {message}"), pos, None),
+            // The error of a module also rejects the promise of its evaluation: the report of that rejection
+            // makes the event for the host. This line of the log names the position.
+            Some(EngineError::Thrown { name, message, pos: Some(p), .. }) => {
+                format!("uncaught {}: {message} ({}:{}:{})", name.as_deref().unwrap_or("value"), p.file, p.line, p.column)
+            }
             Some(e) => e.to_string(),
         };
         self.c.log(LogLevel::Error, text);
@@ -1164,8 +1205,8 @@ impl Page {
                 self.start_script(node, false);
             }
         }
-        for (message, url) in std::mem::take(&mut self.c.script_errors) {
-            self.events.push(PageEvent::ScriptError { message, url, line: None });
+        for ScriptErrorInfo { message, url, line, column, stack } in std::mem::take(&mut self.c.script_errors) {
+            self.events.push(PageEvent::ScriptError { message, url, line, column, stack });
         }
         if let Some(origin) = self.c.storage_changed.take() {
             self.events.push(PageEvent::StorageChanged { origin });
@@ -1446,7 +1487,8 @@ impl Page {
             None => {
                 let text = self.dom.text_content(node);
                 let url = self.c.url.clone();
-                self.scripts.push(Script { node, module, mode, url, state: ScriptState::Ready(text) });
+                let line = self.dom.source_line(node).saturating_sub(1);
+                self.scripts.push(Script { node, module, mode, url, line, state: ScriptState::Ready(text) });
             }
             Some(src) => {
                 self.c.refresh_base(&self.dom);
@@ -1460,7 +1502,7 @@ impl Page {
                         ScriptState::Loading
                     }
                 };
-                self.scripts.push(Script { node, module, mode, url, state });
+                self.scripts.push(Script { node, module, mode, url, line: 0, state });
             }
         }
         match mode {
@@ -1485,7 +1527,7 @@ impl Page {
     /// Runs a script whose text is ready. A script that did not load gets an `error` event.
     fn run_script(&mut self, index: usize, parser: bool) {
         let script = &mut self.scripts[index];
-        let (node, module, url) = (script.node, script.module, script.url.clone());
+        let (node, module, url, line) = (script.node, script.module, script.url.clone(), script.line);
         let state = std::mem::replace(&mut script.state, ScriptState::Done);
         let external = self.dom.has_attr(node, "src");
         let text = match state {
@@ -1497,7 +1539,7 @@ impl Page {
             }
             ScriptState::Loading | ScriptState::Done => return,
         };
-        self.dom.engine().set_script_name(&url);
+        self.dom.engine().set_script_origin(&url, line, 0);
         self.dom.document_data_mut().current_script = if module { None } else { Some(node) };
         self.dom.document_data_mut().pinned.push(node);
         self.c.parsing = parser;
@@ -1505,14 +1547,14 @@ impl Page {
             // A module runs at the top level of the engine. The engine runs the jobs of the module.
             self.busy += 1;
             self.lend();
-            let result = self.dom.engine().eval_module(&text, &url);
+            let result = self.dom.engine().eval_module_at(&text, &url, line, 0);
             self.take_back();
             self.task_error(result.err());
             self.after_task();
             self.busy -= 1;
         } else {
             self.task(move |vm| {
-                if let Err(e) = vm.eval_source(&text, false) {
+                if let Err(e) = vm.eval_script_at(&text, &url, line, 0) {
                     js::events::report(vm, e)?;
                 }
                 Ok(())

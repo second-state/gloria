@@ -234,6 +234,8 @@ pub struct Vm {
     pub step_limit: u64,
     /// An error that JS cannot catch: step limit exceeded, or a feature that is not implemented.
     pub fatal: Option<EngineError>,
+    /// Where the last value that no handler of a run caught left the script (see `stack.rs`).
+    pub(crate) throw_site: Option<crate::stack::ThrowSite>,
     pub output: Vec<String>,
     /// The global declaration table: top-level `let`, `const`, and classes. The value and "is it const".
     pub global_lex: HashMap<Atom, (Value, bool)>,
@@ -335,6 +337,7 @@ impl Vm {
             steps: 0,
             step_limit: 0,
             fatal: None,
+            throw_site: None,
             output: Vec::new(),
             global_lex: HashMap::new(),
             templates: HashMap::new(),
@@ -477,7 +480,7 @@ impl Vm {
 
     pub fn make_error(&mut self, ty: ErrorType, msg: &str) -> Value {
         let proto = self.realm.error_protos[ty as usize];
-        let o = self.heap.alloc_object(Value::obj(proto), ObjectKind::Error);
+        let o = self.heap.alloc_object(Value::obj(proto), ObjectKind::Error(self.capture_stack()));
         let m = self.heap.str_from(msg);
         self.heap.add_prop(o, PropKey::Atom(self.names.message), WC, m, Value::UNDEFINED);
         Value::obj(o)
@@ -1190,6 +1193,13 @@ impl Vm {
         while self.handlers.last().is_some_and(|h| h.frame >= entry) {
             self.handlers.pop();
         }
+        // Record where the value left the script, for the report of a value that is not an Error object.
+        // The same value at a smaller depth is the same throw on its way out: keep the first record.
+        if !v.is_empty() && !self.throw_site.as_ref().is_some_and(|(_, old, depth)| *old == v && self.frames.len() < *depth) {
+            if let Some(f) = self.frames.last() {
+                self.throw_site = Some((crate::bytecode::TraceFrame { proto: f.proto.clone(), pc: f.pc as u32 }, v, self.frames.len()));
+            }
+        }
         self.frames.truncate(entry);
         Err(v)
     }
@@ -1467,6 +1477,9 @@ impl Vm {
                 let instr = code[pc];
                 pc += 1;
                 *pending += 1;
+                // An error that this instruction makes reads the position of the instruction from the frame.
+                // The fast loop above makes no error, thus it does not write the frame.
+                self.frames[fi].pc = pc;
                 match instr {
                     Instr::Nop => {}
                     Instr::Move { dst, src } => reg!(dst) = reg!(src),

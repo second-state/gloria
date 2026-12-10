@@ -587,6 +587,7 @@ pub enum PageEvent {
     UnsupportedContent { url: String, content_type: String },    // the host can download the URL
     OpenUrlRequest { url: String },                              // a scheme that the page does not load, for example `mailto:`
     UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
+    ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
 }
@@ -665,6 +666,18 @@ impl Page {
   the page. `form.submit()`, `form.requestSubmit()`, `location.href`, `location.assign()`, `location.replace()`,
   `location.reload()`, and `history.go()` do their work after the current task ends. A `javascript:` URL runs as one
   task in the document, and the page does not navigate.
+- **The positions of errors.** The engine records a position for each function call, each `new`, each read of a
+  property, and each statement (js-engine-design.md, section 4a). The page gives the engine the URL of each script.
+  For an inline script it also gives the line of the `script` element in the text of the document: html5ever
+  tells the tree sink the line of each token, and the sink records the line in the element
+  (`DomTree::source_line`). Thus the line of an error in an inline script is a line of the document. html5ever
+  gives no column, so a column in the first line of an inline script counts from the start of the script text.
+  An event handler attribute is compiled as a script at the line of its element.
+  `window.onerror(message, source, lineno, colno, error)`, the `ErrorEvent`, `error.stack`, the reason of an
+  `unhandledrejection` event, `PageEvent::ScriptError`, and `LogEntry::pos` have these positions.
+  `console.error(error)` writes the stack, and `console.trace()` writes the active calls.
+  The limits: text that `document.write` adds changes the line count of the parser, and a script that a script
+  makes has the URL of the document and lines that start at 1.
 - **A new document** gets a new engine with a new global object. The timers, the listeners, and all objects of the old
   document go away with the old engine.
 
@@ -819,7 +832,6 @@ Not implemented:
 - An image loads when a script sets `img.src` (also for `new Image()`), or when the element is in the document.
   `setAttribute('src', ...)` on an image that is not in the document does not start a load. `srcset` is not read.
 - A `link` element with a style sheet in a `data:` URL gets no `load` event.
-- The message of an error has no line number: `PageEvent::ScriptError` has the URL of the script and `line: None`.
 - One engine has one document: `iframe` has no document. It is an empty box that gets a `load` event, so that a
   script that waits for the frame goes on; `contentWindow` and `contentDocument` are not there, and the page
   does not ask for the URL of the frame. `window.open` gives the URL to the host
@@ -854,7 +866,8 @@ Notes on the table:
   of a counter). The host has no entropy interface yet.
 - `NodeIterator` does not move its reference node when a script removes that node.
 - An error that no code of the page handles, and a promise that is rejected without a handler, give
-  `PageEvent::ScriptError` and a line in the console log.
+  `PageEvent::ScriptError` and a line in the console log. Both have the URL, the line, and the column
+  ("The positions of errors" in section 9).
 
 ### Interaction, forms, and navigation
 

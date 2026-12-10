@@ -101,7 +101,7 @@ pub(crate) fn get_method(vm: &mut Vm, v: Value, key: PropKey) -> JsResult<Value>
 
 fn new_suppressed_error(vm: &mut Vm, error: Value, suppressed: Value) -> Value {
     let proto = vm.realm.intrinsics["SuppressedErrorPrototype"];
-    let o = vm.heap.alloc_object(Value::obj(proto), ObjectKind::Error);
+    let o = vm.heap.alloc_object(Value::obj(proto), ObjectKind::Error(vm.capture_stack()));
     vm.data(o, "error", error, WC);
     vm.data(o, "suppressed", suppressed, WC);
     Value::obj(o)
@@ -110,7 +110,7 @@ fn new_suppressed_error(vm: &mut Vm, error: Value, suppressed: Value) -> Value {
 fn suppressed_error_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = if vm.new_target.is_undefined() { Value::obj(vm.realm.intrinsics["SuppressedError"]) } else { vm.new_target };
     let proto = vm.realm.intrinsics["SuppressedErrorPrototype"];
-    let o = vm.create_from_ctor(nt, proto, ObjectKind::Error)?;
+    let o = vm.create_from_ctor(nt, proto, ObjectKind::Error(vm.capture_stack()))?;
     if !arg(args, 2).is_undefined() {
         let m = vm.to_str(arg(args, 2))?;
         vm.heap.add_prop(o, PropKey::Atom(vm.names.message), WC, m, Value::UNDEFINED);

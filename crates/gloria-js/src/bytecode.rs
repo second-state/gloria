@@ -326,6 +326,141 @@ pub struct FunctionProto {
     /// The name of the script or module that contains this function.
     /// Code that `eval` or `Function` compiles while this function runs gets the same name.
     pub referrer: Atom,
+    /// The position table: for an instruction, the position in `source` of the code that made it.
+    /// It is a list of pairs: the difference of the instruction index, and the difference of the position.
+    /// Each number is a variable-length integer. Only an error report reads the table.
+    pub positions: Box<[u8]>,
+    /// Where `source` is in its file. All functions of one compilation share it.
+    pub origin: Rc<Origin>,
+}
+
+/// Where the source text of one compilation is in its file.
+#[derive(Debug, Default)]
+pub struct Origin {
+    /// The number of lines in the file before the first line of the source text. An inline script of an
+    /// HTML document has the line of its element here.
+    pub line: u32,
+    /// The number of UTF-16 code units in the file before the first character of the source text, in its line.
+    pub column: u32,
+    /// The source text is the argument of `eval` or of the Function constructor.
+    pub is_eval: bool,
+    /// The offset of the start of each line. The first report that needs a line number makes the list.
+    line_starts: std::cell::OnceCell<Box<[u32]>>,
+}
+
+impl Origin {
+    pub fn new(line: u32, column: u32, is_eval: bool) -> Origin {
+        Origin { line, column, is_eval, line_starts: Default::default() }
+    }
+
+    /// The line and the column of the byte `offset` of `source`. Both start at 1. The column counts UTF-16 code units.
+    pub fn line_col(&self, source: &str, offset: u32) -> (u32, u32) {
+        let starts = self.line_starts.get_or_init(|| {
+            let mut v = vec![0u32];
+            let b = source.as_bytes();
+            let mut i = 0;
+            while i < b.len() {
+                // The line terminators of ECMAScript: LF, CR, CR LF, U+2028, U+2029.
+                let n = match b[i] {
+                    b'\n' => 1,
+                    b'\r' if b.get(i + 1) == Some(&b'\n') => 2,
+                    b'\r' => 1,
+                    0xE2 if b.get(i + 1) == Some(&0x80) && matches!(b.get(i + 2), Some(0xA8 | 0xA9)) => 3,
+                    _ => 0,
+                };
+                if n > 0 {
+                    v.push((i + n) as u32);
+                }
+                i += n.max(1);
+            }
+            v.into()
+        });
+        let offset = offset.min(source.len() as u32);
+        let line = starts.partition_point(|s| *s <= offset) - 1;
+        let start = starts[line] as usize;
+        let mut end = offset as usize;
+        while !source.is_char_boundary(end) {
+            end -= 1;
+        }
+        let col = source.get(start..end).map_or(0, |s| s.encode_utf16().count()) as u32;
+        let first = if line == 0 { self.column } else { 0 };
+        (self.line + line as u32 + 1, first + col + 1)
+    }
+}
+
+/// Make the position table of a function from the pairs (instruction index, position). The indexes do not decrease.
+pub fn encode_positions(pairs: &[(u32, u32)]) -> Box<[u8]> {
+    fn put(out: &mut Vec<u8>, mut v: u32) {
+        while v >= 0x80 {
+            out.push(v as u8 | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+    let mut out = Vec::with_capacity(pairs.len() * 2);
+    let (mut pc, mut pos) = (0u32, 0u32);
+    for &(p, at) in pairs {
+        put(&mut out, p.saturating_sub(pc));
+        let d = at as i64 - pos as i64;
+        put(&mut out, ((d << 1) ^ (d >> 63)) as u32);
+        pc = p.max(pc);
+        pos = at;
+    }
+    out.into()
+}
+
+/// Read a position table: the position of the code of the instruction `pc`.
+pub fn lookup_position(table: &[u8], pc: u32) -> Option<u32> {
+        let mut bytes = table.iter();
+        let mut get = || {
+            let (mut v, mut shift) = (0u32, 0);
+            loop {
+                let b = *bytes.next()?;
+                v |= ((b & 0x7F) as u32) << shift;
+                if b < 0x80 {
+                    return Some(v);
+                }
+                shift += 7;
+            }
+        };
+        let (mut at, mut pos, mut found) = (0u32, 0u32, None);
+        while let (Some(d), Some(z)) = (get(), get()) {
+            at += d;
+            if at > pc {
+                break;
+            }
+            pos = (pos as i64 + ((z >> 1) as i64 ^ -((z & 1) as i64))) as u32;
+            found = Some(pos);
+        }
+        found
+}
+
+impl FunctionProto {
+    /// The position in `source` of the code of the instruction `pc`.
+    pub fn position(&self, pc: u32) -> u32 {
+        lookup_position(&self.positions, pc).unwrap_or(self.span.0)
+    }
+
+    /// The line and the column of the instruction `pc`. Both start at 1.
+    pub fn line_col(&self, pc: u32) -> (u32, u32) {
+        self.origin.line_col(&self.source, self.position(pc))
+    }
+}
+
+/// One function call in the stack of an error: the function, and the index of the instruction after the one that ran.
+#[derive(Debug, Clone)]
+pub struct TraceFrame {
+    pub proto: Rc<FunctionProto>,
+    pub pc: u32,
+}
+
+/// What an Error object records when the engine makes it.
+#[derive(Debug, Default)]
+pub struct ErrorData {
+    /// The calls that were active, the innermost first.
+    pub frames: Box<[TraceFrame]>,
+    /// A SyntaxError of a script of the host: the name of the script, the line, and the column of the error.
+    pub site: Option<(Atom, u32, u32)>,
 }
 
 #[cfg(test)]
@@ -336,5 +471,27 @@ mod tests {
     fn an_instruction_is_12_bytes() {
         // The interpreter reads one instruction for each step. A larger instruction makes all code slower.
         assert_eq!(std::mem::size_of::<Instr>(), 12);
+    }
+
+    #[test]
+    fn a_line_and_a_column_start_at_1() {
+        let o = Origin::new(0, 0, false);
+        let src = "a\nbc\r\n\u{10000}d\u{2028}e";
+        assert_eq!(o.line_col(src, 0), (1, 1));
+        assert_eq!(o.line_col(src, 3), (2, 2));
+        assert_eq!(o.line_col(src, 10), (3, 3));
+        assert_eq!(o.line_col(src, 14), (4, 1));
+        // An inline script: the element is on line 8, and the text starts after 20 code units.
+        let o = Origin::new(7, 20, false);
+        assert_eq!(o.line_col(src, 1), (8, 22));
+        assert_eq!(o.line_col(src, 2), (9, 1));
+    }
+
+    #[test]
+    fn the_position_table_gives_the_last_entry_before_an_instruction() {
+        let table = encode_positions(&[(0, 500), (3, 20), (3, 700), (10, 0)]);
+        let f = |pc| lookup_position(&table, pc);
+        assert_eq!((f(0), f(2), f(3), f(9), f(10), f(99)), (Some(500), Some(500), Some(700), Some(700), Some(0), Some(0)));
+        assert_eq!(lookup_position(&encode_positions(&[(2, 9)]), 1), None);
     }
 }

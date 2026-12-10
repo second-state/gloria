@@ -52,7 +52,10 @@ pub(crate) fn prepare_script(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     }
     set_slot(vm, node.value(), SLOT_STARTED, Value::TRUE);
     let old = vm.document_data_mut().current_script.replace(node);
-    let result = vm.eval_source(&text, false);
+    // A script that a script made has no line in the text of the document.
+    let url = core(vm).map(|c| c.url.clone()).unwrap_or_default();
+    let line = vm.source_line(node).saturating_sub(1);
+    let result = vm.eval_script_at(&text, &url, line, 0);
     vm.document_data_mut().current_script = old;
     match result {
         Ok(_) => Ok(()),
@@ -107,8 +110,10 @@ fn log(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         _ => LogLevel::Log,
     };
     let text = string(vm, arg(args, 1))?;
+    // The position of the script that called `console`. The code of the bindings has no URL, so it is not found.
+    let pos = vm.current_pos();
     if let Some(c) = core(vm) {
-        c.log(level, text);
+        c.log_at(level, text, pos);
     }
     Ok(Value::UNDEFINED)
 }

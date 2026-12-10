@@ -107,6 +107,9 @@ pub struct ElementData {
     custom_validity: String,
     /// The scroll offset of a scroll container.
     scroll: Point,
+    /// The line of the start tag in the text of the document. It starts at 1. It is 0 for an element that the
+    /// parser of the document did not make.
+    source_line: u32,
 }
 
 impl ElementData {
@@ -641,6 +644,17 @@ pub trait DomTree {
         self.element(n).map(|e| e.scroll).unwrap_or_default()
     }
 
+    /// The line of the start tag of an element in the text of the document, or 0 (see `ElementData`).
+    fn source_line(&self, n: NodeId) -> u32 {
+        self.element(n).map_or(0, |e| e.source_line)
+    }
+
+    fn set_source_line(&mut self, n: NodeId, line: u32) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.source_line = line;
+        }
+    }
+
     /// Sets the scroll offset. This is not a change of the tree: the version stays.
     fn set_scroll_offset(&mut self, n: NodeId, to: Point) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
@@ -805,6 +819,7 @@ pub trait DomTree {
             selection: (0, 0),
             custom_validity: String::new(),
             scroll: Point::default(),
+            source_line: 0,
         };
         e.refresh();
         let is_template = e.is_html("template");

@@ -616,7 +616,7 @@ impl Page {
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
-| `ScriptError { message, url, line }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the script file if a script element runs, or the document. `line` is `None` now. | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
+| `ScriptError { message, url, line, column, stack }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the file that has the code. `line` and `column` start at 1; the line of an inline script and of an event handler attribute is a line of the document. They are `None` when the engine does not know the position (a promise that was rejected with a value that is not an Error object). `stack` is the text of `error.stack`: the message, then one line for each call (`    at name (url:line:column)`). | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
 | `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
 | `StorageChanged { origin }` | A script changed `localStorage` of this origin. | Save `Page::storage()` (section 8). |
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder. The page read it as windows-1252. | Nothing. |
@@ -749,10 +749,13 @@ gets no `unload` event: call `set_visible(false)` first if the scripts must know
 ## 9. The console log, the step budget, memory, threads, errors
 
 **The console log.** `Page::take_log() -> Vec<LogEntry>` gives the lines since the last call:
-`LogEntry { level: LogLevel, text: String }` with the levels `Debug`, `Log`, `Info`, `Warn`, `Error`. The log has
-the output of `console`, the errors that no script caught (each one is also a `PageEvent::ScriptError`, and its
-line in the log ends with the URL of the script), and the errors of the page (a script that did not
-load, a task that used more steps than the budget). Take the log regularly: the page does not limit its length.
+`LogEntry { level: LogLevel, text: String, pos: Option<gloria_js::SourcePos> }` with the levels `Debug`, `Log`,
+`Info`, `Warn`, `Error`. The log has the output of `console`, the errors that no script caught (each one is also
+a `PageEvent::ScriptError`, and its line in the log ends with `(url:line:column)`), and the errors of the page (a
+script that did not load, a task that used more steps than the budget). `pos` is the position of the call of
+`console` or of the error: `SourcePos { file, line, column }`. It is `None` for a line that does not come from a
+script with a URL. `console.error(error)` writes the stack of the error, and `console.trace()` writes the active
+calls. Take the log regularly: the page does not limit its length.
 
 **The step budget.** `Page::set_step_budget(steps)` limits the interpreter steps of one task (one script, one
 callback of a timer, one event). The default is `gloria::page::DEFAULT_STEP_BUDGET` (200 000 000). A task that

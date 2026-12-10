@@ -189,11 +189,7 @@ pub fn wait_for_event(vm: &mut Vm, max: Duration) -> bool {
 
 /// The error of the engine for a completion that is not normal.
 fn engine_error(vm: &mut Vm, thrown: Value) -> EngineError {
-    if let Some(f) = vm.fatal.take() {
-        return f;
-    }
-    let (name, message) = vm.error_info(thrown);
-    EngineError::Thrown { name, message }
+    vm.engine_error(thrown)
 }
 
 /// Call a function of the host: a timer callback or a broadcast callback. An error that the function throws stops the engine.
@@ -300,7 +296,7 @@ fn agent_get_report(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Valu
     // Read the queue again: an agent can add a report and then end between the two reads.
     if hub.live.load(Ordering::SeqCst) == 0 && lock(&hub.reports).is_empty() {
         let message = "$262.agent.getReport: there is no report, and no agent runs".to_string();
-        return fatal(vm, EngineError::Thrown { name: None, message });
+        return fatal(vm, EngineError::Thrown { name: None, message, pos: None, stack: None });
     }
     Ok(Value::NULL)
 }
@@ -337,7 +333,7 @@ fn agent_leaving(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> 
 fn agent_thread(source: &str, hub: &Arc<Hub>, link: &Arc<Link>, step_limit: u64) {
     let error = match catch_unwind(AssertUnwindSafe(|| run_agent(source, hub, link, step_limit))) {
         Ok(result) => result.err(),
-        Err(_) => Some(EngineError::Thrown { name: None, message: "the engine of an agent panicked".into() }),
+        Err(_) => Some(EngineError::Thrown { name: None, message: "the engine of an agent panicked".into(), pos: None, stack: None }),
     };
     // A cancellation stops the agent with an error. That error is not a failure of the test.
     if !link.signal.is_cancelled() {
@@ -507,7 +503,7 @@ mod tests {
         let mut e = host();
         e.eval_script("$262.agent.start(`throw new RangeError('x')`);").unwrap();
         let error = e.eval_script(GET_REPORT).unwrap_err();
-        assert_eq!(error, EngineError::Thrown { name: Some("RangeError".into()), message: "x".into() });
+        assert!(matches!(&error, EngineError::Thrown { name: Some(n), message, .. } if n == "RangeError" && message == "x"), "{error:?}");
     }
 
     #[test]

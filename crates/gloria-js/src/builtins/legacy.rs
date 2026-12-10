@@ -63,15 +63,28 @@ fn lookup_setter(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn error_is_error(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    Ok(Value::bool(arg(args, 0).as_obj().is_some_and(|o| matches!(vm.heap.obj(o).kind, ObjectKind::Error))))
+    Ok(Value::bool(arg(args, 0).as_obj().is_some_and(|o| matches!(vm.heap.obj(o).kind, ObjectKind::Error(_)))))
+}
+
+/// `Error.captureStackTrace(object)` of V8: give `object` an own property `stack` with the active calls.
+/// Libraries call it in the constructor of an error class that does not extend `Error`.
+/// The second argument (a function whose callers are the only calls to show) is not used.
+fn error_capture_stack_trace(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    let Some(o) = arg(args, 0).as_obj() else { return vm.type_err("Error.captureStackTrace requires an object") };
+    let text = vm.stack_header(args[0]) + &vm.current_stack();
+    let text = vm.str(&text);
+    let key = vm.key("stack");
+    vm.define_data(o, key, text, WC)?;
+    Ok(Value::UNDEFINED)
 }
 
 fn error_stack_get(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value> {
     let Some(o) = this.as_obj() else { return vm.type_err("The receiver of the stack getter is not an object") };
-    if !matches!(vm.heap.obj(o).kind, ObjectKind::Error) {
-        return Ok(Value::UNDEFINED);
+    // The text is made now, from the calls that the object recorded when the engine made it.
+    match vm.error_stack(Value::obj(o)) {
+        Some(s) => Ok(vm.str(&s)),
+        None => Ok(Value::UNDEFINED),
     }
-    Ok(vm.str(""))
 }
 
 /// The setter makes an own data property on the receiver. It never changes `Error.prototype`.
@@ -227,6 +240,7 @@ pub fn install(vm: &mut Vm, error: ObjId) {
     vm.method(object_proto, "__lookupSetter__", 1, lookup_setter);
 
     vm.method(error, "isError", 1, error_is_error);
+    vm.method(error, "captureStackTrace", 2, error_capture_stack_trace);
     let get = Value::obj(vm.make_native("get stack", 0, error_stack_get, false));
     let set = Value::obj(vm.make_native("set stack", 1, error_stack_set, false));
     let key = vm.key("stack");

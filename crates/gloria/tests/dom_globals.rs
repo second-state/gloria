@@ -9,7 +9,7 @@ mod common;
 use common::{harness, Harness, ORIGIN};
 use gloria::host::ScriptedResponse;
 use gloria::navigate::PageEvent;
-use gloria::page::LogLevel;
+use gloria::page::{LogEntry, LogLevel};
 
 fn eval(h: &mut Harness, code: &str) -> String {
     h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
@@ -230,22 +230,25 @@ new URLSearchParamz(location.search);
 var notReached = 1;"));
     h.page.navigate(&format!("{ORIGIN}/page"));
     h.settle();
-    let errors = |h: &mut Harness| -> Vec<(String, String)> {
-        h.page.take_events().into_iter().filter_map(|e| if let PageEvent::ScriptError { message, url, line: None } = e { Some((message, url)) } else { None }).collect()
+    // The line of an inline script is a line of the document.
+    let errors = |h: &mut Harness| -> Vec<(String, String, Option<u32>)> {
+        h.page.take_events().into_iter().filter_map(|e| if let PageEvent::ScriptError { message, url, line, .. } = e { Some((message, url, line)) } else { None }).collect()
     };
     assert_eq!(
         errors(&mut h),
         [
-            ("Uncaught ReferenceError: URLSearchParamz is not defined".to_string(), format!("{ORIGIN}/app.js")),
-            ("Uncaught (in promise) RangeError: later".to_string(), format!("{ORIGIN}/page")),
+            ("Uncaught ReferenceError: URLSearchParamz is not defined".to_string(), format!("{ORIGIN}/app.js"), Some(2)),
+            ("Uncaught (in promise) RangeError: later".to_string(), format!("{ORIGIN}/page"), Some(4)),
         ]
     );
-    let log: Vec<String> = h.page.take_log().into_iter().filter(|e| e.level == LogLevel::Error).map(|e| e.text).collect();
-    assert_eq!(log, [format!("Uncaught ReferenceError: URLSearchParamz is not defined ({ORIGIN}/app.js)"), format!("Uncaught (in promise) RangeError: later ({ORIGIN}/page)")]);
+    let log: Vec<LogEntry> = h.page.take_log().into_iter().filter(|e| e.level == LogLevel::Error).collect();
+    assert_eq!(log[0].text, format!("Uncaught ReferenceError: URLSearchParamz is not defined ({ORIGIN}/app.js:2:1)"));
+    assert_eq!(log[0].pos, Some(gloria_js::SourcePos { file: format!("{ORIGIN}/app.js"), line: 2, column: 1 }));
+    assert_eq!(log[1].text, format!("Uncaught (in promise) RangeError: later ({ORIGIN}/page:4:38)"));
     // An error in a listener.
     h.click_id("b");
     h.settle();
-    assert_eq!(errors(&mut h), [("Uncaught ReferenceError: undefinedFunction is not defined".to_string(), format!("{ORIGIN}/page"))]);
+    assert_eq!(errors(&mut h), [("Uncaught ReferenceError: undefinedFunction is not defined".to_string(), format!("{ORIGIN}/page"), Some(3))]);
     // A page that handles its errors: the host gets no event.
     h.page
         .eval("globalThis.seen = []; onerror = (message, source) => { seen.push(message + ' @ ' + source.split('/').pop()); return true; }; onunhandledrejection = (e) => { seen.push('rejection ' + e.reason); e.preventDefault(); }; 0")

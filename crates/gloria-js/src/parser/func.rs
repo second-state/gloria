@@ -289,21 +289,21 @@ impl<'a> Parser<'a> {
                 }
                 _ => return self.unexpected(),
             };
-            e = Expr::Member { object: Box::new(e), prop, optional: false };
+            e = Expr::Member { object: Box::new(e), prop, optional: false, pos: self.prev_end };
         }
         if self.is(Tk::LParen) {
             let args = self.parse_args()?;
             if matches!(&e, Expr::Ident(n) if &**n == "eval") {
                 self.f.has_direct_eval = true;
             }
-            e = Expr::Call { callee: Box::new(e), args, optional: false };
+            e = Expr::Call { callee: Box::new(e), args, optional: false, pos: self.prev_end };
         }
         Ok(e)
     }
 
     /// The getter or the setter of `accessor x`: it reads or writes the private field `storage` of `this`.
     fn accessor_function(&self, storage: &Name, is_getter: bool, span: (u32, u32)) -> Rc<Function> {
-        let field = Expr::Member { object: Box::new(Expr::This), prop: MemberProp::Private(storage.clone()), optional: false };
+        let field = Expr::Member { object: Box::new(Expr::This), prop: MemberProp::Private(storage.clone()), optional: false, pos: span.0 };
         let value: Name = "v".into();
         let (params, body) = if is_getter {
             (Vec::new(), vec![Stmt::Return(Some(field))])
@@ -530,6 +530,7 @@ impl<'a> Parser<'a> {
         self.push_scope(true);
         let mut body = Vec::new();
         while !self.is(Tk::RBrace) {
+            body.push(Stmt::Pos(self.tok.start));
             body.push(self.parse_statement(Ctx::List)?);
         }
         self.next()?;

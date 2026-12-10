@@ -369,7 +369,8 @@ pub enum ObjectKind {
     /// An async iterator that wraps a sync iterator: the iterator and its next method.
     AsyncFromSyncIter { iter: Value, next: Value },
     Bound { target: Value, this: Value, args: Vec<Value> },
-    Error,
+    /// An Error object, with the calls that were active when the engine made it.
+    Error(Option<Box<crate::bytecode::ErrorData>>),
     Boolean(bool),
     Number(f64),
     /// A Date object: the time value in milliseconds since the epoch, or NaN.
@@ -514,6 +515,9 @@ pub struct Heap {
     pub finalize_ready: Vec<ObjId>,
     /// The name of the script or module that the compiler compiles now. `import()` and `import.meta` record it.
     pub referrer: Atom,
+    /// Where the source text that the compiler compiles now is in its file: the lines before it, the UTF-16
+    /// code units before it in its first line, and whether it is the text of an `eval`.
+    pub origin: (u32, u32, bool),
     /// The current realm. Each new object records it. `Vm::switch_realm` changes it.
     pub realm_id: u16,
     /// An object with the `[[IsHTMLDDA]]` slot exists. `ToBoolean`, `typeof`, and `==` look at the object kind only then.
@@ -561,6 +565,7 @@ impl Heap {
             gc_count: 0,
             finalize_ready: Vec::new(),
             referrer: Atom(0),
+            origin: (0, 0, false),
             realm_id: 0,
             has_html_dda: false,
             epoch: 1,
@@ -660,6 +665,10 @@ impl Heap {
         self.atom_strs.push(sid);
         self.atoms.insert(data, a);
         a
+    }
+    /// The origin of the source text that the compiler compiles now (see `origin`).
+    pub fn new_origin(&self) -> Rc<crate::bytecode::Origin> {
+        Rc::new(crate::bytecode::Origin::new(self.origin.0, self.origin.1, self.origin.2))
     }
     pub fn atom(&mut self, s: &str) -> Atom {
         let mut buf = [0u16; ASCII_BUF];
@@ -1345,7 +1354,7 @@ impl Heap {
             | ObjectKind::HtmlDda
             | ObjectKind::ShadowRealm(_)
             | ObjectKind::Native { .. }
-            | ObjectKind::Error
+            | ObjectKind::Error(_)
             | ObjectKind::Boolean(_)
             | ObjectKind::Number(_)
             | ObjectKind::Date(_)

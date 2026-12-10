@@ -107,7 +107,10 @@ fn shadow_realm_evaluate(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<V
         Err(ParseError::Unsupported(w)) => return vm.unsupported(&w),
     };
     // The code runs as an indirect eval: `var` makes a property of the global object, `let` and `const` are local.
-    let proto = match crate::compiler::compile_program(&mut vm.heap, &program, std::rc::Rc::from(src.as_str()), true) {
+    let old_origin = std::mem::replace(&mut vm.heap.origin, (0, 0, true));
+    let proto = crate::compiler::compile_program(&mut vm.heap, &program, std::rc::Rc::from(src.as_str()), true);
+    vm.heap.origin = old_origin;
+    let proto = match proto {
         Ok(p) => p,
         Err(w) => return vm.unsupported(&w),
     };

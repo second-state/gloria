@@ -21,6 +21,7 @@ pub mod ops;
 pub mod parser;
 pub mod regexp;
 pub mod scope;
+pub mod stack;
 pub mod unicode;
 pub mod value;
 
@@ -35,14 +36,26 @@ pub use interp::{JsResult, Vm};
 pub use ops::Prop;
 pub use value::{ObjId, Value};
 pub use module::{ModuleData, ModuleLoader};
+pub use stack::ErrorReport;
+
+/// A position in the source text of a script. The line and the column start at 1. The column counts UTF-16 code units.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourcePos {
+    /// The name of the script or module (`Engine::set_script_origin`, or the name that the module loader gave).
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
 
 /// The reason an execution failed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineError {
     /// An error in the parse stage: a syntax error or an early error. `name` is the name of the error constructor (usually `SyntaxError`).
-    Parse { name: String, message: String },
+    /// `pos` is the position of the error in the script.
+    Parse { name: String, message: String, pos: Option<SourcePos> },
     /// A value thrown at run time that nothing caught. `name` is the name of the constructor of the thrown object. It is `None` when the thrown value is not an object.
-    Thrown { name: Option<String>, message: String },
+    /// `pos` is the innermost position in a script that has a name. `stack` is the text of `error.stack`.
+    Thrown { name: Option<String>, message: String, pos: Option<SourcePos>, stack: Option<String> },
     /// A feature that the engine does not implement yet. It is not a JS error. The test runner counts it as fail.
     Unsupported(String),
     /// The step limit was exceeded.
@@ -52,9 +65,9 @@ pub enum EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EngineError::Parse { name, message } => write!(f, "{name}: {message}"),
-            EngineError::Thrown { name: Some(n), message } => write!(f, "uncaught {n}: {message}"),
-            EngineError::Thrown { name: None, message } => write!(f, "uncaught value: {message}"),
+            EngineError::Parse { name, message, .. } => write!(f, "{name}: {message}"),
+            EngineError::Thrown { name: Some(n), message, .. } => write!(f, "uncaught {n}: {message}"),
+            EngineError::Thrown { name: None, message, .. } => write!(f, "uncaught value: {message}"),
             EngineError::Unsupported(what) => write!(f, "not implemented: {what}"),
             EngineError::StepLimit => write!(f, "step limit exceeded"),
         }
@@ -115,13 +128,7 @@ impl Engine {
         self.vm.steps = 0;
         self.vm.fatal = None;
         self.vm.clear_kept_objects();
-        self.vm.call(f, this, args).map_err(|v| {
-            if let Some(f) = self.vm.fatal.take() {
-                return f;
-            }
-            let (name, message) = self.vm.error_info(v);
-            EngineError::Thrown { name, message }
-        })
+        self.vm.call(f, this, args).map_err(|v| self.vm.engine_error(v))
     }
 
     /// Set the step limit. 0 means no limit. Each `eval_*` call restarts the count.
@@ -165,11 +172,9 @@ impl Engine {
 
     /// Run the source as a script. On success, return the last value converted to a string.
     pub fn eval_script(&mut self, source: &str) -> Result<String, EngineError> {
-        use parser::ParseError;
         let program = match parser::parse_script(source, false) {
             Ok(p) => p,
-            Err(ParseError::Syntax { name, message, .. }) => return Err(EngineError::Parse { name: name.to_string(), message }),
-            Err(ParseError::Unsupported(what)) => return Err(EngineError::Unsupported(what)),
+            Err(e) => return Err(self.parse_error(e, source, None)),
         };
         let proto = compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(EngineError::Unsupported)?;
         self.vm.steps = 0;
@@ -178,13 +183,21 @@ impl Engine {
         self.vm.fatal = None;
         match self.vm.run_program(proto) {
             Ok(v) => Ok(self.vm.to_rust_string(v).unwrap_or_else(|_| "<value>".into())),
-            Err(v) => {
-                if let Some(f) = self.vm.fatal.take() {
-                    return Err(f);
-                }
-                let (name, message) = self.vm.error_info(v);
-                Err(EngineError::Thrown { name, message })
+            Err(v) => Err(self.vm.engine_error(v)),
+        }
+    }
+
+    /// The `EngineError` of a parse failure. The position is in the script that `set_script_origin` names,
+    /// or in the module `module`.
+    fn parse_error(&mut self, e: parser::ParseError, source: &str, _module: Option<&str>) -> EngineError {
+        match e {
+            parser::ParseError::Syntax { name, message, pos } => {
+                let heap = &self.vm.heap;
+                let file = heap.atom_to_rust(heap.referrer);
+                let (line, column) = bytecode::Origin::new(heap.origin.0, heap.origin.1, false).line_col(source, pos);
+                EngineError::Parse { name: name.to_string(), message, pos: Some(SourcePos { file, line, column }) }
             }
+            parser::ParseError::Unsupported(what) => EngineError::Unsupported(what),
         }
     }
 
@@ -217,24 +230,38 @@ impl Engine {
     /// Set the name of the scripts that `eval_script` runs after this call.
     /// The module loader gets this name as the referrer of an `import()` in a script.
     pub fn set_script_name(&mut self, name: &str) {
+        self.set_script_origin(name, 0, 0);
+    }
+
+    /// Set the name of the scripts that `eval_script` runs after this call, and where their text starts in the
+    /// file: `line` is the number of lines before the text, and `column` is the number of UTF-16 code units
+    /// before the text in its first line. The positions of errors and `error.stack` use these values.
+    /// A host sets them for a script that is a part of a file (an inline script of an HTML document).
+    pub fn set_script_origin(&mut self, name: &str, line: u32, column: u32) {
         self.vm.heap.referrer = self.vm.heap.atom(name);
+        self.vm.heap.origin = (line, column, false);
     }
 
     /// Run the source as a module. `name` is the resolved name of the module: the module loader gets it
     /// as the referrer of the imports. This function loads, links and evaluates the module graph.
     /// Then it runs the queued jobs, because a module with a top-level `await` ends in a job.
     pub fn eval_module(&mut self, source: &str, name: &str) -> Result<String, EngineError> {
-        use parser::ParseError;
-        let parsed = match parser::parse_module(source) {
-            Ok(m) => m,
-            Err(ParseError::Syntax { name, message, .. }) => return Err(EngineError::Parse { name: name.to_string(), message }),
-            Err(ParseError::Unsupported(what)) => return Err(EngineError::Unsupported(what)),
-        };
+        self.eval_module_at(source, name, 0, 0)
+    }
+
+    /// `eval_module` for a module that is a part of the file `name`: `line` is the number of lines of the file
+    /// before the text, and `column` is the number of UTF-16 code units before the text in its first line.
+    pub fn eval_module_at(&mut self, source: &str, name: &str, line: u32, column: u32) -> Result<String, EngineError> {
+        let old = (self.vm.heap.referrer, self.vm.heap.origin);
+        self.set_script_origin(name, line, column);
+        let parsed = parser::parse_module(source).map_err(|e| self.parse_error(e, source, None));
+        (self.vm.heap.referrer, self.vm.heap.origin) = old;
+        let parsed = parsed?;
         self.vm.steps = 0;
         self.vm.fatal = None;
         self.vm.clear_kept_objects();
         let vm = &mut self.vm;
-        let result = module::add_source_record(vm, name, &parsed, source).and_then(|m| {
+        let result = module::add_source_record(vm, name, &parsed, source, (line, column)).and_then(|m| {
             module::load_graph(vm, m)?;
             module::link(vm, m)?;
             module::evaluate(vm, m)
@@ -249,11 +276,7 @@ impl Engine {
             }
             Err(e) => e,
         };
-        if let Some(f) = self.vm.fatal.take() {
-            return Err(f);
-        }
-        let (name, message) = self.vm.error_info(error);
-        Err(EngineError::Thrown { name, message })
+        Err(self.vm.engine_error(error))
     }
 
     /// Run all queued jobs (Promise callbacks). Then handle the events that are ready: an `Atomics.waitAsync`

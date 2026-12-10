@@ -257,11 +257,13 @@ fn new_record(name: Rc<str>) -> Record {
 // ---- Load ----
 
 /// Compile a parsed module and add its record. An error means "not implemented".
-pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str) -> JsResult<usize> {
+pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str, origin: (u32, u32)) -> JsResult<usize> {
     let old = vm.heap.referrer;
     vm.heap.referrer = vm.heap.atom(name);
+    let old_origin = std::mem::replace(&mut vm.heap.origin, (origin.0, origin.1, false));
     let compiled = compile_module(&mut vm.heap, module, Rc::from(source));
     vm.heap.referrer = old;
+    vm.heap.origin = old_origin;
     let compiled = match compiled {
         Ok(c) => c,
         Err(what) => return vm.unsupported(&what),
@@ -361,10 +363,13 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
     let source = decode_utf8(&bytes);
     let module = match parse_module(&source) {
         Ok(m) => m,
-        Err(ParseError::Syntax { message, .. }) => return vm.throw(ErrorType::Syntax, &format!("{name}: {message}")),
+        Err(ParseError::Syntax { message, pos, .. }) => {
+            let file = vm.heap.atom(&name);
+            return Err(vm.syntax_error_at(&format!("{name}: {message}"), &source, pos, Some((file, 0, 0))));
+        }
         Err(ParseError::Unsupported(what)) => return vm.unsupported(&what),
     };
-    add_source_record(vm, &name, &module, &source)
+    add_source_record(vm, &name, &module, &source, (0, 0))
 }
 
 /// Load all modules that the module `m` requests, directly or not.

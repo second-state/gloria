@@ -285,6 +285,52 @@ Reasons for register-based bytecode:
 
 Cost: the compiler must allocate registers, and the instructions are wider.
 
+## 4a. Source positions
+
+An error tells the host and the author of a page where it came from: the file, the line, the column, and the
+active calls.
+
+- **What has a position.** The parser puts a marker before each statement of a statement list (`Stmt::Pos`).
+  A call, a `new` expression, and a read of a property have their own position in the syntax tree (the `(`, the
+  expression after `new`, the property name). A position is a byte offset in the source text.
+- **The position table.** The compiler keeps the current position. When it emits an instruction and the position
+  is not the position of the instruction before, it adds one entry to the table of the function:
+  the index of the instruction and the position. `FunctionProto::positions` holds the entries as pairs of
+  differences, each a variable-length integer (the difference of the position is zigzag-encoded).
+  `FunctionProto::position(pc)` reads the table from its start.
+- **No cost when no error occurs.** The interpreter never reads the table. The fast loop of the interpreter keeps
+  the instruction index in a local variable. The general code writes it to the frame before it runs an
+  instruction, because that instruction can make an error. This is one store for an instruction that is not in
+  the fast loop.
+- **Lines and columns.** `Origin` holds where the source text of one compilation is in its file: the lines
+  before it and the UTF-16 code units before it in its first line (an inline script of an HTML document), and
+  whether it is the text of an `eval`. All functions of the compilation share it. The first report that needs
+  a line makes the list of the line starts (`OnceCell`). A line and a column start at 1. A column counts
+  UTF-16 code units.
+- **The stack of an error.** When the engine makes an Error object (the constructors, and the errors of the
+  engine itself), it records at most 10 active calls: for each call, the function and the instruction index
+  (`ErrorData` in `ObjectKind::Error`). This is a small allocation, and no text is made.
+  `Error.prototype.stack` is an accessor (the proposal for the stack accessor). Its getter makes the text in
+  the format of V8: `Name: message`, then `    at name (file:line:column)` for each call. The setter makes an
+  own data property. `Error.captureStackTrace(object)` gives an object an own `stack` property.
+  `Error.stackTraceLimit` is not implemented.
+  A call in the text of an `eval` or of the Function constructor shows as `eval at file, <anonymous>:line:column`.
+  A function of the engine or of the host that has no file name shows as `<anonymous>`.
+- **A value that is not an Error object.** When a value leaves a run of the interpreter without a handler, the
+  VM records the call and the value (`Vm::throw_site`). A report for the same value uses the record.
+- **A SyntaxError.** The parser gives the position. `EngineError::Parse` has it. A SyntaxError of a script of
+  the host (`Vm::eval_script_at`) and of a module file is an Error object with the position in `ErrorData::site`.
+- **The interface.** `Engine::set_script_origin(name, line, column)` and `Engine::eval_module_at` name the
+  scripts of the host. `Vm::eval_script_at(source, name, line, column)` is the same for a host that runs a
+  script in a native function. `EngineError::Parse` and `EngineError::Thrown` have `pos: Option<SourcePos>`,
+  and `Thrown` has `stack: Option<String>`. `Vm::error_report(value)` gives the same for a thrown value:
+  `ErrorReport { name, message, pos, stack }`. `pos` is the innermost call in a script that has a name and that
+  is not the text of an `eval`. `Vm::current_pos()` and `Vm::current_stack()` give the position and the calls
+  of the code that runs now.
+- Measured on 2026-12-11 (Apple M-series, 24 threads): the Test262 run takes 13.5 s before and 14.3 s after;
+  the sum of the 25 benchmark programs is 1838 ms before and 1846 ms after, which is in the noise of the runs.
+  `try-catch`, which makes an Error object in each iteration, goes from 29.3 ms to 31.2 ms.
+
 ## 5. Interpreter, built-ins, regular expressions
 
 - Interpreter: one `loop { match instr }`. It counts steps. The test runner uses the count for its step limit.

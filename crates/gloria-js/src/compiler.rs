@@ -203,6 +203,10 @@ struct Fs {
     /// While the parameters with default values are compiled: the names of the parameters that have no value yet.
     param_tdz: Vec<Name>,
     eval_sites: Vec<Rc<EvalSite>>,
+    /// The position in the source text of the code that the compiler emits now.
+    cur_pos: u32,
+    /// The position table: the index of an instruction, and the position of the code from that instruction on.
+    positions: Vec<(u32, u32)>,
 }
 
 pub struct Compiler<'h> {
@@ -213,11 +217,14 @@ pub struct Compiler<'h> {
     eval_site: Option<Rc<EvalSite>>,
     /// The number of dynamic scopes that are open now. When it is 0, each name has a static location.
     dyn_depth: u32,
+    /// Where the source text is in its file. `Heap::origin` gives the values.
+    origin: Rc<crate::bytecode::Origin>,
 }
 
 /// Compile a program into one function. With `is_eval`, the top-level `let` and `const` are local.
 pub fn compile_program(heap: &mut Heap, program: &Program, source: Rc<str>, is_eval: bool) -> R<Rc<FunctionProto>> {
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0 };
+    let origin = heap.new_origin();
+    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin };
     c.program(program, is_eval)
 }
 
@@ -246,14 +253,16 @@ pub struct CompiledModule {
 
 /// Compile a module. `heap.referrer` must hold the name of the module.
 pub fn compile_module(heap: &mut Heap, module: &Module, source: Rc<str>) -> R<CompiledModule> {
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0 };
+    let origin = heap.new_origin();
+    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin };
     c.module(module)
 }
 
 /// Compile the code of a direct `eval` against the scope chain of its call site.
 pub fn compile_eval(heap: &mut Heap, program: &Program, source: Rc<str>, site: &Rc<EvalSite>) -> R<Rc<FunctionProto>> {
     let dyn_depth = site.chain.iter().filter(|i| matches!(i, ChainItem::Dyn(..))).count() as u32;
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: Some(site.clone()), dyn_depth };
+    let origin = heap.new_origin();
+    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: Some(site.clone()), dyn_depth, origin };
     c.program(program, true)
 }
 
@@ -383,6 +392,8 @@ impl<'h> Compiler<'h> {
             param_tdz: Vec::new(),
             eval_sites: Vec::new(),
             label: 0,
+            cur_pos: 0,
+            positions: Vec::new(),
         }
     }
 
@@ -390,8 +401,19 @@ impl<'h> Compiler<'h> {
 
     fn emit(&mut self, i: Instr) -> usize {
         let fs = self.fs();
+        let at = fs.code.len();
+        match fs.positions.last_mut() {
+            Some((_, pos)) if *pos == fs.cur_pos => {}
+            // A removed instruction can put two entries at one index: the last position is the correct one.
+            Some((pc, pos)) if *pc >= at as u32 => *pos = fs.cur_pos,
+            _ => fs.positions.push((at as u32, fs.cur_pos)),
+        }
         fs.code.push(i);
-        fs.code.len() - 1
+        at
+    }
+    /// The code that follows comes from the source text at `pos`.
+    fn at(&mut self, pos: u32) {
+        self.fs().cur_pos = pos;
     }
     fn here(&mut self) -> usize {
         let fs = self.fs();
@@ -1227,6 +1249,8 @@ impl<'h> Compiler<'h> {
             ntemplates: fs.ntemplates,
             id: NEXT_PROTO_ID.fetch_add(1, Ordering::Relaxed),
             eval_sites: fs.eval_sites,
+            positions: crate::bytecode::encode_positions(&fs.positions),
+            origin: self.origin.clone(),
         }
     }
 
@@ -1234,6 +1258,7 @@ impl<'h> Compiler<'h> {
     fn function(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<u32> {
         let captured = scope::captured_names(f);
         let mut fs = self.new_fs(captured, f.strict);
+        fs.cur_pos = f.span.0;
         let is_arrow = f.kind == FunctionKind::Arrow;
         fs.is_arrow = is_arrow;
         fs.is_generator = f.is_generator;
@@ -1906,6 +1931,7 @@ impl<'h> Compiler<'h> {
         }
         match s {
             Stmt::Empty | Stmt::Debugger => {}
+            Stmt::Pos(pos) => self.at(*pos),
             Stmt::Expr(e) => match self.fs().completion {
                 Some(c) => {
                     let t = self.alloc()?;
@@ -2965,13 +2991,14 @@ impl<'h> Compiler<'h> {
                 self.expr(alt, dst)?;
                 self.patch_here(j2);
             }
-            Expr::Call { callee, args, optional } => self.call(callee, args, *optional, dst)?,
-            Expr::New { callee, args } => {
+            Expr::Call { callee, args, optional, pos } => self.call(callee, args, *optional, *pos, dst)?,
+            Expr::New { callee, args, pos } => {
                 let base = self.alloc()?;
                 self.alloc()?;
                 self.expr(callee, base)?;
                 if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
                     let arr = self.args_array(args)?;
+                    self.at(*pos);
                     self.emit(Instr::NewSpread { dst, callee: base, args: arr });
                 } else {
                     for a in args {
@@ -2979,10 +3006,11 @@ impl<'h> Compiler<'h> {
                         let r = self.alloc()?;
                         self.expr(a, r)?;
                     }
+                    self.at(*pos);
                     self.emit(Instr::New { dst, base, argc: args.len() as u16 });
                 }
             }
-            Expr::Member { object, prop, optional } => {
+            Expr::Member { object, prop, optional, pos } => {
                 let obj = self.expr_any(object)?;
                 if *optional {
                     self.chain_exit(obj)?;
@@ -2990,6 +3018,7 @@ impl<'h> Compiler<'h> {
                 match prop {
                     MemberProp::Name(n) => {
                         let name = self.atom(n);
+                        self.at(*pos);
                         self.emit(Instr::GetNamed { dst, obj, name, ic: 0 });
                     }
                     MemberProp::Computed(k) => {
@@ -3002,6 +3031,7 @@ impl<'h> Compiler<'h> {
                             t
                         };
                         let key = self.expr_any(k)?;
+                        self.at(*pos);
                         self.emit(Instr::GetIndexed { dst, obj, key });
                     }
                     MemberProp::Private(n) => {
@@ -3455,7 +3485,7 @@ impl<'h> Compiler<'h> {
     /// Put the called value in `base` and `this` in `this` (it must be `base+1`).
     fn callee(&mut self, callee: &Expr, base: Reg, this: Reg) -> R<()> {
         match callee {
-            Expr::Member { object, prop, optional } => {
+            Expr::Member { object, prop, optional, pos } => {
                 self.expr(object, this)?;
                 if *optional {
                     self.chain_exit(this)?;
@@ -3463,12 +3493,14 @@ impl<'h> Compiler<'h> {
                 match prop {
                     MemberProp::Name(n) => {
                         let name = self.atom(n);
+                        self.at(*pos);
                         self.emit(Instr::GetNamed { dst: base, obj: this, name, ic: 0 });
                     }
                     MemberProp::Computed(k) => {
                         let m = self.mark();
                         let key = self.alloc()?;
                         self.expr(k, key)?;
+                        self.at(*pos);
                         self.emit(Instr::GetIndexed { dst: base, obj: this, key });
                         self.release(m);
                     }
@@ -3549,7 +3581,7 @@ impl<'h> Compiler<'h> {
         Ok(arr)
     }
 
-    fn call(&mut self, callee: &Expr, args: &[Arg], optional: bool, dst: Reg) -> R<()> {
+    fn call(&mut self, callee: &Expr, args: &[Arg], optional: bool, pos: u32, dst: Reg) -> R<()> {
         let base = self.alloc()?;
         let this = self.alloc()?;
         self.callee(callee, base, this)?;
@@ -3558,6 +3590,7 @@ impl<'h> Compiler<'h> {
         }
         if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
             let arr = self.args_array(args)?;
+            self.at(pos);
             if scope::is_direct_eval(callee, optional) {
                 let idx = self.eval_site()?;
                 self.emit(Instr::DirectEvalSpread { dst, base, args: arr, idx });
@@ -3570,6 +3603,7 @@ impl<'h> Compiler<'h> {
                 let r = self.alloc()?;
                 self.expr(a, r)?;
             }
+            self.at(pos);
             if scope::is_direct_eval(callee, optional) {
                 let idx = self.eval_site()?;
                 self.emit(Instr::DirectEval { dst, base, argc: args.len() as u16, idx });

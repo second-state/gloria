@@ -79,6 +79,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
   `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
 - Inline caches are implemented for named properties and global variables (`ic.rs`). The numbers are in `docs/performance.md`.
+- An error has a position (`docs/js-engine-design.md`, section 4a; `stack.rs`; `tests/positions.rs`): each function has
+  a position table, an Error object records the active calls, `error.stack` has the format of V8, and
+  `EngineError` and `Vm::error_report` give the file, the line, the column, and the stack. The host names its scripts
+  with `Engine::set_script_origin` or `Vm::eval_script_at`. `Error.stackTraceLimit` is not implemented.
 - The GC collects while a native function runs: such a collection frees only the items that are younger than the
   innermost interpreter run that Rust code started (`docs/js-engine-design.md`, section 2). A native function
   without `Vm::safepoint` in its loop keeps the garbage of its callbacks until it returns (`sort`, for example).
@@ -100,7 +104,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `js/globals.js` has the observers of the layout, `TreeWalker`, `crypto`, and the other small globals.
   `tests/dom_globals.rs` lists each usual global: it is implemented, or it is not defined on purpose. Keep the list
   and the table in `docs/browser-design.md`, section 12, current when you add a global.
-  A script error that no code handles is a `PageEvent::ScriptError`. `gloria-ref/tests/portal.rs` runs two network
+  A script error that no code handles is a `PageEvent::ScriptError` with the URL, the line, the column, and the stack;
+  the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.
   `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
 - User interaction without scripts is done: the focus, text editing with composition, the other form controls, validation,

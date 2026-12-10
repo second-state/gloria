@@ -35,7 +35,10 @@
     } catch (e) {
       report(e);
     }
-    if (!handled) $.scriptError('Uncaught (in promise) ' + describe(reason), $.documentURL());
+    if (!handled) {
+      const [url, lineno, colno, stack] = $.errorSite(reason) || [$.documentURL(), 0, 0, undefined];
+      $.scriptError('Uncaught (in promise) ' + describe(reason), url, lineno, colno, stack);
+    }
   };
 
   // ---- TreeWalker and NodeIterator ----

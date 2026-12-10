@@ -54,6 +54,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_module_items(&mut self) -> R<Module> {
         let mut body = Vec::new();
         while !self.is(Tk::Eof) {
+            body.push(Stmt::Pos(self.tok.start));
             if self.is_kw(Kw::Import) {
                 let pk = self.peek();
                 if pk.kind != Tk::LParen && pk.kind != Tk::Dot {

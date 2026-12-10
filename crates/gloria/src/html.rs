@@ -44,6 +44,8 @@ struct Sink<A> {
     /// The document keeps each node that the sink makes. A parser that stops for scripts needs this, because the GC
     /// can run between two steps and the parser holds handles of nodes that a script removed.
     keep: bool,
+    /// The line of the token that the parser handles now. Only the parser of a document counts lines.
+    line: std::cell::Cell<u32>,
 }
 
 /// The name of an element. It is a copy, because the sink cannot lend a reference from inside a `RefCell`.
@@ -105,6 +107,10 @@ impl<A: Access> TreeSink for Sink<A> {
 
     fn parse_error(&self, _msg: Cow<'static, str>) {}
 
+    fn set_current_line(&self, line_number: u64) {
+        self.line.set(line_number as u32);
+    }
+
     fn get_document(&self) -> NodeId {
         self.document
     }
@@ -116,6 +122,10 @@ impl<A: Access> TreeSink for Sink<A> {
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, _flags: ElementFlags) -> NodeId {
         self.access.with(|dom| {
             let n = dom.create_element(name, convert(attrs));
+            if self.keep {
+                // A script and an event handler attribute report their errors with this line.
+                dom.set_source_line(n, self.line.get());
+            }
             self.made(dom, n)
         })
     }
@@ -207,7 +217,7 @@ fn options(scripting: bool) -> ParseOpts {
 /// Scripting is off for the parser: the content of `<noscript>` is parsed as elements.
 pub fn parse_document(text: &str, dom: &mut Dom) {
     let document = dom.document();
-    html5ever::parse_document(Sink { access: Borrowed(RefCell::new(dom)), document, keep: false }, options(false)).one(text);
+    html5ever::parse_document(Sink { access: Borrowed(RefCell::new(dom)), document, keep: false, line: Default::default() }, options(false)).one(text);
 }
 
 /// Parses HTML text into a new `Dom`.
@@ -224,7 +234,7 @@ pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str, scripting: boo
     let result = dom.create_fragment();
     // A context that is not an element (a `DocumentFragment`) parses as the content of a `body`.
     let context = if dom.is_element(context) { context } else { dom.create_html_element("body") };
-    let sink = Sink { access: Borrowed(RefCell::new(&mut *dom)), document: holder, keep: false };
+    let sink = Sink { access: Borrowed(RefCell::new(&mut *dom)), document: holder, keep: false, line: Default::default() };
     html5ever::driver::parse_fragment_for_element(sink, options(scripting), context, scripting, None).one(text);
     // The parser puts the nodes into an `html` element below the holder.
     if let Some(root) = dom.first_child(holder) {
@@ -253,7 +263,7 @@ impl DocumentParser {
     /// Makes a parser for the document of the engine. Scripting is on: the content of `<noscript>` is text.
     pub fn new(engine: &Engine) -> DocumentParser {
         let document = engine.vm_ref().document();
-        let sink = Sink { access: Lent(RefCell::new(None)), document, keep: true };
+        let sink = Sink { access: Lent(RefCell::new(None)), document, keep: true, line: Default::default() };
         let opts = options(true);
         DocumentParser {
             tokenizer: Tokenizer::new(TreeBuilder::new(sink, opts.tree_builder), opts.tokenizer),

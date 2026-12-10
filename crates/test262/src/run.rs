@@ -321,11 +321,11 @@ mod tests {
     }
 
     fn thrown(name: &str) -> EngineError {
-        EngineError::Thrown { name: Some(name.into()), message: "m".into() }
+        EngineError::Thrown { name: Some(name.into()), message: "m".into(), pos: None, stack: None }
     }
 
     fn parse_error(name: &str) -> EngineError {
-        EngineError::Parse { name: name.into(), message: "m".into() }
+        EngineError::Parse { name: name.into(), message: "m".into(), pos: None }
     }
 
     fn kind(result: Result<(), Fail>) -> Kind {
@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(kind(run(NEG_PARSE, vec![("NEG", thrown("SyntaxError"))], &[]).0), Kind::NegativeWrongError);
         assert_eq!(kind(run(NEG_RUNTIME, vec![("NEG", parse_error("TypeError"))], &[]).0), Kind::NegativeWrongError);
         // The thrown value is not an object.
-        let no_name = EngineError::Thrown { name: None, message: "1".into() };
+        let no_name = EngineError::Thrown { name: None, message: "1".into(), pos: None, stack: None };
         assert_eq!(kind(run(NEG_RUNTIME, vec![("NEG", no_name)], &[]).0), Kind::NegativeWrongError);
         // "Not implemented" must not make a negative test pass by accident.
         assert_eq!(kind(run(NEG_PARSE, vec![("NEG", EngineError::Unsupported("x".into()))], &[]).0), Kind::Unsupported);

@@ -189,8 +189,10 @@ impl Vm {
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
         };
         let old = crate::module::enter_active_referrer(self);
+        let old_origin = std::mem::replace(&mut self.heap.origin, (0, 0, true));
         let proto = crate::compiler::compile_eval(&mut self.heap, &program, Rc::from(src), site);
         self.heap.referrer = old;
+        self.heap.origin = old_origin;
         let proto = match proto {
             Ok(p) => p,
             Err(w) => return self.unsupported(&w),
@@ -205,15 +207,43 @@ impl Vm {
 
     /// `eval_source` for source text that comes from a JavaScript string. See `lexer::source_from_utf16`.
     pub fn eval_source_with(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool) -> JsResult<Value> {
+        self.eval_source_at(src, lone_surrogates, is_eval, None)
+    }
+
+    /// Parse, compile, and run a script of the host. `name` is the name of its file. `line` is the number of
+    /// lines of the file before the text, and `column` is the number of UTF-16 code units before the text in
+    /// its first line. The positions of errors and `error.stack` use these values. A SyntaxError of the text
+    /// is a thrown SyntaxError object with the position (`Vm::error_report`).
+    pub fn eval_script_at(&mut self, src: &str, name: &str, line: u32, column: u32) -> JsResult<Value> {
+        let name = self.heap.atom(name);
+        self.eval_source_at(src, Vec::new(), false, Some((name, line, column)))
+    }
+
+    fn eval_source_at(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Atom, u32, u32)>) -> JsResult<Value> {
         use crate::parser::{parse_eval, EvalOuter, ParseError};
+        // Text that a script gives while it runs is the text of an `eval`. Text of the host is a script.
+        let site = match at {
+            Some(site) => Some(site),
+            None if self.frames.is_empty() => Some((self.heap.referrer, self.heap.origin.0, self.heap.origin.1)),
+            None => None,
+        };
         let program = match parse_eval(src, &EvalOuter { lone_surrogates, ..EvalOuter::default() }) {
             Ok(p) => p,
-            Err(ParseError::Syntax { message, .. }) => return self.throw(ErrorType::Syntax, &message),
+            Err(ParseError::Syntax { message, pos, .. }) => return Err(self.syntax_error_at(&message, src, pos, site)),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
         };
         let old = crate::module::enter_active_referrer(self);
+        let old_origin = self.heap.origin;
+        match site {
+            Some((name, line, column)) => {
+                self.heap.referrer = name;
+                self.heap.origin = (line, column, false);
+            }
+            None => self.heap.origin = (0, 0, true),
+        }
         let proto = crate::compiler::compile_program(&mut self.heap, &program, Rc::from(src), is_eval);
         self.heap.referrer = old;
+        self.heap.origin = old_origin;
         let proto = match proto {
             Ok(p) => p,
             Err(w) => return self.unsupported(&w),
@@ -731,7 +761,7 @@ fn object_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult
         ObjectKind::Array(_) => "Array",
         ObjectKind::Arguments | ObjectKind::MappedArguments(_) => "Arguments",
         ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => "Function",
-        ObjectKind::Error => "Error",
+        ObjectKind::Error(_) => "Error",
         ObjectKind::Boolean(_) => "Boolean",
         ObjectKind::Number(_) => "Number",
         ObjectKind::String(_) => "String",
@@ -905,7 +935,7 @@ fn thrower(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
 fn error_ctor<const T: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = vm.new_target;
     let default = vm.realm.error_protos[T];
-    let o = vm.create_from_ctor(nt, default, ObjectKind::Error)?;
+    let o = vm.create_from_ctor(nt, default, ObjectKind::Error(vm.capture_stack()))?;
     if !arg(args, 0).is_undefined() {
         let m = vm.to_str(arg(args, 0))?;
         vm.heap.add_prop(o, PropKey::Atom(vm.names.message), WC, m, Value::UNDEFINED);

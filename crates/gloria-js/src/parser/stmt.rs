@@ -35,6 +35,7 @@ impl<'a> Parser<'a> {
                 let pos = self.tok.start;
                 let text = &self.src[pos as usize + 1..self.tok.end as usize - 1];
                 let use_strict = text == "use strict";
+                body.push(Stmt::Pos(pos));
                 let stmt = self.parse_statement(Ctx::List)?;
                 if matches!(stmt, Stmt::Expr(Expr::Str(_))) {
                     if use_strict {
@@ -56,6 +57,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             prologue = false;
+            body.push(Stmt::Pos(self.tok.start));
             body.push(self.parse_statement(Ctx::List)?);
         }
         Ok(body)
@@ -344,6 +346,7 @@ impl<'a> Parser<'a> {
     fn parse_block_rest(&mut self) -> R<Vec<Stmt>> {
         let mut body = Vec::new();
         while !self.is(Tk::RBrace) {
+            body.push(Stmt::Pos(self.tok.start));
             body.push(self.parse_statement(Ctx::List)?);
         }
         self.next()?;
@@ -740,6 +743,7 @@ impl<'a> Parser<'a> {
                 if matches!(&stmt, Stmt::VarDecl(d) if d.kind.is_using()) {
                     return self.err(pos, "a `using` declaration is not permitted directly in a `case` clause");
                 }
+                body.push(Stmt::Pos(pos));
                 body.push(stmt);
             }
             cases.push(SwitchCase { test, body });

@@ -21,6 +21,9 @@ pub struct Program {
 #[derive(Debug, Clone)]
 pub enum Stmt {
     Empty,
+    /// Not a statement of the source text. The parser puts it before each statement of a statement list.
+    /// It holds the position of that statement. The compiler records the position for the code that follows.
+    Pos(u32),
     Debugger,
     Expr(Expr),
     Block(Vec<Stmt>),
@@ -177,10 +180,12 @@ pub enum Expr {
     /// If `op` is `None`, this is `=`, and `target` can be a pattern. If not, `target` is `Ident` or `Expr`.
     Assign { op: Option<AssignOp>, target: Box<Pattern>, value: Box<Expr> },
     Cond { test: Box<Expr>, cons: Box<Expr>, alt: Box<Expr> },
-    /// `optional` tells if `?.` is before this link.
-    Call { callee: Box<Expr>, args: Vec<Arg>, optional: bool },
-    New { callee: Box<Expr>, args: Vec<Arg> },
-    Member { object: Box<Expr>, prop: MemberProp, optional: bool },
+    /// `optional` tells if `?.` is before this link. `pos` is the position of the `(`. An error of the call reports it.
+    Call { callee: Box<Expr>, args: Vec<Arg>, optional: bool, pos: u32 },
+    /// `pos` is the position of the expression after `new`.
+    New { callee: Box<Expr>, args: Vec<Arg>, pos: u32 },
+    /// `pos` is the position of the property name or of the `[`.
+    Member { object: Box<Expr>, prop: MemberProp, optional: bool, pos: u32 },
     /// Wraps a full `a?.b.c` chain. If one link short-circuits, the value of the full chain is `undefined`.
     OptionalChain(Box<Expr>),
     SuperMember(MemberProp),

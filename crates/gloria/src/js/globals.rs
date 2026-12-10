@@ -8,16 +8,61 @@ use crate::page::LogLevel;
 use crate::dom::DomTree;
 use gloria_js::{ObjId, Value, Vm};
 
-/// `$.scriptError(message, url)`: an error of a script that no code of the page handled. The console log gets the
-/// message with the URL, and the host gets `PageEvent::ScriptError`.
+/// `$.scriptError(message, url, line, column, stack)`: an error of a script that no code of the page handled.
+/// The console log gets the message with the position, and the host gets `PageEvent::ScriptError`.
+/// A line of 0 means that the position is not known.
 fn script_error(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let message = string(vm, arg(args, 0))?;
-    let url = string(vm, arg(args, 1))?;
+    let file = string(vm, arg(args, 1))?;
+    let line = number(arg(args, 2));
+    let column = number(arg(args, 3));
+    let stack = if arg(args, 4).is_string() { Some(string(vm, arg(args, 4))?) } else { None };
     if let Some(c) = core(vm) {
-        c.log(LogLevel::Error, if url.is_empty() { message.clone() } else { format!("{message} ({url})") });
-        c.script_errors.push((message, url));
+        if line > 0 {
+            c.script_error(message, Some(gloria_js::SourcePos { file, line, column }), stack);
+        } else {
+            c.log(LogLevel::Error, if file.is_empty() { message.clone() } else { format!("{message} ({file})") });
+            c.script_errors.push(crate::page::ScriptErrorInfo { message, url: file, line: None, column: None, stack });
+        }
     }
     Ok(Value::UNDEFINED)
+}
+
+/// A line or a column that a script gave: a number, or 0.
+fn number(v: Value) -> u32 {
+    v.as_int().map(|i| i as f64).or(v.as_num()).unwrap_or(0.0) as u32
+}
+
+/// `$.errorSite(value)`: where the engine made or threw a value that no code caught. The result is `null`, or
+/// the array `[url, line, column, stack]`. `stack` is `undefined` for a value that is not an Error object.
+fn error_site(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let v = arg(args, 0);
+    let stack = vm.error_stack(v);
+    let Some(pos) = vm.error_pos(v) else { return Ok(Value::NULL) };
+    let file = vm.str(&pos.file);
+    let stack = stack.map_or(Value::UNDEFINED, |s| vm.str(&s));
+    Ok(Value::obj(vm.new_array(vec![file, Value::num(pos.line as f64), Value::num(pos.column as f64), stack])))
+}
+
+/// `$.stackNow()`: the lines of the active calls of scripts, for `console.trace`.
+fn stack_now(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    let text: String = vm.current_stack().lines().filter(|l| !l.is_empty() && !l.ends_with("<anonymous>") && !l.ends_with("<anonymous>)")).map(|l| format!("\n{l}")).collect();
+    Ok(vm.str(&text))
+}
+
+/// `$.compileAt(text, element)`: compile the text of an event handler attribute as a script of the document
+/// that starts at the line of the element. The errors of the handler then have the line of the element.
+fn compile_at(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = string(vm, arg(args, 0))?;
+    let line = crate::dom::NodeId::from_value(vm, arg(args, 1)).map_or(0, |n| vm.source_line(n));
+    let url = core(vm).map(|c| c.url.clone()).unwrap_or_default();
+    vm.eval_script_at(&text, &url, line.saturating_sub(1), 0)
+}
+
+/// `$.sourceLine(element)`: the line of the start tag of the element in the text of the document, or 0.
+fn source_line(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let line = crate::dom::NodeId::from_value(vm, arg(args, 0)).map_or(0, |n| vm.source_line(n));
+    Ok(Value::num(line as f64))
 }
 
 /// `$.cssSupports(condition)` and `$.cssSupports(property, value)`: `CSS.supports`.
@@ -79,7 +124,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 2, script_error), ("cssSupports", 2, css_supports), ("randomBytes", 1, random_bytes), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("randomBytes", 1, random_bytes), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

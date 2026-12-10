@@ -696,11 +696,13 @@ impl<'a> Parser<'a> {
                 Tk::Dot => {
                     self.first_subscript(&mut any, start, cover.as_deref_mut())?;
                     self.next()?;
+                    let pos = self.tok.start;
                     let prop = self.parse_member_name()?;
                     e = Expr::Member {
                         object: Box::new(e),
                         prop,
                         optional: false,
+                        pos,
                     };
                 }
                 Tk::QDot => {
@@ -713,6 +715,7 @@ impl<'a> Parser<'a> {
                     self.first_subscript(&mut any, start, cover.as_deref_mut())?;
                     self.next()?;
                     in_chain = true;
+                    let pos = self.tok.start;
                     match self.tok.kind {
                         Tk::LParen => {
                             let args = self.parse_args()?;
@@ -720,6 +723,7 @@ impl<'a> Parser<'a> {
                                 callee: Box::new(e),
                                 args,
                                 optional: true,
+                                pos,
                             };
                         }
                         Tk::LBracket => {
@@ -730,6 +734,7 @@ impl<'a> Parser<'a> {
                                 object: Box::new(e),
                                 prop: MemberProp::Computed(Box::new(prop)),
                                 optional: true,
+                                pos,
                             };
                         }
                         Tk::Template => {
@@ -744,12 +749,14 @@ impl<'a> Parser<'a> {
                                 object: Box::new(e),
                                 prop,
                                 optional: true,
+                                pos,
                             };
                         }
                     }
                 }
                 Tk::LBracket => {
                     self.first_subscript(&mut any, start, cover.as_deref_mut())?;
+                    let pos = self.tok.start;
                     self.next()?;
                     let prop = self.with_in(|p| p.parse_expression(None))?;
                     self.expect(Tk::RBracket)?;
@@ -757,6 +764,7 @@ impl<'a> Parser<'a> {
                         object: Box::new(e),
                         prop: MemberProp::Computed(Box::new(prop)),
                         optional: false,
+                        pos,
                     };
                 }
                 Tk::LParen if calls => {
@@ -771,6 +779,7 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     self.first_subscript(&mut any, start, cover.as_deref_mut())?;
+                    let pos = self.tok.start;
                     let args = self.parse_args()?;
                     if matches!(&e, Expr::Ident(n) if &**n == "eval") {
                         self.f.has_direct_eval = true;
@@ -779,6 +788,7 @@ impl<'a> Parser<'a> {
                         callee: Box::new(e),
                         args,
                         optional: false,
+                        pos,
                     };
                 }
                 Tk::Template => {
@@ -940,6 +950,7 @@ impl<'a> Parser<'a> {
             callee: Box::new(callee),
             args,
             optional: false,
+            pos: start,
         })
     }
 
@@ -991,6 +1002,7 @@ impl<'a> Parser<'a> {
         Ok(Expr::New {
             callee: Box::new(callee),
             args,
+            pos: start,
         })
     }
 

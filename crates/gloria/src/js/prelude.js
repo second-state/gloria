@@ -62,20 +62,22 @@
   };
   let reporting = false;
   // Reports an error that no script caught: an `error` event at the window, then a line of the console log.
-  const report = (error) => {
+  // `at` is the position to report when the engine has none for the error: `[url, line]`.
+  const report = (error, at) => {
     const message = 'Uncaught ' + describe(error);
+    const [filename, lineno, colno, stack] = $.errorSite(error) || [at ? at[0] : scriptUrl(), at ? at[1] : 0, 0, undefined];
     let handled = false;
     if (!reporting) {
       reporting = true;
       try {
-        handled = !dispatch.call(win, new ErrorEvent('error', { message, error, filename: scriptUrl(), cancelable: true }));
+        handled = !dispatch.call(win, new ErrorEvent('error', { message, error, filename, lineno, colno, cancelable: true }));
       } catch {
         // An error in the report does not make a second report.
       } finally {
         reporting = false;
       }
     }
-    if (!handled) $.scriptError(message, scriptUrl());
+    if (!handled) $.scriptError(message, filename, lineno, colno, stack);
   };
   // The URL of the script that runs now: the classic script of the parser, or the document.
   const scriptUrl = () => {
@@ -274,10 +276,13 @@
   hooks.compileHandler = (el, kind, source) => {
     const params = kind === 'error' && $.isHtml(el, 'body') ? 'event, source, lineno, colno, error' : 'event';
     try {
-      const make = new Function('$d', '$f', '$e', `with($d){with($f){with($e){return function on${kind}(${params}){\n${source}\n}}}}`);
+      // The Function constructor makes sure that the text is a function body. Then the text is compiled as a
+      // script of the document at the line of the element, so that an error of the handler has that line.
+      new Function(params, source);
+      const make = $.compileAt(`(function($d,$f,$e){with($d){with($f){with($e){return function on${kind}(${params}){${source}\n}}}}})`, el);
       return make(doc, $.control(el, 'form') || {}, el);
     } catch (e) {
-      report(e);
+      report(e, [$.documentURL(), $.sourceLine(el)]);
       return null;
     }
   };
@@ -1165,7 +1170,7 @@
         if ($.kind(v) === 1) return `<${v.localName}${v.id ? '#' + v.id : ''}${v.className ? '.' + v.className.split(/\s+/).join('.') : ''}>`;
         return $.kind(v) === 3 ? `#text ${JSON.stringify(v.data)}` : v.nodeName;
       }
-      if (v instanceof Error) return describe(v);
+      if (v instanceof Error) return (depth === 0 && typeof v.stack === 'string' && v.stack) || describe(v);
       if (seen.includes(v)) return '[Circular]';
       if (depth > 2) return Array.isArray(v) ? '[Array]' : '[Object]';
       const inner = [...seen, v];
@@ -1198,7 +1203,7 @@
     warn(...args) { $.log('warn', line(args)); },
     error(...args) { $.log('error', line(args)); },
     debug(...args) { $.log('debug', line(args)); },
-    trace(...args) { $.log('log', line(args)); },
+    trace(...args) { $.log('log', 'Trace' + (args.length > 0 ? ': ' + line(args) : '') + $.stackNow()); },
     dir(v) { $.log('log', format(v, 1, [])); },
     table(v) { $.log('log', format(v, 1, [])); },
     group(...args) { if (args.length > 0) $.log('log', line(args)); },

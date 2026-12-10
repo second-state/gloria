@@ -77,7 +77,7 @@ fn walk_for_target(v: &mut dyn Visitor, t: &ForTarget) {
 
 pub fn walk_stmt(v: &mut dyn Visitor, s: &Stmt) {
     match s {
-        Stmt::Empty | Stmt::Debugger | Stmt::Break(_) | Stmt::Continue(_) => {}
+        Stmt::Empty | Stmt::Pos(_) | Stmt::Debugger | Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::Expr(e) | Stmt::Throw(e) => walk_expr(v, e),
         Stmt::Block(b) => walk_stmts(v, b),
         Stmt::VarDecl(d) => walk_var_decl(v, d),
@@ -301,14 +301,14 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
             walk_expr(v, cons);
             walk_expr(v, alt);
         }
-        Expr::Call { callee, args, optional } => {
+        Expr::Call { callee, args, optional, .. } => {
             if is_direct_eval(callee, *optional) {
                 v.direct_eval();
             }
             walk_expr(v, callee);
             walk_args(v, args);
         }
-        Expr::New { callee, args } => {
+        Expr::New { callee, args, .. } => {
             walk_expr(v, callee);
             walk_args(v, args);
         }

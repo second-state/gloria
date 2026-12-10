@@ -46,8 +46,11 @@ pub enum PageEvent {
     TextInputChanged,
     /// A script threw an error, or rejected a promise, and no code of the page handled it. The console log has
     /// the same message. `url` is the URL of the script if a script element runs, or the URL of the document.
-    /// `line` is `None`: the engine does not record the lines of the source yet.
-    ScriptError { message: String, url: String, line: Option<u32> },
+    /// `line` and `column` are the position in the file `url`: for a script in the text of a document, the line
+    /// is a line of the document. Both start at 1. They are `None` when the engine does not know the position
+    /// (a promise that was rejected with a value that is not an Error object). `stack` is the text of
+    /// `error.stack`: the message, then one line for each call.
+    ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
     /// A script called `window.close()`. The host decides whether it closes the view.
     CloseRequest,
     /// A script changed `localStorage` of this origin. The host saves `Page::storage()`.

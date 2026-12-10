@@ -839,7 +839,7 @@ fn arr_set(vm: &mut Vm, arr: Value, i: usize, v: Value) {
 
 fn make_aggregate(vm: &mut Vm, errors: Value) -> Value {
     let proto = vm.realm.intrinsics["AggregateErrorPrototype"];
-    let e = vm.heap.alloc_object(Value::obj(proto), ObjectKind::Error);
+    let e = vm.heap.alloc_object(Value::obj(proto), ObjectKind::Error(vm.capture_stack()));
     let m = vm.str("All promises were rejected");
     vm.heap.add_prop(e, PropKey::Atom(vm.names.message), WC, m, Value::UNDEFINED);
     vm.data(e, "errors", errors, WC);
@@ -1082,7 +1082,7 @@ fn promise_all_settled_keyed(vm: &mut Vm, this: Value, args: &[Value]) -> JsResu
 fn aggregate_error_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = if vm.new_target.is_undefined() { Value::obj(vm.realm.intrinsics["AggregateError"]) } else { vm.new_target };
     let proto = vm.realm.intrinsics["AggregateErrorPrototype"];
-    let o = vm.create_from_ctor(nt, proto, ObjectKind::Error)?;
+    let o = vm.create_from_ctor(nt, proto, ObjectKind::Error(vm.capture_stack()))?;
     if !arg(args, 1).is_undefined() {
         let m = vm.to_str(arg(args, 1))?;
         vm.heap.add_prop(o, PropKey::Atom(vm.names.message), WC, m, Value::UNDEFINED);

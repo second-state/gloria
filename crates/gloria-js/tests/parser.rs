@@ -253,6 +253,7 @@ fn expr(e: &Expr) -> String {
             callee,
             args: a,
             optional,
+            ..
         } => format!(
             "({} {} {})",
             if *optional { "?.call" } else { "call" },
@@ -260,13 +261,14 @@ fn expr(e: &Expr) -> String {
             args(a)
         )
         .replace(" )", ")"),
-        Expr::New { callee, args: a } => {
+        Expr::New { callee, args: a, .. } => {
             format!("(new {} {})", expr(callee), args(a)).replace(" )", ")")
         }
         Expr::Member {
             object,
             prop,
             optional,
+            ..
         } => {
             format!(
                 "({} {} {})",
@@ -328,6 +330,7 @@ fn opt(e: &Option<Expr>) -> String {
 fn stmt(s: &Stmt) -> String {
     match s {
         Stmt::Empty => ";".into(),
+        Stmt::Pos(_) => unreachable!("`stmts` removes the position markers"),
         Stmt::Debugger => "debugger".into(),
         Stmt::Expr(e) => expr(e),
         Stmt::Block(b) => format!("{{{}}}", stmts(b)),
@@ -405,7 +408,8 @@ fn stmt(s: &Stmt) -> String {
 }
 
 fn stmts(body: &[Stmt]) -> String {
-    list(body, stmt)
+    // The position markers are not statements of the source text.
+    body.iter().filter(|s| !matches!(s, Stmt::Pos(_))).map(stmt).collect::<Vec<_>>().join(" ")
 }
 
 /// Parse with success and return the printed syntax tree.
@@ -1196,14 +1200,17 @@ fn function_spans() {
     let src = "x = function f(a) { return a }; class C { static m() {} get g() {} f = 1 } y = async (a) => a; z = b => b";
     let p = parse_script(src, false).unwrap();
     let text = |span: (u32, u32)| &src[span.0 as usize..span.1 as usize];
-    let Stmt::Expr(Expr::Assign { value, .. }) = &p.body[0] else {
+    // A position marker is before each statement.
+    let body: Vec<&Stmt> = p.body.iter().filter(|s| !matches!(s, Stmt::Pos(_))).collect();
+    assert!(matches!(p.body[0], Stmt::Pos(0)) && matches!(p.body[2], Stmt::Pos(32)));
+    let Stmt::Expr(Expr::Assign { value, .. }) = body[0] else {
         panic!()
     };
     let Expr::Function(f) = &**value else {
         panic!()
     };
     assert_eq!(text(f.span), "function f(a) { return a }");
-    let Stmt::Class(c) = &p.body[1] else { panic!() };
+    let Stmt::Class(c) = body[1] else { panic!() };
     assert_eq!(text(c.span), "class C { static m() {} get g() {} f = 1 }");
     let ClassMemberKind::Method(m) = &c.members[0].kind else {
         panic!()
@@ -1217,14 +1224,14 @@ fn function_spans() {
         panic!()
     };
     assert_eq!(text(i.span), "1");
-    let Stmt::Expr(Expr::Assign { value, .. }) = &p.body[2] else {
+    let Stmt::Expr(Expr::Assign { value, .. }) = body[2] else {
         panic!()
     };
     let Expr::Function(f) = &**value else {
         panic!()
     };
     assert_eq!(text(f.span), "async (a) => a");
-    let Stmt::Expr(Expr::Assign { value, .. }) = &p.body[3] else {
+    let Stmt::Expr(Expr::Assign { value, .. }) = body[3] else {
         panic!()
     };
     let Expr::Function(f) = &**value else {
