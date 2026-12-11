@@ -242,8 +242,9 @@ fn fonts_page() {
     load_page(&mut page, &html, path.to_str().expect("a path in UTF-8"));
     assert!(!page.is_loading());
     let log = gloria_ref::log_lines(&mut page);
-    // The third family has only a WOFF 2 file and a file that is not there: the page says one time that the font failed.
-    assert_eq!(log.iter().filter(|l| l.contains("did not load")).count(), 1, "{log:?}");
+    // The file `blocks.woff2` is not there. The first family then gets its TrueType file. The third family has
+    // a second file that is not there too: the page says for each of the three files that it failed.
+    assert_eq!(log.iter().filter(|l| l.contains("did not load")).count(), 3, "{log:?}");
     let pixmap = render_page(&page, &text);
     let rect = |id: &str| {
         let dom = page.dom();

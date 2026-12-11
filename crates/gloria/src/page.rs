@@ -940,7 +940,7 @@ impl Core {
             return;
         }
         let Some(root) = &self.fragment else { return };
-        let formats = self.hosts.text.font_formats();
+        let formats = crate::font::page_formats(self.hosts.text.font_formats());
         for index in self.fonts.scan(root) {
             let now = self.hosts.clock.now();
             let Some((rule, source)) = self.fonts.begin(index, formats, now) else { continue };
@@ -958,7 +958,11 @@ impl Core {
             // The text has another font now.
             Ok(true) => self.layout_dirty = true,
             Ok(false) => {}
-            Err(reason) => self.log(LogLevel::Warn, format!("The font {url} of the family \"{}\" did not load: {reason}.", rule.family)),
+            Err(reason) => {
+                self.log(LogLevel::Warn, format!("The font {url} of the family \"{}\" did not load: {reason}.", rule.family));
+                // The next entry of `src`, if the rule has one. The count of files of a document limits the depth.
+                self.load_used_fonts();
+            }
         }
     }
 

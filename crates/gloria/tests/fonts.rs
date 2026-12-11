@@ -126,13 +126,19 @@ fn the_page_asks_for_the_first_file_whose_format_the_host_reads() {
     const CSS: &str = "<style>@font-face { font-family: F; src: local('F'), url(f.woff2) format('woff2'), url(f.eot), url(f.woff) format('woff'), url(f.ttf) format('truetype') }
         @font-face { font-family: Only2; src: url(only.woff2) } @font-face { font-family: Unknown; src: url(font.php?id=3) }</style>
         <span style='font-family: F' id=f>ab</span><span style='font-family: Only2'>cd</span><span style='font-family: Unknown' id=u>ef</span>";
-    // The host reads WOFF and TrueType: the WOFF 2 file and the EOT file are not requested.
+    // The host reads WOFF and TrueType. The page decodes WOFF 2 for it, so the WOFF 2 file is the first file that
+    // the host can use; the host gets the TrueType file that it contains.
     let (mut h, text) = start(FixedText::with_web_fonts());
-    font(&h, "f.woff", WOFF);
+    let woff2 = include_bytes!("fonts/test.woff2");
+    font(&h, "f.woff2", woff2);
+    font(&h, "only.woff2", b"wOF2-not-a-real-font");
     font(&h, "font.php?id=3", TTF);
     load(&mut h, CSS);
-    assert_eq!(font_requests(&h), ["/f.woff", "/font.php?id=3"]);
-    assert_eq!(text.web_fonts().len(), 2);
+    assert_eq!(font_requests(&h), ["/f.woff2", "/only.woff2", "/font.php?id=3"]);
+    let fonts = text.web_fonts();
+    assert_eq!(fonts.iter().map(|f| f.family.as_str()).collect::<Vec<_>>(), ["F", "Unknown"]);
+    assert_eq!(fonts[0].bytes, gloria::woff2::decode(woff2, 1 << 20).unwrap().len());
+    assert!(warnings(&mut h).iter().any(|w| w.contains("only.woff2") && w.contains("WOFF 2")));
     assert_eq!((h.rect("f").width, h.rect("u").width), (40.0, 40.0));
     // A host without the function for fonts: the page asks for no file, and the text has the fallback font.
     let (mut h, text) = start(FixedText::new());
@@ -242,7 +248,7 @@ fn a_document_asks_for_a_limited_number_of_files() {
 fn a_data_url_is_a_font_file() {
     let (mut h, text) = start(FixedText::with_web_fonts());
     // The bytes 00 01 00 00 AA BB in base64.
-    load(&mut h, "<style>@font-face { font-family: D; src: url(data:font/ttf;base64,AAEAAKq7) } @font-face { font-family: E; src: url('data:font/woff2;base64,AAEAAKq7') }</style><span style='font-family: D' id=d>ab</span><span style='font-family: E' id=e>ab</span>");
+    load(&mut h, "<style>@font-face { font-family: D; src: url(data:font/ttf;base64,AAEAAKq7) } @font-face { font-family: E; src: url('data:font/ttf;base64,AAEAAKq7') format('embedded-opentype') }</style><span style='font-family: D' id=d>ab</span><span style='font-family: E' id=e>ab</span>");
     assert_eq!(font_requests(&h), Vec::<String>::new());
     // The second font names a format that the host does not read.
     assert_eq!(text.web_fonts().iter().map(|f| (f.family.clone(), f.bytes)).collect::<Vec<_>>(), [("D".to_string(), 6)]);
@@ -311,4 +317,22 @@ fn the_load_event_waits_for_a_font() {
     font(&h, "f.ttf", TTF);
     load(&mut h, "<style>@font-face { font-family: F; src: url(f.ttf) }</style><span style='font-family: F' id=s>ab</span><script>globalThis.width = -1; addEventListener('load', () => { width = document.getElementById('s').offsetWidth; });</script>");
     assert_eq!(eval(&mut h, "return width"), "40");
+}
+
+#[test]
+fn a_file_that_fails_gives_the_next_entry_of_src() {
+    let (mut h, text) = start(FixedText::with_web_fonts());
+    // The first file is not on the server, the second one is not a WOFF 2 file, and the third one is a font.
+    font(&h, "bad.woff2", b"wOF2-not-a-real-font");
+    font(&h, "good.ttf", TTF);
+    load(&mut h, "<style>@font-face { font-family: N; src: url(none.ttf), url(bad.woff2) format('woff2'), url(good.ttf), url(more.ttf) }
+        @font-face { font-family: Z; src: url(z1.ttf), url(z2.ttf) }</style>
+        <span style='font-family: N' id=n>ab</span><span style='font-family: Z' id=z>ab</span>");
+    let mut requests = font_requests(&h);
+    requests.sort();
+    assert_eq!(requests, ["/bad.woff2", "/good.ttf", "/none.ttf", "/z1.ttf", "/z2.ttf"]);
+    assert_eq!(text.web_fonts().iter().map(|f| f.family.as_str()).collect::<Vec<_>>(), ["N"]);
+    assert_eq!((h.rect("n").width, h.rect("z").width), (40.0, 20.0));
+    assert_eq!(warnings(&mut h).len(), 4);
+    h.page.check_incremental().unwrap();
 }

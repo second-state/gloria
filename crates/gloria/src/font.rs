@@ -85,6 +85,9 @@ enum FaceState {
 struct Face {
     rule: Rc<FontFaceRule>,
     state: FaceState,
+    /// The number of entries of `src` that the page used or passed. After a file that failed, the page asks
+    /// for the next entry.
+    tried: usize,
 }
 
 /// The font faces of one document.
@@ -121,8 +124,11 @@ impl FontSet {
             }
             // The same rule, or a rule with the same text in a sheet that the page parsed again.
             let found = old.iter().position(|f| Rc::ptr_eq(&f.rule, rule)).or_else(|| old.iter().position(|f| f.rule == *rule));
-            let state = found.map_or(FaceState::Unloaded, |at| old.swap_remove(at).state);
-            self.faces.push(Face { rule: rule.clone(), state });
+            let (state, tried) = found.map_or((FaceState::Unloaded, 0), |at| {
+                let face = old.swap_remove(at);
+                (face.state, face.tried)
+            });
+            self.faces.push(Face { rule: rule.clone(), state, tried });
         }
         let mut lost = false;
         for face in old {
@@ -217,8 +223,10 @@ impl FontSet {
             Some(format) => formats.contains(format),
             None => formats != FontFormats::NONE,
         };
-        match face.rule.sources.iter().find(supported).cloned() {
-            Some(source) => {
+        let next = face.rule.sources.iter().enumerate().skip(face.tried).find(|(_, s)| supported(s)).map(|(at, s)| (at, s.clone()));
+        match next {
+            Some((at, source)) => {
+                face.tried = at + 1;
                 face.state = FaceState::Loading(now);
                 self.files += 1;
                 Some((face.rule.clone(), source))
@@ -236,12 +244,22 @@ impl FontSet {
         // The rule can be gone: a script removed its sheet while the request was open.
         let Some(face) = self.faces.iter_mut().find(|f| (Rc::ptr_eq(&f.rule, rule) || f.rule == *rule) && matches!(f.state, FaceState::Loading(_))) else { return Ok(false) };
         let FaceState::Loading(start) = face.state else { return Ok(false) };
-        face.state = FaceState::Failed;
+        // A file that fails makes the face wait again: the page then asks for the next entry of `src`. `begin`
+        // makes the face fail when no entry is left.
+        face.state = if face.tried < face.rule.sources.len() { FaceState::Unloaded } else { FaceState::Failed };
         let Some(bytes) = bytes else { return Err("the request failed") };
         if bytes.len() > MAX_FONT_FILE_BYTES || self.bytes + bytes.len() > MAX_FONT_BYTES {
             return Err("the file is larger than the limit");
         }
         self.bytes += bytes.len();
+        // The page decodes a WOFF 2 file for a host that reads only the font file that it contains.
+        let decoded;
+        let bytes = if crate::woff2::is_woff2(bytes) && !text.font_formats().contains(FontFormats::WOFF2) {
+            decoded = crate::woff2::decode(bytes, MAX_FONT_BYTES).map_err(|_| "the WOFF 2 file is not correct, or the font is larger than the limit")?;
+            &decoded[..]
+        } else {
+            bytes
+        };
         // The text shows in the fallback font while the file loads. A font that comes after the end of the
         // swap period of its `font-display` does not replace the fallback font.
         let limit = match face.rule.display {
@@ -250,6 +268,7 @@ impl FontSet {
             FontDisplay::Auto | FontDisplay::Block | FontDisplay::Swap => f64::INFINITY,
         };
         if now - start > limit {
+            face.state = FaceState::Failed;
             return Ok(false);
         }
         let descriptor = WebFontFace { family: &face.rule.family, weight: face.rule.weight, italic: face.rule.italic, unicode_ranges: &face.rule.ranges };
@@ -262,6 +281,16 @@ impl FontSet {
             Err(FontError::NotSupported) => Err("the host does not read the format of the file"),
             Err(FontError::Invalid) => Err("the file is not a font that the host can use"),
         }
+    }
+}
+
+/// The formats that the page asks for. The page decodes WOFF 2 itself (`crate::woff2`), so a host that reads
+/// TrueType and OpenType files gets the fonts of WOFF 2 files too.
+pub(crate) fn page_formats(host: FontFormats) -> FontFormats {
+    if host.contains(FontFormats::SFNT) {
+        host.with(FontFormats::WOFF2)
+    } else {
+        host
     }
 }
 

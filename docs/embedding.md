@@ -195,7 +195,8 @@ Web fonts (`@font-face`) are optional. A host that does not implement the three 
 the fonts that it has, and the page asks for no font file. A host that implements them does this:
 
 - `font_formats` says which files `add_font` reads: `FontFormats::SFNT` (TrueType and OpenType), `WOFF`, `WOFF2`,
-  joined with `with`. The page asks only for a file of a format in the set.
+  joined with `with`. The page asks only for a file of a format in the set. A host that reads `SFNT` gets the
+  fonts of WOFF 2 files too: the page decodes the file and gives `add_font` the TrueType or OpenType file.
 - `add_font` gets the bytes of one file and the descriptors of its rule (`WebFontFace`: the family, the range of
   weights, the style, and the ranges of characters). The bytes come from the network and are not trusted: use a
   parser that is safe for bad input. The file is not larger than 2 MiB, and one document adds not more than
@@ -359,6 +360,7 @@ The page does not send `data:`, `about:`, and `javascript:` URLs to the host. `m
 
 The host sends the headers of the request as they are. If the host sends `Accept-Encoding`, it decodes the body
 before it gives `Data`, and it removes `Content-Encoding` and `Content-Length` from the response headers.
+`gloria::brotli::decompress(input, max_output)` decodes a body with `Content-Encoding: br`.
 
 **Responses.** `status` is the HTTP status. `headers` has one item for each header line: do not join two
 `Set-Cookie` lines into one. The names of headers are compared without case. `url` is the URL of the request, or

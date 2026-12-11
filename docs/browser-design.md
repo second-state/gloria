@@ -865,7 +865,9 @@ uses (`PageText`). The engine does not read a font file: the host gets the bytes
   An entry without `format()` gets its format from the extension of its path (`.ttf`, `.otf`, `.woff`, `.woff2`); an
   entry whose format is not known is tried if the host reads a format. `local()` is never used: the page does
   not ask the host for a font of the system by name, which also gives a page no list of the installed fonts.
-  If one file fails, the page does not try the next entry.
+  If one file fails (the request, or the bytes), the page asks for the next entry that the host can use.
+  The page decodes a WOFF 2 file itself (`woff2.rs`) for a host that reads TrueType and OpenType files but not
+  WOFF 2: such a host gets the font file that the WOFF 2 file contains, of not more than 8 MiB.
 - **The request.** The request has `ResourceKind::Font`. It is in CORS mode with the credentials mode
   `same-origin` (CSS Fonts Level 4, section 4.8.2): a request to another origin has the `Origin` header and no
   cookies, and its response needs `Access-Control-Allow-Origin` with the origin or `*`. A `data:` URL is a font
@@ -898,8 +900,8 @@ uses (`PageText`). The engine does not read a font file: the host gets the bytes
   The host parses the file, so the host has the limits for the content of a file. The reference backend makes
   a WOFF file into a font file of not more than 8 MiB (`gloria_ref::woff::MAX_SFNT_BYTES`).
 - **The reference backend.** `CosmicText` reads TrueType and OpenType files, and WOFF 1 files: `woff.rs` makes the
-  font file that a WOFF file contains, with `zune-inflate` for the tables. WOFF 2 needs Brotli, and no accepted
-  crate decodes it, so a page with WOFF 2 sources only keeps the fallback font. The database of cosmic-text gets
+  font file that a WOFF file contains, with `zune-inflate` for the tables. It gets the font of a WOFF 2 file from the
+  page, which decodes it. The database of cosmic-text gets
   each face under a private name that no style can select. cosmic-text keeps the bytes of a face that it
   shaped, so `remove_font` does not free them in the reference backend.
 
@@ -1007,6 +1009,48 @@ a mask, and `CSS.supports` is false for them and for a list of two or more layer
 
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
+
+### Brotli and WOFF2
+
+The engine has its own Brotli decompressor and its own WOFF2 decoder, because no crate that the project permits
+decodes Brotli. The page decodes the WOFF2 file of an `@font-face` rule with it ("Web fonts"). The host
+decodes the content encoding of a response (`docs/embedding.md`); a host that sends `Accept-Encoding: br` can call
+`gloria::brotli::decompress`.
+
+**Brotli** (`brotli.rs`). `brotli::decompress(input, max_output)` decodes one full stream of RFC 7932 and gives
+the bytes or an error. The static dictionary is the file `brotli/dictionary.bin` (122784 bytes; `NOTICE.md` has
+its source), and a unit test compares its CRC-32 with the value of RFC 7932, Appendix A.
+
+- The input is not trusted. The decoder does not panic and does not recurse. Each malformed stream gives an error.
+- The output is one vector that grows with the bytes that the stream makes. The header of a meta-block states its
+  length; the decoder compares that length with the limit before it decodes the meta-block. A window size or a
+  length in a header does not make the decoder allocate. A copy reads from the output, so there is no window buffer.
+- The tables of the prefix codes of one meta-block are at most approximately 25 MB, for a stream that has 256 codes
+  with the longest code lengths in each of the three groups. A usual stream needs some kilobytes.
+- Bytes after the end of the stream are an error.
+- Not supported: the large window of Brotli (a window of more than 16 MB, which is not in RFC 7932) gives
+  `Error::Unsupported`; a shared dictionary; a stream that arrives in parts (the caller gives all bytes in one call).
+
+**WOFF2** (`woff2.rs`). `woff2::decode(input, max_output)` converts a WOFF2 file to an SFNT file (TrueType or
+OpenType). It reads the header, the table directory (known tags and tags of 4 bytes, UIntBase128 lengths), and the
+Brotli stream; it reverses the `glyf` and `loca` transform and the `hmtx` transform; and it calculates the
+checksum of each table and `checkSumAdjustment` of the `head` table.
+
+- The tables of the result keep the order of the WOFF2 file. The records of the directory are in the order of
+  the tags. Each glyph of a `glyf` table that the decoder makes starts at a multiple of 4 bytes.
+- The limit `max_output` is for the output of the Brotli stream and for the result. The decoder adds the lengths
+  of the directory and compares the sum with the limit before it decodes the stream.
+- A file has at most 128 tables (`woff2::MAX_TABLES`). The glyph count is a number of 16 bits. Each step of a loop
+  reads bytes of the input, so the size of the input limits the work.
+- The decoder does not compare the lengths that the directory states for the original `glyf`, `loca`, and `hmtx`
+  tables with the tables that it makes, and it does not use `totalSfntSize` or the `length` field of the header.
+- Not supported: a font collection (the flavor `ttcf`) gives `Error::Unsupported`. The decoder ignores the
+  metadata block and the private data block. The old WOFF format (version 1, zlib) is a different format.
+
+The tests are `crates/gloria/tests/brotli.rs` (streams of the reference encoder, streams that the test builds for
+each transform of the dictionary, truncated input, random bytes), `crates/gloria/tests/woff2.rs` (a WOFF2 writer
+for the tests, each kind of glyph, changed files), and `crates/gloria-ref/tests/woff2_font.rs` (cosmic-text loads
+and draws the decoded font). `docs/performance.md` has the speed and the code size.
 
 ### Form controls
 
@@ -1640,7 +1684,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - The selection of text outside of a text control.
 - `TextDecoder` for encodings other than UTF-8, UTF-16, and windows-1252; `TextEncoder` is UTF-8 only, as the standard says.
 - Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
-- For web fonts: WOFF 2 (the reference backend has no Brotli decoder), `local()`, `document.fonts`, `FontFace`, the
+- For web fonts: font collections in WOFF 2, `local()`, `document.fonts`, `FontFace`, the
   descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
   a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.

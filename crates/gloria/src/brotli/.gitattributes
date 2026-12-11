@@ -1,0 +1,2 @@
+# The static dictionary of Brotli is data. Git must not change its bytes.
+dictionary.bin binary

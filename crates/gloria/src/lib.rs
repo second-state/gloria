@@ -5,6 +5,7 @@
 pub use gloria_js::guard;
 
 pub mod animate;
+pub mod brotli;
 pub mod css;
 pub mod dom;
 pub mod font;
@@ -25,4 +26,5 @@ pub mod page;
 pub mod storage;
 pub mod style;
 pub mod svg;
+pub mod woff2;
 pub mod xml;

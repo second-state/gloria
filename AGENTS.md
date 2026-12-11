@@ -181,7 +181,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   the host (`crates/gloria/src/font.rs`, `css/font_face.rs`; `TextHost::font_formats`, `add_font`, `remove_font`;
   `docs/browser-design.md`, section 6, "Web fonts", has the rules and the limits). The engine reads no font file.
   A font belongs to one document: `PageText` puts its id only into the queries of that document. The reference
-  backend reads TrueType, OpenType, and WOFF 1 (`crates/gloria-ref/src/woff.rs`); WOFF 2, `local()`,
+  backend reads TrueType, OpenType, and WOFF 1 (`crates/gloria-ref/src/woff.rs`). The page decodes WOFF 2 itself
+  (`woff2.rs`, with the Brotli decompressor `brotli.rs`; both are code of this repository) and gives the host the
+  font file. `gloria::brotli::decompress` is public: a host can decode `Content-Encoding: br` with it. `local()`,
   `document.fonts`, and `FontFace` are not implemented. `crates/gloria-ref/pages/blocks.ttf` is a font of this
   repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file and `crates/gloria/tests/fonts.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
