@@ -672,6 +672,7 @@ impl Builder<'_> {
 
     /// The part of `element` after the children.
     #[inline(never)]
+    #[allow(clippy::boxed_local)] // The box keeps the value out of the frame of `element`.
     fn close_element(&self, node: NodeId, open: Box<Open>, mut children: Vec<LayoutBox>) -> Vec<LayoutBox> {
         let dom = self.dom;
         let Open { mut b, marker } = *open;
