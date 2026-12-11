@@ -343,7 +343,7 @@ impl Vm {
     /// The name and message of an uncaught error, for the host to show.
     pub fn error_info(&mut self, v: Value) -> (Option<String>, String) {
         let saved = self.step_limit;
-        self.step_limit = 0;
+        self.set_step_limit(0);
         let mut name = None;
         if let Some(o) = v.as_obj() {
             if let Ok(c) = self.get(o, PropKey::Atom(self.names.constructor), v) {
@@ -364,7 +364,7 @@ impl Vm {
             None => self.to_rust_string(v).unwrap_or_else(|_| "<value>".into()),
         };
         self.fatal = None;
-        self.step_limit = saved;
+        self.set_step_limit(saved);
         (name, msg)
     }
 }

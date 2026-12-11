@@ -26,6 +26,8 @@ Options:
   --test262 <dir>      The Test262 directory (default: vendor/test262)
   --jobs <N>           Number of threads (default: the number of CPUs)
   --step-limit <N>     Step limit for each test (default: 50000000)
+  --slice <N>          Run each script and the promise jobs in slices of N steps, and continue each suspended run
+                       at once. The results must be the same as without the option. Not permitted with --save.
   --depth <N>          Number of directory levels in the table (default: 2)
   --include-intl       Also run test/intl402
   --intl-only          Run only test/intl402. Use it with --save-to and --summary: the Intl results have their own files.
@@ -54,6 +56,7 @@ struct Options {
     test262: PathBuf,
     jobs: usize,
     step_limit: u64,
+    slice: u64,
     depth: usize,
     include_intl: bool,
     intl_only: bool,
@@ -72,6 +75,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
         test262: PathBuf::from("vendor/test262"),
         jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
         step_limit: 50_000_000,
+        slice: 0,
         depth: 2,
         include_intl: false,
         intl_only: false,
@@ -95,6 +99,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
             "--test262" => options.test262 = value()?.into(),
             "--jobs" => options.jobs = number(value()?)?.max(1) as usize,
             "--step-limit" => options.step_limit = number(value()?)?,
+            "--slice" => options.slice = number(value()?)?,
             "--depth" => options.depth = number(value()?)?.max(1) as usize,
             "--include-intl" => options.include_intl = true,
             "--intl-only" => {
@@ -115,6 +120,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
     // The default file is the baseline for the pass-to-fail check. A partial run must not replace it.
     if !options.filters.is_empty() && options.save.as_deref() == Some(Path::new(DEFAULT_SAVE)) {
         return Err("--save needs a full run. Remove the path filter, or use --save-to <file>.".into());
+    }
+    // The default file holds the results of the run without slices.
+    if options.slice != 0 && options.save.as_deref() == Some(Path::new(DEFAULT_SAVE)) {
+        return Err("--slice is not permitted with --save. Use --compare <file> or --save-to <file>.".into());
     }
     // The default file holds the results of the main run. The Intl results must not replace them.
     if options.intl_only && options.save.as_deref() == Some(Path::new(DEFAULT_SAVE)) {
@@ -187,7 +196,7 @@ enum Outcome {
     CanBlockSkipped,
 }
 
-fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64) -> Outcome {
+fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64, slice: u64) -> Outcome {
     let source = match fs::read(path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) => {
@@ -214,7 +223,16 @@ fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64) -> 
     };
     // The module loader gives canonical paths. A test that imports itself must get the same name.
     let name = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    Outcome::Done(run::run_test(&new_host, harness, &meta, &source, &name.to_string_lossy()).err())
+    let name = name.to_string_lossy();
+    if slice != 0 {
+        let sliced = || {
+            let mut engine = new_host();
+            engine.set_slice_budget(slice);
+            run::Sliced(engine)
+        };
+        return Outcome::Done(run::run_test(&sliced, harness, &meta, &source, &name).err());
+    }
+    Outcome::Done(run::run_test(&new_host, harness, &meta, &source, &name).err())
 }
 
 /// Run all tests on many threads. The results have the same order as `paths`.
@@ -235,7 +253,7 @@ fn run_all(paths: &[PathBuf], harness: &HashMap<String, String>, options: &Optio
                         let Some(path) = paths.get(index) else {
                             return done;
                         };
-                        done.push((index, run_file(path, harness, options.step_limit)));
+                        done.push((index, run_file(path, harness, options.step_limit, options.slice)));
                     }
                 };
                 std::thread::Builder::new().stack_size(STACK_SIZE).spawn_scoped(scope, work).expect("cannot start thread")
@@ -337,6 +355,10 @@ fn real_main() -> Result<ExitCode, String> {
     );
     println!("\n{skipped}");
     println!("Time: {:.1} s, {} threads", elapsed.as_secs_f64(), options.jobs);
+    if options.slice != 0 {
+        let count = run::SUSPENSIONS.load(Ordering::Relaxed);
+        println!("Slices of {} steps: the runs suspended {count} times", options.slice);
+    }
 
     let commit = test262_commit(&options.test262);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());

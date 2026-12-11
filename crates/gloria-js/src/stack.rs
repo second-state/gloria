@@ -118,14 +118,14 @@ impl Vm {
     pub(crate) fn stack_header(&mut self, v: Value) -> String {
         let Some(o) = v.as_obj() else { return String::new() };
         let saved = self.step_limit;
-        self.step_limit = 0;
+        self.set_step_limit(0);
         let part = |vm: &mut Vm, key: Atom, default: &str| match vm.get(o, PropKey::Atom(key), v) {
             Ok(x) if !x.is_undefined() => vm.to_rust_string(x).unwrap_or_default(),
             _ => default.to_string(),
         };
         let name = part(self, self.names.name, "Error");
         let message = part(self, self.names.message, "");
-        self.step_limit = saved;
+        self.set_step_limit(saved);
         match (name.is_empty(), message.is_empty()) {
             (true, _) => message,
             (_, true) => name,
