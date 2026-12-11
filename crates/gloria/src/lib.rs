@@ -25,4 +25,5 @@ pub mod page;
 pub mod storage;
 pub mod style;
 pub mod svg;
+pub mod woff2;
 pub mod xml;
