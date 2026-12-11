@@ -11,6 +11,7 @@ use super::node::{set_slot, slot, SLOT_CANVAS};
 use super::{arg, core, define, dom_err, js, string, with_core, Method, R};
 use crate::canvas::path::{self, Mat, Path};
 use crate::canvas::paint::{COPY_BYTES, ENCODE_WORK, PIXEL_WORK, POINT_WORK, WORK_PER_STEP};
+use crate::budget::much_memory;
 use crate::canvas::{Budget, Charge, Context, Font, GradientObj, GradientShape, Paint, PathObj, PatternObj, Style, Warn, MAX_DASHES, MAX_PIXELS, MAX_TEXT_BYTES};
 use crate::css::values::{parse_color, CssColor};
 use crate::dom::{DomTree, NodeId};
@@ -54,22 +55,7 @@ fn spend(vm: &mut Vm, work: u64) -> JsResult<()> {
 /// its canvases hold at most one half of the memory (`crate::canvas::Budget`).
 fn memory(vm: &mut Vm) -> (Rc<Budget>, bool) {
     let foreign = crate::frames::foreign_document(vm);
-    (core(vm).map(|c| c.canvas_held.clone()).unwrap_or_default(), foreign)
-}
-
-/// True if the canvases hold more than the number `over`. The number then grows by one part of the limit, so
-/// the answer comes again only after the memory grew by one more part.
-fn much_memory(held: usize, limit: usize, over: &mut usize) -> bool {
-    let step = limit / 8;
-    if held + step < *over {
-        // A collection freed memory.
-        *over = (held + step).max(limit / 2);
-    }
-    if held > *over {
-        *over = held + step;
-        return true;
-    }
-    false
+    (core(vm).map(|c| c.canvas_held.clone()).unwrap_or_else(|| Rc::new(crate::canvas::budget())), foreign)
 }
 
 /// Asks the collector to run when the canvases of the page hold much memory. The collector counts objects, and

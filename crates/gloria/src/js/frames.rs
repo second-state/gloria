@@ -11,6 +11,7 @@ use super::{arg, core, define, string, this_el, with_core, R};
 use crate::dom;
 use crate::frames::{can_read, ensure_initial_realm, ensure_record, frame_window};
 use crate::net::url::Url;
+use crate::budget::Charge;
 use crate::page::{Action, CrossMessage, DocOrigin};
 use gloria_js::{ObjId, Value, Vm};
 use std::collections::HashMap;
@@ -176,6 +177,7 @@ fn x_post(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let data = string(vm, arg(args, 1))?;
     let target = string(vm, arg(args, 2))?;
     let Some(to) = frame_arg(vm, arg(args, 0)) else { return Ok(Value::TRUE) };
+    let foreign = crate::frames::foreign_document(vm);
     let Some(c) = core(vm) else { return Ok(Value::TRUE) };
     let target_origin = match target.as_str() {
         "*" => None,
@@ -186,11 +188,12 @@ fn x_post(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             Err(_) => return Ok(Value::FALSE),
         },
     };
-    if c.messages.len() < MAX_MESSAGES && data.len() <= MAX_MESSAGE_BYTES {
-        let (from, origin) = (c.frame_id, c.origin.serialize());
-        c.messages.push(CrossMessage { to, from, origin, target_origin, data });
-    } else {
-        c.log(crate::page::LogLevel::Warn, "The page dropped a message to a window of another origin: too many messages wait, or the message is too large.".to_string());
+    let (from, origin) = (c.frame_id, c.origin.serialize());
+    // The message is in the budget of the page for the messages that wait.
+    let room = c.messages.len() < MAX_MESSAGES && data.len() <= MAX_MESSAGE_BYTES;
+    match room.then(|| Charge::take(&c.workers.memory, data.len() + origin.len(), foreign)).flatten() {
+        Some(charge) => c.messages.push(CrossMessage { to, from, origin, target_origin, data, _charge: charge }),
+        None => c.log(crate::page::LogLevel::Warn, "The page dropped a message to a window of another origin: too many messages wait, or the message is too large.".to_string()),
     }
     Ok(Value::TRUE)
 }

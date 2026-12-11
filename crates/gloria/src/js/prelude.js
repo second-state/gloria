@@ -330,7 +330,9 @@
   // The cross-origin windows of this realm (`cross.js`). A window cannot be cloned.
   const crossWindows = new WeakSet();
   const noClone = (what) => fail('DataCloneError', `${what} cannot be cloned`);
-  const serialize = (value, text, transfer) => {
+  // `ready`, if it is there, gets the ports of the transfer list before they move. It throws if the message
+  // cannot go, and then each object stays with its owner.
+  const serialize = (value, text, transfer, ready) => {
     const list = transfer === undefined || transfer === null ? [] : [...transfer];
     const moving = new Set();
     for (const x of list) {
@@ -406,6 +408,7 @@
     };
     const root = enc(value);
     // The transfer is the last step: an error before this point leaves each object with its owner.
+    if (ready) ready(list.filter(ports.is));
     const moved = new Map();
     for (const x of moving) moved.set(x, ports.is(x) ? ports.move(x) : x.transfer());
     for (const r of records) {

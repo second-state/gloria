@@ -1247,7 +1247,9 @@ each frame comes to the limit.
 (`Page::image`); the limit of 256 MiB does not count it. Each draw of a canvas that shows copies the bitmap one time
 at the next paint.
 
-**The memory of frames.** The limit of 256 MiB is one number for all documents of a page (`canvas::Budget`). A
+**The memory of frames.** The limit of 256 MiB is one number for all documents of a page (`budget::Budget`; the
+messages and the Blob objects have a budget of the same type, see section 9, "The memory of messages and of Blob
+objects"). A
 document is a foreign document if a frame shows it and its origin is not the origin of the document of the page
 (`frames::foreign_document`). A document with a sandboxed origin is a foreign document. A document that the page
 unloaded is a foreign document also. The canvases of all foreign documents together hold at most one half of the
@@ -1843,6 +1845,11 @@ impl Page {
     pub fn set_dialogs(&mut self, dialogs: Box<dyn Dialogs>);     // alert, confirm, prompt
     pub fn set_step_budget(&mut self, steps: u64);                // for one task; 0 is no limit
     pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
+    pub fn set_message_limit(&mut self, bytes: usize);            // the messages that wait; the default is 128 MiB
+    pub fn message_memory(&self) -> usize;
+    pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects and `blob:` URLs; the default is 256 MiB
+    pub fn blob_memory(&self) -> usize;
+    pub fn memory_peaks(&self) -> (usize, usize);                 // the largest values of the two numbers
     pub fn take_log(&mut self) -> Vec<LogEntry>;                  // the console, and the errors of the page
     pub fn eval(&mut self, source: &str) -> Result<String, String>;
     pub fn dispatch_event(&mut self, target: NodeId, event: DomEvent) -> bool;
@@ -1974,7 +1981,9 @@ of the sender, and the target origin) into `Core.messages`. `Page::pump` gives e
 receiver in a task of its own (`Page::deliver_messages`). The page compares the target origin with the origin of
 the document that the frame shows at that time. `event.origin` comes from `Core.origin` of the sender, and
 `event.source` comes from `frame_window`: a script cannot forge the two. At most 1024 messages wait, and a
-message has at most 16 MiB; the page drops the others and writes a warning. An `ArrayBuffer` of the transfer list
+message has at most 16 MiB; the page drops the others and writes a warning. A message that waits is in the budget
+of the page for the messages ("The memory of messages and of Blob objects" below): the page drops a message that
+does not fit, with the same warning. An `ArrayBuffer` of the transfer list
 is detached in the sender. A `MessagePort` cannot go to another origin: `postMessage` throws a `DataCloneError`.
 
 **Which documents a frame loads.** `Core::frame_url_allowed` (`frames.rs`) is the one function that decides if a
@@ -2227,6 +2236,7 @@ a line. For a worker of a worker, the error goes to the outer worker first.
 | A worker of a worker | One level (`MAX_WORKER_DEPTH`): a worker of a document makes workers, and those make none | The same |
 | The workers of the foreign documents together | One half of the limit of the page. A document is foreign if a frame shows it and its origin is not the origin of the document of the page (`frames::foreign_document`); its workers are foreign also | The same |
 | The messages that wait for one receiver (a worker, an owner, or a port of a pipe) | 1024 messages and 64 MiB (`MAX_QUEUE`, `MAX_QUEUE_BYTES`) | `postMessage` throws `QuotaExceededError` |
+| The messages that wait in all queues of the page | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`), or the number of `Page::set_message_limit`. The foreign documents and their workers together get one half | The same |
 | The message ports between two heaps | 512 pipes (`MAX_ENDS` is 1024 ends). The foreign documents and their workers together make at most 256 | `postMessage` throws `DataCloneError` |
 | The steps of one task | The step budget of the page | The task ends with an `error` event (see above) |
 
@@ -2276,17 +2286,92 @@ The URL of the script of a worker gives the worker its origin for requests. Thus
 origin of the owner also when the host followed a redirect (section 8, "The host interfaces").
 `tests/worker_review.rs` has the attack tests of an independent review. Its measurements (a release build, the
 machine of the other measurements, the default limits): 8 workers whose tasks do not end keep one `pump` for
-6.6 s when their scripts start, and for 3.2 s after that (0.4 s for one step budget). The memory of the
-messages that wait has no limit for the page as a whole: 8 workers and 16 ports with 60 MiB each held 1500 MiB,
-and the limits permit 64 MiB for each of 16 queues of workers and 1024 ends. The `blob:` URLs have no limit.
-One defect is open: a `postMessage` that throws at the limit of the pipes loses the ports of its transfer list.
+6.6 s when their scripts start, and for 3.2 s after that (0.4 s for one step budget). The review measured two
+kinds of memory without a limit for the page: 8 workers and 16 ports with 60 MiB in each queue held 1500 MiB, and
+a worker that made 4 `blob:` URLs of 50 MiB and ended left 401 MiB. The two budgets of the next paragraph are the
+answer, and the two measurements are tests with exact numbers now.
+
+**The memory of messages and of Blob objects.** A page has three budgets for memory that its scripts control
+(`crates/gloria/src/budget.rs`): the canvases (section 6, "Canvas"), the messages that wait, and the Blob objects
+with the `blob:` URLs. A `Budget` has the bytes that the page holds now and a limit. Each thing that holds bytes
+owns a `Charge`, and the bytes go back when the `Charge` drops. Thus the number of a budget is always the sum of
+the things that exist, and no code path gives bytes back by hand. The foreign documents and their workers
+together hold at most one half of each limit (`frames::foreign_document`, `worker::Rec::foreign`), so a frame of
+another origin cannot take the memory that the page needs.
+
+| | The messages that wait | Blob objects and `blob:` URLs |
+|---|---|---|
+| The default limit | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`) | 256 MiB (`budget::DEFAULT_BLOB_BYTES`) |
+| The host sets it | `Page::set_message_limit` | `Page::set_blob_limit` |
+| The host reads the bytes | `Page::message_memory` | `Page::blob_memory` |
+| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
+| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends; the page navigates | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
+| Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob` and `File` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
+| The side that pays | The sender: a worker and its owner are foreign together, and so are the two ends of a pipe | The global scope whose script made the object |
+
+What the two budgets do not count:
+
+- A message in the queue of a `MessagePort` whose other port is in the same heap, a message of `postMessage` to a
+  window of the same origin, and a message that a port object got and did not dispatch. These are objects of the
+  heap of the engine.
+- The bytes of a Blob object while a script reads them (`arrayBuffer()`, `FileReader`, a request body): the copy is an
+  ArrayBuffer of the heap.
+- The count of the bytes of a Blob object comes from the bindings, which are JavaScript. A script that replaces
+  the built-in functions under them can make the count too small. It gets nothing from that: the bytes are in an
+  ArrayBuffer of the heap, and a script can make such a buffer without a Blob object. The bytes of a `blob:` URL
+  are in Rust, and Rust counts them.
+- The heap of an engine has no limit (see below).
+
+The rules:
+
+- A Blob object has its own copy of its bytes (a `Uint8Array` in a private field). `slice` copies. `createObjectURL`
+  copies the bytes into `Core.blobs`, so a URL and its Blob object count two times, which is what the page holds.
+- A Blob object keeps a host object with its `Charge` (`$.blobHold`, `js/net.rs`). The collector counts objects,
+  not bytes. Thus the page asks the collector to run when the Blob objects hold more than one half of the limit,
+  and again after each eighth of the limit more (`budget::much_memory`; the canvases have the same rule).
+  Without the request, a loop that makes and drops Blob objects comes to the limit.
+- A `blob:` URL belongs to the global scope whose script made it (`BlobUrl::doc`). `Core::release` removes the URLs
+  of a document of a frame when the frame shows another document or goes away, and the URLs of a worker when the
+  worker ends (File API, "Lifetime of blob URLs"). A navigation of the page removes all of them.
+- A port that goes to another heap takes the messages that it got and did not dispatch into the queue of its end
+  (`Hub::leave_end`). The budget counts them without a check, because the port left its global scope already. If
+  they are over the limit, the `postMessage` that moves the port throws `QuotaExceededError`, and the port closes.
+- `postMessage` asks for the pipes of the ports of its transfer list before `serialize` moves a port or detaches
+  an ArrayBuffer (`pipesReady` in `common.js`, `$.portRoom`). Thus a call that throws `DataCloneError` at the limit
+  of the pipes leaves each object with its owner. A call that throws `QuotaExceededError` does not: the page knows
+  the size of the message only after `serialize`, and the ports of that message close.
+
+The defaults: in the 80 loads of the acceptance run (`docs/acceptance.md`; 40 pages at two widths), 14 pages
+use one of the two kinds of memory. The largest numbers are 403 157 bytes of messages that wait (`zhihu-login`;
+then `douban-top250` with 254 743 and `bbc-news` with 123 730) and 1 012 482 bytes of Blob objects and `blob:`
+URLs (`bbc-news`; then `osm-login` with 974 661). The record of `gloria-ref --events` has the line `@memory` with
+the two numbers of `Page::memory_peaks`. The defaults are more than 250 times these numbers: 128 MiB of
+messages is two full queues of one receiver, and 256 MiB of Blob objects is the limit of the canvases.
+The tests are `crates/gloria/tests/memory_limits.rs`.
+
+**The heap has no limit.** The engine has no limit for the bytes of a heap (`gloria-js` has no such number). The
+limits that exist are for one object and for one task: an ArrayBuffer has at most 1 GiB, a string has at most
+2^29 code units, and a task has the step budget. Measured with `gloria-ref` in a release build on the machine of
+the other measurements (192 GiB of memory; a watchdog stopped the process at 12 GiB of resident memory or after
+100 s):
+
+| The script | What stopped it | Memory at that time |
+|---|---|---|
+| `for (;;) a.push(new ArrayBuffer(64 << 20))` in one task | Nothing in 100 s. The bytes are zero pages that the system did not give yet | 8.9 TiB of virtual memory, 2.2 GiB resident |
+| `for (;;) a.push(new Uint8Array(64 << 20).fill(1))` in one task | The step budget (`fill` counts its work) | 1.5 GiB resident |
+| The same, 8 buffers in each call of a `setInterval` timer | Nothing: the watchdog | 12 GiB resident |
+| `for (;;) { s += s; keep.push(s); }` | `RangeError: Invalid string length` at 2^29 code units | 2 MiB resident: the strings share their parts |
+| `for (;;) { const t = 'x'.repeat(1 << 26) + i; t.charCodeAt(5); keep.push(t); }` in one task | The step budget | 5.9 GiB resident |
+
+Thus a hostile page takes the memory of the process with ArrayBuffer objects or strings, and the two budgets of
+this section do not stop that. A host on a small device must give the process of the page a limit of the
+operating system until the engine has a limit for the heap.
 
 **Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `OffscreenCanvas`, `BroadcastChannel`,
 `FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
 (the message has a copy of the bytes), `worker-src`, the `Service-Worker-Allowed` and `Referrer-Policy` headers
 of the script, and the events `online`, `offline`, and `languagechange` in a worker (the handler attributes exist,
-and the page does not dispatch the events there). A `blob:` URL that a worker made lives until the document of
-the page goes away.
+and the page does not dispatch the events there).
 
 ## 10. The reference backend
 

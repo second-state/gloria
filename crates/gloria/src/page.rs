@@ -577,6 +577,8 @@ pub(crate) struct CrossMessage {
     /// The origin that the receiver must have. `None`: each origin (`*`).
     pub target_origin: Option<DocOrigin>,
     pub data: String,
+    /// The part of the budget of the page for the messages that wait (`worker::Hub::memory`).
+    pub _charge: crate::budget::Charge,
 }
 
 /// One `iframe` element of a document that a frame shows, and its frame. The frame of the page (the top frame)
@@ -907,8 +909,13 @@ pub(crate) struct Core {
     pub(crate) settings: crate::navigate::NavSettings,
     /// The requests of scripts (`fetch`, `XMLHttpRequest`). They are not in `loads`: the `load` event does not wait for them.
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
-    /// The `blob:` URLs of the document: the bytes and the MIME type.
-    pub(crate) blobs: HashMap<String, (Vec<u8>, String, DocOrigin)>,
+    /// The `blob:` URLs of the documents and of the workers of the page.
+    pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
+    /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
+    pub(crate) blob_held: Rc<crate::budget::Budget>,
+    /// The numbers of bytes over which the page asks the collector to run (`crate::budget::much_memory`): for
+    /// all Blob objects, and for the Blob objects of the foreign documents.
+    pub(crate) blob_collect_over: (usize, usize),
     pub(crate) module_files: Rc<RefCell<AllModuleFiles>>,
     /// `navigator.onLine`.
     pub(crate) online: bool,
@@ -1861,7 +1868,7 @@ impl Page {
             tainted_images: HashSet::new(),
             canvas_seen: 0,
             canvas_epoch: 0,
-            canvas_held: Rc::default(),
+            canvas_held: Rc::new(crate::canvas::budget()),
             codec_held: Rc::default(),
             canvas_collect_over: crate::canvas::MAX_PAGE_BYTES / 2,
             canvas_collect_over_foreign: crate::canvas::MAX_PAGE_BYTES / 4,
@@ -1898,6 +1905,8 @@ impl Page {
             settings: crate::navigate::NavSettings::default(),
             fetches: HashMap::new(),
             blobs: HashMap::new(),
+            blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
+            blob_collect_over: (crate::budget::DEFAULT_BLOB_BYTES / 2, crate::budget::DEFAULT_BLOB_BYTES / 4),
             module_files: Rc::default(),
             online: true,
             referrer: String::new(),
@@ -3194,6 +3203,41 @@ impl Page {
     /// (`crate::canvas::Budget`).
     pub fn set_canvas_limit(&mut self, bytes: usize) {
         self.c.canvas_held.set_limit(bytes);
+    }
+
+    /// The number of bytes of the messages that wait now: the messages for the workers, for the owners of the
+    /// workers, for the message ports whose other port is in another heap, and for the windows of other origins.
+    pub fn message_memory(&self) -> usize {
+        self.c.workers.memory.get()
+    }
+
+    /// The largest value of `message_memory` and of `blob_memory` since the host made the page. A host reads the
+    /// two numbers on its device to select its limits.
+    pub fn memory_peaks(&self) -> (usize, usize) {
+        (self.c.workers.memory.peak(), self.c.blob_held.peak())
+    }
+
+    /// Sets the largest number of bytes of the messages that wait. The default is
+    /// `crate::budget::DEFAULT_MESSAGE_BYTES`. A `postMessage` that needs more throws a `QuotaExceededError`; a
+    /// message for a window of another origin does not go, and the console log gets a line. The messages that
+    /// wait already stay. The documents whose origin is not the origin of the document of the page, and their
+    /// workers, hold at most one half of the number (`crate::budget::Budget`).
+    pub fn set_message_limit(&mut self, bytes: usize) {
+        self.c.workers.memory.set_limit(bytes);
+    }
+
+    /// The number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the page hold now.
+    pub fn blob_memory(&self) -> usize {
+        self.c.blob_held.get()
+    }
+
+    /// Sets the largest number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the
+    /// page hold. The default is `crate::budget::DEFAULT_BLOB_BYTES`. A script that needs more gets a
+    /// `RangeError`. Memory that the page holds already stays. The documents whose origin is not the origin of
+    /// the document of the page, and their workers, hold at most one half of the number
+    /// (`crate::budget::Budget`).
+    pub fn set_blob_limit(&mut self, bytes: usize) {
+        self.c.blob_held.set_limit(bytes);
     }
 
     pub fn image(&self, id: ImageId) -> Option<&Image> {

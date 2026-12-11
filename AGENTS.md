@@ -162,6 +162,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A new binding for a worker needs an attack test in `tests/worker_security.rs` and a name in the lists of
   `tests/worker_scope.rs`. `Page::set_worker_limit` sets the largest number of workers (default 8).
   `SharedWorker`, `ServiceWorker`, and `Worklet` are not defined.
+- A page has three budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
+  section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`): the canvases, the
+  messages that wait (`Page::set_message_limit`, default 128 MiB), and the Blob objects with the `blob:` URLs
+  (`Page::set_blob_limit`, default 256 MiB). The foreign documents and their workers get one half of each.
+  A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.
+  A `blob:` URL goes away with the global scope that made it (`Core::release`).
+  The heap of an engine has no limit: the design has the measurements ("The heap has no limit").
 - Deep input does not overflow the stack (`crates/gloria-js/src/guard.rs`; `docs/js-engine-design.md`, section 5a;
   `docs/browser-design.md`, section 2, "Input that nests deep"). Each recursive function compares the address of
   the stack with a limit of the thread. The host states its stack with `Page::set_stack_budget` or
@@ -266,7 +273,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   gives the work of the draw to the task as steps). A new loop over pixels counts its work in `Context::work`
   (`canvas::paint::Work`; the costs are in the design, "The work of a draw").
   The canvases of the documents whose origin is not the origin of the page hold at most one half of the memory
-  limit (`canvas::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
+  limit (`budget::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
   The limits are in the design (`tests/canvas_limits.rs`). `filter`, WebGL, `OffscreenCanvas`, and `ImageBitmap` are
   not implemented. The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
   `tests/canvas_review.rs` has the attack tests of an independent review.

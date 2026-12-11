@@ -105,8 +105,16 @@
     }
     return { root, records, ports };
   };
+  // A port that goes to another heap needs a pipe of the page, and the page has a limit for the pipes. `serialize`
+  // calls this function before it moves a port: a message that the page cannot carry leaves each port, and each
+  // ArrayBuffer, with its owner.
+  const pipesReady = (list) => {
+    let count = 0;
+    for (const port of list) count += S.ports.pipes(port);
+    if (!$.portRoom(count)) fail('DataCloneError', 'The page has too many message ports between a worker and its owner');
+  };
   // A message for a worker, or for the owner of a worker: `[text, buffers, ends]`.
-  S.pack = (message, options) => packData(S.serialize(message, false, transferOf(options)));
+  S.pack = (message, options) => packData(S.serialize(message, false, transferOf(options), pipesReady));
   // The value and the ports of a message of another heap.
   S.unpack = (text, buffers) => {
     const data = unpackData(text, buffers);
@@ -161,7 +169,7 @@
       const s = this.#s;
       // The other port is in the transfer list: the message has no receiver after the transfer.
       const lost = s !== null && s.other !== null && transfer.includes(s.other.owner);
-      const data = S.serialize(message, false, transfer);
+      const data = S.serialize(message, false, transfer, s !== null && s.remote !== 0 ? pipesReady : undefined);
       if (s !== null && s.remote !== 0) {
         const [text, buffers, ends] = packData(data);
         if (!$.portPost(s.remote, text, buffers, ends)) full();
@@ -202,6 +210,15 @@
         port.#s = null;
         s.started = false;
         return new MessagePort(secret, s);
+      };
+      // The number of pipes that the page makes when a port goes to another heap: one for the port, and one
+      // for each port of the messages that the port got and did not dispatch.
+      S.ports.pipes = (port) => {
+        const s = port.#s;
+        if (s === null || s.remote !== 0) return 0;
+        let count = 1;
+        for (const data of s.queue) for (const p of data.ports) count += S.ports.pipes(p);
+        return count;
       };
       // Gives a port to another heap. The result is the number of the end that the port object of that heap gets.
       S.ports.out = (port) => {
