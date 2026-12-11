@@ -645,3 +645,203 @@ fn a_frame_that_goes_away_in_a_handler_of_its_worker_ends_the_worker() {
         assert_eq!(h.page.eval("1 + 1").unwrap(), "2", "{action}");
     }
 }
+
+/// The lines of `out` (`workers::WATCH`) that are errors of the step budget.
+fn budget_errors(h: &mut Harness) -> usize {
+    json(h, "out.filter((x) => x.includes('more steps than the budget')).length").parse().unwrap()
+}
+
+#[test]
+fn a_task_of_a_worker_that_does_not_end_does_not_stop_the_page() {
+    let huge = "x = 1;\n".repeat(200_000);
+    let mut h = workers::page(&[
+        ("/w.js", "onmessage = (e) => { postMessage('got ' + e.data); if (e.data === 'micro') { const f = () => Promise.resolve().then(f); f(); } if (e.data === 'timers') { const g = () => { setTimeout(g, 0); for (;;) {} }; g(); } if (e.data === 'import') importScripts('/huge.js'); };"),
+        ("/huge.js", &huge),
+        ("/top.js", "for (;;) {}"),
+        ("/module.js", "export {}; for (;;) {}"),
+    ]);
+    h.page.set_step_budget(100_000);
+    ev(&mut h, &format!("{} globalThis.w = watch(new Worker('/w.js')); w.postMessage('micro'); 0", workers::WATCH));
+    assert_eq!((json(&mut h, "out[0]"), budget_errors(&mut h)), (r#""message:\"got micro\"""#.to_string(), 1));
+    // The worker lives, and the chain of microtasks ended with the task.
+    ev(&mut h, "out.length = 0; w.postMessage('ping'); 0");
+    assert_eq!((json(&mut h, "out[0]"), budget_errors(&mut h)), (r#""message:\"got ping\"""#.to_string(), 0));
+    assert_eq!(ev(&mut h, "1 + 1"), "2");
+    // A script that is too long for one task, in `importScripts` and as the script of a worker.
+    ev(&mut h, "w.terminate(); out.length = 0; globalThis.w = watch(new Worker('/w.js')); w.postMessage('import'); watch(new Worker('/top.js'), 't:'); watch(new Worker('/module.js', { type: 'module' }), 'm:'); 0");
+    assert_eq!(budget_errors(&mut h), 3);
+    // An endless chain of timers: one task for each `pump`.
+    ev(&mut h, "out.length = 0; w.postMessage('timers'); 0");
+    let before = budget_errors(&mut h);
+    for _ in 0..5 {
+        pumps(&mut h, 1);
+        assert_eq!(ev(&mut h, "1 + 1"), "2");
+    }
+    let chain = budget_errors(&mut h) - before;
+    assert!((4..=6).contains(&chain), "{chain}");
+    h.page.take_log();
+    h.page.take_events();
+}
+
+#[test]
+fn the_timers_of_a_worker_use_at_most_the_budget_of_one_task_in_one_pump() {
+    let mut h = workers::page(&[("/many.js", "for (let i = 0; i < 30; i++) setTimeout(() => { for (;;) {} }, 0); let n = 0; onmessage = () => { postMessage(++n); for (;;) {} };")]);
+    h.page.set_step_budget(100_000);
+    h.page.eval(&format!("{} globalThis.w = watch(new Worker('/many.js')); for (let i = 0; i < 30; i++) w.postMessage(i); 0", workers::WATCH)).unwrap();
+    // In one `pump`, the timers and the messages of the worker together get the steps of one task. A task that
+    // starts below the budget can use a full budget, so the worker uses less than two budgets.
+    let mut most = 0;
+    for _ in 0..80 {
+        let before = budget_errors(&mut h);
+        pumps(&mut h, 1);
+        most = most.max(budget_errors(&mut h) - before);
+    }
+    assert!((1..=2).contains(&most), "{most} tasks of the worker ran to the budget in one pump");
+    // All timers and all messages run in the end.
+    assert_eq!(budget_errors(&mut h), 60);
+    assert_eq!(json(&mut h, "out.filter((x) => x.startsWith('message:')).length"), "30");
+    h.page.take_log();
+    h.page.take_events();
+}
+
+/// A frame of another origin gets at most one half of the workers and of the pipes of the page.
+#[test]
+fn a_frame_of_another_origin_does_not_take_all_workers_and_all_pipes_of_the_page() {
+    let mut h = pair("", None);
+    frame(&mut h, "var made = [], failed = 0; for (let i = 0; i < 12; i++) { const v = new Worker('data:text/javascript,' + encodeURIComponent('onmessage = () => { self.kids = [new Worker(location.href), new Worker(location.href)]; }')); v.onerror = (e) => { failed++; e.preventDefault(); }; made.push(v); } 0");
+    assert_eq!((h.page.eval_in_frame(0, "failed").unwrap(), h.page.worker_stats().live), ("8".to_string(), 4));
+    // The workers of the frame are foreign also: they make no worker above the half.
+    frame(&mut h, "for (const v of made) v.postMessage(0); 0");
+    assert_eq!(h.page.worker_stats().live, 4);
+    // The page has four places.
+    top(&mut h, "var mine = [], failedTop = 0, spoke = 0; for (let i = 0; i < 5; i++) { const v = new Worker('/eval.js'); v.onerror = (e) => { failedTop++; e.preventDefault(); }; v.onmessage = () => { spoke++; }; v.postMessage('1'); mine.push(v); } 0");
+    assert_eq!((json(&mut h, "[failedTop, spoke]"), h.page.worker_stats().live), ("[1,4]".to_string(), 8));
+    h.page.take_log();
+    if stress() {
+        // The 256 tasks with ports are slow when each safepoint collects.
+        return;
+    }
+    // The pipes: the frame makes 256, and the page then makes its own.
+    let pipes = "let sent = 0, name = ''; try { for (let i = 0; i < 600; i++) { const c = new MessageChannel(); (globalThis.kept = globalThis.kept || []).push(c.port1); made[0].postMessage(0, [c.port2]); sent++; } } catch (e) { name = e.name; } JSON.stringify([sent, name])";
+    assert_eq!(frame(&mut h, pipes), r#"[256,"DataCloneError"]"#);
+    assert_eq!(top(&mut h, "var c = new MessageChannel(), back; c.port1.onmessage = (e) => { back = e.data; }; mine[0].postMessage('(onmessage = (e) => e.ports[0].postMessage(\"the port works\"), 0)'); mine[0].postMessage(0, [c.port2]); 0"), "0");
+    assert_eq!(json(&mut h, "back"), r#""the port works""#);
+    // A frame with the origin of the page is not foreign.
+    let mut h = pair_at(&format!("{A}/inner"), "", None);
+    frame(&mut h, "var failed = 0; for (let i = 0; i < 8; i++) new Worker('/eval.js').onerror = (e) => { failed++; e.preventDefault(); }; 0");
+    assert_eq!((h.page.eval_in_frame(0, "failed").unwrap(), h.page.worker_stats().live), ("0".to_string(), 8));
+}
+
+#[test]
+fn the_gc_keeps_a_worker_with_work_that_no_script_has_and_frees_it_after_the_work() {
+    let mut h = workers::page(&[]);
+    h.page.eval("globalThis.heard = 0; for (let i = 0; i < 6; i++) new Worker('data:text/javascript,setTimeout(() => postMessage(1), 50)').onmessage = () => { heard++; }; 0").unwrap();
+    // The collections come while the script loads, before the engine starts, and while the timer waits.
+    for _ in 0..6 {
+        h.page.gc();
+        h.page.pump();
+    }
+    assert_eq!((h.page.worker_stats().live, json(&mut h, "heard")), (6, "0".to_string()));
+    h.clock.advance(60.0);
+    run(&mut h);
+    assert_eq!(json(&mut h, "heard"), "6");
+    // No worker has work, and no script has a `Worker` object: the page ends the workers.
+    for _ in 0..4 {
+        h.page.gc();
+        h.page.pump();
+    }
+    let stats = h.page.worker_stats();
+    assert_eq!((stats.live, stats.engines), (0, 0));
+    // A worker that a script has stays, with and without work.
+    h.page.eval("globalThis.w = new Worker('data:text/javascript,onmessage = (e) => postMessage(e.data + 1)'); w.onmessage = (e) => { heard = e.data; }; 0").unwrap();
+    for _ in 0..4 {
+        h.page.gc();
+        h.page.pump();
+    }
+    ev(&mut h, "w.postMessage(41); 0");
+    assert_eq!(json(&mut h, "heard"), "42");
+    assert_eq!(errors(&mut h), Vec::<String>::new());
+}
+
+/// The resident memory of this process in MiB.
+fn resident() -> usize {
+    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().expect("ps runs");
+    String::from_utf8_lossy(&out.stdout).trim().parse::<usize>().unwrap_or(0) / 1024
+}
+
+/// A measurement, not a check. It needs minutes and some GiB of memory:
+/// `cargo test --release -p gloria --test worker_review measure -- --ignored --nocapture --test-threads 1`.
+#[test]
+#[ignore = "a measurement: the longest pump with the default limits"]
+fn measure_the_longest_pump() {
+    for count in [1, 8] {
+        let mut h = workers::page(&[("/spin.js", "onmessage = () => { for (;;) {} }; for (let i = 0; i < 20; i++) setTimeout(() => { for (;;) {} }, 0); for (;;) {}")]);
+        h.page.eval(&format!("globalThis.ws = []; for (let i = 0; i < {count}; i++) {{ const v = new Worker('/spin.js'); v.onerror = (e) => e.preventDefault(); for (let k = 0; k < 20; k++) v.postMessage(k); ws.push(v); }} 0")).unwrap();
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            h.clock.advance(20.0);
+            let start = std::time::Instant::now();
+            h.page.pump();
+            times.push(start.elapsed().as_secs_f64());
+        }
+        println!("{count} workers, each with a script, 20 timers, and 20 messages that do not end: the pumps took {times:.2?} s");
+        h.page.take_log();
+    }
+}
+
+#[test]
+#[ignore = "a measurement: the memory of the messages that wait"]
+fn measure_the_memory_of_the_queues() {
+    let size = 60usize << 20;
+    let mut h = workers::page(&[("/never.js", "")]);
+    h.net.hold("GET", &format!("{}/never.js", workers::ORIGIN));
+    let start = resident();
+    // Eight workers that load. Each has one message of 60 MiB in its queue.
+    h.page.eval(&format!("globalThis.ws = []; for (let i = 0; i < 8; i++) {{ const v = new Worker('/never.js'); const b = new ArrayBuffer({size}); new Uint8Array(b).fill(1); v.postMessage(b, [b]); ws.push(v); }} 0")).unwrap();
+    h.page.gc();
+    pumps(&mut h, 2);
+    let workers = resident();
+    println!("8 workers with 60 MiB in each queue: {} MiB more ({start} MiB at the start)", workers - start);
+    // Sixteen ports for a worker that loads. Each has one message of 60 MiB in the queue of its end.
+    h.page.eval(&format!("globalThis.ports = []; for (let i = 0; i < 16; i++) {{ const c = new MessageChannel(); ws[0].postMessage(0, [c.port2]); const b = new ArrayBuffer({size}); new Uint8Array(b).fill(1); c.port1.postMessage(b, [b]); ports.push(c.port1); }} 0")).unwrap();
+    h.page.gc();
+    pumps(&mut h, 2);
+    let ports = resident();
+    println!("16 ports with 60 MiB in each queue: {} MiB more ({} ends)", ports - workers, h.page.worker_stats().port_ends);
+    h.page.eval("for (const v of ws) v.terminate(); 0").unwrap();
+    pumps(&mut h, 2);
+    println!("after terminate: {} ends, {} MiB above the start", h.page.worker_stats().port_ends, resident().saturating_sub(start));
+}
+
+#[test]
+#[ignore = "a measurement: the memory of the blob URLs of a worker that ended"]
+fn measure_the_memory_of_the_blob_urls_of_a_worker() {
+    let mut h = workers::page(&[("/blobs.js", "let n = 0; for (let i = 0; i < 4; i++) { URL.createObjectURL(new Blob([new Uint8Array(50 << 20).fill(1)])); n++; } postMessage(n);")]);
+    // A worker makes `blob:` URLs of 200 MiB and ends. The page keeps the bytes until its document goes away.
+    let before = resident();
+    h.page.eval("globalThis.made = 0; globalThis.b = new Worker('/blobs.js'); b.onmessage = (e) => { made = e.data; b.terminate(); }; 0").unwrap();
+    pumps(&mut h, 4);
+    h.page.gc();
+    pumps(&mut h, 2);
+    let stats = h.page.worker_stats();
+    println!("after a worker with {} blob URLs of 50 MiB ended ({} live, {} engines): {} MiB more", json(&mut h, "made"), stats.live, stats.engines, resident().saturating_sub(before));
+}
+
+/// The bindings give their lists to native functions, and a script can replace `Array.prototype.push` under
+/// them. A list with a length of 4294967295 must not keep a native function in a loop, and it must not make a
+/// list of that length in Rust.
+#[test]
+fn a_list_of_the_bindings_with_a_false_length_ends_at_the_step_budget() {
+    let trap = "const push = Array.prototype.push; Array.prototype.push = function (...a) { if (a[0] instanceof ArrayBuffer) { this.length = 4294967295; return 0; } return push.apply(this, a); };";
+    let mut h = workers::page(&[("/w.js", &format!("onmessage = (e) => {{ {trap} try {{ postMessage(new ArrayBuffer(1)); }} finally {{ Array.prototype.push = push; }} }};"))]);
+    let start = std::time::Instant::now();
+    ev(&mut h, "globalThis.w = new Worker('/w.js'); globalThis.seen = []; w.onerror = (e) => { seen.push(e.message); e.preventDefault(); }; w.postMessage(0); 0");
+    assert_eq!(json(&mut h, "seen.length"), "1");
+    assert!(json(&mut h, "seen[0]").contains("more steps than the budget"));
+    // The same in the page: the task ends, and the page works.
+    h.page.eval(&format!("setTimeout(() => {{ {trap} try {{ w.postMessage(new ArrayBuffer(1)); }} finally {{ Array.prototype.push = push; }} }}, 0); 0")).unwrap();
+    pumps(&mut h, 2);
+    assert!(start.elapsed().as_secs() < 10, "the two tasks took {:?}", start.elapsed());
+    assert!(errors(&mut h).iter().any(|l| l.contains("more steps than the budget")));
+    assert_eq!(ev(&mut h, "1 + 1"), "2");
+}

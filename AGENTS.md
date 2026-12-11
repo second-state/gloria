@@ -156,6 +156,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   from one heap to another. A `MessagePort` that goes to another heap becomes an end of a pipe of the hub
   (`worker::End`; tests: `tests/worker_ports.rs`). The bindings of a worker are the parts that need no document (`prelude.js`, `net.js`,
   `common.js`; `S.dom` is false there) and the internal functions of the list `WORKER_INTERNAL` in `js/mod.rs`.
+  The number of an end and the id of a worker that the bindings give to a native function are not facts: Rust
+  checks them against the identity of the caller (`Hub::owned`, `Hub::accept`, `End::claim`).
+  `tests/worker_review.rs` has the attack tests of an independent review.
   A new binding for a worker needs an attack test in `tests/worker_security.rs` and a name in the lists of
   `tests/worker_scope.rs`. `Page::set_worker_limit` sets the largest number of workers (default 8).
   `SharedWorker`, `ServiceWorker`, and `Worklet` are not defined.

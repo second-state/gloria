@@ -82,6 +82,8 @@ pub(crate) struct End {
     /// The global scope that gets, in the current task, the message with this end: only that global scope can
     /// make the port object of the end.
     pub claim: Option<u64>,
+    /// A foreign global scope made the pipe (see `Rec::foreign`).
+    pub foreign: bool,
 }
 
 impl Message {
@@ -176,6 +178,11 @@ pub(crate) struct Rec {
     pub owner_origin_has_source: bool,
     pub third_party: bool,
     pub sandbox: Sandbox,
+    /// True if the worker is foreign: the document at the start of its chain of owners is a document of a frame
+    /// whose origin is not the origin of the document of the page (`frames::foreign_document`). The foreign
+    /// global scopes together get at most one half of the workers and of the pipes of the page, so a frame of
+    /// another origin cannot take them all from the page.
+    pub foreign: bool,
     /// The text of the script and its URL after redirects, while `life` is `Ready`.
     pub script: Option<(String, String)>,
     /// The messages for the worker.
@@ -220,6 +227,7 @@ pub(crate) struct Creator {
     pub origin_has_source: bool,
     pub third_party: bool,
     pub sandbox: Sandbox,
+    pub foreign: bool,
 }
 
 impl Hub {
@@ -248,6 +256,9 @@ impl Hub {
         if self.live() >= self.limit {
             return Err(format!("The page has {} workers. It makes no more.", self.limit));
         }
+        if by.foreign && self.recs.iter().filter(|r| r.life != Life::Dead && r.foreign).count() >= self.limit / 2 {
+            return Err(format!("The documents of other origins have {} workers. The page gives them no more.", self.limit / 2));
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.recs.push(Rec {
@@ -265,6 +276,7 @@ impl Hub {
             owner_origin_has_source: by.origin_has_source,
             third_party: by.third_party,
             sandbox: by.sandbox,
+            foreign: by.foreign,
             script: None,
             inbox: Queue::default(),
             outbox: Queue::default(),
@@ -460,15 +472,20 @@ impl Hub {
     }
 
     /// Makes a pipe. The result is the number of the end that the caller has; the other end is the next number,
-    /// and it has no home yet. The result is 0 if the page has too many ends.
-    pub(crate) fn pipe(&mut self, home: Home) -> u32 {
-        if self.ends.len() + 2 > MAX_ENDS {
+    /// and it has no home yet. The result is 0 if the page has too many ends, or if the caller is foreign and the
+    /// foreign global scopes have one half of the ends.
+    pub(crate) fn pipe(&mut self, home: Home, foreign: bool) -> u32 {
+        if foreign && self.ends.values().filter(|e| e.foreign).count() + 2 > MAX_ENDS / 2 {
+            return 0;
+        }
+        // The numbers of the ends do not come again: the page makes no pipe when it has no number left.
+        if self.ends.len() + 2 > MAX_ENDS || self.next_pipe >= u32::MAX / 2 {
             return 0;
         }
         let end = self.next_pipe * 2;
         self.next_pipe += 1;
-        self.ends.insert(end, End { home: Some(home), ..Default::default() });
-        self.ends.insert(end + 1, End { sender: Some(home.doc), ..Default::default() });
+        self.ends.insert(end, End { home: Some(home), foreign, ..Default::default() });
+        self.ends.insert(end + 1, End { sender: Some(home.doc), foreign, ..Default::default() });
         end
     }
 
@@ -778,12 +795,9 @@ impl Page {
         self.in_worker(id, |page| {
             let running = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.life == Life::Running);
             let evaluated = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.evaluated);
-            if running(page) {
-                page.run_timers();
-            }
-            let mut steps = 0u64;
+            let mut steps = if running(page) { page.run_timers() } else { 0 };
             for _ in 0..MAX_TASKS {
-                if !running(page) || !evaluated(page) {
+                if !running(page) || !evaluated(page) || (budget != 0 && steps >= budget) {
                     break;
                 }
                 let Some(message) = page.c.workers.rec(id).and_then(|r| r.inbox.pop()) else { break };

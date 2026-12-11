@@ -29,12 +29,22 @@ fn home(c: &crate::page::Core) -> Home {
     Home { doc: c.doc_id, frame: c.frame_id, worker: c.worker_id }
 }
 
+/// True if the global scope of the caller is foreign (`crate::worker::Rec::foreign`).
+fn foreign(vm: &mut Vm) -> bool {
+    let document = crate::frames::foreign_document(vm);
+    core(vm).is_some_and(|c| match c.worker_id {
+        0 => document,
+        id => c.workers.rec(id).is_some_and(|r| r.foreign),
+    })
+}
+
 /// `$.portPipe()`: makes a pipe for a port that goes to another heap. The result is the number of the end of
 /// the port that stays; the other end is the next number. 0: the page has too many pipes.
 fn port_pipe(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    let foreign = foreign(vm);
     let end = core(vm).map_or(0, |c| {
         let home = home(c);
-        c.workers.pipe(home)
+        c.workers.pipe(home, foreign)
     });
     Ok(Value::num(end as f64))
 }
@@ -97,6 +107,7 @@ fn port_close(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn worker_create(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let module = vm.to_boolean(arg(args, 1));
     let name = string(vm, arg(args, 2))?;
+    let foreign = foreign(vm);
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
     let by = Creator {
         doc: c.doc_id,
@@ -107,6 +118,7 @@ fn worker_create(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         origin_has_source: c.origin_source.is_some(),
         third_party: c.third_party,
         sandbox: c.sandbox,
+        foreign,
     };
     let doc_id = c.new_doc_id();
     match c.workers.create(by, doc_id, module, name) {
