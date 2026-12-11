@@ -416,6 +416,21 @@ fn is_punctuation(c: char) -> bool {
         || matches!(c, '\u{2018}'..='\u{201F}' | '\u{00AB}' | '\u{00BB}' | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{FF08}' | '\u{FF09}' | '\u{2014}' | '\u{2026}' | '\u{00A1}' | '\u{00BF}')
 }
 
+/// What `Builder::open_element` gives.
+enum Start {
+    /// The element is complete: it has no box, or it is a replaced element or a form control.
+    Done(Vec<LayoutBox>),
+    /// `display: contents`: the boxes of the children replace the element.
+    Contents(Rc<ComputedStyle>),
+    Open(Box<Open>),
+}
+
+/// A box that waits for the boxes of its children.
+struct Open {
+    b: LayoutBox,
+    marker: Option<(Marker, Rc<ComputedStyle>)>,
+}
+
 impl Builder<'_> {
     fn attr_u32(&self, node: NodeId, name: &str, default: u32) -> u32 {
         self.dom.attr(node, name).and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| *v > 0).unwrap_or(default)
@@ -601,15 +616,32 @@ impl Builder<'_> {
     }
 
     /// The boxes of one element. An element makes zero boxes, one box, or (for an inline box with block children) more.
+    ///
+    /// This function and `children` call each other for each level of the tree, so they keep their frames small:
+    /// the work with large values is in `open_element`, `close_element`, and `pseudo_box`, which return before
+    /// the next level starts, and the box that is in work is in the heap.
     fn element(&self, node: NodeId) -> Vec<LayoutBox> {
         // The stack is low (`gloria_js::guard`): the element and its descendants get no box.
         if crate::guard::stack_low() {
             return Vec::new();
         }
+        match self.open_element(node) {
+            Start::Done(boxes) => boxes,
+            Start::Contents(style) => self.children(node, &style),
+            Start::Open(open) => {
+                let children = self.children(node, &open.b.style);
+                self.close_element(node, open, children)
+            }
+        }
+    }
+
+    /// The part of `element` before the children.
+    #[inline(never)]
+    fn open_element(&self, node: NodeId) -> Start {
         let dom = self.dom;
-        let Some(style) = dom.style(node).cloned() else { return Vec::new() };
+        let Some(style) = dom.style(node).cloned() else { return Start::Done(Vec::new()) };
         if style.display == Display::None {
-            return Vec::new();
+            return Start::Done(Vec::new());
         }
         let html = dom.element(node).is_some_and(|e| e.name.ns == html5ever::ns!(html));
         let name = dom.local_name(node).map(|n| n.to_string()).unwrap_or_default();
@@ -617,11 +649,11 @@ impl Builder<'_> {
         self.counters.borrow_mut().apply(&style, list_item);
         if html {
             if let Some(b) = self.special(node, &name, &style) {
-                return vec![b];
+                return Start::Done(vec![b]);
             }
         }
         if style.display == Display::Contents {
-            return self.children(node, &style);
+            return Start::Contents(style);
         }
         let mut b = LayoutBox::new(style.clone(), Some(node), kind_for(style.display));
         if html && name == "button" {
@@ -635,7 +667,15 @@ impl Builder<'_> {
         }
         // The marker shows the counters as they are before the children change them.
         let marker = if style.display == Display::ListItem { self.marker(node, &style) } else { None };
-        let mut children = self.children(node, &style);
+        Start::Open(Box::new(Open { b, marker }))
+    }
+
+    /// The part of `element` after the children.
+    #[inline(never)]
+    fn close_element(&self, node: NodeId, open: Box<Open>, mut children: Vec<LayoutBox>) -> Vec<LayoutBox> {
+        let dom = self.dom;
+        let Open { mut b, marker } = *open;
+        let style = b.style.clone();
         if b.kind == BoxKind::Block {
             if let Some(letter) = dom.pseudo_style(node, Pseudo::FirstLetter) {
                 self.first_letter(&mut children, letter);
@@ -699,32 +739,36 @@ impl Builder<'_> {
         out
     }
 
+    /// Adds the box of `::before` or `::after`, if the element has one.
+    #[inline(never)]
+    fn pseudo_box(&self, node: NodeId, p: Pseudo, out: &mut Vec<LayoutBox>) {
+        let dom = self.dom;
+        if let Some(ps) = dom.pseudo_style(node, p) {
+            if let Content::Items(items) = &ps.content {
+                self.counters.borrow_mut().apply(ps, [None; 3]);
+                let mut b = LayoutBox::new(ps.clone(), None, kind_for(ps.display));
+                for part in self.content_parts(items, ps, node) {
+                    match part {
+                        Part::Text(text) => b.children.push(self.text_box(ps, None, &text)),
+                        Part::Image(info) => {
+                            let image = self.anonymous(ps, Display::InlineBlock);
+                            b.children.push(LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image { info: Some(info), density: 1.0 })));
+                        }
+                    }
+                }
+                let parts = std::mem::take(&mut b.children);
+                b.children = self.fix_children(&b, parts);
+                out.push(b);
+            }
+        }
+    }
+
     /// The boxes of the children of an element, with the boxes of `::before` and `::after`.
     fn children(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Vec<LayoutBox> {
         let dom = self.dom;
         let mut out = Vec::new();
         self.counters.borrow_mut().depth += 1;
-        let pseudo = |p: Pseudo, out: &mut Vec<LayoutBox>| {
-            if let Some(ps) = dom.pseudo_style(node, p) {
-                if let Content::Items(items) = &ps.content {
-                    self.counters.borrow_mut().apply(ps, [None; 3]);
-                    let mut b = LayoutBox::new(ps.clone(), None, kind_for(ps.display));
-                    for part in self.content_parts(items, ps, node) {
-                        match part {
-                            Part::Text(text) => b.children.push(self.text_box(ps, None, &text)),
-                            Part::Image(info) => {
-                                let image = self.anonymous(ps, Display::InlineBlock);
-                                b.children.push(LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image { info: Some(info), density: 1.0 })));
-                            }
-                        }
-                    }
-                    let parts = std::mem::take(&mut b.children);
-                    b.children = self.fix_children(&b, parts);
-                    out.push(b);
-                }
-            }
-        };
-        pseudo(Pseudo::Before, &mut out);
+        self.pseudo_box(node, Pseudo::Before, &mut out);
         for c in dom.children(node) {
             match dom.kind(c) {
                 NodeKind::Element => out.extend(self.element(c)),
@@ -737,7 +781,7 @@ impl Builder<'_> {
                 _ => {}
             }
         }
-        pseudo(Pseudo::After, &mut out);
+        self.pseudo_box(node, Pseudo::After, &mut out);
         self.counters.borrow_mut().leave_children();
         out
     }
