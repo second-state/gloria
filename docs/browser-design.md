@@ -2133,22 +2133,43 @@ documents and before the update of the style. Thus the host interfaces do not ch
 and the page stays single-threaded. The cost is that a worker does not make a page faster: a task of a worker
 keeps the page from its next task, as a task of the page does.
 
-**A task of a worker cannot stop and continue.** `gloria_js` has no interface that stops a script at a safepoint
-and continues it later. Thus a task of a worker has the step budget of a task of the page (`Page::set_step_budget`):
+**A long task of a worker runs in slices.** A worker often does its work in one long task (a proof of work, a
+hash). Such a task must not stop the page, and it must come to its end. Thus the task of a `message` event of the
+global scope of a worker runs in slices (`crates/gloria/src/worker_task.rs`; tests: `tests/worker_long.rs`):
 
-- A task that uses more steps ends. The `Worker` object of the owner gets an `error` event with the message
-  `A task of the worker used more steps than the budget of a task. The page stopped the task.`
-- The worker lives. It runs its next task, and its timers run.
-- In one `pump`, the page runs the timer tasks and the message tasks of one worker until their steps together
-  reach the budget of one task, or until 64 message tasks ran. The other timers and messages wait for the next
-  `pump`. A task that starts below the budget can use a full budget, so one worker uses less than two budgets
-  in one `pump`, and one budget more in the `pump` that runs its script.
+- One call of `pump` runs the message tasks of one worker for the steps of one slice
+  (`Page::set_worker_budget`; the default is 1 000 000 steps, about 5 ms on the machine of the measurements).
+  A task that needs more is suspended in the engine (`gloria_js::Vm::call_sliced`,
+  docs/js-engine-design.md, section 5b), and the next call of `pump` continues it. A slice is not longer than
+  the step budget of a task of the page.
+- While a task is suspended, `Pump::next_timer` is the current time: the host calls `pump` again without a
+  sleep. Between two slices the page runs its own tasks and one slice of each other worker.
+- While a task of a worker is suspended, the worker runs no other task: its timers, its other messages, the
+  events of its requests, the events of its own workers, and the messages of its ports wait in their queues.
+  The limits of the queues do not change.
+- One whole task has a budget (the default is 10 000 000 000 steps, about 45 s of work on the machine of the
+  measurements). A task that uses more ends: the `Worker` object of the owner gets an `error` event with the
+  message `A task of the worker used more steps than the budget of a task. The page stopped the task.`
+  The worker lives. It runs its next task, and its timers run.
+- The engine cannot suspend a run while a native function is in it: a callback of `map` or `sort`, a getter,
+  a trap of a proxy, `eval`, a listener that is a bound function. Such a part runs on to the next point where
+  the run can suspend. After the end of its slice it has the step budget of a task of the page
+  (`Page::set_step_budget`); a part that uses more ends the task with the same `error` event. Thus one call of
+  `pump` runs at most one slice and one step budget for each worker.
+- `terminate()`, a navigation, and the removal of the frame drop the engine of the worker with its suspended
+  task. `close()` in a task lets the task run to its end.
+- The timer tasks of one worker in one `pump` use at most the step budget of one task together, and their steps
+  count for the slice of that `pump`. The other timers wait for the next `pump`.
 
-This is a known difference from a browser, where a worker can calculate for a long time. A script that does a
-long calculation in one task must do it in parts. To stop and continue a task, the interpreter must save its
-state at a safepoint and return to the page; that is possible only while no native function is between two
-interpreter runs on the Rust stack (a callback of `sort`, a getter of a host object). The estimate is 150 to 300
-lines in `interp.rs`, a state for "suspended" in each caller of the interpreter, and the two full Test262 runs.
+The page dispatches the `message` event in steps (`js::events::Steps`): it calls each listener from the host
+side, then it runs the microtasks (`Vm::run_jobs_sliced`), then it reports the rejected promises. Thus the call
+of a listener is the outermost run of the engine, and the engine can suspend it. An async listener suspends
+also after an `await`, and the handler of a promise reaction suspends if it is a function of the script.
+
+Not in slices: the first script of a worker (also a module and its imports), the callback of a timer, the
+`message` event of a `MessagePort`, and the events of `fetch` and `XMLHttpRequest`. Each of these tasks has the
+step budget of a task of the page, and it ends with the same `error` event above that budget. A worker still
+does not make a page faster: all engines share one thread.
 
 **The parts.**
 
@@ -2224,7 +2245,7 @@ same heap after it became an end keeps its messages only while the first documen
 **Errors.** The `Worker` object of the owner gets an `error` event for: a script that did not load (a plain
 `Event`), an error or a rejected promise that no code of the worker handled (an `ErrorEvent` with the message,
 the URL, the line, and the column; `error` is `null`, because the object stays in the heap of the worker), and a
-task that was longer than the step budget. If no listener cancels the event, the owner reports the error as its
+task that was longer than its budget. If no listener cancels the event, the owner reports the error as its
 own: the host gets `PageEvent::ScriptError` with the URL of the script of the worker, and the console log gets
 a line. For a worker of a worker, the error goes to the outer worker first.
 
@@ -2238,11 +2259,13 @@ a line. For a worker of a worker, the error goes to the outer worker first.
 | The messages that wait for one receiver (a worker, an owner, or a port of a pipe) | 1024 messages and 64 MiB (`MAX_QUEUE`, `MAX_QUEUE_BYTES`) | `postMessage` throws `QuotaExceededError` |
 | The messages that wait in all queues of the page | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`), or the number of `Page::set_message_limit`. The foreign documents and their workers together get one half | The same |
 | The message ports between two heaps | 512 pipes (`MAX_ENDS` is 1024 ends). The foreign documents and their workers together make at most 256 | `postMessage` throws `DataCloneError` |
-| The steps of one task | The step budget of the page | The task ends with an `error` event (see above) |
+| The steps of one task of a `message` event of the global scope | 10 000 000 000 (`worker_task::DEFAULT_TASK`), or the number of `Page::set_worker_budget` | The task ends with an `error` event (see above) |
+| The steps of each other task, and of a part of a task that cannot suspend | The step budget of the page | The same |
+| The steps of the message tasks of one worker in one `pump` | 1 000 000 (`worker_task::DEFAULT_SLICE`), or the number of `Page::set_worker_budget` | The task continues in the next `pump` |
 
 Measured in a release build on the machine of the other measurements
 (`cargo run --release -p gloria-ref --example worker_time`): 6.1 ms from the constructor to the first message
-of a worker with a `data:` URL, and 2.4 MB of memory for a worker that lives (5470 heap items; the engine of a
+of a worker with a `data:` URL, and 2.4 MB of memory for a worker that lives (5501 heap items; the engine of a
 page has 22000). Most of the start time is the compilation of the bindings: each engine compiles them again.
 Thus the default limit is small. A page creation takes the same time as before the workers (31 to 32 ms for the
 two engines of the measurement).

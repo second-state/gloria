@@ -584,6 +584,8 @@ pub(crate) struct WorkerVm {
     pub core: Box<FrameCore>,
     /// The number of collections of the engine at the last search for `Worker` objects that the GC freed.
     gc_seen: usize,
+    /// The task that runs in slices, and the network events that wait for its end (`crate::worker_task`).
+    pub(crate) long: crate::worker_task::Long,
 }
 
 /// Numbers about the workers of a page, for tests and for measurements.
@@ -661,6 +663,10 @@ impl Page {
     /// The time of the next task of a worker: now if a message or a script waits, or the time of a timer.
     pub(crate) fn workers_next_timer(&self) -> Option<f64> {
         let hub = &self.c.workers;
+        // A task that runs in slices continues in the next `pump`.
+        if self.workers.iter().any(|w| w.long.is_active()) {
+            return Some(self.c.clock_now());
+        }
         if hub.recs.iter().any(|r| r.life == Life::Ready || r.life == Life::Dead || !r.outbox.is_empty() || (r.life == Life::Running && r.evaluated && !r.inbox.is_empty()))
             || hub.ends.values().any(|e| e.home.is_some() && (!e.queue.is_empty() || e.peer_gone))
         {
@@ -736,12 +742,14 @@ impl Page {
     /// Removes the workers that ended: the engine goes away, and the requests stop. A worker that called
     /// `close()` keeps its record until the owner has its last messages.
     fn remove_dead_workers(&mut self) {
+        // A worker that called `close()` in a task that runs in slices keeps its engine to the end of the task.
+        let long = self.long_workers();
         let hub = &mut self.c.workers;
-        let closed: Vec<u32> = hub.recs.iter().filter(|r| r.life == Life::Closing && r.outbox.is_empty()).map(|r| r.id).collect();
+        let closed: Vec<u32> = hub.recs.iter().filter(|r| r.life == Life::Closing && r.outbox.is_empty() && !long.contains(&r.id)).map(|r| r.id).collect();
         for id in closed {
             hub.kill(id);
         }
-        let gone: Vec<u32> = hub.recs.iter().filter(|r| r.life != Life::Running).map(|r| r.id).collect();
+        let gone: Vec<u32> = hub.recs.iter().filter(|r| r.life != Life::Running && !(r.life == Life::Closing && long.contains(&r.id))).map(|r| r.id).collect();
         hub.recs.retain(|r| r.life != Life::Dead);
         let mut i = 0;
         while i < self.workers.len() {
@@ -788,7 +796,7 @@ impl Page {
             time_origin: self.c.clock_now(),
             ..Default::default()
         };
-        self.workers.push(WorkerVm { id, engine: Some(engine), core: Box::new(core), gc_seen: 0 });
+        self.workers.push(WorkerVm { id, engine: Some(engine), core: Box::new(core), gc_seen: 0, long: Default::default() });
         let heap = self.in_worker(id, move |page| {
             if module {
                 page.task(move |vm| {
@@ -822,27 +830,38 @@ impl Page {
         hub.last_start_heap = heap.unwrap_or(0);
     }
 
-    /// Runs the tasks of a worker that are due: its timers, then its messages. The tasks of one call use at
-    /// most the step budget of one task together, so that the page gets its turn.
+    /// Runs the tasks of a worker that are due: its timers, then its messages. The task of a message runs in
+    /// slices (`crate::worker_task`). The tasks of the messages of one call use at most one slice together, so
+    /// that the page gets its turn. While a task is suspended, the worker runs no other task.
     fn run_worker(&mut self, id: u32) {
-        let budget = self.step_budget;
+        let mut left = self.worker_slice_steps();
         self.in_worker(id, |page| {
+            if !page.continue_long_task(id, &mut left) {
+                return;
+            }
             let running = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.life == Life::Running);
             let evaluated = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.evaluated);
-            let mut steps = if running(page) { page.run_timers() } else { 0 };
+            // The timers and the messages of one call share the steps of one slice (the timers have the step
+            // budget of the page in `run_timers`).
+            if running(page) {
+                let steps = page.run_timers();
+                if left != u64::MAX {
+                    left = left.saturating_sub(steps);
+                }
+            }
             for _ in 0..MAX_TASKS {
-                if !running(page) || !evaluated(page) || (budget != 0 && steps >= budget) {
+                if left == 0 || !running(page) || !evaluated(page) {
                     break;
                 }
                 let Some(message) = page.c.workers.rec(id).and_then(|r| r.inbox.pop()) else { break };
+                // Only this global scope makes the port objects of the ends of the message, and only in the
+                // first part of the task, which makes the values of the message (`Page::deliver`).
                 let ports = message.ports.clone();
-                page.deliver(&ports, move |vm| {
-                    let args = message_values(vm, message)?;
-                    js::hook(vm, "workerMessage", &args)?;
-                    Ok(())
-                });
-                steps += page.dom.engine().vm_ref().steps;
-                if budget != 0 && steps >= budget {
+                let doc = page.c.doc_id;
+                page.c.workers.claim(&ports, doc);
+                let done = page.message_task(id, message, &mut left);
+                page.c.workers.unclaimed(&ports);
+                if !done {
                     break;
                 }
             }
@@ -851,7 +870,9 @@ impl Page {
 
     /// Gives each owner the messages and the errors of its workers: one task for one event.
     fn give_worker_events(&mut self) {
-        let ids: Vec<u32> = self.c.workers.recs.iter().filter(|r| !r.outbox.is_empty()).map(|r| r.id).collect();
+        // A worker in a task that runs in slices gets the events of its workers after the task.
+        let long = self.long_workers();
+        let ids: Vec<u32> = self.c.workers.recs.iter().filter(|r| !r.outbox.is_empty() && !r.parent.is_some_and(|p| long.contains(&p))).map(|r| r.id).collect();
         for id in ids {
             let Some(r) = self.c.workers.rec(id) else { continue };
             let (owner_doc, frame, parent) = (r.owner_doc, r.owner_frame, r.parent);
@@ -862,7 +883,7 @@ impl Page {
                     None => break,
                 }
             }
-            let closed = r.life == Life::Closing && r.outbox.is_empty();
+            let closed = r.life == Life::Closing && r.outbox.is_empty() && !long.contains(&id);
             self.in_owner(owner_doc, frame, parent, move |page| {
                 for out in events {
                     let ports = match &out {
@@ -899,8 +920,9 @@ impl Page {
     fn give_port_messages(&mut self) {
         let ends: Vec<(u32, Home)> = self.c.workers.ends.iter().filter(|(_, e)| !e.queue.is_empty() || e.peer_gone).filter_map(|(n, e)| e.home.map(|h| (*n, h))).collect();
         for (end, home) in ends {
-            // A worker that called `close()` runs no more tasks.
-            if home.worker != 0 && self.c.workers.rec(home.worker).is_none_or(|r| r.life != Life::Running) {
+            // A worker that called `close()` runs no more tasks, and a worker in a task that runs in slices gets
+            // the message after the task.
+            if home.worker != 0 && (self.c.workers.rec(home.worker).is_none_or(|r| r.life != Life::Running) || self.workers.iter().any(|w| w.id == home.worker && w.long.is_active())) {
                 continue;
             }
             let Some(e) = self.c.workers.ends.get_mut(&end) else { continue };
@@ -970,9 +992,11 @@ impl Page {
     /// if no script has the object, the GC frees it, no message can go to the worker, and the page ends the worker.
     fn hold_workers(&mut self) {
         let mut changes = Vec::new();
+        let long = self.long_workers();
         let hub = &self.c.workers;
         for r in &hub.recs {
-            if r.life == Life::Dead {
+            // An owner in a task that runs in slices gets to know the change after the task.
+            if r.life == Life::Dead || r.parent.is_some_and(|p| long.contains(&p)) {
                 continue;
             }
             let state = self.workers.iter().find(|w| w.id == r.id).map(|w| &w.core);
@@ -981,6 +1005,7 @@ impl Page {
                 || !r.inbox.is_empty()
                 || !r.outbox.is_empty()
                 || has_child
+                || long.contains(&r.id)
                 || state.is_none_or(|c| !c.timers.is_empty() || !c.fetches.is_empty() || !c.loads.is_empty());
             if busy != r.held {
                 changes.push((r.id, busy));
@@ -999,7 +1024,8 @@ impl Page {
         }
         // The owners that hold a `Worker` object weakly, and whose engine collected since the last search.
         let weak: Vec<(u64, u32, Option<u32>)> = {
-            let mut owners: Vec<(u64, u32, Option<u32>)> = self.c.workers.recs.iter().filter(|r| !r.held && r.life == Life::Running).map(|r| (r.owner_doc, r.owner_frame, r.parent)).collect();
+            let mut owners: Vec<(u64, u32, Option<u32>)> =
+                self.c.workers.recs.iter().filter(|r| !r.held && r.life == Life::Running && !r.parent.is_some_and(|p| long.contains(&p))).map(|r| (r.owner_doc, r.owner_frame, r.parent)).collect();
             owners.dedup();
             owners
         };
@@ -1057,7 +1083,7 @@ fn module_failed(vm: &mut dom::Dom, this: Value, args: &[Value]) -> gloria_js::J
 }
 
 /// The values of a message for the prelude: the text, and an array of ArrayBuffer objects.
-fn message_values(vm: &mut dom::Dom, message: Message) -> gloria_js::JsResult<Vec<Value>> {
+pub(crate) fn message_values(vm: &mut dom::Dom, message: Message) -> gloria_js::JsResult<Vec<Value>> {
     let text = vm.str(&message.text);
     let mut buffers = Vec::with_capacity(message.buffers.len());
     for bytes in &message.buffers {

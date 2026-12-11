@@ -659,6 +659,8 @@ fn a_task_of_a_worker_that_does_not_end_does_not_stop_the_page() {
         ("/module.js", "export {}; for (;;) {}"),
     ]);
     h.page.set_step_budget(100_000);
+    // The task of a message runs in slices and has its own budget: make it the budget of the other tasks.
+    h.page.set_worker_budget(100_000, 100_000);
     ev(&mut h, &format!("{} globalThis.w = watch(new Worker('/w.js')); w.postMessage('micro'); 0", workers::WATCH));
     assert_eq!((json(&mut h, "out[0]"), budget_errors(&mut h)), (r#""message:\"got micro\"""#.to_string(), 1));
     // The worker lives, and the chain of microtasks ended with the task.
@@ -685,6 +687,8 @@ fn a_task_of_a_worker_that_does_not_end_does_not_stop_the_page() {
 fn the_timers_of_a_worker_use_at_most_the_budget_of_one_task_in_one_pump() {
     let mut h = workers::page(&[("/many.js", "for (let i = 0; i < 30; i++) setTimeout(() => { for (;;) {} }, 0); let n = 0; onmessage = () => { postMessage(++n); for (;;) {} };")]);
     h.page.set_step_budget(100_000);
+    // The task of a message runs in slices and has its own budget: make it the budget of the other tasks.
+    h.page.set_worker_budget(100_000, 100_000);
     h.page.eval(&format!("{} globalThis.w = watch(new Worker('/many.js')); for (let i = 0; i < 30; i++) w.postMessage(i); 0", workers::WATCH)).unwrap();
     // In one `pump`, the timers and the messages of the worker together get the steps of one task. A task that
     // starts below the budget can use a full budget, so the worker uses less than two budgets.

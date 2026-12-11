@@ -40,7 +40,7 @@ fn cx(vm: &mut Vm, this: Value) -> JsResult<&mut Context> {
 
 /// The work that the task can still do before it has no steps left (`crate::canvas::paint::Work`).
 fn work_left(vm: &Vm) -> u64 {
-    match vm.step_limit {
+    match vm.step_limit() {
         0 => u64::MAX,
         limit => limit.saturating_sub(vm.steps).saturating_mul(WORK_PER_STEP),
     }

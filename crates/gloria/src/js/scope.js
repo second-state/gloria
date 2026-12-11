@@ -7,7 +7,7 @@
 (function ($, hooks, S) {
   'use strict';
   const self = globalThis;
-  const { secret, expose, fail, dispatch, handlerAccessor, MessageEvent, pack, unpack } = S;
+  const { secret, expose, fail, handlerAccessor, MessageEvent, pack, unpack } = S;
   const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN } = S.net;
 
   // The attributes of a global scope are properties of the global object (WebIDL, `[Global]`): `var onmessage`
@@ -21,16 +21,16 @@
     const [text, buffers, ends] = pack(message, options);
     if (!$.workerSend(text, buffers, ends)) fail('QuotaExceededError', 'Too many messages wait for the owner of the worker');
   });
-  // The page calls this function for each message of the owner: one task for one message.
-  hooks.workerMessage = (text, buffers) => {
+  // The page calls this function for each message of the owner: one task for one message. The page dispatches
+  // the event itself, so that the task can run in slices (`worker_task.rs`).
+  hooks.workerMessageEvent = (text, buffers) => {
     let data, ports;
     try {
       [data, ports] = unpack(text, buffers);
     } catch {
-      dispatch.call(self, new MessageEvent('messageerror', {}));
-      return;
+      return new MessageEvent('messageerror', {});
     }
-    dispatch.call(self, new MessageEvent('message', { data, ports }));
+    return new MessageEvent('message', { data, ports });
   };
   expose('close', () => { $.workerClose(); });
 

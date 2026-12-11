@@ -89,6 +89,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
   decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
   `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
+- A run of the engine can suspend and continue (`crates/gloria-js/src/slice.rs`; `docs/js-engine-design.md`,
+  section 5b; tests: `tests/slice.rs`): `Vm::set_slice_budget`, `call_sliced`, `run_jobs_sliced`, `resume`,
+  `cancel_suspended`. Only the outermost run suspends, and only while no native function is in it. An async
+  function runs in the frame of its caller (`GenStart` and `Yield` in `interp.rs`), so it can suspend too.
+  `cargo run --release -p test262 -- --slice 37` runs each test in slices; the results must be the same.
 - Inline caches are implemented for named properties and global variables (`ic.rs`). The numbers are in `docs/performance.md`.
 - An error has a position (`docs/js-engine-design.md`, section 4a; `stack.rs`; `tests/positions.rs`): each function has
   a position table, an Error object records the active calls, `error.stack` has the format of V8, and
@@ -151,8 +156,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `js/worker.rs`, `js/worker.js`, `js/scope.js`; tests: `tests/worker_*.rs`, `crates/gloria-ref/pages/worker.html`).
   A worker is an engine of its own on the thread of the page: `Page::pump` runs its tasks (`Page::run_workers`),
   and `Page::in_worker` puts the engine of the worker in the place of the engine of the page for a task.
-  The engine cannot stop a task and continue it: a task of a worker that is longer than the step budget ends
-  with an `error` event at the `Worker` object, and the worker lives. A message is text and bytes; no value goes
+  The task of a `message` event of a worker runs in slices (`crates/gloria/src/worker_task.rs`,
+  `js::events::Steps`; tests: `tests/worker_long.rs`): `pump` runs one slice, the engine keeps the suspended
+  run, and `Pump::next_timer` is the current time until the task is at its end. `Page::set_worker_budget` sets
+  the steps of a slice and of a whole task; a task above its budget ends with an `error` event at the `Worker`
+  object, and the worker lives. The other tasks of a worker have the step budget of the page. A new entry into
+  the engine of a worker must wait while `WorkerVm::long` is active. A message is text and bytes; no value goes
   from one heap to another. A `MessagePort` that goes to another heap becomes an end of a pipe of the hub
   (`worker::End`; tests: `tests/worker_ports.rs`). The bindings of a worker are the parts that need no document (`prelude.js`, `net.js`,
   `common.js`; `S.dom` is false there) and the internal functions of the list `WORKER_INTERNAL` in `js/mod.rs`.

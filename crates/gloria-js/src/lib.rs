@@ -22,6 +22,7 @@ pub mod ops;
 pub mod parser;
 pub mod regexp;
 pub mod scope;
+pub mod slice;
 pub mod stack;
 pub mod unicode;
 pub mod value;
@@ -37,6 +38,7 @@ pub use interp::{JsResult, RealmHooks, Vm};
 pub use ops::Prop;
 pub use value::{ObjId, Value};
 pub use module::{ModuleData, ModuleLoader, ModuleStart};
+pub use slice::RunState;
 pub use stack::ErrorReport;
 
 /// A position in the source text of a script. The line and the column start at 1. The column counts UTF-16 code units.
@@ -61,6 +63,8 @@ pub enum EngineError {
     Unsupported(String),
     /// The step limit was exceeded.
     StepLimit,
+    /// The engine keeps a suspended run (`Engine::resume`), and it starts no other run until that run is done.
+    Suspended,
 }
 
 impl fmt::Display for EngineError {
@@ -71,6 +75,7 @@ impl fmt::Display for EngineError {
             EngineError::Thrown { name: None, message, .. } => write!(f, "uncaught value: {message}"),
             EngineError::Unsupported(what) => write!(f, "not implemented: {what}"),
             EngineError::StepLimit => write!(f, "step limit exceeded"),
+            EngineError::Suspended => write!(f, "a run of the engine is suspended"),
         }
     }
 }
@@ -159,7 +164,57 @@ impl Engine {
 
     /// Set the step limit. 0 means no limit. Each `eval_*` call restarts the count.
     pub fn set_step_limit(&mut self, steps: u64) {
-        self.vm.step_limit = steps;
+        self.vm.set_step_limit(steps);
+    }
+
+    /// Set the slice budget of the runs that can suspend: `eval_script_sliced`, `call_sliced`, `run_jobs_sliced`,
+    /// and `resume` return `RunState::Suspended` after this number of steps. 0, the default, means that they do
+    /// not suspend. The other functions do not change. See `Vm::call_sliced` for the places where a run can suspend.
+    pub fn set_slice_budget(&mut self, steps: u64) {
+        self.vm.set_slice_budget(steps);
+    }
+
+    /// `eval_script` as a run that can suspend. `Done` has the last value of the script.
+    pub fn eval_script_sliced(&mut self, source: &str) -> Result<RunState, EngineError> {
+        let proto = self.compile_script(source)?;
+        self.vm.steps = 0;
+        self.vm.clear_kept_objects();
+        self.vm.fatal = None;
+        self.vm.run_program_sliced(proto).map_err(|v| self.vm.engine_error(v))
+    }
+
+    /// `call` as a run that can suspend. The arguments are roots until the run is done.
+    pub fn call_sliced(&mut self, f: Value, this: Value, args: &[Value]) -> Result<RunState, EngineError> {
+        let mut held = vec![f, this];
+        held.extend_from_slice(args);
+        self.vm.host_safepoint(&held);
+        self.vm.steps = 0;
+        self.vm.fatal = None;
+        self.vm.clear_kept_objects();
+        self.vm.call_sliced(f, this, args).map_err(|v| self.vm.engine_error(v))
+    }
+
+    /// Run the queued jobs as a run that can suspend. This function does not handle the events of `run_jobs`
+    /// (`Atomics.waitAsync`). It does not restart the step count.
+    pub fn run_jobs_sliced(&mut self) -> Result<RunState, EngineError> {
+        self.vm.fatal = None;
+        self.vm.run_jobs_sliced().map_err(|v| self.vm.engine_error(v))
+    }
+
+    /// Continue the suspended run for one more slice. The step count goes on: the step limit is for the sum of
+    /// the slices.
+    pub fn resume(&mut self) -> Result<RunState, EngineError> {
+        self.vm.resume().map_err(|v| self.vm.engine_error(v))
+    }
+
+    /// True while the engine keeps a suspended run. Each other run gives `EngineError::Suspended` then.
+    pub fn is_suspended(&self) -> bool {
+        self.vm.is_suspended()
+    }
+
+    /// Drop the suspended run (`Vm::cancel_suspended`).
+    pub fn cancel_suspended(&mut self) {
+        self.vm.cancel_suspended();
     }
 
     /// The stress mode of the GC, for tests. A collection becomes due after each allocated amount of `interval`
@@ -198,11 +253,7 @@ impl Engine {
 
     /// Run the source as a script. On success, return the last value converted to a string.
     pub fn eval_script(&mut self, source: &str) -> Result<String, EngineError> {
-        let program = match parser::parse_script(source, false) {
-            Ok(p) => p,
-            Err(e) => return Err(self.parse_error(e, source, None)),
-        };
-        let proto = compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(compile_error)?;
+        let proto = self.compile_script(source)?;
         self.vm.steps = 0;
         // No script runs now. The targets that a WeakRef gave to the last script are not kept any more.
         self.vm.clear_kept_objects();
@@ -211,6 +262,14 @@ impl Engine {
             Ok(v) => Ok(self.vm.to_rust_string(v).unwrap_or_else(|_| "<value>".into())),
             Err(v) => Err(self.vm.engine_error(v)),
         }
+    }
+
+    fn compile_script(&mut self, source: &str) -> Result<std::rc::Rc<bytecode::FunctionProto>, EngineError> {
+        let program = match parser::parse_script(source, false) {
+            Ok(p) => p,
+            Err(e) => return Err(self.parse_error(e, source, None)),
+        };
+        compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(compile_error)
     }
 
     /// The `EngineError` of a parse failure. The position is in the script that `set_script_origin` names,

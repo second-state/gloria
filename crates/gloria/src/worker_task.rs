@@ -1,0 +1,354 @@
+//! The task of a worker that runs in slices: the `message` event of the global scope of a worker.
+//!
+//! A worker runs on the thread of the page. A long task of a worker (a proof-of-work loop, a hash) must not stop
+//! the page. Thus `Page::pump` runs such a task for one slice of steps, and the next calls continue it. The
+//! engine keeps the suspended run (`gloria_js::Vm::call_sliced`); the design is in docs/browser-design.md,
+//! section 9, "Workers", and docs/js-engine-design.md, section 5b.
+//!
+//! A run of the engine can suspend only if no native function is between the host and the interpreter. Thus the
+//! page does not dispatch the event in one native call: it calls each listener itself (`js::events::Steps`), and
+//! then it runs the microtasks (`Vm::run_jobs_sliced`). The parts between these calls are short native calls.
+
+use crate::host::{NetworkEvent, RequestId};
+use crate::js;
+use crate::js::events::Steps;
+use crate::page::Page;
+use crate::worker::Message;
+use gloria_js::{EngineError, Handle, JsResult, RunState, Value, Vm};
+
+/// The steps of one slice, if the host sets no other number (`Page::set_worker_budget`). The measurement is in
+/// docs/performance.md, "A long task of a worker".
+pub(crate) const DEFAULT_SLICE: u64 = 1_000_000;
+
+/// The steps of one whole task of a worker, if the host sets no other number.
+pub(crate) const DEFAULT_TASK: u64 = 10_000_000_000;
+
+/// The largest number of times that the page reports rejected promises in one task, as in `Page::task`.
+const REJECTION_ROUNDS: u8 = 8;
+
+/// The state of a worker for its tasks that run in slices.
+#[derive(Default)]
+pub(crate) struct Long {
+    task: Option<Box<LongTask>>,
+    /// The network events that came while the task was suspended. The worker gets them after the task.
+    net: Vec<(RequestId, NetworkEvent)>,
+}
+
+impl Long {
+    /// True while a task of the worker is not at its end: the worker runs no other task.
+    pub(crate) fn is_active(&self) -> bool {
+        self.task.is_some()
+    }
+}
+
+struct LongTask {
+    stage: Stage,
+    /// The steps of the parts of the task that are complete.
+    used: u64,
+    /// The root of the values of the dispatch (`Steps::held`).
+    held: Option<Handle>,
+}
+
+enum Stage {
+    /// The page asks the dispatch for the next listener.
+    Dispatch(Steps),
+    /// The call of a listener is suspended in the engine.
+    Call(Steps),
+    /// The microtasks. `suspended`: the engine keeps a run of them. `round` counts the reports of rejections.
+    Jobs { suspended: bool, round: u8 },
+    /// The page reports the promises that are rejected and have no handler.
+    Rejections { round: u8 },
+    End,
+}
+
+/// The end of one slice of the call of a listener.
+enum CallEnd {
+    Suspended,
+    Returned(Handle),
+    Threw(Handle),
+    /// An error that no script can catch.
+    Fatal(EngineError),
+}
+
+fn call_end(vm: &mut Vm, r: JsResult<RunState>) -> CallEnd {
+    match r {
+        Ok(RunState::Suspended) => CallEnd::Suspended,
+        // The value is a root until the next part of the task reads it.
+        Ok(RunState::Done(v)) => CallEnd::Returned(vm.root(v)),
+        Err(v) => match vm.fatal.take() {
+            Some(e) => CallEnd::Fatal(e),
+            None => CallEnd::Threw(vm.root(v)),
+        },
+    }
+}
+
+impl Page {
+    /// Sets the steps that a task of a worker can use. `slice` is the number of steps that the tasks of one
+    /// worker use in one call of `pump`: a task that needs more continues in the next call, and `Pump::next_timer`
+    /// is the current time until the task is at its end. `task` is the number of steps of one whole task: a task
+    /// that needs more stops, and the `Worker` object gets an `error` event. 0 means no limit for each number;
+    /// with a `slice` of 0 a task does not suspend. The defaults are 1 000 000 and 10 000 000 000.
+    ///
+    /// Only the task of a `message` event of the global scope of a worker runs in slices, with its microtasks.
+    /// Each other task of a worker has the step budget of a task of the page (`set_step_budget`), and a slice
+    /// is not longer than that budget. A part of a task that cannot suspend (a callback of a native function)
+    /// also has that budget after the end of its slice.
+    pub fn set_worker_budget(&mut self, slice: u64, task: u64) {
+        self.worker_slice = slice;
+        self.worker_task_budget = task;
+    }
+
+    /// True while a task of a worker is suspended: the next call of `pump` continues it, and `Pump::next_timer`
+    /// is the current time. A host that calls `pump` until the page has no work (a test, a program that makes
+    /// a picture) reads this.
+    pub fn has_suspended_task(&self) -> bool {
+        self.workers.iter().any(|w| w.long.is_active())
+    }
+
+    /// The steps of the tasks of one worker in one `pump`. `u64::MAX`: no limit.
+    pub(crate) fn worker_slice_steps(&self) -> u64 {
+        match (self.worker_slice, self.step_budget) {
+            (0, _) => u64::MAX,
+            (slice, 0) => slice,
+            (slice, budget) => slice.min(budget),
+        }
+    }
+
+    /// The workers that are in a task that runs in slices.
+    pub(crate) fn long_workers(&self) -> Vec<u32> {
+        self.workers.iter().filter(|w| w.long.is_active()).map(|w| w.id).collect()
+    }
+
+    /// A network event of a request of a worker. A worker whose task is suspended gets the event after the task.
+    pub(crate) fn worker_net_event(&mut self, worker: u32, id: RequestId, event: NetworkEvent) {
+        match self.workers.iter_mut().find(|w| w.id == worker) {
+            Some(w) if w.long.is_active() => w.long.net.push((id, event)),
+            _ => {
+                self.in_worker(worker, move |page| page.net_event(id, event));
+            }
+        }
+    }
+
+    fn long_of(&mut self, id: u32) -> Option<&mut Long> {
+        self.workers.iter_mut().find(|w| w.id == id).map(|w| &mut w.long)
+    }
+
+    /// Continues the task of the worker `id` that is suspended, for at most `left` steps. The worker is the
+    /// current context. Returns true if the worker has no such task after the call.
+    pub(crate) fn continue_long_task(&mut self, id: u32, left: &mut u64) -> bool {
+        let Some(mut task) = self.long_of(id).and_then(|long| long.task.take()) else { return true };
+        if !self.long_slice(&mut task, left) {
+            if let Some(long) = self.long_of(id) {
+                long.task = Some(task);
+            }
+            return false;
+        }
+        self.long_ended(id);
+        true
+    }
+
+    /// Runs the task of one message of the owner of the worker `id`, for at most `left` steps. The worker is the
+    /// current context. Returns false if the task is not at its end: `continue_long_task` goes on with it.
+    pub(crate) fn message_task(&mut self, id: u32, message: Message, left: &mut u64) -> bool {
+        let mut task = Box::new(LongTask { stage: Stage::End, used: 0, held: None });
+        let steps = self.long_part(&mut task, left, move |vm| {
+            let args = crate::worker::message_values(vm, message)?;
+            let event = js::hook(vm, "workerMessageEvent", &args)?;
+            let scope = Value::obj(vm.realm.global);
+            js::events::steps_begin(vm, scope, event)
+        });
+        if let Some(steps) = steps {
+            task.held = Some(steps.held);
+            task.stage = Stage::Dispatch(steps);
+        }
+        if !self.long_slice(&mut task, left) {
+            if let Some(long) = self.long_of(id) {
+                long.task = Some(task);
+            }
+            return false;
+        }
+        self.long_ended(id);
+        true
+    }
+
+    /// The work after the end of a task that ran in slices: the network events that waited.
+    fn long_ended(&mut self, id: u32) {
+        let waiting = self.long_of(id).map(|long| std::mem::take(&mut long.net)).unwrap_or_default();
+        for (request, event) in waiting {
+            self.net_event(request, event);
+        }
+    }
+
+    /// The step limit of the next part of a task: the steps that the task has left.
+    fn long_limit(&self, task: &LongTask) -> u64 {
+        match self.worker_task_budget {
+            0 => 0,
+            budget => budget.saturating_sub(task.used).max(1),
+        }
+    }
+
+    /// Runs a short part of a task as a native function. `None`: an error that no script can catch ended the part.
+    fn long_part<T: 'static>(&mut self, task: &mut LongTask, left: &mut u64, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static) -> Option<T> {
+        let limit = self.long_limit(task);
+        self.dom.engine().set_step_limit(limit);
+        let out = self.task_part(f);
+        let steps = self.dom.engine().vm_ref().steps;
+        task.used += steps;
+        if *left != u64::MAX {
+            *left = left.saturating_sub(steps);
+        }
+        out
+    }
+
+    /// Runs the engine from the host, with no native function around the run: the run can suspend. `fresh`:
+    /// the call starts a run; if not, it continues the suspended run.
+    fn long_run<T>(&mut self, task: &mut LongTask, left: &mut u64, fresh: bool, f: impl FnOnce(&mut Vm) -> T) -> T {
+        let limit = self.long_limit(task);
+        let part_budget = self.step_budget;
+        self.busy += 1;
+        self.lend();
+        let vm = self.dom.engine().vm();
+        if fresh {
+            vm.steps = 0;
+        }
+        // The limit is for the steps of this run: the count goes on when the run continues. A run cannot suspend
+        // while a native function is in it (a callback of `map`, for example). Such a part gets the budget of a
+        // task of the page after the end of the slice, so that a hostile worker cannot hold the page for the
+        // budget of a whole task of a worker.
+        let slice = if *left == u64::MAX { 0 } else { *left };
+        let limit = match (limit, part_budget) {
+            (limit, 0) => limit,
+            (0, part) => vm.steps + slice + part,
+            (limit, part) => limit.min(vm.steps + slice + part),
+        };
+        vm.set_step_limit(limit);
+        vm.set_slice_budget(if *left == u64::MAX { 0 } else { (*left).max(1) });
+        vm.fatal = None;
+        let before = vm.steps;
+        let out = f(vm);
+        let now = vm.steps;
+        if *left != u64::MAX {
+            *left = left.saturating_sub(now - before);
+        }
+        if !vm.is_suspended() {
+            task.used += now;
+            vm.steps = 0;
+        }
+        self.take_back();
+        self.busy -= 1;
+        out
+    }
+
+    /// Runs the task for at most `left` steps. Returns true if the task is at its end.
+    fn long_slice(&mut self, task: &mut LongTask, left: &mut u64) -> bool {
+        let done = self.long_stages(task, left);
+        if done {
+            let budget = self.step_budget;
+            let engine = self.dom.engine();
+            engine.set_slice_budget(0);
+            engine.set_step_limit(budget);
+            if let Some(held) = task.held.take() {
+                engine.unroot(held);
+            }
+        }
+        // The errors and the requests of the slice go out now.
+        self.after_task();
+        done
+    }
+
+    fn long_stages(&mut self, task: &mut LongTask, left: &mut u64) -> bool {
+        loop {
+            if matches!(task.stage, Stage::End) {
+                return true;
+            }
+            if *left == 0 {
+                return false;
+            }
+            match std::mem::replace(&mut task.stage, Stage::End) {
+                Stage::Dispatch(mut steps) => {
+                    let next = self.long_part(task, left, move |vm| {
+                        let call = js::events::steps_next(vm, &mut steps)?;
+                        Ok((steps, call))
+                    });
+                    match next {
+                        Some((steps, Some((f, this, args)))) => {
+                            // No collection runs between the part and this call: the values are in the frame then.
+                            let end = self.long_run(task, left, true, |vm| {
+                                let r = vm.call_sliced(f, this, &args);
+                                call_end(vm, r)
+                            });
+                            if !self.long_call_end(task, left, steps, end) {
+                                return false;
+                            }
+                        }
+                        Some((_, None)) => task.stage = Stage::Jobs { suspended: false, round: 0 },
+                        None => {}
+                    }
+                }
+                Stage::Call(steps) => {
+                    let end = self.long_run(task, left, false, |vm| {
+                        let r = vm.resume();
+                        call_end(vm, r)
+                    });
+                    if !self.long_call_end(task, left, steps, end) {
+                        return false;
+                    }
+                }
+                Stage::Jobs { suspended, round } => {
+                    let state = self.long_run(task, left, !suspended, |vm| {
+                        let r = if suspended { vm.resume() } else { vm.run_jobs_sliced() };
+                        r.map_err(|v| vm.engine_error(v))
+                    });
+                    match state {
+                        Ok(RunState::Done(_)) => task.stage = Stage::Rejections { round },
+                        Ok(RunState::Suspended) => {
+                            task.stage = Stage::Jobs { suspended: true, round };
+                            return false;
+                        }
+                        Err(e) => self.task_error(Some(e)),
+                    }
+                }
+                Stage::Rejections { round } => {
+                    // A promise that is rejected and has no handler after the jobs: the page reports it.
+                    let reported = self.long_part(task, left, |vm| {
+                        let unhandled = vm.take_unhandled_rejections();
+                        for (promise, reason) in &unhandled {
+                            js::hook(vm, "unhandledRejection", &[*promise, *reason])?;
+                        }
+                        Ok(!unhandled.is_empty())
+                    });
+                    if reported == Some(true) && round < REJECTION_ROUNDS {
+                        task.stage = Stage::Jobs { suspended: false, round: round + 1 };
+                    }
+                }
+                Stage::End => {}
+            }
+        }
+    }
+
+    /// The work after one slice of the call of a listener. Returns false if the call is suspended.
+    fn long_call_end(&mut self, task: &mut LongTask, left: &mut u64, mut steps: Steps, end: CallEnd) -> bool {
+        let (handle, threw) = match end {
+            CallEnd::Suspended => {
+                task.stage = Stage::Call(steps);
+                return false;
+            }
+            CallEnd::Fatal(e) => {
+                self.task_error(Some(e));
+                return true;
+            }
+            CallEnd::Returned(h) => (h, false),
+            CallEnd::Threw(h) => (h, true),
+        };
+        let steps = self.long_part(task, left, move |vm| {
+            let v = vm.handle_value(handle);
+            vm.unroot(handle);
+            js::events::steps_done(vm, &mut steps, if threw { Err(v) } else { Ok(v) })?;
+            Ok(steps)
+        });
+        if let Some(steps) = steps {
+            task.stage = Stage::Dispatch(steps);
+        }
+        true
+    }
+}

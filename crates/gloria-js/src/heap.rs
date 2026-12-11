@@ -334,6 +334,8 @@ pub struct GenState {
     /// The last value that was yielded is already a result object (`yield*`).
     /// The kind of the last yield: 0 yield, 1 yield of a result object, 2 await.
     pub yield_kind: u8,
+    /// The promise of the call, if this is the frame of an async function.
+    pub promise: Option<ObjId>,
 }
 
 #[derive(Clone, Copy)]
@@ -1330,6 +1332,9 @@ impl Heap {
             ObjectKind::ForIn(st) => t.work.push(st.object),
             ObjectKind::ArrayIter { target, .. } | ObjectKind::StringIter { target, .. } => t.work.push(*target),
             ObjectKind::Generator(g) => {
+                if let Some(p) = g.promise {
+                    t.work.push(Value::obj(p));
+                }
                 if let Some(f) = &g.frame {
                     t.work.extend_from_slice(&f.regs);
                     t.work.extend_from_slice(&f.args);

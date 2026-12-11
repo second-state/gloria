@@ -8,7 +8,7 @@ use crate::heap::*;
 use crate::interp::{JsResult, Vm};
 use crate::value::*;
 
-type Cap = (Value, Value, Value);
+pub(crate) type Cap = (Value, Value, Value);
 
 pub enum Job {
     Reaction { reaction: PromiseReaction, arg: Value },
@@ -273,18 +273,12 @@ fn run_job(vm: &mut Vm, job: Job) -> JsResult<()> {
                 } else {
                     Ok(arg)
                 }
+            } else if let Some(gen) = awaiting_frame(vm, reaction.handler) {
+                vm.async_resume(gen, if reaction.is_reject { 2 } else { 0 }, arg).map(|_| Value::UNDEFINED)
             } else {
                 vm.call(reaction.handler, Value::UNDEFINED, &[arg])
             };
-            if vm.fatal.is_some() {
-                return Err(Value::EMPTY);
-            }
-            if let Some((_, res, rej)) = reaction.cap {
-                let _ = match r {
-                    Ok(v) => vm.call(res, Value::UNDEFINED, &[v]),
-                    Err(e) => vm.call(rej, Value::UNDEFINED, &[e]),
-                };
-            }
+            finish_reaction(vm, reaction.cap, r)?;
         }
         Job::Thenable { promise, thenable, then } => {
             let (res, rej) = create_resolving_functions(vm, promise.as_obj().unwrap());
@@ -302,16 +296,39 @@ fn run_job(vm: &mut Vm, job: Job) -> JsResult<()> {
     Ok(())
 }
 
+/// The end of a reaction job: the result of the handler settles the derived promise.
+pub(crate) fn finish_reaction(vm: &mut Vm, cap: Option<Cap>, r: JsResult<Value>) -> JsResult<()> {
+    if vm.fatal.is_some() {
+        return Err(Value::EMPTY);
+    }
+    if let Some((_, res, rej)) = cap {
+        let _ = match r {
+            Ok(v) => vm.call(res, Value::UNDEFINED, &[v]),
+            Err(e) => vm.call(rej, Value::UNDEFINED, &[e]),
+        };
+    }
+    Ok(())
+}
+
+/// Run one job that is not a run that can suspend.
+pub(crate) fn run_job_now(vm: &mut Vm, job: Job) -> JsResult<()> {
+    // A job holds values in Rust local variables. Thus a full collection must not run during a job.
+    vm.native_depth += 1;
+    let r = run_job(vm, job);
+    vm.native_depth -= 1;
+    r
+}
+
 /// Run promise jobs until the queue is empty.
 pub fn run_jobs(vm: &mut Vm) -> JsResult<()> {
+    if vm.slice.suspended {
+        return vm.refuse_run();
+    }
     // The script that ran before the jobs is complete. Its WeakRef targets are not kept any more.
     vm.clear_kept_objects();
     vm.maybe_gc();
     while let Some(job) = vm.jobs.pop_front() {
-        // A job holds values in Rust local variables. Thus a full collection must not run during a job.
-        vm.native_depth += 1;
-        let r = run_job(vm, job);
-        vm.native_depth -= 1;
+        let r = run_job_now(vm, job);
         if r.is_err() {
             vm.jobs.clear();
             return r;
@@ -324,57 +341,27 @@ pub fn run_jobs(vm: &mut Vm) -> JsResult<()> {
 
 // ---- Async functions ----
 
-/// Start an async function. `gen` holds its suspended frame. Return the promise of the call.
-pub fn async_start(vm: &mut Vm, gen: ObjId) -> JsResult<Value> {
-    let p = new_promise(vm);
-    async_step(vm, gen, p, 0, Value::UNDEFINED)?;
-    Ok(Value::obj(p))
-}
-
-fn async_step(vm: &mut Vm, gen: ObjId, p: ObjId, mut mode: i32, mut val: Value) -> JsResult<()> {
-    loop {
-        match vm.gen_resume_raw(gen, mode, val) {
-            Err(e) => {
-                if vm.fatal.is_some() {
-                    return Err(e);
-                }
-                settle(vm, p, 2, e);
-                return Ok(());
-            }
-            Ok((v, true, _)) => return resolve_promise(vm, p, v),
-            Ok((v, false, _)) => {
-                let c = promise_ctor_value(vm);
-                match promise_resolve(vm, c, v) {
-                    Err(e) => {
-                        if vm.fatal.is_some() {
-                            return Err(e);
-                        }
-                        mode = 2;
-                        val = e;
-                    }
-                    Ok(awaited) => {
-                        let data = vec![Value::obj(gen), Value::obj(p)];
-                        let on_f = vm.make_native_closure("", 1, async_fulfilled, data.clone());
-                        let on_r = vm.make_native_closure("", 1, async_rejected, data);
-                        perform_then(vm, awaited.as_obj().unwrap(), on_f, on_r, None);
-                        return Ok(());
-                    }
-                }
-            }
+/// Wait for the promise `awaited` of an `await`: a job continues the frame in `gen` when the promise settles.
+/// The handler of the reaction is the generator object itself. No script sees it.
+pub(crate) fn await_then(vm: &mut Vm, awaited: ObjId, gen: ObjId) {
+    let reaction = |is_reject| PromiseReaction { cap: None, is_reject, handler: Value::obj(gen) };
+    let d = pdata(vm, awaited);
+    d.handled = true;
+    match d.state {
+        0 => {
+            d.fulfill.push(reaction(false));
+            d.reject.push(reaction(true));
+        }
+        state => {
+            let arg = d.result;
+            vm.jobs.push_back(Job::Reaction { reaction: reaction(state == 2), arg });
         }
     }
 }
 
-fn async_fulfilled(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    let d = vm.callee_data();
-    async_step(vm, d[0].as_obj().unwrap(), d[1].as_obj().unwrap(), 0, arg(args, 0))?;
-    Ok(Value::UNDEFINED)
-}
-
-fn async_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    let d = vm.callee_data();
-    async_step(vm, d[0].as_obj().unwrap(), d[1].as_obj().unwrap(), 2, arg(args, 0))?;
-    Ok(Value::UNDEFINED)
+/// The generator object of an async function, if the handler of a reaction is one (`await_then`).
+pub(crate) fn awaiting_frame(vm: &Vm, handler: Value) -> Option<ObjId> {
+    handler.as_obj().filter(|o| matches!(vm.heap.obj(*o).kind, ObjectKind::Generator(_)))
 }
 
 // ---- Async generators ----

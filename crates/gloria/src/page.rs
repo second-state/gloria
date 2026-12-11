@@ -70,7 +70,8 @@ pub struct Pump {
     /// True if the display list changed in this call.
     pub needs_paint: bool,
     /// The time of the next timer in milliseconds of the Clock. The host calls `pump` again at this time.
-    /// A page that asked for an animation frame gives the current time.
+    /// A page that asked for an animation frame gives the current time. A page with a task of a worker that is
+    /// suspended gives the current time also (`Page::set_worker_budget`).
     pub next_timer: Option<f64>,
     /// True if a request is not complete.
     pub loading: bool,
@@ -1775,6 +1776,9 @@ pub struct Page {
     pub(crate) c: Lent<Core>,
     pub(crate) engine_setup: Option<EngineSetup>,
     pub(crate) step_budget: u64,
+    /// The steps of one slice and of one whole task of a worker (`crate::worker_task`).
+    pub(crate) worker_slice: u64,
+    pub(crate) worker_task_budget: u64,
     /// The engines of the workers of the page (`crate::worker`).
     pub(crate) workers: Vec<crate::worker::WorkerVm>,
     /// The id of the worker that is the current context (`Page::in_worker`). `None`: a document is.
@@ -1935,6 +1939,8 @@ impl Page {
             c: Lent(Some(Box::new(core))),
             engine_setup,
             step_budget,
+            worker_slice: crate::worker_task::DEFAULT_SLICE,
+            worker_task_budget: crate::worker_task::DEFAULT_TASK,
             workers: Vec::new(),
             worker: None,
             workers_gc_seen: 0,
@@ -2019,7 +2025,7 @@ impl Page {
         held
     }
 
-    fn lend(&mut self) {
+    pub(crate) fn lend(&mut self) {
         // The nodes are in the heap of the page. The heap of a worker has no node.
         if self.worker.is_none() {
             let mut held = self.held_nodes();
@@ -2033,7 +2039,7 @@ impl Page {
         dom::state_mut(&mut self.dom).page = Some(core);
     }
 
-    fn take_back(&mut self) {
+    pub(crate) fn take_back(&mut self) {
         self.c.0 = dom::state_mut(&mut self.dom).page.take();
         dom::sync_page(&mut self.dom, &mut self.c);
     }
@@ -2042,11 +2048,24 @@ impl Page {
     /// the values that it holds. The microtasks run at the end of the task.
     /// Returns the result of the function, or `None` if the task stopped with an error.
     pub(crate) fn task<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static) -> Option<T> {
+        self.run_task(f, true)
+    }
+
+    /// Runs Rust code as a part of a task: the microtasks do not run after it, and the work after a task is not
+    /// done. A task of a worker that runs in slices is made of such parts (`crate::worker_task`).
+    pub(crate) fn task_part<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static) -> Option<T> {
+        self.run_task(f, false)
+    }
+
+    fn run_task<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static, whole: bool) -> Option<T> {
         let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
         let slot = out.clone();
         self.c.task = Some(Box::new(move |vm| {
             let v = f(vm)?;
             *slot.borrow_mut() = Some(v);
+            if !whole {
+                return Ok(Value::UNDEFINED);
+            }
             // The parser can change the nodes of a slot.
             js::shadow::slot_signals(vm)?;
             gloria_js::builtins::promise::run_jobs(vm)?;
@@ -2088,17 +2107,19 @@ impl Page {
         let result = self.dom.engine().call(trampoline, Value::UNDEFINED, &[]);
         self.take_back();
         self.task_error(result.err());
-        self.after_task();
+        if whole {
+            self.after_task();
+        }
         self.busy -= 1;
         let r = out.borrow_mut().take();
         r
     }
 
-    fn task_error(&mut self, error: Option<EngineError>) {
+    pub(crate) fn task_error(&mut self, error: Option<EngineError>) {
         let text = match error {
             None => return,
-            // The engine cannot stop a task and continue it later. The task of a worker that is too long ends
-            // here, and the `Worker` object of the owner gets an `error` event. The worker runs its next task.
+            // The task of a worker that used its budget ends here, and the `Worker` object of the owner gets an
+            // `error` event. The worker runs its next task. The budgets are in `crate::worker_task`.
             Some(EngineError::StepLimit) if self.worker.is_some() => {
                 let message = "A task of the worker used more steps than the budget of a task. The page stopped the task.".to_string();
                 let url = self.c.url.clone();
@@ -2120,7 +2141,7 @@ impl Page {
 
     /// The work after each task: the requests, the focus, the scripts that a script put into the document, and the
     /// things that the script asked the page to do.
-    fn after_task(&mut self) {
+    pub(crate) fn after_task(&mut self) {
         if let Some(worker) = self.worker {
             // The state of the nodes, of the focus, and of the frames belongs to the documents of the page.
             self.dom.document_data_mut().pinned.clear();
@@ -2786,7 +2807,7 @@ impl Page {
             if let Some(frame) = self.frame_of_request(id) {
                 self.in_frame(frame, move |page| page.net_event(id, event));
             } else if let Some(worker) = self.worker_of_request(id) {
-                self.in_worker(worker, move |page| page.net_event(id, event));
+                self.worker_net_event(worker, id, event);
             }
         }
         if std::mem::take(&mut self.modules_came) {
@@ -2845,7 +2866,7 @@ impl Page {
     }
 
     /// Handles one network event of a request of the current frame.
-    fn net_event(&mut self, id: RequestId, event: NetworkEvent) {
+    pub(crate) fn net_event(&mut self, id: RequestId, event: NetworkEvent) {
         {
             // Navigation sees each event first: it keeps the events of a document request, stores cookies, and
             // follows the redirects of sub-resources.
