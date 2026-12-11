@@ -84,6 +84,8 @@ impl TextHost for SharedText {
     }
     fn remove_font(&mut self, font: gloria::host::WebFontId) {
         self.0.borrow_mut().remove_font(font)
+    }    fn outline(&mut self, font: FontId, size: f32, text: &str, letter_spacing: f32, word_spacing: f32) -> Option<Vec<gloria::host::OutlineCommand>> {
+        self.0.borrow_mut().outline(font, size, text, letter_spacing, word_spacing)
     }
 }
 

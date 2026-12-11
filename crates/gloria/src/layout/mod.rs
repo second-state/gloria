@@ -321,7 +321,7 @@ impl<'a> LayoutCx<'a> {
             },
             Replaced::BrokenIcon => tree::BROKEN_ICON,
             Replaced::Check { .. } => (13.0, 13.0),
-            Replaced::Empty(w, h) => (*w, *h),
+            Replaced::Empty(w, h) | Replaced::Canvas(w, h) => (*w, *h),
         }
     }
 
@@ -607,6 +607,7 @@ impl<'a> LayoutCx<'a> {
                     bf.content = match r {
                         Replaced::Image { info: Some(info), density } => BoxContent::Image(info.id, *density),
                         Replaced::Svg { .. } => BoxContent::Svg,
+                        Replaced::Canvas(..) => BoxContent::Canvas,
                         Replaced::BrokenIcon => BoxContent::BrokenIcon,
                         Replaced::Check { radio, checked } => BoxContent::Check { radio: *radio, checked: *checked },
                         _ => BoxContent::None,

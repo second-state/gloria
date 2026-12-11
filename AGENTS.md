@@ -203,6 +203,16 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   starts no request and runs no script. The limits for input that is not trusted are in the design, and
   `stack_probe.rs` has the cases `svg-*`. `mask-image` works for the usual icon only: a background color with an image
   file as the mask. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
+- Canvas: `HTMLCanvasElement` and `CanvasRenderingContext2D` are done (`crates/gloria/src/canvas/`, `js/canvas.rs`,
+  `js/canvas.js`; `docs/browser-design.md`, section 6, "Canvas"). The context draws into an RGBA bitmap with the
+  rasterizer of SVG. The bitmap is an `Image` item of the display list whose id changes with each draw; a draw asks
+  for paint only. A context makes its bitmap at the first draw. The text of a canvas needs `TextHost::outline`
+  (default: `None`, and the text does not show); a wrapper of a `TextHost` must forward it.
+  `js::canvas::picture` is the one function that gives the pixels of an image source, with the origin-clean flag:
+  a new image source must go through it, and it needs an attack test in `tests/canvas_security.rs`.
+  A new function that draws must call `done` (it tells the page that the bitmap changed and writes the warnings).
+  The limits are in the design (`tests/canvas_limits.rs`). `filter`, WebGL, `OffscreenCanvas`, and `ImageBitmap` are
+  not implemented. The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
 - The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
   `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page
   under its URL without the network (`ReplayNetwork`). `scripts/acceptance.py run` loads each page of

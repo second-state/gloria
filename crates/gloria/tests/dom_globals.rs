@@ -31,6 +31,9 @@ const FUNCTIONS: &str = "
     CustomElementRegistry customElements.define customElements.whenDefined
     MutationObserver IntersectionObserver ResizeObserver
     Image Option
+    HTMLCanvasElement CanvasRenderingContext2D CanvasGradient CanvasPattern Path2D ImageData TextMetrics
+    DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
+    document.createElement('canvas').getContext document.createElement('canvas').toDataURL document.createElement('canvas').toBlob
     URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
     Storage History Location
     CSSStyleDeclaration DOMRect DOMRectReadOnly
@@ -98,7 +101,9 @@ const ABSENT: &str = "
     document.body.animate document.body.requestFullscreen document.fonts
     document.body.attachInternals ElementInternals location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
-    CanvasRenderingContext2D OffscreenCanvas WebGLRenderingContext
+    OffscreenCanvas WebGLRenderingContext WebGL2RenderingContext ImageBitmap createImageBitmap ImageBitmapRenderingContext
+    CanvasRenderingContext2D.prototype.drawFocusIfNeeded document.createElement('canvas').transferControlToOffscreen
+    document.createElement('canvas').captureStream
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
@@ -156,7 +161,7 @@ fn the_feature_tests_of_pages_get_true_answers() {
         "return ['ontouchstart' in window, 'onclick' in window, 'onpointerdown' in window, 'attachEvent' in document, 'addEventListener' in document,
                  'transform' in document.documentElement.style, 'noSuchProperty' in document.documentElement.style, 'querySelector' in document,
                  'content' in document.createElement('template'), 'IntersectionObserver' in window, 'fetch' in window, 'Promise' in window,
-                 typeof document.all, document.all === undefined, document.createElement('canvas').getContext('2d'),
+                 typeof document.all, document.all === undefined, document.createElement('canvas').getContext('webgl'),
                  window === window.self, window === window.top, window === window.parent, window === frames, document.defaultView === window,
                  document.compatMode, document.characterSet, CSS.supports('display', 'flex'), CSS.supports('display: nope'), CSS.supports('(display: flex) and (not (display: nope))'),
                  CSS.supports('no-such-property', '1'), CSS.escape('1a.b c'), document.execCommand('copy'), navigator.javaEnabled()];",

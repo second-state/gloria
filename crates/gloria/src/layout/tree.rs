@@ -44,6 +44,8 @@ pub enum Replaced {
     /// An `svg` element. The page draws its content (`crate::svg`). The numbers are the `width` and the `height`
     /// attributes as absolute lengths, and the ratio of the width to the height.
     Svg { width: Option<f32>, height: Option<f32>, ratio: Option<f32> },
+    /// A `canvas` element: the width and the height of its bitmap.
+    Canvas(f32, f32),
     /// The icon of an image that did not load.
     BrokenIcon,
     Check {
@@ -879,6 +881,11 @@ impl Builder<'_> {
                 };
                 if name == "audio" && !dom.has_attr(node, "controls") {
                     return Some(LayoutBox::new(style.clone(), Some(node), BoxKind::Replaced(Replaced::Empty(0.0, 0.0))));
+                }
+                if name == "canvas" {
+                    // The natural size of a canvas is the size of its bitmap.
+                    let (width, height) = crate::canvas::element_size(dom, node);
+                    return replaced(Replaced::Canvas(width as f32, height as f32));
                 }
                 replaced(Replaced::Empty(dim("width", 300.0), dim("height", 150.0)))
             }

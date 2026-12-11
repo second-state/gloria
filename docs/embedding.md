@@ -171,7 +171,11 @@ pub trait TextHost {
     fn font_formats(&self) -> FontFormats { FontFormats::NONE }
     fn add_font(&mut self, _face: &WebFontFace, _bytes: &[u8]) -> Result<WebFontId, FontError> { Err(FontError::NotSupported) }
     fn remove_font(&mut self, _font: WebFontId) {}
+    // The text of a canvas. The default is for a host that gives no outlines.
+    fn outline(&mut self, _font: FontId, _size: f32, _text: &str, _letter_spacing: f32, _word_spacing: f32) -> Option<Vec<OutlineCommand>> { None }
 }
+
+pub enum OutlineCommand { MoveTo(f32, f32), LineTo(f32, f32), QuadTo(f32, f32, f32, f32), CurveTo(f32, f32, f32, f32, f32, f32), Close }
 ```
 
 The contract:
@@ -261,12 +265,30 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
   the layout. A host that draws its own scroll bars calls `Page::set_scrollbars(false)` and draws the bar of the
   viewport from `scroll_offset`, `content_size`, and `viewport`.
 
+**The text of a canvas.** `outline` is optional. A script draws text on a `canvas` with `fillText` and
+`strokeText`, and the page draws it into the bitmap of the canvas itself, so it needs the shapes of the glyphs:
+
+- `outline` gives the outline of a text on one line as a list of `OutlineCommand`. The coordinates are CSS pixels,
+  the origin is the left end of the baseline, and y grows down. Each contour starts with `MoveTo` and ends with `Close`.
+- The fill rule is `nonzero`. `letter_spacing` is the space after each character, and `word_spacing` is the more
+  space after each space character.
+- The advance of the outline must agree with `measure`, as for the text of the display list.
+- A glyph without an outline (a color glyph) gives no command.
+- A host that returns `None` (the default) shows a canvas without its text, and the console log gets one warning.
+  `measureText` still works.
+- A host that wraps a `TextHost` in another type must forward `outline`. The default of the trait compiles without
+  the forward, and the text of each canvas is then absent. `gloria_ref::CosmicText::outline` is the example.
+
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
 premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, and the first frame of a GIF; the Exif
 orientation of a JPEG is already applied to the pixels. Gloria draws SVG itself: an SVG picture is an `Image` item
 whose image has the size of its `rect` in device pixels. When the size of the box changes, the item names another
 image, and Gloria frees the old one; the id of a freed image can name a new image later. A host that keeps its own
-form of an image by its id must thus not keep it for an id that the display list does not name. For an `img` with `srcset`, Gloria selects the source with the
+form of an image by its id must thus not keep it for an id that the display list does not name. A `canvas` is an
+`Image` item too: the image has the size of the bitmap, and each draw of a script gives the item another id, so a
+host that keeps textures by id needs no other signal. `Page::canvas_memory` gives the bytes that the canvases of
+the page hold; the page stops at 256 MiB (the canvas then loses its context). A host on a small device sets a
+smaller number with `Page::set_canvas_limit`. For an `img` with `srcset`, Gloria selects the source with the
 device pixel ratio of the `Viewport`, so the `source` of an `Image` item can have more pixels than its `rect` has
 CSS pixels. An `ImageId` is valid for one document: after
 `PageEvent::NavigationCommitted` the host drops its own forms of the images.
@@ -932,6 +954,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `TextHost` (`font`, `metrics`, `measure`) | Expected to stay. |
 | `TextHost::shape`, `Glyph` | Expected to change: not used now. A glyph run item can replace it. |
 | `TextHost::font_formats`, `add_font`, `remove_font`, `FontQuery::web_fonts` | New. `WebFontFace` can get fields when `@font-face` gets descriptors. |
+| `TextHost::outline`, `OutlineCommand` | New. It can get the web fonts of the page. |
 | `Network`, `Request`, `NetworkEvent` | Expected to stay. `ResourceKind` can get variants. A body that streams can come. |
 | Redirects and cookies in the page | Expected to stay. |
 | `Clock` | Expected to stay. |

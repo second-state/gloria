@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas</title>
+<style>
+  html, body { margin: 0; background: white; font: 12px/16px sans-serif; color: #222; }
+  .row { display: flex; align-items: flex-start; height: 56px; margin: 4px 8px; }
+  .row > * { flex: none; margin-right: 8px; }
+  .cell { width: 48px; height: 48px; position: relative; }
+  canvas { display: block; }
+  .fill { position: absolute; background: #c82828; }
+  h2 { font-size: 12px; margin: 8px 8px 0; }
+  #chart { margin: 4px 8px; border: 1px solid #ccc; }
+  #scaled { width: 96px; height: 48px; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+
+<!-- Row 1: each canvas is next to the same shape from CSS. -->
+<div class="row">
+  <canvas id="rect" width="48" height="48"></canvas>
+  <div class="cell"><div class="fill" style="left:8px;top:8px;width:32px;height:32px"></div></div>
+  <canvas id="circle" width="48" height="48"></canvas>
+  <div class="cell"><div class="fill" style="left:4px;top:4px;width:40px;height:40px;border-radius:50%"></div></div>
+  <canvas id="round" width="48" height="48"></canvas>
+  <div class="cell"><div class="fill" style="left:4px;top:8px;width:40px;height:32px;border-radius:8px"></div></div>
+  <canvas id="stroke" width="48" height="48"></canvas>
+  <div class="cell"><div style="position:absolute;left:6px;top:6px;width:24px;height:24px;border:4px solid #1e64c8"></div></div>
+</div>
+<div class="row">
+  <canvas id="grad" width="48" height="48"></canvas>
+  <div class="cell" style="background:linear-gradient(to right, #c82828, #1e64c8)"></div>
+  <canvas id="alpha" width="48" height="48"></canvas>
+  <div class="cell"><div class="fill" style="left:8px;top:8px;width:32px;height:32px;opacity:0.5"></div></div>
+  <canvas id="transform" width="48" height="48"></canvas>
+  <div class="cell"><div class="fill" style="left:24px;top:12px;width:16px;height:24px"></div></div>
+  <canvas id="clip" width="48" height="48"></canvas>
+  <div class="cell"><div class="fill" style="left:12px;top:12px;width:24px;height:24px;border-radius:50%"></div></div>
+</div>
+
+<h2>Paths, text, patterns, shadows, and operators</h2>
+<canvas id="chart" width="460" height="260"></canvas>
+
+<h2>An image, and a bitmap that the style makes larger</h2>
+<div class="row">
+  <canvas id="photo" width="96" height="48"></canvas>
+  <canvas id="scaled" width="8" height="4"></canvas>
+  <canvas id="pixels" width="48" height="48"></canvas>
+</div>
+
+<script>
+const RED = '#c82828', BLUE = '#1e64c8', GREEN = '#1e9632';
+const ctx = (id) => document.getElementById(id).getContext('2d');
+
+let x = ctx('rect');
+x.fillStyle = RED;
+x.fillRect(8, 8, 32, 32);
+
+x = ctx('circle');
+x.fillStyle = RED;
+x.arc(24, 24, 20, 0, 2 * Math.PI);
+x.fill();
+
+x = ctx('round');
+x.fillStyle = RED;
+x.roundRect(4, 8, 40, 32, 8);
+x.fill();
+
+x = ctx('stroke');
+x.strokeStyle = BLUE;
+x.lineWidth = 4;
+x.strokeRect(8, 8, 28, 28);
+
+x = ctx('grad');
+const g = x.createLinearGradient(0, 0, 48, 0);
+g.addColorStop(0, RED);
+g.addColorStop(1, BLUE);
+x.fillStyle = g;
+x.fillRect(0, 0, 48, 48);
+
+x = ctx('alpha');
+x.globalAlpha = 0.5;
+x.fillStyle = RED;
+x.fillRect(8, 8, 32, 32);
+
+// A rotation by a quarter turn around the middle, and a scale.
+x = ctx('transform');
+x.translate(24, 24);
+x.rotate(Math.PI / 2);
+x.scale(2, 2);
+x.fillStyle = RED;
+x.fillRect(-6, -8, 12, 8);
+
+x = ctx('clip');
+x.arc(24, 24, 12, 0, 2 * Math.PI);
+x.clip();
+x.fillStyle = RED;
+x.fillRect(0, 0, 48, 48);
+
+// The large canvas.
+x = ctx('chart');
+// The axes and a grid with dashes.
+x.strokeStyle = '#bbb';
+x.setLineDash([3, 3]);
+x.beginPath();
+for (let i = 1; i <= 4; i++) { x.moveTo(30.5, 20.5 + i * 20); x.lineTo(220.5, 20.5 + i * 20); }
+x.stroke();
+x.setLineDash([]);
+x.strokeStyle = '#222';
+x.beginPath();
+x.moveTo(30.5, 10); x.lineTo(30.5, 120.5); x.lineTo(225, 120.5);
+x.stroke();
+// The bars, with a gradient from top to bottom.
+const bar = x.createLinearGradient(0, 30, 0, 120);
+bar.addColorStop(0, BLUE);
+bar.addColorStop(1, '#9cc3f5');
+x.fillStyle = bar;
+[60, 85, 40, 70, 95].forEach((v, i) => x.fillRect(40 + i * 36, 120 - v, 22, v));
+// A line with round joins above the bars.
+x.strokeStyle = RED;
+x.lineWidth = 3;
+x.lineJoin = 'round';
+x.lineCap = 'round';
+x.beginPath();
+[50, 78, 45, 60, 100].forEach((v, i) => x.lineTo(51 + i * 36, 120 - v));
+x.stroke();
+x.lineWidth = 1;
+// Text: the labels, a title, and text with an outline.
+x.fillStyle = '#222';
+x.font = '10px sans-serif';
+x.textAlign = 'center';
+['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].forEach((t, i) => x.fillText(t, 51 + i * 36, 133));
+x.textAlign = 'left';
+x.font = 'bold 14px sans-serif';
+x.fillText('Logins of the week', 240, 24);
+x.font = 'italic 24px serif';
+x.strokeStyle = GREEN;
+x.strokeText('Outline', 240, 56);
+x.font = '12px sans-serif';
+x.fillStyle = '#666';
+const label = 'width ' + Math.round(x.measureText('Logins of the week').width) + ' px';
+x.fillText(label, 240, 76);
+// A pie with three parts.
+let from = -Math.PI / 2;
+[[0.5, RED], [0.3, BLUE], [0.2, GREEN]].forEach(([part, color]) => {
+  x.beginPath();
+  x.moveTo(400, 80);
+  x.arc(400, 80, 36, from, from + part * 2 * Math.PI);
+  x.closePath();
+  x.fillStyle = color;
+  x.fill();
+  from += part * 2 * Math.PI;
+});
+// A ring with a radial gradient.
+const ring = x.createRadialGradient(300, 110, 4, 300, 110, 22);
+ring.addColorStop(0, '#fff');
+ring.addColorStop(1, '#f0a020');
+x.fillStyle = ring;
+x.beginPath();
+x.arc(300, 110, 22, 0, 2 * Math.PI);
+x.fill();
+// Second row. A pattern from a small canvas.
+const tile = document.createElement('canvas');
+tile.width = tile.height = 8;
+const t = tile.getContext('2d');
+t.fillStyle = '#ddd'; t.fillRect(0, 0, 8, 8);
+t.fillStyle = '#888'; t.fillRect(0, 0, 4, 4); t.fillRect(4, 4, 4, 4);
+x.fillStyle = x.createPattern(tile, 'repeat');
+x.fillRect(20, 150, 80, 60);
+// A shadow.
+x.save();
+x.shadowColor = 'rgba(0, 0, 0, 0.5)';
+x.shadowBlur = 8;
+x.shadowOffsetX = 4;
+x.shadowOffsetY = 4;
+x.fillStyle = '#fff';
+x.fillRect(125, 158, 60, 40);
+x.restore();
+// Curves, and the even-odd rule.
+x.beginPath();
+x.moveTo(210, 200);
+x.bezierCurveTo(220, 140, 260, 240, 280, 160);
+x.quadraticCurveTo(290, 200, 300, 160);
+x.strokeStyle = BLUE;
+x.lineWidth = 2;
+x.stroke();
+const star = new Path2D('M340 150 L360 210 L310 172 L370 172 L320 210 Z');
+x.fillStyle = GREEN;
+x.fill(star, 'evenodd');
+// Two circles with the operator `multiply`, on their own layer.
+const layer = document.createElement('canvas');
+layer.width = 80; layer.height = 60;
+const l = layer.getContext('2d');
+l.fillStyle = '#f0d020';
+l.arc(28, 30, 22, 0, 7); l.fill();
+l.globalCompositeOperation = 'multiply';
+l.fillStyle = '#20b0f0';
+l.beginPath(); l.arc(52, 30, 22, 0, 7); l.fill();
+x.drawImage(layer, 375, 150);
+x.fillStyle = '#222';
+x.font = '10px sans-serif';
+['pattern', 'shadow', 'curves', 'evenodd', 'multiply'].forEach((s, i) => x.fillText(s, [20, 125, 215, 318, 390][i], 235));
+
+// An image of a file, drawn in a part of the canvas.
+const img = new Image();
+img.onload = () => {
+  const p = ctx('photo');
+  p.drawImage(img, 0, 0, 96, 48);
+  p.fillStyle = 'rgba(255, 255, 255, 0.8)';
+  p.fillRect(0, 34, 96, 14);
+  p.fillStyle = '#222';
+  p.font = '10px sans-serif';
+  p.fillText('scene.png', 4, 44);
+};
+img.src = 'scene.png';
+
+// Eight by four pixels, shown at 96 by 48.
+x = ctx('scaled');
+for (let i = 0; i < 32; i++) {
+  x.fillStyle = (i + (i >> 3)) % 2 ? RED : BLUE;
+  x.fillRect(i % 8, i >> 3, 1, 1);
+}
+
+// Pixels that the script writes.
+x = ctx('pixels');
+const data = x.createImageData(48, 48);
+for (let i = 0; i < 48 * 48; i++) {
+  const px = i % 48, py = (i / 48) | 0;
+  data.data.set([px * 5, py * 5, 128, 255], i * 4);
+}
+x.putImageData(data, 0, 0);
+</script>
+</body>
+</html>

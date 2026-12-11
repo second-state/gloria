@@ -789,7 +789,9 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
   A box that is not replaced, with a ratio and an `auto` height, gets its height from its width; the content can make it
   taller if `overflow` is `visible`. A float, an inline-block, or an absolutely positioned box with a ratio, a definite
   height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
-- `<canvas>`, `<video>`, and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
+- `<canvas>` is a replaced box with the size of its bitmap: its `width` and `height` attributes, or 300 by 150 pixels
+  (see "Canvas" below). The attributes are not presentational hints: they give the natural size and the ratio.
+- `<video>` and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
 - `<svg>` is a replaced box that shows a drawing (see "SVG" below).
 
 ### Images
@@ -1013,6 +1015,124 @@ a mask, and `CSS.supports` is false for them and for a list of two or more layer
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
 
+### Canvas
+
+`HTMLCanvasElement` and `CanvasRenderingContext2D` are implemented. The engine draws into an RGBA bitmap with the
+rasterizer of SVG (`svg/raster.rs`, `svg/stroke.rs`, `svg/path.rs`): the `gloria` crate has one rasterizer.
+
+| File | Content |
+|---|---|
+| `canvas/mod.rs` | The context (`Context`): the bitmap, the drawing state and its stack, the current path, the limits, and the origin-clean flag. The gradient, the pattern, and the `Path2D` object. |
+| `canvas/paint.rs` | The sources of color (a color, a gradient, an image), the 26 composite and blend operators, the shadow, and the mask of a clipping region. |
+| `canvas/path.rs` | The transform (`Mat`, 64-bit floats), the path with its limit, and the point-in-path test. |
+| `js/canvas.rs` | The native functions. `picture` is the one function that gives the pixels of an image source with its flag. |
+| `canvas/png.rs` | The PNG writer with DEFLATE compression. |
+| `js/canvas.js` | `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMPoint`, and the members that are simpler in JavaScript. |
+
+**The objects in the heap.** The context is a host object. The canvas element holds it in a slot of its node
+(`SLOT_CANVAS`), and the context holds the element, so the two live together: `getContext('2d')` gives the same
+object each time. A gradient, a pattern, and a `Path2D` are host objects too. `getContext` gives `null` for each
+other context type.
+
+**The bitmap.** 8 bits for each channel, RGBA, not premultiplied: the bytes of `getImageData` are the bytes of the
+bitmap, and `putImageData` followed by `getImageData` gives the same bytes. The bitmap is an `Rc<Vec<u8>>`: a
+pattern or a draw of the canvas on itself takes a reference, and the next change makes a copy. A context makes its
+bitmap at the first call that changes a pixel. A canvas that a library makes only to test for the feature, or a
+canvas that a script never draws on, costs no pixel memory. A read (`getImageData`, `toDataURL`) of a context
+without a bitmap gives transparent black and makes no bitmap. A context with `alpha: false` is the exception: it
+shows opaque black before the first draw, so it makes its bitmap at once. A change of the `width` or the `height`
+attribute (also to the same value) frees the bitmap and gives the context its default state.
+
+**The transform and the paths.** The current path is in the coordinates of the bitmap: each point goes through the
+transform at the call that adds it. A `Path2D` is in user coordinates. A curve becomes lines with a tolerance of
+0.02 pixels at the scale of the transform.
+
+**Text.** `fillText` and `strokeText` need the shapes of the glyphs, and the display list has no item that a canvas
+can use. Thus `TextHost` has the function `outline` (section 8, "Text"). The engine fills or strokes the outline
+with the rasterizer, so a gradient, a pattern, a shadow, a clip, and each operator work for text as for a path.
+`font` takes the `font` shorthand of CSS through the parser of the cascade; a relative size or weight uses the
+computed style of the element (10 pixels for an element that is not in the document). `measureText` uses
+`TextHost::measure` and `metrics`. A host without `outline` gets one warning in the console log, the text draws
+nothing, and `measureText` still works.
+
+**The image sources.** `drawImage` and `createPattern` take an `img` element (a decoded image file or an SVG file),
+a `canvas` element, and nothing else. An SVG file is drawn at the size of the draw, so it stays sharp. An `img`
+that is not complete draws nothing; an `img` that failed throws `InvalidStateError`. Other objects throw `TypeError`.
+
+**Paint.** A canvas with a bitmap is a replaced box with the content `BoxContent::Canvas`. The display list gets an
+`Image` item, as for an SVG drawing: `svg::inline::Store::request_canvas` gives an image id for the node and the
+version of its bitmap, and the page copies the pixels into that image after the build of the list. A draw makes a
+new version, thus a new id: a host that keeps textures by id sees the change, and the store frees the old image
+when the list does not name it. The display list has no new item, and the host interface for paint did not change.
+`object-fit` and `object-position` apply. A draw sets only `canvas_epoch` of the page; `Page::update` then builds the
+display list again. Style and layout do not run. A call that changes no pixel asks for no paint.
+
+**The origin-clean flag.** The page does no CORS check (section 9), so a script must not read the pixels of an image
+of another origin. The rule:
+
+1. A load of an image is foreign if its URL, or a URL of a redirect on its way, or the URL of its response has an
+   origin that is not the origin of the document (`Load.foreign`, `Core::other_origin`). A `data:` URL is not foreign.
+   The `crossorigin` attribute changes nothing. A document with an opaque origin (a sandboxed frame) has only foreign
+   images, apart from `data:` URLs.
+2. `drawImage` with a foreign image clears the flag of the canvas. A draw with a pattern of a foreign image does it
+   too. A canvas without the flag is a foreign source for another canvas, and a pattern keeps the flag that its
+   source had at `createPattern`.
+3. `getImageData`, `toDataURL`, and `toBlob` of a canvas without the flag throw `SecurityError`.
+4. The flag does not come back. A clear, `reset()`, and a new size keep it: the standard permits to set the flag
+   again at a new size, and the engine does not, because that is the smaller rule.
+5. An element of a frame of another origin is not reachable (section 9, "Frames"), so it cannot be a source.
+   `frames::with_document_of` gives the image of an element of a same-origin frame with the flag of its own document.
+
+The attack tests are `crates/gloria/tests/canvas_security.rs`.
+
+**The limits for input that is not trusted.** A page gives the sizes, the paths, and the counts. Each limit has one
+warning in the console log for each context (`Warn`).
+
+| Limit | Value | Over the limit |
+|---|---|---|
+| The pixels of one bitmap | 16 777 216 (4096 by 4096), and 16 384 for a side | The canvas has no bitmap: each draw does nothing, a read gives transparent black, `toDataURL()` gives `data:,`, and `toBlob` gives `null`. The box keeps the size of the attributes. |
+| The bytes of the canvases of one page (bitmaps, masks of clipping regions, images of patterns) | 256 MiB, or the smaller number of `Page::set_canvas_limit` | The context that asks loses its context: `isContextLost()` is true and each draw does nothing, until a new size. No event `contextlost` goes out. `Page::canvas_memory` gives the bytes in use. |
+| The pixels of an `ImageData` | 16 777 216 | `RangeError` |
+| The segments of a path | 200 000 | The path drops the segments over the limit. |
+| The points of one shape after the curves became lines, the stroke, and the dashes | 2 000 000 | The shape is not drawn. |
+| The work of the rasterizer for one shape | 400 000 000 steps | The page draws a part of the shape. |
+| The items of a dash list | 1024 | `setLineDash` does nothing. |
+| The saved states | 1024 | `save()` does nothing. |
+| The color stops of a gradient | 1024 | `addColorStop` does nothing. |
+| The bytes of a text | 65 536 | The text is not drawn or measured. |
+| The buffer of a shadow | 32 Mi cells, and a blur margin of 1024 pixels | The shadow is not drawn. |
+
+No function of the canvas recurses, so `stack_probe.rs` has no case for it. The tests are
+`crates/gloria/tests/canvas_limits.rs`.
+
+**The cost that stays.** The image of the display list is a second copy of the bitmap of a canvas that shows
+(`Page::image`); the limit of 256 MiB does not count it. Each draw of a canvas that shows copies the bitmap one time
+at the next paint.
+
+**The PNG file.** `canvas/png.rs` writes the file of `toDataURL` and `toBlob`. The encoder of `zune-png` stores the
+pixels without compression: a canvas of 300 by 150 pixels then gives a string of 240 000 characters, and the
+scripts of six saved pages that read each character of that string used more steps than the budget of a task.
+The writer compresses with DEFLATE (matches of LZ77, the fixed Huffman codes, and the filter `Up` for each row).
+
+**Not implemented.**
+
+- `filter`: the value stays `none`; another value is ignored with one warning.
+- `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`, `drawFocusIfNeeded`: not defined.
+  `letterSpacing` and `wordSpacing` are implemented. `direction` changes only the meaning of `start` and `end`.
+- The text of a canvas uses the fonts of the host. A web font of the page (`@font-face`) is not used.
+- `imageSmoothingQuality` keeps its value, and each quality is bilinear.
+- `toDataURL` and `toBlob` write PNG for each type: the standard asks for PNG when a type is not supported.
+- `OffscreenCanvas`, `ImageBitmap`, `createImageBitmap`, the `bitmaprenderer` context, WebGL, `captureStream`, and
+  `transferControlToOffscreen` are not defined. `getContext` gives `null` for them.
+- A `video`, an `image` element of SVG, and an `ImageData` are not image sources (`TypeError`).
+- The color space is sRGB with 8 bits. `colorSpace` of the settings is `srgb`; `display-p3` is not supported.
+- The string argument of `DOMMatrix` reads `matrix`, `matrix3d`, `translate`, `scale`, `rotate`, and `skew` with
+  lengths in pixels. Another function throws `SyntaxError`.
+- The events `contextlost` and `contextrestored` do not go out.
+
+The tests are the unit tests of `crates/gloria/src/canvas/`, `crates/gloria/tests/canvas_*.rs`, and the page
+`crates/gloria-ref/pages/canvas.html` with its test in `crates/gloria-ref/tests/pages.rs`.
+
 ### Brotli and WOFF2
 
 The engine has its own Brotli decompressor and its own WOFF2 decoder, because no crate that the project permits
@@ -1234,8 +1354,16 @@ pub trait TextHost {
     fn add_font(&mut self, face: &WebFontFace, bytes: &[u8]) -> Result<WebFontId, FontError>;
     /// Removes a font: its document or its rule went away. The default does nothing.
     fn remove_font(&mut self, font: WebFontId) {}
+    /// The outline of a text on one line, for the text of a canvas. The default is `None`.
+    fn outline(&mut self, font: FontId, size: f32, text: &str, letter_spacing: f32, word_spacing: f32) -> Option<Vec<OutlineCommand>> { None }
 }
+
+pub enum OutlineCommand { MoveTo(f32, f32), LineTo(f32, f32), QuadTo(f32, f32, f32, f32), CurveTo(f32, f32, f32, f32, f32, f32), Close }
 ```
+
+`outline` is the one function that the canvas added. The coordinates are CSS pixels, the origin is the left end
+of the baseline, and y grows down. The page fills the outline with the rule `nonzero`. A wrapper around a
+`TextHost` must forward `outline`: the default of the trait hides a missing forward.
 
 The three functions for web fonts have defaults, so a host without them compiles and shows the fonts that it has.
 Section 6, "Web fonts", has the rules.
@@ -1822,6 +1950,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
+- Canvas, not supported: the list of section 6, "Canvas" (`filter`, WebGL, and `OffscreenCanvas`, for example).
 - Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF
   and an animated PNG show one frame); WebP, AVIF, and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
@@ -1983,12 +2112,14 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
-| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `CanvasRenderingContext2D`, `OffscreenCanvas`, `requestFullscreen` |
+| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
+| Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly` | `OffscreenCanvas`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `canvas.transferControlToOffscreen`, `drawFocusIfNeeded` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` (false: no command is supported) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
 Notes on the table:
 
-- `canvas.getContext()` gives `null`, which is the answer of the standard for a context that is not supported.
+- `canvas.getContext('2d')` gives the 2D context (section 6, "Canvas"). For each other type it gives `null`, which is
+  the answer of the standard for a context that is not supported.
 - `document.all` is not defined. The engine has the object with the `[[IsHTMLDDA]]` slot for Test262, but a page
   uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
 - `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.

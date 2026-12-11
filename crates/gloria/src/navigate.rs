@@ -805,7 +805,7 @@ impl Page {
         let body = if has_body { request.body.clone() } else { Vec::new() };
         let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0 });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false });
         self.nav.pending = Some(pending);
         self.c.hosts.network.start(id, network_request);
     }
@@ -886,12 +886,18 @@ impl Page {
             let Some(load) = self.c.loads.get(&id) else { return Some(event) };
             let from = if url.is_empty() { load.fetch_url.clone() } else { url.clone() };
             let (redirects, kind) = (load.redirects, load.what.kind());
+            // A host can follow a redirect itself: the URL of the response tells the origin of the bytes.
+            let foreign = self.c.other_origin(&from);
+            if let Some(load) = self.c.loads.get_mut(&id) {
+                load.foreign |= foreign;
+            }
             self.store_cookies(&from, headers, false);
             if let Some(Ok(to)) = Self::redirect_target(*status, headers, &from) {
                 if redirects < self.c.settings.max_redirects {
                     self.c.hosts.network.cancel(id);
                     let mut load = self.c.loads.remove(&id)?;
                     load.redirects += 1;
+                    load.foreign |= self.c.other_origin(&to);
                     load.fetch_url = to.clone();
                     load.data.clear();
                     let request = self.subresource_request(&to, kind);

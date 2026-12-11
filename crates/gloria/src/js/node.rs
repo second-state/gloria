@@ -19,6 +19,8 @@ pub(crate) const SLOT_DATASET: usize = 4;
 pub(crate) const SLOT_ATTRIBUTES: usize = 5;
 /// The script of a `script` element started. It does not run a second time.
 pub(crate) const SLOT_STARTED: usize = 6;
+/// The context object of a `canvas` element (`crate::canvas::Context`). The prelude does not use this slot.
+pub(crate) const SLOT_CANVAS: usize = 12;
 
 pub(crate) fn slot(vm: &Vm, target: Value, index: usize) -> Value {
     dom::js_data(vm, target).and_then(|d| d.slots.get(index).copied()).unwrap_or(Value::UNDEFINED)

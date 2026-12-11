@@ -19,6 +19,8 @@ pub struct PaintInput<'a> {
     /// The drawing of an SVG document for a box of this width and height in CSS pixels: the image and its size
     /// in pixels. The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
     pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> crate::svg::inline::Drawing,
+    /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
+    pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
@@ -876,6 +878,11 @@ impl<'a> Builder<'a> {
                 if let Some(Some((image, w, h))) = drawing {
                     let source = Rect::new(0.0, 0.0, w as f32, h as f32);
                     self.items.push(DisplayItem::Image { rect: content_box, image, source, radii: Radii::ZERO, sampling: style.image_rendering.sampling() });
+                }
+            }
+            BoxContent::Canvas => {
+                if let Some((image, w, h)) = b.node.filter(|_| !content_box.is_empty()).and_then(|n| (self.input.canvas)(n)) {
+                    self.replaced_image(image, (w as f32, h as f32), 1.0, style, content_box, radii.shrink(&b.border).shrink(&b.padding));
                 }
             }
             BoxContent::BrokenIcon => self.broken_icon(content_box),

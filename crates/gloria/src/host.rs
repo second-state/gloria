@@ -95,6 +95,21 @@ pub struct Glyph {
     pub face: u32,
 }
 
+/// One command of the outline of a text (`TextHost::outline`). The coordinates are CSS pixels. The origin is the
+/// left end of the baseline, and y grows down. A point is absolute.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutlineCommand {
+    /// Starts a contour at a point.
+    MoveTo(f32, f32),
+    LineTo(f32, f32),
+    /// A quadratic curve: the control point and the end point.
+    QuadTo(f32, f32, f32, f32),
+    /// A cubic curve: the two control points and the end point.
+    CurveTo(f32, f32, f32, f32, f32, f32),
+    /// Ends the contour with a line to its first point.
+    Close,
+}
+
 /// The Text interface: font selection, text measurement, glyphs.
 pub trait TextHost {
     /// Selects a font. The same query must return the same id.
@@ -122,6 +137,15 @@ pub trait TextHost {
     }
     /// Removes a font: its document went away, or its rule did. No later query has the id.
     fn remove_font(&mut self, _font: WebFontId) {}
+    /// The outlines of the glyphs of a text on one line, as the host draws the text at this size. The 2D
+    /// context of a canvas fills or strokes them (`fillText`, `strokeText`): the engine draws a canvas itself,
+    /// so it needs the shapes of the glyphs. The fill rule is `nonzero`. `letter_spacing` is the space after
+    /// each character and `word_spacing` is the more space after each space character, as for
+    /// `DisplayItem::Text`. A glyph without an outline (a color glyph, for example) gives no command.
+    /// The default returns `None`: the host gives no outlines, and the text of a canvas does not show.
+    fn outline(&mut self, _font: FontId, _size: f32, _text: &str, _letter_spacing: f32, _word_spacing: f32) -> Option<Vec<OutlineCommand>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -302,6 +326,8 @@ impl Clock for StdClock {
 /// A Text implementation for tests. Each character has a fixed width, so the results do not depend on fonts.
 ///
 /// A character is 0.5 em wide. A wide character (CJK) is 1 em wide. The ascent is 0.8 em and the descent is 0.2 em.
+/// The outline of a character is the rectangle from the baseline to the ascent with the width of the character.
+/// A space has no outline.
 ///
 /// `FixedText::with_web_fonts` makes a host that adds the fonts of a page. A font is valid if its bytes start with
 /// the tag of a TrueType or OpenType file, or with `wOFF`. A character that a font of the query draws is 1 em
@@ -411,6 +437,20 @@ impl TextHost for FixedText {
     }
     fn remove_font(&mut self, font: WebFontId) {
         self.fonts.borrow_mut().faces.retain(|f| f.id != font);
+    }
+    fn outline(&mut self, font: FontId, size: f32, text: &str, letter_spacing: f32, word_spacing: f32) -> Option<Vec<OutlineCommand>> {
+        let mut out = Vec::new();
+        let mut x = 0.0;
+        let mut buffer = [0u8; 4];
+        for c in text.chars() {
+            let width = self.measure(font, size, c.encode_utf8(&mut buffer));
+            if width > 0.0 && !c.is_whitespace() {
+                let top = -size * 0.8;
+                out.extend([OutlineCommand::MoveTo(x, top), OutlineCommand::LineTo(x + width, top), OutlineCommand::LineTo(x + width, 0.0), OutlineCommand::LineTo(x, 0.0), OutlineCommand::Close]);
+            }
+            x += width + letter_spacing + if matches!(c, ' ' | '\u{a0}') { word_spacing } else { 0.0 };
+        }
+        Some(out)
     }
 }
 
