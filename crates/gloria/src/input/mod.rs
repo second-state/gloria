@@ -99,6 +99,8 @@ pub(crate) struct InputState {
     /// The `inputType` of the next `input` event, if it is not `insertText`.
     pub input_type: Option<&'static str>,
     pub composition: Option<Composition>,
+    /// The host sent `KeyDown` and did not send `KeyUp` yet: text that comes now has the events of its key.
+    pub key_down: bool,
     /// The time at which the caret started a period in which it shows.
     pub blink_start: f64,
     pub caret_on: bool,
@@ -133,6 +135,7 @@ impl InputState {
     pub fn new() -> InputState {
         InputState {
             composition: None,
+            key_down: false,
             blink_start: 0.0,
             caret_on: false,
             scrolls: HashMap::new(),

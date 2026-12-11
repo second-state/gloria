@@ -585,6 +585,8 @@ pub struct Modifiers { pub shift: bool, pub ctrl: bool, pub alt: bool, pub meta:
 - **Text is not a key.** A key that makes a character sends `InputEvent::Text` with the character. `KeyDown` with
   `Key::Character` is only for shortcuts (Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V) and for the `keydown` listeners of a script.
   A hardware keyboard sends `KeyDown`, then `Text`, then `KeyUp`. An on-screen keyboard can send only `Text`.
+  For text that comes while no key is down, the page dispatches `keydown` and `keyup` with the key `Unidentified`
+  (`keyCode` 229), as other browsers do for an on-screen keyboard. A listener cannot cancel this text with `keydown`.
 - The keys with a default action: Tab and Shift+Tab (the focus), Enter (a new line in a `textarea`, the
   submission of a form in a one-line field, the activation of a button or a link), Space (a button, a check box),
   Backspace and Delete, the arrow keys, Home, End, PageUp, PageDown, Escape (closes the list of a `select`).

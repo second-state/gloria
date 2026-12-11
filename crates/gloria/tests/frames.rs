@@ -208,7 +208,8 @@ fn the_pointer_and_the_keyboard_go_into_a_frame() {
     let state = h.page.text_input_state().expect("a text control has the focus");
     assert_eq!((state.rect.x, state.rect.y, state.value.as_str()), (20.0, 20.0, "abc"));
     h.key("x");
-    assert_eq!(eval_frame(&mut h, 0, "return keys"), r#"["x"]"#);
+    // The text came without a key, so it has the key of an on-screen keyboard.
+    assert_eq!(eval_frame(&mut h, 0, "return keys"), r#"["Unidentified","x"]"#);
     // The wheel scrolls the frame. At the end of the frame it scrolls the page.
     h.page.handle_event(InputEvent::Wheel { x: 100.0, y: 60.0, dx: 0.0, dy: 40.0 });
     h.settle();

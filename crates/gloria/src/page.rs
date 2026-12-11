@@ -3279,6 +3279,7 @@ impl Page {
                 }
             }
             InputEvent::KeyDown { key, modifiers } => {
+                self.input.key_down = true;
                 let go = match self.key_target() {
                     Some(t) => self.dispatch_event(t, DomEvent::keyboard("keydown", &key, modifiers)),
                     None => true,
@@ -3290,11 +3291,20 @@ impl Page {
                 }
             }
             InputEvent::KeyUp { key, modifiers } => {
+                self.input.key_down = false;
                 if let Some(t) = self.key_target() {
                     self.dispatch_event(t, DomEvent::keyboard("keyup", &key, modifiers));
                 }
             }
             InputEvent::Text(text) => {
+                // Text without a key (an on-screen keyboard, an input method) has the key events that other
+                // browsers dispatch for it: the key is `Unidentified`, and `keyCode` is 229. A listener
+                // cannot cancel this text. Many pages hide a label on top of a field in a `keydown` listener.
+                let unidentified = Key::Other("Unidentified".to_string());
+                let keys = !self.input.key_down;
+                if let (true, Some(t)) = (keys, self.key_target()) {
+                    self.dispatch_event(t, DomEvent::keyboard("keydown", &unidentified, Modifiers::default()));
+                }
                 let go = match self.editable_focus() {
                     Some(t) => self.dispatch_event(t, DomEvent::input("beforeinput", Some(&text), "insertText", true)),
                     None => true,
@@ -3302,6 +3312,9 @@ impl Page {
                 // ==== default action ==== (the `input` event comes from the editing code)
                 if go {
                     self.insert_text(&text);
+                }
+                if let (true, Some(t)) = (keys, self.key_target()) {
+                    self.dispatch_event(t, DomEvent::keyboard("keyup", &unidentified, Modifiers::default()));
                 }
             }
             InputEvent::Composition { text, cursor } => self.set_composition(&text, cursor),
