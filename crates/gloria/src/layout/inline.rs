@@ -199,7 +199,7 @@ pub fn layout_inline<'a>(
     let style = &b.style;
     let strut = cx.metrics(style);
     let strut_lh = cx.line_height(style);
-    let measuring = !width.is_finite() || cx.is_measuring();
+    let measuring = !width.is_finite() || cx.is_sizing();
     let mut flow = Flow::default();
     let mut y = 0.0f32;
     let mut i = 0usize;
@@ -394,7 +394,7 @@ pub fn layout_inline<'a>(
             let frag = cx.layout_float(fb, cb, floats, origin, y);
             flow.fragments.push(frag);
         }
-        if line_clear != Clear::None && !measuring {
+        if line_clear != Clear::None && width.is_finite() {
             y = y.max(floats.clear_y(line_clear) - origin.y);
         }
     }

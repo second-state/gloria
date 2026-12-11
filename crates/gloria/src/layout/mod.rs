@@ -78,11 +78,15 @@ pub struct LayoutCx<'a> {
     pub abs: Vec<AbsPending<'a>>,
     /// More than zero while a layout only measures: then boxes out of flow are not recorded.
     measuring: u32,
+    /// More than zero while a layout finds the min-content or the max-content width of a box. Then the inline
+    /// content does not place its floats: a float adds its width to the width of the content.
+    sizing: u32,
 }
 
 /// The input of `layout_box`: the box, the content-box width, the containing block, the forced height, and
-/// the mode (a layout that only measures does not record the boxes out of flow). The numbers are bit patterns.
-type BoxKey = (*const LayoutBox, u32, u32, Option<u32>, Option<u32>, bool);
+/// the mode (a layout that only measures does not record the boxes out of flow, and a layout for an intrinsic
+/// width does not place the floats of inline content). The numbers are bit patterns.
+type BoxKey = (*const LayoutBox, u32, u32, Option<u32>, Option<u32>, u8);
 
 /// The output of `layout_box`: the fragment, and the positioned boxes that still wait for a containing block.
 type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
@@ -102,6 +106,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         boxes: HashMap::new(),
         abs: Vec::new(),
         measuring: 0,
+        sizing: 0,
     };
     let cb = Cb { width: viewport.width, height: Some(viewport.height) };
     let mut floats = FloatCtx::new();
@@ -435,12 +440,14 @@ impl<'a> LayoutCx<'a> {
             _ => {
                 if b.has_inline_children() {
                     self.measuring += 1;
+                    self.sizing += 1;
                     let mark = self.abs.len();
                     let mut floats = FloatCtx::new();
                     let min = inline::layout_inline(self, b, 0.0, None, &mut floats, Point::default()).max_line_width;
                     let mut floats = FloatCtx::new();
                     let max = inline::layout_inline(self, b, f32::INFINITY, None, &mut floats, Point::default()).max_line_width;
                     self.abs.truncate(mark);
+                    self.sizing -= 1;
                     self.measuring -= 1;
                     (min, max.max(min))
                 } else {
@@ -536,7 +543,7 @@ impl<'a> LayoutCx<'a> {
             cb.width.to_bits(),
             cb.height.map(f32::to_bits),
             forced_height.map(f32::to_bits),
-            self.measuring > 0,
+            (self.measuring > 0) as u8 + (self.sizing > 0) as u8,
         );
         let mark = self.abs.len();
         let seen = match self.boxes.get(&key) {
@@ -617,6 +624,11 @@ impl<'a> LayoutCx<'a> {
         self.measuring > 0
     }
 
+    /// True while a layout finds an intrinsic width.
+    pub fn is_sizing(&self) -> bool {
+        self.sizing > 0
+    }
+
     /// Moves the static positions of the pending positioned boxes from `mark` on.
     pub fn shift_abs(&mut self, mark: usize, dx: f32, dy: f32) {
         for e in &mut self.abs[mark..] {
@@ -645,9 +657,16 @@ impl<'a> LayoutCx<'a> {
             }
             let inner_mark = self.abs.len();
             let mut child = self.layout_absolute(entry.b, cb_rect, entry.pos);
-            // A fixed box inside `child` stays in the list for the viewport. Its position was relative to `child`.
-            let (dx, dy) = (child.rect.x, child.rect.y);
-            self.shift_abs(inner_mark, dx, dy);
+            if all {
+                // This is the viewport: it is also the containing block of the fixed boxes inside `child`.
+                // Their fragments are children of `child`, so that they paint in its stacking context.
+                let rect = Rect::new(cb_rect.x - child.rect.x, cb_rect.y - child.rect.y, cb_rect.width, cb_rect.height);
+                self.resolve_abs(inner_mark, &mut child, rect, true);
+            } else {
+                // A fixed box inside `child` stays in the list for the viewport. Its position was relative to `child`.
+                let (dx, dy) = (child.rect.x, child.rect.y);
+                self.shift_abs(inner_mark, dx, dy);
+            }
             child.compute_overflow();
             frag.children.push(child);
         }

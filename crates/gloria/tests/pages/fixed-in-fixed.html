@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<title>A fixed box in a fixed box, and a float in a column flex item</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+#layer{position:fixed;top:0;bottom:0;width:100%;z-index:5}
+#dialog{position:fixed;top:50px;left:20px;width:100px;z-index:1}
+#deep{position:fixed;right:0;bottom:0;width:30px;height:10px}
+#abs{position:absolute;top:200px;left:0;width:50px;height:20px}
+#col{display:flex;flex-direction:column;width:200px}
+.f{float:left;width:60px;height:40px}
+.c{clear:both}
+</style>
+<!-- The item of the column container has the height of its float: the layout that measures the item places
+     the float. -->
+<div id=col><div id=item><div><div class=f></div><br class=c></div></div><div id=next>next</div></div>
+<!-- The viewport is the containing block of each fixed box. The fragment of a fixed box in a fixed box is a
+     child of the outer fixed box. -->
+<div id=layer><div><div id=dialog>dialog<div id=deep></div></div></div></div>
+<div id=abs><div id=in-abs style="position:fixed;top:5px;left:300px">x</div></div>
