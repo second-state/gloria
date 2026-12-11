@@ -2,7 +2,8 @@
 //! that a feature test of a page finds that (`typeof X === 'undefined'`). A name that is present and does nothing
 //! is the bad case: a page then takes the wrong branch without a sign.
 //!
-//! The table is also in docs/browser-design.md, section 12.
+//! The table is also in docs/browser-design.md, section 12. The list for the global scope of a worker is in
+//! `worker_scope.rs`.
 
 mod common;
 
@@ -24,7 +25,7 @@ const FUNCTIONS: &str = "
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
-    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort
+    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort Worker Worker.prototype.postMessage Worker.prototype.terminate
     XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
@@ -96,7 +97,7 @@ const VALUES: &str = "
 /// `document.fonts` and `FontFace` are here: the page loads the fonts of `@font-face` rules, but a script
 /// cannot add a font or wait for one. A library that tests for `document.fonts` then uses its own way.
 const ABSENT: &str = "
-    Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel
+    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket EventSource Notification indexedDB caches BroadcastChannel
     ReadableStream WritableStream CompressionStream
     document.body.animate document.body.requestFullscreen document.fonts
     document.body.attachInternals ElementInternals location.ancestorOrigins
