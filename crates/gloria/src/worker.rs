@@ -1,0 +1,714 @@
+//! Dedicated workers (HTML Standard, section 10).
+//!
+//! A worker is an engine of its own with a heap of its own. It runs on the thread of the page: the page runs the
+//! tasks of its workers in `Page::pump`, between its own tasks. The design is in docs/browser-design.md, section 9a.
+//!
+//! The parts:
+//!
+//! - `Hub` is the part of the state that the native functions reach (`page::Core::workers`): one record for each
+//!   worker, with the messages that wait in the two directions. A script of the owner and a script of the worker
+//!   change only the record.
+//! - `WorkerVm` is the engine of a worker and the state of its global scope. The page owns it.
+//! - `Page::in_worker` makes a worker the current context: the engine of the worker takes the place of the engine
+//!   of the page, and the state of the global scope takes the place of the state of the document of the frame.
+//!   Thus the code of the page for tasks, timers, requests, and module files runs for a worker without a copy.
+//!
+//! No value of one heap goes to the other heap: a message is text and bytes (`Message`).
+
+use crate::dom;
+use crate::host::RequestId;
+use crate::js;
+use crate::page::{DocOrigin, FrameCore, Page, Sandbox};
+use gloria_js::{Engine, Value};
+use std::collections::{HashSet, VecDeque};
+
+/// The largest number of workers of a page, if the host sets no other number (`Page::set_worker_limit`).
+/// A worker has an engine of its own: its start costs time and memory (docs/browser-design.md, section 9a).
+pub(crate) const DEFAULT_WORKERS: usize = 8;
+
+/// The largest number of workers of a page that a host can set.
+pub(crate) const MAX_WORKERS: usize = 64;
+
+/// The largest number of workers around a worker: a worker of a document can make workers, and those cannot.
+pub(crate) const MAX_WORKER_DEPTH: u32 = 1;
+
+/// The largest number of messages that wait for one worker, or for the owner of one worker.
+pub(crate) const MAX_QUEUE: usize = 1024;
+
+/// The largest number of bytes of the messages that wait for one worker, or for the owner of one worker.
+pub(crate) const MAX_QUEUE_BYTES: usize = 64 << 20;
+
+/// The largest number of tasks of one worker, and of events for one owner, in one `Page::pump`.
+const MAX_TASKS: usize = 64;
+
+/// A message between a worker and its owner: the records of the structured clone as JSON text, and the bytes of
+/// the ArrayBuffer objects of the message.
+pub(crate) struct Message {
+    pub text: String,
+    pub buffers: Vec<Vec<u8>>,
+}
+
+impl Message {
+    fn bytes(&self) -> usize {
+        self.text.len() + self.buffers.iter().map(Vec::len).sum::<usize>()
+    }
+}
+
+/// A thing that the `Worker` object of the owner gets.
+pub(crate) enum Out {
+    Message(Message),
+    /// An error that no script of the worker handled. A line of 0 says that the position is not known.
+    Error { message: String, file: String, line: u32, column: u32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Life {
+    /// The owner loads the script.
+    Loading,
+    /// The owner has the script. The page makes the engine in the next `pump`.
+    Ready,
+    Running,
+    /// The worker called `close()`: it runs no more tasks. The owner gets the messages that wait.
+    Closing,
+    /// The owner called `terminate()`, the owner went away, or the script did not load.
+    Dead,
+}
+
+/// The messages that wait for one receiver.
+pub(crate) struct Queue<T> {
+    items: VecDeque<(T, usize)>,
+    bytes: usize,
+}
+
+impl<T> Default for Queue<T> {
+    fn default() -> Queue<T> {
+        Queue { items: VecDeque::new(), bytes: 0 }
+    }
+}
+
+impl<T> Queue<T> {
+    /// Adds a message. Returns false if the queue is full.
+    fn push(&mut self, item: T, bytes: usize) -> bool {
+        if self.items.len() >= MAX_QUEUE || self.bytes + bytes > MAX_QUEUE_BYTES {
+            return false;
+        }
+        self.bytes += bytes;
+        self.items.push_back((item, bytes));
+        true
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        let (item, bytes) = self.items.pop_front()?;
+        self.bytes -= bytes;
+        Some(item)
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.bytes = 0;
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// One worker, as the native functions see it.
+pub(crate) struct Rec {
+    pub id: u32,
+    /// The identity of the document, or of the global scope of the worker, that made the worker.
+    pub owner_doc: u64,
+    /// The frame of the document at the start of the chain of owners.
+    pub owner_frame: u32,
+    /// The worker that made this worker. `None`: a document made it.
+    pub parent: Option<u32>,
+    /// The number of workers around this worker.
+    pub depth: u32,
+    /// The identity of the global scope of the worker (`page::Core::doc_id` while the worker runs).
+    pub doc_id: u64,
+    pub life: Life,
+    pub module: bool,
+    pub name: String,
+    /// The facts of the owner at the time of the constructor: the worker gets its origin from them.
+    pub owner_origin: DocOrigin,
+    pub owner_origin_url: String,
+    pub owner_origin_has_source: bool,
+    pub third_party: bool,
+    pub sandbox: Sandbox,
+    /// The text of the script and its URL after redirects, while `life` is `Ready`.
+    pub script: Option<(String, String)>,
+    /// The messages for the worker.
+    pub inbox: Queue<Message>,
+    /// The messages and the errors for the `Worker` object of the owner.
+    pub outbox: Queue<Out>,
+    /// True while the owner holds the `Worker` object for the page (see `Page::hold_workers`).
+    pub held: bool,
+    /// True after the script of the worker ran. For a module worker, that is after the module and its imports
+    /// ran: the files of the imports come from the network. The messages wait until then.
+    pub evaluated: bool,
+}
+
+/// The workers of a page, as the native functions see them.
+pub(crate) struct Hub {
+    pub recs: Vec<Rec>,
+    next_id: u32,
+    /// The largest number of workers of the page.
+    pub limit: usize,
+    /// The number of workers that the page started, and the size of the heap of the last one after its script.
+    pub started: usize,
+    pub last_start_heap: usize,
+}
+
+impl Default for Hub {
+    fn default() -> Hub {
+        Hub { recs: Vec::new(), next_id: 1, limit: DEFAULT_WORKERS, started: 0, last_start_heap: 0 }
+    }
+}
+
+/// The facts of the context that calls the constructor.
+pub(crate) struct Creator {
+    pub doc: u64,
+    pub frame: u32,
+    /// The id of the worker, if a worker calls.
+    pub worker: u32,
+    pub origin: DocOrigin,
+    pub origin_url: String,
+    pub origin_has_source: bool,
+    pub third_party: bool,
+    pub sandbox: Sandbox,
+}
+
+impl Hub {
+    pub(crate) fn rec(&mut self, id: u32) -> Option<&mut Rec> {
+        self.recs.iter_mut().find(|r| r.id == id && r.life != Life::Dead)
+    }
+
+    /// The record of a worker of this owner. A script of another document does not reach the worker.
+    fn owned(&mut self, id: u32, owner_doc: u64) -> Option<&mut Rec> {
+        self.rec(id).filter(|r| r.owner_doc == owner_doc)
+    }
+
+    fn live(&self) -> usize {
+        self.recs.iter().filter(|r| r.life != Life::Dead).count()
+    }
+
+    /// `new Worker(url)`: makes the record. The error is the reason for which the page makes no worker.
+    pub(crate) fn create(&mut self, by: Creator, doc_id: u64, module: bool, name: String) -> Result<u32, String> {
+        let depth = match by.worker {
+            0 => 0,
+            id => self.rec(id).map_or(0, |r| r.depth + 1),
+        };
+        if depth > MAX_WORKER_DEPTH {
+            return Err("A worker of a worker cannot make a worker.".to_string());
+        }
+        if self.live() >= self.limit {
+            return Err(format!("The page has {} workers. It makes no more.", self.limit));
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.recs.push(Rec {
+            id,
+            owner_doc: by.doc,
+            owner_frame: by.frame,
+            parent: (by.worker != 0).then_some(by.worker),
+            depth,
+            doc_id,
+            life: Life::Loading,
+            module,
+            name,
+            owner_origin: by.origin,
+            owner_origin_url: by.origin_url,
+            owner_origin_has_source: by.origin_has_source,
+            third_party: by.third_party,
+            sandbox: by.sandbox,
+            script: None,
+            inbox: Queue::default(),
+            outbox: Queue::default(),
+            held: true,
+            evaluated: false,
+        });
+        Ok(id)
+    }
+
+    /// The owner has the script of the worker.
+    pub(crate) fn start(&mut self, id: u32, owner_doc: u64, source: String, url: String) {
+        if let Some(r) = self.owned(id, owner_doc).filter(|r| r.life == Life::Loading) {
+            r.script = Some((source, url));
+            r.life = Life::Ready;
+        }
+    }
+
+    /// `worker.terminate()`, and the end of a worker whose script did not load.
+    pub(crate) fn terminate(&mut self, id: u32, owner_doc: u64) {
+        if let Some(r) = self.owned(id, owner_doc) {
+            r.kill();
+        }
+    }
+
+    /// `worker.postMessage()`. Returns false if the queue of the worker is full. A worker that ended takes
+    /// each message and does nothing with it.
+    pub(crate) fn post(&mut self, id: u32, owner_doc: u64, message: Message) -> bool {
+        match self.owned(id, owner_doc).filter(|r| r.life != Life::Closing) {
+            Some(r) => {
+                let bytes = message.bytes();
+                r.inbox.push(message, bytes)
+            }
+            None => true,
+        }
+    }
+
+    /// `postMessage()` of the global scope of a worker, and the report of an error. Returns false if the queue
+    /// of the owner is full.
+    pub(crate) fn send(&mut self, id: u32, out: Out) -> bool {
+        let Some(r) = self.rec(id) else { return true };
+        let bytes = match &out {
+            Out::Message(m) => m.bytes(),
+            Out::Error { message, file, .. } => message.len() + file.len(),
+        };
+        r.outbox.push(out, bytes)
+    }
+
+    /// `close()` of the global scope of a worker.
+    pub(crate) fn close(&mut self, id: u32) {
+        if let Some(r) = self.rec(id) {
+            r.life = Life::Closing;
+            r.inbox.clear();
+        }
+    }
+}
+
+impl Rec {
+    fn kill(&mut self) {
+        self.life = Life::Dead;
+        self.script = None;
+        self.inbox.clear();
+        self.outbox.clear();
+    }
+}
+
+/// The engine of a worker and the state of its global scope.
+pub(crate) struct WorkerVm {
+    pub id: u32,
+    /// `None` while the worker is the current context: the engine is in `Page::dom` then.
+    engine: Option<Box<Engine>>,
+    /// The part of the state of the page that belongs to the global scope. While the worker is the current
+    /// context, the value has the state of the document of the top frame.
+    pub core: Box<FrameCore>,
+    /// The number of collections of the engine at the last search for `Worker` objects that the GC freed.
+    gc_seen: usize,
+}
+
+/// Numbers about the workers of a page, for tests and for measurements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkerStats {
+    /// The workers that exist: they load, they run, or their last messages wait for the owner.
+    pub live: usize,
+    /// The workers that have an engine now.
+    pub engines: usize,
+    /// The number of engines that the page made for workers since its start.
+    pub started: usize,
+    /// The number of heap items of the engine of the last worker, after its script ran.
+    pub last_start_heap: usize,
+    /// The number of heap items of the engine of the page.
+    pub page_heap: usize,
+}
+
+impl WorkerVm {
+    pub(crate) fn set_step_limit(&mut self, steps: u64) {
+        if let Some(engine) = &mut self.engine {
+            engine.set_step_limit(steps);
+        }
+    }
+}
+
+impl Page {
+    /// Sets the largest number of workers of the page. The default is 8, and the largest number is 64.
+    /// A worker above the limit does not start: its `Worker` object gets an `error` event, and the console log
+    /// gets a line. With 0, the page starts no worker.
+    pub fn set_worker_limit(&mut self, workers: usize) {
+        self.c.workers.limit = workers.min(MAX_WORKERS);
+    }
+
+    pub fn worker_stats(&mut self) -> WorkerStats {
+        let hub = &self.c.workers;
+        WorkerStats { live: hub.recs.iter().filter(|r| r.life != Life::Dead).count(), engines: self.workers.len(), started: hub.started, last_start_heap: hub.last_start_heap, page_heap: self.dom.engine().heap_size() }
+    }
+
+    /// Runs a function with a worker as the current context: `self.dom` is the engine of the worker, and `self.c`
+    /// has the state of its global scope. Only `task`, `run_timers`, `net_event`, and `flush_requests` are for
+    /// this context: the other functions of the page are for a document.
+    pub(crate) fn in_worker<T>(&mut self, id: u32, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+        debug_assert!(self.frame == 0 && self.frame_stack.is_empty() && self.worker.is_none(), "the page goes into a worker from its top frame");
+        let at = self.workers.iter().position(|w| w.id == id)?;
+        let page_realm = self.c.realm;
+        {
+            let w = &mut self.workers[at];
+            self.c.swap_frame(&mut w.core);
+            std::mem::swap(self.dom.slot(), &mut w.engine);
+        }
+        self.c.realm = self.dom.current_realm();
+        self.worker = Some(id);
+        let out = f(self);
+        self.worker = None;
+        self.c.realm = page_realm;
+        // The list can change in the call: the worker can make a worker. No call removes an item.
+        let w = &mut self.workers[at];
+        std::mem::swap(self.dom.slot(), &mut w.engine);
+        self.c.swap_frame(&mut w.core);
+        Some(out)
+    }
+
+    /// The worker that sent a request.
+    pub(crate) fn worker_of_request(&self, id: RequestId) -> Option<u32> {
+        self.workers.iter().find(|w| w.core.loads.contains_key(&id) || w.core.fetches.contains_key(&id)).map(|w| w.id)
+    }
+
+    /// True if a request of a worker is not complete.
+    pub(crate) fn workers_loading(&self) -> bool {
+        self.workers.iter().any(|w| !w.core.loads.is_empty() || !w.core.fetches.is_empty())
+    }
+
+    /// The time of the next task of a worker: now if a message or a script waits, or the time of a timer.
+    pub(crate) fn workers_next_timer(&self) -> Option<f64> {
+        let hub = &self.c.workers;
+        if hub.recs.iter().any(|r| r.life == Life::Ready || r.life == Life::Dead || !r.outbox.is_empty() || (r.life == Life::Running && r.evaluated && !r.inbox.is_empty())) {
+            return Some(self.c.clock_now());
+        }
+        self.workers.iter().flat_map(|w| w.core.timers.iter().map(|t| t.due)).reduce(f64::min)
+    }
+
+    /// Ends all workers: the document of the page goes away.
+    pub(crate) fn drop_workers(&mut self) {
+        for r in &mut self.c.workers.recs {
+            r.kill();
+        }
+        self.remove_dead_workers();
+    }
+
+    /// The work of `pump` for the workers: the page ends the workers whose owner went away, starts the workers
+    /// whose script came, runs the timers and the messages of each worker, and gives each owner its events.
+    pub(crate) fn run_workers(&mut self) {
+        if self.c.workers.recs.is_empty() {
+            return;
+        }
+        self.end_orphan_workers();
+        self.remove_dead_workers();
+        let ready: Vec<u32> = self.c.workers.recs.iter().filter(|r| r.life == Life::Ready).map(|r| r.id).collect();
+        for id in ready {
+            self.start_worker(id);
+        }
+        let running: Vec<u32> = self.workers.iter().map(|w| w.id).collect();
+        for id in running {
+            self.run_worker(id);
+        }
+        self.give_worker_events();
+        self.hold_workers();
+        self.remove_dead_workers();
+    }
+
+    /// Ends each worker whose owner is not there any more: the document of a frame that went away or that shows
+    /// another document, and a worker that ended.
+    fn end_orphan_workers(&mut self) {
+        let mut documents = HashSet::new();
+        for frame in self.frame_ids() {
+            if let Some(Some(doc)) = self.in_frame(frame, |page| (!page.c.dead).then_some(page.c.doc_id)) {
+                documents.insert(doc);
+            }
+        }
+        // An owner comes before its workers in the list.
+        let recs = &mut self.c.workers.recs;
+        for i in 0..recs.len() {
+            if recs[i].life == Life::Dead {
+                continue;
+            }
+            let alive = match recs[i].parent {
+                None => documents.contains(&recs[i].owner_doc),
+                Some(parent) => recs[..i].iter().any(|p| p.id == parent && p.life == Life::Running),
+            };
+            if !alive {
+                recs[i].kill();
+            }
+        }
+    }
+
+    /// Removes the workers that ended: the engine goes away, and the requests stop. A worker that called
+    /// `close()` keeps its record until the owner has its last messages.
+    fn remove_dead_workers(&mut self) {
+        let hub = &mut self.c.workers;
+        for r in &mut hub.recs {
+            if r.life == Life::Closing && r.outbox.is_empty() {
+                r.kill();
+            }
+        }
+        let gone: Vec<u32> = hub.recs.iter().filter(|r| r.life != Life::Running).map(|r| r.id).collect();
+        hub.recs.retain(|r| r.life != Life::Dead);
+        let mut i = 0;
+        while i < self.workers.len() {
+            if gone.contains(&self.workers[i].id) {
+                let w = self.workers.remove(i);
+                self.c.release(*w.core);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Makes the engine of a worker and runs its script as the first task.
+    fn start_worker(&mut self, id: u32) {
+        let Some(r) = self.c.workers.rec(id) else { return };
+        let Some((source, url)) = r.script.take() else { return };
+        r.life = Life::Running;
+        let (module, doc_id, frame_id, third_party, sandbox) = (r.module, r.doc_id, r.owner_frame, r.third_party, r.sandbox);
+        // The origin (HTML Standard, "set up a worker environment settings object"): the origin of the owner.
+        // A script of a `data:` URL has an opaque origin of its own.
+        let data = url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:"));
+        let own_url = !data && !r.owner_origin_has_source && !url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("blob:"));
+        let (origin, origin_source) = if data {
+            (DocOrigin::Opaque(doc_id), Some("about:blank".to_string()))
+        } else if own_url {
+            (r.owner_origin.clone(), None)
+        } else {
+            (r.owner_origin.clone(), Some(r.owner_origin_url.clone()))
+        };
+        let mut engine = crate::page::new_worker_engine(&mut self.c, &mut self.engine_setup, self.step_budget);
+        engine.set_script_origin(&url, 0, 0);
+        let trampoline = js::js(engine.vm()).trampoline;
+        let core = FrameCore {
+            frame_id,
+            doc_id,
+            worker_id: id,
+            origin,
+            origin_source,
+            third_party,
+            sandbox,
+            trampoline,
+            url: url.clone(),
+            base_url: url.clone(),
+            time_origin: self.c.clock_now(),
+            ..Default::default()
+        };
+        self.workers.push(WorkerVm { id, engine: Some(engine), core: Box::new(core), gc_seen: 0 });
+        let heap = self.in_worker(id, move |page| {
+            if module {
+                page.task(move |vm| {
+                    match vm.start_module(&source, &url, 0, 0) {
+                        Ok(start) => {
+                            let on_fulfilled = vm.make_native_closure("", 1, module_ran, Vec::new());
+                            let on_rejected = vm.make_native_closure("", 1, module_failed, Vec::new());
+                            vm.promise_then(start.promise, on_fulfilled, on_rejected);
+                        }
+                        Err(e) => {
+                            evaluated(vm);
+                            js::events::report(vm, e)?;
+                        }
+                    }
+                    Ok(())
+                });
+            } else {
+                page.task(move |vm| {
+                    let result = vm.eval_script_at(&source, &url, 0, 0);
+                    evaluated(vm);
+                    if let Err(e) = result {
+                        js::events::report(vm, e)?;
+                    }
+                    Ok(())
+                });
+            }
+            page.dom.engine().heap_size()
+        });
+        let hub = &mut self.c.workers;
+        hub.started += 1;
+        hub.last_start_heap = heap.unwrap_or(0);
+    }
+
+    /// Runs the tasks of a worker that are due: its timers, then its messages. The tasks of one call use at
+    /// most the step budget of one task together, so that the page gets its turn.
+    fn run_worker(&mut self, id: u32) {
+        let budget = self.step_budget;
+        self.in_worker(id, |page| {
+            let running = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.life == Life::Running);
+            let evaluated = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.evaluated);
+            if running(page) {
+                page.run_timers();
+            }
+            let mut steps = 0u64;
+            for _ in 0..MAX_TASKS {
+                if !running(page) || !evaluated(page) {
+                    break;
+                }
+                let Some(message) = page.c.workers.rec(id).and_then(|r| r.inbox.pop()) else { break };
+                page.task(move |vm| {
+                    let args = message_values(vm, message)?;
+                    js::hook(vm, "workerMessage", &args)?;
+                    Ok(())
+                });
+                steps += page.dom.engine().vm_ref().steps;
+                if budget != 0 && steps >= budget {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Gives each owner the messages and the errors of its workers: one task for one event.
+    fn give_worker_events(&mut self) {
+        let ids: Vec<u32> = self.c.workers.recs.iter().filter(|r| !r.outbox.is_empty()).map(|r| r.id).collect();
+        for id in ids {
+            let Some(r) = self.c.workers.rec(id) else { continue };
+            let (owner_doc, frame, parent) = (r.owner_doc, r.owner_frame, r.parent);
+            let mut events = Vec::new();
+            while events.len() < MAX_TASKS {
+                match r.outbox.pop() {
+                    Some(out) => events.push(out),
+                    None => break,
+                }
+            }
+            let closed = r.life == Life::Closing && r.outbox.is_empty();
+            self.in_owner(owner_doc, frame, parent, move |page| {
+                for out in events {
+                    page.task(move |vm| {
+                        let mut args = vec![Value::num(id as f64)];
+                        match out {
+                            Out::Message(message) => {
+                                args.push(vm.str("message"));
+                                args.extend(message_values(vm, message)?);
+                            }
+                            Out::Error { message, file, line, column } => {
+                                args.extend([vm.str("error"), vm.str(&message), vm.str(&file), Value::num(line as f64), Value::num(column as f64)]);
+                            }
+                        }
+                        js::hook(vm, "workerEvent", &args)?;
+                        Ok(())
+                    });
+                }
+                if closed {
+                    page.task(move |vm| {
+                        let kind = vm.str("closed");
+                        js::hook(vm, "workerEvent", &[Value::num(id as f64), kind])?;
+                        Ok(())
+                    });
+                }
+            });
+        }
+    }
+
+    /// Runs a function in the context of the owner of a worker, if the owner is there.
+    fn in_owner(&mut self, owner_doc: u64, frame: u32, parent: Option<u32>, f: impl FnOnce(&mut Page)) {
+        let run = move |page: &mut Page| {
+            if page.c.doc_id == owner_doc && !page.c.dead {
+                f(page);
+            }
+        };
+        match parent {
+            Some(worker) => {
+                self.in_worker(worker, run);
+            }
+            None => {
+                self.in_frame(frame, run);
+            }
+        }
+    }
+
+    /// Tells each owner which of its `Worker` objects it holds for the page, and ends the workers whose object
+    /// the GC freed (HTML Standard, "protected worker" and "permissible worker", as far as a script can see it).
+    ///
+    /// The owner holds the object while the worker can send a message: it loads, it has a message, a timer, or a
+    /// request, or it has a worker of its own. When the worker has no work, the owner holds the object weakly:
+    /// if no script has the object, the GC frees it, no message can go to the worker, and the page ends the worker.
+    fn hold_workers(&mut self) {
+        let mut changes = Vec::new();
+        let hub = &self.c.workers;
+        for r in &hub.recs {
+            if r.life == Life::Dead {
+                continue;
+            }
+            let state = self.workers.iter().find(|w| w.id == r.id).map(|w| &w.core);
+            let has_child = hub.recs.iter().any(|c| c.parent == Some(r.id) && c.life != Life::Dead);
+            let busy = r.life != Life::Running
+                || !r.inbox.is_empty()
+                || !r.outbox.is_empty()
+                || has_child
+                || state.is_none_or(|c| !c.timers.is_empty() || !c.fetches.is_empty() || !c.loads.is_empty());
+            if busy != r.held {
+                changes.push((r.id, busy));
+            }
+        }
+        for (id, busy) in changes {
+            let Some(r) = self.c.workers.rec(id) else { continue };
+            r.held = busy;
+            let (owner_doc, frame, parent) = (r.owner_doc, r.owner_frame, r.parent);
+            self.in_owner(owner_doc, frame, parent, move |page| {
+                page.task(move |vm| {
+                    js::hook(vm, "workerHold", &[Value::num(id as f64), Value::bool(busy)])?;
+                    Ok(())
+                });
+            });
+        }
+        // The owners that hold a `Worker` object weakly, and whose engine collected since the last search.
+        let weak: Vec<(u64, u32, Option<u32>)> = {
+            let mut owners: Vec<(u64, u32, Option<u32>)> = self.c.workers.recs.iter().filter(|r| !r.held && r.life == Life::Running).map(|r| (r.owner_doc, r.owner_frame, r.parent)).collect();
+            owners.dedup();
+            owners
+        };
+        for (owner_doc, frame, parent) in weak {
+            let count = match parent {
+                Some(worker) => self.workers.iter().find(|w| w.id == worker).and_then(|w| w.engine.as_ref()).map_or(0, |e| e.gc_count()),
+                None => self.dom.engine().gc_count(),
+            };
+            let seen = match parent {
+                Some(worker) => self.workers.iter_mut().find(|w| w.id == worker).map(|w| std::mem::replace(&mut w.gc_seen, count)),
+                None => Some(std::mem::replace(&mut self.workers_gc_seen, count)),
+            };
+            if seen == Some(count) {
+                continue;
+            }
+            let freed: std::rc::Rc<std::cell::RefCell<Vec<u32>>> = Default::default();
+            let out = freed.clone();
+            self.in_owner(owner_doc, frame, parent, move |page| {
+                let ids = page.task(|vm| {
+                    let list = js::hook(vm, "workerSweep", &[])?;
+                    let mut ids = Vec::new();
+                    for v in js::net::list(vm, list)? {
+                        ids.push(vm.to_number(v)? as u32);
+                    }
+                    Ok(ids)
+                });
+                *out.borrow_mut() = ids.unwrap_or_default();
+            });
+            for id in freed.take() {
+                self.c.workers.terminate(id, owner_doc);
+            }
+        }
+    }
+}
+
+/// Records that the script of the worker of this global scope ran.
+fn evaluated(vm: &mut dom::Dom) {
+    if let Some(c) = js::core(vm) {
+        let id = c.worker_id;
+        if let Some(r) = c.workers.rec(id) {
+            r.evaluated = true;
+        }
+    }
+}
+
+/// The handlers for the promise of the module of a worker.
+fn module_ran(vm: &mut dom::Dom, _: Value, _: &[Value]) -> gloria_js::JsResult<Value> {
+    evaluated(vm);
+    Ok(Value::UNDEFINED)
+}
+
+fn module_failed(vm: &mut dom::Dom, this: Value, args: &[Value]) -> gloria_js::JsResult<Value> {
+    evaluated(vm);
+    crate::page::module_failed(vm, this, args)
+}
+
+/// The values of a message for the prelude: the text, and an array of ArrayBuffer objects.
+fn message_values(vm: &mut dom::Dom, message: Message) -> gloria_js::JsResult<Vec<Value>> {
+    let text = vm.str(&message.text);
+    let mut buffers = Vec::with_capacity(message.buffers.len());
+    for bytes in &message.buffers {
+        buffers.push(Value::obj(vm.new_array_buffer(bytes)?));
+    }
+    Ok(vec![text, Value::obj(vm.new_array(buffers))])
+}

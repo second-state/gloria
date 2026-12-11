@@ -19,7 +19,9 @@ fn script_error(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         if line > 0 {
             c.script_error(message, Some(gloria_js::SourcePos { file, line, column }), stack);
         } else {
-            c.log(LogLevel::Error, if file.is_empty() { message.clone() } else { format!("{message} ({file})") });
+            if c.worker_id == 0 {
+                c.log(LogLevel::Error, if file.is_empty() { message.clone() } else { format!("{message} ({file})") });
+            }
             c.script_errors.push(crate::page::ScriptErrorInfo { message, url: file, line: None, column: None, stack });
         }
     }

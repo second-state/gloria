@@ -646,6 +646,7 @@ macro_rules! frame_core {
 
 frame_core! {
     frame_id: u32 = 0,
+    worker_id: u32 = 0,
     dead: bool = false,
     doc_id: u64 = 0,
     origin: DocOrigin = DocOrigin::Opaque(0),
@@ -780,8 +781,13 @@ pub(crate) struct Core {
     pub(crate) max_frames: usize,
     /// The messages of `postMessage` to a window of another origin that wait for their task.
     pub(crate) messages: Vec<CrossMessage>,
-    /// The id of the frame of this state: 0 for the top frame.
+    /// The workers of the page, as the native functions see them (`crate::worker`).
+    pub(crate) workers: crate::worker::Hub,
+    /// The id of the frame of this state: 0 for the top frame. For the state of the global scope of a worker, it is
+    /// the frame of the document that made the worker.
     pub(crate) frame_id: u32,
+    /// The id of the worker, if this is the state of the global scope of a worker. 0: the state of a document.
+    pub(crate) worker_id: u32,
     /// True for the state of a document that the page does not show any more. `js::core` gives no state then.
     pub(crate) dead: bool,
     /// The identity of the document. No other document of the page has it, also not a later one.
@@ -1646,7 +1652,10 @@ impl Core {
             Some(p) => format!("{message} ({}:{}:{})", p.file, p.line, p.column),
             None => message.clone(),
         };
-        self.log_at(LogLevel::Error, text, pos.clone());
+        // The error of a worker goes to the `Worker` object of its owner first: the owner writes the line.
+        if self.worker_id == 0 {
+            self.log_at(LogLevel::Error, text, pos.clone());
+        }
         let (url, line, column) = match pos {
             Some(p) => (p.file, Some(p.line), Some(p.column)),
             None => (self.url.clone(), None, None),
@@ -1665,6 +1674,12 @@ pub(crate) struct Doc(Option<Box<Engine>>);
 impl Doc {
     pub(crate) fn engine(&mut self) -> &mut Engine {
         self.0.as_deref_mut().expect("the page has the engine")
+    }
+
+    /// The place of the engine. The engine of a worker takes it while the worker is the current context
+    /// (`Page::in_worker`).
+    pub(crate) fn slot(&mut self) -> &mut Option<Box<Engine>> {
+        &mut self.0
     }
 }
 
@@ -1749,8 +1764,14 @@ pub struct Page {
     /// The engine with the document.
     pub(crate) dom: Doc,
     pub(crate) c: Lent<Core>,
-    engine_setup: Option<EngineSetup>,
-    step_budget: u64,
+    pub(crate) engine_setup: Option<EngineSetup>,
+    pub(crate) step_budget: u64,
+    /// The engines of the workers of the page (`crate::worker`).
+    pub(crate) workers: Vec<crate::worker::WorkerVm>,
+    /// The id of the worker that is the current context (`Page::in_worker`). `None`: a document is.
+    pub(crate) worker: Option<u32>,
+    /// The number of collections of the engine of the page at the last search for `Worker` objects that the GC freed.
+    pub(crate) workers_gc_seen: usize,
     /// More than zero while the page handles an input event or runs a task. A navigation that replaces the
     /// document at once (`about:`, `data:`, `javascript:`) waits until the count is zero.
     pub(crate) busy: u32,
@@ -1800,7 +1821,9 @@ impl Page {
             next_doc: 2,
             max_frames: DEFAULT_FRAMES,
             messages: Vec::new(),
+            workers: Default::default(),
             frame_id: 0,
+            worker_id: 0,
             dead: false,
             doc_id: 1,
             origin: DocOrigin::Opaque(1),
@@ -1900,6 +1923,9 @@ impl Page {
             c: Lent(Some(Box::new(core))),
             engine_setup,
             step_budget,
+            workers: Vec::new(),
+            worker: None,
+            workers_gc_seen: 0,
             busy: 0,
             later: Vec::new(),
             frame: 0,
@@ -1951,6 +1977,9 @@ impl Page {
     pub fn set_step_budget(&mut self, steps: u64) {
         self.step_budget = steps;
         self.dom.engine().set_step_limit(steps);
+        for w in &mut self.workers {
+            w.set_step_limit(steps);
+        }
     }
 
     /// Sets the largest number of frames (`iframe` elements with a document) of the page. The default is 32.
@@ -1979,10 +2008,13 @@ impl Page {
     }
 
     fn lend(&mut self) {
-        let mut held = self.held_nodes();
-        // A script of this frame can change the document of each other frame.
-        held.extend(self.other_held_nodes());
-        self.dom.document_data_mut().pinned.extend(held);
+        // The nodes are in the heap of the page. The heap of a worker has no node.
+        if self.worker.is_none() {
+            let mut held = self.held_nodes();
+            // A script of this frame can change the document of each other frame.
+            held.extend(self.other_held_nodes());
+            self.dom.document_data_mut().pinned.extend(held);
+        }
         self.c.history_length = self.nav.entries.len();
         self.c.module_files.borrow_mut().current = self.c.doc_id;
         let core = self.c.0.take().expect("the page holds its state: a task does not start in a task");
@@ -2053,6 +2085,14 @@ impl Page {
     fn task_error(&mut self, error: Option<EngineError>) {
         let text = match error {
             None => return,
+            // The engine cannot stop a task and continue it later. The task of a worker that is too long ends
+            // here, and the `Worker` object of the owner gets an `error` event. The worker runs its next task.
+            Some(EngineError::StepLimit) if self.worker.is_some() => {
+                let message = "A task of the worker used more steps than the budget of a task. The page stopped the task.".to_string();
+                let url = self.c.url.clone();
+                self.c.script_errors.push(ScriptErrorInfo { message, url, line: None, column: None, stack: None });
+                return;
+            }
             Some(EngineError::StepLimit) => "A script used more steps than the budget of a task. The page stopped it.".to_string(),
             // An error of a module: the engine ran the module, so no code of the page saw the error.
             Some(EngineError::Parse { name, message, pos }) => return self.c.script_error(format!("Uncaught {name}: {message}"), pos, None),
@@ -2069,6 +2109,18 @@ impl Page {
     /// The work after each task: the requests, the focus, the scripts that a script put into the document, and the
     /// things that the script asked the page to do.
     fn after_task(&mut self) {
+        if let Some(worker) = self.worker {
+            // The state of the nodes, of the focus, and of the frames belongs to the documents of the page.
+            self.dom.document_data_mut().pinned.clear();
+            for ScriptErrorInfo { message, url, line, column, .. } in std::mem::take(&mut self.c.script_errors) {
+                let out = crate::worker::Out::Error { message: message.clone(), file: url, line: line.unwrap_or(0), column: column.unwrap_or(0) };
+                if !self.c.workers.send(worker, out) {
+                    self.c.log(LogLevel::Error, message);
+                }
+            }
+            self.flush_requests();
+            return;
+        }
         // A script can remove a node that the page holds. The page forgets it before the GC can collect it.
         self.forget_removed_nodes();
         self.dom.document_data_mut().pinned.clear();
@@ -2270,7 +2322,7 @@ impl Page {
     }
 
     fn run_later(&mut self) {
-        if self.busy == 0 && self.frame_stack.is_empty() {
+        if self.busy == 0 && self.frame_stack.is_empty() && self.worker.is_none() {
             for (frame, request, kind) in std::mem::take(&mut self.later) {
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
             }
@@ -2296,6 +2348,8 @@ impl Page {
             return self.install_frame_document(html, base_url);
         }
         debug_assert!(self.frame_stack.is_empty(), "the document of the page changes while the page is not in a frame");
+        // The workers go away with their documents.
+        self.drop_workers();
         // The frames go away with the engine. Their requests end here.
         let open: Vec<RequestId> = dom::state(&self.dom).frames.values().flat_map(|e| e.core.loads.keys().chain(e.core.fetches.keys()).copied().collect::<Vec<_>>()).collect();
         for id in open {
@@ -2719,6 +2773,8 @@ impl Page {
             // The event goes to the frame that sent the request.
             if let Some(frame) = self.frame_of_request(id) {
                 self.in_frame(frame, move |page| page.net_event(id, event));
+            } else if let Some(worker) = self.worker_of_request(id) {
+                self.in_worker(worker, move |page| page.net_event(id, event));
             }
         }
         if std::mem::take(&mut self.modules_came) {
@@ -2728,6 +2784,8 @@ impl Page {
         }
         // A child frame comes before its parent: the `load` event of a document waits for its child frames.
         self.each_frame(true, |page| page.stage_before_update());
+        // The workers run after the tasks of the documents, and their messages come before the update.
+        self.run_workers();
         self.run_later();
         self.each_frame(false, |page| {
             page.nav_before_update();
@@ -2770,6 +2828,7 @@ impl Page {
         });
         // A message to a window of another origin waits for the next call.
         let next_timer = if self.c.messages.is_empty() { next_timer } else { Some(self.c.clock_now()) };
+        let next_timer = [next_timer, self.workers_next_timer()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -2922,7 +2981,7 @@ impl Page {
     }
 
     /// Runs the timers that are due at the start of the call, in the order of their times.
-    fn run_timers(&mut self) {
+    pub(crate) fn run_timers(&mut self) {
         let now = self.c.clock_now();
         let mut due: Vec<(f64, u32)> = self.c.timers.iter().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
         due.sort_by(|a, b| a.partial_cmp(b).expect("a time is a number"));
@@ -2955,7 +3014,7 @@ impl Page {
 
     /// True if a request is not complete: a request of the document, or a request of a script.
     pub fn is_loading(&self) -> bool {
-        !self.c.loads.is_empty() || !self.c.fetches.is_empty() || self.frames_loading()
+        !self.c.loads.is_empty() || !self.c.fetches.is_empty() || self.frames_loading() || self.workers_loading()
     }
 
     /// Tells the page if the host shows it. A change dispatches `visibilitychange` at the document.
@@ -3542,14 +3601,13 @@ pub(crate) fn held_nodes(
 
 /// The handler for the promise of a module script that is rejected: the page reports the error as it reports an
 /// error of a classic script.
-fn module_failed(vm: &mut Vm, _: Value, args: &[Value]) -> JsResult<Value> {
+pub(crate) fn module_failed(vm: &mut Vm, _: Value, args: &[Value]) -> JsResult<Value> {
     js::events::report(vm, args.first().copied().unwrap_or(Value::UNDEFINED))?;
     Ok(Value::UNDEFINED)
 }
 
-
-/// Makes the engine of a document: the DOM tree and the bindings.
-fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> Box<Engine> {
+/// Makes an engine with the host data, a seed for `Math.random`, and the module loader of the page.
+fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> {
     let mut engine = Box::new(Engine::new());
     if let Some(setup) = setup {
         setup(&mut engine);
@@ -3562,7 +3620,6 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     // The module map of the document. The loader does not wait: for a file that the page does not have, it
     // notes the URL and answers `Pending`. The page requests the file as each other resource, so the request
     // has the cookies and the `Referer` header, and it follows redirects. See `Page::finish`.
-    core.module_files = Rc::default();
     let files = core.module_files.clone();
     engine.set_module_loader(Box::new(move |specifier, referrer| {
         let mut all = files.borrow_mut();
@@ -3583,6 +3640,27 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
         }
         Ok((url, gloria_js::ModuleData::Pending))
     }));
+    engine
+}
+
+/// Makes the engine of a worker: the bindings of the global scope of a worker, and no interface of a node.
+/// The engine shares the module files of the page: the global scope has its own identity (`Core::doc_id`), and
+/// thus its own module map.
+pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> Box<Engine> {
+    let mut engine = bare_engine(core, setup);
+    let vm = engine.vm();
+    dom::install(vm);
+    if let Err(error) = js::install_worker(vm) {
+        panic!("the bindings of a worker failed: {error}");
+    }
+    engine.set_step_limit(step_budget);
+    engine
+}
+
+/// Makes the engine of a document: the DOM tree and the bindings.
+fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> Box<Engine> {
+    core.module_files = Rc::default();
+    let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
     dom::install(vm);
     if let Err(error) = js::install(vm) {

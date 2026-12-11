@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -874,8 +874,10 @@
 
   // Runs the fetch algorithm of the Fetch Standard (sections 4.1 to 4.4, and the CORS protocol of section 3.2) for one
   // request. `req` has `method`, `url`, `headers`, `bytes`, `mode`, `credentials`, `redirect`, and `referrer`.
-  // `cb.response(info)` gets the filtered response: `type`, `status`, `headers`, `url`, `redirected`.
-  // `cb.done(bytes)` gets the body (`null` for an opaque response). `cb.fail(kind, message)` gets a network error;
+  // `cb.response(info, raw)` gets the filtered response: `type`, `status`, `headers`, `url`, `redirected`. `raw` has
+  // the `status`, the `headers`, and the `url` of the response without the filter: only the page reads it, for
+  // the script of a worker. `cb.done(bytes)` gets the body (`null` for an opaque response; with `req.script`, the
+  // page gets the body of an opaque response also, to run it). `cb.fail(kind, message)` gets a network error;
   // `kind` is `network` or `timeout`. The result is a function that stops the request without a call of `cb`.
   const fetching = (req, sync, cb) => {
     const doc = documentParts();
@@ -919,15 +921,15 @@
         list = list.filter((h) => (all ? !$.http('forbiddenResponse', h[0]) : $.http('exposed', h[0], exposed)));
       } else {
         // An opaque response and an opaque redirect response show nothing.
-        cb.response({ type, status: 0, headers: [], url: '', redirected: false });
+        cb.response({ type, status: 0, headers: [], url: '', redirected: false }, { status, headers: responseHeaders, url: withoutFragment(url) });
         return;
       }
-      cb.response({ type, status, headers: list, url: withoutFragment(url), redirected });
+      cb.response({ type, status, headers: list, url: withoutFragment(url), redirected }, { status, headers: responseHeaders, url: withoutFragment(url) });
     };
     const finish = (buffer) => {
       if (finished) return;
       finished = true;
-      cb.done(tainting === 'opaque' || buffer === null ? null : new U8(buffer));
+      cb.done((tainting === 'opaque' && req.script !== true) || buffer === null ? null : new U8(buffer));
     };
     // A response that the page makes without the network.
     const local = (status, responseHeaders, url, buffer) => {
@@ -1050,6 +1052,8 @@
       stop();
     };
   };
+  // The functions that the bindings of the workers use (`worker.js`, `scope.js`).
+  S.net = { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN };
   // The referrer for `$.netStart`: no referrer with the policy `no-referrer`.
   const referrerOf = (s) => (s.referrerPolicy === 'no-referrer' ? '' : s.referrer);
 
@@ -1322,7 +1326,8 @@
     // The document of the response (XMLHttpRequest Standard, "document response"). HTML text is parsed only for
     // the response type `document`. XML text that is not well-formed gives `null`. No script of the text runs.
     #document() {
-      if (this.#state !== 4 || this.#bytes === null) return null;
+      // A worker has no document.
+      if (!dom || this.#state !== 4 || this.#bytes === null) return null;
       const [essence, , , kind] = this.#mime();
       if (kind !== 'xml' && !(kind === 'html' && this.#responseType === 'document')) return null;
       return S.parseDocument(this.#text(), kind === 'html' ? 'text/html' : essence, this.#responseURL || this.#url);
@@ -1343,8 +1348,8 @@
 
   // ---- document.cookie ----
 
-  // The cookies of the page that a script can read: not the `HttpOnly` cookies.
-  Object.defineProperty(win.Document.prototype, 'cookie', {
+  // The cookies of the page that a script can read: not the `HttpOnly` cookies. A worker has no `document.cookie`.
+  if (dom) Object.defineProperty(win.Document.prototype, 'cookie', {
     get() { return $.cookie(); },
     set(v) { $.setCookie(String(v)); },
     enumerable: true,
@@ -1361,7 +1366,6 @@
   Object.defineProperties(win.navigator, {
     userAgent: { get: () => $.env()[0], enumerable: true, configurable: true },
     onLine: { get: () => $.env()[2], enumerable: true, configurable: true },
-    cookieEnabled: { get: () => { const d = documentParts(); return Boolean(d) && (d[PROTOCOL] === 'http:' || d[PROTOCOL] === 'https:'); }, enumerable: true, configurable: true },
     language: { get: () => languages()[0], enumerable: true, configurable: true },
     languages: {
       // The same array until the languages change.
@@ -1373,6 +1377,10 @@
       enumerable: true,
       configurable: true,
     },
+  });
+  // The navigator of a worker has no cookies and no `sendBeacon`.
+  if (dom) Object.defineProperties(win.navigator, {
+    cookieEnabled: { get: () => { const d = documentParts(); return Boolean(d) && (d[PROTOCOL] === 'http:' || d[PROTOCOL] === 'https:'); }, enumerable: true, configurable: true },
     sendBeacon: {
       value(url, data = null) {
         const u = resolveUrl(url);

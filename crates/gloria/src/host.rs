@@ -524,6 +524,8 @@ struct Scripted {
     responses: Vec<(String, String, ScriptedResponse)>,
     requests: Vec<Request>,
     held: Vec<(String, String)>,
+    /// The requests that are open because of `hold`.
+    waiting: Vec<(RequestId, Request)>,
     events: std::collections::VecDeque<(RequestId, NetworkEvent)>,
 }
 
@@ -550,6 +552,38 @@ impl ScriptedNetwork {
         self.0.borrow_mut().held.push((method.to_ascii_uppercase(), url.to_string()));
     }
 
+    /// Ends `hold` for a method and a URL: the requests that are open get the response of the table now.
+    pub fn release(&self, method: &str, url: &str) {
+        let waiting = {
+            let mut inner = self.0.borrow_mut();
+            inner.held.retain(|(m, u)| !(m.eq_ignore_ascii_case(method) && u == url));
+            std::mem::take(&mut inner.waiting)
+        };
+        for (id, request) in waiting {
+            self.answer(id, request);
+        }
+    }
+
+    /// Gives the events of the response for a request, or keeps the request open.
+    fn answer(&self, id: RequestId, request: Request) {
+        let mut inner = self.0.borrow_mut();
+        let url = request.url.split('#').next().unwrap_or("").to_string();
+        let found = inner.responses.iter().find(|(m, u, _)| *m == request.method && *u == url).map(|(_, _, r)| r.clone());
+        let held = inner.held.iter().any(|(m, u)| *m == request.method && *u == url);
+        match found {
+            _ if held => inner.waiting.push((id, request)),
+            Some(ScriptedResponse { error: Some(message), .. }) => inner.events.push_back((id, NetworkEvent::Error(message))),
+            Some(response) => {
+                inner.events.push_back((id, NetworkEvent::Response { status: response.status, headers: response.headers, url: response.url.unwrap_or_else(|| request.url.clone()) }));
+                if !response.body.is_empty() {
+                    inner.events.push_back((id, NetworkEvent::Data(response.body)));
+                }
+                inner.events.push_back((id, NetworkEvent::Done));
+            }
+            None => inner.events.push_back((id, NetworkEvent::Error(format!("no response for {} {}", request.method, request.url)))),
+        }
+    }
+
     /// The requests that the page started, in order.
     pub fn requests(&self) -> Vec<Request> {
         self.0.borrow().requests.clone()
@@ -563,25 +597,11 @@ impl ScriptedNetwork {
 
 impl Network for ScriptedNetwork {
     fn start(&mut self, id: RequestId, request: Request) {
-        let mut inner = self.0.borrow_mut();
-        let url = request.url.split('#').next().unwrap_or("").to_string();
-        let found = inner.responses.iter().find(|(m, u, _)| *m == request.method && *u == url).map(|(_, _, r)| r.clone());
-        let held = inner.held.iter().any(|(m, u)| *m == request.method && *u == url);
-        match found {
-            _ if held => {}
-            Some(ScriptedResponse { error: Some(message), .. }) => inner.events.push_back((id, NetworkEvent::Error(message))),
-            Some(response) => {
-                inner.events.push_back((id, NetworkEvent::Response { status: response.status, headers: response.headers, url: response.url.unwrap_or_else(|| request.url.clone()) }));
-                if !response.body.is_empty() {
-                    inner.events.push_back((id, NetworkEvent::Data(response.body)));
-                }
-                inner.events.push_back((id, NetworkEvent::Done));
-            }
-            None => inner.events.push_back((id, NetworkEvent::Error(format!("no response for {} {}", request.method, request.url)))),
-        }
-        inner.requests.push(request);
+        self.0.borrow_mut().requests.push(request.clone());
+        self.answer(id, request);
     }
     fn cancel(&mut self, id: RequestId) {
+        self.0.borrow_mut().waiting.retain(|(waiting_id, _)| *waiting_id != id);
         self.0.borrow_mut().events.retain(|(event_id, _)| *event_id != id);
     }
     fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
