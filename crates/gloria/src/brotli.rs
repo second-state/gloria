@@ -2,8 +2,12 @@
 //!
 //! The input is not trusted. The decoder does not panic, and it does not recurse. It writes the output into one
 //! vector that grows with the bytes that the stream makes: a window size or a length in a header is not a reason
-//! to allocate. The output is the window, so a copy reads from the vector. The tables of the prefix codes of one
-//! meta-block are at most 25 MB (three groups of 256 codes); a usual stream needs some kilobytes.
+//! to allocate. The output is the window, so a copy reads from the vector. The capacity of the vector is never
+//! more than the limit of the caller.
+//!
+//! The working memory is all that the decoder allocates and that is not the output. It is less than 1.4 MB for
+//! each input (`Scratch`): the largest part is the tables of the prefix codes of one meta-block, which has at
+//! most three groups of 256 codes. A usual stream needs 5 to 50 kilobytes.
 //!
 //! Not supported: the large window of Brotli (a window of more than 16 MB; it is not in RFC 7932), a shared
 //! dictionary, and a stream that arrives in parts.
@@ -42,11 +46,23 @@ impl std::error::Error for Error {}
 /// Decompresses one full Brotli stream. The result has at most `max_output` bytes: a stream that makes more
 /// gives `Error::TooLarge`. Bytes after the end of the stream are an error.
 pub fn decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
+    decode(input, max_output, &mut Scratch::default())
+}
+
+/// Does the work of `decompress`, and gives also the working memory of the decoder in bytes: the largest sum of
+/// the sizes of all buffers that the decoder allocated, without the output. The tests use it.
+#[doc(hidden)]
+pub fn decompress_counted(input: &[u8], max_output: usize) -> (Result<Vec<u8>, Error>, usize) {
+    let mut scratch = Scratch::default();
+    let result = decode(input, max_output, &mut scratch);
+    (result, scratch.bytes())
+}
+
+fn decode(input: &[u8], max_output: usize, scratch: &mut Scratch) -> Result<Vec<u8>, Error> {
     let mut bits = Bits { data: input, pos: 0, acc: 0, n: 0 };
     let mut out = Vec::new();
     let window = read_window(&mut bits)?;
     let mut ring = [4usize, 11, 15, 16];
-    let mut scratch = Scratch::default();
     loop {
         let last = bits.take(1)? == 1;
         if last && bits.take(1)? == 1 {
@@ -77,9 +93,9 @@ pub fn decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
         }
         if uncompressed {
             bits.align()?;
-            bits.copy_bytes(len, &mut out)?;
+            bits.copy_bytes(len, &mut out, max_output)?;
         } else {
-            meta_block(&mut bits, &mut out, len, window, &mut ring, &mut scratch)?;
+            meta_block(&mut bits, &mut out, len, max_output, window, &mut ring, scratch)?;
         }
         if last {
             break;
@@ -89,6 +105,23 @@ pub fn decompress(input: &[u8], max_output: usize) -> Result<Vec<u8>, Error> {
         return Err(Error::Corrupt("there are bytes after the end of the stream"));
     }
     Ok(out)
+}
+
+/// Makes sure that `out` has room for `need` more bytes. The caller made sure that the limit of the output
+/// permits them: `need` is at most `max - out.len()`. Each byte that the decoder appends has its room from this
+/// function. Thus the capacity is at most two times the bytes that the stream made plus `need`, and it is never
+/// more than `max`.
+#[inline(always)]
+fn make_room(out: &mut Vec<u8>, need: usize, max: usize) {
+    if out.capacity() - out.len() < need {
+        grow(out, need, max);
+    }
+}
+
+#[cold]
+fn grow(out: &mut Vec<u8>, need: usize, max: usize) {
+    let target = out.capacity().saturating_mul(2).max(out.len() + need).min(max);
+    out.reserve_exact(target - out.len());
 }
 
 /// Reads WBITS and gives the size of the window in bytes.
@@ -177,22 +210,22 @@ impl Bits<'_> {
 
     /// Reads one symbol of a prefix code. `table` starts at the root table of the code.
     #[inline(always)]
-    fn symbol(&mut self, table: &[u32]) -> Result<u32, Error> {
+    fn symbol(&mut self, table: &[u16]) -> Result<u32, Error> {
         self.fill();
         let peek = self.acc as u32;
-        let mut entry = table[(peek & ROOT_MASK) as usize];
-        let mut len = entry >> 16;
+        let mut entry = table[(peek & ROOT_MASK) as usize] as u32;
+        let mut len = entry >> LEN_SHIFT;
         if len > ROOT_BITS {
             let mask = (1u32 << (len - ROOT_BITS)) - 1;
-            entry = table[(entry & 0xFFFF) as usize + ((peek >> ROOT_BITS) & mask) as usize];
-            len = entry >> 16;
+            entry = table[(entry & VALUE_MASK) as usize + ((peek >> ROOT_BITS) & mask) as usize] as u32;
+            len = entry >> LEN_SHIFT;
         }
         if len > self.n {
             return Err(Error::Truncated);
         }
         self.acc >>= len;
         self.n -= len;
-        Ok(entry & 0xFFFF)
+        Ok(entry & VALUE_MASK)
     }
 
     /// Goes to the next byte boundary. The bits that it drops must be zero.
@@ -204,8 +237,14 @@ impl Bits<'_> {
         Ok(())
     }
 
-    /// Copies `count` bytes to `out`. The reader must be at a byte boundary.
-    fn copy_bytes(&mut self, mut count: usize, out: &mut Vec<u8>) -> Result<(), Error> {
+    /// Copies `count` bytes to `out`. The reader must be at a byte boundary. `max` is the limit of the output;
+    /// the caller made sure that it permits `count` more bytes.
+    fn copy_bytes(&mut self, mut count: usize, out: &mut Vec<u8>, max: usize) -> Result<(), Error> {
+        // The room is for bytes that the input has.
+        if count > (self.n / 8) as usize + (self.data.len() - self.pos) {
+            return Err(Error::Truncated);
+        }
+        make_room(out, count, max);
         while count > 0 && self.n >= 8 {
             out.push(self.acc as u8);
             self.acc >>= 8;
@@ -249,14 +288,31 @@ const ROOT_MASK: u32 = (1 << ROOT_BITS) - 1;
 const ROOT_SIZE: usize = 1 << ROOT_BITS;
 /// The longest code.
 const MAX_LEN: usize = 15;
+/// An entry of a table has the code length above this bit and a value below it.
+const LEN_SHIFT: u32 = 12;
+const VALUE_MASK: u32 = (1 << LEN_SHIFT) - 1;
+/// The largest alphabet: the insert-and-copy lengths.
+const MAX_ALPHABET: usize = 704;
+
+/// The largest number of entries of the tables of one prefix code with an alphabet of this size. The test
+/// `largest_tables` calculates the number for each size from 2 to 704: it examines each full code. The largest
+/// difference between the number and the size of the alphabet is 376.
+const fn max_entries(alphabet: usize) -> usize {
+    alphabet + 376
+}
+
+// The value of an entry is a symbol or the offset of a second table.
+const _: () = assert!(max_entries(MAX_ALPHABET) <= 1 << LEN_SHIFT);
 
 /// Adds the lookup tables of one prefix code to `table`. The index of a symbol is its code length; zero means
 /// that the symbol has no code. The lengths must make a full code, or only one length is not zero.
 ///
-/// An entry has the symbol in its low 16 bits and the code length above them. The first 256 entries are the
-/// root table: the next 8 bits of the input select the entry. If the length of a root entry is more than 8, the
-/// low 16 bits are the offset of a second table, and the length minus 8 is the number of bits that index it.
-fn build_table(lengths: &[u8], table: &mut Vec<u32>) {
+/// An entry has 16 bits: the symbol in its low 12 bits and the code length above them. The first 256 entries
+/// are the root table: the next 8 bits of the input select the entry. If the length of a root entry is more
+/// than 8, the low 12 bits are the offset of a second table, and the length minus 8 is the number of bits that
+/// index it. A second table has the size that the longest code below its root entry needs, so the function adds
+/// at most `max_entries` entries. The caller reserves the entries, so the vector does not grow here.
+fn build_table(lengths: &[u8], table: &mut Vec<u16>) {
     let start = table.len();
     table.resize(start + ROOT_SIZE, 0);
     let mut count = [0u32; MAX_LEN + 1];
@@ -264,7 +320,7 @@ fn build_table(lengths: &[u8], table: &mut Vec<u32>) {
     for (symbol, &len) in lengths.iter().enumerate() {
         if len != 0 {
             count[len as usize & MAX_LEN] += 1;
-            only = symbol as u32;
+            only = symbol as u16;
         }
     }
     if count.iter().sum::<u32>() <= 1 {
@@ -293,7 +349,7 @@ fn build_table(lengths: &[u8], table: &mut Vec<u32>) {
     for root in 0..ROOT_SIZE {
         if sub_bits[root] != 0 {
             let offset = (table.len() - start) as u32;
-            table[start + root] = ((ROOT_BITS + sub_bits[root] as u32) << 16) | offset;
+            table[start + root] = (((ROOT_BITS + sub_bits[root] as u32) << LEN_SHIFT) | offset) as u16;
             table.resize(table.len() + (1 << sub_bits[root]), 0);
         }
     }
@@ -305,7 +361,7 @@ fn build_table(lengths: &[u8], table: &mut Vec<u32>) {
         }
         let reversed = reverse(next[len], len) as usize;
         next[len] += 1;
-        let entry = ((len as u32) << 16) | symbol as u32;
+        let entry = (((len as u32) << LEN_SHIFT) | symbol as u32) as u16;
         if len <= ROOT_BITS as usize {
             let mut index = reversed;
             while index < ROOT_SIZE {
@@ -314,7 +370,7 @@ fn build_table(lengths: &[u8], table: &mut Vec<u32>) {
             }
         } else {
             let root = reversed & ROOT_MASK as usize;
-            let base = start + (table[start + root] & 0xFFFF) as usize;
+            let base = start + (table[start + root] as u32 & VALUE_MASK) as usize;
             let size = 1usize << sub_bits[root];
             let mut index = reversed >> ROOT_BITS;
             while index < size {
@@ -330,33 +386,59 @@ fn reverse(code: u32, len: usize) -> u32 {
     ((code as u16).reverse_bits() >> (16 - len)) as u32
 }
 
-/// The buffers that the decoder uses again for each meta-block.
+/// The working memory: the buffers that the decoder uses again for each meta-block. The sizes for the largest
+/// meta-block, in bytes:
+///
+/// - `literals`, `commands`, `distances`: 256 codes each, with alphabets of 256, 704, and at most 520 symbols.
+///   The tables are 2 * 256 * (`max_entries(256)` + `max_entries(704)` + `max_entries(520)`) = 1335296, and the
+///   starts are 3 * 256 * 4 = 3072.
+/// - `blocks`: three codes of at most 258 symbols and three codes of 26 symbols, 6216.
+/// - `map_code` (at most 272 symbols) and `length_code`: 1296 and 512.
+/// - `literal_map`, `distance_map`, `modes`, `lengths`: 16384, 1024, 256, and 704. A vector can have two times
+///   that capacity, because these four grow as a vector does.
+///
+/// The sum is less than 1.4 MB. Each table of a code is as large as the code needs; the decoder reserves the
+/// largest size before it reads a code, so a vector of tables never moves while it has tables.
 #[derive(Default)]
 struct Scratch {
     lengths: Vec<u8>,
-    length_code: Vec<u32>,
+    length_code: Vec<u16>,
     /// The codes of the block types and of the block counts.
-    blocks: Vec<u32>,
+    blocks: Vec<u16>,
     literals: Group,
     commands: Group,
     distances: Group,
-    map_code: Vec<u32>,
+    map_code: Vec<u16>,
     literal_map: Vec<u8>,
     distance_map: Vec<u8>,
     modes: Vec<u8>,
 }
 
+impl Scratch {
+    /// The bytes that the buffers hold. No buffer gets smaller, so the number at the end is the largest one.
+    fn bytes(&self) -> usize {
+        let tables = [&self.length_code, &self.blocks, &self.map_code, &self.literals.table, &self.commands.table, &self.distances.table];
+        let starts = [&self.literals.starts, &self.commands.starts, &self.distances.starts];
+        let bytes = [&self.lengths, &self.literal_map, &self.distance_map, &self.modes];
+        tables.iter().map(|table| table.capacity() * 2).sum::<usize>()
+            + starts.iter().map(|starts| starts.capacity() * 4).sum::<usize>()
+            + bytes.iter().map(|bytes| bytes.capacity()).sum::<usize>()
+    }
+}
+
 /// Some prefix codes with the same alphabet. `starts[i]` is the index of the root table of code `i`.
 #[derive(Default)]
 struct Group {
-    table: Vec<u32>,
+    table: Vec<u16>,
     starts: Vec<u32>,
 }
 
 impl Group {
-    fn read(&mut self, bits: &mut Bits, count: usize, alphabet: usize, scratch: (&mut Vec<u8>, &mut Vec<u32>)) -> Result<(), Error> {
+    fn read(&mut self, bits: &mut Bits, count: usize, alphabet: usize, scratch: (&mut Vec<u8>, &mut Vec<u16>)) -> Result<(), Error> {
         self.table.clear();
         self.starts.clear();
+        self.table.reserve_exact(count * max_entries(alphabet));
+        self.starts.reserve_exact(count);
         for _ in 0..count {
             self.starts.push(self.table.len() as u32);
             read_code(bits, alphabet, &mut self.table, scratch.0, scratch.1)?;
@@ -369,7 +451,7 @@ impl Group {
 const LENGTH_ORDER: [u8; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Reads the description of one prefix code (RFC 7932, section 3) and adds its tables to `table`.
-fn read_code(bits: &mut Bits, alphabet: usize, table: &mut Vec<u32>, lengths: &mut Vec<u8>, length_code: &mut Vec<u32>) -> Result<(), Error> {
+fn read_code(bits: &mut Bits, alphabet: usize, table: &mut Vec<u16>, lengths: &mut Vec<u8>, length_code: &mut Vec<u16>) -> Result<(), Error> {
     lengths.clear();
     lengths.resize(alphabet, 0);
     let skip = bits.take(2)? as usize;
@@ -494,7 +576,7 @@ const BLOCK_COUNT_BASE: [u32; 26] = [
 ];
 const BLOCK_COUNT_EXTRA: [u8; 26] = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24];
 
-fn read_block_count(bits: &mut Bits, code: &[u32]) -> Result<u32, Error> {
+fn read_block_count(bits: &mut Bits, code: &[u16]) -> Result<u32, Error> {
     let symbol = bits.symbol(code)? as usize % 26;
     Ok(BLOCK_COUNT_BASE[symbol] + bits.take(BLOCK_COUNT_EXTRA[symbol] as u32)?)
 }
@@ -517,6 +599,7 @@ impl Blocks {
         let types = read_count(bits)?;
         let mut blocks = Blocks { types: types as u32, previous: 1, left: u32::MAX, ..Blocks::default() };
         if types >= 2 {
+            scratch.blocks.reserve_exact(max_entries(types + 2) + max_entries(26));
             blocks.type_code = scratch.blocks.len();
             read_code(bits, types + 2, &mut scratch.blocks, &mut scratch.lengths, &mut scratch.length_code)?;
             blocks.count_code = scratch.blocks.len();
@@ -529,7 +612,7 @@ impl Blocks {
     /// Reads a block switch command. A category with one block type never comes here: its count is `u32::MAX`,
     /// and a meta-block has less symbols than that.
     #[cold]
-    fn switch(&mut self, bits: &mut Bits, codes: &[u32]) -> Result<(), Error> {
+    fn switch(&mut self, bits: &mut Bits, codes: &[u16]) -> Result<(), Error> {
         if self.types < 2 {
             self.left = u32::MAX;
             return Ok(());
@@ -551,7 +634,7 @@ impl Blocks {
 }
 
 /// Reads a context map with `size` entries (RFC 7932, section 7.3).
-fn read_context_map(bits: &mut Bits, size: usize, trees: usize, map: &mut Vec<u8>, scratch: (&mut Vec<u32>, &mut Vec<u8>, &mut Vec<u32>)) -> Result<(), Error> {
+fn read_context_map(bits: &mut Bits, size: usize, trees: usize, map: &mut Vec<u8>, scratch: (&mut Vec<u16>, &mut Vec<u8>, &mut Vec<u16>)) -> Result<(), Error> {
     map.clear();
     map.resize(size, 0);
     if trees < 2 {
@@ -560,6 +643,7 @@ fn read_context_map(bits: &mut Bits, size: usize, trees: usize, map: &mut Vec<u8
     let max_run = if bits.take(1)? == 1 { bits.take(4)? + 1 } else { 0 };
     let (code, lengths, length_code) = scratch;
     code.clear();
+    code.reserve_exact(max_entries(trees + max_run as usize));
     read_code(bits, trees + max_run as usize, code, lengths, length_code)?;
     let mut index = 0;
     while index < size {
@@ -614,9 +698,13 @@ const COPY_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5,
 const RING_INDEX: [u8; 16] = [0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1];
 const RING_OFFSET: [i8; 16] = [0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3];
 
-/// Decodes one compressed meta-block that makes `len` bytes. The caller made sure that the limit of the output
-/// permits `len` more bytes.
-fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, len: usize, window: usize, ring: &mut [usize; 4], scratch: &mut Scratch) -> Result<(), Error> {
+/// The decoder makes room in the output for this number of literals at a time. Thus the insert length of a
+/// command is not a reason to allocate before the stream has the literals.
+const LITERAL_ROOM: usize = 4096;
+
+/// Decodes one compressed meta-block that makes `len` bytes. `max` is the limit of the output; the caller made
+/// sure that it permits `len` more bytes.
+fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, len: usize, max: usize, window: usize, ring: &mut [usize; 4], scratch: &mut Scratch) -> Result<(), Error> {
     scratch.blocks.clear();
     let mut literal_blocks = Blocks::read(bits, scratch)?;
     let mut command_blocks = Blocks::read(bits, scratch)?;
@@ -668,31 +756,37 @@ fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, len: usize, window: usize, rin
         if insert > end - out.len() {
             return Err(Error::Corrupt("the literals of a command are longer than the meta-block"));
         }
-        if one_literal_code && literal_blocks.left as usize >= insert {
-            // The usual case of a simple stream: no context and no block switch.
-            literal_blocks.left -= insert as u32;
-            let code = &literals.table[..];
-            for _ in 0..insert {
-                out.push(bits.symbol(code)? as u8);
-            }
-        } else {
-            for _ in 0..insert {
-                if literal_blocks.left == 0 {
-                    literal_blocks.switch(bits, blocks)?;
-                    let block = literal_blocks.current as usize;
-                    mode = modes[block] as usize * 512;
-                    map = &literal_map[block * 64..block * 64 + 64];
+        let mut left = insert;
+        while left > 0 {
+            let insert = left.min(LITERAL_ROOM);
+            left -= insert;
+            make_room(out, insert, max);
+            if one_literal_code && literal_blocks.left as usize >= insert {
+                // The usual case of a simple stream: no context and no block switch.
+                literal_blocks.left -= insert as u32;
+                let code = &literals.table[..];
+                for _ in 0..insert {
+                    out.push(bits.symbol(code)? as u8);
                 }
-                literal_blocks.left -= 1;
-                let (p1, p2) = match out[..] {
-                    [.., p2, p1] => (p1, p2),
-                    [p1] => (p1, 0),
-                    [] => (0, 0),
-                };
-                let context = CONTEXT[mode + p1 as usize] | CONTEXT[mode + 256 + p2 as usize];
-                let tree = map[context as usize] as usize;
-                let code = &literals.table[literals.starts[tree] as usize..];
-                out.push(bits.symbol(code)? as u8);
+            } else {
+                for _ in 0..insert {
+                    if literal_blocks.left == 0 {
+                        literal_blocks.switch(bits, blocks)?;
+                        let block = literal_blocks.current as usize;
+                        mode = modes[block] as usize * 512;
+                        map = &literal_map[block * 64..block * 64 + 64];
+                    }
+                    literal_blocks.left -= 1;
+                    let (p1, p2) = match out[..] {
+                        [.., p2, p1] => (p1, p2),
+                        [p1] => (p1, 0),
+                        [] => (0, 0),
+                    };
+                    let context = CONTEXT[mode + p1 as usize] | CONTEXT[mode + 256 + p2 as usize];
+                    let tree = map[context as usize] as usize;
+                    let code = &literals.table[literals.starts[tree] as usize..];
+                    out.push(bits.symbol(code)? as u8);
+                }
             }
         }
         if out.len() == end {
@@ -741,6 +835,7 @@ fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, len: usize, window: usize, rin
             if copy > end - out.len() {
                 return Err(Error::Corrupt("a copy is longer than the meta-block"));
             }
+            make_room(out, copy, max);
             copy_within(out, distance, copy);
         } else {
             // A reference to the static dictionary.
@@ -754,7 +849,7 @@ fn meta_block(bits: &mut Bits, out: &mut Vec<u8>, len: usize, window: usize, rin
                 return Err(Error::Corrupt("the transform of a dictionary word does not exist"));
             }
             let offset = DICTIONARY_OFFSET[copy] + (id & ((1 << shift) - 1)) * copy;
-            let made = apply_transform(out, &DICTIONARY[offset..offset + copy], transform, end - out.len())?;
+            let made = apply_transform(out, &DICTIONARY[offset..offset + copy], transform, end - out.len(), max)?;
             // Each command must make output or use input. If not, a stream could keep the decoder in this loop.
             if made == 0 && insert == 0 && bits.used() == before {
                 return Err(Error::Corrupt("a command makes no output"));
@@ -1001,8 +1096,8 @@ static TRANSFORMS: [(&[u8], Op, &[u8]); 121] = [
 ];
 
 /// Appends a word of the dictionary with a transform. `room` is the number of bytes that the meta-block has
-/// left. The result is the number of bytes that the function appended.
-fn apply_transform(out: &mut Vec<u8>, word: &[u8], transform: usize, room: usize) -> Result<usize, Error> {
+/// left, and `max` is the limit of the output. The result is the number of bytes that the function appended.
+fn apply_transform(out: &mut Vec<u8>, word: &[u8], transform: usize, room: usize, max: usize) -> Result<usize, Error> {
     let (prefix, op, suffix) = TRANSFORMS[transform];
     let word = match op {
         Op::OmitFirst(n) => &word[(n as usize).min(word.len())..],
@@ -1013,6 +1108,7 @@ fn apply_transform(out: &mut Vec<u8>, word: &[u8], transform: usize, room: usize
     if len > room {
         return Err(Error::Corrupt("a dictionary word is longer than the meta-block"));
     }
+    make_room(out, len, max);
     out.extend_from_slice(prefix);
     let start = out.len();
     out.extend_from_slice(word);
@@ -1077,11 +1173,148 @@ mod tests {
         assert_eq!(!crc, 0x5136_CB04);
     }
 
+    /// The lengths of a code whose histogram is `histogram`: `histogram[i]` symbols have `i + 1` bits.
+    fn lengths_of(histogram: &[usize]) -> Vec<u8> {
+        let mut lengths = Vec::new();
+        for (index, &count) in histogram.iter().enumerate() {
+            lengths.resize(lengths.len() + count, index as u8 + 1);
+        }
+        lengths
+    }
+
+    /// Full codes that the test makes from random numbers do not need more entries than `max_entries` states.
+    #[test]
+    fn tables_of_random_codes() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 16) as usize % limit
+        };
+        let mut table = Vec::new();
+        for round in 0..3000 {
+            let alphabet = [26, 256, 258, 272, 520, 704][round % 6];
+            let symbols = 2 + random(alphabet - 1);
+            // Start with the code that has two symbols of one bit. Each step gives two longer codes to one symbol.
+            let mut histogram = [0usize; MAX_LEN];
+            histogram[0] = 2;
+            let mut count = 2;
+            while count < symbols {
+                let len = random(MAX_LEN - 1);
+                if histogram[len] > 0 {
+                    histogram[len] -= 1;
+                    histogram[len + 1] += 2;
+                    count += 1;
+                }
+            }
+            table.clear();
+            build_table(&lengths_of(&histogram), &mut table);
+            assert!(table.len() <= max_entries(symbols), "{histogram:?}: {} entries", table.len());
+        }
+    }
+
+    /// Calculates the largest tables that a full code with `n` symbols can have, for each `n` from 2 to 704,
+    /// and compares the result with `max_entries`. It examines each histogram of code lengths: the size of the
+    /// tables is a function of the histogram only. The test needs 30 MB and some seconds, so it does not run
+    /// by default:
+    ///
+    ///   cargo test --release -p gloria --lib largest_tables -- --ignored --nocapture
+    ///
+    /// It prints the histogram of the largest tables for each alphabet that a meta-block has. The test
+    /// `hostile_stream_needs_little_memory` of `tests/brotli.rs` has a copy of these histograms.
+    #[test]
+    #[ignore]
+    fn largest_tables() {
+        const N: usize = MAX_ALPHABET;
+        const W: usize = N + 1;
+        // The entries that the codes of `len` bits add to the second tables, if `left` codes of that length are
+        // free and `used` of them get a symbol. A second table is complete when the codes reach its end, and
+        // its size is then 2^(len - 8).
+        let gain = |len: usize, left: usize, used: usize| -> i32 {
+            if len <= ROOT_BITS as usize {
+                return 0;
+            }
+            let position = (1usize << len) - left;
+            let shift = len - ROOT_BITS as usize;
+            ((((position + used) >> shift) - (position >> shift)) << shift) as i32
+        };
+        // `best[len][left * W + n]`: the largest number of entries of second tables, if `left` codes of `len`
+        // bits are free and `n` symbols have no code. It is -1 if no full code exists.
+        let mut best = vec![vec![-1i32; W * W]; MAX_LEN + 2];
+        let mut choice = vec![vec![0u16; W * W]; MAX_LEN + 2];
+        for len in (1..=MAX_LEN).rev() {
+            for n in 1..=N {
+                for left in 1..=n.min(1 << len) {
+                    for used in 0..=left {
+                        let mut entries = gain(len, left, used);
+                        if used < left {
+                            let (next_left, next_n) = (2 * (left - used), n - used);
+                            if len == MAX_LEN || next_left > next_n || best[len + 1][next_left * W + next_n] < 0 {
+                                continue;
+                            }
+                            entries += best[len + 1][next_left * W + next_n];
+                        }
+                        if entries > best[len][left * W + n] {
+                            best[len][left * W + n] = entries;
+                            choice[len][left * W + n] = used as u16;
+                        }
+                    }
+                }
+            }
+        }
+        let mut largest_difference = 0;
+        for n in 2..=N {
+            let entries = ROOT_SIZE + best[1][2 * W + n] as usize;
+            assert!(entries <= max_entries(n), "{n} symbols: {entries} entries");
+            largest_difference = largest_difference.max(entries - n);
+        }
+        assert_eq!(largest_difference, max_entries(0));
+        // The function `build_table` gives the size that this test calculated.
+        let mut table = Vec::new();
+        for n in [26, 256, 258, 272, 520, 704] {
+            let mut histogram = Vec::new();
+            let (mut len, mut left, mut symbols) = (1, 2, n);
+            loop {
+                let used = choice[len][left * W + symbols] as usize;
+                histogram.push(used);
+                if used == left {
+                    break;
+                }
+                left = 2 * (left - used);
+                symbols -= used;
+                len += 1;
+            }
+            let entries = ROOT_SIZE + best[1][2 * W + n] as usize;
+            println!("{n} symbols: {entries} entries, histogram {histogram:?}");
+            table.clear();
+            build_table(&lengths_of(&histogram), &mut table);
+            assert_eq!(table.len(), entries);
+        }
+    }
+
+    /// The codes with the largest tables that the test `largest_tables` found.
+    #[test]
+    fn tables_of_the_worst_codes() {
+        let worst: [(usize, [usize; MAX_LEN]); 3] = [
+            (256, [1, 0, 0, 0, 0, 1, 0, 0, 247, 1, 1, 1, 1, 1, 2]),
+            (520, [0, 0, 0, 0, 0, 0, 0, 0, 509, 5, 1, 1, 1, 1, 2]),
+            (704, [0, 0, 0, 0, 0, 0, 0, 0, 325, 373, 1, 1, 1, 1, 2]),
+        ];
+        for (alphabet, histogram) in worst {
+            let mut table = Vec::new();
+            build_table(&lengths_of(&histogram), &mut table);
+            assert_eq!(histogram.iter().sum::<usize>(), alphabet);
+            assert!(table.len() <= max_entries(alphabet));
+            assert!(table.len() >= max_entries(alphabet) - 2, "{alphabet}: {}", table.len());
+        }
+    }
+
     #[test]
     fn transform_examples() {
         let apply = |word: &[u8], transform| {
             let mut out = Vec::new();
-            apply_transform(&mut out, word, transform, 64).unwrap();
+            apply_transform(&mut out, word, transform, 64, 64).unwrap();
             out
         };
         assert_eq!(apply(b"time", 0), b"time");
