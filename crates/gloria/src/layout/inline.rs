@@ -791,9 +791,13 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
             Unit::Abs(ab) => {
                 let ab: &'a LayoutBox = ab;
-                // A box that was block-level has its static position at the start of the line.
-                let sx = if ab.style.was_inline { x } else { left };
-                cx.push_abs(ab, Point::new(sx, y));
+                // A box that was block-level has its static position at the start of the line. If the line has
+                // content before the box, the position is below the line: the box would start a new line there
+                // (CSS 2.2, section 10.6.4: the position that the box has with `position: static`).
+                let block_level = !ab.style.was_inline;
+                let sx = if block_level { left } else { x };
+                let sy = if block_level && seen { y + line_height } else { y };
+                cx.push_abs(ab, Point::new(sx, sy));
             }
             Unit::Newline | Unit::Float(_) | Unit::Done => {}
         }
