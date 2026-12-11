@@ -672,6 +672,9 @@ impl Core {
     }
 
     fn flatten(&self, slot: usize, out: &mut Vec<Rc<Stylesheet>>) {
+        if crate::guard::stack_low() {
+            return;
+        }
         for &i in &self.slots[slot].imports {
             self.flatten(i, out);
         }
@@ -1211,6 +1214,13 @@ impl Page {
             nav: NavState::new(),
             events: Vec::new(),
         }
+    }
+
+    /// States the stack of the calling thread: `bytes` are free below the caller. The limit belongs to the thread
+    /// (`gloria::guard::set_stack_budget`). A host that starts the thread of the page calls that function
+    /// before `Page::new`. Without a statement, the limit is `guard::DEFAULT_STACK_BUDGET`.
+    pub fn set_stack_budget(&mut self, bytes: usize) {
+        gloria_js::guard::set_stack_budget(bytes);
     }
 
     /// Sets the function that gives each engine its host data. The page makes one engine for each document.
@@ -2211,6 +2221,9 @@ impl Page {
             [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
         type Styles = Vec<(NodeId, Vec<Option<Rc<crate::style::ComputedStyle>>>)>;
         fn fragment_styles(f: &Fragment, out: &mut Vec<Rc<crate::style::ComputedStyle>>) {
+            if crate::guard::stack_low() {
+                return;
+            }
             match &f.kind {
                 fragment::FragKind::Box(b) => out.push(b.style.clone()),
                 fragment::FragKind::Text(t) => out.push(t.style.clone()),

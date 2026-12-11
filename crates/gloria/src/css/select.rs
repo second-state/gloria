@@ -228,6 +228,15 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
 pub fn parse_selectors<'i>(
     input: &mut cssparser::Parser<'i, '_>,
 ) -> Result<SelectorList<Impl>, ParseError<'i, SelectorParseErrorKind<'i>>> {
+    // The crate `selectors` parses and matches a nested selector recursively: limit the nesting before it.
+    let state = input.state();
+    let start = input.position();
+    while input.next().is_ok() {}
+    let too_deep = super::nests_too_deep(input.slice_from(start));
+    input.reset(&state);
+    if too_deep {
+        return Err(input.new_custom_error(SelectorParseErrorKind::EmptySelector));
+    }
     SelectorList::parse(&SelectorParser, input, ParseRelative::No)
 }
 
@@ -279,7 +288,13 @@ impl<'a> selectors::Element for El<'a> {
     fn opaque(&self) -> OpaqueElement {
         OpaqueElement::new(self.dom.element(self.id).expect("the node is an element"))
     }
+    // The crate `selectors` recurses for each combinator of a selector and for each level of the tree below
+    // `:has()`. It asks for the next element at each step. When the stack is low (`gloria_js::guard`), the four
+    // functions that give the next element give none: the selector does not match.
     fn parent_element(&self) -> Option<Self> {
+        if crate::guard::stack_low() {
+            return None;
+        }
         self.dom.parent_element(self.id).map(|n| self.el(n))
     }
     fn parent_node_is_shadow_root(&self) -> bool {
@@ -292,6 +307,9 @@ impl<'a> selectors::Element for El<'a> {
         false
     }
     fn prev_sibling_element(&self) -> Option<Self> {
+        if crate::guard::stack_low() {
+            return None;
+        }
         let mut n = self.dom.prev_sibling(self.id);
         while let Some(x) = n {
             if self.dom.is_element(x) {
@@ -302,6 +320,9 @@ impl<'a> selectors::Element for El<'a> {
         None
     }
     fn next_sibling_element(&self) -> Option<Self> {
+        if crate::guard::stack_low() {
+            return None;
+        }
         let mut n = self.dom.next_sibling(self.id);
         while let Some(x) = n {
             if self.dom.is_element(x) {
@@ -312,6 +333,9 @@ impl<'a> selectors::Element for El<'a> {
         None
     }
     fn first_element_child(&self) -> Option<Self> {
+        if crate::guard::stack_low() {
+            return None;
+        }
         self.dom
             .children(self.id)
             .find(|c| self.dom.is_element(*c))

@@ -468,7 +468,33 @@ const VOID: &[&str] = &[
 /// An element gets a namespace declaration when its namespace is not the namespace that its prefix has in scope.
 pub fn serialize(dom: &Dom, n: NodeId, out: &mut String) {
     let mut scope: Vec<(String, String)> = vec![(String::new(), String::new())];
-    write_node(dom, n, &mut scope, out);
+    // A list of work, not recursion: a tree has no depth limit.
+    let mut work = vec![Work::Node(n)];
+    while let Some(item) = work.pop() {
+        match item {
+            Work::Node(n) => write_node(dom, n, &mut scope, &mut work, out),
+            Work::Close(name, mark) => {
+                out.push_str("</");
+                out.push_str(&name);
+                out.push('>');
+                scope.truncate(mark);
+            }
+        }
+    }
+}
+
+/// One item of the work list of the serializer.
+enum Work {
+    Node(NodeId),
+    /// The end tag of an element: its name, and the length of the namespace scope before the element.
+    Close(String, usize),
+}
+
+/// Adds the children of `n` to the work list. The last item of the list is the first child.
+fn push_children(dom: &Dom, n: NodeId, work: &mut Vec<Work>) {
+    let at = work.len();
+    work.extend(dom.children(n).map(Work::Node));
+    work[at..].reverse();
 }
 
 fn in_scope<'a>(scope: &'a [(String, String)], prefix: &str) -> Option<&'a str> {
@@ -478,7 +504,8 @@ fn in_scope<'a>(scope: &'a [(String, String)], prefix: &str) -> Option<&'a str> 
     }
 }
 
-fn write_node(dom: &Dom, n: NodeId, scope: &mut Vec<(String, String)>, out: &mut String) {
+/// Writes the start of a node, and adds its children and its end tag to the work list.
+fn write_node(dom: &Dom, n: NodeId, scope: &mut Vec<(String, String)>, work: &mut Vec<Work>, out: &mut String) {
     match dom.kind(n) {
         NodeKind::Element => {
             let e = dom.element(n).expect("an element");
@@ -540,16 +567,12 @@ fn write_node(dom: &Dom, n: NodeId, scope: &mut Vec<(String, String)>, out: &mut
             let html = e.name.ns == html5ever::ns!(html);
             if dom.first_child(content).is_none() && (!html || VOID.contains(&&*e.name.local)) {
                 out.push_str(if html { " />" } else { "/>" });
+                scope.truncate(mark);
             } else {
                 out.push('>');
-                for c in dom.children(content) {
-                    write_node(dom, c, scope, out);
-                }
-                out.push_str("</");
-                out.push_str(&name);
-                out.push('>');
+                work.push(Work::Close(name, mark));
+                push_children(dom, content, work);
             }
-            scope.truncate(mark);
         }
         NodeKind::Text => escape(dom.text(n).unwrap_or(""), false, out),
         NodeKind::Comment => {
@@ -578,11 +601,7 @@ fn write_node(dom: &Dom, n: NodeId, scope: &mut Vec<(String, String)>, out: &mut
             }
             out.push('>');
         }
-        NodeKind::Document | NodeKind::Fragment => {
-            for c in dom.children(n) {
-                write_node(dom, c, scope, out);
-            }
-        }
+        NodeKind::Document | NodeKind::Fragment => push_children(dom, n, work),
     }
 }
 

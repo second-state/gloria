@@ -12,7 +12,8 @@ use html5ever::TokenizerResult;
 use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts};
 use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 /// How a sink gets the DOM tree. html5ever gives the sink only a shared reference to itself.
 trait Access {
@@ -48,6 +49,21 @@ struct Sink<A> {
     keep: bool,
     /// The line of the token that the parser handles now. Only the parser of a document counts lines.
     line: std::cell::Cell<u32>,
+    limit: Limit,
+}
+
+/// The largest depth of a node that the parser inserts. The root element has the depth 1. An element that the
+/// text nests deeper becomes a child of its ancestor at depth `MAX_DEPTH` - 1. Other browsers have the same
+/// limit of 512 for the elements that are open.
+pub const MAX_DEPTH: u32 = 512;
+
+/// The data of the depth limit of a sink.
+#[derive(Default)]
+struct Limit {
+    /// The parent of the last insertion and its depth. Most insertions have the same parent or a child of it.
+    last: Cell<Option<(NodeId, u32)>>,
+    /// The `template` element of each template content that the parser asked for. The content has no parent.
+    hosts: RefCell<HashMap<NodeId, NodeId>>,
 }
 
 /// The name of an element. It is a copy, because the sink cannot lend a reference from inside a `RefCell`.
@@ -75,10 +91,52 @@ impl<A: Access> Sink<A> {
         n
     }
 
+    /// The parent of `n`. For the content of a `template` element, it is the element.
+    fn above(&self, dom: &Dom, n: NodeId) -> Option<NodeId> {
+        dom.parent(n).or_else(|| self.limit.hosts.borrow().get(&n).copied())
+    }
+
+    /// Applies the depth limit to the insertion of a node into `parent` before `before`: returns the place of
+    /// the insertion.
+    fn limited(&self, dom: &Dom, parent: NodeId, before: Option<NodeId>) -> (NodeId, Option<NodeId>) {
+        let depth = match self.limit.last.get() {
+            Some((p, d)) if p == parent => d,
+            Some((p, d)) if dom.parent(parent) == Some(p) => d + 1,
+            _ => {
+                let mut d = 0;
+                let mut cur = Some(parent);
+                while let Some(c) = cur {
+                    d += 1;
+                    cur = self.above(dom, c);
+                }
+                d
+            }
+        };
+        self.limit.last.set(Some((parent, depth)));
+        if depth < MAX_DEPTH {
+            return (parent, before);
+        }
+        let mut place = parent;
+        for _ in MAX_DEPTH - 1..depth {
+            match self.above(dom, place) {
+                Some(p) => place = p,
+                None => break,
+            }
+        }
+        (place, None)
+    }
+
     /// Appends a node or text to `parent` before `before`. Text joins the text node that is before the position.
     fn insert(&self, parent: NodeId, child: NodeOrText<NodeId>, before: Option<NodeId>) {
         self.access.with(|dom| match child {
-            NodeOrText::AppendNode(n) => dom.insert_before(parent, n, before),
+            NodeOrText::AppendNode(n) => {
+                // A node that has a parent or children moves: the recorded depth can be wrong after that.
+                if dom.parent(n).is_some() || dom.first_child(n).is_some() {
+                    self.limit.last.set(None);
+                }
+                let (parent, before) = self.limited(dom, parent, before);
+                dom.insert_before(parent, n, before)
+            }
             NodeOrText::AppendText(text) => {
                 let prev = match before {
                     Some(b) => dom.prev_sibling(b),
@@ -165,7 +223,9 @@ impl<A: Access> TreeSink for Sink<A> {
     }
 
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
-        self.access.with(|dom| dom.template_contents(*target).expect("the element is a template"))
+        let contents = self.access.with(|dom| dom.template_contents(*target).expect("the element is a template"));
+        self.limit.hosts.borrow_mut().insert(contents, *target);
+        contents
     }
 
     fn same_node(&self, x: &NodeId, y: &NodeId) -> bool {
@@ -199,10 +259,12 @@ impl<A: Access> TreeSink for Sink<A> {
     }
 
     fn remove_from_parent(&self, target: &NodeId) {
+        self.limit.last.set(None);
         self.access.with(|dom| dom.remove(*target));
     }
 
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
+        self.limit.last.set(None);
         self.access.with(|dom| {
             while let Some(c) = dom.first_child(*node) {
                 dom.append_child(*new_parent, c);
@@ -228,7 +290,7 @@ pub fn parse_document(text: &str, dom: &mut Dom) {
 
 /// Parses an HTML document into the empty document `document` (`DOMParser`). No script runs.
 pub fn parse_into(text: &str, dom: &mut Dom, document: NodeId) {
-    let sink = Sink { access: Borrowed(RefCell::new(dom)), document, owner: document, keep: false, line: Default::default() };
+    let sink = Sink { access: Borrowed(RefCell::new(dom)), document, owner: document, keep: false, line: Default::default(), limit: Default::default() };
     html5ever::parse_document(sink, options(false)).one(text);
 }
 
@@ -251,7 +313,7 @@ pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str, scripting: boo
     } else {
         dom.create_element_in(owner, QualName::new(None, html5ever::ns!(html), LocalName::from("body")), Vec::new())
     };
-    let sink = Sink { access: Borrowed(RefCell::new(&mut *dom)), document: holder, owner, keep: false, line: Default::default() };
+    let sink = Sink { access: Borrowed(RefCell::new(&mut *dom)), document: holder, owner, keep: false, line: Default::default(), limit: Default::default() };
     html5ever::driver::parse_fragment_for_element(sink, options(scripting), context, scripting, None).one(text);
     // The parser puts the nodes into an `html` element below the holder.
     if let Some(root) = dom.first_child(holder) {
@@ -291,7 +353,7 @@ impl DocumentParser {
     /// `spare` is a VM that the parser uses as a place holder (see the field). `into_spare` gives it back.
     pub fn new(vm: &Vm, spare: Box<Vm>) -> DocumentParser {
         let document = vm.document();
-        let sink = Sink { access: Lent(RefCell::new(None)), document, owner: document, keep: true, line: Default::default() };
+        let sink = Sink { access: Lent(RefCell::new(None)), document, owner: document, keep: true, line: Default::default(), limit: Default::default() };
         let opts = options(true);
         DocumentParser {
             tokenizer: Tokenizer::new(TreeBuilder::new(sink, opts.tree_builder), opts.tokenizer),
@@ -430,65 +492,90 @@ const VOID: &[&str] = &[
 ];
 const RAW_TEXT: &[&str] = &["style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext", "noscript"];
 
-/// Writes the HTML text of the children of a node (the fragment serializing algorithm).
-pub fn serialize_children(dom: &Dom, n: NodeId, out: &mut String) {
+/// One item of the work list of the serializer. The serializer does not recurse: a tree has no depth limit.
+enum Work {
+    /// A node. The flag is true for a child of an element whose text is raw (`script`, `style`).
+    Node(NodeId, bool),
+    /// The end tag of an element.
+    Close(NodeId),
+}
+
+/// Adds the children of `n` to the work list. The last item of the list is the first child.
+fn push_children(dom: &Dom, n: NodeId, work: &mut Vec<Work>) {
     let n = dom.template_contents(n).unwrap_or(n);
     let raw = dom.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html) && RAW_TEXT.contains(&&*e.name.local));
-    for c in dom.children(n) {
-        if raw && dom.kind(c) == NodeKind::Text {
-            out.push_str(dom.text(c).unwrap_or(""));
-        } else {
-            serialize_node(dom, c, out);
-        }
-    }
+    let at = work.len();
+    work.extend(dom.children(n).map(|c| Work::Node(c, raw)));
+    work[at..].reverse();
+}
+
+/// Writes the HTML text of the children of a node (the fragment serializing algorithm).
+pub fn serialize_children(dom: &Dom, n: NodeId, out: &mut String) {
+    let mut work = Vec::new();
+    push_children(dom, n, &mut work);
+    serialize_work(dom, work, out);
 }
 
 /// Writes the HTML text of a node and of its descendants.
 pub fn serialize_node(dom: &Dom, n: NodeId, out: &mut String) {
-    match dom.kind(n) {
-        NodeKind::Element => {
-            let e = dom.element(n).expect("an element");
-            let name: &str = &e.name.local;
-            out.push('<');
-            out.push_str(name);
-            for a in &e.attrs {
-                out.push(' ');
-                if let Some(p) = &a.name.prefix {
-                    out.push_str(p);
-                    out.push(':');
+    serialize_work(dom, vec![Work::Node(n, false)], out);
+}
+
+fn serialize_work(dom: &Dom, mut work: Vec<Work>, out: &mut String) {
+    while let Some(item) = work.pop() {
+        let (n, raw) = match item {
+            Work::Node(n, raw) => (n, raw),
+            Work::Close(n) => {
+                out.push_str("</");
+                out.push_str(&dom.element(n).expect("an element").name.local);
+                out.push('>');
+                continue;
+            }
+        };
+        match dom.kind(n) {
+            NodeKind::Element => {
+                let e = dom.element(n).expect("an element");
+                let name: &str = &e.name.local;
+                out.push('<');
+                out.push_str(name);
+                for a in &e.attrs {
+                    out.push(' ');
+                    if let Some(p) = &a.name.prefix {
+                        out.push_str(p);
+                        out.push(':');
+                    }
+                    out.push_str(&a.name.local);
+                    out.push_str("=\"");
+                    escape(&a.value, true, out);
+                    out.push('"');
                 }
-                out.push_str(&a.name.local);
-                out.push_str("=\"");
-                escape(&a.value, true, out);
-                out.push('"');
+                out.push('>');
+                if e.name.ns == html5ever::ns!(html) && VOID.contains(&name) {
+                    continue;
+                }
+                work.push(Work::Close(n));
+                push_children(dom, n, &mut work);
             }
-            out.push('>');
-            if e.name.ns == html5ever::ns!(html) && VOID.contains(&name) {
-                return;
+            NodeKind::Text if raw => out.push_str(dom.text(n).unwrap_or("")),
+            NodeKind::Text => escape(dom.text(n).unwrap_or(""), false, out),
+            NodeKind::Comment => {
+                out.push_str("<!--");
+                out.push_str(dom.text(n).unwrap_or(""));
+                out.push_str("-->");
             }
-            serialize_children(dom, n, out);
-            out.push_str("</");
-            out.push_str(name);
-            out.push('>');
+            NodeKind::Doctype => {
+                out.push_str("<!DOCTYPE ");
+                out.push_str(dom.doctype(n).map(|d| d.0).unwrap_or("html"));
+                out.push('>');
+            }
+            NodeKind::ProcessingInstruction => {
+                out.push_str("<?");
+                out.push_str(dom.pi_target(n).unwrap_or(""));
+                out.push(' ');
+                out.push_str(dom.text(n).unwrap_or(""));
+                out.push('>');
+            }
+            NodeKind::Document | NodeKind::Fragment => push_children(dom, n, &mut work),
         }
-        NodeKind::Text => escape(dom.text(n).unwrap_or(""), false, out),
-        NodeKind::Comment => {
-            out.push_str("<!--");
-            out.push_str(dom.text(n).unwrap_or(""));
-            out.push_str("-->");
-        }
-        NodeKind::Doctype => {
-            out.push_str("<!DOCTYPE ");
-            out.push_str(dom.doctype(n).map(|d| d.0).unwrap_or("html"));
-            out.push('>');
-        }
-        NodeKind::ProcessingInstruction => {
-            out.push_str("<?");
-            out.push_str(dom.pi_target(n).unwrap_or(""));
-            out.push(' ');
-            out.push_str(dom.text(n).unwrap_or(""));
-            out.push('>');
-        }
-        NodeKind::Document | NodeKind::Fragment => serialize_children(dom, n, out),
     }
 }

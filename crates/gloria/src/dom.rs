@@ -1087,6 +1087,30 @@ pub trait DomTree {
 
     /// Makes a copy of a node whose owner document is `doc` (`importNode`).
     fn clone_node_in(&mut self, n: NodeId, deep: bool, doc: NodeId) -> NodeId {
+        let root = self.clone_one(n, doc);
+        if deep {
+            // A list of work, not recursion: a tree has no depth limit. An item is a node, its copy, and the
+            // owner document of the copies of its children.
+            let mut work = vec![(n, root, doc)];
+            while let Some((from, to, doc)) = work.pop() {
+                if let (Some(from), Some(to)) = (self.template_contents(from), self.template_contents(to)) {
+                    let owner = self.document_of(to);
+                    work.push((from, to, owner));
+                }
+                let kids: Vec<NodeId> = self.children(from).collect();
+                for k in kids {
+                    let c = self.clone_one(k, doc);
+                    self.append_child(to, c);
+                    work.push((k, c, doc));
+                }
+            }
+        }
+        root
+    }
+
+    /// Makes a copy of a node without its descendants.
+    #[doc(hidden)]
+    fn clone_one(&mut self, n: NodeId, doc: NodeId) -> NodeId {
         enum Source {
             Element,
             Text(String),
@@ -1103,7 +1127,7 @@ pub trait DomTree {
             NodeData::Pi { target, data } => Source::Pi(target.clone(), data.clone()),
             NodeData::Fragment | NodeData::Document(_) => Source::Fragment,
         };
-        let data = match source {
+        match source {
             Source::Element => {
                 let (name, attrs, value, dirty, selected, state) = {
                     let e = self.element(n).expect("an element");
@@ -1116,16 +1140,6 @@ pub trait DomTree {
                     c.selected = selected;
                     c.state.0 = (c.state.0 & !ElementState::CHECKED.0) | (state.0 & ElementState::CHECKED.0);
                 }
-                if deep {
-                    if let (Some(from), Some(to)) = (self.template_contents(n), self.template_contents(copy)) {
-                        let kids: Vec<NodeId> = self.children(from).collect();
-                        let owner = self.document_of(to);
-                        for k in kids {
-                            let c = self.clone_node_in(k, true, owner);
-                            self.append_child(to, c);
-                        }
-                    }
-                }
                 copy
             }
             Source::Text(t) => self.create_text_in(doc, &t),
@@ -1133,15 +1147,7 @@ pub trait DomTree {
             Source::Doctype(a, b, c) => self.create_doctype_in(doc, &a, &b, &c),
             Source::Pi(target, data) => self.create_pi_in(doc, &target, &data),
             Source::Fragment => self.create_fragment_in(doc),
-        };
-        if deep {
-            let kids: Vec<NodeId> = self.children(n).collect();
-            for k in kids {
-                let c = self.clone_node_in(k, true, doc);
-                self.append_child(data, c);
-            }
         }
-        data
     }
 
     /// Sets the text of a text node or of a comment.

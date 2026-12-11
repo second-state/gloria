@@ -65,6 +65,10 @@ pub struct LayoutCx<'a> {
     metrics: HashMap<(FontId, u32), FontMetrics>,
     widths: HashMap<(FontId, u32), HashMap<String, f32>>,
     intrinsic: HashMap<*const LayoutBox, (f32, f32)>,
+    /// The results of `collapses_through` and of `top_margin_chain` for a box and the width of its containing
+    /// block. Without them, the time for nested blocks grows with the third power of the depth.
+    through: std::cell::RefCell<HashMap<(*const LayoutBox, u32), bool>>,
+    top_margins: std::cell::RefCell<HashMap<(*const LayoutBox, u32), block::Margin>>,
     pub abs: Vec<AbsPending<'a>>,
     /// More than zero while a layout only measures: then boxes out of flow are not recorded.
     measuring: u32,
@@ -80,6 +84,8 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         metrics: HashMap::new(),
         widths: HashMap::new(),
         intrinsic: HashMap::new(),
+        through: Default::default(),
+        top_margins: Default::default(),
         abs: Vec::new(),
         measuring: 0,
     };
@@ -386,6 +392,9 @@ impl<'a> LayoutCx<'a> {
     }
 
     fn compute_intrinsic(&mut self, b: &'a LayoutBox) -> (f32, f32) {
+        if crate::guard::stack_low() {
+            return (0.0, 0.0);
+        }
         if let (Some(w), _) = self.control_size(b) {
             return (w, w);
         }
@@ -500,6 +509,10 @@ impl<'a> LayoutCx<'a> {
     pub fn layout_box(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
         let mark = self.abs.len();
         let dims = self.dims(&b.style, cb.width);
+        // The stack is low (`gloria_js::guard`): the box is empty.
+        if crate::guard::stack_low() {
+            return self.make_box(b, GSize::new(content_w, forced_height.unwrap_or(0.0)), &dims, "block");
+        }
         let mut frag = match &b.kind {
             BoxKind::Replaced(r) => {
                 let size = self.replaced_size(b, r, cb, &dims);
@@ -702,6 +715,9 @@ pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
         dom.set_layout_rect(n, None);
     }
     fn walk(dom: &mut crate::dom::Dom, f: &Fragment, ox: f32, oy: f32) {
+        if crate::guard::stack_low() {
+            return;
+        }
         let x = ox + f.rect.x;
         let y = oy + f.rect.y;
         if let FragKind::Box(b) = &f.kind {

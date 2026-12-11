@@ -413,6 +413,9 @@ impl<'i> RuleBodyItemParser<'i, Vec<Declaration>, ()> for DeclParser {
 
 /// Parses one declaration from the name and the text of the value. Returns `None` if the declaration is not valid.
 pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Declaration>> {
+    if super::nests_too_deep(raw) {
+        return None;
+    }
     let mut value = raw.trim();
     let mut important = false;
     if let Some(bang) = value.rfind('!') {
@@ -493,6 +496,10 @@ struct RuleParser<'a> {
 
 impl RuleParser<'_> {
     fn nested(&mut self, input: &mut Parser) {
+        // Rules that nest too deep for the stack (`gloria_js::guard`) are dropped.
+        if crate::guard::stack_low() {
+            return;
+        }
         let mut iter = StyleSheetParser::new(input, self);
         while iter.next().is_some() {}
     }
@@ -512,6 +519,9 @@ pub fn supports_text(condition: &str) -> bool {
 
 /// Evaluates the condition of `@supports`.
 fn supports_condition(input: &mut Parser) -> bool {
+    if crate::guard::stack_low() {
+        return false;
+    }
     let mut result: Option<bool> = None;
     let mut negate_next = false;
     let mut op_and = true;

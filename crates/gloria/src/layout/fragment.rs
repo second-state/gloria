@@ -17,6 +17,17 @@ pub struct Fragment {
     pub children: Vec<Fragment>,
 }
 
+impl Drop for Fragment {
+    /// Free the descendants with a list of work, not with recursion: a later task can free a deep tree when
+    /// the stack is almost full.
+    fn drop(&mut self) {
+        let mut work = std::mem::take(&mut self.children);
+        while let Some(mut f) = work.pop() {
+            work.append(&mut f.children);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum FragKind {
     Box(Box<BoxFrag>),
@@ -122,6 +133,9 @@ impl Fragment {
 
     /// Computes the scrollable overflow of each box fragment below this fragment.
     pub fn compute_overflow(&mut self) -> Rect {
+        if crate::guard::stack_low() {
+            return self.overflow();
+        }
         let own = Rect::new(0.0, 0.0, self.rect.width, self.rect.height);
         let mut all = own;
         for c in &mut self.children {
@@ -157,6 +171,9 @@ pub fn dump(root: &Fragment, dom: &Dom) -> String {
 }
 
 fn dump_into(f: &Fragment, dom: &Dom, ox: f32, oy: f32, depth: usize, out: &mut String) {
+    if crate::guard::stack_low() {
+        return;
+    }
     let x = ox + f.rect.x;
     let y = oy + f.rect.y;
     for _ in 0..depth {

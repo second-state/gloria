@@ -85,7 +85,10 @@ impl<'a> Collector<'a, '_> {
                     let line_height = self.cx.line_height(&c.style);
                     self.boxes.push(IBox { b: c, dims, metrics, line_height });
                     self.units.push(Unit::Open(k));
-                    self.collect(&c.children);
+                    // When the stack is low (`gloria_js::guard`), the inline box is empty.
+                    if !crate::guard::stack_low() {
+                        self.collect(&c.children);
+                    }
                     self.units.push(Unit::Close(k));
                 }
                 _ => {
@@ -835,6 +838,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
 /// The first character or atomic inline of the line always stays. `first` is true until one stays.
 /// Returns the place where the content ends now, or `None` if all the content is before the limit.
 fn cut_line(cx: &mut LayoutCx, children: &mut Vec<Fragment>, limit: f32, first: &mut bool) -> Option<f32> {
+    if crate::guard::stack_low() {
+        return None;
+    }
     for i in 0..children.len() {
         let c = &mut children[i];
         if c.rect.right() <= limit + 0.01 {

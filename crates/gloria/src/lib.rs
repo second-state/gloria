@@ -2,6 +2,8 @@
 //!
 //! The design is in docs/browser-design.md.
 
+pub use gloria_js::guard;
+
 pub mod animate;
 pub mod css;
 pub mod dom;

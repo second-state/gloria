@@ -335,6 +335,38 @@ impl<'a> Cx<'a> {
         parent_display: Option<Display>,
         all: bool,
     ) {
+        let Some((style, all)) = self.style_self(dom, node, parent, parent_display, all) else {
+            return;
+        };
+        // The stack is low (`gloria_js::guard`): the descendants get no style, and thus no box.
+        if crate::guard::stack_low() {
+            self.clear(dom, node, false);
+            return;
+        }
+        let children: Vec<NodeId> = dom
+            .children(node)
+            .filter(|c| dom.kind(*c) == NodeKind::Element)
+            .collect();
+        self.matcher.enter(dom, node);
+        for c in children {
+            self.style_element(dom, c, &style, Some(style.display), all);
+        }
+        self.matcher.leave(dom, node);
+    }
+
+    /// Computes the style of one element and of its pseudo-elements. Returns the style and the new value of
+    /// `all` if the pass must continue with the children.
+    /// This is a separate function, not inlined: it has large local values, and `style_element` calls itself
+    /// for each level of the tree. Thus one level of the tree uses little stack.
+    #[inline(never)]
+    fn style_self(
+        &mut self,
+        dom: &mut Dom,
+        node: NodeId,
+        parent: &Rc<ComputedStyle>,
+        parent_display: Option<Display>,
+        all: bool,
+    ) -> Option<(Rc<ComputedStyle>, bool)> {
         let is_root = parent_display.is_none();
         // `all`: the pass computes the styles of all descendants.
         let mut all = all;
@@ -444,21 +476,13 @@ impl<'a> Cx<'a> {
         if style.display == Display::None {
             // The descendants of a box without display have no style.
             self.clear(dom, node, false);
-            return;
+            return None;
         }
         if !all && !changed {
             // The children read only the style of their parent, and their selectors match as before.
-            return;
+            return None;
         }
-        let children: Vec<NodeId> = dom
-            .children(node)
-            .filter(|c| dom.kind(*c) == NodeKind::Element)
-            .collect();
-        self.matcher.enter(dom, node);
-        for c in children {
-            self.style_element(dom, c, &style, Some(style.display), all);
-        }
-        self.matcher.leave(dom, node);
+        Some((style, all))
     }
 
     /// Removes the styles and the effects of the descendants of an element without a box, and of the element
@@ -747,7 +771,8 @@ fn resolve_custom(
     let Some(raw) = declared.get(name) else {
         return inherited.get(name).cloned();
     };
-    if visiting.iter().any(|v| v == name) {
+    // A chain of `var()` that is too long for the stack (`gloria_js::guard`) has no value, as a cycle.
+    if visiting.iter().any(|v| v == name) || crate::guard::stack_low() {
         return None;
     }
     visiting.push(name.to_string());
@@ -771,7 +796,7 @@ fn substitute_depth(
     lookup: &dyn Fn(&str) -> Option<String>,
     depth: u32,
 ) -> Option<String> {
-    if depth > 32 {
+    if depth > 32 || crate::guard::stack_low() {
         return None;
     }
     let bytes = text.as_bytes();

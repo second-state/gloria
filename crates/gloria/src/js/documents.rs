@@ -115,6 +115,9 @@ fn text_rect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         return Ok(Value::NULL);
     }
     fn walk(f: &Fragment, n: NodeId, x: f32, y: f32, out: &mut Option<Rect>) {
+        if crate::guard::stack_low() {
+            return;
+        }
         let (x, y) = (x + f.rect.x, y + f.rect.y);
         if let FragKind::Text(t) = &f.kind {
             if t.node == Some(n) {

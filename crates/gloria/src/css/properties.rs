@@ -2329,6 +2329,10 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
 
 /// Parses the text of a value for a property. The cascade uses this function after it substitutes `var()`.
 pub fn parse_property_text(name: &str, text: &str, out: &mut Vec<(Prop, PValue)>) -> PR<()> {
+    // The text after the substitution of `var()` can nest deeper than each of its parts.
+    if super::nests_too_deep(text) {
+        return Err(());
+    }
     let mut input = ParserInput::new(text);
     let mut parser = Parser::new(&mut input);
     parse_property(name, &mut parser, false, out)
@@ -2336,6 +2340,9 @@ pub fn parse_property_text(name: &str, text: &str, out: &mut Vec<(Prop, PValue)>
 
 /// True if the tokens up to the end of the input contain `var(` or `env(`. The function reads the input to its end.
 pub fn has_var(input: &mut Parser) -> bool {
+    if crate::guard::stack_low() {
+        return false;
+    }
     let mut found = false;
     while let Ok(token) = input.next_including_whitespace().cloned() {
         match token {

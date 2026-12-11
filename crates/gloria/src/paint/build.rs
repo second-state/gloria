@@ -92,6 +92,9 @@ pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> V
 }
 
 fn find_path<'f>(f: &'f Fragment, target: *const Fragment, path: &mut Vec<&'f Fragment>) -> bool {
+    if crate::guard::stack_low() {
+        return false;
+    }
     path.push(f);
     if std::ptr::eq(f, target) || f.children.iter().any(|c| find_path(c, target, path)) {
         return true;
@@ -349,6 +352,10 @@ impl<'a> Builder<'a> {
     /// Paints a stacking context, or a box that paints as one (a float, an atomic inline, a positioned box).
     /// `off` is the page position of the origin of the parent fragment.
     fn context(&mut self, f: &Fragment, off: Point, real: bool) {
+        // The stack is low (`gloria_js::guard`): the fragment and its descendants are not painted.
+        if crate::guard::stack_low() {
+            return;
+        }
         let o = f.origin();
         let pos = Point::new(off.x + o.x, off.y + o.y);
         let Some(b) = f.as_box() else {
@@ -436,6 +443,9 @@ impl<'a> Builder<'a> {
 
     /// Finds the positioned boxes and the stacking contexts below `f` that the stacking context of `f` paints.
     fn collect<'f>(&self, f: &'f Fragment, pos: Point, clips: &mut Vec<(Rect, Radii)>, out: &mut Vec<Entry<'f>>) {
+        if crate::guard::stack_low() {
+            return;
+        }
         let clip = self.clip_of(f, pos);
         if let Some(c) = clip {
             clips.push(c);
@@ -472,6 +482,9 @@ impl<'a> Builder<'a> {
 
     /// Paints the children of `f` for one phase. `pos` is the page position of `f`.
     fn children(&mut self, f: &Fragment, pos: Point, phase: Phase) {
+        if crate::guard::stack_low() {
+            return;
+        }
         if let Some((b, items)) = f.as_box().and_then(|b| Some((b, self.input.controls.get(&b.node?)?))) {
             // A text control: its text, its selection, and its caret come from the page, not from its children.
             if phase == Phase::Inline && b.style.visibility == Visibility::Visible && self.hit.is_none() {
@@ -639,6 +652,9 @@ impl<'a> Builder<'a> {
 
     /// Paints the content of a line box or of an inline box.
     fn inline(&mut self, f: &Fragment, pos: Point) {
+        if crate::guard::stack_low() {
+            return;
+        }
         for c in &f.children {
             let o = c.origin();
             let cpos = Point::new(pos.x + o.x, pos.y + o.y);

@@ -12,6 +12,9 @@ use std::collections::HashMap;
 
 /// True if a box below `f` has `position: sticky`.
 pub fn any(f: &Fragment) -> bool {
+    if crate::guard::stack_low() {
+        return false;
+    }
     f.as_box().is_some_and(|b| b.style.position == Position::Sticky) || f.children.iter().any(any)
 }
 
@@ -71,6 +74,9 @@ impl Walk<'_> {
     /// `off` is the viewport position of the origin of the parent fragment. `port` and `cb` are the scrollport and
     /// the containing block for `f`. `shift` is the sum of the sticky offsets of the ancestors.
     fn fragment(&mut self, f: &Fragment, off: Point, port: Rect, cb: Rect, shift: Point, top: bool) {
+        if crate::guard::stack_low() {
+            return;
+        }
         let mut pos = Point::new(off.x + f.rect.x, off.y + f.rect.y);
         let Some(b) = f.as_box() else {
             for c in &f.children {
