@@ -946,6 +946,47 @@ a mask, and `CSS.supports` is false for them and for a list of two or more layer
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
 
+### Brotli and WOFF2
+
+The engine has its own Brotli decompressor and its own WOFF2 decoder, because no crate that the project permits
+decodes Brotli. The two modules are not connected to the page yet: the network code does not decode
+`Content-Encoding: br`, and no code loads a font from a WOFF2 file.
+
+**Brotli** (`brotli.rs`). `brotli::decompress(input, max_output)` decodes one full stream of RFC 7932 and gives
+the bytes or an error. The static dictionary is the file `brotli/dictionary.bin` (122784 bytes; `NOTICE.md` has
+its source), and a unit test compares its CRC-32 with the value of RFC 7932, Appendix A.
+
+- The input is not trusted. The decoder does not panic and does not recurse. Each malformed stream gives an error.
+- The output is one vector that grows with the bytes that the stream makes. The header of a meta-block states its
+  length; the decoder compares that length with the limit before it decodes the meta-block. A window size or a
+  length in a header does not make the decoder allocate. A copy reads from the output, so there is no window buffer.
+- The tables of the prefix codes of one meta-block are at most approximately 25 MB, for a stream that has 256 codes
+  with the longest code lengths in each of the three groups. A usual stream needs some kilobytes.
+- Bytes after the end of the stream are an error.
+- Not supported: the large window of Brotli (a window of more than 16 MB, which is not in RFC 7932) gives
+  `Error::Unsupported`; a shared dictionary; a stream that arrives in parts (the caller gives all bytes in one call).
+
+**WOFF2** (`woff2.rs`). `woff2::decode(input, max_output)` converts a WOFF2 file to an SFNT file (TrueType or
+OpenType). It reads the header, the table directory (known tags and tags of 4 bytes, UIntBase128 lengths), and the
+Brotli stream; it reverses the `glyf` and `loca` transform and the `hmtx` transform; and it calculates the
+checksum of each table and `checkSumAdjustment` of the `head` table.
+
+- The tables of the result keep the order of the WOFF2 file. The records of the directory are in the order of
+  the tags. Each glyph of a `glyf` table that the decoder makes starts at a multiple of 4 bytes.
+- The limit `max_output` is for the output of the Brotli stream and for the result. The decoder adds the lengths
+  of the directory and compares the sum with the limit before it decodes the stream.
+- A file has at most 128 tables (`woff2::MAX_TABLES`). The glyph count is a number of 16 bits. Each step of a loop
+  reads bytes of the input, so the size of the input limits the work.
+- The decoder does not compare the lengths that the directory states for the original `glyf`, `loca`, and `hmtx`
+  tables with the tables that it makes, and it does not use `totalSfntSize` or the `length` field of the header.
+- Not supported: a font collection (the flavor `ttcf`) gives `Error::Unsupported`. The decoder ignores the
+  metadata block and the private data block. The old WOFF format (version 1, zlib) is a different format.
+
+The tests are `crates/gloria/tests/brotli.rs` (streams of the reference encoder, streams that the test builds for
+each transform of the dictionary, truncated input, random bytes), `crates/gloria/tests/woff2.rs` (a WOFF2 writer
+for the tests, each kind of glyph, changed files), and `crates/gloria-ref/tests/woff2_font.rs` (cosmic-text loads
+and draws the decoded font). `docs/performance.md` has the speed and the code size.
+
 ### Form controls
 
 Form controls are drawn by Gloria, not by the host. The user-agent style sheet gives the default look, so author CSS can change it.

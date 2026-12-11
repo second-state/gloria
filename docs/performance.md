@@ -3,7 +3,8 @@
 This page records the benchmark programs, how to run them, and the measured times.
 Copy the numbers from the output of the runner. Do not estimate them.
 
-The last section, "The update of a page after a small change", is about the browser half (`crates/gloria`).
+The last two sections, "The update of a page after a small change" and "The Brotli decompressor and the WOFF2
+decoder", are about the browser half (`crates/gloria`).
 
 ## The benchmark programs
 
@@ -235,3 +236,43 @@ The numbers are the full update, the pointer move, and the class with colors on 
 - The full update of the generated page is 26 ms. Style sharing is not implemented.
 - A change that needs layout runs layout for the full document: 10.9 ms on the generated page.
 - A change that needs only paint builds the display list of the full document again (2.0 ms on the generated page).
+
+## The Brotli decompressor and the WOFF2 decoder
+
+`crates/gloria/src/brotli.rs` and `crates/gloria/src/woff2.rs`. Measured on 2026-12-11 on an Apple M2 Ultra,
+macOS, rustc 1.98.0, release build.
+
+### The decode speed
+
+```sh
+brotli -q 11 -o file.br file
+cargo run --release -p gloria --example brotli_time -- file.br file
+```
+
+The program decodes the stream 20 times and prints the best time. The speed is megabytes (10^6 bytes) of output
+for each second.
+
+| Input | Encoder options | Stream, bytes | Output, bytes | Time, ms | Speed, MB/s |
+|---|---|---:|---:|---:|---:|
+| `katex.min.js` of KaTeX (a minified script) | `-q 11` | 62797 | 276705 | 1.15 | 241 |
+| the same | `-q 5` | 70452 | 276705 | 1.12 | 248 |
+| The source files of `crates/gloria-js/src` in one file | `-q 11` | 453220 | 3198155 | 7.93 | 404 |
+| the same | `-q 5` | 554544 | 3198155 | 8.77 | 365 |
+
+The speed of the reference decoder on the same machine was not measured: only its command is there, and the time
+of one process start is larger than the time of the decode.
+
+### The code size
+
+The modules are not connected to the page, so the linker removes them from `gloria-ref`. For this measurement,
+`main` of `gloria-ref` got one call of `woff2::decode` and one call of `brotli::decompress`; that change is not
+in the repository. The sizes are bytes of the release build of `gloria-ref` on macOS (arm64).
+
+| | Without the calls | With the calls | Difference |
+|---|---:|---:|---:|
+| The file after `strip` | 16260896 | 16459592 | 198696 |
+| The section `__TEXT,__text` (code) | 7539800 | 7610056 | 70256 |
+| The section `__TEXT,__const` (the dictionary and the tables) | 4838768 | 4966896 | 128128 |
+| The section `__DATA_CONST,__const` | 2279080 | 2285952 | 6872 |
+
+The dictionary is 122784 bytes of the difference.

@@ -38,6 +38,23 @@ The `gloria` crate decodes the legacy text encodings (GBK, Big5, Shift_JIS, and 
 The image files in `crates/gloria/tests/images/`, `crates/gloria/tests/pages/`, and `crates/gloria-ref/pages/` were
 made for this repository. They have the license of the code.
 
+## Brotli
+
+`crates/gloria/src/brotli/dictionary.bin` is the static dictionary of the Brotli format (RFC 7932, Appendix A):
+122784 bytes with the CRC-32 `0x5136cb04`. The bytes are the dictionary of the reference implementation
+(<https://github.com/google/brotli>, version 1.2.1): they were copied from its library `libbrotlicommon`, where
+they are the array `kBrotliDictionaryData` of `c/common/dictionary.c`. Copyright (c) 2009, 2010, 2013-2016 by the
+Brotli Authors. The license is the MIT license.
+
+The table of the transforms and the tables of the literal contexts in `crates/gloria/src/brotli.rs` are the
+tables of RFC 7932 (sections 7.1 and 8, Appendix B).
+
+The files `crates/gloria/tests/brotli/*.br` are the output of the `brotli` command of the reference implementation
+(version 1.2.1) for inputs that `crates/gloria/tests/brotli.rs` makes. `transforms.txt` is the output of
+`brotli -d` for a stream that the same test builds. The Brotli stream in `crates/gloria/tests/fonts/test.woff2` is
+the output of the same command; the font in that file was made for this repository
+(`crates/gloria/tests/woff2.rs`). These files have the license of the code.
+
 ## Test262
 
 The Test262 test suite is not in this repository. `scripts/get-test262.sh` gets it. It has its own license.
@@ -46,3 +63,4 @@ The Test262 test suite is not in this repository. `scripts/get-test262.sh` gets 
 
 - Put the full text of the Unicode License V3 into the repository. This file has only the link.
 - Check that each generated file names its source.
+- Put the text of the MIT license of the Brotli Authors into the repository, for the dictionary.
