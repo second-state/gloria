@@ -3,8 +3,8 @@
 This page records the benchmark programs, how to run them, and the measured times.
 Copy the numbers from the output of the runner. Do not estimate them.
 
-The last two sections, "The update of a page after a small change" and "The Brotli decompressor and the WOFF2
-decoder", are about the browser half (`crates/gloria`).
+The last three sections, "The update of a page after a small change", "The Brotli decompressor and the WOFF2
+decoder", and "The WebP decoder", are about the browser half (`crates/gloria`).
 
 ## The benchmark programs
 
@@ -276,3 +276,31 @@ in the repository. The sizes are bytes of the release build of `gloria-ref` on m
 | The section `__DATA_CONST,__const` | 2279080 | 2285952 | 6872 |
 
 The dictionary is 122784 bytes of the difference.
+
+## The WebP decoder
+
+`crates/gloria/src/webp.rs` and `crates/gloria/src/webp/`. Measured on 2026-12-12 on an Apple M2 Ultra, macOS,
+rustc 1.98.0, release build.
+
+```sh
+python3 crates/gloria/tests/webp/make.py --large target/webp-large     # needs cwebp of libwebp
+cargo run --release -p gloria --example image_time -- target/webp-large/large-lossy.webp
+/usr/bin/time -l target/release/examples/image_time target/webp-large/large-lossy.webp 0    # the base
+/usr/bin/time -l target/release/examples/image_time target/webp-large/large-lossy.webp 1
+```
+
+The script draws a picture of 1024 by 1024 pixels (1.05 megapixels): gradients, sharp edges, lines, and a region
+of noise that is 1/6 of the picture. The program decodes the file 30 times and prints the best time. The memory
+is the "peak memory footprint" that `/usr/bin/time -l` prints for a run that decodes one time, minus the number for
+a run that only reads the file. It has the 4.19 MB of the result (4 bytes for each pixel). The time of the
+reference decoder is the "Time to decode picture" of `dwebp -v -nodither` (libwebp 1.6.0, with NEON code).
+
+| File | Encoder options | File, bytes | Time, ms | Reference, ms | Peak memory, MB | Bytes for each pixel |
+|---|---|---:|---:|---:|---:|---:|
+| `large-lossy.webp` | `-q 75` | 265768 | 22.96 | 14 | 5.87 | 5.59 |
+| `large-lossy-alpha.webp` (alpha plane with lossless compression) | `-q 75` | 246098 | 27.18 | 17 | 5.87 | 5.59 |
+| `large-lossless.webp` (with alpha values) | `-lossless -exact` | 713406 | 10.67 | 9 | 4.60 | 4.39 |
+
+One half of the time of the lossy decoder is the boolean decoder of the coefficients (`read_coefficients`), one
+fifth is the loop filter, and one eighth is the conversion to RGB (from `sample` on a loop of 400 decodes). The
+decoder has no SIMD code.

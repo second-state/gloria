@@ -472,6 +472,31 @@ icons (checked: only the new PNG files at 1280). These pages keep their class.
 Not checked: no one compared a drawing with the picture of another browser. Text in an SVG picture does not show
 (the engine does not draw it); no page of the run has a visible gap from this, as far as the PNG files show.
 
+## The run with WebP images
+
+2026-12-12. The engine now decodes WebP (`docs/browser-design.md`, section 6, "Images"). Two runs used the same
+saved pages and did not use the network: one with the tree before the decoder and one with the tree after it. The
+store was read only (`--store` named a directory of links, and the results went into `target/`). The comparison
+of the two runs gives:
+
+- No load has another result for the load event, the time limit, or the number of script errors. 79 of the 80
+  loads end with the load event in the two runs (`ustc-login` at 480 ends at the time limit).
+- The requests that the manifest does not have are the same lines in the two runs. None of them is a WebP file.
+- 4 of the 80 PNG files are different: the two of `bbc-news` and the two of `oschina-login`.
+
+The store has 142 WebP files: 140 of `bbc-news` and 2 of `oschina-login` (141 simple lossy files and 1 file of
+the extended format). The decoder gives each of the 142 files the same pixels as `dwebp -nodither` of
+libwebp 1.6.0 (a comparison of each byte).
+
+| Page | What shows now | Class |
+|---|---|---|
+| bbc-news | The pictures of the articles, at the two widths. The red heading "NEWS" is behind the top edge of the main picture; no one examined this layout. | usable with defects |
+| oschina-login | The logo. The PNG files show no fault. | correct (was: usable with defects) |
+
+A reader looked at the two new PNG files of `bbc-news` and at the new PNG file of `oschina-login` at 480. Root
+cause 2 of the table above ("WebP pictures are not decoded") is gone. Root cause 4 (the `alt` text with
+`line-height: 0`) is still in the engine, but no picture of `bbc-news` in the first 800 pixels fails now.
+
 ## How to run it again
 
 ```sh

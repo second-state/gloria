@@ -191,7 +191,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `document.fonts`, and `FontFace` are not implemented. `crates/gloria-ref/pages/blocks.ttf` is a font of this
   repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file and `crates/gloria/tests/fonts.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
-  the first frame of a GIF with its own decoder. WebP and AVIF are not decoded: no `zune-*` crate does it.
+  the first frame of a GIF with its own decoder. AVIF and the ICO format are not decoded: no `zune-*` crate does it.
+  WebP has a decoder of this repository (`webp.rs` and `webp/`: lossy, lossless, the alpha plane, and the first
+  frame of an animation; `docs/browser-design.md`, section 6, "Images", has the limits for input that is not
+  trusted). A lossy picture has the same pixels as `dwebp -nodither` gives. The test files of
+  `crates/gloria/tests/webp/` come from `make.py` of that directory (it needs `cwebp`, `dwebp`, and `webpmux`);
+  the tests are `crates/gloria/tests/webp.rs`. The requests of the page name `image/webp` in `Accept`.
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.

@@ -805,15 +805,61 @@ patterns of the MIME Sniffing standard say. The URL and the `Content-Type` heade
 | JPEG | zune-jpeg | Baseline and progressive; grayscale, YCbCr, CMYK, and YCCK. The orientation of the Exif data turns the image. |
 | BMP | zune-bmp | |
 | GIF | `image.rs` | The first frame only, on the logical screen, with the transparent color and with interlacing. |
+| WebP | `webp.rs` | Lossy, lossless, and the extended format with an alpha plane. An animation shows its first frame on a transparent canvas. |
 
-No published `zune-*` crate decodes WebP, AVIF, or the ICO format, so the engine does not decode them. An image of
+No published `zune-*` crate decodes AVIF or the ICO format, so the engine does not decode them. An image of
 such a format is an image that failed. An SVG file is an image: the engine draws it (see "SVG" below).
+
+**WebP.** No published `zune-*` crate decodes WebP, so the decoder is code of this repository (`webp.rs`,
+`webp/vp8.rs`, `webp/vp8l.rs`, `webp/tables.rs`), as the decoders of GIF, Brotli, and WOFF 2 are.
+
+- The container (WebP Container Specification): the simple lossy format (`VP8 `), the simple lossless format
+  (`VP8L`), and the extended format (`VP8X`). The decoder does not read the `ICCP`, `EXIF`, and `XMP ` chunks, and
+  it skips each chunk that it does not know. For an animation (`ANMF`) it decodes the first frame only and puts it
+  at its offset on a transparent canvas, as the GIF decoder does. The size of a picture must be the size of the
+  canvas, and a frame must be in the canvas.
+- The lossy format is a key frame of VP8 (RFC 6386): the boolean decoder, 1 to 8 token partitions, segments, each
+  intra prediction mode, the inverse DCT and the inverse Walsh-Hadamard transform, and the simple and the normal
+  loop filter. The decoder makes the Y, U, and V planes without the loop filter, then it filters them (the intra
+  prediction reads pixels that the filter did not change).
+- The conversion to RGB uses the integer formulas of the reference decoder (libwebp): BT.601 with the limited
+  range, and the "fancy" upsampling of the chroma planes (9/16, 3/16, 3/16, 1/16 of the four nearest samples).
+  So the pixels of a lossy picture are equal to the pixels that `dwebp -nodither` gives. The reference decoder
+  can add noise to hide bands (dithering); this decoder does not.
+- The alpha plane of a lossy picture (`ALPH`): no compression or lossless compression, and the four filters
+  (none, horizontal, vertical, gradient). The pixels are not premultiplied.
+- The lossless format (RFC 9649): prefix codes, the color cache, backward references, the entropy image (more
+  than one group of prefix codes), and the four transforms (predictor, color, subtract green, color indexing).
+  A lossless picture whose header says that it has no alpha values is opaque.
+- Data that ends early: the picture has the rows that the data has, and the other rows are transparent. A lossy
+  picture counts rows of 16 pixels. Data that is not valid in another way gives an image that failed.
+
+The data is not trusted:
+
+- The decoder refuses a picture, a canvas, or a frame with more than 64 * 1024 * 1024 pixels (the limit of
+  `image.rs`) before it allocates.
+- No function of the decoder calls itself. The lossless format has images in an image, but the depth is 1.
+- The input bounds each loop: a loop ends when the picture is complete or when the reader passes the end of the data.
+- Working memory at the peak for N pixels, with the 4 N bytes of the result: 4 N bytes and the images of the
+  transforms (about 0.75 N bytes if the file has each of them with the smallest block) for a lossless picture; 5.5 N bytes for a lossy picture, with an alpha plane
+  or without one (the planes are 1.5 N bytes; the decoder of the alpha plane writes into the buffer of the result).
+- The prefix codes of the lossless format: a file can state 65536 groups of 5 codes. A code uses 2 bytes for each
+  symbol that it has, and the file must give the length of each symbol, so the size of the file bounds this
+  memory. The fast table of a code has 512 bytes;
+  the decoder makes these tables only if the picture has 4096 pixels or more for each group (or for 16 groups or
+  fewer), so they are at most 0.63 N bytes or 41 KB.
+- A bitmap is allocated with zero bytes and the decoder does not write the rows that the data does not have. So a
+  small file that states a large size does not make the decoder write a large buffer.
+
+`docs/performance.md` has the measured time and memory. The tests are `crates/gloria/tests/webp.rs`; the files
+of `crates/gloria/tests/webp/` come from `make.py` of that directory, and each has the pixels of the reference
+decoder as a PNG file.
 
 **The source of an `img`.** `srcset::select` gives the URL and the pixel density of the source that an `img` shows:
 
 1. If the parent is a `picture`, the `source` elements before the `img` come first, in order. A `source` is skipped
    if it has no `srcset`, if its `media` does not match, or if its `type` is a format that the engine does not
-   decode (`image::decodes_type`). So a page that gives AVIF or WebP first and JPEG last shows the JPEG.
+   decode (`image::decodes_type`). So a page that gives AVIF first, WebP second, and JPEG last shows the WebP.
 2. If no `source` gives a candidate, the candidates are the `srcset` of the `img`, and its `src` with the density 1.
 3. A candidate with a `w` descriptor has the density `w / source size`. The source size is the length of the first
    entry of `sizes` whose media condition matches. Without such an entry it is the width of the viewport.
@@ -2017,8 +2063,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
 - Canvas, not supported: the list of section 6, "Canvas" (`filter`, WebGL, and `OffscreenCanvas`, for example).
-- Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF
-  and an animated PNG show one frame); WebP, AVIF, and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
+- Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF,
+  an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.
 - Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
