@@ -913,7 +913,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
 | `NavSettings` | Fields will come. |
 | `take_log`, `LogEntry`, `set_step_budget`, `eval`, `gc` | Expected to change. |
-| `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. |
+| `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |
 | The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
 | The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |
 

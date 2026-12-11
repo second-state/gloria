@@ -194,7 +194,7 @@ fn set_adopted(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         let length = vm.get(o, key, arg(args, 1))?;
         let length = vm.to_number(length)? as u32;
         for i in (0..length.saturating_sub(1)).step_by(2) {
-            let mut item = |vm: &mut Vm, i: u32| {
+            let item = |vm: &mut Vm, i: u32| {
                 let key = vm.key(&i.to_string());
                 let v = vm.get(o, key, arg(args, 1))?;
                 string_or_empty(vm, v)
