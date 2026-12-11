@@ -683,7 +683,7 @@ impl Page {
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
-| `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 256 frames or the number of `Page::set_frame_limit`), or the response forbids a frame (`X-Frame-Options`, `frame-ancestors`). The frame is an empty box. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
+| `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), or the response forbids a frame (`X-Frame-Options`, `frame-ancestors`). The frame is an empty box. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
 | `ScriptError { message, url, line, column, stack }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the file that has the code. `line` and `column` start at 1; the line of an inline script and of an event handler attribute is a line of the document. They are `None` when the engine does not know the position (a promise that was rejected with a value that is not an Error object). `stack` is the text of `error.stack`: the message, then one line for each call (`    at name (url:line:column)`). | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
 | `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
 | `StorageChanged { origin }` | A script changed `localStorage` of this origin. | Save `Page::storage()` (section 8). |
@@ -831,9 +831,9 @@ uses more stops, the log gets an `Error` line, and the page continues with the n
 a script with an endless loop blocks `pump` and `handle_event` for all time. There is no limit of wall time.
 
 **The frame limit.** `Page::set_frame_limit(frames)` limits the number of frames (`iframe` elements with a
-document) of a page. The default and the largest value is 256. Each frame has a realm of its own, and the page
-makes it in the task that adds the element: 256 frames need 3.5 s on the machine of the measurement (14 ms for
-each frame). A host on a small device sets a smaller number. A frame above the limit is an empty box, and the
+document) of a page. The default is 32, and the largest value is 256. Each frame has a realm of its own, and the page
+makes it in the task that adds the element: 32 frames need 0.45 s on the machine of the measurement (14 ms for
+each frame; a small device needs more). Measure the time on the device, and set the number that it permits. A frame above the limit is an empty box, and the
 host gets `FrameBlocked`.
 
 **Memory.** Each document has its own engine with its own heap. A navigation drops the engine of the old

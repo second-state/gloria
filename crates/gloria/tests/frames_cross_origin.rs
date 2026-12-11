@@ -1115,12 +1115,12 @@ fn attack_55_too_many_frames() {
     assert_eq!(blocked(&mut h).iter().filter(|b| b.1 == "the page has too many frames").count(), 9);
     assert_page_clean(&mut h);
     assert_eq!(eval_frame(&mut h, 0, "return [...document.querySelectorAll('iframe')].filter((f) => f.contentWindow === null).length"), "9");
-    // The limit without a setting of the host is 256 frames. A normal run needs 3.5 s for them; a run with
+    // The limit without a setting of the host is 32 frames. A normal run needs 0.5 s for them; a run with
     // `GLORIA_GC_STRESS` does not do this part, because it has the same code path as the part above.
     if std::env::var_os("GLORIA_GC_STRESS").is_none() {
         let mut h = pair("<script>for (let i = 0; i < 400; i++) document.body.appendChild(document.createElement('iframe'));</script>");
         settle(&mut h);
-        assert_eq!(h.page.frame_stats().frames, 256);
+        assert_eq!(h.page.frame_stats().frames, 32);
         assert!(blocked(&mut h).iter().any(|b| b.1 == "the page has too many frames"));
         assert_page_clean(&mut h);
     }
