@@ -277,6 +277,39 @@ in the repository. The sizes are bytes of the release build of `gloria-ref` on m
 
 The dictionary is 122784 bytes of the difference.
 
+## DEFLATE
+
+`crates/gloria/src/deflate.rs`: the compressor and the decompressor of `CompressionStream`,
+`DecompressionStream`, and the PNG writer of a canvas. Measured on 2026-12-12 on an Apple M2 Ultra, macOS,
+rustc 1.98.0, release build.
+
+```sh
+cargo run --release -p gloria --example deflate_tool -- time FILE
+```
+
+The program compresses the file to a gzip stream 20 times and decompresses the stream 20 times. The data goes in
+parts of 64 KiB, as a stream of a page gives it. The speed is mebibytes of data for each second, from the mean
+time. The numbers are the numbers of the Rust module: the streams of a page add the work of the script.
+The speeds are the median of three runs. Other builds ran on the machine at the time, so an idle machine can be faster.
+
+The input is 1 MiB (1048576 bytes) of text: the first bytes of the files `docs/*.md` and `crates/gloria/src/*.rs`
+of this repository in one file.
+
+| | Stream, bytes | Part of the input | Compress, MiB/s | Decompress, MiB/s |
+|---|---:|---:|---:|---:|
+| `deflate.rs` | 296338 | 28.26 % | 36.6 | 281.7 |
+| `gzip -6` (Apple gzip 487.0.1) | 296532 | 28.28 % | not measured | not measured |
+| `gzip -9` | 294534 | 28.09 % | not measured | not measured |
+| zlib 1.2.12, level 6, in the memory of one Python process | 296511 (zlib container) | 28.28 % | 37.9 | 983.6 |
+
+The stream of the compressor is 99.93 % of the stream of `gzip -6`. The compressor uses the search numbers of
+level 6 of zlib, so the size is near; it ends a block at other places, so the size is not equal.
+The decompressor decodes one symbol for each step with a table of 10 bits, and it can stop at each symbol; it has
+no fast loop for the case that much input and much room are there. That is the difference to zlib.
+
+For data that does not compress (1 MiB of random bytes), the stream is the data and 338 bytes, the same size as
+the stream of zlib. For 3 000 000 zero bytes, the stream is 3091 bytes (zlib, level 6: 2941 bytes).
+
 ## The WebP decoder
 
 `crates/gloria/src/webp.rs` and `crates/gloria/src/webp/`. Measured on 2026-12-12 on an Apple M2 Ultra, macOS,

@@ -7,6 +7,7 @@
 
 pub(crate) mod canvas;
 pub(crate) mod collections;
+pub mod compression;
 pub(crate) mod documents;
 pub mod digest;
 pub(crate) mod events;
@@ -31,9 +32,9 @@ pub(crate) type R = JsResult<Value>;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("worker.js", include_str!("worker.js"))];
+const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
-const WORKER_PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
 /// The interfaces of the global scope of a worker that have a prototype object made by Rust.
 const WORKER_INTERFACES: &[(&str, &str)] = &[("EventTarget", ""), ("WorkerGlobalScope", "EventTarget"), ("DedicatedWorkerGlobalScope", "WorkerGlobalScope"), ("Event", "")];
@@ -45,7 +46,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
-    "portPipe", "portHome", "portLeave", "portPost", "portClose",
+    "portPipe", "portHome", "portLeave", "portPost", "portClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
 ];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
@@ -424,6 +425,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     net::install_internal(vm, all);
     globals::install_internal(vm, all);
     worker::install_internal(vm, all);
+    compression::install_internal(vm, all);
     let internal = vm.new_object();
     for name in WORKER_INTERNAL {
         let key = vm.key(name);
@@ -478,6 +480,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     shadow::install_internal(vm, internal);
     canvas::install_internal(vm, internal);
     worker::install_internal(vm, internal);
+    compression::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);

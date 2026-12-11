@@ -10,11 +10,35 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// One fragment. `rect` is the border box. Its position is relative to the border box of the parent fragment.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Fragment {
     pub rect: Rect,
     pub kind: FragKind,
     pub children: Vec<Fragment>,
+}
+
+impl Clone for Fragment {
+    /// Copy the descendants with a list of work, not with recursion. Layout copies a result that it kept when
+    /// the stack is almost full, and that result can have more levels than the free stack has room for.
+    fn clone(&self) -> Fragment {
+        let start = |f: &Fragment| Fragment { rect: f.rect, kind: f.kind.clone(), children: Vec::with_capacity(f.children.len()) };
+        // The fragments on the way from `self` to the fragment in work: the source, the copy, and the number
+        // of children that the copy has.
+        let mut path = vec![(self, start(self))];
+        loop {
+            let (source, copy) = path.last_mut().expect("the path has the fragment in work");
+            if let Some(child) = source.children.get(copy.children.len()) {
+                let next = (child, start(child));
+                path.push(next);
+                continue;
+            }
+            let (_, done) = path.pop().expect("the path has the fragment in work");
+            match path.last_mut() {
+                Some((_, parent)) => parent.children.push(done),
+                None => return done,
+            }
+        }
+    }
 }
 
 impl Drop for Fragment {
@@ -226,5 +250,32 @@ fn dump_into(f: &Fragment, dom: &Dom, ox: f32, oy: f32, depth: usize, out: &mut 
     }
     for c in &f.children {
         dump_into(c, dom, x, y, depth + 1, out);
+    }
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::*;
+
+    /// A copy of a tree with 200 000 levels needs no stack for each level, and it keeps the order of the children.
+    #[test]
+    fn a_copy_of_a_deep_tree_does_not_recurse() {
+        let run = || {
+            let leaf = |x: f32| Fragment { rect: Rect { x, y: 0.0, width: 1.0, height: 1.0 }, kind: FragKind::Line, children: Vec::new() };
+            let mut tree = leaf(0.0);
+            for level in 1..200_000 {
+                tree = Fragment { rect: tree.rect, kind: FragKind::Line, children: vec![leaf(level as f32), tree, leaf(-1.0)] };
+            }
+            let copy = tree.clone();
+            let (mut f, mut levels) = (&copy, 1);
+            while f.children.len() == 3 {
+                assert_eq!((f.children[0].rect.x, f.children[2].rect.x), ((200_000 - levels) as f32, -1.0));
+                f = &f.children[1];
+                levels += 1;
+            }
+            (levels, f.children.len())
+        };
+        let result = std::thread::Builder::new().stack_size(64 << 10).spawn(run).expect("a thread").join().expect("the copy ends");
+        assert_eq!(result, (200_000, 0));
     }
 }

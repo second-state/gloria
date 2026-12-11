@@ -33,6 +33,7 @@ The modules of `gloria`:
 | `paint` | The display list and the function that builds it from the fragment tree |
 | `image` | Image decoding: PNG, JPEG, and BMP with the zune crates; the first frame of a GIF with a decoder in the module |
 | `srcset` | The selection of the image source of an `img`: `srcset`, `sizes`, `picture` |
+| `deflate` | DEFLATE with the containers of zlib and gzip: a compressor and a decompressor for data that arrives in parts (section 6, "DEFLATE and the compression streams") |
 | `page` | The embedding API: `Page` |
 | `url` | A resolver for relative URLs and the decoder of `data:` URLs |
 | `xml` | A parser and a serializer for XML documents (`DOMParser`, `responseXML`, `XMLSerializer`) |
@@ -1307,7 +1308,8 @@ and `the_step_budget_of_a_task_stops_a_script_that_only_draws` in `crates/gloria
 **The PNG file.** `canvas/png.rs` writes the file of `toDataURL` and `toBlob`. The encoder of `zune-png` stores the
 pixels without compression: a canvas of 300 by 150 pixels then gives a string of 240 000 characters, and the
 scripts of six saved pages that read each character of that string used more steps than the budget of a task.
-The writer compresses with DEFLATE (matches of LZ77, the fixed Huffman codes, and the filter `Up` for each row).
+The writer gives each row the filter `Up`, and it compresses the rows with the compressor of the page
+(`deflate::compress`; "DEFLATE and the compression streams").
 
 **Not implemented.**
 
@@ -1384,6 +1386,62 @@ each transform of the dictionary, a stream that asks for the largest working mem
 bytes), `crates/gloria/tests/woff2.rs` (a WOFF2 writer
 for the tests, each kind of glyph, changed files), and `crates/gloria-ref/tests/woff2_font.rs` (cosmic-text loads
 and draws the decoded font). `docs/performance.md` has the speed and the code size.
+
+### DEFLATE and the compression streams
+
+`deflate.rs` has DEFLATE (RFC 1951) with the containers of zlib (RFC 1950) and gzip (RFC 1952). The code is code
+of this repository: `zune-inflate` decodes only a buffer that is complete, and no crate of the list compresses.
+`CompressionStream`, `DecompressionStream`, and the PNG writer of a canvas use the module. The module is public: a
+host can decode `Content-Encoding: gzip` and `deflate` with `deflate::Decompressor` or `deflate::decompress`.
+
+**The compressor** (`deflate::Compressor`: `write` for each part of the data, `finish` at the end).
+
+- It finds matches with hash chains and one step of lazy evaluation, with the numbers of level 6 of zlib (at most
+  128 places in a chain). It writes each block in the smallest of the three forms: stored, fixed codes, or
+  dynamic codes. A block ends after 16384 symbols.
+- The memory is constant: a buffer of 256 KiB, hash chains of 256 KiB, and the symbols of one block.
+- It gives the bytes of the blocks that are complete. It does not flush at the end of a part: the stream of the
+  data does not depend on the sizes of the parts.
+- The header of gzip has no time, no name, and the operating system 255 (not known).
+
+**The decompressor** (`deflate::Decompressor`: `push` gives input, `pull` gives output, `finish` ends the stream).
+
+- The input is not trusted. The decoder does not panic and does not recurse. The window is 32 KiB.
+- `pull` takes a limit for the output and a limit for the input of the call. It stops at the first limit, and the
+  next call continues. Thus the work of one call has a limit, and the caller decides when the data is made.
+- A step that needs more input than the decoder has puts its bits back. The decoder keeps the input that it did
+  not read (at most the header of one dynamic block, some hundred bytes, more than the caller gave).
+- Each of these is an error: a block type 3, a stored length that does not agree with its complement, lengths
+  that are not a prefix code, a code that is not complete (except the two cases that zlib permits), a distance
+  before the start of the data, a wrong header, a wrong checksum (Adler-32, CRC-32, and the length of gzip), and
+  bytes after the end of the stream. A second member of a gzip file is bytes after the end.
+- The header of gzip can have the extra field, the name, the comment, and its CRC; the decoder checks the CRC.
+
+**The streams** (`js/compression.js`, `js/compression.rs`). `CompressionStream` and `DecompressionStream` are
+transform streams (`js/streams.js`) with the formats `deflate`, `deflate-raw`, and `gzip`. Each other format
+(`brotli` and `zstd` also) gives a TypeError from the constructor: the page has a Brotli decompressor, but no
+Brotli compressor, and the two classes take the same formats.
+
+- A chunk that is not a buffer or a view of a buffer gives a TypeError, and the stream has that error.
+- Data that is not valid, a wrong checksum, the end of the input before the end of the stream (at the close),
+  and bytes after the end of the stream give a TypeError, and the two sides have that error.
+- A decompression bomb: one call of Rust makes at most 64 KiB (and one match). Before the stream gives a part to
+  its readable side, it waits until that side wants a chunk. Thus the data is made when a reader takes it, and
+  the memory of a stream that no one reads is one part and the queue of its input.
+- The work counts as steps of the task: one step for each byte that the compressor reads, and one step for each
+  4 bytes that the decompressor reads or makes. A script that reads a bomb in a loop stops at the step budget.
+- The states of the streams of one page hold at most 64 MiB (`MAX_CODEC_BYTES`; a compressor counts as 600 KiB
+  and a decompressor as 200 KiB). The constructor throws a RangeError above that. A stream that ended or failed
+  holds nothing, and a stream that no script holds is garbage: the constructor asks for a collection each time
+  the states grow into the next eighth of the limit, and when the limit stops it.
+- The compressor gives no chunk for a part of the data that does not complete a block. The standard does not
+  ask for a chunk for each write.
+
+The tests are the unit tests of `deflate.rs` (each change of one bit of a stream, each truncation, streams of
+zlib), `crates/gloria/tests/compression.rs` (streams of `zlib` and of `gzip`, streams of the compressor that
+these tools read, the bomb, the budget, the errors), and `crates/gloria/tests/streams.rs`.
+`cargo run --release -p gloria --example deflate_tool` compresses and decompresses a file for a comparison with
+a reference tool. `docs/performance.md` has the speed and the ratio.
 
 ### Form controls
 
@@ -2383,7 +2441,7 @@ Implemented:
   - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`,
     `URL.createObjectURL`.
   - `fetch`, `Request`, `Response`, `Headers`, the body functions (`text`, `json`, `arrayBuffer`, `bytes`, `blob`,
-    `formData`), an `AbortSignal`, the redirect modes, the credentials modes with the cookie jar of the page,
+    `formData`), `body` as a `ReadableStream`, a `ReadableStream` as the body of a new `Response`, an `AbortSignal`, the redirect modes, the credentials modes with the cookie jar of the page,
     `Referer` and `Origin`, `data:` and `blob:` URLs.
   - The CORS protocol of the Fetch Standard: the CORS check, the preflight, the exposed response headers, the
     opaque response of the mode `no-cors`, and the `null` origin after a redirect across two origins.
@@ -2391,6 +2449,30 @@ Implemented:
     events only), and the response types `text`, `json`, `arraybuffer`, `blob`.
   - `navigator.sendBeacon`, `onLine`, `language`, `languages`, `cookieEnabled`; `document.cookie`.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
+- The Streams Standard (`js/streams.js`; the tests are `tests/streams.rs`). The table shows what the page has.
+
+  | Part | State |
+  |---|---|
+  | `ReadableStream` with a default controller: the constructor, `locked`, `cancel`, `getReader`, `tee`, `pipeTo`, `pipeThrough`, `values`, `for await`, `ReadableStream.from` | implemented |
+  | `ReadableStreamDefaultReader`, `ReadableStreamDefaultController` | implemented |
+  | `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController` (`signal`, `error`) | implemented |
+  | `TransformStream`, `TransformStreamDefaultController`, with backpressure and with `cancel` of the transformer | implemented |
+  | `pipeTo` and `pipeThrough` with `preventClose`, `preventAbort`, `preventCancel`, and `signal` | implemented |
+  | `ByteLengthQueuingStrategy`, `CountQueuingStrategy` | implemented |
+  | `TextEncoderStream`, `TextDecoderStream` | implemented |
+  | `CompressionStream`, `DecompressionStream` (section 6, "DEFLATE and the compression streams") | implemented |
+  | `Blob.stream()`, `Response.body`, `Request.body` | implemented: a stream of `Uint8Array` chunks of at most 64 KiB, not a byte stream |
+  | `new Response(stream)` with `text`, `json`, `arrayBuffer`, `bytes`, `blob`, `formData`, and `clone` | implemented |
+  | Readable byte streams: `type: 'bytes'`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest` | not implemented: the constructor throws a `NotSupportedError`, the three classes are not defined, and `getReader({ mode: 'byob' })` throws a TypeError |
+  | A `ReadableStream` as the body of a `Request` (`duplex: 'half'`) | not implemented: the constructor throws a TypeError |
+  | The body of a `fetch` response in parts while the network sends it | not implemented: `body` gives its first chunk when the network sent all bytes |
+  | A stream of another document (of a frame) as the body of a `Response`, or as the destination of `pipeTo` and `pipeThrough` | not implemented: a TypeError (`pipeTo` gives a promise that rejects) |
+  | The transfer of a stream with `postMessage`, `structuredClone` of a stream | not implemented: `DataCloneError` |
+  | `WebSocketStream`, the stream of a `File` from the disk | not defined |
+
+  The first write to a transform stream waits for the first read of its readable side: the high water mark of
+  that side is 0, as the standard says. A page that awaits a write before it reads thus waits without an end,
+  in this page as in each browser.
 - Loading (the tests are `tests/dom_loading.rs`): `load` and `error` at a `link` with a style sheet and at an
   `img`, also for elements that a script inserts; `new Image()`, `img.complete`, `naturalWidth`, `naturalHeight`,
   `img.decode()`; `img.currentSrc`, `srcset`, `sizes`, `loading`, and `decoding` (the tests are `tests/images.rs`); `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
@@ -2405,8 +2487,9 @@ Implemented:
 
 Not implemented:
 
-- In the network interfaces: `ReadableStream` (`response.body` is `null`, and a body comes complete, not in
-  parts); the HTTP cache (`cache` is stored and not used); `integrity`; `keepalive` after the document goes away;
+- In the network interfaces: the body of a response in parts while the network sends it (`response.body` is a
+  stream that gives its first chunk when the body is complete); a stream as the body of a request; readable
+  byte streams; the HTTP cache (`cache` is stored and not used); `integrity`; `keepalive` after the document goes away;
   the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
   policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`
@@ -2492,7 +2575,8 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
-| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
+| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `BroadcastChannel`, `navigator.serviceWorker` |
+| Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest` (a byte stream is not implemented: `new ReadableStream({ type: 'bytes' })` throws a `NotSupportedError`) |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |

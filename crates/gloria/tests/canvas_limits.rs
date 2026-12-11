@@ -67,7 +67,7 @@ fn a_canvas_that_is_too_large_has_no_bitmap() {
     // A smaller size makes the canvas work again, and a larger size stops it again.
     assert_eq!(eval(&mut h, "const d = make(20000, 2), y = d.getContext('2d'); d.width = 2; y.fillRect(0, 0, 2, 2); const a = y.getImageData(0, 0, 1, 1).data[3]; d.height = 20000; y.fillRect(0, 0, 2, 2); return [a, y.getImageData(0, 0, 1, 1).data[3]]"), "[255,0]");
     // The largest sizes work.
-    assert_eq!(eval(&mut h, &format!("const d = make({MAX_SIDE}, 2), y = d.getContext('2d'); y.fillRect({MAX_SIDE} - 1, 1, 1, 1); return [y.getImageData({MAX_SIDE} - 1, 1, 1, 1).data[3], d.toDataURL().length > 1000]")), "[255,true]");
+    assert_eq!(eval(&mut h, &format!("const d = make({MAX_SIDE}, 2), y = d.getContext('2d'); y.fillRect({MAX_SIDE} - 1, 1, 1, 1); const url = d.toDataURL(); return [y.getImageData({MAX_SIDE} - 1, 1, 1, 1).data[3], url.startsWith('data:image/png;base64,iVBOR'), url.length > 200]")), "[255,true,true]");
     // The box of the element has the size of the attributes.
     let mut h = harness(&format!("{PLAIN}<canvas id=c width=20000 height=30></canvas><script>document.getElementById('c').getContext('2d').fillRect(0, 0, 5, 5)</script>"));
     assert_eq!(h.rect("c").width, 20000.0);

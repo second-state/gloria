@@ -36,6 +36,11 @@ const FUNCTIONS: &str = "
     DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
     document.createElement('canvas').getContext document.createElement('canvas').toDataURL document.createElement('canvas').toBlob
     URL URLSearchParams FormData Blob File FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
+    ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter
+    WritableStreamDefaultController TransformStream TransformStreamDefaultController ByteLengthQueuingStrategy CountQueuingStrategy
+    TextEncoderStream TextDecoderStream CompressionStream DecompressionStream
+    ReadableStream.from ReadableStream.prototype.pipeTo ReadableStream.prototype.pipeThrough ReadableStream.prototype.tee
+    Blob.prototype.stream
     Storage History Location
     CSSStyleDeclaration DOMRect DOMRectReadOnly
     setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame queueMicrotask
@@ -93,12 +98,14 @@ const VALUES: &str = "
 ";
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
+/// The classes of a readable byte stream are here: `new ReadableStream({ type: 'bytes' })` throws a
+/// `NotSupportedError` (`tests/streams.rs`).
 /// `element.animate` and the others here have no partial object in their place.
 /// `document.fonts` and `FontFace` are here: the page loads the fonts of `@font-face` rules, but a script
 /// cannot add a font or wait for one. A library that tests for `document.fonts` then uses its own way.
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket EventSource Notification indexedDB caches BroadcastChannel
-    ReadableStream WritableStream CompressionStream
+    ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     document.body.animate document.body.requestFullscreen document.fonts
     document.body.attachInternals ElementInternals location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share

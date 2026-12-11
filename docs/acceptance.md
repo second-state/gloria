@@ -317,6 +317,12 @@ What the pages that changed still show:
   slide show is below the first one.
 - `mdn-article`: the output of "Try it" is empty. The page makes the URL of the output frame with
   `CompressionStream`, which is not defined, and the URL has a random part that a replay cannot have.
+  The tree of 2026-12-12 has `CompressionStream`. In a run of this page on that tree, the page has 0 script
+  errors, and it asks for the documents of its 27 output frames at `*.mdnplay.dev` (`runner.html` with a `state`
+  parameter). Each of the 54 `state` values of the two widths is base64 text of a `deflate-raw` stream, and zlib
+  1.2.12 decompresses each one to the JSON text of the example. The output is still empty: the store has no
+  file of `mdnplay.dev`. `scripts/acceptance.py more` can download them only if the host answers a GET request
+  for these URLs; no one did that download.
 - `mail163-login`: the QR code is larger than the layer on top of it.
 
 Causes of the first table that are open: lines 1 to 4 (without `mdn-article` in part), and lines 11 and 13 to 15.

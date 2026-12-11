@@ -51,6 +51,8 @@ const FUNCTIONS: &str = "
     performance.now performance.mark performance.measure performance.getEntriesByType PerformanceObserver PerformanceEntry
     console.log console.error console.warn console.info console.debug
     Promise Map WeakRef Intl.DateTimeFormat
+    ReadableStream WritableStream TransformStream CompressionStream DecompressionStream TextEncoderStream TextDecoderStream
+    ByteLengthQueuingStrategy CountQueuingStrategy
 ";
 
 /// The globals of the scope of a worker that are objects.
@@ -64,7 +66,8 @@ const ABSENT: &str = "
     cancelAnimationFrame getComputedStyle matchMedia scrollTo open focus innerWidth screen CSS CSSStyleSheet customElements
     HTMLCanvasElement CanvasRenderingContext2D Path2D ImageData DOMMatrix DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
     StorageEvent PopStateEvent Navigator Location requestIdleCallback
-    SharedWorker ServiceWorker Worklet OffscreenCanvas BroadcastChannel WebSocket EventSource indexedDB caches ReadableStream
+    SharedWorker ServiceWorker Worklet OffscreenCanvas BroadcastChannel WebSocket EventSource indexedDB caches
+    ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     createImageBitmap navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled
     performance.timing performance.navigation SharedWorkerGlobalScope ServiceWorkerGlobalScope FileReaderSync
     ononline_missing
@@ -213,4 +216,11 @@ fn a_module_worker_has_no_import_scripts() {
     eval(&mut h, "globalThis.out = null; const w = new Worker('/m.js', { type: 'module' }); w.onmessage = (e) => { out = e.data; }; 0");
     assert_eq!(json(&mut h, "out"), r#""TypeError""#);
     run(&mut h);
+}
+
+#[test]
+fn a_worker_compresses_and_reads_the_body_of_a_response() {
+    let mut h = eval_worker(&[]);
+    let found: String = ask(&mut h, "(async () => { const packed = await new Response(new Blob(['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer(); const text = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).text(); return [packed.byteLength < 64, text.length]; })()");
+    assert_eq!(found, "[true,64]");
 }

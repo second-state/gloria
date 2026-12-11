@@ -168,7 +168,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Engine::set_stack_budget`; the default is 512 KB, and the reserve is 48 KB (debug build: 1.5 MB and 192 KB). A new recursive function needs
   `guard::stack_low()` at its entry (in a native function: `vm.check_stack()?`) and a case in
   `crates/gloria/examples/stack_probe.rs`. A recursive structure that stays (a tree) needs a `Drop` that does
-  not recurse. A test of a count limit (2000 levels of syntax, 180 native calls) must state a large stack.
+  not recurse. A tree that layout copies needs a `Clone` that does not recurse (`layout::Fragment`).
+  The script files of the bindings (`js/*.js`) must not nest deep: the parser reads them on the stack of the host, and
+  each case of the probe at 128 KB shows it. A test of a count limit (2000 levels of syntax, 180 native calls) must state a large stack.
   `LayoutCx::layout_box` keeps its results for one layout pass, so the time for nested flex, grid, and table
   containers does not grow exponentially with the depth (`crates/gloria/tests/layout_time.rs`; `docs/browser-design.md`,
   section 6, "The fragment tree"). A new layout mode that changes the result of `layout_box` must be in the key (`BoxKey`).
@@ -230,6 +232,21 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
+- Streams and compression: `js/streams.js` has the Streams Standard (`ReadableStream`, `WritableStream`,
+  `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`). Readable byte
+  streams are not implemented: `type: 'bytes'` throws a `NotSupportedError`. `Blob.stream()` and the `body` of a
+  response are streams of `Uint8Array` chunks, and `new Response(stream)` reads a stream; the body of a `fetch`
+  response gives its first chunk when the network sent all bytes. `S.streams` has the functions that `net.js` and
+  `compression.js` use. `crates/gloria/src/deflate.rs` is DEFLATE with the containers of zlib and gzip (a
+  compressor and a decompressor for data in parts; code of this repository); `CompressionStream`,
+  `DecompressionStream` (`js/compression.js`, `js/compression.rs`), and the PNG writer of a canvas use it.
+  The formats are `deflate`, `deflate-raw`, and `gzip`. The decompressor makes at most 64 KiB in one call, and the
+  stream makes a part only when its readable side wants a chunk; the work counts as steps of the task, and the
+  states of the streams of a page hold at most 64 MiB. `docs/browser-design.md`, section 6, "DEFLATE and the
+  compression streams", has the rules; the table of the Streams Standard is in section 12. The tests are
+  `crates/gloria/tests/streams.rs`, `tests/compression.rs`, and the unit tests of `deflate.rs`. A change of the
+  compressor changes the fixtures of `tests/compression.rs`: check the new streams with a reference tool
+  (`cargo run --release -p gloria --example deflate_tool`).
 - SVG: the engine draws SVG itself into an RGBA image (`crates/gloria/src/svg/`; `docs/browser-design.md`, section 6,
   "SVG"). An SVG file is an image in each place for an image, and an `svg` element of a document is a replaced box
   whose children get their styles from the cascade of the page. The display list has no item for SVG.
