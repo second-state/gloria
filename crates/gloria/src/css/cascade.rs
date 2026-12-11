@@ -295,7 +295,17 @@ impl RuleSet {
                 continue;
             }
             let parent = match dom.parent_element(node) {
-                Some(p) => dom.style(p).filter(|s| s.display != Display::None).cloned().map(|s| (s.display, s)),
+                Some(p) => dom.style(p).filter(|s| s.display != Display::None).cloned().map(|s| {
+                    // The box above the element: an ancestor with `display: contents` has no box.
+                    let mut display = s.display;
+                    let mut above = dom.parent_element(p);
+                    while display == Display::Contents {
+                        let Some(a) = above else { break };
+                        display = dom.style(a).map_or(Display::Block, |s| s.display);
+                        above = dom.parent_element(a);
+                    }
+                    (display, s)
+                }),
                 None if node == root => None,
                 // The element is not in the document.
                 None => continue,
@@ -347,9 +357,12 @@ impl<'a> Cx<'a> {
             .children(node)
             .filter(|c| dom.kind(*c) == NodeKind::Element)
             .collect();
+        // An element with `display: contents` has no box: its children are the children of the box above it
+        // (a child of such an element in a flex or grid container is a flex item or a grid item).
+        let display = if style.display == Display::Contents { parent_display } else { Some(style.display) };
         self.matcher.enter(dom, node);
         for c in children {
-            self.style_element(dom, c, &style, Some(style.display), all);
+            self.style_element(dom, c, &style, display, all);
         }
         self.matcher.leave(dom, node);
     }
@@ -478,8 +491,9 @@ impl<'a> Cx<'a> {
             self.clear(dom, node, false);
             return None;
         }
-        if !all && !changed {
+        if !all && !changed && style.display != Display::Contents {
             // The children read only the style of their parent, and their selectors match as before.
+            // The children of an element with `display: contents` also read the `display` of the box above it.
             return None;
         }
         Some((style, all))

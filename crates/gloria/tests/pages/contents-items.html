@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<title>The children of display: contents in a grid and in a flex container</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+#g{display:grid;grid-template-columns:repeat(4,1fr);width:200px}
+#f{display:flex;width:200px}
+.c{display:contents}
+.i{display:inline;grid-column:1/span 4}
+.w{display:inline;width:80px}
+</style>
+<!-- An inline element below `display: contents` in a grid is a grid item: it is a block, it has its place in
+     the grid, and its block children stay in it. -->
+<div id=g><div class=c><div class=c><div class=i id=a><div>aa</div><div>bb</div></div><div class=i id=b>cc</div></div></div></div>
+<!-- The same for a flex item: `width` applies. -->
+<div id=f><span class=c><span class=w id=c><div>dd</div></span><span class=w id=d>ee</span></span></div>
