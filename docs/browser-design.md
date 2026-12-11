@@ -1105,9 +1105,24 @@ warning in the console log for each context (`Warn`).
 No function of the canvas recurses, so `stack_probe.rs` has no case for it. The tests are
 `crates/gloria/tests/canvas_limits.rs`.
 
+**The memory of objects that a script dropped.** The collector counts objects, and a pattern or a context is one
+object with many bytes. Thus the page asks the collector to run (`Vm::request_gc`) when the canvases hold more than
+half of the limit, again after each 32 MiB more, and when a context or a pattern got no memory
+(`js::canvas::collect_if_much_memory`). Without the request, a page that makes one pattern of a large canvas for
+each frame comes to the limit.
+
 **The cost that stays.** The image of the display list is a second copy of the bitmap of a canvas that shows
 (`Page::image`); the limit of 256 MiB does not count it. Each draw of a canvas that shows copies the bitmap one time
 at the next paint.
+
+**Known defects (review of 2026-12-11; `crates/gloria/tests/canvas_review.rs` has an ignored test for each).**
+
+- The work of a draw does not count as steps of the task. The step budget counts interpreter steps, and one draw
+  can change 16 777 216 pixels (measured: 1.25 s for one `fillRect` with a conic gradient, the operator `copy`, and
+  a shadow, in a release build). A task that only draws does not come to its budget. The matcher of RegExp adds its
+  work to `Vm::steps`; the canvas does not do this yet.
+- The limit of 256 MiB is one number for all documents of a page. A frame of another origin that keeps bitmaps and
+  patterns up to the limit makes each later context of the page lose its context.
 
 **The PNG file.** `canvas/png.rs` writes the file of `toDataURL` and `toBlob`. The encoder of `zune-png` stores the
 pixels without compression: a canvas of 300 by 150 pixels then gives a string of 240 000 characters, and the

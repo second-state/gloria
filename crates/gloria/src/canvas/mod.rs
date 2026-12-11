@@ -322,6 +322,8 @@ pub struct Context {
     reported: u64,
     /// The warnings that the page did not put into the console log yet.
     pub warnings: Vec<String>,
+    /// True after the page had no memory for this context, until the page asked the collector to run.
+    pub wants_collection: bool,
 }
 
 impl HostObject for Context {
@@ -409,6 +411,7 @@ impl Context {
             warned: 0,
             reported: 0,
             warnings: Vec::new(),
+            wants_collection: false,
         };
         context.set_size(width, height);
         context
@@ -462,6 +465,7 @@ impl Context {
 
     fn lose(&mut self) {
         self.lost = true;
+        self.wants_collection = true;
         self.px = None;
         self.charge = None;
         self.state.clip = None;

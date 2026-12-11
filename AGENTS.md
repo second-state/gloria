@@ -213,6 +213,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A new function that draws must call `done` (it tells the page that the bitmap changed and writes the warnings).
   The limits are in the design (`tests/canvas_limits.rs`). `filter`, WebGL, `OffscreenCanvas`, and `ImageBitmap` are
   not implemented. The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
+  `tests/canvas_review.rs` has the attack tests of an independent review. Two of them are ignored: each states a
+  known defect (the work of a draw does not count as steps of the task; all frames of a page share the memory
+  limit of the canvases). `docs/browser-design.md`, section 6, "Canvas", lists them.
 - The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
   `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page
   under its URL without the network (`ReplayNetwork`). `scripts/acceptance.py run` loads each page of
