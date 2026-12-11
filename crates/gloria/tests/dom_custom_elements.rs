@@ -75,6 +75,29 @@ fn a_script_makes_and_moves_custom_elements() {
     );
 }
 
+/// `importNode` upgrades the elements of the copy. When the copy comes into the document, an element sees the
+/// class of the element after it in its `connectedCallback`.
+#[test]
+fn import_node_upgrades_the_copy() {
+    let mut h = harness("<body><div id=box></div><template id=t><x-tab></x-tab><x-panel></x-panel></template>");
+    let out = eval(
+        &mut h,
+        "const log = [];
+         class Panel extends HTMLElement {}
+         class Tab extends HTMLElement { connectedCallback() { log.push(this.nextElementSibling instanceof Panel); } }
+         customElements.define('x-panel', Panel);
+         customElements.define('x-tab', Tab);
+         const copy = document.importNode(document.getElementById('t').content, true);
+         log.push(copy.firstElementChild instanceof Tab, copy.lastElementChild instanceof Panel);
+         document.getElementById('box').appendChild(copy);
+         // A document that the page does not show upgrades nothing.
+         const other = document.implementation.createHTMLDocument('');
+         log.push(other.importNode(document.getElementById('t').content, true).firstElementChild instanceof Tab);
+         return log;",
+    );
+    assert_eq!(out, "[true,true,true,false]");
+}
+
 #[test]
 fn the_registry() {
     let mut h = harness("<body><x-late id=late></x-late>");

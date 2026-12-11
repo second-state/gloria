@@ -244,6 +244,29 @@ fn the_rule_index_finds_each_rule() {
     assert_eq!(style(&quirks, "Top").opacity, 0.5);
 }
 
+/// The `source` element that gives the image of a `picture` gives the size too, if it has `width` or `height`.
+#[test]
+fn a_source_element_gives_the_size_of_the_image() {
+    let page = "<!doctype html><picture><source media='(min-width: 500px)' srcset=wide.png width=84 height=29><img id=i src=small.png width=25 height=25></picture>
+        <picture><source srcset=other.png><img id=j src=small.png width=25 height=25></picture>";
+    let wide = styled(page, 800.0);
+    assert_eq!((style(&wide, "i").width, style(&wide, "i").height), (Size::Lp(LP::px(84.0)), Size::Lp(LP::px(29.0))));
+    assert_eq!(style(&wide, "i").aspect_ratio.ratio, Some(84.0 / 29.0));
+    // A source without the attributes leaves the size of the `img`.
+    assert_eq!(style(&wide, "j").width, Size::Lp(LP::px(25.0)));
+    // The source does not match in a narrow viewport.
+    let narrow = styled(page, 400.0);
+    assert_eq!((style(&narrow, "i").width, style(&narrow, "i").height), (Size::Lp(LP::px(25.0)), Size::Lp(LP::px(25.0))));
+}
+
+/// `frameborder` takes the border of a frame away if its value is zero or is not an integer.
+#[test]
+fn the_frameborder_attribute() {
+    let dom = styled("<!doctype html><iframe id=a></iframe><iframe id=b frameborder=0></iframe><iframe id=c frameborder=no></iframe><iframe id=d frameborder=1></iframe>", 800.0);
+    let top = |id: &str| style(&dom, id).border_widths().top;
+    assert_eq!([top("a"), top("b"), top("c"), top("d")], [2.0, 0.0, 0.0, 2.0]);
+}
+
 #[test]
 fn presentational_attributes() {
     let dom = styled(

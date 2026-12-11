@@ -113,7 +113,8 @@ fn the_events_fire_before_the_default_actions() {
     h.click_id("t");
     assert_eq!(log(&mut h), ["pointerdown t ", "mousedown t ", "focus t ", "focusin t ", "pointerup t ", "mouseup t ", "click t "]);
     h.text("ab");
-    assert_eq!(log(&mut h), ["beforeinput t ", "input t ab"]);
+    // Text without a key has the key events of an on-screen keyboard.
+    assert_eq!(log(&mut h), ["keydown t ", "beforeinput t ", "input t ab", "keyup t ab"]);
     // A canceled `keydown` stops the default action of the key.
     h.key("Backspace");
     assert_eq!(h.value("t"), "ab");
@@ -133,6 +134,31 @@ fn the_events_fire_before_the_default_actions() {
     assert!(h.net.take_requests().is_empty());
     h.key("Space");
     assert_eq!(h.page.scroll_offset().y, 0.0);
+}
+
+/// Text from an on-screen keyboard has `keydown` and `keyup` with the key `Unidentified`. Text between the
+/// `KeyDown` and the `KeyUp` of a hardware key does not get these events again.
+#[test]
+fn text_without_a_key_has_key_events() {
+    use gloria::page::{InputEvent, Key, Modifiers};
+    let mut h = harness(&format!(
+        r#"{PLAIN}<input id=t>
+        <script>
+          const t = document.getElementById('t');
+          for (const kind of ['keydown', 'keyup']) t.addEventListener(kind, (e) => {{ console.log(e.type, e.key, e.keyCode); e.preventDefault(); }});
+        </script>"#
+    ));
+    h.click_id("t");
+    h.text("a");
+    assert_eq!(log(&mut h), ["keydown Unidentified 229", "keyup Unidentified 229"]);
+    // The listener canceled `keydown`, and the text is in the field.
+    assert_eq!(h.value("t"), "a");
+    let key = Key::Character('b');
+    h.page.handle_event(InputEvent::KeyDown { key: key.clone(), modifiers: Modifiers::default() });
+    h.page.handle_event(InputEvent::Text("b".to_string()));
+    h.page.handle_event(InputEvent::KeyUp { key, modifiers: Modifiers::default() });
+    assert_eq!(log(&mut h), ["keydown b 66", "keyup b 66"]);
+    assert_eq!(h.value("t"), "ab");
 }
 
 #[test]

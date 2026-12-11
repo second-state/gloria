@@ -178,23 +178,10 @@ fn choose(candidates: Vec<Candidate>, sizes: Option<&str>, device: &Device) -> O
 /// Selects the image source of an `img` element for the device. The `source` elements before the `img` in a
 /// `picture` come first: the first one that matches gives the source. Returns `None` if the element names no image.
 pub fn select(dom: &Dom, img: NodeId, device: &Device) -> Option<Choice> {
-    let attr = |n: NodeId, name: &str| dom.attr(n, name).map(|v| v.trim_matches(is_space)).filter(|v| !v.is_empty());
-    if let Some(picture) = dom.parent(img).filter(|p| dom.is_html(*p, "picture")) {
-        for source in dom.children(picture).take_while(|c| *c != img).filter(|c| dom.is_html(*c, "source")) {
-            let Some(srcset) = attr(source, "srcset") else { continue };
-            if attr(source, "media").is_some_and(|m| !MediaList::parse_str(m).matches(device)) {
-                continue;
-            }
-            // A source with a format that the engine does not decode is skipped: the page gives another format
-            // in a later source or in the `img`.
-            if attr(source, "type").is_some_and(|t| !crate::image::decodes_type(t)) {
-                continue;
-            }
-            if let Some(choice) = choose(parse_srcset(srcset), dom.attr(source, "sizes"), device) {
-                return Some(choice);
-            }
-        }
+    if let Some((_, choice)) = select_source(dom, img, device) {
+        return Some(choice);
     }
+    let attr = |n: NodeId, name: &str| dom.attr(n, name).map(|v| v.trim_matches(is_space)).filter(|v| !v.is_empty());
     let mut candidates = attr(img, "srcset").map(parse_srcset).unwrap_or_default();
     if let Some(src) = attr(img, "src") {
         // The `src` is a candidate with the density 1, if no candidate has that density or a width.
@@ -203,6 +190,37 @@ pub fn select(dom: &Dom, img: NodeId, device: &Device) -> Option<Choice> {
         }
     }
     choose(candidates, dom.attr(img, "sizes"), device)
+}
+
+/// The `source` element of a `picture` that gives the image source of the `img` element, with its choice.
+fn select_source(dom: &Dom, img: NodeId, device: &Device) -> Option<(NodeId, Choice)> {
+    let attr = |n: NodeId, name: &str| dom.attr(n, name).map(|v| v.trim_matches(is_space)).filter(|v| !v.is_empty());
+    let picture = dom.parent(img).filter(|p| dom.is_html(*p, "picture"))?;
+    for source in dom.children(picture).take_while(|c| *c != img).filter(|c| dom.is_html(*c, "source")) {
+        let Some(srcset) = attr(source, "srcset") else { continue };
+        if attr(source, "media").is_some_and(|m| !MediaList::parse_str(m).matches(device)) {
+            continue;
+        }
+        // A source with a format that the engine does not decode is skipped: the page gives another format
+        // in a later source or in the `img`.
+        if attr(source, "type").is_some_and(|t| !crate::image::decodes_type(t)) {
+            continue;
+        }
+        if let Some(choice) = choose(parse_srcset(srcset), dom.attr(source, "sizes"), device) {
+            return Some((source, choice));
+        }
+    }
+    None
+}
+
+/// The element whose `width` and `height` attributes give the size of an `img` element: the `source` element
+/// that gives the image source, if it has one of the two attributes, or the `img` element (HTML standard,
+/// section 4.8.4.3.9, "dimension attribute source").
+pub fn dimension_source(dom: &Dom, img: NodeId, device: &Device) -> NodeId {
+    match select_source(dom, img, device) {
+        Some((source, _)) if dom.attr(source, "width").is_some() || dom.attr(source, "height").is_some() => source,
+        _ => img,
+    }
 }
 
 #[cfg(test)]

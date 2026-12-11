@@ -345,7 +345,11 @@ impl Renderer<'_, '_> {
                     _ => (Point::new(middle.x, outer.y), Point::new(middle.x, outer.bottom())),
                 };
                 let path = path_of(|p| push_dashes(p, from, to, thickness, dotted));
-                self.fill(path, &solid(colors[side]), FillRule::Winding);
+                // A side ends at the diagonals of its corners, as a solid side does. Thus a box without a size
+                // and with transparent sides at the left and at the right shows a triangle.
+                let area = path_of(|p| push_side(p, &outer, &inner, side));
+                let mask = self.clip_with(area.as_ref(), FillRule::Winding);
+                self.fill_masked(path, &solid(colors[side]), FillRule::Winding, Some(&mask));
             }
         }
     }

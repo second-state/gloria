@@ -245,6 +245,25 @@ fn border_styles_have_gaps() {
     assert!(dotted > 20 && dotted < 70, "{dotted}");
 }
 
+/// A box without a size, with a dashed top border and transparent sides at the left and at the right, shows a
+/// triangle with its point at the bottom: a dashed side ends at the diagonals of its corners.
+#[test]
+fn a_dashed_side_ends_at_its_corners() {
+    let clear = Color::rgba(0, 0, 0, 0);
+    let item = DisplayItem::Border {
+        rect: Rect::new(10.0, 10.0, 16.0, 8.0),
+        widths: Edges::new(8.0, 8.0, 0.0, 8.0),
+        colors: [RED, clear, clear, clear],
+        styles: [BorderStyle::Dashed, BorderStyle::Solid, BorderStyle::None, BorderStyle::Solid],
+        radii: Radii::ZERO,
+    };
+    let p = draw(vec![item], 40.0, 30.0, 1.0);
+    let row = |y: u32| (0..40).filter(|x| px(&p, *x, y) == (255, 0, 0)).count();
+    assert!(row(10) >= 14, "{}", row(10));
+    assert!((6..=8).contains(&row(14)), "{}", row(14));
+    assert!(row(17) <= 2, "{}", row(17));
+}
+
 #[test]
 fn a_gradient_goes_from_the_first_stop_to_the_last_stop() {
     let item = DisplayItem::Gradient {

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<title>A line break between boxes that do not wrap</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+div{width:100px;margin-bottom:4px}
+a,.n{white-space:nowrap}
+li{display:inline}
+li::after{content:" · "}
+ul{margin:0;padding:0}
+#t{display:table;width:auto}
+</style>
+<!-- The space between the links is in text that wraps: a line can end after it. -->
+<div id=a><a>aaaa bbbb</a> <a>cccc dddd</a> <a>eeee ffff</a></div>
+<!-- The space is in the generated content of each item. -->
+<div id=b><ul><li><a>aaaa bbbb</a></li><li><a>cccc dddd</a></li><li><a>eeee ffff</a></li></ul></div>
+<!-- The space is in text that does not wrap: no line can end after it, and `cccc` goes out of the box. -->
+<div id=c style="width:60px"><span class=n>aaaa bbbb </span>cccc dddd</div>
+<!-- The min-content width of the table is the width of one link. -->
+<div><div id=t style="width:min-content"><a>aaaa bbbb</a> <a>cccc dddd</a></div></div>

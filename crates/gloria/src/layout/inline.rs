@@ -76,7 +76,7 @@ impl<'a> Collector<'a, '_> {
                 BoxKind::Text(text) => self.text(c, text),
                 BoxKind::Br => {
                     self.units.push(Unit::Newline(c.style.clear));
-                    self.state = SegState { after_space: true, last_char: None };
+                    self.state = SegState { after_space: true, last_char: None, space_wraps: None };
                 }
                 BoxKind::Marker(_) => {}
                 _ if c.is_out_of_flow() => self.units.push(Unit::Abs(c)),
@@ -102,7 +102,7 @@ impl<'a> Collector<'a, '_> {
                     let end = self.cx.abs.len();
                     let wrap = space_mode(c.style.white_space).wrap || self.parent_wraps;
                     self.units.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end) });
-                    self.state = SegState { after_space: false, last_char: None };
+                    self.state = SegState { after_space: false, last_char: None, space_wraps: None };
                 }
             }
         }
@@ -187,7 +187,7 @@ pub fn layout_inline<'a>(
             units: Vec::new(),
             runs: Vec::new(),
             boxes: Vec::new(),
-            state: SegState { after_space: true, last_char: None },
+            state: SegState { after_space: true, last_char: None, space_wraps: None },
             cb,
             available: width,
             parent_wraps,

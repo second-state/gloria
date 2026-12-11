@@ -1343,9 +1343,29 @@ impl Core {
         let patched = !self.layout_dirty && self.fragment.as_mut().is_some_and(|root| tree::patch_styles(root, &mut self.derived, pairs));
         if patched {
             self.paint_dirty = true;
+            // A transform moves the scrollable overflow of its box, without a layout.
+            if pairs.iter().any(|p| p.0.has_transform() || p.1.has_transform()) {
+                if let Some(root) = &mut self.fragment {
+                    root.compute_overflow();
+                }
+                self.measure_content();
+                self.scroll_to(self.scroll.x, self.scroll.y);
+            }
         } else {
             self.layout_dirty = true;
         }
+    }
+
+    /// Sets the size of the content from the scrollable overflow of the fragment tree.
+    fn measure_content(&mut self) {
+        let size = Size::new(self.viewport.width, self.viewport.height);
+        self.content = match &self.fragment {
+            Some(f) => {
+                let o = f.overflow();
+                Size::new(o.right().max(size.width), o.bottom().max(size.height))
+            }
+            None => size,
+        };
     }
 
     /// Makes the style and the layout current. A native function calls it before it reads a value of the layout.
@@ -1435,11 +1455,8 @@ impl Core {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 crate::layout::store_rects(dom, f);
                 self.has_sticky = crate::layout::sticky::any(f);
-                let o = f.overflow();
-                self.content = Size::new(o.right().max(size.width), o.bottom().max(size.height));
-            } else {
-                self.content = size;
             }
+            self.measure_content();
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.paint_dirty = true;
             self.load_used_fonts();
@@ -3262,6 +3279,7 @@ impl Page {
                 }
             }
             InputEvent::KeyDown { key, modifiers } => {
+                self.input.key_down = true;
                 let go = match self.key_target() {
                     Some(t) => self.dispatch_event(t, DomEvent::keyboard("keydown", &key, modifiers)),
                     None => true,
@@ -3273,11 +3291,20 @@ impl Page {
                 }
             }
             InputEvent::KeyUp { key, modifiers } => {
+                self.input.key_down = false;
                 if let Some(t) = self.key_target() {
                     self.dispatch_event(t, DomEvent::keyboard("keyup", &key, modifiers));
                 }
             }
             InputEvent::Text(text) => {
+                // Text without a key (an on-screen keyboard, an input method) has the key events that other
+                // browsers dispatch for it: the key is `Unidentified`, and `keyCode` is 229. A listener
+                // cannot cancel this text. Many pages hide a label on top of a field in a `keydown` listener.
+                let unidentified = Key::Other("Unidentified".to_string());
+                let keys = !self.input.key_down;
+                if let (true, Some(t)) = (keys, self.key_target()) {
+                    self.dispatch_event(t, DomEvent::keyboard("keydown", &unidentified, Modifiers::default()));
+                }
                 let go = match self.editable_focus() {
                     Some(t) => self.dispatch_event(t, DomEvent::input("beforeinput", Some(&text), "insertText", true)),
                     None => true,
@@ -3285,6 +3312,9 @@ impl Page {
                 // ==== default action ==== (the `input` event comes from the editing code)
                 if go {
                     self.insert_text(&text);
+                }
+                if let (true, Some(t)) = (keys, self.key_target()) {
+                    self.dispatch_event(t, DomEvent::keyboard("keyup", &unidentified, Modifiers::default()));
                 }
             }
             InputEvent::Composition { text, cursor } => self.set_composition(&text, cursor),

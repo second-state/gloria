@@ -259,9 +259,31 @@ fn uri_functions_and_other_additions() {
     assert_eq!(eval("var o = {}; o.__defineGetter__('x', function () { return 7 }); o.x + typeof o.__lookupGetter__('x') + typeof o.__lookupSetter__('x')"), "7functionundefined");
     assert_eq!(eval("[Error.isError(new TypeError), Error.isError({}), typeof new Error().stack, JSON.stringify(Object.groupBy([1, 2, 3], x => x % 2 ? 'odd' : 'even'))].join()"), "true,false,string,{\"odd\":[1,3],\"even\":[2]}");
     assert_eq!(eval("['a\\uD800b'.isWellFormed(), 'a\\uD800b'.toWellFormed().charCodeAt(1)].join()"), "false,65533");
-    // A function in sloppy mode gives `undefined`. A function in strict mode throws.
-    assert_eq!(eval("function f() {} function g() { 'use strict' } var r = String(f.caller); try { g.caller } catch (e) { r += e instanceof TypeError } r"), "undefinedtrue");
+    // A function in sloppy mode that is not active gives `null`. A function in strict mode throws.
+    assert_eq!(eval("function f() {} function g() { 'use strict' } var r = String(f.caller); try { g.caller } catch (e) { r += e instanceof TypeError } r"), "nulltrue");
 }
+
+#[test]
+fn caller_of_a_sloppy_function() {
+    // The function that made the call.
+    assert_eq!(eval("function f() { return f.caller } function g() { return f() } [g() === g, f(), f.caller].join()"), "true,,");
+    assert_eq!(eval("function f() { return arguments.callee.caller } function g() { return f() } g() === g"), "true");
+    // A call through `apply` or `call` gives the function that called `apply`.
+    assert_eq!(eval("function f() { return f.caller } function g() { return f.apply(this, arguments) === g && f.call(null) === g } g()"), "true");
+    // Recursion: the newest call counts.
+    assert_eq!(eval("function f(n) { return n ? f(n - 1) : f.caller } function g() { return f(2) } g() === f"), "true");
+    // A strict caller is never the value.
+    assert_eq!(eval("function f() { return f.caller } function g() { 'use strict'; return f() } String(g())"), "null");
+    assert_eq!(eval("function f() { return f.caller } class C { m() { return f() } } String(new C().m())"), "null");
+    // A function of another realm is never the value, and a function never gets the function of a realm that
+    // called it through a ShadowRealm.
+    assert_eq!(eval("var r = new ShadowRealm(); var f = r.evaluate('(function f(){ return typeof f.caller + String(f.caller) })'); function g() { return f() } g()"), "objectnull");
+    // The property is an own data property that a script cannot change.
+    assert_eq!(eval("function f() {} var d = Object.getOwnPropertyDescriptor(f, 'caller'); [d.value, d.writable, d.enumerable, d.configurable, f.hasOwnProperty('caller')].join()"), ",false,false,false,true");
+    // A definition that succeeds makes the value constant (the invariants of [[GetOwnProperty]]).
+    assert_eq!(eval("function f() { return f.caller } function g() { return f() } var ok = Reflect.defineProperty(f, 'caller', { writable: false, configurable: false }); [ok, String(g()), Reflect.defineProperty(f, 'caller', { value: 1 })].join()"), "true,null,false");
+}
+
 /// An engine with a module loader that serves these files. The resolved name of a module is its specifier.
 fn module_engine(files: &[(&str, &str)]) -> Engine {
     let files: Vec<(String, String)> = files.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect();

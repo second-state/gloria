@@ -206,7 +206,7 @@ fn hint_reach(name: &str) -> Reach {
         // The `cellpadding` of a table sets the padding of its cells.
         "cellpadding" => Reach::Subtree,
         "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "cellspacing"
-        | "hspace" | "vspace" | "clear" => Reach::Element,
+        | "hspace" | "vspace" | "clear" | "frameborder" => Reach::Element,
         // The presentation attributes of an SVG element.
         _ if crate::svg::style::PRESENTATION.contains(&name) => Reach::Element,
         _ => Reach::None,
@@ -274,7 +274,9 @@ impl Invalidation {
         }
         // The other children: sibling combinators and `:nth-child()`. The first `legend` of a `fieldset` that is
         // disabled is not disabled.
-        let reach = if features.sibling || dom.is_html(parent, "fieldset") { Reach::Subtree } else { features.structural };
+        // The `source` elements of a `picture` can give the size of its `img` (`srcset::dimension_source`).
+        let subtree = features.sibling || dom.is_html(parent, "fieldset") || dom.is_html(parent, "picture");
+        let reach = if subtree { Reach::Subtree } else { features.structural };
         if reach != Reach::None {
             for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
                 self.roots.push((c, reach == Reach::Subtree));
@@ -338,6 +340,12 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     other => {
                         out.layout = true;
                         reach = reach.max(hint_reach(other));
+                        // A `source` element can give the size of the `img` of its `picture`.
+                        if dom.is_html(*node, "source") {
+                            if let Some(picture) = dom.parent(*node).filter(|p| dom.is_html(*p, "picture")) {
+                                out.roots.push((picture, true));
+                            }
+                        }
                     }
                 }
                 if content_reads(dom, *node, name) {

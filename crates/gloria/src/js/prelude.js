@@ -157,7 +157,7 @@
     static { props(this, pointerF, (o) => o.#d); }
   }
   const keyF = { key: '', code: '', location: 0, repeat: false, isComposing: false, ...modF };
-  const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91 };
+  const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, Unidentified: 229 };
   class KeyboardEvent extends UIEvent {
     #d;
     constructor(type, init) { super(type, init); this.#d = fill(init, keyF); }
