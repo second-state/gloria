@@ -456,13 +456,16 @@
     if (typeof options[Symbol.iterator] === 'function') return [...options];
     return options.transfer === undefined ? [] : [...options.transfer];
   };
-  // A script of another frame can call this function: the message goes to this window, and its source is the
-  // window of the script. The documents of all frames have the origin of the page.
+  S.transferOf = transferOf;
+  S.MessageEvent = MessageEvent;
+  // A script of another frame with the origin of this document can call this function: the message goes to this
+  // window, and its source is the window of the script. A script of another origin does not have this function:
+  // it has the function of a cross-origin window (`cross.js`).
   expose('postMessage', (message, options, transfer) => {
     const dictionary = options !== null && typeof options === 'object';
     const target = dictionary ? options.targetOrigin : options;
     const source = $.frameCaller();
-    const origin = $.pageOrigin() ?? win.location.origin;
+    const origin = $.ownOrigin();
     let send = true;
     if (target !== undefined && target !== '*' && target !== '/') {
       const u = $.urlParse(String(target));

@@ -29,7 +29,7 @@ pub(crate) type R = JsResult<Value>;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js"))];
+const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js"))];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
 const INTERFACES: &[(&str, &str)] = &[
@@ -413,7 +413,9 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     state::install_internal(vm, internal);
     // The native functions that the prelude calls at its start need the state of the bindings.
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
-    let hooks = match vm.eval_source(PRELUDE, false).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
+    // The text of the bindings has no name. Without this, it gets the name of the last script of the engine:
+    // in a frame, that is the URL of another document, and `error.stack` shows it to the scripts of the frame.
+    let hooks = match vm.eval_script_at(PRELUDE, "", 0, 0).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
         Ok(h) => h.as_obj().ok_or("the prelude does not return an object")?,
         Err(e) => {
             let (name, message) = vm.error_info(e);
@@ -425,7 +427,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     let key = vm.key("shared");
     let shared = vm.get(hooks, key, Value::obj(hooks)).unwrap_or(Value::UNDEFINED);
     for (name, source) in PARTS {
-        let result = vm.eval_source(source, false).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
+        let result = vm.eval_script_at(source, "", 0, 0).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
         if let Err(e) = result {
             let (error, message) = vm.error_info(e);
             return Err(format!("{name} failed: {error:?}: {message}"));

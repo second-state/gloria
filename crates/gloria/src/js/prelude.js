@@ -290,6 +290,8 @@
   handlerAccessor(AbortSignal.prototype, 'abort');
   // Rust compiles a handler attribute with this function. A syntax error gives `null`.
   hooks.compileHandler = (el, kind, source) => {
+    // The `sandbox` attribute of the frame forbids the scripts of the document.
+    if ($.scriptsOff()) return null;
     const params = kind === 'error' && $.isHtml(el, 'body') ? 'event, source, lineno, colno, error' : 'event';
     try {
       // The Function constructor makes sure that the text is a function body. Then the text is compiled as a
@@ -652,6 +654,7 @@
     noValidate: 'bool', autocomplete: ['enum', 'autocomplete', ['on', 'off'], 'on'],
   });
   reflect('HTMLIFrameElement', { src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
+  mix(P('HTMLIFrameElement'), { get sandbox() { return $.collection(this, 'sandbox'); }, set sandbox(v) { $.setAttr(this, 'sandbox', String(v)); } });
   reflect('HTMLImageElement', { src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
     decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'str' });
   reflect('HTMLInputElement', {
@@ -1378,6 +1381,8 @@
   const errorTypes = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
   const boxed = { Boolean, Number, String, BigInt };
   const ports = { is: () => false, move: null };
+  // The cross-origin windows of this realm (`cross.js`). A window cannot be cloned.
+  const crossWindows = new WeakSet();
   const noClone = (what) => fail('DataCloneError', `${what} cannot be cloned`);
   const serialize = (value, text, transfer) => {
     const list = transfer === undefined || transfer === null ? [] : [...transfer];
@@ -1400,6 +1405,7 @@
       if (v === null) return null;
       if (ids.has(v)) return [ids.get(v)];
       if (isNode(v)) return noClone('A node');
+      if (crossWindows.has(v)) return noClone('A window');
       const id = records.length;
       const r = [];
       records.push(r);
@@ -1480,7 +1486,7 @@
         case 'Port': return (made[id] = r[1]);
         case 'Array':
           out = made[id] = new Array(r[1]);
-          for (const [k, e] of r[2]) out[k] = dec(e);
+          for (const [k, e] of r[2]) Object.defineProperty(out, k, { value: dec(e), writable: true, enumerable: true, configurable: true });
           return out;
         case 'Object':
           out = made[id] = {};
@@ -1495,6 +1501,8 @@
           for (const e of r[1]) out.add(dec(e));
           return out;
         case 'Error':
+          // The data can come from a document of another origin: only the names of the lists make an object.
+          if (!Object.hasOwn(errorTypes, r[1])) break;
           out = made[id] = new errorTypes[r[1]]();
           if (r[2] !== null) Object.defineProperty(out, 'message', { value: r[2], writable: true, enumerable: false, configurable: true });
           if (r[3] !== null) Object.defineProperty(out, 'stack', { value: r[3], writable: true, enumerable: false, configurable: true });
@@ -1502,7 +1510,9 @@
           return out;
         case 'DOMException': return (made[id] = new DOMException(r[1], r[2]));
         case 'View': {
+          if (!viewTypes.has(r[1])) break;
           const buffer = dec(r[2]);
+          if (Object.prototype.toString.call(buffer) !== '[object ArrayBuffer]') break;
           return (made[id] = new win[r[1]](buffer, r[3], r[4]));
         }
       }
@@ -1577,7 +1587,7 @@
     screenY: () => 0,
     length: () => $.frameCount(),
     closed: () => false,
-    origin: () => $.pageOrigin() ?? location.origin,
+    origin: () => $.ownOrigin(),
     isSecureContext: () => location.protocol === 'https:',
   };
   for (const name of Object.keys(readOnly)) {
@@ -1598,6 +1608,6 @@
   expose('name', '');
 
   // The values that the other parts of the bindings use (`net.js`).
-  hooks.shared = { serialize, deserialize, ports, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
+  hooks.shared = { serialize, deserialize, ports, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, location };
   return hooks;
 })

@@ -291,7 +291,26 @@ pub(crate) enum Pending {
     Module(String),
 }
 
-/// The files of the modules of one document. The module loader of the engine and the page share it.
+/// The files of the modules of all documents of a page. The module loader of the engine and the page share it.
+/// Each document has its own files and its own import maps: a document of one origin must not give a module or
+/// an import map to a document of another origin. `current` is the identity of the document whose script runs
+/// (`Core::doc_id`); `Page::lend` and `dom::sync_core` write it.
+#[derive(Default)]
+pub(crate) struct AllModuleFiles {
+    pub(crate) current: u64,
+    scopes: HashMap<u64, ModuleFiles>,
+}
+
+impl AllModuleFiles {
+    fn scope(&mut self) -> &mut ModuleFiles {
+        self.scopes.entry(self.current).or_default()
+    }
+    pub(crate) fn forget(&mut self, doc: u64) {
+        self.scopes.remove(&doc);
+    }
+}
+
+/// The files of the modules of one document.
 #[derive(Default)]
 pub(crate) struct ModuleFiles {
     /// The key is the URL that the engine asked for. The value has the URL after redirects and the bytes, or the
@@ -387,6 +406,8 @@ pub(crate) enum Action {
     PushState { url: String, state: Option<String>, replace: bool },
     /// `window.open(url, name)`.
     Open(String, String),
+    /// A navigation of another frame through its cross-origin window. The page checks it (`Page::may_navigate`).
+    NavigateFrame { frame: u32, url: String, replace: bool },
     /// `window.close()`.
     Close,
     /// `reportValidity()` of a control that is not valid: the page shows the message.
@@ -394,31 +415,90 @@ pub(crate) enum Action {
 }
 
 /// The parts of the `sandbox` attribute of a frame that the page enforces. A true field forbids the thing.
-/// A frame with a `sandbox` attribute that does not have `allow-same-origin` and `allow-scripts` does not load.
+/// The frames in a frame get the limits of that frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sandbox {
+    /// The frame has a `sandbox` attribute, or a frame around it has one.
+    pub present: bool,
+    /// The document has an opaque origin: the attribute has no `allow-same-origin`.
+    pub origin: bool,
+    /// The scripts of the document do not run: the attribute has no `allow-scripts`.
+    pub scripts: bool,
     pub forms: bool,
     pub top_navigation: bool,
+    /// `allow-top-navigation-by-user-activation`: a navigation of the top frame needs a user activation.
+    pub top_with_activation: bool,
     pub modals: bool,
     pub popups: bool,
 }
 
 impl Sandbox {
-    /// Reads the attribute. `None`: the frame must not load, because the page cannot give it an opaque origin or
-    /// stop its scripts.
-    pub(crate) fn parse(value: Option<&str>, inherited: Sandbox) -> Option<Sandbox> {
-        let Some(value) = value else { return Some(inherited) };
+    /// Reads the attribute. No attribute gives the limits of the frame around this frame.
+    pub(crate) fn parse(value: Option<&str>, inherited: Sandbox) -> Sandbox {
+        let Some(value) = value else { return inherited };
         let has = |token: &str| value.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(token));
-        if !has("allow-same-origin") || !has("allow-scripts") {
-            return None;
-        }
-        Some(Sandbox {
+        let top = !has("allow-top-navigation");
+        Sandbox {
+            present: true,
+            origin: inherited.origin || !has("allow-same-origin"),
+            scripts: inherited.scripts || !has("allow-scripts"),
             forms: inherited.forms || !has("allow-forms"),
-            top_navigation: inherited.top_navigation || !has("allow-top-navigation"),
+            top_navigation: inherited.top_navigation || (top && !has("allow-top-navigation-by-user-activation")),
+            top_with_activation: inherited.top_with_activation || top,
             modals: inherited.modals || !has("allow-modals"),
             popups: inherited.popups || !has("allow-popups"),
-        })
+        }
     }
+
+}
+
+/// The origin of a document. Two documents can read each other only if `same` is true for their origins.
+/// The origin does not change while the document lives: `document.domain` has no setter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DocOrigin {
+    /// The scheme, the host, and the port of an HTTP URL, as text.
+    Tuple(String),
+    /// An opaque origin with its identity. The identity 0 is the origin of a document that the page unloaded:
+    /// it is the same as no origin.
+    Opaque(u64),
+}
+
+impl DocOrigin {
+    /// The origin of a document with this URL. `id` is the identity of an opaque origin.
+    pub(crate) fn of_url(url: &str, id: u64) -> DocOrigin {
+        match Url::parse(url, None).map(|u| u.origin()) {
+            Ok(origin) if !origin.is_opaque() => DocOrigin::Tuple(origin.serialize()),
+            _ => DocOrigin::Opaque(id),
+        }
+    }
+
+    pub(crate) fn same(&self, other: &DocOrigin) -> bool {
+        match (self, other) {
+            (DocOrigin::Tuple(a), DocOrigin::Tuple(b)) => a == b,
+            (DocOrigin::Opaque(a), DocOrigin::Opaque(b)) => a == b && *a != 0,
+            _ => false,
+        }
+    }
+
+    /// The serialization: `null` for an opaque origin.
+    pub(crate) fn serialize(&self) -> String {
+        match self {
+            DocOrigin::Tuple(text) => text.clone(),
+            DocOrigin::Opaque(_) => "null".to_string(),
+        }
+    }
+}
+
+/// A message of `postMessage` from a document to the window of a frame with another origin. The data is text:
+/// no object goes from one origin to the other.
+pub(crate) struct CrossMessage {
+    pub to: u32,
+    pub from: u32,
+    /// The origin of the sender, as `MessageEvent.origin` gives it.
+    pub origin: String,
+    /// The origin that the receiver must have. `None`: each origin (`*`).
+    pub target_origin: Option<DocOrigin>,
+    pub data: String,
 }
 
 /// One `iframe` element of a document that a frame shows, and its frame. The frame of the page (the top frame)
@@ -440,12 +520,25 @@ pub(crate) struct FrameRec {
     /// The `name` attribute for which the window of the parent has a property.
     pub(crate) name: String,
     pub sandbox: Sandbox,
-    /// Why the frame never loads a document: it is too deep, or its `sandbox` attribute asks for an opaque origin.
+    /// Why the frame never loads a document: it is too deep, or the page has too many frames.
     pub(crate) never: Option<&'static str>,
+    /// The origin of the document that has the element, and the URL that gives that origin. A document with the
+    /// URL `about:blank` or `about:srcdoc` takes them. The document of the parent does not change while the
+    /// record exists.
+    pub(crate) parent_origin: DocOrigin,
+    pub(crate) parent_origin_url: String,
+    /// True if the document of the parent is in a third-party context (see `FrameCore::third_party`).
+    pub(crate) parent_third_party: bool,
 }
 
 /// The largest number of frames around a frame.
 pub(crate) const MAX_FRAME_DEPTH: u32 = 8;
+
+/// The largest number of frames of a page.
+pub(crate) const MAX_FRAMES: usize = 256;
+
+/// The time in milliseconds for which a user activation permits a navigation of the top frame.
+pub(crate) const ACTIVATION_MS: f64 = 5000.0;
 
 /// Declares the part of `Core` that belongs to one document. Each frame has one. The fields of the frame of the
 /// current realm are in `Core`; `Core::swap_frame` exchanges them with a `FrameCore` (see `dom::FrameEntry`).
@@ -470,6 +563,11 @@ macro_rules! frame_core {
 frame_core! {
     frame_id: u32 = 0,
     dead: bool = false,
+    doc_id: u64 = 0,
+    origin: DocOrigin = DocOrigin::Opaque(0),
+    origin_source: Option<String> = None,
+    third_party: bool = false,
+    activated: f64 = f64::NEG_INFINITY,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
     frames_version: Option<u64> = None,
@@ -586,13 +684,28 @@ pub(crate) struct Core {
     free_images: Vec<u32>,
     /// The ids of the images of a document that went away. A display list can have them until the next update.
     pub(crate) stale_images: Vec<u32>,
-    /// The URL of the document of the top frame when the page committed it. Its origin is the origin of each
-    /// document of the page: a frame loads only a document of this origin.
+    /// The URL of the document of the top frame when the page committed it.
     pub(crate) top_url: String,
+    /// The identity of the next document.
+    pub(crate) next_doc: u64,
+    /// The messages of `postMessage` to a window of another origin that wait for their task.
+    pub(crate) messages: Vec<CrossMessage>,
     /// The id of the frame of this state: 0 for the top frame.
     pub(crate) frame_id: u32,
     /// True for the state of a document that the page does not show any more. `js::core` gives no state then.
     pub(crate) dead: bool,
+    /// The identity of the document. No other document of the page has it, also not a later one.
+    pub(crate) doc_id: u64,
+    /// The origin of the document. It decides what a script of another document can reach (`crate::frames`).
+    pub(crate) origin: DocOrigin,
+    /// The URL that gives the origin, if it is not the URL of the document: the URL of the creator for
+    /// `about:blank` and `about:srcdoc`, and `about:blank` for a document with a sandboxed origin.
+    pub(crate) origin_source: Option<String>,
+    /// True if a document around this document has another site. Then the requests of the document are
+    /// cross-site requests for the `SameSite` attribute of cookies.
+    pub(crate) third_party: bool,
+    /// The time of the Clock of the last input event of the user in this document or in a frame in it.
+    pub(crate) activated: f64,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
     pub(crate) fallback_base: Option<String>,
     pub(crate) sandbox: Sandbox,
@@ -684,8 +797,8 @@ pub(crate) struct Core {
     /// The requests of scripts (`fetch`, `XMLHttpRequest`). They are not in `loads`: the `load` event does not wait for them.
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
     /// The `blob:` URLs of the document: the bytes and the MIME type.
-    pub(crate) blobs: HashMap<String, (Vec<u8>, String)>,
-    pub(crate) module_files: Rc<RefCell<ModuleFiles>>,
+    pub(crate) blobs: HashMap<String, (Vec<u8>, String, DocOrigin)>,
+    pub(crate) module_files: Rc<RefCell<AllModuleFiles>>,
     /// `navigator.onLine`.
     pub(crate) online: bool,
     /// `document.referrer`.
@@ -1477,8 +1590,15 @@ impl Page {
             free_images: Vec::new(),
             stale_images: Vec::new(),
             top_url: String::new(),
+            next_doc: 2,
+            messages: Vec::new(),
             frame_id: 0,
             dead: false,
+            doc_id: 1,
+            origin: DocOrigin::Opaque(1),
+            origin_source: None,
+            third_party: false,
+            activated: f64::NEG_INFINITY,
             fallback_base: None,
             sandbox: Sandbox::default(),
             frames_version: None,
@@ -1640,6 +1760,7 @@ impl Page {
         held.extend(self.other_held_nodes());
         self.dom.document_data_mut().pinned.extend(held);
         self.c.history_length = self.nav.entries.len();
+        self.c.module_files.borrow_mut().current = self.c.doc_id;
         let core = self.c.0.take().expect("the page holds its state: a task does not start in a task");
         dom::state_mut(&mut self.dom).page = Some(core);
     }
@@ -1668,7 +1789,24 @@ impl Page {
                     break;
                 }
                 for (promise, reason) in unhandled {
-                    js::hook(vm, "unhandledRejection", &[promise, reason])?;
+                    // The event goes to the window of the realm of the promise. A promise of another document
+                    // can be in the list when an earlier task stopped before its end: a script of this
+                    // document must not get it.
+                    let realm = promise.as_obj().map(|o| vm.object_realm(o));
+                    let here = vm.current_realm();
+                    match realm {
+                        Some(r) if r == here => {
+                            js::hook(vm, "unhandledRejection", &[promise, reason])?;
+                        }
+                        Some(r) if dom::state(vm).frames.contains_key(&r) && vm.realm_global(r).is_some() => {
+                            let from = vm.enter_realm(r);
+                            let alive = js::core(vm).is_some();
+                            let out = if alive { js::hook(vm, "unhandledRejection", &[promise, reason]) } else { Ok(Value::UNDEFINED) };
+                            vm.leave_realm(from);
+                            out?;
+                        }
+                        _ => {}
+                    }
                 }
                 gloria_js::builtins::promise::run_jobs(vm)?;
             }
@@ -1731,6 +1869,7 @@ impl Page {
             match action {
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
                 Action::Open(url, name) => self.open_window(url, &name),
+                Action::NavigateFrame { frame, url, replace } => self.navigate_frame(frame, &url, replace),
                 Action::Close => self.events.push(PageEvent::CloseRequest),
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
@@ -1799,7 +1938,8 @@ impl Page {
     /// Gives the network the requests that the document asked for.
     pub(crate) fn flush_requests(&mut self) {
         // The files of modules that the engine asked for in the last task.
-        let wanted = std::mem::take(&mut self.c.module_files.borrow_mut().wanted);
+        self.c.module_files.borrow_mut().current = self.c.doc_id;
+        let wanted = std::mem::take(&mut self.c.module_files.borrow_mut().scope().wanted);
         for url in wanted {
             self.c.request(&url, Pending::Module(url.clone()));
         }
@@ -1913,6 +2053,9 @@ impl Page {
 
     /// Runs the script of a `javascript:` URL in the document.
     pub(crate) fn run_javascript_url(&mut self, url: &str) {
+        if self.c.sandbox.scripts {
+            return;
+        }
         let code = url.get("javascript:".len()..).unwrap_or("");
         let code = crate::net::url::percent_decode_to_string(code);
         if let Err(message) = self.eval(&code) {
@@ -1943,6 +2086,12 @@ impl Page {
         core.stale_images.clear();
         core.frames_version = None;
         core.top_url = base_url.to_string();
+        core.messages.clear();
+        core.doc_id = core.new_doc_id();
+        core.origin = DocOrigin::of_url(base_url, core.doc_id);
+        core.origin_source = None;
+        core.third_party = false;
+        core.activated = f64::NEG_INFINITY;
         core.realm = 0;
         core.free_images.clear();
         core.cancel_loads();
@@ -2030,7 +2179,9 @@ impl Page {
         });
         let Some(lines) = lines else { return };
         let mut lines = lines.lines();
-        let mut files = self.c.module_files.borrow_mut();
+        let mut all = self.c.module_files.borrow_mut();
+        all.current = self.c.doc_id;
+        let files = all.scope();
         while let (Some(from), Some(to)) = (lines.next(), lines.next()) {
             // The first map that has a specifier wins.
             if !files.imports.iter().any(|(key, _)| key == from) {
@@ -2043,6 +2194,10 @@ impl Page {
     /// the element. Returns the index of a script that the parser must wait for.
     fn start_script(&mut self, node: NodeId, parser: bool) -> Option<usize> {
         if self.dom.kind(node) != NodeKind::Element || js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE {
+            return None;
+        }
+        // The `sandbox` attribute of the frame forbids the scripts of the document.
+        if self.c.sandbox.scripts {
             return None;
         }
         let Some(module) = self.script_kind(node) else {
@@ -2271,7 +2426,11 @@ impl Page {
             }
             Pending::Module(asked) => {
                 let result = if ok { Ok((load.url, load.data)) } else { Err("the file did not load".to_string()) };
-                self.c.module_files.borrow_mut().files.insert(asked, result);
+                {
+                    let mut all = self.c.module_files.borrow_mut();
+                    all.current = self.c.doc_id;
+                    all.scope().files.insert(asked, result);
+                }
                 // The engine asks again for each module that waits. It links and evaluates a graph that is complete.
                 self.task(|vm| vm.continue_module_loads());
                 // The frames have one module map: a module of another frame can wait for the same file.
@@ -2300,6 +2459,13 @@ impl Page {
         self.sync_all_frames();
         // A script of one frame can ask for work in each other frame.
         self.each_frame(false, |page| page.frame_work());
+        // The messages to windows of another origin: one task for each message. A message that a task of this
+        // call sends waits for the next call.
+        let frames = self.frame_ids();
+        self.c.messages.retain(|m| frames.contains(&m.to));
+        if !self.c.messages.is_empty() {
+            self.each_frame(false, |page| page.deliver_messages());
+        }
         self.run_later();
         while let Some((id, event)) = self.c.hosts.network.poll() {
             // The event goes to the frame that sent the request.
@@ -2354,6 +2520,8 @@ impl Page {
             let effect_timer = page.c.animator.next_wake();
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
         });
+        // A message to a window of another origin waits for the next call.
+        let next_timer = if self.c.messages.is_empty() { next_timer } else { Some(self.c.clock_now()) };
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -3054,7 +3222,7 @@ pub(crate) fn held_nodes(
                 held.push(*form);
                 held.extend(*submitter);
             }
-            Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::Close => {}
+            Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close => {}
         }
     }
     held.extend(dynamic_scripts.iter().copied());
@@ -3087,7 +3255,8 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     core.module_files = Rc::default();
     let files = core.module_files.clone();
     engine.set_module_loader(Box::new(move |specifier, referrer| {
-        let mut files = files.borrow_mut();
+        let mut all = files.borrow_mut();
+        let files = all.scope();
         let url = files.resolve(referrer, specifier);
         match files.files.get(&url) {
             Some(Ok((final_url, bytes))) => return Ok((final_url.clone(), gloria_js::ModuleData::Bytes(bytes.clone()))),

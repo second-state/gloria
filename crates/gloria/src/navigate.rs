@@ -330,12 +330,62 @@ fn error_page(url: &str, heading: &str, detail: &str) -> String {
     )
 }
 
-/// Tells whether the headers of a response forbid a frame with the document. Each document around the frame has
-/// the origin of the page, and the document has it also. Thus `SAMEORIGIN` and `'self'` allow the frame.
-/// `frame-ancestors` is used in place of `X-Frame-Options` if the response has the two. A source of
-/// `frame-ancestors` that is not `'self'`, `*`, or the origin of the page does not match.
-fn frame_forbidden(headers: &[(String, String)], top_url: &str) -> Option<&'static str> {
-    let origin = Url::parse(top_url, None).map(|u| u.origin().serialize()).unwrap_or_default();
+/// Tells whether a source of `frame-ancestors` matches the origin of a document around the frame. `own` is
+/// the origin of the response, for `'self'`. A source is `*`, `'self'`, a scheme (`https:`), or a host with an
+/// optional scheme, an optional `*.` at the start, and an optional port. The path of a source is not used.
+fn ancestor_source_matches(source: &str, ancestor: &Url, own: &str) -> bool {
+    if ancestor.origin().is_opaque() {
+        return false;
+    }
+    if source == "*" {
+        return true;
+    }
+    if source.eq_ignore_ascii_case("'self'") {
+        return ancestor.origin().serialize() == own;
+    }
+    if source.starts_with('\'') {
+        return false;
+    }
+    let (scheme, rest) = match source.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None if source.ends_with(':') && !source[..source.len() - 1].contains([':', '/', '.']) => return ancestor.scheme().eq_ignore_ascii_case(&source[..source.len() - 1]),
+        None => (None, source),
+    };
+    // A source without a scheme matches the scheme of the response, and `http` also matches `https`.
+    let own_scheme = own.split(':').next().unwrap_or("");
+    let scheme_ok = match scheme {
+        Some(s) => ancestor.scheme().eq_ignore_ascii_case(s) || (s.eq_ignore_ascii_case("http") && ancestor.scheme() == "https"),
+        None => ancestor.scheme() == own_scheme || (own_scheme == "http" && ancestor.scheme() == "https"),
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit() || b == b'*') => (host, Some(port)),
+        _ => (authority, None),
+    };
+    let ancestor_host = ancestor.hostname().to_ascii_lowercase();
+    let host = host.to_ascii_lowercase();
+    let host_ok = match host.strip_prefix("*.") {
+        Some(suffix) => !suffix.is_empty() && ancestor_host.strip_suffix(suffix).is_some_and(|start| start.ends_with('.')),
+        None => !host.is_empty() && host != "*" && ancestor_host == host,
+    };
+    let default_port = |scheme: &str| if scheme == "https" { 443 } else { 80 };
+    let ancestor_port = ancestor.port_number().unwrap_or_else(|| default_port(ancestor.scheme()));
+    let port_ok = match port {
+        Some("*") => true,
+        Some(port) => port.parse() == Ok(ancestor_port),
+        None => ancestor_port == default_port(ancestor.scheme()),
+    };
+    scheme_ok && host_ok && port_ok
+}
+
+/// Tells whether the headers of a response forbid a frame with the document. `url` is the URL of the response,
+/// and `ancestors` has the URL that gives the origin of each document around the frame.
+/// `X-Frame-Options`: `DENY` forbids the frame, and `SAMEORIGIN` forbids it if a document around the frame has
+/// another origin than the response. `frame-ancestors` of `Content-Security-Policy` is used in place of
+/// `X-Frame-Options` if the response has the two: each document around the frame must match a source.
+pub(crate) fn frame_forbidden(headers: &[(String, String)], url: &str, ancestors: &[String]) -> Option<&'static str> {
+    let own = Url::parse(url, None).map(|u| u.origin().serialize()).unwrap_or_default();
+    let parsed: Vec<Option<Url>> = ancestors.iter().map(|a| Url::parse(a, None).ok()).collect();
     let mut has_ancestors = false;
     for value in header_values(headers, "content-security-policy") {
         for policy in value.split(',') {
@@ -345,7 +395,8 @@ fn frame_forbidden(headers: &[(String, String)], top_url: &str) -> Option<&'stat
                     continue;
                 }
                 has_ancestors = true;
-                let allowed = tokens.any(|source| source.eq_ignore_ascii_case("'self'") || source == "*" || source.trim_end_matches('/').eq_ignore_ascii_case(&origin));
+                let sources: Vec<&str> = tokens.collect();
+                let allowed = parsed.iter().all(|a| a.as_ref().is_some_and(|a| sources.iter().any(|source| ancestor_source_matches(source, a, &own))));
                 if !allowed {
                     return Some("the frame-ancestors directive of the response forbids the frame");
                 }
@@ -355,9 +406,13 @@ fn frame_forbidden(headers: &[(String, String)], top_url: &str) -> Option<&'stat
     if has_ancestors {
         return None;
     }
-    let mut options = header_values(headers, "x-frame-options").into_iter().flat_map(|v| v.split(',')).map(|t| t.trim().to_ascii_lowercase());
-    if options.any(|t| t == "deny") {
+    let options: Vec<String> = header_values(headers, "x-frame-options").into_iter().flat_map(|v| v.split(',')).map(|t| t.trim().to_ascii_lowercase()).collect();
+    if options.iter().any(|t| t == "deny") {
         return Some("the X-Frame-Options header of the response forbids the frame");
+    }
+    let same = parsed.iter().all(|a| a.as_ref().is_some_and(|a| !a.origin().is_opaque() && a.origin().serialize() == own));
+    if options.iter().any(|t| t == "sameorigin") && !same {
+        return Some("the X-Frame-Options header of the response permits only a frame in a document of its origin");
     }
     None
 }
@@ -383,7 +438,7 @@ impl Core {
     /// Stores the cookies of the `Set-Cookie` headers of a response.
     pub(crate) fn store_cookies(&mut self, url: &str, headers: &[(String, String)], top_level: bool) {
         let Ok(target) = Url::parse(url, None) else { return };
-        let same = top_level || Url::parse(self.origin_url(), None).is_ok_and(|d| same_site(&d, &target));
+        let same = top_level || self.same_site_context(&target);
         let context = RequestContext { same_site: same, top_level_navigation: top_level, method: "GET" };
         let now = self.hosts.clock.unix_time();
         for value in header_values(headers, "set-cookie") {
@@ -396,8 +451,7 @@ impl Core {
         if !matches!(target.scheme(), "http" | "https") {
             return None;
         }
-        let document = Url::parse(self.origin_url(), None).ok();
-        let context = RequestContext { same_site: document.as_ref().is_some_and(|d| same_site(d, target)), top_level_navigation: false, method };
+        let context = RequestContext { same_site: self.same_site_context(target), top_level_navigation: false, method };
         let now = self.hosts.clock.unix_time();
         self.cookies.cookie_header(target, &context, now)
     }
@@ -736,7 +790,7 @@ impl Page {
             if matches!(target.scheme(), "http" | "https") {
                 // A navigation from the address bar or from `load_html` has no initiator: it is a same-site request.
                 let context = RequestContext {
-                    same_site: initiator.as_ref().is_none_or(|i| !matches!(i.scheme(), "http" | "https") || same_site(i, &target)),
+                    same_site: initiator.as_ref().is_none_or(|i| !matches!(i.scheme(), "http" | "https") || same_site(i, &target)) && self.frame_site_context(&target),
                     top_level_navigation: self.frame == 0,
                     method: &request.method,
                 };
@@ -769,9 +823,8 @@ impl Page {
                 headers.push(("Referer".to_string(), referrer));
             }
             if matches!(target.scheme(), "http" | "https") {
-                let document = Url::parse(self.c.origin_url(), None).ok();
                 let context = RequestContext {
-                    same_site: document.as_ref().is_some_and(|d| same_site(d, &target)),
+                    same_site: self.c.same_site_context(&target),
                     top_level_navigation: false,
                     method: "GET",
                 };
@@ -867,7 +920,20 @@ impl Page {
                         return self.block_frame(&url, reason);
                     }
                 }
-                self.store_cookies(&pending.request.url.clone(), &headers, self.frame == 0);
+                // The response of a document for a frame is a cross-site response if a document around the
+                // frame has another site.
+                let frame_site = Url::parse(&pending.request.url, None).is_ok_and(|u| self.frame_site_context(&u));
+                if self.frame == 0 {
+                    self.store_cookies(&pending.request.url.clone(), &headers, true);
+                } else {
+                    let context = RequestContext { same_site: frame_site, top_level_navigation: false, method: "GET" };
+                    let now = self.c.hosts.clock.unix_time();
+                    if let Ok(target) = Url::parse(&pending.request.url, None) {
+                        for value in header_values(&headers, "set-cookie") {
+                            self.c.cookies.set_from_header(value, &target, &context, now, &no_public_suffix);
+                        }
+                    }
+                }
                 match Self::redirect_target(status, &headers, &pending.request.url) {
                     Some(Ok(to)) => {
                         self.c.hosts.network.cancel(pending.id);
@@ -931,7 +997,7 @@ impl Page {
         }
         // A response can forbid a frame (`X-Frame-Options`, and `frame-ancestors` of `Content-Security-Policy`).
         if self.frame != 0 {
-            if let Some(reason) = frame_forbidden(&pending.headers, &self.c.top_url) {
+            if let Some(reason) = frame_forbidden(&pending.headers, &url, &self.ancestor_origin_urls()) {
                 return self.block_frame(&url, reason);
             }
         }
