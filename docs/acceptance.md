@@ -3,6 +3,7 @@
 2026-12-11, on commit 2e38ce1 of `main`. This tree has shadow trees, web fonts (`@font-face`, with WOFF 2), the
 `details` element, the CSS-wide keywords on custom properties, and frames of another origin. All numbers come from
 one run of `scripts/acceptance.py run` on this tree (the file `results.tsv` of the run). They are not estimates.
+The section "The run after the fixes" has the numbers of a second run, on the tree with the fixes of this work.
 A reader looked at all 80 PNG files of this run and gave each page its class again. The reader did not use the
 classes of the runs before.
 
@@ -264,6 +265,93 @@ with this error to the console log. Of the 5524 samples of the main thread, 1521
 at the top of the stack, and 1426 have `Vm::run` (the interpreter). The page is slow because its own code runs without an end. One part
 is a property of the engine: a collection is due after a constant allocated amount (`GC_THRESHOLD`), and each
 collection marks the full heap. Thus the cost of the GC for each allocated object grows with the size of the live heap.
+
+## The run after the fixes
+
+The second run is on the tree with the fixes of the table below, with the same saved pages. For `mail163-login`,
+`scripts/acceptance.py more` got 11 more URLs first, because the script of its frame runs further now (96 URLs on 13
+pages in total). A reader looked at the 15 PNG files that are different from the files of the first run.
+
+| Class | First run | After the fixes |
+|---|---|---|
+| correct | 14 | 18 |
+| usable with defects | 22 | 18 |
+| broken | 4 | 4 |
+| crash | 0 | 0 |
+
+`gitee-login`, `pypi-login`, `wikipedia-login`, and `tsinghua-login` changed from "usable with defects" to "correct".
+No load ended with a panic, and each load had its load event. `ustc-login` at 480 reached the limit of 60 seconds
+again. 12 pages have a script error that no code handled (`mail163-login` has none now). The record has 56
+script errors; the first run had 58.
+
+| Fix | Pages | The test |
+|---|---|---|
+| The scrollable overflow has the transform of a box | gitee-login: no horizontal scroll bar at 1280 | `dom_acceptance.rs`, `a_transform_moves_the_scrollable_overflow` |
+| A percentage of an atomic inline is not resolved in a max-content measurement | pypi-login: the search field is 300 px wide | `tests/pages/percent-in-max-content.html` |
+| The size attributes of the `source` element of a `picture` | wikipedia-login: the badges of the footer have their size | `style.rs`, `a_source_element_gives_the_size_of_the_image` |
+| A dashed side of a border ends at the diagonals of its corners (reference backend) | tsinghua-login: the mark is a triangle | `gloria-ref/tests/render.rs`, `a_dashed_side_ends_at_its_corners` |
+| The space decides the line break after it | wikipedia-article: no horizontal scroll bar at 1280 | `tests/pages/nowrap-after-space.html`, a unit test in `linebreak.rs` |
+| `frameborder` | sina-news: the frames of advertisers have no border | `style.rs`, `the_frameborder_attribute` |
+| `caller` of a sloppy function | mail163-login: no script error in the frame; a click on the corner of the panel shows the password form | `gloria-js/tests/engine.rs`, `caller_of_a_sloppy_function` |
+| `importNode` upgrades the custom elements of the copy | mdn-article: the editors of "Try it" show their code | `dom_custom_elements.rs`, `import_node_upgrades_the_copy` |
+| `keydown` and `keyup` for text without a key | qqmail-login: the label on top of the field goes away when the user types (checked with `--do`; the PNG files of the run do not show it) | `dom_interaction.rs`, `text_without_a_key_has_key_events` |
+
+What the pages that changed still show:
+
+- `wikipedia-article`: the box of the video has no picture.
+- `sina-news`: the controls of the search are below the search field at 1280, and the second picture of the
+  slide show is below the first one.
+- `mdn-article`: the output of "Try it" is empty. The page makes the URL of the output frame with
+  `CompressionStream`, which is not defined, and the URL has a random part that a replay cannot have.
+- `mail163-login`: the QR code is larger than the layer on top of it.
+
+Causes of the first table that are open: lines 1 to 4 (without `mdn-article` in part), and lines 11 and 13 to 15.
+For line 4, no one compared with another browser: the `alt` text inherits `line-height: 0` from the page.
+For line 11, the limit of 2 MB for a font file is a limit for input that is not trusted; a larger limit is a
+decision of the owner.
+
+| Page | Kind | URL | Class | Script errors | Load ms | First script error |
+|---|---|---|---|---|---|---|
+| baidu-login | login-cn | https://passport.baidu.com/v2/?login | usable with defects | 0 / 0 | 722 / 725 |  |
+| weibo-login | login-cn | https://passport.weibo.com/sso/signin | usable with defects | 0 / 0 | 58 / 59 |  |
+| zhihu-login | login-cn | https://www.zhihu.com/signin | usable with defects | 4 / 4 | 3067 / 3014 | Uncaught (in promise) Error: 没有获取到 `idInfo.clientId` |
+| bilibili-login | login-cn | https://passport.bilibili.com/login | usable with defects | 3 / 3 | 914 / 895 | Uncaught (in promise) TypeError: The request failed: https://api.bi... |
+| douban-login | login-cn | https://accounts.douban.com/passport/login | broken | 0 / 0 | 31 / 30 |  |
+| gitee-login | login-cn | https://gitee.com/login | correct | 0 / 0 | 428 / 442 |  |
+| csdn-login | login-cn | https://passport.csdn.net/login | usable with defects | 1 / 1 | 304 / 309 | Uncaught ReferenceError: _ref1 is not defined |
+| mail163-login | login-cn | https://mail.163.com/ | usable with defects | 0 / 0 | 1924 / 1930 |  |
+| qqmail-login | login-cn | https://mail.qq.com/ | usable with defects | 1 / 1 | 151 / 156 | Uncaught TypeError: Cannot read properties of undefined or null |
+| v2ex-login | login-cn | https://www.v2ex.com/signin | correct | 0 / 0 | 403 / 398 |  |
+| oschina-login | login-cn | https://www.oschina.net/home/login | usable with defects | 1 / 1 | 160 / 159 | Uncaught (in promise) TypeError: The request failed: The CORS check... |
+| tsinghua-login | login-cn | https://id.tsinghua.edu.cn/ | correct | 0 / 0 | 116 / 143 |  |
+| ustc-login | login-cn | https://passport.ustc.edu.cn/login | broken | 0 / 0 | 28 / 27 |  |
+| jd-login | login-cn | https://passport.jd.com/new/login.aspx | usable with defects | 3 / 3 | 1104 / 1044 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
+| cnblogs-login | login-cn | https://account.cnblogs.com/signin | usable with defects | 0 / 0 | 577 / 580 |  |
+| github-login | login-intl | https://github.com/login | correct | 0 / 0 | 367 / 348 |  |
+| wikipedia-login | login-intl | https://en.wikipedia.org/w/index.php?title=Special:UserLogin | correct | 0 / 0 | 215 / 196 |  |
+| hn-login | login-intl | https://news.ycombinator.com/login | correct | 0 / 0 | 40 / 41 |  |
+| pypi-login | login-intl | https://pypi.org/account/login/ | correct | 1 / 1 | 162 / 155 | Uncaught (in promise) Error: No ad placements found. |
+| lobsters-login | login-intl | https://lobste.rs/login | correct | 0 / 0 | 73 / 73 |  |
+| sourcehut-login | login-intl | https://meta.sr.ht/login | correct | 0 / 0 | 52 / 52 |  |
+| discourse-login | login-intl | https://meta.discourse.org/login | broken | 1 / 1 | 840 / 799 | Uncaught TypeError: undefined is not a function |
+| osm-login | login-intl | https://www.openstreetmap.org/login | correct | 2 / 2 | 214 / 214 | Uncaught ReferenceError: Worker is not defined |
+| bugzilla-login | login-intl | https://bugzilla.mozilla.org/login | usable with defects | 0 / 0 | 159 / 170 |  |
+| openwisp-demo-login | portal | https://demo.openwisp.io/admin/login/ | usable with defects | 0 / 0 | 191 / 185 |  |
+| baidu-home | page-cn | https://www.baidu.com/ | correct | 0 / 0 | 29 / 27 |  |
+| douban-top250 | page-cn | https://movie.douban.com/top250 | usable with defects | 0 / 0 | 434 / 461 |  |
+| bilibili-home | page-cn | https://www.bilibili.com/ | broken | 2 / 2 | 59 / 58 | Uncaught (in promise) undefined |
+| ruanyifeng-blog | page-cn | https://www.ruanyifeng.com/blog/ | correct | 0 / 0 | 141 / 154 |  |
+| sina-news | page-cn | https://news.sina.com.cn/ | usable with defects | 7 / 7 | 3630 / 3378 | Uncaught Error: TypeError: undefined is not a function |
+| people-news | page-cn | http://www.people.com.cn/ | correct | 0 / 0 | 528 / 523 |  |
+| zh-wikipedia-article | page-cn | https://zh.wikipedia.org/wiki/%E7%BD%91%E9%A1%B5%E6%B5%8F%E8%A7%88%E5%99%A8 | correct | 0 / 0 | 3196 / 3638 |  |
+| hn | page-intl | https://news.ycombinator.com/ | correct | 0 / 0 | 106 / 102 |  |
+| wikipedia-article | page-intl | https://en.wikipedia.org/wiki/Web_browser | usable with defects | 0 / 0 | 614 / 756 |  |
+| mdn-article | page-intl | https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input | usable with defects | 0 / 0 | 5937 / 6249 |  |
+| rust-book | page-intl | https://doc.rust-lang.org/book/ch01-00-getting-started.html | correct | 0 / 0 | 162 / 157 |  |
+| rust-blog | page-intl | https://blog.rust-lang.org/ | correct | 0 / 0 | 123 / 119 |  |
+| bbc-news | page-intl | https://www.bbc.com/news | usable with defects | 2 / 2 | 2819 / 2927 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
+| danluu-blog | page-intl | https://danluu.com/ | correct | 0 / 0 | 46 / 45 |  |
+| python-docs | page-intl | https://docs.python.org/3/tutorial/introduction.html | usable with defects | 0 / 0 | 119 / 172 |  |
 
 ## The run with frames of another origin
 
