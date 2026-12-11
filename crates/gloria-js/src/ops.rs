@@ -168,8 +168,10 @@ impl Vm {
         }
     }
 
-    /// A plain function in sloppy mode has `caller` and `arguments` as own properties with the value `undefined`.
+    /// A plain function in sloppy mode has `caller` and `arguments` as own properties.
     /// They hide the accessors of `Function.prototype`, which throw. Old scripts read these properties.
+    /// `arguments` is `undefined`. `caller` is the function that called the newest active call of the function
+    /// (see `sloppy_caller`).
     /// The properties are not in the shape, thus a function pays nothing for them.
     /// Known debt: the list of own keys does not have them.
     fn sloppy_function_prop(&self, o: ObjId, key: PropKey) -> Option<Prop> {
@@ -177,9 +179,25 @@ impl Vm {
         if c.proto.strict || !c.proto.is_ctor || c.proto.is_class_ctor {
             return None;
         }
-        let name = self.heap.atom_data(a);
-        let is = |text: &str| name.len() == text.len() && name.iter().zip(text.bytes()).all(|(x, y)| *x == y as u16);
-        (is("caller") || is("arguments")).then_some(Prop::Data { value: Value::UNDEFINED, flags: 0 })
+        if a == self.names.caller {
+            return Some(Prop::Data { value: self.sloppy_caller(o), flags: 0 });
+        }
+        (a == self.names.arguments).then_some(Prop::Data { value: Value::UNDEFINED, flags: 0 })
+    }
+
+    /// The value of `caller` of the sloppy function `o`: the function of the frame below the newest frame of `o`.
+    /// It is `null` if `o` is not active, if a script or a module made the call, if the caller is strict
+    /// (ECMA-262, section 17.1, does not permit a strict function as the value), or if the caller is a function
+    /// of another realm (a function must not get an object of a realm that called it through a boundary).
+    /// A native function has no frame: for a call through `apply`, the value is the function that called `apply`.
+    fn sloppy_caller(&self, o: ObjId) -> Value {
+        let Some(i) = self.frames.iter().rposition(|f| f.func == Some(o)) else { return Value::NULL };
+        let Some(caller) = i.checked_sub(1).and_then(|below| self.frames[below].func) else { return Value::NULL };
+        let ob = self.heap.obj(caller);
+        match &ob.kind {
+            ObjectKind::Closure(c) if !c.proto.strict && ob.realm == self.heap.obj(o).realm => Value::obj(caller),
+            _ => Value::NULL,
+        }
     }
 
     /// An own property that is not in the shape: a property that a host object calculates, or a property of

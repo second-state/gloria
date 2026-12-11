@@ -107,7 +107,7 @@ fn exotic_objects_with_the_shape_of_a_cached_object() {
     // An array and an ordinary object with the same shape: `length` is special only for the array.
     assert_eq!(eval("function len(o) { return o.length } var plain = Object.create(Array.prototype); len(plain); len(plain); len([1, 2, 3]) + ',' + len(plain) + ',' + len('ab')"), "3,0,2");
     // A sloppy function has `caller` as an own property that is not in its shape.
-    assert_eq!(eval("function c(o) { return o.caller } function f() {} var d = Object.getOwnPropertyDescriptor(f, 'caller'); String(c(f)) + String(c(f)) + String(c(f))"), "undefinedundefinedundefined");
+    assert_eq!(eval("function c(o) { return o.caller } function f() {} var d = Object.getOwnPropertyDescriptor(f, 'caller'); String(c(f)) + String(c(f)) + String(c(f))"), "nullnullnull");
 }
 
 #[test]
