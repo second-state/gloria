@@ -535,6 +535,8 @@ impl Vm {
         Err(Value::EMPTY)
     }
     /// The error of a compiler failure. A tree that is too deep for the stack is a SyntaxError, as in the parser.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn compile_failed<T>(&mut self, what: &str) -> JsResult<T> {
         if what == crate::compiler::TOO_DEEP {
             return self.throw(ErrorType::Syntax, what);
@@ -688,7 +690,7 @@ impl Vm {
 
     /// Throw a RangeError when the stack of the thread is at its limit (`guard`). A native function that
     /// recurses in Rust calls this at its entry.
-    #[inline]
+    #[inline(never)]
     pub fn check_stack(&mut self) -> JsResult<()> {
         if crate::guard::stack_low() {
             return self.range_err("Maximum call stack size exceeded");
