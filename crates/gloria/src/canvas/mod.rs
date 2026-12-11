@@ -17,7 +17,7 @@ use crate::svg::path::{flatten, Seg, Sub};
 use crate::svg::raster::{Gradient, GradientKind, Spread};
 use crate::svg::stroke::{stroke, Cap, Join, StrokeStyle};
 use gloria_js::{HostObject, Tracer, Value};
-use paint::{ImageSource, Op, Shadow, Shape, Source, Target};
+use paint::{ImageSource, Op, Shadow, Shape, Source, Target, Work};
 use path::{Mat, Path};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -45,14 +45,20 @@ pub const MAX_TEXT_BYTES: usize = 65_536;
 const TOLERANCE: f32 = 0.02;
 
 /// The memory of the canvases of one page: the bytes that they hold now, and the limit.
+///
+/// A document whose origin is not the origin of the document of the page is a foreign document. The canvases of
+/// all foreign documents together hold at most one half of the limit. Thus a frame of another origin cannot
+/// take the memory that the canvases of the page need.
 pub struct Budget {
     held: Cell<usize>,
+    /// The part of `held` that the canvases of the foreign documents hold.
+    foreign: Cell<usize>,
     limit: Cell<usize>,
 }
 
 impl Default for Budget {
     fn default() -> Budget {
-        Budget { held: Cell::new(0), limit: Cell::new(MAX_PAGE_BYTES) }
+        Budget { held: Cell::new(0), foreign: Cell::new(0), limit: Cell::new(MAX_PAGE_BYTES) }
     }
 }
 
@@ -62,9 +68,19 @@ impl Budget {
         self.held.get()
     }
 
+    /// The number of bytes that the canvases of the foreign documents hold now.
+    pub fn foreign(&self) -> usize {
+        self.foreign.get()
+    }
+
     /// The limit in bytes.
     pub fn limit(&self) -> usize {
         self.limit.get()
+    }
+
+    /// The limit in bytes for the canvases of the foreign documents: one half of the limit.
+    pub fn foreign_limit(&self) -> usize {
+        self.limit.get() / 2
     }
 
     /// Sets the limit. It is at most `MAX_PAGE_BYTES`. Memory that the canvases hold already stays.
@@ -74,7 +90,7 @@ impl Budget {
 
     #[cfg(test)]
     fn holding(bytes: usize) -> Budget {
-        Budget { held: Cell::new(bytes), limit: Cell::new(MAX_PAGE_BYTES) }
+        Budget { held: Cell::new(bytes), foreign: Cell::new(0), limit: Cell::new(MAX_PAGE_BYTES) }
     }
 }
 
@@ -82,22 +98,33 @@ impl Budget {
 pub struct Charge {
     held: Rc<Budget>,
     bytes: usize,
+    foreign: bool,
 }
 
 impl Charge {
-    /// Takes `bytes` from the memory of the page. `None`: the page has no memory for them.
-    pub fn take(held: &Rc<Budget>, bytes: usize) -> Option<Charge> {
-        if held.get().saturating_add(bytes) > held.limit.get() {
+    /// Takes `bytes` from the memory of the page. `foreign` is true for a canvas of a foreign document: its bytes
+    /// must also fit in the part of the foreign documents. `None`: the page has no memory for the bytes.
+    pub fn take(held: &Rc<Budget>, bytes: usize, foreign: bool) -> Option<Charge> {
+        if held.get().saturating_add(bytes) > held.limit() {
             return None;
         }
+        if foreign {
+            if held.foreign().saturating_add(bytes) > held.foreign_limit() {
+                return None;
+            }
+            held.foreign.set(held.foreign() + bytes);
+        }
         held.held.set(held.get() + bytes);
-        Some(Charge { held: held.clone(), bytes })
+        Some(Charge { held: held.clone(), bytes, foreign })
     }
 }
 
 impl Drop for Charge {
     fn drop(&mut self) {
         self.held.held.set(self.held.get().saturating_sub(self.bytes));
+        if self.foreign {
+            self.held.foreign.set(self.held.foreign().saturating_sub(self.bytes));
+        }
     }
 }
 
@@ -312,7 +339,7 @@ impl Warn {
     fn text(self) -> String {
         match self {
             Warn::Size => format!("A canvas is larger than {MAX_PIXELS} pixels or has a side longer than {MAX_SIDE} pixels: it has no bitmap, and each draw does nothing."),
-            Warn::Memory => format!("The canvases of the page hold more than {MAX_PAGE_BYTES} bytes: a canvas lost its context, and each draw on it does nothing."),
+            Warn::Memory => "The canvases of the page hold too much memory (the limit of the page, or one half of it for the frames of other origins): a canvas lost its context, and each draw on it does nothing.".to_string(),
             Warn::Path => format!("A path of a canvas has more than {} segments: the page dropped the segments over the limit.", path::MAX_SEGMENTS),
             Warn::States => format!("A canvas context has {MAX_STATES} saved states: save() did nothing."),
             Warn::Dashes => format!("A dash list of a canvas has more than {MAX_DASHES} items: setLineDash() did nothing."),
@@ -337,6 +364,9 @@ pub struct Context {
     px: Option<Rc<Vec<u8>>>,
     charge: Option<Charge>,
     held: Rc<Budget>,
+    /// True if a foreign document made the context (`Budget`). The context keeps this value: a script moves a
+    /// node only between documents of one origin, so the value stays correct while the document of the page lives.
+    foreign: bool,
     /// True if the bitmap is larger than the limits: the canvas has no bitmap.
     pub broken: bool,
     /// True after the page had no memory for the context (`isContextLost()`).
@@ -358,6 +388,8 @@ pub struct Context {
     pub warnings: Vec<String>,
     /// True after the page had no memory for this context, until the page asked the collector to run.
     pub wants_collection: bool,
+    /// The work of the draws that the task did not get as steps yet (`crate::js::canvas::done`).
+    pub work: Work,
 }
 
 impl HostObject for Context {
@@ -407,7 +439,9 @@ pub(crate) fn size_attr_changed(vm: &mut gloria_js::Vm, node: crate::dom::NodeId
     let context = crate::js::node::slot(vm, node.value(), crate::js::node::SLOT_CANVAS);
     if let Some(c) = vm.host_data_mut::<Context>(context) {
         c.set_size(width, height);
-        crate::js::canvas::done(vm, context);
+        // This function gives no error. The interpreter stops the task at its next check of the steps.
+        let steps = crate::js::canvas::report(vm, context);
+        vm.steps = vm.steps.saturating_add(steps);
     }
 }
 
@@ -426,7 +460,7 @@ fn rect_polygon(x: f64, y: f64, w: f64, h: f64) -> Vec<(f32, f32)> {
 }
 
 impl Context {
-    pub fn new(canvas: Value, width: u32, height: u32, opaque: bool, held: Rc<Budget>) -> Context {
+    pub fn new(canvas: Value, width: u32, height: u32, opaque: bool, held: Rc<Budget>, foreign: bool) -> Context {
         let mut context = Context {
             canvas,
             width,
@@ -434,6 +468,7 @@ impl Context {
             px: None,
             charge: None,
             held,
+            foreign,
             broken: false,
             lost: false,
             opaque,
@@ -446,6 +481,7 @@ impl Context {
             reported: 0,
             warnings: Vec::new(),
             wants_collection: false,
+            work: Work::default(),
         };
         context.set_size(width, height);
         context
@@ -517,7 +553,7 @@ impl Context {
         }
         if self.px.is_none() {
             let bytes = self.width as usize * self.height as usize * 4;
-            let Some(charge) = Charge::take(&self.held, bytes) else {
+            let Some(charge) = Charge::take(&self.held, bytes, self.foreign) else {
                 self.lose();
                 return None;
             };
@@ -527,9 +563,15 @@ impl Context {
                     p[3] = 255;
                 }
             }
+            self.work.copy(bytes);
             (self.px, self.charge) = (Some(Rc::new(px)), Some(charge));
         }
-        self.px.as_mut().map(Rc::make_mut)
+        let px = self.px.as_mut()?;
+        if Rc::strong_count(px) > 1 {
+            // A pattern or a draw has the pixels: the change makes a copy.
+            self.work.copy(px.len());
+        }
+        Some(Rc::make_mut(px))
     }
 
     /// The pixels of the bitmap as they are now. The bitmap copies itself before its next change, so the
@@ -585,11 +627,16 @@ impl Context {
     fn paint(&mut self, shape: &Shape, source: &Source, shadow: Option<Shadow>, op: Op, alpha: f32) {
         let clip = self.state.clip.clone();
         let (w, h, opaque) = (self.width as usize, self.height as usize, self.opaque);
-        let Some(px) = self.pixels_mut() else { return };
+        if self.pixels_mut().is_none() {
+            return;
+        }
+        let Context { px: Some(px), work, .. } = self else { return };
+        let px = Rc::make_mut(px);
         let mut target = Target { w, h, px: &mut px[..], clip: clip.as_ref().map(|c| &c.mask[..]), op, alpha };
-        let mut work = MAX_WORK;
-        let shadow_ok = paint::draw(&mut target, shape, source, shadow.as_ref(), &mut work);
+        let mut lines = MAX_WORK;
+        let shadow_ok = paint::draw(&mut target, shape, source, shadow.as_ref(), work, &mut lines);
         if opaque {
+            work.copy(px.len());
             for p in px.as_chunks_mut::<4>().0 {
                 if p[3] != 255 {
                     // The color over black.
@@ -601,7 +648,7 @@ impl Context {
         if !shadow_ok {
             self.warn(Warn::Shadow);
         }
-        if work == 0 {
+        if lines == 0 {
             self.warn(Warn::Work);
         }
         self.version += 1;
@@ -610,6 +657,7 @@ impl Context {
     fn fill_shape(&mut self, segs: &[Seg], even_odd: bool) -> Shape {
         let mut budget = MAX_POINTS;
         let subs = flatten(segs, TOLERANCE, &mut budget);
+        self.work.take((MAX_POINTS - budget) as u64 * paint::POINT_WORK);
         if budget == 0 {
             self.warn(Warn::Work);
         }
@@ -640,6 +688,7 @@ impl Context {
         let tf = s.ctm.tf();
         let style = StrokeStyle { width: s.line_width, cap: s.cap, join: s.join, miter_limit: s.miter_limit, dashes: s.dashes.to_vec(), dash_offset: s.dash_offset };
         let polygons = stroke(&subs, &style, TOLERANCE / tf.mean_scale().max(1e-6), &mut budget);
+        self.work.take((MAX_POINTS - budget) as u64 * if style.dashes.is_empty() { paint::POINT_WORK } else { paint::DASH_POINT_WORK });
         if budget == 0 {
             self.warn(Warn::Work);
         }
@@ -680,14 +729,14 @@ impl Context {
             return;
         }
         let (w, h) = (self.width as usize, self.height as usize);
-        let Some(charge) = Charge::take(&self.held, w * h) else {
+        let Some(charge) = Charge::take(&self.held, w * h, self.foreign) else {
             self.lose();
             return;
         };
         let shape = self.fill_shape(segs, even_odd);
-        let mut work = MAX_WORK;
-        let mask = paint::clip_mask(w, h, &shape, self.state.clip.as_ref().map(|c| &c.mask[..]), &mut work);
-        if work == 0 {
+        let mut lines = MAX_WORK;
+        let mask = paint::clip_mask(w, h, &shape, self.state.clip.as_ref().map(|c| &c.mask[..]), &mut self.work, &mut lines);
+        if lines == 0 {
             self.warn(Warn::Work);
         }
         self.state.clip = Some(Rc::new(Clip { mask, _charge: charge }));
@@ -720,6 +769,8 @@ impl Context {
     /// `getImageData()`: the pixels of a rectangle of the bitmap. A pixel outside of the bitmap is transparent black.
     pub fn get_image_data(&mut self, sx: i64, sy: i64, sw: usize, sh: usize) -> Vec<u8> {
         let mut out = vec![0u8; sw * sh * 4];
+        // The bytes go into the buffer of the result one more time.
+        self.work.copy(out.len() * 2);
         let (w, h) = (self.width as i64, self.height as i64);
         let (opaque, broken) = (self.opaque, !self.drawable());
         // The part of the rectangle that is in the bitmap.
@@ -763,6 +814,7 @@ impl Context {
         if x1 <= x0 || y1 <= y0 || data.len() < iw * ih * 4 {
             return;
         }
+        self.work.copy((x1 - x0) as usize * (y1 - y0) as usize * if opaque { 16 } else { 4 });
         let Some(px) = self.pixels_mut() else { return };
         for y in y0..y1 {
             let from = (y as usize * iw + x0 as usize) * 4;
@@ -780,8 +832,10 @@ impl Context {
     }
 
     /// `isPointInPath()`: the point is in the coordinates of the bitmap, as the path is.
-    pub fn point_in_path(&self, segs: &[Seg], x: f64, y: f64, even_odd: bool) -> bool {
-        let subs = flatten(segs, TOLERANCE, &mut { MAX_POINTS });
+    pub fn point_in_path(&mut self, segs: &[Seg], x: f64, y: f64, even_odd: bool) -> bool {
+        let mut budget = MAX_POINTS;
+        let subs = flatten(segs, TOLERANCE, &mut budget);
+        self.work.take((MAX_POINTS - budget) as u64 * paint::POINT_WORK);
         path::contains(&subs, x as f32, y as f32, even_odd)
     }
 
@@ -794,10 +848,11 @@ impl Context {
     }
 
     /// The bitmap as a PNG file. `None`: the canvas has no bitmap, or it has no pixels.
-    pub fn png(&self) -> Option<Vec<u8>> {
+    pub fn png(&mut self) -> Option<Vec<u8>> {
         if !self.drawable() {
             return None;
         }
+        self.work.take(self.width as u64 * self.height as u64 * 4 * paint::ENCODE_WORK);
         match &self.px {
             Some(px) => encode_png(px, self.width, self.height),
             // No draw made the bitmap: the file has the pixels that the bitmap would have.
@@ -822,7 +877,7 @@ mod tests {
     use super::*;
 
     fn context(w: u32, h: u32) -> Context {
-        Context::new(Value::UNDEFINED, w, h, false, Rc::new(Budget::default()))
+        Context::new(Value::UNDEFINED, w, h, false, Rc::new(Budget::default()), false)
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<Seg> {
@@ -848,7 +903,7 @@ mod tests {
     #[test]
     fn the_bitmap_is_made_at_the_first_draw() {
         let held = Rc::new(Budget::default());
-        let mut c = Context::new(Value::UNDEFINED, 10, 10, false, held.clone());
+        let mut c = Context::new(Value::UNDEFINED, 10, 10, false, held.clone(), false);
         assert_eq!(held.get(), 0);
         c.clear_rect(0.0, 0.0, 10.0, 10.0);
         assert_eq!(held.get(), 0);
@@ -875,10 +930,39 @@ mod tests {
         assert!(c.broken);
         // The memory of the page: the second canvas loses its context.
         let held = Rc::new(Budget::holding(MAX_PAGE_BYTES - 100));
-        let mut c = Context::new(Value::UNDEFINED, 10, 10, false, held.clone());
+        let mut c = Context::new(Value::UNDEFINED, 10, 10, false, held.clone(), false);
         c.fill_segs(&rect(0.0, 0.0, 1.0, 1.0), false, &color_source(Color::BLACK));
         assert!(c.lost && c.pixels().is_none());
         assert_eq!(held.get(), MAX_PAGE_BYTES - 100);
+    }
+
+    #[test]
+    fn the_foreign_documents_hold_one_half_of_the_limit() {
+        let held = Rc::new(Budget::default());
+        held.set_limit(1000);
+        let mut far = Context::new(Value::UNDEFINED, 10, 10, false, held.clone(), true);
+        far.snapshot();
+        assert_eq!((held.get(), held.foreign()), (400, 400));
+        // 400 more bytes do not fit in the half of the foreign documents. They fit for the page.
+        let mut second = Context::new(Value::UNDEFINED, 10, 10, false, held.clone(), true);
+        second.snapshot();
+        assert!(second.lost);
+        let mut own = Context::new(Value::UNDEFINED, 10, 10, false, held.clone(), false);
+        own.snapshot();
+        assert!(!own.lost);
+        assert_eq!((held.get(), held.foreign()), (800, 400));
+        // The mask of a clipping region has the class of its context, and each part goes back to its counter.
+        far.clip_segs(&rect(0.0, 0.0, 2.0, 2.0), false);
+        assert_eq!((held.get(), held.foreign()), (900, 500));
+        drop(far);
+        assert_eq!((held.get(), held.foreign()), (400, 0));
+        // The total limit is also a limit for a foreign document.
+        let mut large = Context::new(Value::UNDEFINED, 10, 15, false, held.clone(), false);
+        large.snapshot();
+        assert_eq!((held.get(), held.foreign()), (1000, 0));
+        let mut far = Context::new(Value::UNDEFINED, 1, 1, false, held.clone(), true);
+        far.snapshot();
+        assert!(far.lost);
     }
 
     #[test]
@@ -908,7 +992,7 @@ mod tests {
         assert_eq!(px(&mut c, 2, 1), [43, 53, 63, 73]);
         assert_eq!(px(&mut c, 1, 1), [0, 0, 0, 0]);
         // A context without alpha keeps the alpha 255.
-        let mut c = Context::new(Value::UNDEFINED, 1, 1, true, Rc::new(Budget::default()));
+        let mut c = Context::new(Value::UNDEFINED, 1, 1, true, Rc::new(Budget::default()), false);
         assert_eq!(px(&mut c, 0, 0), [0, 0, 0, 255]);
         c.put_image_data(&[255, 255, 255, 128], 1, 1, 0, 0, [0, 0, 1, 1]);
         assert_eq!(px(&mut c, 0, 0), [128, 128, 128, 255]);

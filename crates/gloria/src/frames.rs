@@ -147,6 +147,14 @@ fn doc_facts(vm: &Vm, core: &Core, id: u32) -> Option<(DocOrigin, String, bool)>
     (!c.dead).then(|| (c.origin.clone(), c.origin_source.clone().unwrap_or_else(|| c.url.clone()), c.third_party))
 }
 
+/// True if the document of the current realm is a foreign document for the memory of the canvases
+/// (`crate::canvas::Budget`): a frame shows it or showed it, and its origin is not the origin of the document
+/// of the page. A document with a sandboxed origin and a document that the page unloaded are foreign documents.
+pub(crate) fn foreign_document(vm: &Vm) -> bool {
+    let Some(core) = dom::state(vm).page.as_deref() else { return false };
+    core.frame_id != 0 && !doc_facts(vm, core, 0).is_some_and(|f| f.0.same(&core.origin))
+}
+
 /// True if the document of the current realm can read the document that a frame shows: the two have the same
 /// origin. A document that the page unloaded reads nothing.
 pub(crate) fn can_read(vm: &Vm, id: u32) -> bool {

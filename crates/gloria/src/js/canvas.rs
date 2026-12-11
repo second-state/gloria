@@ -10,7 +10,8 @@
 use super::node::{set_slot, slot, SLOT_CANVAS};
 use super::{arg, core, define, dom_err, js, string, with_core, Method, R};
 use crate::canvas::path::{self, Mat, Path};
-use crate::canvas::{Charge, Context, Font, GradientObj, GradientShape, Paint, PathObj, PatternObj, Style, Warn, MAX_DASHES, MAX_PIXELS, MAX_TEXT_BYTES};
+use crate::canvas::paint::{COPY_BYTES, ENCODE_WORK, PIXEL_WORK, POINT_WORK, WORK_PER_STEP};
+use crate::canvas::{Budget, Charge, Context, Font, GradientObj, GradientShape, Paint, PathObj, PatternObj, Style, Warn, MAX_DASHES, MAX_PIXELS, MAX_TEXT_BYTES};
 use crate::css::values::{parse_color, CssColor};
 use crate::dom::{DomTree, NodeId};
 use crate::geom::Color;
@@ -29,7 +30,46 @@ fn cx(vm: &mut Vm, this: Value) -> JsResult<&mut Context> {
     if vm.host_data::<Context>(this).is_none() {
         return vm.type_err("Illegal invocation");
     }
-    Ok(vm.host_data_mut::<Context>(this).expect("the value is a context"))
+    let left = work_left(vm);
+    let c = vm.host_data_mut::<Context>(this).expect("the value is a context");
+    // A draw stops when the task has no steps left.
+    c.work.set_left(left);
+    Ok(c)
+}
+
+/// The work that the task can still do before it has no steps left (`crate::canvas::paint::Work`).
+fn work_left(vm: &Vm) -> u64 {
+    match vm.step_limit {
+        0 => u64::MAX,
+        limit => limit.saturating_sub(vm.steps).saturating_mul(WORK_PER_STEP),
+    }
+}
+
+/// Counts work that is not the work of a context as steps of the task. An error: the task has no steps left.
+fn spend(vm: &mut Vm, work: u64) -> JsResult<()> {
+    vm.tick(work.div_ceil(WORK_PER_STEP))
+}
+
+/// The memory of the canvases of the page, and true if the document of the current realm is a foreign document:
+/// its canvases hold at most one half of the memory (`crate::canvas::Budget`).
+fn memory(vm: &mut Vm) -> (Rc<Budget>, bool) {
+    let foreign = crate::frames::foreign_document(vm);
+    (core(vm).map(|c| c.canvas_held.clone()).unwrap_or_default(), foreign)
+}
+
+/// True if the canvases hold more than the number `over`. The number then grows by one part of the limit, so
+/// the answer comes again only after the memory grew by one more part.
+fn much_memory(held: usize, limit: usize, over: &mut usize) -> bool {
+    let step = limit / 8;
+    if held + step < *over {
+        // A collection freed memory.
+        *over = (held + step).max(limit / 2);
+    }
+    if held > *over {
+        *over = held + step;
+        return true;
+    }
+    false
 }
 
 /// Asks the collector to run when the canvases of the page hold much memory. The collector counts objects, and
@@ -38,26 +78,36 @@ fn cx(vm: &mut Vm, this: Value) -> JsResult<&mut Context> {
 /// The request comes again only after the memory grew by one more part, so a page that uses much memory does
 /// not collect at each call.
 fn collect_if_much_memory(vm: &mut Vm) {
+    let foreign = crate::frames::foreign_document(vm);
     let Some(core) = core(vm) else { return };
     // The parts follow the limit of the host (`Page::set_canvas_limit`).
-    let limit = core.canvas_held.limit();
-    let step = limit / 8;
-    let held = core.canvas_held.get();
-    if held + step < core.canvas_collect_over {
-        // A collection freed memory.
-        core.canvas_collect_over = (held + step).max(limit / 2);
-    }
-    if held > core.canvas_collect_over {
-        core.canvas_collect_over = held + step;
+    let held = core.canvas_held.clone();
+    let mut much = much_memory(held.get(), held.limit(), &mut core.canvas_collect_over);
+    // The canvases of the foreign documents have their own part of the memory.
+    much |= foreign && much_memory(held.foreign(), held.foreign_limit(), &mut core.canvas_collect_over_foreign);
+    if much {
         vm.request_gc();
     }
 }
 
-/// Ends a call that can change the bitmap of a context: the page paints the canvas again, and the console log
-/// gets the warnings of the context.
-pub(crate) fn done(vm: &mut Vm, this: Value) {
+/// Ends a call that can change the bitmap of a context: the page paints the canvas again, the console log gets
+/// the warnings of the context, and the task gets the work of the call as steps. An error: the task has no
+/// steps left.
+pub(crate) fn done(vm: &mut Vm, this: Value) -> JsResult<()> {
+    let steps = report(vm, this);
+    vm.tick(steps)
+}
+
+/// The part of `done` that gives no error. Returns the steps of the work of the context.
+pub(crate) fn report(vm: &mut Vm, this: Value) -> u64 {
     collect_if_much_memory(vm);
-    let Some(c) = vm.host_data_mut::<Context>(this) else { return };
+    let left = work_left(vm);
+    let Some(c) = vm.host_data_mut::<Context>(this) else { return 0 };
+    let (mut steps, over) = c.work.settle();
+    if over {
+        // A draw stopped: the task has no steps left.
+        steps = steps.max(left / WORK_PER_STEP + 1);
+    }
     let wants_collection = std::mem::take(&mut c.wants_collection);
     let changed = c.take_change();
     let warnings = std::mem::take(&mut c.warnings);
@@ -66,7 +116,7 @@ pub(crate) fn done(vm: &mut Vm, this: Value) {
         vm.request_gc();
     }
     if !changed && warnings.is_empty() {
-        return;
+        return steps;
     }
     if let Some(core) = core(vm) {
         if changed {
@@ -76,6 +126,7 @@ pub(crate) fn done(vm: &mut Vm, this: Value) {
             core.log(LogLevel::Warn, text);
         }
     }
+    steps
 }
 
 /// The first `N` arguments as numbers. `None`: one of them is not finite, and the call does nothing.
@@ -177,11 +228,11 @@ fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         }
     }
     let (width, height) = crate::canvas::element_size(vm, node);
-    let held = core(vm).map(|c| c.canvas_held.clone()).unwrap_or_default();
+    let (held, foreign) = memory(vm);
     let proto = js(vm).proto("CanvasRenderingContext2D");
-    let context = Value::obj(vm.new_host_object(proto, Box::new(Context::new(this, width, height, opaque, held))));
+    let context = Value::obj(vm.new_host_object(proto, Box::new(Context::new(this, width, height, opaque, held, foreign))));
     set_slot(vm, this, SLOT_CANVAS, context);
-    done(vm, context);
+    done(vm, context)?;
     Ok(context)
 }
 
@@ -190,12 +241,13 @@ fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn canvas_png(vm: &mut Vm, this: Value) -> JsResult<Option<Vec<u8>>> {
     let node = this_canvas(vm, this)?;
     let context = slot(vm, this, SLOT_CANVAS);
-    if let Some(c) = vm.host_data_mut::<Context>(context) {
+    if vm.host_data::<Context>(context).is_some() {
+        let c = cx(vm, context)?;
         if !c.clean {
             return dom_err(vm, "SecurityError", "The canvas has pixels of an image from another origin");
         }
         let png = c.png();
-        done(vm, context);
+        done(vm, context)?;
         return Ok(png);
     }
     // A canvas without a context is transparent black.
@@ -203,6 +255,7 @@ fn canvas_png(vm: &mut Vm, this: Value) -> JsResult<Option<Vec<u8>>> {
     if w == 0 || h == 0 || crate::canvas::over_limits(w, h) {
         return Ok(None);
     }
+    spend(vm, w as u64 * h as u64 * 4 * ENCODE_WORK)?;
     Ok(crate::canvas::encode_png(&vec![0u8; w as usize * h as usize * 4], w, h))
 }
 
@@ -210,7 +263,11 @@ fn canvas_png(vm: &mut Vm, this: Value) -> JsResult<Option<Vec<u8>>> {
 /// standard says for a type that is not supported.
 fn to_data_url(vm: &mut Vm, this: Value, _args: &[Value]) -> R {
     Ok(match canvas_png(vm, this)? {
-        Some(png) => vm.heap.str_from(&format!("data:image/png;base64,{}", crate::net::http::base64_encode(&png))),
+        Some(png) => {
+            // The text has two bytes for each character.
+            spend(vm, png.len() as u64 * 4)?;
+            vm.heap.str_from(&format!("data:image/png;base64,{}", crate::net::http::base64_encode(&png)))
+        }
         None => vm.str("data:,"),
     })
 }
@@ -218,7 +275,10 @@ fn to_data_url(vm: &mut Vm, this: Value, _args: &[Value]) -> R {
 /// `$.canvasPng(canvas)`: the PNG file as an ArrayBuffer, or `null`.
 fn internal_png(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     match canvas_png(vm, arg(args, 0))? {
-        Some(png) => vm.new_array_buffer(&png).map(Value::obj),
+        Some(png) => {
+            spend(vm, png.len() as u64 / COPY_BYTES)?;
+            vm.new_array_buffer(&png).map(Value::obj)
+        }
         None => Ok(Value::NULL),
     }
 }
@@ -234,7 +294,7 @@ fn internal_size(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 fn save(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     cx(vm, this)?.save();
-    done(vm, this);
+    done(vm, this)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -245,7 +305,7 @@ fn restore(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn reset(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     cx(vm, this)?.reset();
-    done(vm, this);
+    done(vm, this)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -478,7 +538,7 @@ fn set_line_dash(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     // A list with an odd number of items counts two times.
     if values.len() * (1 + values.len() % 2) > MAX_DASHES {
         c.warn(Warn::Dashes);
-        done(vm, this);
+        done(vm, this)?;
         return Ok(Value::UNDEFINED);
     }
     let mut dashes: Vec<f32> = values.iter().map(|v| *v as f32).collect();
@@ -563,7 +623,7 @@ fn set_filter(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     cx(vm, this)?;
     if string(vm, arg(args, 0))?.trim() != "none" {
         cx(vm, this)?.warn(Warn::Filter);
-        done(vm, this);
+        done(vm, this)?;
     }
     Ok(Value::UNDEFINED)
 }
@@ -719,14 +779,16 @@ fn draw_text(vm: &mut Vm, this: Value, args: &[Value], stroke: bool) -> R {
     }
     if text.len() > MAX_TEXT_BYTES {
         cx(vm, this)?.warn(Warn::Text);
-        done(vm, this);
+        done(vm, this)?;
         return Ok(Value::UNDEFINED);
     }
     let Some(shaped) = shape(vm, this, &text, true) else { return Ok(Value::UNDEFINED) };
     let c = cx(vm, this)?;
+    // The work of the host for the text, and the work for the path of its outlines.
+    c.work.take((text.len() + shaped.outline.as_ref().map_or(0, Vec::len)) as u64 * POINT_WORK);
     let Some(outline) = shaped.outline else {
         c.warn(Warn::NoOutlines);
-        done(vm, this);
+        done(vm, this)?;
         return Ok(Value::UNDEFINED);
     };
     // A text that is wider than the maximum width becomes narrower.
@@ -767,10 +829,11 @@ fn internal_measure(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let text = text_arg(vm, arg(args, 1))?;
     if text.len() > MAX_TEXT_BYTES {
         cx(vm, this)?.warn(Warn::Text);
-        done(vm, this);
+        done(vm, this)?;
         return Ok(array(vm, &[0.0; 12]));
     }
     let Some(shaped) = shape(vm, this, &text, true) else { return Ok(array(vm, &[0.0; 12])) };
+    spend(vm, (text.len() + shaped.outline.as_ref().map_or(0, Vec::len)) as u64 * POINT_WORK)?;
     let c = cx(vm, this)?;
     let width = shaped.width as f64;
     let (ox, oy) = text_origin(c, width, &shaped.metrics);
@@ -816,7 +879,7 @@ fn with_path(vm: &mut Vm, this: Value, f: impl FnOnce(&mut Path, &Mat, Option<&M
         f(&mut c.path, &m, m.invert().as_ref());
         if c.path.over {
             c.warn(Warn::Path);
-            done(vm, this);
+            done(vm, this)?;
         }
         return Ok(Value::UNDEFINED);
     }
@@ -922,6 +985,7 @@ fn internal_add_path(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     }
     let Some(other) = vm.host_data::<PathObj>(arg(args, 1)).map(|p| p.path.segs.clone()) else { return vm.type_err("The argument of addPath is not a Path2D") };
     let Some(v) = nums::<6>(vm, &args[2.min(args.len())..], "addPath")? else { return Ok(Value::UNDEFINED) };
+    spend(vm, other.len() as u64)?;
     if let Some(p) = vm.host_data_mut::<PathObj>(this) {
         p.path.add_path(&other, &Mat::from(v));
     }
@@ -937,9 +1001,12 @@ pub(crate) fn path_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let path = if source.is_undefined() {
         Path::default()
     } else if let Some(other) = vm.host_data::<PathObj>(source) {
-        other.path.clone()
+        let path = other.path.clone();
+        spend(vm, path.segs.len() as u64)?;
+        path
     } else {
         let text = string(vm, source)?;
+        spend(vm, text.len() as u64)?;
         Path::from_segs(crate::svg::path::parse_path(&text, path::MAX_SEGMENTS))
     };
     let proto = js(vm).proto("Path2D");
@@ -984,7 +1051,7 @@ fn draw_segs(vm: &mut Vm, this: Value, segs: &[Seg], even_odd: Option<bool>) -> 
             None => c.stroke_segs(segs, &paint.source()),
         }
     }
-    done(vm, this);
+    done(vm, this)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -1010,10 +1077,16 @@ fn path_and_rule(vm: &mut Vm, args: &[Value], points: usize) -> JsResult<(Option
 /// matrix, or the current default path.
 fn target_segs(vm: &mut Vm, this: Value, path: Option<Value>) -> JsResult<Vec<Seg>> {
     let ctm = cx(vm, this)?.state.ctm;
-    let Some(p) = path.and_then(|v| vm.host_data::<PathObj>(v)) else { return Ok(cx(vm, this)?.path.segs.clone()) };
+    let Some(p) = path.and_then(|v| vm.host_data::<PathObj>(v)) else {
+        let c = cx(vm, this)?;
+        c.work.take(c.path.segs.len() as u64);
+        return Ok(c.path.segs.clone());
+    };
     let (segs, over) = (path::transform(&p.path.segs, &ctm), p.path.over);
+    let c = cx(vm, this)?;
+    c.work.take(segs.len() as u64 * 4);
     if over {
-        cx(vm, this)?.warn(Warn::Path);
+        c.warn(Warn::Path);
     }
     Ok(segs)
 }
@@ -1040,7 +1113,7 @@ fn clip(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let (path, _, even_odd) = path_and_rule(vm, args, 0)?;
     let segs = target_segs(vm, this, path)?;
     cx(vm, this)?.clip_segs(&segs, even_odd);
-    done(vm, this);
+    done(vm, this)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -1049,7 +1122,9 @@ fn is_point_in_path(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let (path, used, even_odd) = path_and_rule(vm, args, 2)?;
     let Some([x, y]) = nums(vm, &args[used.min(args.len())..], "isPointInPath")? else { return Ok(Value::FALSE) };
     let segs = target_segs(vm, this, path)?;
-    Ok(Value::bool(cx(vm, this)?.point_in_path(&segs, x, y, even_odd)))
+    let inside = cx(vm, this)?.point_in_path(&segs, x, y, even_odd);
+    done(vm, this)?;
+    Ok(Value::bool(inside))
 }
 
 fn is_point_in_stroke(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -1058,14 +1133,16 @@ fn is_point_in_stroke(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let used = path.is_some() as usize;
     let Some([x, y]) = nums(vm, &args[used.min(args.len())..], "isPointInStroke")? else { return Ok(Value::FALSE) };
     let segs = target_segs(vm, this, path)?;
-    Ok(Value::bool(cx(vm, this)?.point_in_stroke(&segs, x, y)))
+    let inside = cx(vm, this)?.point_in_stroke(&segs, x, y);
+    done(vm, this)?;
+    Ok(Value::bool(inside))
 }
 
 fn clear_rect(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     cx(vm, this)?;
     let Some([x, y, w, h]) = nums(vm, args, "clearRect")? else { return Ok(Value::UNDEFINED) };
     cx(vm, this)?.clear_rect(x, y, w, h);
-    done(vm, this);
+    done(vm, this)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -1184,16 +1261,19 @@ fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) -> JsResult
             if crate::canvas::over_limits(w, h) {
                 return Ok(None);
             }
+            spend(vm, w as u64 * h as u64 * 4 / COPY_BYTES)?;
             return Ok(Some(Picture { pixels: Pixels::Own(vec![0; w as usize * h as usize * 4]), width: w, height: h, natural: (w as f64, h as f64), clean: true }));
         };
         let clean = c.clean;
         let px = c.snapshot();
-        done(vm, context);
+        done(vm, context)?;
         return Ok(px.map(|px| Picture { pixels: Pixels::Shared(px), width: w, height: h, natural: (w as f64, h as f64), clean }));
     }
     if !vm.is_html(node, "img") {
         return vm.type_err("The image is not an img element or a canvas element");
     }
+    // The work of the drawing of an SVG image.
+    let mut work = 0;
     let found = with_core(vm, |vm, core| {
         // The image belongs to the document of its element: the state of that frame has it.
         let facts = crate::frames::with_document_of(vm, core, node, |vm, core| core.canvas_image(vm, node)).unwrap_or(CanvasImage::None);
@@ -1207,11 +1287,13 @@ fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) -> JsResult
                 let density = density(width as f64, height as f64);
                 let density = if density.is_finite() { density.clamp(1.0, 8.0) as f32 } else { 1.0 };
                 let Some((pw, ph)) = crate::svg::raster_size(width as f32, height as f32, density) else { return Ok(None) };
+                work = pw as u64 * ph as u64 * PIXEL_WORK;
                 let image = document.render(width as f32, height as f32, pw, ph);
                 Ok(Some(Picture { pixels: Pixels::Own(image.rgba), width: pw, height: ph, natural: (width as f64, height as f64), clean }))
             }
         }
     });
+    spend(vm, work)?;
     match found {
         Some(Ok(p)) => Ok(p.filter(|p| p.width > 0 && p.height > 0)),
         Some(Err(())) => dom_err(vm, "InvalidStateError", "The image of the image argument did not load or did not decode"),
@@ -1287,12 +1369,12 @@ fn draw_image(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let (kx, ky) = (picture.width as f64 / nw, picture.height as f64 / nh);
     let source = [x0 * kx, y0 * ky, (x1 - x0) * kx, (y1 - y0) * ky];
     with_pixels(vm, &picture, |vm, px| {
-        if let Some(c) = vm.host_data_mut::<Context>(this) {
+        if let Ok(c) = cx(vm, this) {
             c.clean &= picture.clean;
             c.draw_image(px, (picture.width, picture.height), source, dest);
         }
     });
-    done(vm, this);
+    done(vm, this)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -1312,14 +1394,18 @@ fn create_pattern(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let Some(picture) = picture(vm, args[0], &|_, _| 1.0)? else { return Ok(Value::NULL) };
     // The pattern keeps the pixels as they are now.
     let mut px = None;
-    with_pixels(vm, &picture, |_, pixels| px = Some(pixels.to_vec()));
+    // The pixels of a canvas need no copy now: the canvas makes the copy at its next change.
+    if !matches!(picture.pixels, Pixels::Shared(_)) {
+        spend(vm, picture.width as u64 * picture.height as u64 * 4 / COPY_BYTES)?;
+        with_pixels(vm, &picture, |_, pixels| px = Some(pixels.to_vec()));
+    }
     let px = match picture.pixels {
         Pixels::Shared(shared) => Some(shared),
         _ => px.map(Rc::new),
     };
     let Some(px) = px else { return Ok(Value::NULL) };
-    let held = core(vm).map(|c| c.canvas_held.clone()).unwrap_or_default();
-    let Some(charge) = Charge::take(&held, px.len()) else {
+    let (held, foreign) = memory(vm);
+    let Some(charge) = Charge::take(&held, px.len(), foreign) else {
         // The next call finds the memory of the objects that the script dropped.
         vm.request_gc();
         return dom_err(vm, "InvalidStateError", "The canvases of the page hold too much memory for the image of a pattern");
@@ -1361,7 +1447,7 @@ fn internal_get_image_data(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         return vm.range_err("The rectangle of getImageData is too large");
     }
     let data = cx(vm, this)?.get_image_data(sx as i64, sy as i64, sw as usize, sh as usize);
-    done(vm, this);
+    done(vm, this)?;
     vm.new_array_buffer(&data).map(Value::obj)
 }
 
@@ -1378,7 +1464,7 @@ fn internal_put_image_data(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     };
     let clamp = |n: f64| n.clamp(-1e15, 1e15) as i64;
     cx(vm, this)?.put_image_data(data, iw, ih, clamp(v[3]), clamp(v[4]), [clamp(v[5]), clamp(v[6]), clamp(v[7]), clamp(v[8])]);
-    done(vm, this);
+    done(vm, this)?;
     Ok(Value::UNDEFINED)
 }
 

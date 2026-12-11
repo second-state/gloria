@@ -1091,11 +1091,13 @@ warning in the console log for each context (`Warn`).
 | Limit | Value | Over the limit |
 |---|---|---|
 | The pixels of one bitmap | 16 777 216 (4096 by 4096), and 16 384 for a side | The canvas has no bitmap: each draw does nothing, a read gives transparent black, `toDataURL()` gives `data:,`, and `toBlob` gives `null`. The box keeps the size of the attributes. |
-| The bytes of the canvases of one page (bitmaps, masks of clipping regions, images of patterns) | 256 MiB, or the smaller number of `Page::set_canvas_limit` | The context that asks loses its context: `isContextLost()` is true and each draw does nothing, until a new size. No event `contextlost` goes out. `Page::canvas_memory` gives the bytes in use. |
+| The bytes of the canvases of one page (bitmaps, masks of clipping regions, images of patterns) | 256 MiB, or the smaller number of `Page::set_canvas_limit` | The context that asks loses its context: `isContextLost()` is true and each draw does nothing, until a new size. No event `contextlost` goes out. `createPattern` throws an `InvalidStateError`. `Page::canvas_memory` gives the bytes in use. |
+| The part of those bytes that the canvases of all foreign documents hold together (see "The memory of frames") | One half of the limit of the page: 128 MiB, or one half of the number of `Page::set_canvas_limit` | The same as for the limit of the page. |
+| The work of the draws of one task (see "The work of a draw") | The step budget of the task (`Page::set_step_budget`): 5 units of work are one step | The task stops with the error of the step budget. A draw that is not complete stays in the bitmap. |
 | The pixels of an `ImageData` | 16 777 216 | `RangeError` |
 | The segments of a path | 200 000 | The path drops the segments over the limit. |
 | The points of one shape after the curves became lines, the stroke, and the dashes | 2 000 000 | The shape is not drawn. |
-| The work of the rasterizer for one shape | 400 000 000 steps | The page draws a part of the shape. |
+| The work of the rasterizer for one shape | 400 000 000 lines (one side of the shape on one line of the rasterizer) | The page draws a part of the shape. |
 | The items of a dash list | 1024 | `setLineDash` does nothing. |
 | The saved states | 1024 | `save()` does nothing. |
 | The color stops of a gradient | 1024 | `addColorStop` does nothing. |
@@ -1108,21 +1110,70 @@ No function of the canvas recurses, so `stack_probe.rs` has no case for it. The 
 **The memory of objects that a script dropped.** The collector counts objects, and a pattern or a context is one
 object with many bytes. Thus the page asks the collector to run (`Vm::request_gc`) when the canvases hold more than
 half of the limit, again after each 32 MiB more, and when a context or a pattern got no memory
-(`js::canvas::collect_if_much_memory`). Without the request, a page that makes one pattern of a large canvas for
+(`js::canvas::collect_if_much_memory`). The half of the foreign documents has the same rule. Without the request, a page that makes one pattern of a large canvas for
 each frame comes to the limit.
 
 **The cost that stays.** The image of the display list is a second copy of the bitmap of a canvas that shows
 (`Page::image`); the limit of 256 MiB does not count it. Each draw of a canvas that shows copies the bitmap one time
 at the next paint.
 
-**Known defects (review of 2026-12-11; `crates/gloria/tests/canvas_review.rs` has an ignored test for each).**
+**The memory of frames.** The limit of 256 MiB is one number for all documents of a page (`canvas::Budget`). A
+document is a foreign document if a frame shows it and its origin is not the origin of the document of the page
+(`frames::foreign_document`). A document with a sandboxed origin is a foreign document. A document that the page
+unloaded is a foreign document also. The canvases of all foreign documents together hold at most one half of the
+limit. The bytes of a foreign document must fit in the half and in the limit. The bytes of a document with the
+origin of the page must fit in the limit only. Thus a frame of another origin cannot make a context of the page
+lose its bitmap while the page holds less than one half of the limit. The half follows `Page::set_canvas_limit`.
+`Page::canvas_memory` is the total; the host has no number for the half.
 
-- The work of a draw does not count as steps of the task. The step budget counts interpreter steps, and one draw
-  can change 16 777 216 pixels (measured: 1.25 s for one `fillRect` with a conic gradient, the operator `copy`, and
-  a shadow, in a release build). A task that only draws does not come to its budget. The matcher of RegExp adds its
-  work to `Vm::steps`; the canvas does not do this yet.
-- The limit of 256 MiB is one number for all documents of a page. A frame of another origin that keeps bitmaps and
-  patterns up to the limit makes each later context of the page lose its context.
+- A context keeps the class of the document whose script made it (`Context::foreign`), and each bitmap and each
+  mask of the context has that class. A pattern has the class of the document whose script called
+  `createPattern`. A script moves a node only between documents of one origin, so a move does not change the
+  class.
+- A navigation of a frame makes a new document with its own class. The canvases of the old document keep their
+  class until the collector frees them.
+- A navigation of the page makes a new engine. The canvases of the old page and of its frames go away with the old
+  engine, and their bytes go back to the two counters. The frames of the new page get their class from the origin
+  of the new document.
+- The request for a collection (see "The memory of objects that a script dropped") has the same rule for the half
+  of the foreign documents: over one half of the half, and again after each 16 MiB more.
+
+The tests are `crates/gloria/tests/canvas_frames.rs`.
+
+**The work of a draw.** One call of a context is one step of the interpreter, and it can change 16 777 216
+pixels. Thus each call counts its work (`canvas::paint::Work`), and `js::canvas::done` gives the work to the task
+as steps (`Vm::tick`, as the matcher of RegExp does). A task that only draws stops at its step budget with the
+usual error. A context gets the work that the task has left before each call. The rasterizer and the loops over
+the pixels stop when the task has no work left, so one draw does not run much longer than the budget.
+
+The unit of work is about one nanosecond of a release build on the machine of the measurement (Apple M-series,
+2026-12-11). `WORK_PER_STEP` is 5. The costs are constants of `canvas/paint.rs`:
+
+| Work | Units |
+|---|---|
+| One side of a shape on one line of the rasterizer | 16 |
+| One pixel that a draw changes | 8, and 8 more for a gradient, 10 or 20 more for an image or a pattern (without and with the filter), 10 more for a blend mode |
+| One pixel of a bitmap for a draw with an operator that changes all pixels | 8 |
+| One value of one pass of the blur of a shadow (6 passes at most) | 4 |
+| One pixel of the mask of a clipping region | 2 |
+| One point of the lines of a path, and of a stroke | 8; 32 for a stroke with dashes |
+| A copy of bytes (a new bitmap, `getImageData`, `putImageData`, the copy of a bitmap that a pattern holds) | 1 for 16 bytes |
+| One byte of the pixels of a PNG file (`toDataURL`, `toBlob`) | 3 |
+| One command of the outlines of a text, and one byte of the text | 8 |
+
+The measurement (release build, a bitmap of 4096 by 4096 pixels, time for one step of the work that the call
+counts): the draws are between 2.0 ns and 7.2 ns for one step. A loop of the interpreter is between 2.0 ns and
+3.9 ns for one step; a loop that only calls a slow native function (`String(Math.sqrt(n))`) is 31 ns. With the
+default budget of 200 000 000 steps, `for (;;) {}` stops after 0.39 s, and a task that only draws stops after
+0.45 s to 1.2 s. The attack of the review (40 calls of `fillRect` on the largest bitmap with a conic gradient, the
+operator `copy`, and a shadow) stops after 1.2 s; before, it ran 49.8 s.
+
+What the work does not count: the time of the host for the outlines of a text, and the fixed cost of a call. A
+context without alpha reads each pixel of its bitmap after each draw; the work counts this (1 unit for 16
+bytes), so many small draws on a large context without alpha use the budget faster.
+
+The tests are `the_work_of_a_draw_counts_for_the_step_budget_of_a_task` in `crates/gloria/tests/canvas_limits.rs`
+and `the_step_budget_of_a_task_stops_a_script_that_only_draws` in `crates/gloria/tests/canvas_review.rs`.
 
 **The PNG file.** `canvas/png.rs` writes the file of `toDataURL` and `toBlob`. The encoder of `zune-png` stores the
 pixels without compression: a canvas of 300 by 150 pixels then gives a string of 240 000 characters, and the

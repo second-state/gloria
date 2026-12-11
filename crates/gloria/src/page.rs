@@ -789,6 +789,8 @@ pub(crate) struct Core {
     /// The number of bytes of the canvases over which the page asks the collector to run
     /// (`crate::js::canvas::collect_if_much_memory`).
     pub(crate) canvas_collect_over: usize,
+    /// The same number for the bytes of the canvases of the foreign documents (`crate::canvas::Budget`).
+    pub(crate) canvas_collect_over_foreign: usize,
     pub(crate) fragment: Option<Fragment>,
     /// The styles of the fragments without an element (`tree::Derived`).
     derived: Vec<tree::Derived>,
@@ -1777,6 +1779,7 @@ impl Page {
             canvas_epoch: 0,
             canvas_held: Rc::default(),
             canvas_collect_over: crate::canvas::MAX_PAGE_BYTES / 2,
+            canvas_collect_over_foreign: crate::canvas::MAX_PAGE_BYTES / 4,
             fragment: None,
             derived: Vec::new(),
             list: DisplayList::default(),
@@ -1884,7 +1887,8 @@ impl Page {
     }
 
     /// Sets the number of interpreter steps that one task can use (one script, one callback of a timer, one event).
-    /// A task that uses more steps stops, and the console log gets an error. 0 means no limit.
+    /// A task that uses more steps stops, and the console log gets an error. 0 means no limit. The work of a
+    /// draw on a canvas counts as steps (`crate::canvas::paint::Work`).
     pub fn set_step_budget(&mut self, steps: u64) {
         self.step_budget = steps;
         self.dom.engine().set_step_limit(steps);
@@ -3033,7 +3037,9 @@ impl Page {
     /// Sets the largest number of bytes that the canvases of the page hold. A page controls this memory, so a
     /// host on a small device sets a number that fits its memory. The number is at most
     /// `crate::canvas::MAX_PAGE_BYTES`, which is the default. A canvas that needs more loses its context: each
-    /// draw on it does nothing. Memory that the canvases hold already stays.
+    /// draw on it does nothing. Memory that the canvases hold already stays. The canvases of the documents whose
+    /// origin is not the origin of the document of the page hold at most one half of the number
+    /// (`crate::canvas::Budget`).
     pub fn set_canvas_limit(&mut self, bytes: usize) {
         self.c.canvas_held.set_limit(bytes);
     }
