@@ -159,6 +159,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
+- The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
+  `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page
+  under its URL without the network (`ReplayNetwork`). `scripts/acceptance.py run` loads each page of
+  `scripts/acceptance-pages.tsv` at two widths and writes the results. The replay does not answer a POST request.
 - `docs/embedding.md` is the embedding guide. It quotes `crates/gloria-ref/examples/minimal_host.rs`, and the test
   `crates/gloria-ref/tests/embedding_doc.rs` compares the two. Change them together.
 
