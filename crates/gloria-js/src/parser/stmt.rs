@@ -785,7 +785,7 @@ impl<'a> Parser<'a> {
             handler = Some(CatchClause { param, body });
         }
         let finalizer = if self.eat_kw(Kw::Finally)? {
-            Some(self.parse_block()?)
+            Some(std::rc::Rc::new(self.parse_block()?))
         } else {
             None
         };

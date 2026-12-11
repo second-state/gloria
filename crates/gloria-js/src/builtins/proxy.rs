@@ -7,7 +7,7 @@
 
 use super::arg;
 use crate::heap::*;
-use crate::interp::{JsResult, Vm, MAX_NATIVE_DEPTH};
+use crate::interp::{JsResult, Vm};
 use crate::ops::{Prop, PropDesc};
 use crate::value::*;
 
@@ -104,7 +104,7 @@ fn start(vm: &mut Vm, o: ObjId, name: &str) -> JsResult<Op> {
 /// Run `f` one native level deeper. A chain of proxies recurses in Rust without a JavaScript call.
 /// Thus each proxy operation counts as one native level, and a deep chain throws a RangeError.
 fn guarded<T>(vm: &mut Vm, f: impl FnOnce(&mut Vm) -> JsResult<T>) -> JsResult<T> {
-    if vm.native_depth >= MAX_NATIVE_DEPTH {
+    if vm.too_deep() {
         return vm.range_err("Maximum call stack size exceeded");
     }
     vm.native_depth += 1;

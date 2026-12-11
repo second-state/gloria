@@ -388,6 +388,9 @@ fn parse_product(input: &mut Parser) -> PR<Calc> {
 }
 
 fn parse_calc_value(input: &mut Parser) -> PR<Calc> {
+    if crate::guard::stack_low() {
+        return Err(());
+    }
     let token = input.next().map_err(|_| ())?.clone();
     match token {
         Token::Number { value, .. } => Ok(Calc::Num(value)),

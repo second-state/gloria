@@ -32,6 +32,26 @@ pub trait Visitor {
     fn block_func(&mut self, _name: &Name) {}
 }
 
+thread_local! {
+    /// A function of this module did not read all of a tree, because the stack was low (`guard`).
+    static TOO_DEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The stack is low: the caller must not go deeper into the tree. The functions that read the tree have no error
+/// result. Thus this function records the event, and the compiler reads the record with `take_too_deep`.
+pub(crate) fn too_deep() -> bool {
+    let low = crate::guard::stack_low();
+    if low {
+        TOO_DEEP.with(|t| t.set(true));
+    }
+    low
+}
+
+/// Read and clear the record of `too_deep`. If it is true, the results of this module are not complete.
+pub(crate) fn take_too_deep() -> bool {
+    TOO_DEEP.with(|t| t.replace(false))
+}
+
 pub fn walk_function(v: &mut dyn Visitor, f: &Function) {
     if let Some(n) = &f.name {
         v.ident(n);
@@ -76,6 +96,9 @@ fn walk_for_target(v: &mut dyn Visitor, t: &ForTarget) {
 }
 
 pub fn walk_stmt(v: &mut dyn Visitor, s: &Stmt) {
+    if too_deep() {
+        return;
+    }
     match s {
         Stmt::Empty | Stmt::Pos(_) | Stmt::Debugger | Stmt::Break(_) | Stmt::Continue(_) => {}
         Stmt::Expr(e) | Stmt::Throw(e) => walk_expr(v, e),
@@ -154,6 +177,9 @@ pub fn walk_stmt(v: &mut dyn Visitor, s: &Stmt) {
 }
 
 pub fn walk_pattern(v: &mut dyn Visitor, p: &Pattern, is_var: bool) {
+    if too_deep() {
+        return;
+    }
     match p {
         Pattern::Ident(n) => {
             v.ident(n);
@@ -250,6 +276,9 @@ fn walk_member_prop(v: &mut dyn Visitor, p: &MemberProp) {
 }
 
 pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
+    if too_deep() {
+        return;
+    }
     match e {
         Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::BigInt(_) | Expr::Regex { .. } | Expr::ImportMeta => {}
         Expr::Template { exprs, .. } => exprs.iter().for_each(|e| walk_expr(v, e)),
@@ -442,6 +471,9 @@ pub fn var_names(body: &[Stmt]) -> (Vec<Name>, Vec<Name>) {
 }
 
 fn function_decl(s: &Stmt) -> Option<&Rc<Function>> {
+    if too_deep() {
+        return None;
+    }
     match s {
         Stmt::Function(f) => Some(f),
         Stmt::Labeled { body, .. } => function_decl(body),
@@ -450,6 +482,9 @@ fn function_decl(s: &Stmt) -> Option<&Rc<Function>> {
 }
 
 fn binding_names(p: &Pattern, out: &mut Vec<Name>) {
+    if too_deep() {
+        return;
+    }
     match p {
         Pattern::Ident(n) => out.push(n.clone()),
         Pattern::Expr(_) => {}
@@ -528,6 +563,9 @@ impl BlockFuncs {
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        if too_deep() {
+            return;
+        }
         match s {
             Stmt::Block(b) => self.block(b),
             // A function that is the body of an `if`: it is in a block of its own.

@@ -110,6 +110,16 @@ pub struct LayoutBox {
     pub span: (u32, u32),
 }
 
+impl Drop for LayoutBox {
+    /// Free the descendants with a list of work, not with recursion (see `Fragment`).
+    fn drop(&mut self) {
+        let mut work = std::mem::take(&mut self.children);
+        while let Some(mut b) = work.pop() {
+            work.append(&mut b.children);
+        }
+    }
+}
+
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
         LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1) }
@@ -244,6 +254,9 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         map.insert(Rc::as_ptr(&old), ((old, style), true));
     }
     fn walk(f: &mut Fragment, map: &mut HashMap<*const ComputedStyle, (Patch, bool)>) -> bool {
+        if crate::guard::stack_low() {
+            return false;
+        }
         // The style of the wrapper box of a table with a caption comes from the style of the table (`layout::table`).
         let wrapper = matches!(&f.kind, FragKind::Box(b) if b.role == "table-wrapper");
         let mut table = None;
@@ -589,6 +602,10 @@ impl Builder<'_> {
 
     /// The boxes of one element. An element makes zero boxes, one box, or (for an inline box with block children) more.
     fn element(&self, node: NodeId) -> Vec<LayoutBox> {
+        // The stack is low (`gloria_js::guard`): the element and its descendants get no box.
+        if crate::guard::stack_low() {
+            return Vec::new();
+        }
         let dom = self.dom;
         let Some(style) = dom.style(node).cloned() else { return Vec::new() };
         if style.display == Display::None {

@@ -16,6 +16,8 @@ pub(super) const INF: u32 = u32::MAX;
 
 /// The limit of nested groups and nested classes. It keeps the recursion of the parser and the compiler small.
 const MAX_DEPTH: usize = 250;
+/// The error of a pattern that is nested too deep for the stack of the thread (`guard`).
+pub(super) const TOO_DEEP: &str = "groups nested too deep for the stack";
 
 /// The limit of capture groups.
 const MAX_GROUPS: usize = 0xFFFF;
@@ -240,6 +242,9 @@ impl Parser {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(RegexError::Unsupported("groups nested more than 250 levels".into()));
+        }
+        if crate::guard::stack_low() {
+            return Err(RegexError::Unsupported(TOO_DEEP.into()));
         }
         Ok(())
     }

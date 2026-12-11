@@ -81,7 +81,17 @@ impl<'a> LayoutCx<'a> {
 
     /// True if the box has no content and no size, so that its margins collapse through it.
     fn collapses_through(&self, b: &LayoutBox, cb_width: f32) -> bool {
-        if b.kind != BoxKind::Block || establishes_bfc(b) {
+        let key = (b as *const LayoutBox, cb_width.to_bits());
+        if let Some(v) = self.through.borrow().get(&key) {
+            return *v;
+        }
+        let v = self.find_collapses_through(b, cb_width);
+        self.through.borrow_mut().insert(key, v);
+        v
+    }
+
+    fn find_collapses_through(&self, b: &LayoutBox, cb_width: f32) -> bool {
+        if b.kind != BoxKind::Block || establishes_bfc(b) || crate::guard::stack_low() {
             return false;
         }
         let s = &b.style;
@@ -112,9 +122,19 @@ impl<'a> LayoutCx<'a> {
     /// The margins that collapse with the top margin of the box: its own, the ones of its first children,
     /// and its bottom margin if the margins collapse through the box.
     pub fn top_margin_chain(&self, b: &LayoutBox, cb_width: f32) -> Margin {
+        let key = (b as *const LayoutBox, cb_width.to_bits());
+        if let Some(m) = self.top_margins.borrow().get(&key) {
+            return *m;
+        }
+        let m = self.find_top_margin_chain(b, cb_width);
+        self.top_margins.borrow_mut().insert(key, m);
+        m
+    }
+
+    fn find_top_margin_chain(&self, b: &LayoutBox, cb_width: f32) -> Margin {
         let dims = self.dims(&b.style, cb_width);
         let mut m = Margin::of(dims.margin.top);
-        if b.kind != BoxKind::Block || establishes_bfc(b) {
+        if b.kind != BoxKind::Block || establishes_bfc(b) || crate::guard::stack_low() {
             return m;
         }
         if self.collapses_through(b, cb_width) {
@@ -260,6 +280,12 @@ impl<'a> LayoutCx<'a> {
     ) -> Placed {
         let style = &c.style;
         let dims = self.dims(style, cb.width);
+        // The stack is low (`gloria_js::guard`): the box is empty.
+        if crate::guard::stack_low() {
+            let mut fragment = self.make_box(c, GSize::new(0.0, 0.0), &dims, "block");
+            fragment.rect.y = cy;
+            return Placed { fragment, bottom_margin: Margin::default(), through: false };
+        }
         let mark = self.abs.len();
         let independent = establishes_bfc(c);
         let mut cy = cy;

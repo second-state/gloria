@@ -435,6 +435,61 @@ active calls.
     `Vm::cross_realm_caller` gives the realm whose code called the function that runs now, if that is another realm.
     The page uses them for frames (`docs/browser-design.md`, section 9).
 
+## 5a. The stack guard
+
+No input makes the engine overflow the stack of the thread. `guard.rs` has the limit; it is safe Rust.
+
+- **The limit is an address.** `guard::set_stack_budget(bytes)` records "the address of a local variable minus
+  `bytes` plus `STACK_RESERVE`" for the thread. `guard::stack_low()` compares the address of a local variable
+  with that limit: one load and one comparison. The limit belongs to the thread, because the stack does.
+  `Engine::set_stack_budget` is the same call. Without a statement, the first check records
+  `DEFAULT_STACK_BUDGET` (512 KB) below itself.
+- **Each recursive function checks at its entry**, and it gives the error that its interface has for input that
+  is too deep:
+  - The parser (`Parser::enter`): `SyntaxError: nesting too deep`, the error of `MAX_DEPTH` (2000 levels).
+    A chain of binary operators, member accesses, or calls is a loop in the parser, but each link is one more
+    level of the syntax tree. The parser counts the links (`MAX_CHAIN`, 10000) and also needs
+    `CHAIN_LINK_STACK` (256 bytes) of free stack for each link, because the scope analysis and the compiler
+    read the tree recursively: `SyntaxError: expression too long`.
+  - The scope analysis and the compiler: `scope.rs` sets a flag, the compiler returns `TOO_DEEP`, and the
+    caller makes the same SyntaxError. The parser stops first in almost all cases.
+  - A call from a native function into the interpreter (`call_native`, `run_nested`, getters, proxies, bound
+    functions): `RangeError: Maximum call stack size exceeded`. The count limit `MAX_NATIVE_DEPTH` (180) stays.
+    `Vm::check_stack()` is the check for a native function that recurses on its own (`flat`, the DOM bindings).
+    The call of a function in the interpreter does not use the stack of the thread: it has only the count
+    limit `MAX_FRAMES`, and no second check.
+  - `JSON.parse`, `JSON.stringify`, and the reviver: `RangeError`, with the count limits that they had.
+  - The RegExp parser and compiler: the error of 250 levels of groups, which is `Unsupported`.
+  - The module graph (`inner_link`, `inner_evaluate`, `resolve_export`, the star exports): `RangeError`.
+    The walks of the async parents are loops.
+- **Values that the engine frees or copies later do not recurse.** `FunctionProto` has a `Drop` that uses a
+  work list, because the GC frees a function at a time when the stack can be at its limit. The `finally`
+  block of a `try` is an `Rc`, so the compiler does not copy a tree. The derived `Drop` of the syntax tree
+  recurses: the two limits of the parser keep it inside the stack that the parser had.
+- **The reserve** is for the code between two checks: the functions that do not recurse, one step of each
+  recursive function, and the functions of the host. `scripts/stack-probe.sh` runs each case of
+  `crates/gloria/examples/stack_probe.rs` in its own process; the cases with `in-recursion` in the name do
+  work at each small amount of free stack. With `STACK_PROBE_SLACK`, the probe states more stack than the
+  thread has, which makes the reserve smaller. Measured on AArch64 (macOS): a release build passes all cases
+  with a reserve of 16 KB and overflows with 8 KB; a debug build passes with 24 KB and overflows with 16 KB.
+  `STACK_RESERVE` is 48 KB in a release build and 192 KB in a debug build. The default budget of a debug
+  build is 1.5 MB, for the threads of `cargo test` (2 MB). The largest frames of the release build: `RuleSet::restyle` 9.9 KB,
+  `RuleSet::style_document` 9.7 KB, `RuleSet::context` 7.8 KB, `Vm::new` 5.1 KB, `Builder::element` 4.1 KB,
+  `Compiler::function` 2.2 KB, `Parser::parse_statement_inner` 1.6 KB, `Vm::run` 0.5 KB. The image decoders
+  have larger frames (12.7 KB), but no recursive function calls them.
+- **The stack for one level** (release build, AArch64): 3.5 to 4.5 KB for a pair of parentheses, 12 to 16 KB
+  for a nested function expression, 7 to 9 KB for a nested object literal, 0.6 KB for a unary operator. The
+  frames of the parser are small; one level of the grammar goes through 10 to 20 of them.
+- The test runner, the agents of `$262.agent`, and the tests of the count limits run on threads with large
+  stacks, and they state the size. Thus the count limits are the limits there, and the results of Test262 do
+  not depend on the guard.
+- Tests: `tests/stack.rs` (threads with 256 KB; 2 MB in a debug build), `tests/parser_depth.rs` (the count limits).
+
+Not protected by an address check, with the reason:
+
+- The derived `Clone`, `PartialEq`, `Debug`, and `Drop` of the syntax tree. The limits of the parser bound them.
+- A property name, a shape, and a rope string are not recursive structures: their walks are loops.
+
 ## 6. How the baseline JIT will connect to Cranelift
 
 Not now. This section says what the design keeps ready for it.

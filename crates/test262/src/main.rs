@@ -227,6 +227,8 @@ fn run_all(paths: &[PathBuf], harness: &HashMap<String, String>, options: &Optio
         let workers: Vec<_> = (0..options.jobs)
             .map(|_| {
                 let work = || {
+                    // The host states the stack of its thread. The engine keeps its recursion inside it.
+                    gloria_js::guard::set_stack_budget(STACK_SIZE - (1 << 20));
                     let mut done = Vec::new();
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);

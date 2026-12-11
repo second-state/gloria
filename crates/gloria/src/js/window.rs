@@ -280,8 +280,12 @@ fn origin_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let n = node_arg(vm, arg(args, 0))?;
     with_core(vm, |vm, c| c.update_layout(vm));
-    fn walk(vm: &Vm, n: NodeId, out: &mut String) {
+    // The result is false when the tree is too deep for the stack (`gloria_js::guard`).
+    fn walk(vm: &Vm, n: NodeId, out: &mut String) -> bool {
         use crate::style::Display;
+        if crate::guard::stack_low() {
+            return false;
+        }
         for c in vm.children(n) {
             if let Some(t) = vm.text(c) {
                 let collapse = vm.parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !matches!(s.white_space, crate::style::WhiteSpace::Pre | crate::style::WhiteSpace::PreWrap));
@@ -317,7 +321,9 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                     }
                     out.push('\n');
                 }
-                walk(vm, c, out);
+                if !walk(vm, c, out) {
+                    return false;
+                }
                 if block && !out.ends_with('\n') {
                     while out.ends_with(' ') {
                         out.pop();
@@ -326,9 +332,12 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 }
             }
         }
+        true
     }
     let mut out = String::new();
-    walk(vm, n, &mut out);
+    if !walk(vm, n, &mut out) {
+        return vm.range_err("Maximum call stack size exceeded");
+    }
     let text = out.trim_end_matches(['\n', ' ']).to_string();
     Ok(vm.str(&text))
 }

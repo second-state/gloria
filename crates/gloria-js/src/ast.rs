@@ -42,7 +42,7 @@ pub enum Stmt {
     Break(Option<Name>),
     Continue(Option<Name>),
     Throw(Expr),
-    Try { block: Vec<Stmt>, handler: Option<CatchClause>, finalizer: Option<Vec<Stmt>> },
+    Try { block: Vec<Stmt>, handler: Option<CatchClause>, finalizer: Option<Rc<Vec<Stmt>>> },
     Switch { disc: Expr, cases: Vec<SwitchCase> },
     Labeled { label: Name, body: Box<Stmt> },
     With { object: Expr, body: Box<Stmt> },

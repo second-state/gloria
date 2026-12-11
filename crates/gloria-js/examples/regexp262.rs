@@ -172,10 +172,13 @@ fn main() {
         for _ in 0..threads {
             // The debug text of a deep syntax tree needs a large stack.
             let worker = std::thread::Builder::new().stack_size(256 << 20);
-            let spawned = worker.spawn_scoped(s, || loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(path) = files.get(i) else { break };
-                run_file(&root, path, &tally);
+            let spawned = worker.spawn_scoped(s, || {
+                gloria_js::guard::set_stack_budget(255 << 20);
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = files.get(i) else { break };
+                    run_file(&root, path, &tally);
+                }
             });
             if let Err(e) = spawned {
                 eprintln!("cannot start a thread: {e}");

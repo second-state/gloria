@@ -293,6 +293,9 @@ impl Page {
     /// The first box of each element, in the coordinates of the viewport.
     pub(crate) fn boxes(&self) -> HashMap<NodeId, BoxGeom> {
         fn walk(page: &Page, f: &Fragment, off: Point, top: bool, out: &mut HashMap<NodeId, BoxGeom>) {
+            if crate::guard::stack_low() {
+                return;
+            }
             let o = f.origin();
             let pos = Point::new(off.x + o.x, off.y + o.y);
             let mut scroll = Point::default();

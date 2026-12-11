@@ -112,7 +112,7 @@ fn shadow_realm_evaluate(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<V
     vm.heap.origin = old_origin;
     let proto = match proto {
         Ok(p) => p,
-        Err(w) => return vm.unsupported(&w),
+        Err(w) => return vm.compile_failed(&w),
     };
     match vm.in_realm(eval_realm, |vm| vm.run_program(proto)) {
         Ok(v) => get_wrapped_value(vm, caller_realm, v),

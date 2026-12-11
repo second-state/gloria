@@ -285,6 +285,19 @@ pub struct UpvalDesc {
     pub index: u16,
 }
 
+impl Drop for FunctionProto {
+    /// Free the inner functions with a list of work, not with recursion. The nesting of functions has only the
+    /// limit of the parser, and a collection can free a function when the stack is almost full.
+    fn drop(&mut self) {
+        let mut work = std::mem::take(&mut self.protos);
+        while let Some(p) = work.pop() {
+            if let Ok(mut p) = Rc::try_unwrap(p) {
+                work.append(&mut p.protos);
+            }
+        }
+    }
+}
+
 /// The compiled form of a function.
 #[derive(Debug)]
 pub struct FunctionProto {

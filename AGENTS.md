@@ -47,6 +47,7 @@ cargo test --workspace && cargo clippy --workspace
 scripts/get-test262.sh
 cargo run --release -p test262 -- --save        # run all tests and compare with the last report
 cargo run --release -p test262 -- --save --intl-temporal   # the same, and intl402/Temporal in a separate report
+scripts/stack-probe.sh                          # deep input on threads with small stacks; each run must end with "ok"
 ```
 
 The number of tests that change from pass to fail must be zero. If it is not zero, give the reason in the commit message.
@@ -133,6 +134,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.
   `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
+- Deep input does not overflow the stack (`crates/gloria-js/src/guard.rs`; `docs/js-engine-design.md`, section 5a;
+  `docs/browser-design.md`, section 2, "Input that nests deep"). Each recursive function compares the address of
+  the stack with a limit of the thread. The host states its stack with `Page::set_stack_budget` or
+  `Engine::set_stack_budget`; the default is 512 KB, and the reserve is 48 KB (debug build: 1.5 MB and 192 KB). A new recursive function needs
+  `guard::stack_low()` at its entry (in a native function: `vm.check_stack()?`) and a case in
+  `crates/gloria/examples/stack_probe.rs`. A recursive structure that stays (a tree) needs a `Drop` that does
+  not recurse. A test of a count limit (2000 levels of syntax, 180 native calls) must state a large stack.
+  The time for nested flex containers with `flex-direction: column` grows exponentially with the depth; that
+  is not fixed.
 - User interaction without scripts is done: the focus, text editing with composition, the other form controls, validation,
   form submission, navigation with cookies and redirects, and the session history (`crates/gloria/src/input/`, `forms.rs`,
   `navigate.rs`; `docs/browser-design.md`, sections 8, 9, and 12). The default actions are functions of `Page`

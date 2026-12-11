@@ -16,6 +16,10 @@ use crate::scope::{self, NEW_TARGET, THIS};
 
 type R<T> = Result<T, String>;
 
+/// The error of a tree that is too deep for the stack of the thread (`guard`). It is not "not implemented":
+/// the callers of the compiler make a SyntaxError from it, the same error that the parser gives.
+pub const TOO_DEEP: &str = "nesting too deep";
+
 static NEXT_PROTO_ID: AtomicU32 = AtomicU32::new(1);
 /// The number in the name of the next hidden variable that holds a dynamic scope object.
 static NEXT_DYN_ID: AtomicU32 = AtomicU32::new(1);
@@ -225,7 +229,7 @@ pub struct Compiler<'h> {
 pub fn compile_program(heap: &mut Heap, program: &Program, source: Rc<str>, is_eval: bool) -> R<Rc<FunctionProto>> {
     let origin = heap.new_origin();
     let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin };
-    c.program(program, is_eval)
+    complete(c.program(program, is_eval))
 }
 
 /// How a top-level binding of a module starts.
@@ -255,7 +259,7 @@ pub struct CompiledModule {
 pub fn compile_module(heap: &mut Heap, module: &Module, source: Rc<str>) -> R<CompiledModule> {
     let origin = heap.new_origin();
     let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin };
-    c.module(module)
+    complete(c.module(module))
 }
 
 /// Compile the code of a direct `eval` against the scope chain of its call site.
@@ -263,7 +267,15 @@ pub fn compile_eval(heap: &mut Heap, program: &Program, source: Rc<str>, site: &
     let dyn_depth = site.chain.iter().filter(|i| matches!(i, ChainItem::Dyn(..))).count() as u32;
     let origin = heap.new_origin();
     let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: Some(site.clone()), dyn_depth, origin };
-    c.program(program, true)
+    complete(c.program(program, true))
+}
+
+/// The result of the compiler is correct only if no reader of the tree stopped at the stack guard.
+fn complete<T>(r: R<T>) -> R<T> {
+    if scope::take_too_deep() {
+        return Err(TOO_DEEP.into());
+    }
+    r
 }
 
 /// The name of the rest parameter of the default constructor of a derived class.
@@ -298,6 +310,9 @@ fn is_anon_fn(e: &Expr) -> bool {
 }
 
 fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
+    if scope::too_deep() {
+        return;
+    }
     match p {
         Pattern::Ident(n) => out.push(n.clone()),
         Pattern::Expr(_) => {}
@@ -342,6 +357,9 @@ fn using_in(stmts: &[Stmt]) -> Option<bool> {
 }
 
 fn as_function_decl(s: &Stmt) -> Option<&Rc<Function>> {
+    if scope::too_deep() {
+        return None;
+    }
     match s {
         Stmt::Function(f) => Some(f),
         Stmt::Labeled { body, .. } => as_function_decl(body),
@@ -1256,6 +1274,9 @@ impl<'h> Compiler<'h> {
 
     /// Compile a function. Return its index in `protos` of the outer function.
     fn function(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<u32> {
+        if scope::too_deep() {
+            return Err(TOO_DEEP.into());
+        }
         let captured = scope::captured_names(f);
         let mut fs = self.new_fs(captured, f.strict);
         fs.cur_pos = f.span.0;
@@ -1764,6 +1785,9 @@ impl<'h> Compiler<'h> {
     }
 
     fn stmt_labeled(&mut self, s: &Stmt, labels: Vec<Name>) -> R<()> {
+        if scope::too_deep() {
+            return Err(TOO_DEEP.into());
+        }
         let m = self.mark();
         let is_loop = matches!(s, Stmt::For { .. } | Stmt::ForIn { .. } | Stmt::ForOf { .. } | Stmt::While { .. } | Stmt::DoWhile { .. });
         if !labels.is_empty() && !is_loop && !matches!(s, Stmt::Labeled { .. }) {
@@ -2326,13 +2350,13 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
-    fn try_stmt(&mut self, block: &[Stmt], handler: &Option<CatchClause>, finalizer: &Option<Vec<Stmt>>) -> R<()> {
+    fn try_stmt(&mut self, block: &[Stmt], handler: &Option<CatchClause>, finalizer: &Option<Rc<Vec<Stmt>>>) -> R<()> {
         let exc = self.alloc()?;
         let mut fin_handler = None;
         if let Some(f) = finalizer {
             fin_handler = Some(self.emit(Instr::PushHandler { target: 0, dst: exc }));
             let depth = self.fs().scopes.len();
-            self.fs().ctl.push(Ctl::Finally(Rc::new(f.clone()), depth));
+            self.fs().ctl.push(Ctl::Finally(f.clone(), depth));
         }
         if let Some(h) = handler {
             let exc2 = self.alloc()?;
@@ -2406,6 +2430,9 @@ impl<'h> Compiler<'h> {
     }
 
     fn bind_pattern(&mut self, p: &Pattern, src: Reg, mode: Bind) -> R<()> {
+        if scope::too_deep() {
+            return Err(TOO_DEEP.into());
+        }
         let m = self.mark();
         match p {
             Pattern::Ident(n) => self.bind_name(n, src, mode)?,
@@ -2694,6 +2721,9 @@ impl<'h> Compiler<'h> {
 
     /// Evaluate an expression whose value is not used.
     fn expr_discard(&mut self, e: &Expr) -> R<()> {
+        if scope::too_deep() {
+            return Err(TOO_DEEP.into());
+        }
         if let Expr::Update { op, arg, .. } = e {
             if let Expr::Ident(n) = &**arg {
                 if let Some(reg) = self.plain_local(n)? {
@@ -2720,6 +2750,9 @@ impl<'h> Compiler<'h> {
 
     /// Evaluate a test and emit the jump for a false result. Return the position of the jump.
     fn jump_if_false(&mut self, test: &Expr) -> R<usize> {
+        if scope::too_deep() {
+            return Err(TOO_DEEP.into());
+        }
         use BinaryOp::*;
         if let Expr::Binary { op: op @ (Lt | Le | Gt | Ge | Eq | Ne | StrictEq | StrictNe), left, right } = test {
             if let Some(imm) = int_literal(right).and_then(|i| i16::try_from(i).ok()) {
@@ -2776,6 +2809,9 @@ impl<'h> Compiler<'h> {
     }
 
     fn expr_inner(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        if scope::too_deep() {
+            return Err(TOO_DEEP.into());
+        }
         match e {
             Expr::Num(n) => self.load_num(*n, dst),
             Expr::Str(s) => {
@@ -3246,6 +3282,9 @@ impl<'h> Compiler<'h> {
     }
 
     fn unary(&mut self, op: UnaryOp, arg: &Expr, dst: Reg) -> R<()> {
+        if scope::too_deep() {
+            return Err(TOO_DEEP.into());
+        }
         match op {
             UnaryOp::Typeof => {
                 if let Expr::Ident(n) = arg {
@@ -3484,6 +3523,9 @@ impl<'h> Compiler<'h> {
 
     /// Put the called value in `base` and `this` in `this` (it must be `base+1`).
     fn callee(&mut self, callee: &Expr, base: Reg, this: Reg) -> R<()> {
+        if scope::too_deep() {
+            return Err(TOO_DEEP.into());
+        }
         match callee {
             Expr::Member { object, prop, optional, pos } => {
                 self.expr(object, this)?;

@@ -8,6 +8,7 @@ pub mod builtins;
 pub mod bytecode;
 pub mod clock;
 pub mod compiler;
+pub mod guard;
 pub mod heap;
 pub mod host;
 pub mod ic;
@@ -76,6 +77,14 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// The error of a compiler failure. A tree that is too deep for the stack is a SyntaxError, as in the parser.
+fn compile_error(what: String) -> EngineError {
+    if what == compiler::TOO_DEEP {
+        return EngineError::Parse { name: "SyntaxError".into(), message: what, pos: None };
+    }
+    EngineError::Unsupported(what)
+}
+
 /// One JS engine instance: one heap and one global object.
 pub struct Engine {
     vm: interp::Vm,
@@ -140,6 +149,14 @@ impl Engine {
         self.vm.random_state = [word(0) ^ 0x9E37_79B9_7F4A_7C15, word(8) | 1];
     }
 
+    /// State the stack of the calling thread: `bytes` are free below the caller. The limit belongs to the thread
+    /// (`guard::set_stack_budget`): it is valid for all engines on the thread. Without this call, the engine
+    /// assumes `guard::DEFAULT_STACK_BUDGET`. Code that is nested deeper than the stack permits gets a RangeError
+    /// (`Maximum call stack size exceeded`) or a SyntaxError (`nesting too deep`); the thread does not overflow.
+    pub fn set_stack_budget(&mut self, bytes: usize) {
+        guard::set_stack_budget(bytes);
+    }
+
     /// Set the step limit. 0 means no limit. Each `eval_*` call restarts the count.
     pub fn set_step_limit(&mut self, steps: u64) {
         self.vm.step_limit = steps;
@@ -185,7 +202,7 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return Err(self.parse_error(e, source, None)),
         };
-        let proto = compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(EngineError::Unsupported)?;
+        let proto = compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(compile_error)?;
         self.vm.steps = 0;
         // No script runs now. The targets that a WeakRef gave to the last script are not kept any more.
         self.vm.clear_kept_objects();

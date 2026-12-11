@@ -331,6 +331,7 @@ fn agent_leaving(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> 
 
 /// The body of the thread of an agent.
 fn agent_thread(source: &str, hub: &Arc<Hub>, link: &Arc<Link>, step_limit: u64) {
+    crate::guard::set_stack_budget(AGENT_STACK - (1 << 20));
     let error = match catch_unwind(AssertUnwindSafe(|| run_agent(source, hub, link, step_limit))) {
         Ok(result) => result.err(),
         Err(_) => Some(EngineError::Thrown { name: None, message: "the engine of an agent panicked".into(), pos: None, stack: None }),
