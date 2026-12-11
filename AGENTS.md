@@ -147,6 +147,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.
   `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
+- Dedicated workers are done (`docs/browser-design.md`, section 9, "Workers"; `crates/gloria/src/worker.rs`,
+  `js/worker.rs`, `js/worker.js`, `js/scope.js`; tests: `tests/worker_*.rs`, `crates/gloria-ref/pages/worker.html`).
+  A worker is an engine of its own on the thread of the page: `Page::pump` runs its tasks (`Page::run_workers`),
+  and `Page::in_worker` puts the engine of the worker in the place of the engine of the page for a task.
+  The engine cannot stop a task and continue it: a task of a worker that is longer than the step budget ends
+  with an `error` event at the `Worker` object, and the worker lives. A message is text and bytes; no value goes
+  from one heap to another. The bindings of a worker are the parts that need no document (`prelude.js`, `net.js`,
+  `common.js`; `S.dom` is false there) and the internal functions of the list `WORKER_INTERNAL` in `js/mod.rs`.
+  A new binding for a worker needs an attack test in `tests/worker_security.rs` and a name in the lists of
+  `tests/worker_scope.rs`. `Page::set_worker_limit` sets the largest number of workers (default 8).
+  `SharedWorker`, `ServiceWorker`, and `Worklet` are not defined.
 - Deep input does not overflow the stack (`crates/gloria-js/src/guard.rs`; `docs/js-engine-design.md`, section 5a;
   `docs/browser-design.md`, section 2, "Input that nests deep"). Each recursive function compares the address of
   the stack with a limit of the thread. The host states its stack with `Page::set_stack_budget` or
