@@ -128,7 +128,9 @@ impl Regex {
             return Err(RegexError::Syntax("the flags u and v are not permitted together".into()));
         }
         let parsed = parser::parse(pattern, &flags)?;
-        let program = compiler::compile(&parsed, flags.unicode || flags.unicode_sets);
+        let Some(program) = compiler::compile(&parsed, flags.unicode || flags.unicode_sets) else {
+            return Err(RegexError::Unsupported(parser::TOO_DEEP.into()));
+        };
         Ok(Regex { program, names: parsed.names, flags })
     }
 

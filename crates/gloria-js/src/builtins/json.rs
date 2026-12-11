@@ -10,7 +10,8 @@ use crate::numconv;
 use crate::ops::PropDesc;
 use crate::value::*;
 
-/// The largest nesting depth. A deeper value throws a RangeError. This prevents an overflow of the native stack.
+/// The largest nesting depth. A deeper value throws a RangeError. On a small stack, the stack guard gives the
+/// same error at a smaller depth.
 const MAX_DEPTH: usize = 512;
 
 // ---- JSON.parse ----
@@ -227,7 +228,7 @@ impl Parser<'_> {
 
     fn enter(&mut self, vm: &mut Vm) -> JsResult<()> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > MAX_DEPTH || crate::guard::stack_low() {
             return vm.range_err("JSON text is nested too deeply");
         }
         Ok(())
@@ -262,7 +263,7 @@ fn length_of(vm: &mut Vm, o: ObjId) -> JsResult<f64> {
 /// InternalizeJSONProperty.
 fn internalize(vm: &mut Vm, src: &[u16], holder: ObjId, key: PropKey, reviver: Value, rec: Option<&Record>, depth: usize) -> JsResult<Value> {
     vm.tick(1)?;
-    if depth > MAX_DEPTH {
+    if depth > MAX_DEPTH || crate::guard::stack_low() {
         return vm.range_err("JSON value is nested too deeply");
     }
     let val = vm.get(holder, key, Value::obj(holder))?;
@@ -435,7 +436,7 @@ fn serialize_property(vm: &mut Vm, st: &mut State, holder: ObjId, key: PropKey) 
         if st.stack.contains(&o) {
             return vm.type_err("Converting circular structure to JSON");
         }
-        if st.stack.len() >= MAX_DEPTH {
+        if st.stack.len() >= MAX_DEPTH || crate::guard::stack_low() {
             return vm.range_err("JSON value is nested too deeply");
         }
         st.stack.push(o);

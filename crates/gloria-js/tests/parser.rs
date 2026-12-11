@@ -1823,8 +1823,14 @@ fn not_done_yet() {
     assert!(matches!(parse_module("import source { a } from 'm'"), Err(ParseError::Syntax { .. })));
     // The parser implements all syntax. A limit of the engine is "not implemented", not a syntax error:
     // here, a regular expression with groups nested more than 250 levels.
-    unsupported(&format!("/{}{}/", "(".repeat(251), ")".repeat(251)));
-    ok(&format!("/{}{}/", "(".repeat(250), ")".repeat(250)));
+    // The count is the limit only on a large stack (`gloria_js::guard`), so the thread states one.
+    const STACK: usize = 64 << 20;
+    let run = || {
+        gloria_js::guard::set_stack_budget(STACK - (1 << 20));
+        unsupported(&format!("/{}{}/", "(".repeat(251), ")".repeat(251)));
+        ok(&format!("/{}{}/", "(".repeat(250), ")".repeat(250)));
+    };
+    std::thread::Builder::new().stack_size(STACK).spawn(run).expect("a thread").join().expect("the test");
 }
 
 #[test]

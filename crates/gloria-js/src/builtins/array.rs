@@ -868,6 +868,7 @@ fn array_sort(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
 
 /// FlattenIntoArray. `map` has the mapper function and its `this` value. Only `flatMap` gives it, for the first level.
 fn flatten(vm: &mut Vm, out: ObjId, src: ObjId, len: f64, depth: f64, map: Option<(Value, Value)>, n: &mut f64) -> JsResult<()> {
+    vm.check_stack()?;
     let mut k = 0.0;
     while k < len {
         vm.tick(2)?;

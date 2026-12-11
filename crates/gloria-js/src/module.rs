@@ -184,7 +184,8 @@ impl Modules {
 
     /// GetExportedNames.
     fn exported_names(&self, m: usize, star_set: &mut Vec<usize>) -> Vec<Name> {
-        if star_set.contains(&m) {
+        // A chain of `export *` that is too long for the stack gives no names.
+        if star_set.contains(&m) || crate::guard::stack_low() {
             return Vec::new();
         }
         star_set.push(m);
@@ -211,6 +212,10 @@ impl Modules {
     fn resolve_export(&self, m: usize, name: &str, resolve_set: &mut Vec<(usize, Name)>) -> Resolution {
         if resolve_set.iter().any(|(rm, rn)| *rm == m && &**rn == name) {
             // A circular import request.
+            return Resolution::NotFound;
+        }
+        // A chain of exports that is too long for the stack does not resolve.
+        if crate::guard::stack_low() {
             return Resolution::NotFound;
         }
         resolve_set.push((m, name.into()));
@@ -298,7 +303,7 @@ pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str,
     vm.heap.origin = old_origin;
     let compiled = match compiled {
         Ok(c) => c,
-        Err(what) => return vm.unsupported(&what),
+        Err(what) => return vm.compile_failed(&what),
     };
     let name: Rc<str> = Rc::from(name);
     let mut r = new_record(name.clone());
@@ -421,6 +426,7 @@ pub fn load_graph(vm: &mut Vm, m: usize) -> JsResult<bool> {
 }
 
 fn load_requests(vm: &mut Vm, m: usize, visited: &mut Vec<usize>) -> JsResult<bool> {
+    vm.check_stack()?;
     if rec(vm, m).load_done {
         return Ok(true);
     }
@@ -595,6 +601,7 @@ pub fn link(vm: &mut Vm, m: usize) -> JsResult<()> {
 }
 
 fn inner_link(vm: &mut Vm, m: usize, stack: &mut Vec<usize>, mut index: u32) -> JsResult<u32> {
+    vm.check_stack()?;
     if rec(vm, m).status != Status::Unlinked {
         return Ok(index);
     }
@@ -794,6 +801,7 @@ pub fn evaluate(vm: &mut Vm, mut m: usize) -> JsResult<ObjId> {
 }
 
 fn inner_evaluate(vm: &mut Vm, m: usize, stack: &mut Vec<usize>, mut index: u32) -> JsResult<u32> {
+    vm.check_stack()?;
     let r = rec(vm, m);
     match r.status {
         Status::EvaluatingAsync | Status::Evaluated => {
@@ -878,7 +886,9 @@ fn scc_evaluated(vm: &mut Vm, m: usize) -> bool {
 /// GatherAsynchronousTransitiveDependencies: add to `out` the modules of the graph of `m` that have a
 /// top-level `await` and are not evaluated. The search does not go below such a module.
 fn gather_async_dependencies(vm: &mut Vm, m: usize, seen: &mut Vec<usize>, out: &mut Vec<usize>) {
-    if seen.contains(&m) {
+    // The modules below a chain that is too long for the stack are not in the result. Their evaluation fails
+    // later at the same guard (`inner_evaluate`).
+    if seen.contains(&m) || crate::guard::stack_low() {
         return;
     }
     seen.push(m);
@@ -903,6 +913,9 @@ fn gather_async_dependencies(vm: &mut Vm, m: usize, seen: &mut Vec<usize>, out: 
 fn ready_for_sync(vm: &mut Vm, m: usize, seen: &mut Vec<usize>) -> bool {
     if seen.contains(&m) {
         return true;
+    }
+    if crate::guard::stack_low() {
+        return false;
     }
     seen.push(m);
     if scc_evaluated(vm, m) {
@@ -983,7 +996,13 @@ fn on_async_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Valu
 
 /// GatherAvailableAncestors.
 fn gather_ancestors(vm: &mut Vm, m: usize, list: &mut Vec<usize>) {
-    for p in rec(vm, m).async_parents.clone() {
+    // A list of work, not recursion: a chain of modules has no length limit.
+    let mut work = vec![rec(vm, m).async_parents.clone().into_iter()];
+    while let Some(parents) = work.last_mut() {
+        let Some(p) = parents.next() else {
+            work.pop();
+            continue;
+        };
         let root = rec(vm, p).cycle_root.unwrap_or(p);
         if list.contains(&p) || rec(vm, root).error.is_some() {
             continue;
@@ -993,7 +1012,7 @@ fn gather_ancestors(vm: &mut Vm, m: usize, list: &mut Vec<usize>) {
         if r.pending_async == 0 {
             list.push(p);
             if !rec(vm, p).has_tla {
-                gather_ancestors(vm, p, list);
+                work.push(rec(vm, p).async_parents.clone().into_iter());
             }
         }
     }
@@ -1046,18 +1065,20 @@ fn async_fulfilled(vm: &mut Vm, m: usize) -> JsResult<()> {
 
 /// AsyncModuleExecutionRejected.
 fn async_rejected(vm: &mut Vm, m: usize, error: Value) {
-    if rec(vm, m).status == Status::Evaluated {
-        return;
-    }
-    let r = rec(vm, m);
-    r.error = Some(error);
-    r.status = Status::Evaluated;
-    r.async_order = AsyncOrder::Done;
-    if let Some(p) = r.top_promise {
-        settle(vm, p, 2, error);
-    }
-    for p in rec(vm, m).async_parents.clone() {
-        async_rejected(vm, p, error);
+    // A list of work, not recursion: a chain of modules has no length limit. The order is the order of the recursion.
+    let mut work = vec![m];
+    while let Some(m) = work.pop() {
+        if rec(vm, m).status == Status::Evaluated {
+            continue;
+        }
+        let r = rec(vm, m);
+        r.error = Some(error);
+        r.status = Status::Evaluated;
+        r.async_order = AsyncOrder::Done;
+        if let Some(p) = r.top_promise {
+            settle(vm, p, 2, error);
+        }
+        work.extend(rec(vm, m).async_parents.iter().rev());
     }
 }
 

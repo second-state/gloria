@@ -117,7 +117,7 @@ impl<'a> Parser<'a> {
     /// The chain has one more link. A chain such as `a + b + c` or `a.b.c` adds one level to the syntax tree for each link.
     fn chain_link(&mut self, left: u32) -> R<()> {
         self.chain = self.chain.max(left) + 1;
-        if self.chain > MAX_CHAIN {
+        if self.chain > MAX_CHAIN || self.chain as usize * CHAIN_LINK_STACK > crate::guard::stack_remaining() {
             return self.err(self.tok.start, "expression too long");
         }
         Ok(())

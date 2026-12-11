@@ -96,20 +96,29 @@ struct Compiler<'a> {
     sets: Vec<SetData>,
     regs: usize,
     named_refs: &'a [Vec<usize>],
+    /// The compiler stopped at the stack guard. The program is not complete.
+    too_deep: bool,
 }
 
-pub(super) fn compile(parsed: &Parsed, unicode: bool) -> Program {
-    let mut c = Compiler { insts: Vec::new(), sets: Vec::new(), regs: 0, named_refs: &parsed.named_refs };
+/// `None`: the pattern is nested too deep for the stack of the thread (`guard`).
+pub(super) fn compile(parsed: &Parsed, unicode: bool) -> Option<Program> {
+    let mut c = Compiler { insts: Vec::new(), sets: Vec::new(), regs: 0, named_refs: &parsed.named_refs, too_deep: false };
     let reg = c.reg();
     c.emit(Inst::SavePos(reg));
     c.node(&parsed.node, false);
     c.emit(Inst::GroupEnd { group: 0, reg });
     c.emit(Inst::Match);
-    Program { insts: c.insts, sets: c.sets, groups: parsed.group_count + 1, regs: c.regs, unicode }
+    if c.too_deep {
+        return None;
+    }
+    Some(Program { insts: c.insts, sets: c.sets, groups: parsed.group_count + 1, regs: c.regs, unicode })
 }
 
 /// The node can match the empty string. The answer `true` is always safe.
 fn can_be_empty(n: &Node) -> bool {
+    if crate::guard::stack_low() {
+        return true;
+    }
     match n {
         Node::Char(_) | Node::Set { .. } | Node::Dot | Node::Any => false,
         Node::Seq(items) => items.iter().all(can_be_empty),
@@ -179,6 +188,10 @@ impl Compiler<'_> {
     }
 
     fn node(&mut self, n: &Node, back: bool) {
+        if crate::guard::stack_low() {
+            self.too_deep = true;
+            return;
+        }
         match n {
             Node::Empty => {}
             Node::Char(_) | Node::Set { .. } | Node::Dot | Node::Any => {

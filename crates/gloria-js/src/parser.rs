@@ -63,19 +63,11 @@ pub fn parse_eval(source: &str, outer: &EvalOuter) -> Result<Program, ParseError
     if source.len() >= u32::MAX as usize {
         return Err(ParseError::Unsupported("source is larger than 4 GB".into()));
     }
-    match parse_script_with(source, outer, SOFT_BUDGET) {
-        // Deeply nested source is rare. When it occurs, parse again from the start on a thread with a large stack.
-        Err(ParseError::Unsupported(m)) if m == STACK_LOW => parse_on_big_stack(source, outer),
-        r => r,
-    }
+    parse_script_with(source, outer)
 }
 
-fn parse_script_with(
-    source: &str,
-    outer: &EvalOuter,
-    stack_budget: usize,
-) -> Result<Program, ParseError> {
-    let mut p = Parser::new(source, &outer.lone_surrogates, stack_budget, false)?;
+fn parse_script_with(source: &str, outer: &EvalOuter) -> Result<Program, ParseError> {
+    let mut p = Parser::new(source, &outer.lone_surrogates, false)?;
     p.f.strict = outer.strict;
     p.f.new_target = outer.new_target;
     p.f.super_prop = outer.super_prop;
@@ -98,69 +90,16 @@ fn parse_script_with(
     })
 }
 
-/// Carry the result back from the parse thread.
-struct Carry(Result<Program, ParseError>);
-
-// Safety: the parse thread creates all `Rc` values in the syntax tree. It gives the result only when it ends.
-// Then the thread keeps no copy of an `Rc`. Only one thread touches the reference counts at a time.
-unsafe impl Send for Carry {}
-
-fn parse_on_big_stack(source: &str, outer: &EvalOuter) -> Result<Program, ParseError> {
-    let low = || Err(ParseError::Unsupported(STACK_LOW.into()));
-    std::thread::scope(|s| {
-        let run = move || {
-            Carry(parse_script_with(source, outer, BIG_STACK - (1 << 20)))
-        };
-        match std::thread::Builder::new()
-            .stack_size(BIG_STACK)
-            .spawn_scoped(s, run)
-        {
-            Ok(h) => match h.join() {
-                Ok(c) => c.0,
-                Err(_) => low(),
-            },
-            Err(_) => low(),
-        }
-    })
-}
-
 /// Parse the source as a module.
 pub fn parse_module(source: &str) -> Result<Module, ParseError> {
     if source.len() >= u32::MAX as usize {
         return Err(ParseError::Unsupported("source is larger than 4 GB".into()));
     }
-    match parse_module_with(source, SOFT_BUDGET) {
-        Err(ParseError::Unsupported(m)) if m == STACK_LOW => parse_module_on_big_stack(source),
-        r => r,
-    }
-}
-
-fn parse_module_with(source: &str, stack_budget: usize) -> Result<Module, ParseError> {
-    let mut p = Parser::new(source, &[], stack_budget, true)?;
+    let mut p = Parser::new(source, &[], true)?;
     p.f.strict = true;
     p.f.await_kw = true;
     p.scopes.push(Scope::new(true));
     p.parse_module_items()
-}
-
-/// Carry the result back from the parse thread. See `Carry`.
-struct CarryModule(Result<Module, ParseError>);
-
-// Safety: the same as for `Carry`.
-unsafe impl Send for CarryModule {}
-
-fn parse_module_on_big_stack(source: &str) -> Result<Module, ParseError> {
-    let low = || Err(ParseError::Unsupported(STACK_LOW.into()));
-    std::thread::scope(|s| {
-        let run = move || CarryModule(parse_module_with(source, BIG_STACK - (1 << 20)));
-        match std::thread::Builder::new().stack_size(BIG_STACK).spawn_scoped(s, run) {
-            Ok(h) => match h.join() {
-                Ok(c) => c.0,
-                Err(_) => low(),
-            },
-            Err(_) => low(),
-        }
-    })
 }
 
 /// The nesting limit. Above it, the parser reports a syntax error.
@@ -168,11 +107,10 @@ const MAX_DEPTH: u32 = 2000;
 /// The length limit of one chain (`a + b + c`, `a.b.c`). In the syntax tree, each link of a chain is one more level.
 /// A very long chain causes a stack overflow in code that reads the tree recursively. This includes the drop of the tree.
 const MAX_CHAIN: u32 = 10_000;
-/// The parser uses this much of the caller stack at most. Above it, the parser moves to the thread with a large stack.
-const SOFT_BUDGET: usize = 256 << 10;
-/// The stack size of the thread with a large stack. The system gives the memory only when the thread uses it.
-const BIG_STACK: usize = 512 << 20;
-const STACK_LOW: &str = "nesting too deep for the stack";
+/// The free stack that the parser needs for each link of a chain. It is two times the stack that the drop of the
+/// tree uses for one level. The drop is the only code that reads the tree recursively without the guard: it runs
+/// where the parser started, and the tree that this rule permits needs less stack than the parser had there.
+const CHAIN_LINK_STACK: usize = 256;
 
 /// How a name is bound in a scope.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,8 +216,6 @@ struct Parser<'a> {
     classes: Vec<ClassScope>,
     depth: u32,
     /// The stack position at the start of the parse.
-    stack_base: usize,
-    stack_budget: usize,
     /// An `async` without an escape is at this position. It can start an async arrow function.
     async_at: u32,
     /// `in` is permitted as an operator (not in a `for` head).
@@ -297,15 +233,9 @@ struct Parser<'a> {
     module: Option<Box<module::ModuleState>>,
 }
 
-#[inline(never)]
-fn stack_pos() -> usize {
-    let x = 0u8;
-    std::hint::black_box(&x) as *const u8 as usize
-}
-
 impl<'a> Parser<'a> {
     /// A module does not permit HTML comments.
-    fn new(src: &'a str, lone: &'a LoneSurrogates, stack_budget: usize, is_module: bool) -> R<Parser<'a>> {
+    fn new(src: &'a str, lone: &'a LoneSurrogates, is_module: bool) -> R<Parser<'a>> {
         let mut lx = Lexer::new(src, lone, !is_module);
         let tok = lx.next_token()?;
         Ok(Parser {
@@ -319,8 +249,6 @@ impl<'a> Parser<'a> {
             scopes: Vec::new(),
             classes: Vec::new(),
             depth: 0,
-            stack_base: stack_pos(),
-            stack_budget,
             async_at: u32::MAX,
             allow_in: true,
             potential_arrow_at: u32::MAX,
@@ -454,11 +382,9 @@ impl<'a> Parser<'a> {
 
     fn enter(&mut self) -> R<()> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        // The count is the limit on a large stack. The guard is the limit on a small stack.
+        if self.depth > MAX_DEPTH || crate::guard::stack_low() {
             return self.err(self.tok.start, "nesting too deep");
-        }
-        if self.stack_base.abs_diff(stack_pos()) > self.stack_budget {
-            return self.unsupported(STACK_LOW);
         }
         Ok(())
     }

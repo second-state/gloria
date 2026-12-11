@@ -195,7 +195,7 @@ impl Vm {
         self.heap.origin = old_origin;
         let proto = match proto {
             Ok(p) => p,
-            Err(w) => return self.unsupported(&w),
+            Err(w) => return self.compile_failed(&w),
         };
         self.run_eval(proto, Rc::from(cells), func, this, new_target)
     }
@@ -246,7 +246,7 @@ impl Vm {
         self.heap.origin = old_origin;
         let proto = match proto {
             Ok(p) => p,
-            Err(w) => return self.unsupported(&w),
+            Err(w) => return self.compile_failed(&w),
         };
         self.run_program(proto)
     }

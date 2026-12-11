@@ -534,6 +534,13 @@ impl Vm {
         self.fatal = Some(EngineError::Unsupported(what.into()));
         Err(Value::EMPTY)
     }
+    /// The error of a compiler failure. A tree that is too deep for the stack is a SyntaxError, as in the parser.
+    pub(crate) fn compile_failed<T>(&mut self, what: &str) -> JsResult<T> {
+        if what == crate::compiler::TOO_DEEP {
+            return self.throw(ErrorType::Syntax, what);
+        }
+        self.unsupported(what)
+    }
     /// A long loop in a native function must call this. Then the step limit can stop it.
     pub fn tick(&mut self, n: u64) -> JsResult<()> {
         self.steps += n;
@@ -552,16 +559,22 @@ impl Vm {
             None => false,
         }
     }
-    pub fn is_constructor(&self, v: Value) -> bool {
-        match v.as_obj() {
-            Some(o) => match &self.heap.obj(o).kind {
-                ObjectKind::Closure(c) => c.proto.is_ctor,
-                ObjectKind::Native { ctor, .. } => *ctor,
-                ObjectKind::Bound { target, .. } => self.is_constructor(*target),
-                ObjectKind::Proxy { ctor, .. } => *ctor,
-                _ => false,
-            },
-            None => false,
+    pub fn is_constructor(&self, mut v: Value) -> bool {
+        // A loop, because a chain of bound functions has no length limit.
+        loop {
+            return match v.as_obj() {
+                Some(o) => match &self.heap.obj(o).kind {
+                    ObjectKind::Closure(c) => c.proto.is_ctor,
+                    ObjectKind::Native { ctor, .. } => *ctor,
+                    ObjectKind::Bound { target, .. } => {
+                        v = *target;
+                        continue;
+                    }
+                    ObjectKind::Proxy { ctor, .. } => *ctor,
+                    _ => false,
+                },
+                None => false,
+            };
         }
     }
 
@@ -667,8 +680,24 @@ impl Vm {
         Some(self.push_frame(callee, this, Value::UNDEFINED, f.base, argc, f.ret_dst, f.is_entry, false))
     }
 
+    /// The native code must not go deeper: the count of native levels or the stack of the thread is at its limit.
+    #[inline(always)]
+    pub(crate) fn too_deep(&self) -> bool {
+        self.native_depth >= MAX_NATIVE_DEPTH || crate::guard::stack_low()
+    }
+
+    /// Throw a RangeError when the stack of the thread is at its limit (`guard`). A native function that
+    /// recurses in Rust calls this at its entry.
+    #[inline]
+    pub fn check_stack(&mut self) -> JsResult<()> {
+        if crate::guard::stack_low() {
+            return self.range_err("Maximum call stack size exceeded");
+        }
+        Ok(())
+    }
+
     fn call_native(&mut self, func: NativeFn, this: Value, args: &[Value], new_target: Value) -> JsResult<Value> {
-        if self.native_depth >= MAX_NATIVE_DEPTH {
+        if self.too_deep() {
             return self.range_err("Maximum call stack size exceeded");
         }
         self.native_depth += 1;
@@ -707,6 +736,8 @@ impl Vm {
             ObjectKind::Bound { target, this: bthis, args: bargs } => {
                 let (target, bthis) = (*target, *bthis);
                 let mut all = bargs.clone();
+                // A chain of bound functions recurses here without a native level.
+                self.check_stack()?;
                 all.extend_from_slice(args);
                 self.call(target, bthis, &all)
             }
@@ -731,7 +762,7 @@ impl Vm {
     }
 
     fn run_nested(&mut self) -> JsResult<Value> {
-        if self.native_depth >= MAX_NATIVE_DEPTH {
+        if self.too_deep() {
             self.frames.pop();
             return self.range_err("Maximum call stack size exceeded");
         }
@@ -783,6 +814,7 @@ impl Vm {
             ObjectKind::Bound { target, args: bargs, .. } => {
                 let target = *target;
                 let mut all = bargs.clone();
+                self.check_stack()?;
                 all.extend_from_slice(args);
                 let nt = if new_target == f { target } else { new_target };
                 self.construct(target, &all, nt)
