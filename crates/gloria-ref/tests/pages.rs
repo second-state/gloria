@@ -450,3 +450,85 @@ fn shadow_page() {
         "Bars that the document finds: 1; slots of the card: 2; boxes of the element without a slot: 0; targets: swatch 9 card 7."
     );
 }
+
+#[test]
+fn canvas_page() {
+    use gloria::dom::DomTree;
+    for ratio in [1.0f32, 2.0] {
+        let (mut page, pixmap) = render_at("canvas.html", ratio);
+        assert!(!page.is_loading());
+        assert!(page.take_log().is_empty(), "the page logs nothing");
+        let dom = page.dom();
+        let rect = |id: &str| {
+            let node = dom.descendants(dom.document()).into_iter().find(|n| dom.attr(*n, "id") == Some(id)).expect("the element");
+            dom.layout_rect(node).unwrap_or_else(|| panic!("{id} has no box"))
+        };
+        let at = |id: &str, dx: f32, dy: f32| {
+            let r = rect(id);
+            pixel(&pixmap, ((r.x + dx) * ratio) as u32, ((r.y + dy) * ratio) as u32)
+        };
+        // Each of these canvases has the same shape from CSS in the cell at its right, 56 pixels away.
+        // The two rasterizers can differ at an edge, thus a small part of the pixels can be different.
+        for id in ["rect", "circle", "round", "stroke", "grad", "alpha", "transform", "clip"] {
+            let r = rect(id);
+            assert_eq!((r.width, r.height), (48.0, 48.0), "{id}");
+            let side = (48.0 * ratio) as u32;
+            let (x0, y0, shift) = ((r.x * ratio) as u32, (r.y * ratio) as u32, (56.0 * ratio) as u32);
+            let mut different = 0;
+            for y in 0..side {
+                for x in 0..side {
+                    let (a, b) = (pixel(&pixmap, x0 + x, y0 + y), pixel(&pixmap, x0 + shift + x, y0 + y));
+                    let far = |a: u8, b: u8| a.abs_diff(b) > 48;
+                    different += (far(a.0, b.0) || far(a.1, b.1) || far(a.2, b.2)) as u32;
+                }
+            }
+            // The bitmap of a canvas has the size of its attributes: at the ratio 2 the host makes it larger,
+            // and its edges are less sharp than the edges of the shape from CSS.
+            let part = if ratio == 1.0 { 1 } else { 12 };
+            assert!(different * 100 <= side * side * part, "{id} at {ratio}: {different} pixels are different");
+            assert!((0..side * side).any(|i| pixel(&pixmap, x0 + i % side, y0 + i / side) != (255, 255, 255)), "{id}");
+        }
+        let (white, blue, red, green) = ((255, 255, 255), (0x1e, 0x64, 0xc8), (0xc8, 0x28, 0x28), (0x1e, 0x96, 0x32));
+        // The large canvas: the border is one pixel, so its bitmap starts one pixel inside the box.
+        let chart = |x: f32, y: f32| at("chart", x + 1.0, y + 1.0);
+        // The first part of the pie is red, the second is blue, and the third is green.
+        assert_eq!((chart(420.0, 80.0), chart(390.0, 105.0), chart(385.0, 60.0)), (red, blue, green));
+        // A bar has the gradient: more blue than red at each place, and lighter at the bottom.
+        let (top, bottom) = (chart(51.0, 62.0), chart(51.0, 118.0));
+        assert!(top.2 > top.0 && bottom.2 > bottom.0 && bottom.0 > top.0 + 60, "{top:?} {bottom:?}");
+        // The middle of the star is empty with the even-odd rule, and a point of the star is green.
+        assert_eq!((chart(340.0, 185.0), chart(340.0, 160.0)), (white, green));
+        // The two circles: yellow, the product of the two colors, and blue.
+        assert_eq!((chart(385.0, 180.0), chart(445.0, 180.0)), ((0xf0, 0xd0, 0x20), (0x20, 0xb0, 0xf0)));
+        let both = chart(415.0, 180.0);
+        assert!(both.0 < 0x30 && both.1 > 0x80 && both.1 < 0xa0 && both.2 < 0x30, "{both:?}");
+        // The shadow is darker than the page at the right of the white box, and the box is white.
+        let shade = chart(187.0, 185.0);
+        assert!(chart(150.0, 175.0) == white && shade.0 < 235 && shade.0 == shade.1, "{shade:?}");
+        // The text: the title has dark pixels, and the place at its right has none.
+        let dark = |x0: f32, x1: f32, y0: f32, y1: f32| {
+            let mut n = 0;
+            let (mut y, step) = (y0, 1.0 / ratio);
+            while y < y1 {
+                let mut x = x0;
+                while x < x1 {
+                    n += (chart(x, y).0 < 100) as u32;
+                    x += step;
+                }
+                y += step;
+            }
+            n
+        };
+        assert!(dark(240.0, 380.0, 10.0, 28.0) as f32 > 150.0 * ratio, "the title has {} dark pixels", dark(240.0, 380.0, 10.0, 28.0));
+        assert_eq!(dark(390.0, 455.0, 10.0, 28.0), 0);
+        // The image of the file: the sky of the scene, and the label on it.
+        let sky = at("photo", 10.0, 6.0);
+        assert!(sky.2 > 180 && sky.2 > sky.0, "{sky:?}");
+        // Eight by four pixels at 96 by 48: each pixel of the bitmap is a square of 12 pixels with one color.
+        assert_eq!((rect("scaled").width, rect("scaled").height), (96.0, 48.0));
+        assert_eq!((at("scaled", 2.0, 2.0), at("scaled", 10.0, 10.0), at("scaled", 14.0, 2.0), at("scaled", 2.0, 14.0)), (blue, blue, red, red));
+        // The pixels of `putImageData`.
+        let p = at("pixels", 10.0, 20.0);
+        assert!(p.0.abs_diff(50) <= 3 && p.1.abs_diff(100) <= 3 && p.2 == 128, "{p:?}");
+    }
+}
