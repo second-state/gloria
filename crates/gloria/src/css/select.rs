@@ -89,6 +89,7 @@ pub enum PseudoClass {
     PlaceholderShown,
     Indeterminate,
     Default,
+    Defined,
 }
 
 impl ToCss for PseudoClass {
@@ -190,6 +191,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "placeholder-shown" => PseudoClass::PlaceholderShown,
             "indeterminate" => PseudoClass::Indeterminate,
             "default" => PseudoClass::Default,
+            "defined" => PseudoClass::Defined,
             _ => {
                 return Err(location.new_custom_error(
                     SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name),
@@ -423,6 +425,11 @@ impl<'a> selectors::Element for El<'a> {
             PseudoClass::Default => {
                 (self.name_is(&["input"]) && attr("checked"))
                     || (self.name_is(&["option"]) && attr("selected"))
+            }
+            // An element is not defined only while it has the name of a custom element and no definition.
+            PseudoClass::Defined => {
+                state.contains(ElementState::CUSTOM_DEFINED)
+                    || !(self.is_html() && self.dom.local_name(self.id).is_some_and(|n| n.contains('-')))
             }
         }
     }

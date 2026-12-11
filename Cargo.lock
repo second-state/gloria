@@ -275,6 +275,7 @@ version = "0.0.1"
 dependencies = [
  "cosmic-text",
  "gloria",
+ "gloria-js",
  "gloria-locale-data",
  "gloria-tzif",
  "tiny-skia",

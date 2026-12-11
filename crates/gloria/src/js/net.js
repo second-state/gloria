@@ -789,6 +789,22 @@
 
   // The handlers of the requests that wait for the network, by the id of the request.
   const exchanges = new Map();
+  // The `imports` of an import map as lines: a specifier, then its URL. The page keeps them (`Page::add_import_map`).
+  hooks.importMap = (text, base) => {
+    const map = JSON.parse(text);
+    if (map === null || typeof map !== 'object' || Array.isArray(map)) throw new TypeError('An import map must be an object.');
+    for (const name of ['scopes', 'integrity']) {
+      if (map[name] !== undefined) console.warn(`not implemented: \`${name}\` of an import map`);
+    }
+    const lines = [];
+    const isUrl = (s) => s.startsWith('/') || s.startsWith('./') || s.startsWith('../') || URL.canParse(s);
+    for (const [key, value] of Object.entries(map.imports ?? {})) {
+      if (typeof value !== 'string' || key === '' || /[\r\n]/.test(key + value) || !URL.canParse(value, base)) continue;
+      const from = isUrl(key) ? new URL(key, base).href : key;
+      lines.push(from, new URL(value, base).href);
+    }
+    return lines.join('\n');
+  };
   hooks.netEvent = (id, kind, a, b, c) => {
     const handler = exchanges.get(id);
     if (!handler) return;

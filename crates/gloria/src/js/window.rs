@@ -412,10 +412,13 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "submit" => {
             let form = super::this_el(vm, arg(args, 1))?;
             let submitter = super::opt_node_arg(vm, arg(args, 2))?;
+            // The page holds the nodes of an action until the end of the task. The GC must keep them until then.
+            vm.document_data_mut().pinned.extend(submitter.into_iter().chain([form]));
             Action::Submit { form, submitter, request: vm.to_boolean(arg(args, 3)) }
         }
         "reportValidity" => {
             let el = super::this_el(vm, arg(args, 1))?;
+            vm.document_data_mut().pinned.push(el);
             Action::ReportValidity(el, string(vm, arg(args, 2))?)
         }
         "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)) },

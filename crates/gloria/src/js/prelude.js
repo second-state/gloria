@@ -716,6 +716,118 @@
     },
   });
 
+  // An SVG element has the style, the data attributes, the focus, and the event handlers of an HTML element.
+  // The interfaces of the SVG elements (`SVGSVGElement`, `SVGPathElement`, and the others) are not implemented.
+  mix(P('SVGElement'), {
+    get tabIndex() { const n = parseInt($.attr(this, 'tabindex') ?? '', 10); return Number.isNaN(n) ? -1 : n; },
+    set tabIndex(v) { $.setAttr(this, 'tabindex', String(Math.trunc(Number(v)) || 0)); },
+    focus() { $.focus(this); },
+    blur() { $.blur(this); },
+    get ownerSVGElement() { $.attr(this, 'id'); const p = this.parentNode; return p !== null && p.nodeType === 1 ? p.closest('svg') : null; },
+  });
+  for (const kind of elementHandlers) handlerAccessor(P('SVGElement'), kind);
+
+  // Tables.
+  const indexIn = (list, el) => [...list].indexOf(el);
+  const insertAt = (parent, list, index, make) => {
+    const i = index === undefined ? -1 : Math.trunc(Number(index)) || 0;
+    if (i < -1 || i > list.length) fail('IndexSizeError', 'The index is not in the range of the rows or the cells');
+    const el = make();
+    $.insert(parent, el, i === -1 || i === list.length ? null : list[i]);
+    return el;
+  };
+  const deleteAt = (list, index) => {
+    let i = Math.trunc(Number(index)) || 0;
+    if (i < -1 || i >= list.length) fail('IndexSizeError', 'The index is not in the range of the rows or the cells');
+    if (i === -1) i = list.length - 1;
+    if (i >= 0) $.remove(list[i]);
+  };
+  const childNamed = (el, name) => [...el.children].find((c) => c.localName === name) ?? null;
+  const section = (table, name) => {
+    let el = childNamed(table, name);
+    if (el === null) {
+      el = doc.createElement(name);
+      // A `thead` goes before the first row group, a `caption` is the first child, and a `tfoot` is the last child.
+      const before = name === 'caption' ? table.firstChild : name === 'thead' ? [...table.children].find((c) => !['caption', 'colgroup'].includes(c.localName)) ?? null : null;
+      $.insert(table, el, before);
+    }
+    return el;
+  };
+  mix(P('HTMLTableElement'), {
+    get rows() { return $.collection(this, 'tableRows'); },
+    get tBodies() { return $.collection(this, 'tBodies'); },
+    get caption() { $.attr(this, 'id'); return childNamed(this, 'caption'); },
+    get tHead() { $.attr(this, 'id'); return childNamed(this, 'thead'); },
+    get tFoot() { $.attr(this, 'id'); return childNamed(this, 'tfoot'); },
+    createCaption() { $.attr(this, 'id'); return section(this, 'caption'); },
+    createTHead() { $.attr(this, 'id'); return section(this, 'thead'); },
+    createTFoot() { $.attr(this, 'id'); return section(this, 'tfoot'); },
+    createTBody() {
+      const el = doc.createElement('tbody'), bodies = this.tBodies;
+      $.insert(this, el, bodies.length === 0 ? null : bodies[bodies.length - 1].nextSibling);
+      return el;
+    },
+    deleteCaption() { childNamed(this, 'caption')?.remove(); },
+    deleteTHead() { childNamed(this, 'thead')?.remove(); },
+    deleteTFoot() { childNamed(this, 'tfoot')?.remove(); },
+    insertRow(index) {
+      const rows = this.rows;
+      const i = index === undefined ? -1 : Math.trunc(Number(index)) || 0;
+      if (i < -1 || i > rows.length) fail('IndexSizeError', 'The index is not in the range of the rows');
+      const row = doc.createElement('tr');
+      if (rows.length === 0) {
+        const bodies = this.tBodies;
+        $.insert(bodies.length === 0 ? this.createTBody() : bodies[bodies.length - 1], row, null);
+      } else if (i === -1 || i === rows.length) {
+        $.insert(rows[rows.length - 1].parentNode, row, null);
+      } else {
+        $.insert(rows[i].parentNode, row, rows[i]);
+      }
+      return row;
+    },
+    deleteRow(index) { deleteAt(this.rows, index); },
+  });
+  mix(P('HTMLTableSectionElement'), {
+    get rows() { return $.collection(this, 'sectionRows'); },
+    insertRow(index) { return insertAt(this, this.rows, index, () => doc.createElement('tr')); },
+    deleteRow(index) { deleteAt(this.rows, index); },
+  });
+  const tableOf = (row) => { const p = row.parentNode; return p === null ? null : p.localName === 'table' ? p : p.parentNode; };
+  mix(P('HTMLTableRowElement'), {
+    get cells() { return $.collection(this, 'cells'); },
+    get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && t.localName === 'table' ? indexIn(t.rows, this) : -1; },
+    get sectionRowIndex() { $.attr(this, 'id'); const p = this.parentNode; return p === null ? -1 : indexIn([...p.children].filter((c) => c.localName === 'tr'), this); },
+    insertCell(index) { return insertAt(this, this.cells, index, () => doc.createElement('td')); },
+    deleteCell(index) { deleteAt(this.cells, index); },
+  });
+  mix(P('HTMLTableCellElement'), {
+    get cellIndex() { $.attr(this, 'id'); const p = this.parentNode; return p !== null && p.localName === 'tr' ? indexIn(p.cells, this) : -1; },
+  });
+
+  // A dialog. `showModal` shows the dialog as `show` does: the top layer, the backdrop, and the inert state of
+  // the rest of the document are not implemented.
+  const dialogValues = new WeakMap();
+  mix(P('HTMLDialogElement'), {
+    get open() { return $.attr(this, 'open') !== null; },
+    set open(v) { $.setAttr(this, 'open', v ? '' : null); },
+    get returnValue() { $.attr(this, 'id'); return dialogValues.get(this) ?? ''; },
+    set returnValue(v) { $.attr(this, 'id'); dialogValues.set(this, String(v)); },
+    show() { $.setAttr(this, 'open', ''); },
+    showModal() {
+      if ($.attr(this, 'open') !== null) fail('InvalidStateError', 'The dialog is open');
+      if (!this.isConnected) fail('InvalidStateError', 'The dialog is not in a document');
+      $.setAttr(this, 'open', '');
+    },
+    close(value) {
+      if ($.attr(this, 'open') === null) return;
+      $.setAttr(this, 'open', null);
+      if (value !== undefined) dialogValues.set(this, String(value));
+      setTimer(false, () => dispatch.call(this, new Event('close')), 0, []);
+    },
+  });
+  handlerAccessor(P('HTMLDialogElement'), 'close');
+  handlerAccessor(P('HTMLDialogElement'), 'cancel');
+
   // Form controls.
   hooks.patternMismatch = (form) => [...form.elements].find((el) => el.localName === 'input' && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
@@ -1425,10 +1537,15 @@
     getEntriesByName: () => [],
     getEntriesByType: () => [],
   });
-  expose('navigator', {
+  // The properties are on the object, not on the interface. A page finds the interface with `instanceof`.
+  class Navigator {
+    constructor() { throw new TypeError('Illegal constructor'); }
+  }
+  expose('Navigator', Navigator);
+  expose('navigator', Object.assign(Object.create(Navigator.prototype), {
     userAgent: 'Mozilla/5.0 (Gloria)', appName: 'Netscape', appVersion: '5.0 (Gloria)', product: 'Gecko', platform: '', vendor: '',
     language: 'en-US', languages: Object.freeze(['en-US', 'en']), onLine: true, cookieEnabled: false, hardwareConcurrency: 1, maxTouchPoints: 0,
-  });
+  }));
   const scrollArgs = (x, y, base) => {
     if (x !== null && typeof x === 'object') { y = x.top; x = x.left; }
     const v = $.viewport();

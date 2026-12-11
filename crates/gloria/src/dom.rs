@@ -71,6 +71,8 @@ impl ElementState {
     pub const FOCUS_VISIBLE: ElementState = ElementState(32);
     /// The element is the target of the fragment of the URL (`:target`).
     pub const TARGET: ElementState = ElementState(64);
+    /// The element is a custom element that has its definition (`:defined`).
+    pub const CUSTOM_DEFINED: ElementState = ElementState(128);
     pub fn contains(self, other: ElementState) -> bool {
         self.0 & other.0 == other.0
     }
@@ -120,6 +122,9 @@ pub struct ElementData {
     selection: (usize, usize),
     /// The message of `setCustomValidity`. An empty message means: no custom error.
     custom_validity: String,
+    /// The rules of a `style` element after a script changed them (`CSSStyleSheet.insertRule`): the text content
+    /// that the rules started from, and the text of the rules now.
+    sheet_rules: Option<(String, String)>,
     /// The scroll offset of a scroll container.
     scroll: Point,
     /// The line of the start tag in the text of the document. It starts at 1. It is 0 for an element that the
@@ -982,6 +987,25 @@ pub trait DomTree {
         }
     }
 
+    /// The CSS text of a `style` element: its text content, or the rules that a script changed, if the text
+    /// content is the same as at the time of the change.
+    fn sheet_text(&self, n: NodeId) -> String {
+        let text = self.text_content(n);
+        match self.element(n).and_then(|e| e.sheet_rules.as_ref()) {
+            Some((source, rules)) if *source == text => rules.clone(),
+            _ => text,
+        }
+    }
+
+    /// Sets the rules of a `style` element that a script changed. `source` is the text content of the element.
+    fn set_sheet_rules(&mut self, n: NodeId, source: &str, rules: &str) {
+        if let Some(e) = self.element_mut(n) {
+            e.sheet_rules = Some((source.to_string(), rules.to_string()));
+            // The rules of the document are different now: all styles are unknown.
+            touch(self.vm_mut(), n);
+        }
+    }
+
     /// True if the user or a script changed the value of the text control.
     fn has_changed_value(&self, n: NodeId) -> bool {
         self.element(n).is_some_and(|e| e.value.is_some())
@@ -1102,6 +1126,7 @@ pub trait DomTree {
             selected: None,
             selection: (0, 0),
             custom_validity: String::new(),
+            sheet_rules: None,
             scroll: Point::default(),
             source_line: 0,
         };

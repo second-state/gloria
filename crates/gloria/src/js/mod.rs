@@ -45,6 +45,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("ProcessingInstruction", "CharacterData"),
     ("Element", "Node"),
     ("HTMLElement", "Element"),
+    ("SVGElement", "Element"),
     ("HTMLUnknownElement", "HTMLElement"),
     ("HTMLAnchorElement", "HTMLElement"),
     ("HTMLAreaElement", "HTMLElement"),
@@ -53,6 +54,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("HTMLBRElement", "HTMLElement"),
     ("HTMLButtonElement", "HTMLElement"),
     ("HTMLCanvasElement", "HTMLElement"),
+    ("HTMLDialogElement", "HTMLElement"),
     ("HTMLDivElement", "HTMLElement"),
     ("HTMLFieldSetElement", "HTMLElement"),
     ("HTMLFormElement", "HTMLElement"),
@@ -103,6 +105,7 @@ const ELEMENTS: &[(&str, &str)] = &[
     ("br", "HTMLBRElement"),
     ("button", "HTMLButtonElement"),
     ("canvas", "HTMLCanvasElement"),
+    ("dialog", "HTMLDialogElement"),
     ("div", "HTMLDivElement"),
     ("fieldset", "HTMLFieldSetElement"),
     ("form", "HTMLFormElement"),
@@ -148,7 +151,7 @@ const ELEMENTS: &[(&str, &str)] = &[
 const PLAIN: &[&str] = &[
     "abbr", "address", "article", "aside", "b", "bdi", "bdo", "cite", "code", "dd", "dfn", "dl", "dt", "em", "figcaption", "figure",
     "footer", "header", "hgroup", "i", "kbd", "main", "mark", "nav", "noscript", "rp", "rt", "ruby", "s", "samp", "section", "small",
-    "strong", "sub", "summary", "sup", "u", "var", "wbr", "center", "font", "big", "tt", "strike", "nobr", "details", "dialog",
+    "strong", "sub", "summary", "sup", "u", "var", "wbr", "center", "font", "big", "tt", "strike", "nobr", "details",
     "blockquote", "q", "caption", "col", "colgroup", "legend", "datalist", "output", "progress", "meter", "audio", "video", "source",
     "picture", "embed", "object", "map", "time", "data", "del", "ins", "menu", "search", "slot",
 ];
@@ -175,6 +178,9 @@ impl Js {
     }
 
     pub(crate) fn element_proto(&self, name: &QualName) -> ObjId {
+        if name.ns == html5ever::ns!(svg) {
+            return self.proto("SVGElement");
+        }
         if name.ns != html5ever::ns!(html) {
             return self.proto("Element");
         }

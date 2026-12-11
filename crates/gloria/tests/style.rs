@@ -212,6 +212,38 @@ fn selectors_and_pseudo_classes() {
     );
 }
 
+/// The cascade finds the rules of an element through an index of ids, classes, and element names. The index
+/// must give each rule that can match.
+#[test]
+fn the_rule_index_finds_each_rule() {
+    let sheet = "<style>
+        #Top.Wide { opacity: 0.5; } .Wide { text-indent: 3px; } .wide.other { z-index: 4; position: relative; }
+        DIV > P { font-size: 11px; } linearGradient { opacity: 0.25; } *:not(span) > .k.k { text-indent: 7px; }
+        .k::after { content: 'y'; } [title] { color: lime; } section :is(.m, #n) { color: blue; }
+        </style>
+        <div id=Top class='Wide Wide other'><p id=p class='k k'>p</p></div><svg><linearGradient id=g></linearGradient></svg>
+        <b id=t title=x>t</b><section><i id=m class=m>m</i><i id=n>n</i></section>";
+    let dom = styled(&format!("<!doctype html>{sheet}"), 800.0);
+    assert_eq!(style(&dom, "Top").opacity, 0.5);
+    assert_eq!(style(&dom, "Top").text_indent, LP::px(3.0));
+    // Without quirks mode, a class matches only with the same case.
+    assert_eq!(style(&dom, "Top").z_index, None);
+    assert_eq!(style(&dom, "p").font_size, 11.0);
+    assert_eq!(style(&dom, "p").text_indent, LP::px(7.0));
+    assert_eq!(style(&dom, "g").opacity, 0.25);
+    assert_eq!(style(&dom, "t").color, Color::rgb(0, 255, 0));
+    assert_eq!(style(&dom, "m").color, Color::rgb(0, 0, 255));
+    assert_eq!(style(&dom, "n").color, Color::rgb(0, 0, 255));
+    assert!(dom.pseudo_style(by_id(&dom, "p"), gloria::dom::Pseudo::After).is_some());
+    assert!(dom.pseudo_style(by_id(&dom, "p"), gloria::dom::Pseudo::Before).is_none());
+
+    // In quirks mode, ids and classes match without case.
+    let quirks = styled(sheet, 800.0);
+    assert_eq!(quirks.quirks_mode(), gloria::dom::QuirksMode::Quirks);
+    assert_eq!(style(&quirks, "Top").z_index, Some(4));
+    assert_eq!(style(&quirks, "Top").opacity, 0.5);
+}
+
 #[test]
 fn presentational_attributes() {
     let dom = styled(

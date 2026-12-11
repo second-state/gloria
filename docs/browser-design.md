@@ -1478,7 +1478,11 @@ Not implemented:
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
 - The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
-- Import maps are not implemented. The page does not check the MIME type of the file of a module.
+- An import map (`<script type="importmap">` with its text in the document) gives the URL of a module specifier.
+  Only `imports` is implemented: `scopes`, `integrity`, and a map with `src` give a warning with the text
+  `not implemented` in the console log. A specifier that is not a URL and that no map has is resolved as a
+  relative URL; the standard makes it an error. `import.meta.resolve` is not implemented.
+  The page does not check the MIME type of the file of a module.
   A module script that fails to load gets no `error` event at its element: the error goes to `window.onerror`.
   A module script runs in a task, so the GC does not collect while the body of the module runs.
 - An image loads when its `src` attribute changes (`img.src`, `setAttribute`, `new Image()`), also when the
@@ -1496,7 +1500,8 @@ Not implemented:
   (`node::record` calls the prelude). The parser does not run a script, so the page upgrades the elements of
   the parser before each script and at the end of the parse (`Page::upgrade_custom_elements`).
   Not implemented: a customized built-in element (`extends` gives a `NotSupportedError`), `adoptedCallback`
-  (the page does not call it), form-associated custom elements, `ElementInternals`, and the pseudo-class `:defined`.
+  (the page does not call it), form-associated custom elements, and `ElementInternals`. The pseudo-class
+  `:defined` reads the state `ElementState::CUSTOM_DEFINED`, which the prelude sets when an element gets its definition.
 - Not implemented, and not defined: Shadow DOM (`attachShadow`),
   `element.animate`. `window.open` with the name of a frame navigates the frame and returns its
   window. With another name it gives the URL to the host (`PageEvent::OpenUrlRequest`) and returns `null`.
@@ -1511,11 +1516,11 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry` | `ShadowRoot`, `attachShadow`, `element.animate` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape` | `document.styleSheets`, `CSSStyleSheet`, `FontFace`, `document.fonts` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `ShadowRoot`, `attachShadow`, `element.animate` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) | The sheet of a `link` element (`link.sheet`), `document.adoptedStyleSheets`, the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument` (a frame of the origin of the page; section 9), `name`, `status`, `performance.now`, `mark`, `measure`, `timing`, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `PerformanceObserver`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument` (a frame of the origin of the page; section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `CanvasRenderingContext2D`, `OffscreenCanvas`, `requestFullscreen` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` (false: no command is supported) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
@@ -1526,6 +1531,10 @@ Notes on the table:
   uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
 - `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
 - `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
+- `new CSSStyleSheet()` makes a sheet that no document uses. A script can use it to test the text of a rule.
+  `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.
+- `dialog.showModal()` shows the dialog as `show()` does. The top layer, the backdrop, and the inert state of the
+  rest of the document are not implemented.
 - `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same
   interface gives the seed of `Math.random`, the boundary of a multipart body, and the names of `blob:` URLs.
 - `crypto.subtle` has only `digest`. The hash functions are in `js/digest.rs`. The promise resolves in a

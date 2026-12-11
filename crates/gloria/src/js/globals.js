@@ -645,6 +645,226 @@
   // There is no Selection: `getSelection` is not defined, so that a page can find that.
   delete win.getSelection;
 
+  // ---- The style sheet of a `style` element ----
+  //
+  // A script can read and change the rules of a `style` element (`insertRule`, `deleteRule`, `cssRules`): the
+  // libraries that write CSS from scripts use this. The sheet of a `link` element has no object, and a document
+  // has no `adoptedStyleSheets`. A rule has its text; it has no `style` object.
+
+  // The rules at the top level of a sheet.
+  const splitRules = (text) => {
+    const rules = [];
+    let depth = 0, from = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === '/' && text[i + 1] === '*') {
+        const end = text.indexOf('*/', i + 2);
+        i = end < 0 ? text.length : end + 1;
+      } else if (c === '"' || c === "'") {
+        for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
+      } else if (c === '\\') {
+        i++;
+      } else if (c === '{') {
+        depth++;
+      } else if ((c === '}' && depth > 0 && --depth === 0) || (c === ';' && depth === 0)) {
+        const rule = text.slice(from, i + 1).replace(/^(\s|\/\*[^]*?\*\/)+/, '').trim();
+        if (rule !== '' && rule !== ';') rules.push(rule);
+        from = i + 1;
+      }
+    }
+    return rules;
+  };
+  const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, supports: 12 };
+  class CSSRule {
+    #text; #sheet;
+    constructor(key, text, sheet) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#text = text;
+      this.#sheet = sheet;
+    }
+    get cssText() { return this.#text; }
+    get parentStyleSheet() { return this.#sheet; }
+    get parentRule() { this.#text; return null; }
+    get type() { const at = /^@([-\w]+)/.exec(this.#text); return at === null ? 1 : ruleTypes[at[1].toLowerCase()] ?? 0; }
+    get selectorText() { return this.#text.startsWith('@') ? undefined : this.#text.slice(0, this.#text.indexOf('{')).trim(); }
+  }
+  const sheets = new WeakMap();
+  class CSSStyleSheet {
+    #owner; #source; #rules;
+    // `new CSSStyleSheet()` makes a sheet without an element. No document uses its rules: a script can only
+    // use it to learn if the text of a rule is valid.
+    constructor(key, owner) {
+      this.#owner = key === secret ? owner : null;
+      this.#source = this.#owner === null ? '' : owner.textContent;
+      this.#rules = splitRules(this.#source).map((text) => new CSSRule(secret, text, this));
+    }
+    static of(el) {
+      let sheet = sheets.get(el);
+      // A new text content makes a new sheet.
+      if (sheet === undefined || sheet.#source !== el.textContent) sheets.set(el, sheet = new CSSStyleSheet(secret, el));
+      return sheet;
+    }
+    get ownerNode() { return this.#owner; }
+    get parentStyleSheet() { this.#owner; return null; }
+    get href() { this.#owner; return null; }
+    get type() { this.#owner; return 'text/css'; }
+    get title() { return this.#owner === null ? null : this.#owner.getAttribute('title'); }
+    get disabled() { this.#owner; return false; }
+    // The list is the list of the sheet: a script must not change it.
+    get cssRules() { return this.#rules; }
+    get rules() { return this.#rules; }
+    #changed() { if (this.#owner !== null) $.setSheetRules(this.#owner, this.#source, this.#rules.map((r) => r.cssText).join('\n')); }
+    insertRule(rule, index = 0) {
+      const i = Math.trunc(Number(index)) || 0;
+      if (i < 0 || i > this.#rules.length) fail('IndexSizeError', 'The index is not in the range of the rules');
+      const parts = splitRules(String(rule));
+      if (parts.length !== 1 || !/[;}]$/.test(parts[0]) || /^[{};]/.test(parts[0])) fail('SyntaxError', 'The text is not one rule');
+      this.#rules.splice(i, 0, new CSSRule(secret, parts[0], this));
+      this.#changed();
+      return i;
+    }
+    deleteRule(index) {
+      const i = Math.trunc(Number(index)) || 0;
+      if (i < 0 || i >= this.#rules.length) fail('IndexSizeError', 'The index is not in the range of the rules');
+      this.#rules.splice(i, 1);
+      this.#changed();
+    }
+    addRule(selector, style, index) { this.insertRule(`${selector} { ${style} }`, index === undefined ? this.#rules.length : index); return -1; }
+    removeRule(index) { this.deleteRule(index === undefined ? 0 : index); }
+  }
+  const sheetOf = CSSStyleSheet.of;
+  delete CSSStyleSheet.of;
+  for (const C of [CSSStyleSheet, CSSRule]) { tag(C, C.name); expose(C.name, C); }
+  Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return this.isConnected ? sheetOf(this) : null; }, enumerable: true, configurable: true });
+  // The sheets of the `style` elements. The sheets of the `link` elements are not in the list.
+  Object.defineProperty(win.Document.prototype, 'styleSheets', {
+    get() { return [...this.querySelectorAll('style')].filter((el) => el.namespaceURI === 'http://www.w3.org/1999/xhtml').map(sheetOf); },
+    enumerable: true, configurable: true,
+  });
+
+  // ---- User Timing and PerformanceObserver ----
+  //
+  // The page records only the marks and the measures of scripts. A `PerformanceObserver` of another entry type
+  // (`resource`, `paint`, `longtask`, and the others) gets no entries.
+
+  class PerformanceEntry {
+    #v;
+    constructor(key, v) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#v = v;
+    }
+    get name() { return this.#v.name; }
+    get entryType() { return this.#v.entryType; }
+    get startTime() { return this.#v.startTime; }
+    get duration() { return this.#v.duration; }
+    get detail() { return this.#v.detail; }
+    toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration, detail: this.detail }; }
+  }
+  class PerformanceMark extends PerformanceEntry {
+    constructor(name, options) {
+      if (arguments.length === 0) throw new TypeError('A mark needs a name');
+      const startTime = options?.startTime === undefined ? win.performance.now() : Number(options.startTime);
+      if (!(startTime >= 0)) throw new TypeError('The start time of a mark is not a time');
+      super(secret, { name: String(name), entryType: 'mark', startTime, duration: 0, detail: options?.detail === undefined ? null : win.structuredClone(options.detail) });
+    }
+  }
+  class PerformanceMeasure extends PerformanceEntry {}
+  for (const C of [PerformanceEntry, PerformanceMark, PerformanceMeasure]) { tag(C, C.name); expose(C.name, C); }
+
+  const timeline = [];
+  const performanceObservers = new Set();
+  const supported = Object.freeze(['mark', 'measure']);
+  class PerformanceObserverEntryList {
+    #list;
+    constructor(key, list) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#list = list;
+    }
+    getEntries() { return [...this.#list]; }
+    getEntriesByType(type) { return this.#list.filter((e) => e.entryType === String(type)); }
+    getEntriesByName(name, type) { return this.#list.filter((e) => e.name === String(name) && (type === undefined || e.entryType === String(type))); }
+  }
+  class PerformanceObserver {
+    #callback; #types = new Set(); #records = []; #due = false;
+    static get supportedEntryTypes() { return supported; }
+    constructor(callback) {
+      if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
+      this.#callback = callback;
+    }
+    observe(options) {
+      if (options === null || typeof options !== 'object') throw new TypeError('The options are not an object');
+      const { entryTypes, type } = options;
+      if ((entryTypes === undefined) === (type === undefined)) throw new TypeError('The options need `entryTypes` or `type`, and not the two');
+      for (const t of entryTypes === undefined ? [type] : [...entryTypes]) {
+        if (supported.includes(String(t))) this.#types.add(String(t));
+      }
+      if (this.#types.size !== 0) performanceObservers.add(this);
+      if (type !== undefined && options.buffered) for (const e of timeline) if (e.entryType === String(type)) PerformanceObserver.#add(this, e);
+    }
+    disconnect() { performanceObservers.delete(this); this.#types.clear(); this.#records = []; }
+    takeRecords() { const r = this.#records; this.#records = []; return r; }
+    static #add(o, entry) {
+      o.#records.push(entry);
+      if (o.#due) return;
+      o.#due = true;
+      setTimer(false, () => {
+        o.#due = false;
+        const records = o.takeRecords();
+        if (records.length !== 0) o.#callback.call(o, new PerformanceObserverEntryList(secret, records), o);
+      }, 0, []);
+    }
+    static queue(entry) {
+      timeline.push(entry);
+      for (const o of [...performanceObservers]) if (o.#types.has(entry.entryType)) PerformanceObserver.#add(o, entry);
+      return entry;
+    }
+  }
+  const queueEntry = PerformanceObserver.queue;
+  delete PerformanceObserver.queue;
+  for (const C of [PerformanceObserver, PerformanceObserverEntryList]) { tag(C, C.name); expose(C.name, C); }
+
+  // The time of a mark, or of an attribute of `performance.timing`, for `measure`.
+  const markTime = (v) => {
+    if (typeof v === 'number') return v;
+    const name = String(v);
+    const mark = timeline.findLast((e) => e.entryType === 'mark' && e.name === name);
+    if (mark !== undefined) return mark.startTime;
+    if (name in win.performance.timing && name !== 'toJSON') return Math.max(0, win.performance.timing[name] - start);
+    fail('SyntaxError', `The mark '${name}' does not exist`);
+  };
+  const clear = (type, name) => {
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      if (timeline[i].entryType === type && (name === undefined || timeline[i].name === String(name))) timeline.splice(i, 1);
+    }
+  };
+  Object.assign(win.performance, {
+    mark(name, options) { return queueEntry(arguments.length === 0 ? new PerformanceMark() : new PerformanceMark(name, options)); },
+    measure(name, startOrOptions, endMark) {
+      if (arguments.length === 0) throw new TypeError('A measure needs a name');
+      // An object without `start`, `end`, `duration`, and `detail` is the same as no options.
+      const o = startOrOptions !== null && typeof startOrOptions === 'object' && ['start', 'end', 'duration', 'detail'].some((k) => startOrOptions[k] !== undefined) ? startOrOptions : null;
+      if (o !== null && (endMark !== undefined || (o.start === undefined && o.end === undefined) || (o.start !== undefined && o.end !== undefined && o.duration !== undefined))) {
+        throw new TypeError('The options of the measure are not valid');
+      }
+      let end;
+      if (endMark !== undefined) end = markTime(endMark);
+      else if (o !== null && o.end !== undefined) end = markTime(o.end);
+      else if (o !== null && o.duration !== undefined) end = markTime(o.start) + Number(o.duration);
+      else end = win.performance.now();
+      let startTime = 0;
+      if (o !== null && o.start !== undefined) startTime = markTime(o.start);
+      else if (o !== null && o.duration !== undefined) startTime = end - Number(o.duration);
+      else if (startOrOptions !== undefined && startOrOptions !== null && typeof startOrOptions !== 'object') startTime = markTime(startOrOptions);
+      const detail = o === null || o.detail === undefined ? null : win.structuredClone(o.detail);
+      return queueEntry(new PerformanceMeasure(secret, { name: String(name), entryType: 'measure', startTime, duration: end - startTime, detail }));
+    },
+    clearMarks(name) { clear('mark', name); },
+    clearMeasures(name) { clear('measure', name); },
+    getEntries: () => [...timeline].sort((a, b) => a.startTime - b.startTime),
+    getEntriesByType: (type) => win.performance.getEntries().filter((e) => e.entryType === String(type)),
+    getEntriesByName: (name, type) => win.performance.getEntries().filter((e) => e.name === String(name) && (type === undefined || e.entryType === String(type))),
+  });
+
   // `performance.timing`: the times of the load of the document, in milliseconds of the wall clock. The times
   // before the document (the request and the response) are the start time: the page does not record them.
   const start = Math.round(win.performance.timeOrigin);

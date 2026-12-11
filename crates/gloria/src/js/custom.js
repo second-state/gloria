@@ -60,6 +60,7 @@
       construction.pop();
     }
     state.set(el, def);
+    $.customDefined(el);
     if (def.attributeChanged !== undefined) {
       for (const attr of [...el.attributes]) {
         if (def.observed.has(attr.name)) react(el, def.attributeChanged, [attr.name, null, attr.value, null]);
@@ -80,6 +81,7 @@
       const el = createElement.call(doc, def.name);
       Object.setPrototypeOf(el, proto);
       state.set(el, def);
+      $.customDefined(el);
       return el;
     }
     if (top.el === null) throw new TypeError('The custom element is constructed already');
