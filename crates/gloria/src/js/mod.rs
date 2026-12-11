@@ -283,6 +283,12 @@ pub(crate) fn hook(vm: &mut Vm, name: &str, args: &[Value]) -> R {
     vm.call(f, Value::UNDEFINED, args)
 }
 
+/// Fills `import.meta` of a module of the page: the prelude adds `url` and `resolve`.
+fn import_meta(vm: &mut Vm, meta: ObjId, module: &str) -> JsResult<()> {
+    let url = vm.str(module);
+    hook(vm, "importMeta", &[Value::obj(meta), url]).map(|_| ())
+}
+
 /// Throws a `DOMException` with this name.
 pub(crate) fn dom_err<T>(vm: &mut Vm, name: &str, message: &str) -> JsResult<T> {
     let (n, m) = (vm.str(name), vm.str(message));
@@ -419,7 +425,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     canvas::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
-    vm.set_import_meta_url(true);
+    vm.set_import_meta_hook(import_meta);
     state::install_internal(vm, internal);
     // The native functions that the prelude calls at its start need the state of the bindings.
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));

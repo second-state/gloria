@@ -57,6 +57,10 @@ impl Handles {
     }
 }
 
+/// The function of a host that fills `import.meta`: the VM, the new object, and the name of the module
+/// (`Vm::set_import_meta_hook`).
+pub type ImportMetaHook = fn(&mut Vm, ObjId, &str) -> JsResult<()>;
+
 impl Vm {
     // ---- Handles ----
 
@@ -156,10 +160,12 @@ impl Vm {
 
     // ---- Modules ----
 
-    /// Makes `import.meta` of each module have the property `url` with the name of the module. A host whose
-    /// module names are URLs (a browser) turns this on.
-    pub fn set_import_meta_url(&mut self, on: bool) {
-        self.import_meta_url = on;
+    /// Sets the function that fills `import.meta` (`HostGetImportMetaProperties` of ECMAScript). The engine calls
+    /// it one time for each module, at the first use of `import.meta` in that module. `meta` is the new object
+    /// without properties, and `module` is the name that the module loader gave. The current realm is the realm
+    /// of the code that reads `import.meta`. Without a hook, the object stays empty.
+    pub fn set_import_meta_hook(&mut self, hook: ImportMetaHook) {
+        self.import_meta_hook = Some(hook);
     }
 
     // ---- Promises ----

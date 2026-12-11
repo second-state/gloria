@@ -158,7 +158,7 @@ fn an_import_map_gives_the_url_of_a_specifier() {
     h.net.respond("GET", &url("/new/x.js"), js("export const x = 'new x';"));
     page(
         &mut h,
-        r#"<script type="importmap">{ "imports": { "app": "/lib/app-1.js", "kit/": "/kit-2/", "/old/x.js": "/new/x.js", "bad": 5 }, "scopes": {} }</script>
+        r#"<script type="importmap">{ "imports": { "app": "/lib/app-1.js", "kit/": "/kit-2/", "/old/x.js": "/new/x.js", "bad": 5 }, "integrity": {} }</script>
            <script type=module>
              import { name } from 'app';
              import { x } from '/old/x.js';
@@ -166,7 +166,7 @@ fn an_import_map_gives_the_url_of_a_specifier() {
            </script>"#,
     );
     h.settle();
-    assert_eq!(log(&mut h), ["not implemented: `scopes` of an import map", "app part new x"]);
+    assert_eq!(log(&mut h), ["not implemented: `integrity` of an import map", "app part new x"]);
 }
 
 #[test]
@@ -177,4 +177,205 @@ fn an_import_map_that_is_not_json_is_an_error_in_the_log() {
     let lines = log(&mut h);
     assert!(lines[0].starts_with("ERROR uncaught SyntaxError"), "{lines:?}");
     assert_eq!(lines[1], "next");
+}
+
+/// A module script that logs the result of an expression, or the error that it throws.
+const TRY: &str = "const t = (f) => { try { return f(); } catch (e) { return e.constructor.name + ': ' + e.message; } };";
+
+#[test]
+fn import_meta_resolve_gives_the_url_of_a_relative_and_of_an_absolute_specifier() {
+    let mut h = empty();
+    h.net.respond("GET", &url("/js/app/main.js"), js("const r = (s) => import.meta.resolve(s).replace(location.origin, ''); console.log(import.meta.url.replace(location.origin, ''), r('./a.js'), r('../b.js?x=1#f'), r('/c.js'), import.meta.resolve('http://cdn.test/d.js'), import.meta.resolve('data:text/javascript,1'));"));
+    page(&mut h, "<script type=module src='/js/app/main.js'></script>");
+    h.settle();
+    assert_eq!(log(&mut h), ["/js/app/main.js /js/app/a.js /js/b.js?x=1#f /c.js http://cdn.test/d.js data:text/javascript,1"]);
+    // `resolve` loads nothing.
+    let paths: Vec<String> = h.net.take_requests().iter().map(|r| r.url.trim_start_matches(ORIGIN).to_string()).collect();
+    assert_eq!(paths, ["/page", "/js/app/main.js"]);
+}
+
+#[test]
+fn import_meta_of_an_inline_module_has_the_base_url_of_the_document() {
+    let mut h = empty();
+    page(&mut h, "<script type=module>console.log(import.meta.url, import.meta.resolve('./x.js'));</script>");
+    h.settle();
+    assert_eq!(log(&mut h), [format!("{ORIGIN}/page {ORIGIN}/x.js")]);
+    let mut h = empty();
+    h.net.respond("GET", &url("/deep/dir/y.js"), js("export const y = import.meta.url;"));
+    page(&mut h, "<base href='/deep/dir/'><script type=module>import { y } from './y.js'; console.log(import.meta.url, import.meta.resolve('./x.js'), y);</script>");
+    h.settle();
+    assert_eq!(log(&mut h), [format!("{ORIGIN}/deep/dir/ {ORIGIN}/deep/dir/x.js {ORIGIN}/deep/dir/y.js")]);
+}
+
+#[test]
+fn a_bare_specifier_without_an_import_map_does_not_resolve() {
+    let mut h = empty();
+    h.net.respond("GET", &url("/app"), js("export const v = 'a file with the name of the bare specifier';"));
+    page(
+        &mut h,
+        &format!(
+            "<script type=module>{TRY}
+               console.log(t(() => import.meta.resolve('app')));
+               console.log(t(() => import.meta.resolve('')));
+               console.log(t(() => import.meta.resolve('http://[bad')));
+               import('app').then((m) => console.log(m.v), (e) => console.log('import:', e.constructor.name));
+             </script>
+             <script type=module>import 'app'; console.log('this module does not run');</script>"
+        ),
+    );
+    h.settle();
+    let lines = log(&mut h);
+    assert!(lines[0].starts_with("TypeError: Cannot resolve the module specifier 'app'"), "{lines:?}");
+    assert!(lines[1].starts_with("TypeError: Cannot resolve the module specifier ''"), "{lines:?}");
+    assert!(lines[2].starts_with("TypeError: Cannot resolve the module specifier 'http://[bad'"), "{lines:?}");
+    assert!(lines.contains(&"import: TypeError".to_string()), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("ERROR") && l.contains("Cannot load the module 'app'")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("does not run") || l.contains("a file")), "{lines:?}");
+    // The page asks for no file with the name of the bare specifier.
+    assert_eq!(h.net.take_requests().len(), 1);
+}
+
+#[test]
+fn import_meta_resolve_uses_the_import_map() {
+    let mut h = empty();
+    page(
+        &mut h,
+        &format!(
+            r#"<script type="importmap">{{ "imports": {{ "app": "/lib/app-1.js", "kit/": "/kit-2/", "/old/x.js": "/new/x.js", "https://cdn.test/": "/vendor/", "none": null, "gone/": null, "dir/": "/not-a-dir" }} }}</script>
+               <script type=module>{TRY}
+                 const r = (s) => t(() => import.meta.resolve(s).replace(location.origin, ''));
+                 console.log(r('app'), r('kit/a/b.js'), r('./old/x.js'), r('https://cdn.test/lib.js'), r('kit'));
+                 console.log(r('none'));
+                 console.log(r('gone/x.js'));
+                 console.log(r('dir/x.js'));
+                 console.log(r('kit/../../up.js'));
+               </script>"#
+        ),
+    );
+    h.settle();
+    let lines = log(&mut h);
+    assert!(lines[0].starts_with("/lib/app-1.js /kit-2/a/b.js /new/x.js /vendor/lib.js TypeError: Cannot resolve the module specifier 'kit'"), "{lines:?}");
+    for line in &lines[1..] {
+        assert!(line.starts_with("TypeError: Cannot resolve the module specifier"), "{lines:?}");
+    }
+    assert_eq!(lines.len(), 5);
+}
+
+#[test]
+fn the_scopes_of_an_import_map_apply_to_the_modules_in_them() {
+    let mut h = empty();
+    h.net.respond("GET", &url("/a/main.js"), js("import { v } from 'dep'; import { w } from '/a/deep/inner.js'; console.log('a', v, w, import.meta.resolve('dep').replace(location.origin, ''), import.meta.resolve('only-top').replace(location.origin, ''));"));
+    h.net.respond("GET", &url("/a/deep/inner.js"), js("import { v } from 'dep'; export const w = v + ' ' + import.meta.resolve('dep').replace(location.origin, '');"));
+    h.net.respond("GET", &url("/b.js"), js("import { v } from 'dep'; console.log('b', v, import.meta.resolve('dep').replace(location.origin, ''));"));
+    h.net.respond("GET", &url("/exact.js"), js("import { v } from 'dep'; console.log('exact', v);"));
+    h.net.respond("GET", &url("/dep-top.js"), js("export const v = 'top';"));
+    h.net.respond("GET", &url("/dep-a.js"), js("export const v = 'scope a';"));
+    h.net.respond("GET", &url("/dep-deep.js"), js("export const v = 'scope deep';"));
+    h.net.respond("GET", &url("/dep-exact.js"), js("export const v = 'scope exact';"));
+    page(
+        &mut h,
+        r#"<script type="importmap">{
+             "imports": { "dep": "/dep-top.js", "only-top": "/only-top.js" },
+             "scopes": { "/a/": { "dep": "/dep-a.js" }, "/a/deep/": { "dep": "/dep-deep.js" }, "/exact.js": { "dep": "/dep-exact.js" } }
+           }</script>
+           <script type=module src='/a/main.js'></script>
+           <script type=module src='/b.js'></script>
+           <script type=module src='/exact.js'></script>"#,
+    );
+    h.settle();
+    assert_eq!(log(&mut h), ["a scope a scope deep /dep-deep.js /dep-a.js /only-top.js", "b top /dep-top.js", "exact scope exact"]);
+}
+
+#[test]
+fn import_meta_resolve_converts_its_argument_to_a_string() {
+    let mut h = empty();
+    page(
+        &mut h,
+        &format!(
+            r#"<script type="importmap">{{ "imports": {{ "undefined": "/u.js", "5": "/five.js", "null": "/n.js" }} }}</script>
+               <script type=module>{TRY}
+                 const {{ resolve }} = import.meta;
+                 const r = (...a) => t(() => resolve(...a).replace(location.origin, ''));
+                 console.log(r(), r(5), r(null), r({{ toString: () => './o.js' }}), r(Symbol()), t(() => new resolve('./x.js')));
+                 const d = Object.getOwnPropertyDescriptor(import.meta, 'resolve');
+                 console.log(typeof resolve, resolve.length, resolve.name, 'prototype' in resolve, d.writable, d.enumerable, d.configurable);
+                 console.log(Object.getPrototypeOf(import.meta), Object.keys(import.meta).join(), import.meta === import.meta, import.meta.resolve === resolve);
+               </script>"#
+        ),
+    );
+    h.settle();
+    let lines = log(&mut h);
+    assert!(lines[0].starts_with("/u.js /five.js /n.js /o.js TypeError: "), "{lines:?}");
+    assert!(lines[0].matches("TypeError: ").count() == 2, "{lines:?}");
+    assert_eq!(lines[1..], ["function 1 resolve false true true true", "null url,resolve true true"]);
+}
+
+#[test]
+fn import_loads_the_url_that_import_meta_resolve_gives() {
+    let mut h = empty();
+    for path in ["/lib/app-1.js", "/kit-2/part.js", "/rel.js", "/scoped/dep.js"] {
+        h.net.respond("GET", &url(path), js("export const here = import.meta.url;"));
+    }
+    h.net.respond("GET", &url("/scoped/main.js"), js("export const pairs = Promise.all(['dep', 'app'].map(async (s) => [import.meta.resolve(s), (await import(s)).here]));"));
+    page(
+        &mut h,
+        r#"<script type="importmap">{ "imports": { "app": "/lib/app-1.js", "kit/": "/kit-2/", "dep": "/nowhere.js" }, "scopes": { "/scoped/": { "dep": "/scoped/dep.js" } } }</script>
+           <script type=module>
+             const pairs = await Promise.all(['app', 'kit/part.js', './rel.js'].map(async (s) => [import.meta.resolve(s), (await import(s)).here]));
+             pairs.push(...await (await import('/scoped/main.js')).pairs);
+             console.log(pairs.length, pairs.every(([a, b]) => a === b), pairs.map(([a]) => a.replace(location.origin, '')).join());
+           </script>"#,
+    );
+    h.settle();
+    assert_eq!(log(&mut h), ["5 true /lib/app-1.js,/kit-2/part.js,/rel.js,/scoped/dep.js,/lib/app-1.js"]);
+}
+
+#[test]
+fn a_second_import_map_does_not_change_a_specifier_of_the_first() {
+    let mut h = empty();
+    page(
+        &mut h,
+        r#"<script type="importmap">{ "imports": { "app": "/one.js" }, "scopes": { "/": { "dep": "/dep-one.js" } } }</script>
+           <script type="importmap">{ "imports": { "app": "/two.js", "more": "/more.js" }, "scopes": { "/": { "dep": "/dep-two.js", "other": "/other.js" } } }</script>
+           <script type="importmap">{ "imports": [] }</script>
+           <script type=module>console.log(['app', 'more', 'dep', 'other'].map((s) => import.meta.resolve(s).replace(location.origin, '')).join());</script>"#,
+    );
+    h.settle();
+    let lines = log(&mut h);
+    assert!(lines[0].starts_with("ERROR uncaught TypeError"), "{lines:?}");
+    assert_eq!(lines[1], "/one.js,/more.js,/dep-one.js,/other.js");
+}
+
+#[test]
+fn import_meta_of_a_frame_resolves_against_the_module_of_the_frame() {
+    let mut h = empty();
+    h.net.respond(
+        "GET",
+        &url("/sub/frame"),
+        ScriptedResponse::html(
+            r#"<!doctype html><script type="importmap">{ "imports": { "app": "./frame-app.js" } }</script>
+               <script type=module src="mod/f.js"></script>
+               <script type=module>console.log('frame inline', import.meta.url, import.meta.resolve('./i.js'));</script>"#,
+        ),
+    );
+    let text = "const r = (s) => { try { return import.meta.resolve(s).replace(location.origin, ''); } catch (e) { return e.constructor === TypeError ? 'TypeError' : 'an error of another realm'; } }; console.log(who, import.meta.url.replace(location.origin, ''), r('./x.js'), r('app'), r('page-only'));";
+    h.net.respond("GET", &url("/sub/mod/f.js"), js(&format!("const who = 'frame';{text}")));
+    h.net.respond("GET", &url("/top/p.js"), js(&format!("const who = 'page';{text}")));
+    page(
+        &mut h,
+        r#"<script type="importmap">{ "imports": { "app": "/page-app.js", "page-only": "/page-only.js" } }</script>
+           <iframe src="/sub/frame"></iframe>
+           <script type=module src="/top/p.js"></script>"#,
+    );
+    h.settle();
+    let mut lines = log(&mut h);
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            format!("frame /sub/mod/f.js /sub/mod/x.js /sub/frame-app.js TypeError"),
+            format!("frame inline {ORIGIN}/sub/frame {ORIGIN}/sub/i.js"),
+            format!("page /top/p.js /top/x.js /page-app.js /page-only.js"),
+        ]
+    );
 }

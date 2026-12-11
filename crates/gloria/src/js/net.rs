@@ -639,6 +639,20 @@ fn same_site_urls(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::bool(same))
 }
 
+/// `moduleResolve(specifier, referrer)`: the URL that the module loader of the document gives for a specifier
+/// (`import.meta.resolve`). A specifier that does not resolve is a TypeError.
+fn module_resolve(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let (specifier, referrer) = (string(vm, arg(args, 0))?, string(vm, arg(args, 1))?);
+    let result = match core(vm) {
+        Some(c) => c.module_files.borrow_mut().resolve(c.doc_id, &referrer, &specifier),
+        None => Err("the document is not active".to_string()),
+    };
+    match result {
+        Ok(url) => Ok(vm.str(&url)),
+        Err(reason) => vm.type_err(&format!("Cannot resolve the module specifier '{specifier}': {reason}")),
+    }
+}
+
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("netStart", 6, net_start),
@@ -663,6 +677,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("cookie", 0, cookie),
         ("setCookie", 1, set_cookie),
         ("sameSite", 2, same_site_urls),
+        ("moduleResolve", 2, module_resolve),
     ];
     for (name, length, func) in list {
         vm.method(internal, name, *length, *func);

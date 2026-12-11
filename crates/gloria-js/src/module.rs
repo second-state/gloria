@@ -1256,22 +1256,21 @@ pub fn enter_active_referrer(vm: &mut Vm) -> Atom {
     std::mem::replace(&mut vm.heap.referrer, active)
 }
 
-/// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties,
-/// or the property `url` if the host asked for it (`Vm::set_import_meta_url`).
+/// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties:
+/// the host adds them in its hook (`Vm::set_import_meta_hook`), which runs one time for each module.
 pub fn import_meta(vm: &mut Vm, module: Atom) -> JsResult<Value> {
     let name: Rc<str> = vm.heap.atom_to_rust(module).into();
-    let Some(&m) = vm.modules.by_name.get(&(name, ModuleType::JavaScript)) else {
+    let Some(&m) = vm.modules.by_name.get(&(name.clone(), ModuleType::JavaScript)) else {
         return vm.unsupported("import.meta outside a module record");
     };
     if let Some(o) = rec(vm, m).meta {
         return Ok(Value::obj(o));
     }
     let o = vm.heap.alloc_object(Value::NULL, ObjectKind::Ordinary);
-    if vm.import_meta_url {
-        let text = vm.heap.atom_to_rust(module);
-        let url = vm.str(&text);
-        vm.data(o, "url", url, WEC);
-    }
+    // The record keeps the object alive while the hook runs.
     rec(vm, m).meta = Some(o);
+    if let Some(hook) = vm.import_meta_hook {
+        hook(vm, o, &name)?;
+    }
     Ok(Value::obj(o))
 }
