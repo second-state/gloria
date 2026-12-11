@@ -255,7 +255,8 @@ fn content_reads(dom: &Dom, node: NodeId, name: &str) -> bool {
 pub(crate) fn changes_resources(change: &Change) -> bool {
     match change {
         Change::Insert { .. } | Change::Remove { .. } | Change::Text(_) => true,
-        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes"),
+        // `disabled` on a `link` element takes its sheet away.
+        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled"),
         Change::State { .. } | Change::Value(_) | Change::Restyle(_) => false,
     }
 }

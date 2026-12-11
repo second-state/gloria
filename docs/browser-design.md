@@ -231,8 +231,6 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
   `@-webkit-keyframes`. Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
-- The cascade keeps an index of the rules by the id, the class, or the element name that the subject of the
-  selector needs (`cascade::RuleIndex`). It tests an element only against the rules that the element can match.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
 - A declaration that contains `var()` is kept as text. It is substituted and parsed at cascade time.

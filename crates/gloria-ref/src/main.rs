@@ -240,6 +240,7 @@ impl Record {
                 PageEvent::LoadFailed { url, error } => self.line(&["load-failed", &url, &error]),
                 PageEvent::NavigationStarted { url } => self.line(&["navigation", &url]),
                 PageEvent::OpenUrlRequest { url } => self.line(&["open-url", &url]),
+                PageEvent::FrameBlocked { url, reason } => self.line(&["frame-blocked", &url, &reason]),
                 _ => {}
             }
         }

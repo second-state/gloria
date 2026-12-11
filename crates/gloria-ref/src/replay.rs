@@ -155,7 +155,9 @@ impl Network for ReplayNetwork {
     fn start(&mut self, id: RequestId, request: Request) {
         let url = without_fragment(&request.url);
         let loose = || self.loose.get(&without_long_numbers(url)).and_then(|other| self.entries.get(other.as_ref()?));
-        let entry = if request.method.eq_ignore_ascii_case("GET") { self.entries.get(url).or_else(loose) } else { None };
+        // The saver sends only GET requests. A request with another method (a POST of a script) gets the saved
+        // answer of its URL if the manifest has one: the replay does not look at the body.
+        let entry = self.entries.get(url).or_else(loose);
         let Some(entry) = entry else {
             self.log.0.borrow_mut().push((request.method.clone(), url.to_string()));
             self.started.push_back((id, NetworkEvent::Error(format!("{url} is not in the saved page"))));
@@ -239,12 +241,19 @@ mod tests {
         assert_eq!(without_long_numbers("a1234567890b123c"), "a0b123c");
 
         network.start(RequestId(3), Request::get("https://example.test/b", ResourceKind::Script));
-        let mut post = Request::get("https://example.test/a", ResourceKind::Other);
+        let mut post = Request::get("https://example.test/c", ResourceKind::Other);
         post.method = "POST".to_string();
         network.start(RequestId(4), post);
         assert!(matches!(events(&mut network)[..], [NetworkEvent::Error(_), NetworkEvent::Error(_)]));
         let missing = log.take_missing();
-        assert_eq!(missing, [("GET".to_string(), "https://example.test/b".to_string()), ("POST".to_string(), "https://example.test/a".to_string())]);
+        assert_eq!(missing, [("GET".to_string(), "https://example.test/b".to_string()), ("POST".to_string(), "https://example.test/c".to_string())]);
+
+        // A POST gets the saved answer of its URL.
+        let mut post = Request::get("https://example.test/a", ResourceKind::Other);
+        post.method = "POST".to_string();
+        network.start(RequestId(6), post);
+        assert_eq!(events(&mut network).len(), 3);
+        assert!(log.take_missing().is_empty());
 
         std::fs::write(dir.join("manifest.tsv"), "page\thttps://example.test/a\nurl\thttps://example.test/a\t../x\t200\t\thttps://example.test/a\n").unwrap();
         assert!(ReplayNetwork::open(&dir).is_err());

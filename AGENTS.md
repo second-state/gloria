@@ -162,7 +162,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
   `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page
   under its URL without the network (`ReplayNetwork`). `scripts/acceptance.py run` loads each page of
-  `scripts/acceptance-pages.tsv` at two widths and writes the results. The replay does not answer a POST request.
+  `scripts/acceptance-pages.tsv` at two widths and writes the results. The saver sends only GET requests; the replay
+  answers a POST request only if the manifest has its URL.
 - `docs/embedding.md` is the embedding guide. It quotes `crates/gloria-ref/examples/minimal_host.rs`, and the test
   `crates/gloria-ref/tests/embedding_doc.rs` compares the two. Change them together.
 

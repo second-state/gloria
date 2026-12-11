@@ -3,7 +3,8 @@
 
 mod common;
 
-use common::{harness, Harness};
+use common::{empty, harness, Harness};
+use gloria::host::ScriptedResponse;
 
 fn eval(h: &mut Harness, code: &str) -> String {
     h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
@@ -118,4 +119,49 @@ fn a_dialog_opens_and_closes() {
     h.clock.advance(1.0);
     h.settle();
     assert_eq!(eval(&mut h, "return closed"), "1");
+}
+
+/// A page has one sheet for each theme, and a script disables the sheets of the themes that it does not show.
+#[test]
+fn a_script_disables_the_sheet_of_a_link() {
+    let mut h = empty();
+    let page = "https://example.test/";
+    h.net.respond("GET", page, ScriptedResponse::html("<!doctype html><link id=a rel=stylesheet href='a.css'><link id=b rel=stylesheet href='b.css'><body><p id=p>x</p></body>"));
+    h.net.respond("GET", "https://example.test/a.css", ScriptedResponse::new(200, "text/css", b"#p { color: rgb(1, 2, 3) }"));
+    h.net.respond("GET", "https://example.test/b.css", ScriptedResponse::new(200, "text/css", b"#p { color: rgb(4, 5, 6) }"));
+    h.page.navigate(page);
+    h.settle();
+    let color = "return getComputedStyle(document.getElementById('p')).color";
+    assert_eq!(eval(&mut h, color), r#""rgb(4, 5, 6)""#);
+    assert_eq!(eval(&mut h, &format!("const b = document.getElementById('b'); b.disabled = true; return [b.disabled, b.hasAttribute('disabled'), (() => {{ {color} }})()]")), r#"[true,true,"rgb(1, 2, 3)"]"#);
+    // The page loads the sheet again.
+    eval(&mut h, "document.getElementById('b').disabled = false");
+    h.settle();
+    assert_eq!(eval(&mut h, color), r#""rgb(4, 5, 6)""#);
+}
+
+/// The page makes new styles only for the elements that a change can reach. The changes of this file must give
+/// the same styles, layout, and display list as an update from nothing.
+#[test]
+fn the_incremental_update_is_correct_after_the_new_changes() {
+    let mut h = harness(
+        "<!doctype html><style id=s>x-late:not(:defined) { display: none } x-late:defined { display: block; height: 10px } dialog { color: rgb(1, 2, 3) }</style>
+         <body><p id=p class=a>x</p><x-late></x-late><dialog id=d>d</dialog><table id=t><tr><td>a</td></tr></table></body>",
+    );
+    h.settle();
+    let steps = [
+        "document.getElementById('s').sheet.insertRule('.a { padding-left: 7px; background: red }', 0)",
+        "document.getElementById('s').sheet.insertRule('#p { display: inline-block }', 1)",
+        "document.getElementById('s').sheet.deleteRule(0)",
+        "customElements.define('x-late', class extends HTMLElement {})",
+        "document.getElementById('d').show()",
+        "document.getElementById('t').insertRow(0).insertCell(0).textContent = 'new'",
+        "document.getElementById('d').close()",
+        "document.getElementById('t').deleteRow(1)",
+    ];
+    for step in steps {
+        eval(&mut h, step);
+        h.settle();
+        h.page.check_incremental().unwrap_or_else(|e| panic!("{step}: {e}"));
+    }
 }

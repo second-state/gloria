@@ -955,6 +955,8 @@ impl Core {
                 } else {
                     let rel = dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
                     let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet") && !rel.split_ascii_whitespace().any(|t| t == "alternate");
+                    // A script disables a sheet with the `disabled` attribute (`link.disabled = true`).
+                    let is_sheet = is_sheet && dom.attr(n, "disabled").is_none();
                     let Some(href) = dom.attr(n, "href").filter(|h| is_sheet && !h.is_empty()) else { continue };
                     let target = resolve(&self.base_url, href);
                     (format!("l{media}\0{target}"), Some(target))
