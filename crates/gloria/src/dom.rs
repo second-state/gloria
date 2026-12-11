@@ -215,7 +215,7 @@ pub(crate) enum Change {
 }
 
 impl Change {
-    fn nodes(&self) -> [Option<NodeId>; 2] {
+    pub(crate) fn nodes(&self) -> [Option<NodeId>; 2] {
         match *self {
             Change::Attr { node, .. } | Change::State { node, .. } | Change::Text(node) | Change::Value(node) | Change::Restyle(node) => [Some(node), None],
             Change::Insert { parent, child } => [Some(parent), Some(child)],

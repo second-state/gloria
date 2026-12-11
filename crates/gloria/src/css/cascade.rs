@@ -863,10 +863,37 @@ fn substitute_depth(
 }
 
 /// The declarations that come from the presentational attributes of HTML.
+/// The presentation attributes of an SVG element as declarations (SVG 2, section 6.6), and the `width` and the
+/// `height` of an `svg` element.
+fn svg_hints(el: &crate::dom::ElementData) -> Vec<Declaration> {
+    use crate::svg::style::{parse_len, Len, PRESENTATION};
+    let mut out = Vec::new();
+    for a in el.attrs.iter().filter(|a| a.name.ns.is_empty()) {
+        let (name, value) = (&*a.name.local, a.value.as_str());
+        if matches!(name, "width" | "height") && &*el.name.local == "svg" {
+            // A number without a unit is a number of pixels.
+            let value = match parse_len(value) {
+                Some(Len::Px(v)) if v >= 0.0 => format!("{v}px"),
+                Some(Len::Percent(v)) if v >= 0.0 => format!("{v}%"),
+                Some(Len::Em(v)) if v >= 0.0 => format!("{v}em"),
+                _ => continue,
+            };
+            out.extend(parse_declaration(name, &value, false).unwrap_or_default());
+        } else if PRESENTATION.contains(&name) && !matches!(name, "clip-path" | "mask") {
+            // The SVG renderer reads `clip-path` and `mask` from the attributes.
+            out.extend(parse_declaration(name, value, false).unwrap_or_default());
+        }
+    }
+    out
+}
+
 fn presentational_hints(dom: &Dom, node: NodeId) -> Vec<Declaration> {
     let Some(el) = dom.element(node) else {
         return Vec::new();
     };
+    if el.name.ns == html5ever::ns!(svg) {
+        return svg_hints(el);
+    }
     // A cell without attributes gets the `cellpadding` of its table.
     if el.name.ns != html5ever::ns!(html) {
         return Vec::new();

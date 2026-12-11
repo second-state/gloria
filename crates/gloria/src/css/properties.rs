@@ -145,6 +145,8 @@ pub enum Syn {
     Ratio,
     /// A list with commas of items of a transition or animation property.
     Items(ItemSyn),
+    /// A presentation property of SVG with this name. The value is the text of the declaration.
+    Svg(&'static str),
 }
 
 macro_rules! kw {
@@ -241,6 +243,10 @@ properties! {
     BackgroundOrigin, "background-origin", background_origin, false, Syn::Layers(LayerSyn::Box);
     BackgroundClip, "background-clip", background_clip, false, Syn::Layers(LayerSyn::Box);
     BackgroundAttachment, "background-attachment", background_attachment, false, Syn::Layers(LayerSyn::Attachment);
+    MaskImage, "mask-image", mask_image, false, Syn::Layers(LayerSyn::Image);
+    MaskPosition, "mask-position", mask_position, false, Syn::Layers(LayerSyn::Position);
+    MaskSize, "mask-size", mask_size, false, Syn::Layers(LayerSyn::Size);
+    MaskRepeat, "mask-repeat", mask_repeat, false, Syn::Layers(LayerSyn::Repeat);
     TextDecorationLine, "text-decoration-line", text_decoration_line, false, Syn::DecorLine;
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
@@ -327,6 +333,20 @@ properties! {
     WordBreak, "word-break", word_break, true, kw!(WordBreak);
     OverflowWrap, "overflow-wrap", overflow_wrap, true, kw!(OverflowWrap);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
+    Fill, "fill", fill, true, Syn::Svg("fill");
+    Stroke, "stroke", stroke, true, Syn::Svg("stroke");
+    FillOpacity, "fill-opacity", fill_opacity, true, Syn::Svg("fill-opacity");
+    StrokeOpacity, "stroke-opacity", stroke_opacity, true, Syn::Svg("stroke-opacity");
+    StrokeWidth, "stroke-width", stroke_width, true, Syn::Svg("stroke-width");
+    StrokeLinecap, "stroke-linecap", stroke_linecap, true, Syn::Svg("stroke-linecap");
+    StrokeLinejoin, "stroke-linejoin", stroke_linejoin, true, Syn::Svg("stroke-linejoin");
+    StrokeMiterlimit, "stroke-miterlimit", stroke_miterlimit, true, Syn::Svg("stroke-miterlimit");
+    StrokeDasharray, "stroke-dasharray", stroke_dasharray, true, Syn::Svg("stroke-dasharray");
+    StrokeDashoffset, "stroke-dashoffset", stroke_dashoffset, true, Syn::Svg("stroke-dashoffset");
+    FillRule, "fill-rule", fill_rule, true, Syn::Svg("fill-rule");
+    ClipRule, "clip-rule", clip_rule, true, Syn::Svg("clip-rule");
+    StopColor, "stop-color", stop_color, false, Syn::Svg("stop-color");
+    StopOpacity, "stop-opacity", stop_opacity, false, Syn::Svg("stop-opacity");
 }
 
 use Prop as P;
@@ -432,6 +452,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundAttachment,
             ]
         }
+        "mask" => vec![P::MaskImage, P::MaskPosition, P::MaskSize, P::MaskRepeat],
         "font" => vec![
             P::FontStyle,
             P::FontWeight,
@@ -532,6 +553,16 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         |input: &mut Parser, words: &[&str]| ident_in(input, |s| words.contains(&s)).map(Sv::Kw);
     match syn {
         Syn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
+        Syn::Svg(name) => {
+            let start = input.position();
+            while input.next().is_ok() {}
+            let text = input.slice_from(start).trim();
+            if crate::svg::style::is_valid(name, text) {
+                Ok(Sv::Str(text.to_string()))
+            } else {
+                Err(())
+            }
+        }
         Syn::Len => parse_len(input, false, quirk).map(Sv::Len),
         Syn::Lp => parse_len(input, true, quirk).map(Sv::Len),
         Syn::LpNN => parse_len_nonneg(input, true)
@@ -1934,6 +1965,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "background" => parse_background(input, out),
+        "mask" => parse_mask(input, out),
         "font" => {
             let (mut style, mut weight) = (None, None);
             for _ in 0..4 {
@@ -2247,6 +2279,63 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
     Ok(())
 }
 
+/// Parses the `mask` shorthand: one or more layers. The engine keeps the image, the position, the size, and the
+/// repeat mode of a layer. It reads the boxes, the composite operator, and the mode, and it does not keep them.
+fn parse_mask(input: &mut Parser, out: &mut Out) -> PR<()> {
+    let layer_props = [
+        (P::MaskImage, LayerSyn::Image, Sv::Image(BgImage::None)),
+        (P::MaskPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+        (P::MaskSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
+        (P::MaskRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
+    ];
+    const POSITION: usize = 1;
+    const SIZE: usize = 2;
+    let mut lists: Vec<Vec<Sv>> = vec![Vec::new(); layer_props.len()];
+    loop {
+        let mut values: Vec<Option<Sv>> = vec![None; layer_props.len()];
+        let mut any = false;
+        'layer: loop {
+            for (k, (_, syn, _)) in layer_props.iter().enumerate() {
+                if k == SIZE || values[k].is_some() {
+                    continue;
+                }
+                if let Ok(v) = input.try_parse(|i| parse_layer(*syn, i)) {
+                    values[k] = Some(v);
+                    if k == POSITION && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                        values[SIZE] = Some(parse_layer(LayerSyn::Size, input)?);
+                    }
+                    any = true;
+                    continue 'layer;
+                }
+            }
+            let other = |s: &str| {
+                matches!(
+                    s,
+                    "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" | "no-clip" | "add" | "subtract" | "intersect" | "exclude" | "alpha" | "luminance" | "match-source"
+                )
+            };
+            if ident_in(input, other).is_ok() {
+                any = true;
+                continue;
+            }
+            break;
+        }
+        if !any {
+            return Err(());
+        }
+        for (k, v) in values.into_iter().enumerate() {
+            lists[k].push(v.unwrap_or_else(|| layer_props[k].2.clone()));
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
+    for ((prop, _, _), list) in layer_props.iter().zip(lists) {
+        out.push((*prop, Sv::List(list)));
+    }
+    Ok(())
+}
+
 /// Parses the value of one property (a longhand or a shorthand) and adds the longhands to `out`.
 /// `name` is in lower case. `input` holds only the value, without `!important`.
 /// Returns an error for an unknown property and for a value that is not valid.
@@ -2311,6 +2400,10 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
     decls.iter().all(|d| match &d.decl {
         // Only an image from a URL is a list marker.
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
+        // The paint shows one mask layer, and only an image from a URL.
+        Decl::Longhand(P::MaskImage, PValue::Value(Sv::List(layers))) => {
+            layers.len() == 1 && layers.iter().all(|l| matches!(l, Sv::Image(BgImage::None)) || matches!(l, Sv::Image(BgImage::Url(u)) if !u.starts_with('#')))
+        }
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
             (P::Display, "ruby" | "-webkit-box")

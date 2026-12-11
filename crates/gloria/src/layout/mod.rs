@@ -309,6 +309,16 @@ impl<'a> LayoutCx<'a> {
         match r {
             Replaced::Image { info: Some(info), density } => (info.width as f32 / density, info.height as f32 / density),
             Replaced::Image { info: None, .. } => (24.0, 24.0),
+            // A side that the element does not give comes from the ratio or from the default object size.
+            Replaced::Svg { width, height, ratio } => match (*width, *height, *ratio) {
+                (Some(w), Some(h), _) => (w, h),
+                (Some(w), None, Some(r)) => (w, w / r),
+                (Some(w), None, None) => (w, 150.0),
+                (None, Some(h), Some(r)) => (h * r, h),
+                (None, Some(h), None) => (300.0, h),
+                (None, None, Some(r)) => (300.0, 300.0 / r),
+                (None, None, None) => (300.0, 150.0),
+            },
             Replaced::BrokenIcon => tree::BROKEN_ICON,
             Replaced::Check { .. } => (13.0, 13.0),
             Replaced::Empty(w, h) => (*w, *h),
@@ -322,6 +332,16 @@ impl<'a> LayoutCx<'a> {
         // The box of an image that is not loaded has a default size, but no ratio.
         let missing = matches!(r, Replaced::Image { info: None, .. });
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
+        let ratio = match r {
+            Replaced::Svg { ratio, .. } => *ratio,
+            _ => ratio,
+        };
+        // An SVG image with a ratio and without a size: the width `auto` is the width that is available.
+        let fills = match r {
+            Replaced::Svg { width: None, height: None, ratio: Some(_) } => true,
+            Replaced::Image { info: Some(info), .. } => info.ratio_only,
+            _ => false,
+        };
         // `aspect-ratio` replaces the ratio of the content, unless it has `auto` and the content has a ratio.
         let ratio = match style.aspect_ratio {
             AspectRatio { auto: true, .. } if ratio.is_some() => ratio,
@@ -356,6 +376,10 @@ impl<'a> LayoutCx<'a> {
             }
             (Some(w), None, None) => (w, ih),
             (None, Some(h), None) => (iw, h),
+            (None, None, Some(r)) if fills && cb.width > 0.0 => {
+                let w = (cb.width - dims.bp_h() - dims.margin.horizontal()).max(0.0);
+                (w, w / r)
+            }
             (None, None, _) => (iw, ih),
         };
         // Both sizes are `auto`: the limits keep the ratio where they can.
@@ -582,6 +606,7 @@ impl<'a> LayoutCx<'a> {
                 if let Some(bf) = frag.as_box_mut() {
                     bf.content = match r {
                         Replaced::Image { info: Some(info), density } => BoxContent::Image(info.id, *density),
+                        Replaced::Svg { .. } => BoxContent::Svg,
                         Replaced::BrokenIcon => BoxContent::BrokenIcon,
                         Replaced::Check { radio, checked } => BoxContent::Check { radio: *radio, checked: *checked },
                         _ => BoxContent::None,

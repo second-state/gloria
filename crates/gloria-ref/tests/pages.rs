@@ -338,3 +338,69 @@ fn frames_page() {
     assert_eq!(pixel(&pixmap, 100, 350), (0x2e, 0x7d, 0x32));
     assert_eq!(pixel(&pixmap, 300, 350), (0xf4, 0xf1, 0xea));
 }
+
+#[test]
+fn svg_page() {
+    use gloria::dom::DomTree;
+    for ratio in [1.0f32, 2.0] {
+        let (page, pixmap) = render_at("svg.html", ratio);
+        assert!(!page.is_loading());
+        let dom = page.dom();
+        let rect = |id: &str| {
+            let node = dom.descendants(dom.document()).into_iter().find(|n| dom.attr(*n, "id") == Some(id)).expect("the element");
+            dom.layout_rect(node).unwrap_or_else(|| panic!("{id} has no box"))
+        };
+        let at = |id: &str, dx: f32, dy: f32| {
+            let r = rect(id);
+            pixel(&pixmap, ((r.x + dx) * ratio) as u32, ((r.y + dy) * ratio) as u32)
+        };
+        // Each of these drawings has the same shape from CSS in the cell at its right, 56 pixels away.
+        // The two rasterizers can differ at an edge, thus a small part of the pixels can be different.
+        for id in ["rect", "circle", "round", "stroke", "grad", "opacity", "viewbox", "arc", "current", "rule", "use", "transform"] {
+            let r = rect(id);
+            assert_eq!((r.width, r.height), (48.0, 48.0), "{id}");
+            let side = (48.0 * ratio) as u32;
+            let (x0, y0, shift) = ((r.x * ratio) as u32, (r.y * ratio) as u32, (56.0 * ratio) as u32);
+            let mut different = 0;
+            for y in 0..side {
+                for x in 0..side {
+                    let (a, b) = (pixel(&pixmap, x0 + x, y0 + y), pixel(&pixmap, x0 + shift + x, y0 + y));
+                    let far = |a: u8, b: u8| a.abs_diff(b) > 48;
+                    different += (far(a.0, b.0) || far(a.1, b.1) || far(a.2, b.2)) as u32;
+                }
+            }
+            assert!(different * 100 <= side * side, "{id} at {ratio}: {different} pixels are different");
+            // The cell is not empty.
+            assert!((0..side * side).any(|i| pixel(&pixmap, x0 + i % side, y0 + i / side) != (255, 255, 255)), "{id}");
+        }
+        let (white, blue, red) = ((255, 255, 255), (0x1e, 0x64, 0xc8), (0xc8, 0x28, 0x28));
+        // The drawings without a shape from CSS: a pixel inside the shape and a pixel outside of it.
+        assert_eq!((at("clip", 24.0, 24.0), at("clip", 4.0, 4.0)), (blue, white));
+        assert_eq!((at("evenodd", 8.0, 8.0), at("evenodd", 24.0, 24.0)), (blue, white));
+        assert_eq!((at("dash", 8.0, 24.0), at("dash", 16.0, 24.0), at("dash", 24.0, 24.0)), (blue, white, blue));
+        assert!(at("radial", 24.0, 24.0).0 > 240);
+        assert_eq!(at("radial", 1.0, 1.0), white);
+        let edge = at("radial", 24.0, 2.0);
+        assert!(edge.2 > 180 && edge.0 < 80, "{edge:?}");
+        assert_eq!((at("join", 24.0, 10.0), at("join", 24.0, 36.0)), (blue, white));
+        assert_eq!((at("mask", 4.0, 4.0), at("mask", 24.0, 24.0)), (blue, white));
+        // The files: the disc is blue and its bar is white. The file of the data URL has a red square.
+        for id in ["file", "bg"] {
+            let middle = rect(id).width / 2.0;
+            assert_eq!((at(id, middle, middle), at(id, middle, middle - 8.0)), (white, blue), "{id}");
+        }
+        assert_eq!((rect("fluid").width, rect("fluid").height), (32.0, 32.0));
+        assert_eq!((at("fluid", 16.0, 16.0), at("fluid", 16.0, 6.0)), (white, blue));
+        assert_eq!((at("data", 24.0, 24.0), at("data", 4.0, 4.0)), (red, white));
+        // `mask-image`: the disc of the file in the green background color of the box. The bar is not transparent.
+        let green = (0x1e, 0x96, 0x32);
+        assert_eq!((at("icon", 24.0, 24.0), at("icon", 24.0, 12.0), at("icon", 4.0, 4.0)), (green, green, white));
+        // The parts that the engine does not draw show nothing.
+        let r = rect("nothing");
+        for y in 0..(48.0 * ratio) as u32 {
+            for x in 0..(48.0 * ratio) as u32 {
+                assert_eq!(pixel(&pixmap, (r.x * ratio) as u32 + x, (r.y * ratio) as u32 + y), white);
+            }
+        }
+    }
+}

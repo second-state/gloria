@@ -1,6 +1,7 @@
 //! Image decoding: PNG, JPEG, and BMP with the zune crates, and the first frame of a GIF with the decoder of this file.
 //!
 //! The bytes of the image give its format (`sniff`). The URL and the `Content-Type` header do not.
+//! An SVG image is not in this file: `crate::svg` draws it at the size that the page shows.
 
 use crate::paint::Image;
 use zune_core::bytestream::ZCursor;
@@ -46,7 +47,7 @@ pub fn sniff(data: &[u8]) -> Option<Format> {
 /// True if the engine decodes images of this MIME type. A `source` element with another `type` is skipped.
 pub fn decodes_type(mime: &str) -> bool {
     let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    matches!(essence.as_str(), "image/png" | "image/x-png" | "image/apng" | "image/jpeg" | "image/pjpeg" | "image/gif" | "image/bmp" | "image/x-ms-bmp")
+    matches!(essence.as_str(), "image/png" | "image/x-png" | "image/apng" | "image/jpeg" | "image/pjpeg" | "image/gif" | "image/bmp" | "image/x-ms-bmp" | "image/svg+xml")
 }
 
 /// Decodes an image to RGBA pixels. Returns `None` for a format that the engine does not decode and for data that
@@ -513,7 +514,9 @@ mod tests {
         assert!(decode(b"RIFF\x10\0\0\0WEBPVP8 ........").is_none());
         assert!(decode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
         assert!(decodes_type("image/png") && decodes_type("IMAGE/JPEG; q=1") && decodes_type("image/gif") && decodes_type("image/bmp"));
-        assert!(!decodes_type("image/webp") && !decodes_type("image/avif") && !decodes_type("image/svg+xml") && !decodes_type(""));
+        // An SVG image is not a raster format: `crate::svg` draws it.
+        assert!(decodes_type("image/svg+xml"));
+        assert!(!decodes_type("image/webp") && !decodes_type("image/avif") && !decodes_type(""));
     }
 
     #[test]

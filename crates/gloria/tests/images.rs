@@ -122,12 +122,11 @@ fn picture_takes_the_first_source_that_matches() {
     let html = "<picture>
           <source srcset='/a.avif' type='image/avif'>
           <source srcset='/a.webp 1x, /a-2x.webp 2x' type='image/webp'>
-          <source srcset='/a.svg' type='image/svg+xml'>
           <source srcset='/wide.gif' media='(min-width: 800px)'>
           <source srcset='/narrow.gif, /narrow-2x.gif 2x' type='image/gif'>
           <img id=i src='/fallback.gif' alt=a>
         </picture>";
-    // The engine does not decode AVIF, WebP, and SVG: it skips those sources.
+    // The engine does not decode AVIF and WebP: it skips those sources.
     let mut h = load(html, 400.0, 1.0, &images);
     assert_eq!(asked(&h), ["/narrow.gif"]);
     assert_eq!(size(&h, "i"), (100.0, 100.0));

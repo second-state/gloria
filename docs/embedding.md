@@ -238,7 +238,10 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
 
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
 premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, and the first frame of a GIF; the Exif
-orientation of a JPEG is already applied to the pixels. For an `img` with `srcset`, Gloria selects the source with the
+orientation of a JPEG is already applied to the pixels. Gloria draws SVG itself: an SVG picture is an `Image` item
+whose image has the size of its `rect` in device pixels. When the size of the box changes, the item names another
+image, and Gloria frees the old one; the id of a freed image can name a new image later. A host that keeps its own
+form of an image by its id must thus not keep it for an id that the display list does not name. For an `img` with `srcset`, Gloria selects the source with the
 device pixel ratio of the `Viewport`, so the `source` of an `Image` item can have more pixels than its `rect` has
 CSS pixels. An `ImageId` is valid for one document: after
 `PageEvent::NavigationCommitted` the host drops its own forms of the images.

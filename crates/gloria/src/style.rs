@@ -203,6 +203,20 @@ impl FromSv for TransitionProperty {
     }
 }
 
+/// The value of a presentation property of SVG (`fill`, `stroke-width`, and the others): the text of the
+/// declaration, or `None` if no declaration gives a value. The SVG renderer parses the text (`crate::svg::style`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SvgValue(pub Option<Rc<str>>);
+
+impl FromSv for SvgValue {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<SvgValue> {
+        match sv {
+            Sv::Str(s) => Some(SvgValue(Some(Rc::from(s.as_str())))),
+            _ => None,
+        }
+    }
+}
+
 /// One item of `animation-name`: the name of an `@keyframes` rule, or `None` for `none`.
 impl FromSv for Option<Rc<str>> {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<Rc<str>>> {
@@ -936,6 +950,11 @@ pub struct ComputedStyle {
     pub background_origin: Layers<BgBox>,
     pub background_clip: Layers<BgBox>,
     pub background_attachment: Layers<BgAttachment>,
+    /// The mask layers. The paint uses only the first layer (`paint/build.rs`, `mask_background`).
+    pub mask_image: Layers<BgImage>,
+    pub mask_position: Layers<[LP; 2]>,
+    pub mask_size: Layers<BgSize>,
+    pub mask_repeat: Layers<BgRepeat>,
     pub text_decoration_line: DecorLines,
     pub text_decoration_color: CssColor,
     pub vertical_align: VerticalAlign,
@@ -1032,6 +1051,21 @@ pub struct ComputedStyle {
     pub word_break: WordBreak,
     pub overflow_wrap: OverflowWrap,
     pub pointer_events: PointerEvents,
+    // The presentation properties of SVG elements (`crate::svg::inline`).
+    pub fill: SvgValue,
+    pub stroke: SvgValue,
+    pub fill_opacity: SvgValue,
+    pub stroke_opacity: SvgValue,
+    pub stroke_width: SvgValue,
+    pub stroke_linecap: SvgValue,
+    pub stroke_linejoin: SvgValue,
+    pub stroke_miterlimit: SvgValue,
+    pub stroke_dasharray: SvgValue,
+    pub stroke_dashoffset: SvgValue,
+    pub fill_rule: SvgValue,
+    pub clip_rule: SvgValue,
+    pub stop_color: SvgValue,
+    pub stop_opacity: SvgValue,
 
     /// The custom properties (`--name`), inherited.
     pub custom: Rc<HashMap<String, String>>,
@@ -1105,6 +1139,10 @@ impl ComputedStyle {
             background_origin: Layers::one(BgBox::PaddingBox),
             background_clip: Layers::one(BgBox::BorderBox),
             background_attachment: Layers::one(BgAttachment::Scroll),
+            mask_image: Layers::one(BgImage::None),
+            mask_position: Layers::one([LP::ZERO; 2]),
+            mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
+            mask_repeat: Layers::one(BgRepeat::REPEAT),
             text_decoration_line: DecorLines(0),
             text_decoration_color: CssColor::Current,
             vertical_align: VerticalAlign::Baseline,
@@ -1191,6 +1229,20 @@ impl ComputedStyle {
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             pointer_events: PointerEvents::Auto,
+            fill: SvgValue::default(),
+            stroke: SvgValue::default(),
+            fill_opacity: SvgValue::default(),
+            stroke_opacity: SvgValue::default(),
+            stroke_width: SvgValue::default(),
+            stroke_linecap: SvgValue::default(),
+            stroke_linejoin: SvgValue::default(),
+            stroke_miterlimit: SvgValue::default(),
+            stroke_dasharray: SvgValue::default(),
+            stroke_dashoffset: SvgValue::default(),
+            fill_rule: SvgValue::default(),
+            clip_rule: SvgValue::default(),
+            stop_color: SvgValue::default(),
+            stop_opacity: SvgValue::default(),
             custom: Rc::new(HashMap::new()),
             decor_lines: DecorLines(0),
             decor_color: Color::BLACK,
@@ -1227,6 +1279,18 @@ impl ComputedStyle {
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             pointer_events: parent.pointer_events,
+            fill: parent.fill.clone(),
+            stroke: parent.stroke.clone(),
+            fill_opacity: parent.fill_opacity.clone(),
+            stroke_opacity: parent.stroke_opacity.clone(),
+            stroke_width: parent.stroke_width.clone(),
+            stroke_linecap: parent.stroke_linecap.clone(),
+            stroke_linejoin: parent.stroke_linejoin.clone(),
+            stroke_miterlimit: parent.stroke_miterlimit.clone(),
+            stroke_dasharray: parent.stroke_dasharray.clone(),
+            stroke_dashoffset: parent.stroke_dashoffset.clone(),
+            fill_rule: parent.fill_rule.clone(),
+            clip_rule: parent.clip_rule.clone(),
             custom: parent.custom.clone(),
             decor_lines: parent.decor_lines,
             decor_color: parent.decor_color,
@@ -1247,13 +1311,15 @@ impl ComputedStyle {
             border_top_color border_right_color border_bottom_color border_left_color
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
             background_color background_image background_position background_size background_repeat background_origin
-            background_clip background_attachment
+            background_clip background_attachment mask_image mask_position mask_size mask_repeat
             text_decoration_line text_decoration_color decor_lines decor_color
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
             transform transform_origin translate rotate scale object_position image_rendering
             transition_property transition_duration transition_delay transition_timing_function
             animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
             animation_direction animation_fill_mode animation_play_state
+            fill stroke fill_opacity stroke_opacity stroke_width stroke_linecap
+            stroke_linejoin stroke_miterlimit stroke_dasharray stroke_dashoffset fill_rule clip_rule stop_color stop_opacity
         );
         s == *new
     }
@@ -1270,6 +1336,12 @@ impl ComputedStyle {
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
         for image in self.background_image.0.iter().chain([&self.list_style_image]) {
             if let BgImage::Url(u) = image {
+                f(u);
+            }
+        }
+        // A mask that names an element of the document is not an image.
+        if let BgImage::Url(u) = &self.mask_image.0[0] {
+            if !u.starts_with('#') {
                 f(u);
             }
         }

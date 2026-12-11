@@ -15,6 +15,9 @@ pub struct ImageInfo {
     pub id: ImageId,
     pub width: u32,
     pub height: u32,
+    /// True for an SVG image that gives only a ratio: `width` and `height` are then the default object size
+    /// with that ratio, and a box with the width `auto` has the width that is available.
+    pub ratio_only: bool,
 }
 
 /// The image of an `img` element, as the page knows it.
@@ -38,6 +41,9 @@ pub enum Replaced {
     /// An image. Without a decoded image, the box is empty. The natural size of the image is its size in pixels
     /// divided by `density`.
     Image { info: Option<ImageInfo>, density: f32 },
+    /// An `svg` element. The page draws its content (`crate::svg`). The numbers are the `width` and the `height`
+    /// attributes as absolute lengths, and the ratio of the width to the height.
+    Svg { width: Option<f32>, height: Option<f32>, ratio: Option<f32> },
     /// The icon of an image that did not load.
     BrokenIcon,
     Check {
@@ -651,6 +657,10 @@ impl Builder<'_> {
             if let Some(b) = self.special(node, &name, &style) {
                 return Start::Done(vec![b]);
             }
+        } else if crate::svg::inline::is_svg(dom, node, "svg") {
+            // The outermost `svg` element is a replaced element. Its descendants make no boxes.
+            let (width, height, ratio) = crate::svg::inline::intrinsic(dom, node, style.font_size);
+            return Start::Done(vec![LayoutBox::new(style.clone(), Some(node), BoxKind::Replaced(Replaced::Svg { width, height, ratio }))]);
         }
         if style.display == Display::Contents {
             return Start::Contents(style);

@@ -167,14 +167,14 @@ fn parse_query(input: &mut Parser) -> Result<MediaQuery, ()> {
     }
     if !input.is_exhausted() {
         // A query with a media type or with `not` has only `and` between its features.
-        q.features.push(parse_condition(input, !has_type && !q.negated)?);
+        q.features.push(parse_condition(input, !has_type && !q.negated, 0)?);
     }
     Ok(q)
 }
 
 /// A list of features in parentheses with `and` or with `or` between them.
-fn parse_condition(input: &mut Parser, or_allowed: bool) -> Result<Feature, ()> {
-    let mut list = vec![parse_in_parens(input)?];
+fn parse_condition(input: &mut Parser, or_allowed: bool, depth: usize) -> Result<Feature, ()> {
+    let mut list = vec![parse_in_parens(input, depth)?];
     let mut any = None;
     while !input.is_exhausted() {
         let or = match parse_ident(input)?.as_str() {
@@ -187,14 +187,19 @@ fn parse_condition(input: &mut Parser, or_allowed: bool) -> Result<Feature, ()> 
             return Err(());
         }
         any = Some(or);
-        list.push(parse_in_parens(input)?);
+        list.push(parse_in_parens(input, depth)?);
     }
     Ok(if any == Some(true) { Feature::Any(list) } else { Feature::All(list) })
 }
 
 /// One feature in parentheses, or a condition in parentheses: `(width < 600px)`, `(not (hover))`,
 /// `((width < 600px) or (width > 900px))`.
-fn parse_in_parens(input: &mut Parser) -> Result<Feature, ()> {
+///
+/// A condition that nests deeper than `MAX_NESTING`, or deeper than the free stack permits, is not valid.
+fn parse_in_parens(input: &mut Parser, depth: usize) -> Result<Feature, ()> {
+    if depth > super::MAX_NESTING || crate::guard::stack_low() {
+        return Err(());
+    }
     input.expect_parenthesis_block().map_err(|_| ())?;
     input
         .parse_nested_block(|i| {
@@ -205,9 +210,9 @@ fn parse_in_parens(input: &mut Parser) -> Result<Feature, ()> {
                 return Ok(f);
             }
             let r = if i.try_parse(|i| i.expect_ident_matching("not")).is_ok() {
-                parse_in_parens(i).map(|f| Feature::Not(Box::new(f)))
+                parse_in_parens(i, depth + 1).map(|f| Feature::Not(Box::new(f)))
             } else {
-                parse_condition(i, true)
+                parse_condition(i, true, depth + 1)
             };
             r.map_err(|_| i.new_custom_error::<(), ()>(()))
         })

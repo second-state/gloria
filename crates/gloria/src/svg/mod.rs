@@ -1,0 +1,264 @@
+//! SVG images: the engine draws an SVG document to RGBA pixels (docs/browser-design.md, section 6, "SVG").
+//!
+//! An SVG document is a tree of elements (`Tree`). It comes from an SVG file (`Document::parse`) or from an `svg`
+//! element of an HTML document (`crate::svg::inline`). `Document::render` draws the tree at a size in pixels.
+//! The rest of the engine uses the result as a decoded image.
+//!
+//! An SVG document is input that the engine does not trust. The limits are constants of this module and of
+//! `xml`. A document never loads a file, and a script in it never runs.
+
+pub mod inline;
+pub mod path;
+pub mod raster;
+mod render;
+pub mod stroke;
+pub mod style;
+pub mod xml;
+
+use crate::geom::Color;
+use std::collections::HashMap;
+use std::rc::Rc;
+pub use style::{Len, PaintSpec, Spec};
+
+/// The largest size of an SVG file in bytes.
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// The largest number of pixels of one drawing. A larger image is drawn with fewer pixels and shown larger.
+pub const MAX_PIXELS: usize = 8 * 1024 * 1024;
+/// The largest width and height of one drawing in pixels.
+pub const MAX_SIDE: u32 = 8192;
+
+/// A transform of the plane: `x' = a x + c y + e` and `y' = b x + d y + f`, as `matrix()` of CSS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tf {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+}
+
+impl Tf {
+    pub const IDENTITY: Tf = Tf { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+
+    pub fn translate(x: f32, y: f32) -> Tf {
+        Tf { e: x, f: y, ..Tf::IDENTITY }
+    }
+
+    pub fn scale(x: f32, y: f32) -> Tf {
+        Tf { a: x, d: y, ..Tf::IDENTITY }
+    }
+
+    /// The transform that applies `inner` first and then `self`.
+    pub fn then(&self, inner: &Tf) -> Tf {
+        Tf {
+            a: self.a * inner.a + self.c * inner.b,
+            b: self.b * inner.a + self.d * inner.b,
+            c: self.a * inner.c + self.c * inner.d,
+            d: self.b * inner.c + self.d * inner.d,
+            e: self.a * inner.e + self.c * inner.f + self.e,
+            f: self.b * inner.e + self.d * inner.f + self.f,
+        }
+    }
+
+    pub fn apply(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
+    }
+
+    pub fn invert(&self) -> Option<Tf> {
+        let det = self.a * self.d - self.b * self.c;
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let (a, b, c, d) = (self.d / det, -self.b / det, -self.c / det, self.a / det);
+        Some(Tf { a, b, c, d, e: -(a * self.e + c * self.f), f: -(b * self.e + d * self.f) })
+    }
+
+    /// The factor by which the transform changes a length, as the mean of the two axes.
+    pub fn mean_scale(&self) -> f32 {
+        (self.a * self.d - self.b * self.c).abs().sqrt()
+    }
+}
+
+/// One element of an SVG document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    /// The name with its prefix, if it has one. An element with a prefix is not an SVG element for the renderer.
+    pub name: Box<str>,
+    pub attrs: Vec<(Box<str>, Box<str>)>,
+    pub children: Vec<u32>,
+    /// The text of a `style` element.
+    pub text: String,
+    /// The presentation properties that the element specifies.
+    pub spec: Spec,
+}
+
+impl Node {
+    pub fn new(name: &str) -> Node {
+        Node { name: name.into(), attrs: Vec::new(), children: Vec::new(), text: String::new(), spec: Spec::default() }
+    }
+
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|a| &*a.0 == name).map(|a| &*a.1)
+    }
+
+    fn keeps_text(&self) -> bool {
+        &*self.name == "style"
+    }
+
+    /// The id that `href` or `xlink:href` names, if the reference is in the same document.
+    fn href(&self) -> Option<&str> {
+        self.attr("href").or_else(|| self.attr("xlink:href"))?.trim().strip_prefix('#')
+    }
+}
+
+/// The elements of a document. The first node is the root. A node has the indexes of its children, so the tree
+/// has no recursive structure.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Tree {
+    pub nodes: Vec<Node>,
+}
+
+/// The natural size of an SVG image in CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Natural {
+    pub width: f32,
+    pub height: f32,
+    /// True if the document gives only a ratio (a `viewBox` without `width` and `height`). The width and the
+    /// height are then the default object size with that ratio.
+    pub ratio_only: bool,
+}
+
+/// An SVG document that is ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Document {
+    tree: Tree,
+    ids: HashMap<Box<str>, u32>,
+    /// The parent of each node. The root, and a node that is in the tree only as the target of a reference,
+    /// have `u32::MAX`.
+    parents: Vec<u32>,
+    /// The `width` and the `height` of the root element, if they are absolute lengths.
+    width: Option<f32>,
+    height: Option<f32>,
+    view_box: Option<[f32; 4]>,
+    /// True for an SVG file. The size of the box of the image scales the drawing also without a `viewBox`.
+    image: bool,
+    /// The value of `currentColor` at the root.
+    color: Color,
+    font_size: f32,
+}
+
+/// Reads the `viewBox` attribute: four numbers, and the width and the height are more than zero.
+fn parse_view_box(text: &str) -> Option<[f32; 4]> {
+    let v = path::numbers(text, 5);
+    (v.len() == 4 && v[2] > 0.0 && v[3] > 0.0).then(|| [v[0], v[1], v[2], v[3]])
+}
+
+/// True if the bytes can be an SVG file: the text starts with a tag, after spaces and a byte order mark.
+pub fn sniff(data: &[u8]) -> bool {
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let start = data.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(data.len());
+    data[start..].starts_with(b"<")
+}
+
+impl Document {
+    /// Parses an SVG file. Returns `None` if the bytes are not a well-formed XML document with the root `svg`.
+    pub fn parse(data: &[u8]) -> Option<Document> {
+        if data.len() > MAX_BYTES || !sniff(data) {
+            return None;
+        }
+        let text = std::str::from_utf8(data).ok()?;
+        let mut tree = xml::parse(text)?;
+        if &*tree.nodes[0].name != "svg" {
+            return None;
+        }
+        style::apply_sheets(&mut tree);
+        Some(Document::new(tree, true, Color::BLACK, 16.0))
+    }
+
+    /// Makes a document from a tree whose nodes have their presentation properties.
+    pub fn new(tree: Tree, image: bool, color: Color, font_size: f32) -> Document {
+        let mut ids = HashMap::new();
+        let mut parents = vec![u32::MAX; tree.nodes.len()];
+        for (i, node) in tree.nodes.iter().enumerate() {
+            if let Some(id) = node.attr("id").filter(|id| !id.is_empty()) {
+                ids.entry(id.into()).or_insert(i as u32);
+            }
+            for &child in &node.children {
+                parents[child as usize] = i as u32;
+            }
+        }
+        let root = &tree.nodes[0];
+        let side = |name: &str| match root.attr(name).and_then(style::parse_len) {
+            Some(Len::Px(v)) if v >= 0.0 => Some(v),
+            Some(Len::Em(v)) if v >= 0.0 => Some(v * font_size),
+            _ => None,
+        };
+        let (width, height) = (side("width"), side("height"));
+        let view_box = root.attr("viewBox").and_then(parse_view_box);
+        Document { tree, ids, parents, width, height, view_box, image, color, font_size }
+    }
+
+    /// The `width` and the `height` attributes of the root as absolute lengths, and the ratio of the width to
+    /// the height.
+    pub fn intrinsic(&self) -> (Option<f32>, Option<f32>, Option<f32>) {
+        let ratio = match (self.view_box, self.width, self.height) {
+            (Some(v), _, _) => Some(v[2] / v[3]),
+            (None, Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+            _ => None,
+        };
+        (self.width, self.height, ratio)
+    }
+
+    /// The natural size by the rules of CSS for a replaced element: a side that the document does not give
+    /// comes from the ratio or from the default object size of 300 by 150.
+    pub fn natural(&self) -> Natural {
+        let (width, height, ratio) = self.intrinsic();
+        let (width, height, ratio_only) = match (width, height, ratio) {
+            (Some(w), Some(h), _) => (w, h, false),
+            (Some(w), None, Some(r)) => (w, w / r, false),
+            (Some(w), None, None) => (w, 150.0, false),
+            (None, Some(h), Some(r)) => (h * r, h, false),
+            (None, Some(h), None) => (300.0, h, false),
+            (None, None, Some(r)) => (300.0, 300.0 / r, true),
+            (None, None, None) => (300.0, 150.0, false),
+        };
+        Natural { width, height, ratio_only }
+    }
+
+    /// Draws the document into a box of `width` by `height` CSS pixels, as an image of `px_width` by `px_height`
+    /// pixels. The caller gets the size in pixels from `raster_size`.
+    pub fn render(&self, width: f32, height: f32, px_width: u32, px_height: u32) -> crate::paint::Image {
+        render::render(self, width, height, px_width, px_height)
+    }
+}
+
+/// The size in pixels of the drawing for a box of `width` by `height` CSS pixels on a device with this pixel
+/// ratio. The limits `MAX_PIXELS` and `MAX_SIDE` make the size smaller and keep the ratio.
+pub fn raster_size(width: f32, height: f32, device_pixel_ratio: f32) -> Option<(u32, u32)> {
+    let ratio = if device_pixel_ratio.is_finite() { device_pixel_ratio.clamp(0.1, 16.0) } else { 1.0 };
+    let (w, h) = (width * ratio, height * ratio);
+    if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+        return None;
+    }
+    let mut k = 1.0f32;
+    k = k.min(MAX_SIDE as f32 / w).min(MAX_SIDE as f32 / h);
+    k = k.min((MAX_PIXELS as f32 / (w * h)).sqrt());
+    let side = |v: f32| ((v * k).round() as u32).clamp(1, MAX_SIDE);
+    let (mut w, mut h) = (side(w), side(h));
+    // The rounding can go over the limit by a few pixels.
+    while w as usize * h as usize > MAX_PIXELS {
+        if w >= h {
+            w -= 1;
+        } else {
+            h -= 1;
+        }
+    }
+    Some((w, h))
+}
+
+/// A list of values that the nodes of a tree share.
+pub(crate) type Shared<T> = Rc<[T]>;
+
+#[cfg(test)]
+mod tests;

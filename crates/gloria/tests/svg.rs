@@ -1,0 +1,339 @@
+//! SVG images in a page: an SVG file as an image, and an `svg` element in an HTML document.
+//!
+//! The engine makes a drawing for each use and each size. The tests read the pixels of the drawing that the display
+//! list names.
+
+mod common;
+
+use common::{empty, Harness, ORIGIN, PLAIN};
+use gloria::geom::Rect;
+use gloria::host::ScriptedResponse;
+
+use gloria::page::Viewport;
+use gloria::paint::{DisplayItem, Image};
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 128, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const NONE: [u8; 4] = [0, 0, 0, 0];
+
+/// A file of 20 by 10 units: the left half is red and the right half is blue.
+const HALVES: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><rect width='10' height='10' fill='red'/><rect x='10' width='10' height='10' fill='blue'/></svg>";
+
+fn url(path: &str) -> String {
+    format!("{ORIGIN}{path}")
+}
+
+fn load_at(html: &str, ratio: f32, files: &[(&str, &str, &str)]) -> Harness {
+    let mut h = empty();
+    h.page.set_viewport(Viewport { width: 400.0, height: 300.0, device_pixel_ratio: ratio });
+    for (path, kind, body) in files {
+        h.net.respond("GET", &url(path), ScriptedResponse::new(200, kind, body.as_bytes()));
+    }
+    h.net.respond("GET", &url("/page"), ScriptedResponse::html(&format!("<!doctype html>{PLAIN}{html}")));
+    h.page.navigate(&url("/page"));
+    h.settle();
+    h
+}
+
+fn load(html: &str, files: &[(&str, &str, &str)]) -> Harness {
+    load_at(html, 1.0, files)
+}
+
+fn asked(h: &Harness) -> Vec<String> {
+    h.net.take_requests().into_iter().map(|r| r.url.trim_start_matches(ORIGIN).to_string()).filter(|u| u != "/page").collect()
+}
+
+fn eval(h: &mut Harness, code: &str) -> String {
+    let out = h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"));
+    h.settle();
+    out
+}
+
+/// The images of the display list: the rectangle and the pixels.
+fn images(h: &Harness) -> Vec<(Rect, &Image)> {
+    h.page
+        .display_list()
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Image { rect, image, .. } => Some((*rect, h.page.image(*image).expect("the image of an item"))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The drawing in the box of an element.
+fn drawing<'a>(h: &'a Harness, id: &str) -> &'a Image {
+    let r = h.rect(id);
+    let all = images(h);
+    let found = all.iter().find(|(rect, _)| (rect.x - r.x).abs() < 0.01 && (rect.y - r.y).abs() < 0.01 && (rect.width - r.width).abs() < 0.01);
+    found.unwrap_or_else(|| panic!("no image is at the box of {id}: {:?}", all.iter().map(|i| i.0).collect::<Vec<_>>())).1
+}
+
+fn px(image: &Image, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * image.width + x) * 4) as usize;
+    image.rgba[i..i + 4].try_into().expect("four bytes")
+}
+
+fn size(h: &Harness, id: &str) -> (f32, f32) {
+    let r = h.rect(id);
+    (r.width, r.height)
+}
+
+#[test]
+fn a_file_is_an_image() {
+    let mut h = load("<img id=i src='/a.svg' alt=a>", &[("/a.svg", "image/svg+xml", HALVES)]);
+    assert_eq!(size(&h, "i"), (20.0, 10.0));
+    let image = drawing(&h, "i");
+    assert_eq!((image.width, image.height, px(image, 2, 5), px(image, 17, 5)), (20, 10, RED, BLUE));
+    assert_eq!(eval(&mut h, "const i = document.getElementById('i'); return [i.naturalWidth, i.naturalHeight, i.complete];"), "[20,10,true]");
+    h.page.check_incremental().expect("the incremental update");
+}
+
+#[test]
+fn a_drawing_has_the_size_of_its_box_in_device_pixels() {
+    // The box is 4 times the size of the file, and a CSS pixel is 2 device pixels.
+    let mut h = load_at("<img id=i src='/a.svg' width=80 height=40 alt=a>", 2.0, &[("/a.svg", "image/svg+xml", HALVES)]);
+    let image = drawing(&h, "i");
+    assert_eq!((image.width, image.height, px(image, 79, 40), px(image, 81, 40)), (160, 80, RED, BLUE));
+    // A new size makes a new drawing. The engine frees the old one: the number of images does not grow.
+    let mut ids = std::collections::HashSet::new();
+    for width in [40, 60, 100, 120, 30, 50, 70] {
+        eval(&mut h, &format!("document.getElementById('i').width = {width}; return 0;"));
+        let image = drawing(&h, "i");
+        assert_eq!((image.width, image.height), (width * 2, 80));
+        for item in &h.page.display_list().items {
+            if let DisplayItem::Image { image, .. } = item {
+                ids.insert(*image);
+            }
+        }
+    }
+    assert!(ids.len() <= 2, "{ids:?}");
+}
+
+#[test]
+fn the_type_of_the_response_can_be_wrong() {
+    let files = [("/a", "text/plain", HALVES), ("/b", "application/octet-stream", "<?xml version='1.0'?>\n<!-- a comment -->\n<svg xmlns='http://www.w3.org/2000/svg' width='6' height='6'/>")];
+    let h = load("<img id=a src='/a' alt=a><img id=b src='/b' alt=b><img id=c src='/c' alt=c>", &[files[0], files[1], ("/c", "image/svg+xml", "<html><svg/></html>")]);
+    assert_eq!((size(&h, "a"), size(&h, "b")), ((20.0, 10.0), (6.0, 6.0)));
+    // A file that is not an SVG document is an image that did not load.
+    assert!(images(&h).len() <= 2);
+}
+
+#[test]
+fn data_urls() {
+    let html = "<img id=a alt=a src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Crect width='8' height='8' fill='red'/%3E%3C/svg%3E\">
+        <img id=b alt=b src='data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0OCIgaGVpZ2h0PSI0OCI+PHJlY3QgeD0iOCIgeT0iOCIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiBmaWxsPSIjYzgyODI4Ii8+PC9zdmc+'>
+        <img id=c alt=c src=\"data:image/svg+xml;charset=utf-8,<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='blue'/></svg>\">";
+    let h = load(html, &[]);
+    assert_eq!((size(&h, "a"), size(&h, "b"), size(&h, "c")), ((8.0, 8.0), (48.0, 48.0), (4.0, 4.0)));
+    assert_eq!((px(drawing(&h, "a"), 4, 4), px(drawing(&h, "b"), 4, 4), px(drawing(&h, "b"), 24, 24), px(drawing(&h, "c"), 1, 1)), (RED, NONE, [200, 40, 40, 255], BLUE));
+    assert_eq!(asked(&h), [] as [&str; 0]);
+}
+
+#[test]
+fn the_natural_size_of_a_file() {
+    let with = |attrs: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' {attrs}><rect width='100%' height='100%' fill='red'/></svg>");
+    let files = [
+        ("/box.svg", "image/svg+xml", with("viewBox='0 0 40 10'")),
+        ("/none.svg", "image/svg+xml", with("")),
+        ("/width.svg", "image/svg+xml", with("width='80' viewBox='0 0 40 10'")),
+        ("/units.svg", "image/svg+xml", with("width='1in' height='2em'")),
+        ("/percent.svg", "image/svg+xml", with("width='100%' height='100%'")),
+    ];
+    let files: Vec<(&str, &str, &str)> = files.iter().map(|(a, b, c)| (*a, *b, c.as_str())).collect();
+    let html = "<div style='width:200px'><img id=box src='/box.svg' alt=a></div><img id=none src='/none.svg' alt=a>
+        <img id=width src='/width.svg' alt=a><img id=units src='/units.svg' alt=a><img id=percent src='/percent.svg' alt=a>
+        <img id=high src='/box.svg' height=20 alt=a>";
+    let h = load(html, &files);
+    // Only a view box: the image has a ratio and no size. It fills the width of its container.
+    assert_eq!(size(&h, "box"), (200.0, 50.0));
+    // No size and no ratio: 300 by 150. A percentage is not a size.
+    assert_eq!((size(&h, "none"), size(&h, "percent")), ((300.0, 150.0), (300.0, 150.0)));
+    // One side and a view box give the other side.
+    assert_eq!((size(&h, "width"), size(&h, "high")), ((80.0, 20.0), (80.0, 20.0)));
+    assert_eq!(size(&h, "units"), (96.0, 32.0));
+    assert_eq!(px(drawing(&h, "box"), 199, 49), RED);
+}
+
+#[test]
+fn a_file_in_the_other_places_for_an_image() {
+    let files = [("/a.svg", "image/svg+xml", HALVES)];
+    let html = "<style>#bg{width:100px;height:50px;background:url(/a.svg) no-repeat 0 0 / 100px 50px}
+        li{list-style-image:url(/a.svg)} #c::before{content:url(/a.svg)}</style>
+        <div id=bg></div><ul><li id=li>item</li></ul><div id=c></div>
+        <picture><source srcset='/a.svg' type='image/svg+xml'><img id=p src='/no.gif' alt=a></picture>";
+    let h = load(html, &files);
+    assert_eq!(asked(&h), ["/a.svg"]);
+    let all = images(&h);
+    // The background has its own size, so it has its own drawing. The marker, the content, and the `img` share one.
+    assert_eq!(all.len(), 4);
+    let background = drawing(&h, "bg");
+    assert_eq!((background.width, background.height, px(background, 49, 25), px(background, 51, 25)), (100, 50, RED, BLUE));
+    assert_eq!(size(&h, "p"), (20.0, 10.0));
+    for (rect, image) in all {
+        assert_eq!((rect.width as u32, rect.height as u32), (image.width, image.height));
+    }
+}
+
+#[test]
+fn an_svg_element_is_a_box_with_a_drawing() {
+    let html = "<svg id=a width=40 height=20><rect width=20 height=20 fill=red /></svg>
+        <svg id=b viewBox='0 0 10 10' style='width:30px'><circle cx=5 cy=5 r=5 fill=blue /></svg>
+        <svg id=c><rect width=10 height=10 /></svg>
+        <div style='width:100px'><svg id=d viewBox='0 0 2 1' style='display:block'><rect width=2 height=1 fill=red /></svg></div>
+        <svg id=e width=2em height=50% viewBox='0 0 1 1'></svg>
+        <svg id=f width=40 height=20 style='width:10px;height:10px'><rect width=40 height=20 fill=red /></svg>";
+    let mut h = load(html, &[]);
+    assert_eq!((size(&h, "a"), size(&h, "b"), size(&h, "c"), size(&h, "d")), ((40.0, 20.0), (30.0, 30.0), (300.0, 150.0), (100.0, 50.0)));
+    assert_eq!((size(&h, "e").0, size(&h, "f")), (40.0, (10.0, 10.0)));
+    let a = drawing(&h, "a");
+    assert_eq!((a.width, a.height, px(a, 10, 10), px(a, 30, 10)), (40, 20, RED, NONE));
+    let b = drawing(&h, "b");
+    assert_eq!((b.width, px(b, 15, 15), px(b, 0, 0)), (30, BLUE, NONE));
+    // The view box is not there, so the drawing of `f` does not scale: the box cuts it.
+    assert_eq!(px(drawing(&h, "f"), 9, 9), RED);
+    assert_eq!(eval(&mut h, "const r = document.getElementById('b').getBoundingClientRect(); return [r.width, r.height];"), "[30,30]");
+    h.page.check_incremental().expect("the incremental update");
+}
+
+#[test]
+fn the_styles_of_the_document_apply_in_an_svg_element() {
+    let html = "<style>.icon{color:green} .icon .mark{fill:blue} #b path{fill:currentColor;stroke:red;stroke-width:4} .gone{display:none} .dim{opacity:.5}
+        #a:hover rect{fill:red}</style>
+        <span style='color:red'><svg id=a width=20 height=20><rect width=20 height=20 fill=currentColor /></svg></span>
+        <svg id=b class=icon width=20 height=20><path d='M0 0h20v20h-20z' fill=red /></svg>
+        <svg id=c class=icon width=20 height=20><rect class=mark width=10 height=20 fill=red /><rect x=10 width=10 height=20 style='fill:currentColor' fill=red /></svg>
+        <svg id=d width=20 height=20><rect width=20 height=20 fill=red /><rect class=gone width=10 height=20 fill=blue /><g class=dim><rect x=10 width=10 height=20 fill=blue /></g></svg>
+        <svg id=e width=20 height=20 fill=blue><g fill=green><rect width=10 height=20 /></g><rect x=10 width=10 height=20 /></svg>";
+    let mut h = load(html, &[]);
+    assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
+    assert_eq!((px(drawing(&h, "b"), 10, 10), px(drawing(&h, "b"), 0, 10)), (GREEN, RED));
+    assert_eq!((px(drawing(&h, "c"), 5, 10), px(drawing(&h, "c"), 15, 10)), (BLUE, GREEN));
+    let d = drawing(&h, "d");
+    assert_eq!(px(d, 5, 10), RED);
+    assert!(px(d, 15, 10)[0] > 120 && px(d, 15, 10)[2] > 120, "{:?}", px(d, 15, 10));
+    assert_eq!((px(drawing(&h, "e"), 5, 10), px(drawing(&h, "e"), 15, 10)), (GREEN, BLUE));
+    // A change of the color of the text makes a new drawing.
+    eval(&mut h, "document.querySelector('span').style.color = 'blue'; return 0;");
+    assert_eq!(px(drawing(&h, "a"), 10, 10), BLUE);
+    h.page.check_incremental().expect("the incremental update");
+    // A change of an attribute and of the tree, too.
+    eval(&mut h, "document.querySelector('#b path').setAttribute('d', 'M0 0h10v20h-10z'); document.querySelector('#e g').remove(); return 0;");
+    assert_eq!((px(drawing(&h, "b"), 4, 10), px(drawing(&h, "b"), 16, 10), px(drawing(&h, "e"), 5, 10)), (GREEN, NONE, NONE));
+    h.page.check_incremental().expect("the incremental update");
+    // The pointer is on `a`: the rule with `:hover` applies.
+    let r = h.rect("a");
+    h.moved(r.x + 5.0, r.y + 5.0);
+    assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
+}
+
+#[test]
+fn use_shows_a_symbol_of_another_svg_element() {
+    let html = "<svg style='display:none'><symbol id=half viewBox='0 0 2 2'><rect width=1 height=2 /></symbol><linearGradient id=g><stop stop-color=red /></linearGradient></svg>
+        <svg id=a width=20 height=20 style='color:green' fill=currentColor><use href='#half' /></svg>
+        <svg id=b width=20 height=20><use xlink:href='#half' fill=blue /></svg>
+        <svg id=c width=20 height=20><rect width=20 height=20 fill='url(#g)' /></svg>
+        <svg id=d width=20 height=20><use href='#d' /><use href='#none' /><use href='http://other.test/x.svg#half' /><use href='/x.svg#half' /></svg>";
+    let h = load(html, &[]);
+    assert_eq!((px(drawing(&h, "a"), 5, 10), px(drawing(&h, "a"), 15, 10)), (GREEN, NONE));
+    assert_eq!(px(drawing(&h, "b"), 5, 10), BLUE);
+    assert_eq!(px(drawing(&h, "c"), 10, 10), RED);
+    // A reference to itself, to nothing, or to a file shows nothing and loads nothing.
+    assert!(drawing(&h, "d").rgba.iter().all(|b| *b == 0));
+    assert_eq!(asked(&h), [] as [&str; 0]);
+}
+
+#[test]
+fn an_svg_image_starts_no_request_and_runs_no_script() {
+    let file = "<?xml version='1.0'?><!DOCTYPE svg [<!ENTITY x SYSTEM 'http://portal.test/entity'>]>
+        <?xml-stylesheet href='/sheet.css'?>
+        <svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='10' height='10' onload='window.ran = 1'>
+        <style>@import url(/import.css); rect { fill: url(/paint.svg#p) blue }</style>
+        <script href='/script.js'/><script>window.ran = 2</script>
+        <image href='/image.png' width='10' height='10'/><use xlink:href='/use.svg#a'/>
+        <rect width='10' height='10' filter='url(/filter.svg#f)'/>&x;
+        <foreignObject width='10' height='10'><img xmlns='http://www.w3.org/1999/xhtml' src='/foreign.png'/></foreignObject></svg>";
+    let html = "<img id=i src='/a.svg' alt=a><svg id=s width=10 height=10 onload='window.ran = 3'><image href='/inline.png' width=10 height=10 /><use href='/use.svg#a' /><rect width=10 height=10 fill='url(/paint.svg#p) red' /></svg>";
+    let mut h = load(html, &[("/a.svg", "image/svg+xml", file)]);
+    assert_eq!(asked(&h), ["/a.svg"]);
+    assert_eq!((px(drawing(&h, "i"), 5, 5), px(drawing(&h, "s"), 5, 5)), (BLUE, RED));
+    assert_eq!(eval(&mut h, "return typeof window.ran;"), "\"undefined\"");
+}
+
+#[test]
+fn a_change_in_an_svg_element_that_changes_no_style_and_no_box_makes_a_new_drawing() {
+    let html = "<svg style='display:none'><symbol id=s viewBox='0 0 1 1'><rect id=inner width=1 height=1 fill=red /></symbol></svg>
+        <svg id=a width=20 height=20><rect width=20 height=20 fill=red /><rect id=top width=20 height=20 fill=blue /></svg>
+        <svg id=b width=20 height=20><use href='#s' /></svg>
+        <svg id=c width=20 height=20><circle id=dot cx=10 cy=10 r=2 fill=red /></svg>";
+    let mut h = load(html, &[]);
+    assert_eq!((px(drawing(&h, "a"), 10, 10), px(drawing(&h, "b"), 10, 10), px(drawing(&h, "c"), 2, 2)), (BLUE, RED, NONE));
+    // One change for each pump: the removal of an element, an attribute that is not a style, and an attribute
+    // of an element that has no box and that another `svg` element shows.
+    eval(&mut h, "document.getElementById('top').remove(); return 0;");
+    assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
+    eval(&mut h, "document.getElementById('dot').setAttribute('r', '10'); return 0;");
+    assert_eq!(px(drawing(&h, "c"), 4, 10), RED);
+    eval(&mut h, "document.getElementById('inner').setAttribute('width', '0.25'); return 0;");
+    assert_eq!((px(drawing(&h, "b"), 2, 10), px(drawing(&h, "b"), 10, 10)), (RED, NONE));
+    h.page.check_incremental().expect("the incremental update");
+}
+
+#[test]
+fn a_large_size_has_a_limit() {
+    let file = "<svg xmlns='http://www.w3.org/2000/svg' width='1e9' height='1e9'><rect width='100%' height='100%' fill='red'/></svg>";
+    let html = "<img id=i src='/a.svg' alt=a><svg id=s width=100000 height=100000><rect width=100% height=100% fill=blue /></svg>
+        <svg id=t width=1e30 height=NaN viewBox='0 0 0 0'><rect width=10 height=10 /></svg>";
+    let h = load(html, &[("/a.svg", "image/svg+xml", file)]);
+    for (_, image) in images(&h) {
+        assert!(image.width as u64 * image.height as u64 <= 8 << 20 && image.width <= 8192 && image.height <= 8192, "{} {}", image.width, image.height);
+        assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize);
+    }
+    assert_eq!(px(drawing(&h, "s"), 100, 100), BLUE);
+}
+
+#[test]
+fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
+    // The file has a black disc: only its alpha has an effect.
+    let disc = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><circle cx='10' cy='10' r='10'/></svg>";
+    let html = "<style>.i{display:inline-block;width:20px;height:20px;background-color:currentColor;color:blue}
+        #a{-webkit-mask-image:url(/disc.svg);mask-image:url(/disc.svg);-webkit-mask-size:20px;mask-size:20px}
+        #b{mask:url(/disc.svg) center / 10px 10px no-repeat;background-color:rgb(255 0 0 / 50%)}
+        #c{mask-image:url(/none.svg)} #d{mask-image:url(/dot.gif);mask-size:20px 20px} #e{mask-image:url(/disc.svg);background-image:linear-gradient(red,blue)}
+        #f{mask-image:linear-gradient(black,transparent)} #g{mask:url(#m)} #h{mask-image:url(/disc.svg);background:none}</style>
+        <span class=i id=a></span><span class=i id=b></span><span class=i id=c></span><span class=i id=d></span><span class=i id=e></span><span class=i id=f></span><span class=i id=g></span><span class=i id=h></span>";
+    let gif: &[u8] = &[b'G', b'I', b'F', b'8', b'9', b'a', 2, 0, 2, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 1, 0x2C, 0, 0x3B];
+    let mut h = empty();
+    h.net.respond("GET", &url("/disc.svg"), ScriptedResponse::new(200, "image/svg+xml", disc.as_bytes()));
+    h.net.respond("GET", &url("/dot.gif"), ScriptedResponse::new(200, "image/gif", gif));
+    h.net.respond("GET", &url("/page"), ScriptedResponse::html(&format!("<!doctype html>{PLAIN}{html}")));
+    h.page.navigate(&url("/page"));
+    h.settle();
+    let mut asked = asked(&h);
+    asked.sort();
+    assert_eq!(asked, ["/disc.svg", "/dot.gif", "/none.svg"]);
+    let a = drawing(&h, "a");
+    assert_eq!((a.width, px(a, 10, 10), px(a, 0, 0)), (20, BLUE, [0, 0, 255, 0]));
+    // The second mask is one tile of 10 pixels in the middle of the box. The color has an alpha of one half.
+    let r = h.rect("b");
+    let all = images(&h);
+    let (rect, b) = all.iter().find(|(rect, _)| (rect.x - r.x - 5.0).abs() < 0.01).expect("the tile of the mask");
+    assert_eq!((rect.width, rect.height, px(b, 5, 5)), (10.0, 10.0, [255, 0, 0, 128]));
+    // A mask image that failed, and a mask on a box with a background image: the box shows nothing.
+    // A gradient as a mask and a mask that names an element have no effect: the box shows its color.
+    let rects: Vec<Rect> = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Rect { rect, .. } = i { Some(*rect) } else { None }).collect();
+    let has = |id: &str| rects.iter().any(|rect| (rect.x - h.rect(id).x).abs() < 0.01 && rect.width == 20.0);
+    assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(has), [false, false, false, false, false, true, true, false]);
+    // The mask from the GIF file has the pixels of the file, which are transparent.
+    assert_eq!(all.len(), 3);
+    let dot = drawing(&h, "d");
+    assert_eq!((dot.width, dot.height, px(dot, 1, 1)), (2, 2, [0, 0, 255, 0]));
+    // A new color makes a new drawing.
+    eval(&mut h, "document.getElementById('a').style.color = 'red'; return 0;");
+    assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
+    let supports = "return [CSS.supports('mask-image', 'url(a.svg)'), CSS.supports('-webkit-mask', 'url(a.svg) no-repeat 50% / contain'), CSS.supports('mask', 'red'), CSS.supports('mask-image', 'linear-gradient(red, blue)')];";
+    assert_eq!(eval(&mut h, supports), "[true,true,false,false]");
+    h.page.check_incremental().expect("the incremental update");
+}
