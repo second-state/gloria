@@ -1,12 +1,13 @@
 //! The reference backend of Gloria.
 //!
 //! It implements the host interfaces of `gloria` with cosmic-text and tiny-skia:
-//! `CosmicText` is the Text interface, `render` draws a display list, and `FileNetwork` is the Network interface
-//! for local files.
+//! `CosmicText` is the Text interface, `render` draws a display list, `FileNetwork` is the Network interface
+//! for local files, and `ReplayNetwork` is the Network interface for a saved page.
 
 mod entropy;
 mod net;
 mod raster;
+mod replay;
 mod script;
 mod text;
 
@@ -22,6 +23,7 @@ pub use gloria::host::{ManualClock, ScriptedNetwork, ScriptedResponse};
 pub use entropy::OsEntropy;
 pub use gloria::host::TestEntropy;
 pub use net::FileNetwork;
+pub use replay::{ReplayClock, ReplayLog, ReplayNetwork};
 pub use script::{run_script, settle};
 pub use raster::render;
 pub use text::{CosmicText, TextRun};

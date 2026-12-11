@@ -11,6 +11,8 @@ gloria = { path = "../gloria" }
 # The data that the engine of a page gets from the host: the CLDR tables and the time zone files of the system.
 gloria-locale-data = { path = "../gloria-locale-data", default-features = false }
 gloria-tzif = { path = "../gloria-tzif" }
+# The trait of the clock of the engine: the replay of a saved page gives the engine a clock that does not use the system.
+gloria-js = { path = "../gloria-js" }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 
