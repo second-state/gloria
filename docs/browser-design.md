@@ -1806,6 +1806,7 @@ pub enum PageEvent {
     FrameBlocked { url: String, reason: String },                // a frame did not load a document (section 9, "Frames")
     UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
     ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
+    OutOfMemory { url: String },                                 // a task ended at the heap limit of the page
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
 }
@@ -1842,6 +1843,9 @@ impl Page {
     pub fn set_engine_setup(&mut self, setup: Box<dyn FnMut(&mut gloria_js::Engine)>);
     pub fn set_dialogs(&mut self, dialogs: Box<dyn Dialogs>);     // alert, confirm, prompt
     pub fn set_step_budget(&mut self, steps: u64);                // for one task; 0 is no limit
+    pub fn set_heap_limit(&mut self, bytes: usize);               // the heap of the documents; 0 is no limit
+    pub fn set_worker_heap_limit(&mut self, bytes: usize);        // the heap of each worker; 0 is no limit
+    pub fn heap_memory(&mut self) -> HeapMemory;                  // the bytes now, the peak, and the limits
     pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
     pub fn take_log(&mut self) -> Vec<LogEntry>;                  // the console, and the errors of the page
     pub fn eval(&mut self, source: &str) -> Result<String, String>;
@@ -1915,6 +1919,58 @@ impl Page {
   makes has the URL of the document and lines that start at 1.
 - **A new document** gets a new engine with a new global object. The timers, the listeners, and all objects of the old
   document go away with the old engine.
+
+### The heap limit
+
+A script of a page is not trusted, and it controls how much memory the heap holds. The engine counts the bytes
+of its heap and stops at a limit (`docs/js-engine-design.md`, section 2b). The page sets the limit of each engine
+that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
+
+- **One limit for the documents.** `Page::set_heap_limit(bytes)`; the default is `DEFAULT_HEAP_LIMIT` (512 MiB).
+  The document of the page, the documents of its frames, and the documents that a script makes are in one heap,
+  so they have the limit together. A navigation makes a new heap: the count starts again, and the limit stays.
+- **One limit for each worker.** `Page::set_worker_heap_limit(bytes)`; the default is
+  `DEFAULT_WORKER_HEAP_LIMIT` (128 MiB). Each worker has its own heap. The workers of a page hold at most the
+  number of workers (`Page::set_worker_limit`, 8 by default) times this limit.
+- **The defaults come from a measurement.** The largest heap of a saved page of the acceptance run was 321 MiB
+  (`mdn-article`), and the largest heap of a worker was 48 MiB (`bbc-news`); `docs/acceptance.md` says how to
+  run the pages, and the summary has the peak of each page. The defaults are approximately 1.6 times and 2.7
+  times these numbers. A host on a small device sets smaller numbers: then a large page of the web ends its tasks.
+- **The nodes count.** A node is host data in the heap (`dom::Node::owned_bytes`): its text, its attributes, its
+  listeners, and its part of its computed styles. The DOM tree tells the heap when a text or an attribute
+  becomes larger (`Vm::note_host_bytes`), and each collection calculates the size again.
+- **At the limit.** An ArrayBuffer, a typed array, or a string that does not fit throws a RangeError, as it
+  does for the limits of the standard. Each other allocation ends the task. The script cannot catch this end.
+  The host gets `PageEvent::OutOfMemory { url }` (the URL of the document of the task), the console log gets
+  an error line, and the page runs its next task. A task of a worker that ends in this way gives the `Worker`
+  object of the owner an `error` event, as a task that is longer than the step budget does; the page does not
+  get `OutOfMemory` for a worker.
+- **Why a new event.** `ScriptError` is an error of a script that a handler of the page can cancel, and the page
+  continues correctly after it. A task that ended at the limit left the documents with their memory: the next
+  task can end in the same way, and the page cannot repair this. The host must know the difference: it can
+  navigate away, or close the view.
+- **After the end** the values of the script are live. The engine gives the heap a small extra part, so that
+  the next task can drop them. A page that does not drop them ends each task that allocates.
+
+**Not in the limit.** The limit is for the heap of the engine. These parts of a page are not in it:
+
+| Memory | Its limit |
+|---|---|
+| The box tree, the fragment tree, the display list, and the text that the host shaped | None. Measured: a document with 100 000 `p` elements that a script made needs 127 MiB of heap and 1.4 GiB of resident memory, and 0.16 GiB with `display: none` on the body |
+| The bitmaps of the canvases | `Page::set_canvas_limit` |
+| Decoded images | 64 * 1024 * 1024 pixels for one image; no limit for the sum |
+| The bodies of responses, the cache of the files of modules, the data of `blob:` URLs | None |
+| The state of the compression streams | Its own limit (section 6, "DEFLATE and the compression streams") |
+| The style sheets and the names of elements and attributes | None |
+| The temporary data of a native function, and the free blocks that the system allocator keeps | `docs/js-engine-design.md`, section 2b, "The slack" |
+
+The frames of other origins do not have a part of their own: the heap does not know which document made a
+value, so the rule of the canvases ("the foreign documents hold at most one half") is not implemented here. A
+frame of another origin can fill the heap of the page. The result is the result for the document itself: the
+tasks end, and the host gets `OutOfMemory`.
+
+A host on a small device also sets a limit of the operating system for its process: the heap limit does not
+bound the memory of the layout.
 
 ### Frames (`<iframe>`)
 

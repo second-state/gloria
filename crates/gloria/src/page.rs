@@ -719,6 +719,30 @@ const MAX_IMPORT_DEPTH: u32 = 8;
 /// The default number of interpreter steps for one task (one script, one callback of a timer, one event).
 pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
 
+/// The default heap limit of the documents of a page, in bytes (`Page::set_heap_limit`).
+pub const DEFAULT_HEAP_LIMIT: usize = 512 << 20;
+
+/// The default heap limit of one worker, in bytes (`Page::set_worker_heap_limit`).
+pub const DEFAULT_WORKER_HEAP_LIMIT: usize = 128 << 20;
+
+/// The memory of the heaps of a page (`Page::heap_memory`). The numbers are bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeapMemory {
+    /// The heap of the documents of the page holds this number of bytes now. The number has the memory that
+    /// the last collection did not free yet.
+    pub bytes: usize,
+    /// The largest value of `bytes` since the page made the heap: a navigation makes a new heap.
+    pub peak: usize,
+    /// The heap limit of the documents (`Page::set_heap_limit`). 0 means no limit.
+    pub limit: usize,
+    /// The heaps of the workers hold this number of bytes together now.
+    pub worker_bytes: usize,
+    /// The largest value that the heap of one worker had. The workers that ended are not in this number.
+    pub worker_peak: usize,
+    /// The heap limit of one worker (`Page::set_worker_heap_limit`). 0 means no limit.
+    pub worker_limit: usize,
+}
+
 type Task = Box<dyn FnOnce(&mut Vm) -> JsResult<Value>>;
 
 /// The network of the host. The module loader of the engine has a second handle to it.
@@ -1768,6 +1792,9 @@ pub struct Page {
     pub(crate) c: Lent<Core>,
     pub(crate) engine_setup: Option<EngineSetup>,
     pub(crate) step_budget: u64,
+    /// The heap limit of the documents, and the heap limit of one worker. 0 means no limit.
+    pub(crate) heap_limit: usize,
+    pub(crate) worker_heap_limit: usize,
     /// The engines of the workers of the page (`crate::worker`).
     pub(crate) workers: Vec<crate::worker::WorkerVm>,
     /// The id of the worker that is the current context (`Page::in_worker`). `None`: a document is.
@@ -1920,12 +1947,14 @@ impl Page {
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
-        let engine = new_engine(&mut core, &mut engine_setup, step_budget);
+        let engine = new_engine(&mut core, &mut engine_setup, step_budget, DEFAULT_HEAP_LIMIT);
         Page {
             dom: Doc(Some(engine)),
             c: Lent(Some(Box::new(core))),
             engine_setup,
             step_budget,
+            heap_limit: DEFAULT_HEAP_LIMIT,
+            worker_heap_limit: DEFAULT_WORKER_HEAP_LIMIT,
             workers: Vec::new(),
             worker: None,
             workers_gc_seen: 0,
@@ -1983,6 +2012,42 @@ impl Page {
         for w in &mut self.workers {
             w.set_step_limit(steps);
         }
+    }
+
+    /// Sets the heap limit of the documents of the page, in bytes. The default is `DEFAULT_HEAP_LIMIT`. 0 means
+    /// no limit. The document of the page, the documents of its frames, and the documents that a script makes
+    /// are in one heap: they have this limit together. The limit stays for the documents of later navigations.
+    ///
+    /// The heap counts the memory of the values of the scripts and of the nodes of the DOM tree
+    /// (`docs/browser-design.md`, section 9, "The heap limit", lists what it does not count). An allocation
+    /// that does not fit throws a RangeError if its size comes from the script (an ArrayBuffer, a typed array,
+    /// a string). Each other allocation ends the task: the script cannot catch this end, the host gets
+    /// `PageEvent::OutOfMemory`, and the page runs its next task. The memory that the documents hold stays, so
+    /// the next task can end in the same way: the host decides whether it navigates away.
+    ///
+    /// The limit is not exact. The heap can pass it by the memory that one native function makes before the
+    /// next check. A host on a small device also sets a limit of the operating system for its process.
+    pub fn set_heap_limit(&mut self, bytes: usize) {
+        self.heap_limit = bytes;
+        self.dom.engine().set_heap_limit(bytes);
+    }
+
+    /// Sets the heap limit of each worker of the page, in bytes. The default is `DEFAULT_WORKER_HEAP_LIMIT`.
+    /// 0 means no limit. Each worker has a heap of its own, so the workers of a page hold at most the number of
+    /// workers (`Page::set_worker_limit`) times this limit. A task of a worker that needs more memory ends, and
+    /// the `Worker` object of the owner gets an `error` event.
+    pub fn set_worker_heap_limit(&mut self, bytes: usize) {
+        self.worker_heap_limit = bytes;
+        for w in &mut self.workers {
+            w.set_heap_limit(bytes);
+        }
+    }
+
+    /// The memory of the heaps of the page now.
+    pub fn heap_memory(&mut self) -> HeapMemory {
+        let (worker_bytes, worker_peak) = self.workers.iter_mut().map(|w| w.heap_memory()).fold((0, 0), |(b, p), (wb, wp)| (b + wb, p.max(wp)));
+        let engine = self.dom.engine();
+        HeapMemory { bytes: engine.heap_bytes(), peak: engine.heap_bytes_peak(), limit: self.heap_limit, worker_bytes, worker_peak, worker_limit: self.worker_heap_limit }
     }
 
     /// Sets the largest number of frames (`iframe` elements with a document) of the page. The default is 32.
@@ -2097,6 +2162,17 @@ impl Page {
                 return;
             }
             Some(EngineError::StepLimit) => "A script used more steps than the budget of a task. The page stopped it.".to_string(),
+            // The same for a task of a worker that needs more memory than the heap limit of a worker.
+            Some(EngineError::OutOfMemory) if self.worker.is_some() => {
+                let message = "A task of the worker needed more memory than the heap limit of a worker. The page stopped the task.".to_string();
+                let url = self.c.url.clone();
+                self.c.script_errors.push(ScriptErrorInfo { message, url, line: None, column: None, stack: None });
+                return;
+            }
+            Some(EngineError::OutOfMemory) => {
+                self.events.push(PageEvent::OutOfMemory { url: self.c.url.clone() });
+                "A script needed more memory than the heap limit of the page. The page stopped it.".to_string()
+            }
             // An error of a module: the engine ran the module, so no code of the page saw the error.
             Some(EngineError::Parse { name, message, pos }) => return self.c.script_error(format!("Uncaught {name}: {message}"), pos, None),
             // The error of a module also rejects the promise of its evaluation: the report of that rejection
@@ -2417,7 +2493,7 @@ impl Page {
         self.input.reset();
         self.nav.target = None;
 
-        let engine = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget);
+        let engine = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.heap_limit);
         self.dom = Doc(Some(engine));
         let mut parser = DocumentParser::new(&self.dom, spare.unwrap_or_else(|| Box::new(Vm::new())));
         parser.push(html);
@@ -3662,7 +3738,7 @@ fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> 
 /// Makes the engine of a worker: the bindings of the global scope of a worker, and no interface of a node.
 /// The engine shares the module files of the page: the global scope has its own identity (`Core::doc_id`), and
 /// thus its own module map.
-pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> Box<Engine> {
+pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize) -> Box<Engine> {
     let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
     dom::install(vm);
@@ -3670,11 +3746,15 @@ pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>
         panic!("the bindings of a worker failed: {error}");
     }
     engine.set_step_limit(step_budget);
+    // The bindings are not a part of what a page can make: the limit starts after them, but it counts them.
+    if heap_limit != 0 {
+        engine.set_heap_limit(heap_limit);
+    }
     engine
 }
 
 /// Makes the engine of a document: the DOM tree and the bindings.
-fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64) -> Box<Engine> {
+fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize) -> Box<Engine> {
     core.module_files = Rc::default();
     let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
@@ -3685,5 +3765,9 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     core.trampoline = js::js(vm).trampoline;
     core.realm = vm.current_realm();
     engine.set_step_limit(step_budget);
+    // The bindings are not a part of what a page can make: the limit starts after them, but it counts them.
+    if heap_limit != 0 {
+        engine.set_heap_limit(heap_limit);
+    }
     engine
 }

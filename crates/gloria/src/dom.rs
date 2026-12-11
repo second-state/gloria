@@ -349,7 +349,50 @@ pub struct Node {
     live: Rc<Cell<usize>>,
 }
 
+impl Node {
+    /// The bytes of the blocks that the node owns: the heap limit of the page counts them. The number is an
+    /// estimate: it has the text, the attributes, the listeners, and the part of the node in its computed styles.
+    fn owned_bytes(&self) -> usize {
+        /// The estimate for one block of the system allocator.
+        const BLOCK: usize = 16;
+        let text = |t: &String| t.capacity();
+        let data = match &self.data {
+            NodeData::Text(t) | NodeData::Comment(t) => text(t),
+            NodeData::Pi { target, data } => text(target) + text(data),
+            NodeData::Doctype { name, public_id, system_id } => text(name) + text(public_id) + text(system_id),
+            NodeData::Element(e) => {
+                let attrs: usize = e.attrs.iter().map(|a| BLOCK + text(&a.value)).sum();
+                let classes: usize = e.classes.iter().map(|c| BLOCK + text(c)).sum();
+                std::mem::size_of::<ElementData>()
+                    + BLOCK
+                    + e.attrs.capacity() * std::mem::size_of::<Attr>()
+                    + attrs
+                    + e.classes.capacity() * std::mem::size_of::<String>()
+                    + classes
+                    + e.id.as_ref().map_or(0, text)
+                    + e.value.as_ref().map_or(0, text)
+                    + text(&e.custom_validity)
+                    + e.sheet_rules.as_ref().map_or(0, |(a, b)| text(a) + text(b))
+                    + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
+            }
+            NodeData::Document(_) => std::mem::size_of::<DocumentData>() + BLOCK,
+            NodeData::Fragment(Some(s)) => std::mem::size_of::<ShadowData>() + BLOCK + s.slots.capacity() * std::mem::size_of::<NodeId>(),
+            NodeData::Fragment(None) => 0,
+        };
+        // Many nodes can have the same computed style: each node counts its part.
+        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK) / Rc::strong_count(s));
+        let styles = style(&self.style) + self.pseudo_styles.iter().map(style).sum::<usize>();
+        let js = self.js.as_ref().map_or(0, |js| {
+            std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + js.slots.capacity() * 8
+        });
+        std::mem::size_of::<Node>() + data + styles + js
+    }
+}
+
 impl HostObject for Node {
+    fn heap_size(&self) -> usize {
+        self.owned_bytes()
+    }
     fn trace(&self, tracer: &mut Tracer) {
         for link in [self.parent, self.first_child, self.last_child, self.prev, self.next, self.document, self.slot].into_iter().flatten() {
             tracer.mark(link.value());
@@ -1807,6 +1850,7 @@ pub trait DomTree {
         if let NodeData::Text(t) | NodeData::Comment(t) | NodeData::Pi { data: t, .. } = &mut node_mut(self.vm_mut(), n).data {
             t.clear();
             t.push_str(text);
+            self.vm_mut().note_host_bytes(text.len());
             note(self.vm_mut(), Change::Text(n));
         }
     }
@@ -1815,6 +1859,7 @@ pub trait DomTree {
     fn append_text(&mut self, n: NodeId, text: &str) {
         if let NodeData::Text(t) = &mut node_mut(self.vm_mut(), n).data {
             t.push_str(text);
+            self.vm_mut().note_host_bytes(text.len());
             note(self.vm_mut(), Change::Text(n));
         }
     }
@@ -1917,6 +1962,7 @@ pub trait DomTree {
             e.refresh();
             let details = matches!(name, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
             let was_open = old.is_some();
+            self.vm_mut().note_host_bytes(value.len() + if old.is_none() { std::mem::size_of::<Attr>() + 16 } else { 0 });
             note(self.vm_mut(), Change::Attr { node: n, name: local, old });
             if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
                 slots_after_attr(self.vm_mut(), n, name);

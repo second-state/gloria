@@ -97,6 +97,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The GC collects while a native function runs: such a collection frees only the items that are younger than the
   innermost interpreter run that Rust code started (`docs/js-engine-design.md`, section 2). A native function
   without `Vm::safepoint` in its loop keeps the garbage of its callbacks until it returns (`sort`, for example).
+- The heap counts its bytes and has a limit (`docs/js-engine-design.md`, section 2b; `heap.rs`; tests:
+  `tests/heap_bytes.rs`, `tests/heap_limit.rs`). `Engine::set_heap_limit` is off by default. Each collection
+  calculates the count again from the live items, so a new kind of object needs only its size in
+  `heap::kind_bytes` and a `Heap::charge` where its block grows. An allocation whose size comes from the script
+  calls `Vm::heap_room` or `Vm::check_str_len` (a RangeError); a long loop of a native function calls `Vm::tick`,
+  which ends the call with `EngineError::OutOfMemory` above the limit. `OutOfMemory` is not a JavaScript error:
+  no `catch` and no `finally` runs. The page sets the limits (`Page::set_heap_limit`, 512 MiB;
+  `Page::set_worker_heap_limit`, 128 MiB), reports `PageEvent::OutOfMemory`, and counts the nodes of the DOM tree
+  (`docs/browser-design.md`, section 9, "The heap limit"; `crates/gloria/tests/heap_limit.rs`). The memory of the
+  layout is not in the limit. The Test262 runner has `--heap-limit BYTES` (off by default), and `gloria-ref` has
+  `--heap-limit MIB`; the record of `--events` has the line `heap`.
 - `GLORIA_GC_STRESS=1` makes each safepoint collect. Test262, `intl402`, and `cargo test` pass with it
   (`tests/engine.rs` needs minutes; use `--release`).
 - WeakMap and WeakSet are ephemeron tables. WeakRef and FinalizationRegistry are weak. Symbols are collected.

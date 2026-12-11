@@ -23,7 +23,9 @@ numbers are not the numbers of this tree.
    The replay does not use the network.
 4. `scripts/acceptance.py run` loads each page of `scripts/acceptance-pages.tsv` at 480 x 800 and at 1280 x 800.
    Each load is one process with a limit of 60 seconds. The run records the load event, the time, a panic, the
-   script errors, the console errors, the requests that are not in the manifest, and one PNG file.
+   script errors, the console errors, the requests that are not in the manifest, and one PNG file. The line
+   `heap` of the record has the bytes of the heap of the documents at the end and their largest value, then the
+   same for the workers; the summary has the largest value in MiB.
 5. The result class of a page comes from the two PNG files only. No one compared them with a screen picture of
    another browser. The class is thus a judgment, not a measurement. A page with one visible fault (a logo that
    is not there, for example) is "usable with defects".
