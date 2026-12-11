@@ -280,7 +280,16 @@ impl Vm {
                         // The properties that the object has by itself and that are not in the shape:
                         // the indexes and the length of a string, `caller` and `arguments` of a sloppy function.
                         // Accept only a descriptor that changes nothing.
-                        return Ok(self.compatible(&cur, desc));
+                        let ok = self.compatible(&cur, desc);
+                        // `caller` is not writable and not configurable, and its value changes with the calls.
+                        // A definition that succeeds puts the property into the shape: from then on the value
+                        // is constant, as the invariants of the internal methods need.
+                        if let (true, PropKey::Atom(a), Prop::Data { value, flags }) = (ok, key, cur) {
+                            if a == self.names.caller {
+                                self.heap.add_prop(o, key, flags, value, Value::UNDEFINED);
+                            }
+                        }
+                        return Ok(ok);
                     }
                 }
             }

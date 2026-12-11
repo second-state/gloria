@@ -280,7 +280,10 @@ fn caller_of_a_sloppy_function() {
     assert_eq!(eval("var r = new ShadowRealm(); var f = r.evaluate('(function f(){ return typeof f.caller + String(f.caller) })'); function g() { return f() } g()"), "objectnull");
     // The property is an own data property that a script cannot change.
     assert_eq!(eval("function f() {} var d = Object.getOwnPropertyDescriptor(f, 'caller'); [d.value, d.writable, d.enumerable, d.configurable, f.hasOwnProperty('caller')].join()"), ",false,false,false,true");
+    // A definition that succeeds makes the value constant (the invariants of [[GetOwnProperty]]).
+    assert_eq!(eval("function f() { return f.caller } function g() { return f() } var ok = Reflect.defineProperty(f, 'caller', { writable: false, configurable: false }); [ok, String(g()), Reflect.defineProperty(f, 'caller', { value: 1 })].join()"), "true,null,false");
 }
+
 /// An engine with a module loader that serves these files. The resolved name of a module is its specifier.
 fn module_engine(files: &[(&str, &str)]) -> Engine {
     let files: Vec<(String, String)> = files.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect();
