@@ -172,9 +172,14 @@
 
   // ---- Blob and File ----
 
+  // The page counts the bytes of each Blob object (`Page::set_blob_limit`). A Blob object keeps the object of
+  // `$.blobHold`: the bytes go back to the page when the collector frees the two. `$.blobHold` throws a
+  // `RangeError` if the page has no memory for the bytes.
+  const holdBytes = (size) => (size === 0 ? null : $.blobHold(size));
   class Blob {
     #bytes;
     #type;
+    #hold;
     constructor(parts = [], options = {}) {
       if (parts === null || typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function') throw new TypeError('The parts of a Blob are a sequence');
       const chunks = [];
@@ -183,6 +188,9 @@
         else if (Blob.#is(part)) chunks.push(part.#bytes);
         else chunks.push(utf8(usv(part)));
       }
+      let size = 0;
+      for (const c of chunks) size += c.length;
+      this.#hold = holdBytes(size);
       this.#bytes = concat(chunks);
       const type = options === null || options === undefined || options.type === undefined ? '' : String(options.type);
       this.#type = /[^\x20-\x7E]/.test(type) ? '' : lower(type);
@@ -191,7 +199,9 @@
     get type() { return this.#type; }
     slice(start = 0, end = this.#bytes.length, type = '') {
       const b = new Blob([], { type });
-      b.#bytes = this.#bytes.slice(start, end);
+      const bytes = this.#bytes.slice(start, end);
+      b.#hold = holdBytes(bytes.length);
+      b.#bytes = bytes;
       return b;
     }
     text() { return Promise.resolve(utf8Text(this.#bytes)); }

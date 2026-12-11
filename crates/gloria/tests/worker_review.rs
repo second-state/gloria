@@ -517,13 +517,11 @@ fn a_port_that_goes_through_its_own_pipe_does_not_keep_the_pipe() {
     assert_eq!(errors(&mut h), Vec::<String>::new());
 }
 
-/// Defect, not fixed: `serialize` moves the ports and detaches the buffers of the transfer list before the page
-/// makes the pipes. When the page has 512 pipes, `postMessage` throws `DataCloneError`, and the ports and the
-/// buffers of the call are lost: the script has the port objects, and they do nothing. The HTML Standard leaves
-/// each object with its owner when the call throws. The fix must give the state of each port back to its first
-/// object (`S.ports.move` in `common.js`), or the page must reserve the pipes before `serialize` moves a port.
+/// `serialize` moves the ports and detaches the buffers of the transfer list. The page has 512 pipes at most.
+/// The bindings ask the page for the pipes before `serialize` moves a port (`pipesReady` in `common.js`): a
+/// `postMessage` that throws `DataCloneError` at the limit leaves each object with its owner, as the HTML
+/// Standard says.
 #[test]
-#[ignore = "defect: a postMessage that fails at the limit of the pipes loses the ports of its transfer list"]
 fn a_port_that_the_page_cannot_send_is_a_port_after_the_call() {
     if stress() {
         // `worker_ports.rs` has the limit. The 512 tasks are slow when each safepoint collects.
@@ -763,12 +761,6 @@ fn the_gc_keeps_a_worker_with_work_that_no_script_has_and_frees_it_after_the_wor
     assert_eq!(errors(&mut h), Vec::<String>::new());
 }
 
-/// The resident memory of this process in MiB.
-fn resident() -> usize {
-    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().expect("ps runs");
-    String::from_utf8_lossy(&out.stdout).trim().parse::<usize>().unwrap_or(0) / 1024
-}
-
 /// A measurement, not a check. It needs minutes and some GiB of memory:
 /// `cargo test --release -p gloria --test worker_review measure -- --ignored --nocapture --test-threads 1`.
 #[test]
@@ -789,42 +781,48 @@ fn measure_the_longest_pump() {
     }
 }
 
+/// The first review measured this with the resident memory of the process: 8 workers with 60 MiB in each queue
+/// made the process 540 MiB larger, and 16 ports made it 960 MiB larger. The page has one limit for all messages
+/// that wait now (`Page::set_message_limit`; the default is 128 MiB).
 #[test]
-#[ignore = "a measurement: the memory of the messages that wait"]
-fn measure_the_memory_of_the_queues() {
+fn the_messages_that_wait_have_one_limit_for_the_page() {
     let size = 60usize << 20;
+    let limit = gloria::budget::DEFAULT_MESSAGE_BYTES;
     let mut h = workers::page(&[("/never.js", "")]);
     h.net.hold("GET", &format!("{}/never.js", workers::ORIGIN));
-    let start = resident();
-    // Eight workers that load. Each has one message of 60 MiB in its queue.
-    h.page.eval(&format!("globalThis.ws = []; for (let i = 0; i < 8; i++) {{ const v = new Worker('/never.js'); const b = new ArrayBuffer({size}); new Uint8Array(b).fill(1); v.postMessage(b, [b]); ws.push(v); }} 0")).unwrap();
-    h.page.gc();
+    // Eight workers that load. A script gives each one message of 60 MiB.
+    let sent = h.page.eval(&format!("globalThis.ws = []; let sent = 0; for (let i = 0; i < 8; i++) {{ const v = new Worker('/never.js'); const b = new ArrayBuffer({size}); try {{ v.postMessage(b, [b]); sent++; }} catch (e) {{ if (e.name !== 'QuotaExceededError') throw e; }} ws.push(v); }} sent")).unwrap();
+    assert_eq!(sent, "2");
     pumps(&mut h, 2);
-    let workers = resident();
-    println!("8 workers with 60 MiB in each queue: {} MiB more ({start} MiB at the start)", workers - start);
-    // Sixteen ports for a worker that loads. Each has one message of 60 MiB in the queue of its end.
-    h.page.eval(&format!("globalThis.ports = []; for (let i = 0; i < 16; i++) {{ const c = new MessageChannel(); ws[0].postMessage(0, [c.port2]); const b = new ArrayBuffer({size}); new Uint8Array(b).fill(1); c.port1.postMessage(b, [b]); ports.push(c.port1); }} 0")).unwrap();
-    h.page.gc();
+    assert!(h.page.message_memory() > 2 * size && h.page.message_memory() <= limit);
+    // Sixteen ports for a worker that loads. A script gives each one message of 60 MiB.
+    let sent = h.page.eval(&format!("globalThis.ports = []; sent = 0; for (let i = 0; i < 16; i++) {{ const c = new MessageChannel(); ws[0].postMessage(0, [c.port2]); const b = new ArrayBuffer({size}); try {{ c.port1.postMessage(b, [b]); sent++; }} catch (e) {{ if (e.name !== 'QuotaExceededError') throw e; }} ports.push(c.port1); }} sent")).unwrap();
+    assert_eq!(sent, "0");
     pumps(&mut h, 2);
-    let ports = resident();
-    println!("16 ports with 60 MiB in each queue: {} MiB more ({} ends)", ports - workers, h.page.worker_stats().port_ends);
+    assert!(h.page.message_memory() <= limit);
     h.page.eval("for (const v of ws) v.terminate(); 0").unwrap();
     pumps(&mut h, 2);
-    println!("after terminate: {} ends, {} MiB above the start", h.page.worker_stats().port_ends, resident().saturating_sub(start));
+    assert_eq!((h.page.worker_stats().port_ends, h.page.message_memory()), (0, 0));
 }
 
+/// The first review measured this with the resident memory of the process: a worker made 4 `blob:` URLs of
+/// 50 MiB and ended, and the page kept 401 MiB until its document went away. The `blob:` URLs of a worker go
+/// away with the worker now, and the page has a limit for the Blob objects and the `blob:` URLs
+/// (`Page::set_blob_limit`; the default is 256 MiB).
 #[test]
-#[ignore = "a measurement: the memory of the blob URLs of a worker that ended"]
-fn measure_the_memory_of_the_blob_urls_of_a_worker() {
-    let mut h = workers::page(&[("/blobs.js", "let n = 0; for (let i = 0; i < 4; i++) { URL.createObjectURL(new Blob([new Uint8Array(50 << 20).fill(1)])); n++; } postMessage(n);")]);
-    // A worker makes `blob:` URLs of 200 MiB and ends. The page keeps the bytes until its document goes away.
-    let before = resident();
-    h.page.eval("globalThis.made = 0; globalThis.b = new Worker('/blobs.js'); b.onmessage = (e) => { made = e.data; b.terminate(); }; 0").unwrap();
+fn the_blob_urls_of_a_worker_that_ended_hold_nothing() {
+    let limit = gloria::budget::DEFAULT_BLOB_BYTES;
+    let mut h = workers::page(&[("/blobs.js", "let n = 0, blobs = []; try { for (let i = 0; i < 4; i++) { blobs.push(new Blob([new Uint8Array(50 << 20)])); URL.createObjectURL(blobs[i]); n++; } } catch (e) { n += e.name; } postMessage(n);")]);
+    // Each step of the loop needs 100 MiB: the Blob object, and the URL with its copy. The third step has no memory.
+    h.page.eval("globalThis.made = 0; globalThis.b = new Worker('/blobs.js'); b.onmessage = (e) => { made = e.data; }; 0").unwrap();
     pumps(&mut h, 4);
-    h.page.gc();
+    assert_eq!(json(&mut h, "made"), "\"2RangeError\"");
+    let held = h.page.blob_memory();
+    assert!(held > 200 << 20 && held <= limit, "{held}");
+    h.page.eval("b.terminate(); 0").unwrap();
     pumps(&mut h, 2);
     let stats = h.page.worker_stats();
-    println!("after a worker with {} blob URLs of 50 MiB ended ({} live, {} engines): {} MiB more", json(&mut h, "made"), stats.live, stats.engines, resident().saturating_sub(before));
+    assert_eq!((stats.live, stats.engines, h.page.blob_memory()), (0, 0, 0));
 }
 
 /// The bindings give their lists to native functions, and a script can replace `Array.prototype.push` under

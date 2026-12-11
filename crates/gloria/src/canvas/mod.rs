@@ -19,7 +19,6 @@ use crate::svg::stroke::{stroke, Cap, Join, StrokeStyle};
 use gloria_js::{HostObject, Tracer, Value};
 use paint::{ImageSource, Op, Shadow, Shape, Source, Target, Work};
 use path::{Mat, Path};
-use std::cell::Cell;
 use std::rc::Rc;
 
 /// The largest number of pixels of the bitmap of one canvas.
@@ -44,88 +43,12 @@ pub const MAX_TEXT_BYTES: usize = 65_536;
 /// The largest distance in pixels between a curve and the lines that draw it.
 const TOLERANCE: f32 = 0.02;
 
-/// The memory of the canvases of one page: the bytes that they hold now, and the limit.
-///
-/// A document whose origin is not the origin of the document of the page is a foreign document. The canvases of
-/// all foreign documents together hold at most one half of the limit. Thus a frame of another origin cannot
-/// take the memory that the canvases of the page need.
-pub struct Budget {
-    held: Cell<usize>,
-    /// The part of `held` that the canvases of the foreign documents hold.
-    foreign: Cell<usize>,
-    limit: Cell<usize>,
-}
+pub use crate::budget::{Budget, Charge};
 
-impl Default for Budget {
-    fn default() -> Budget {
-        Budget { held: Cell::new(0), foreign: Cell::new(0), limit: Cell::new(MAX_PAGE_BYTES) }
-    }
-}
-
-impl Budget {
-    /// The number of bytes that the canvases hold now.
-    pub fn get(&self) -> usize {
-        self.held.get()
-    }
-
-    /// The number of bytes that the canvases of the foreign documents hold now.
-    pub fn foreign(&self) -> usize {
-        self.foreign.get()
-    }
-
-    /// The limit in bytes.
-    pub fn limit(&self) -> usize {
-        self.limit.get()
-    }
-
-    /// The limit in bytes for the canvases of the foreign documents: one half of the limit.
-    pub fn foreign_limit(&self) -> usize {
-        self.limit.get() / 2
-    }
-
-    /// Sets the limit. It is at most `MAX_PAGE_BYTES`. Memory that the canvases hold already stays.
-    pub fn set_limit(&self, bytes: usize) {
-        self.limit.set(bytes.min(MAX_PAGE_BYTES));
-    }
-
-    #[cfg(test)]
-    fn holding(bytes: usize) -> Budget {
-        Budget { held: Cell::new(bytes), foreign: Cell::new(0), limit: Cell::new(MAX_PAGE_BYTES) }
-    }
-}
-
-/// A part of the memory of the canvases of a page. The part goes back when the value drops.
-pub struct Charge {
-    held: Rc<Budget>,
-    bytes: usize,
-    foreign: bool,
-}
-
-impl Charge {
-    /// Takes `bytes` from the memory of the page. `foreign` is true for a canvas of a foreign document: its bytes
-    /// must also fit in the part of the foreign documents. `None`: the page has no memory for the bytes.
-    pub fn take(held: &Rc<Budget>, bytes: usize, foreign: bool) -> Option<Charge> {
-        if held.get().saturating_add(bytes) > held.limit() {
-            return None;
-        }
-        if foreign {
-            if held.foreign().saturating_add(bytes) > held.foreign_limit() {
-                return None;
-            }
-            held.foreign.set(held.foreign() + bytes);
-        }
-        held.held.set(held.get() + bytes);
-        Some(Charge { held: held.clone(), bytes, foreign })
-    }
-}
-
-impl Drop for Charge {
-    fn drop(&mut self) {
-        self.held.held.set(self.held.get().saturating_sub(self.bytes));
-        if self.foreign {
-            self.held.foreign.set(self.held.foreign().saturating_sub(self.bytes));
-        }
-    }
+/// The budget of the canvases of a page (`crate::budget`): the bitmaps, the masks of the clipping regions, and
+/// the images of the patterns. The canvases of all foreign documents together hold at most one half of the limit.
+pub fn budget() -> Budget {
+    Budget::new(MAX_PAGE_BYTES, MAX_PAGE_BYTES)
 }
 
 /// The value of `fillStyle` or `strokeStyle`. A gradient or a pattern is its JavaScript object.
@@ -877,7 +800,7 @@ mod tests {
     use super::*;
 
     fn context(w: u32, h: u32) -> Context {
-        Context::new(Value::UNDEFINED, w, h, false, Rc::new(Budget::default()), false)
+        Context::new(Value::UNDEFINED, w, h, false, Rc::new(budget()), false)
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<Seg> {
@@ -902,7 +825,7 @@ mod tests {
 
     #[test]
     fn the_bitmap_is_made_at_the_first_draw() {
-        let held = Rc::new(Budget::default());
+        let held = Rc::new(budget());
         let mut c = Context::new(Value::UNDEFINED, 10, 10, false, held.clone(), false);
         assert_eq!(held.get(), 0);
         c.clear_rect(0.0, 0.0, 10.0, 10.0);
@@ -929,7 +852,8 @@ mod tests {
         let mut c = context(4097, 4097);
         assert!(c.broken);
         // The memory of the page: the second canvas loses its context.
-        let held = Rc::new(Budget::holding(MAX_PAGE_BYTES - 100));
+        let held = Rc::new(budget());
+        let _other = Charge::take(&held, MAX_PAGE_BYTES - 100, false);
         let mut c = Context::new(Value::UNDEFINED, 10, 10, false, held.clone(), false);
         c.fill_segs(&rect(0.0, 0.0, 1.0, 1.0), false, &color_source(Color::BLACK));
         assert!(c.lost && c.pixels().is_none());
@@ -938,7 +862,7 @@ mod tests {
 
     #[test]
     fn the_foreign_documents_hold_one_half_of_the_limit() {
-        let held = Rc::new(Budget::default());
+        let held = Rc::new(budget());
         held.set_limit(1000);
         let mut far = Context::new(Value::UNDEFINED, 10, 10, false, held.clone(), true);
         far.snapshot();
@@ -992,7 +916,7 @@ mod tests {
         assert_eq!(px(&mut c, 2, 1), [43, 53, 63, 73]);
         assert_eq!(px(&mut c, 1, 1), [0, 0, 0, 0]);
         // A context without alpha keeps the alpha 255.
-        let mut c = Context::new(Value::UNDEFINED, 1, 1, true, Rc::new(Budget::default()), false);
+        let mut c = Context::new(Value::UNDEFINED, 1, 1, true, Rc::new(budget()), false);
         assert_eq!(px(&mut c, 0, 0), [0, 0, 0, 255]);
         c.put_image_data(&[255, 255, 255, 128], 1, 1, 0, 0, [0, 0, 1, 1]);
         assert_eq!(px(&mut c, 0, 0), [128, 128, 128, 255]);

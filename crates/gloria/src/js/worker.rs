@@ -30,7 +30,7 @@ fn home(c: &crate::page::Core) -> Home {
 }
 
 /// True if the global scope of the caller is foreign (`crate::worker::Rec::foreign`).
-fn foreign(vm: &mut Vm) -> bool {
+pub(crate) fn foreign(vm: &mut Vm) -> bool {
     let document = crate::frames::foreign_document(vm);
     core(vm).is_some_and(|c| match c.worker_id {
         0 => document,
@@ -47,6 +47,15 @@ fn port_pipe(vm: &mut Vm, _: Value, _: &[Value]) -> R {
         c.workers.pipe(home, foreign)
     });
     Ok(Value::num(end as f64))
+}
+
+/// `$.portRoom(count)`: true if the caller can make `count` pipes now. `postMessage` asks before it moves the
+/// ports of its transfer list, so a call that the page cannot do leaves each port with its owner.
+fn port_room(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let count = vm.to_number(arg(args, 0))?;
+    let count = if count.is_finite() && count > 0.0 { count as usize } else { 0 };
+    let foreign = foreign(vm);
+    Ok(Value::bool(core(vm).is_none_or(|c| c.workers.pipe_room(count, foreign))))
 }
 
 /// `$.portHome(end)`: a port came out of a message into this global scope.
@@ -227,6 +236,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("workerStart", 3, worker_start),
         ("workerPost", 4, worker_post),
         ("portPipe", 0, port_pipe),
+        ("portRoom", 1, port_room),
         ("portHome", 1, port_home),
         ("portLeave", 2, port_leave),
         ("portPost", 4, port_post),

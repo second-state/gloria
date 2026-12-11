@@ -279,6 +279,9 @@ impl Record {
             self.line(&["time-limit"]);
         }
         self.line(&["pumps", &self.pumps.to_string(), &self.clock_end.to_string()]);
+        // The largest numbers of bytes of the messages that waited, and of the Blob objects with the `blob:` URLs.
+        let (messages, blobs) = page.memory_peaks();
+        self.line(&["memory", &messages.to_string(), &blobs.to_string()]);
         if page.is_loading() {
             self.line(&["still-loading"]);
         }

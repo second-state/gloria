@@ -25,3 +25,5 @@ Use one name for one concept. Read this page before you write documents or code.
 | effect | A transition or an animation of CSS that an element has. The `Animator` of a page holds the effects. | tween |
 | worker | A dedicated worker of the HTML Standard: a script with a global scope and an engine of its own. The page runs its tasks on the thread of the page. | web worker, thread, background script |
 | owner (of a worker) | The document, or the worker, whose script made the worker. The events of the worker go to the `Worker` object of the owner. | parent, creator |
+| budget | The bytes of one kind that a page holds now, and their limit (`budget::Budget`). A page has three: the canvases, the messages that wait, and the Blob objects with the `blob:` URLs. | quota, pool, cap |
+| foreign document | A document that a frame shows, and whose origin is not the origin of the document of the page. The foreign documents and their workers together get one half of each budget. | third-party document, cross-origin frame |

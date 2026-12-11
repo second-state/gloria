@@ -6,6 +6,7 @@
 //! has no rules of its own: it moves bytes, and it calls `crate::net`.
 
 use super::{arg, core, string, R};
+use crate::budget::{much_memory, Charge};
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
 use crate::navigate::{no_public_suffix, referrer_for, same_site};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
@@ -13,7 +14,8 @@ use crate::net::form::{self, Entry, EntryValue};
 use crate::net::http;
 use crate::net::mime::MimeType;
 use crate::net::url::{self, Url};
-use crate::page::Core;
+use crate::page::{Core, DocOrigin};
+use gloria_js::interp::ErrorType;
 use gloria_js::{JsResult, ObjId, PropKey, Value, Vm};
 
 /// A request of a script that waits for its events.
@@ -561,7 +563,66 @@ fn form_entries(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     entry_values(vm, &entries)
 }
 
-// ---- `blob:` URLs ----
+// ---- Blob objects and `blob:` URLs ----
+
+/// The text of the `RangeError` of a script that needs more memory for Blob objects and `blob:` URLs than the
+/// page has (`Page::set_blob_limit`). An ArrayBuffer that the engine cannot make gives a `RangeError` also.
+const NO_BLOB_MEMORY: &str = "The page has no memory for the Blob";
+
+/// One `blob:` URL: a copy of the bytes of its Blob object.
+pub(crate) struct BlobUrl {
+    bytes: Vec<u8>,
+    content_type: String,
+    /// Only a global scope with this origin reads the bytes and removes the URL.
+    origin: DocOrigin,
+    /// The identity of the document, or of the global scope of the worker, that made the URL. The URL goes away
+    /// with it (`Core::release`).
+    pub(crate) doc: u64,
+    _charge: Charge,
+}
+
+/// The host data of the object that a Blob object keeps: the part of the budget of the page for the bytes of
+/// the Blob object. The part goes back when the collector frees the Blob object.
+struct BlobHold {
+    _charge: Charge,
+}
+
+impl gloria_js::HostObject for BlobHold {
+    fn trace(&self, _: &mut gloria_js::Tracer) {}
+}
+
+/// Asks the collector to run when the Blob objects of the page hold much memory (`crate::budget::much_memory`).
+fn collect_if_many_blobs(vm: &mut Vm, foreign: bool) {
+    let Some(c) = core(vm) else { return };
+    let held = c.blob_held.clone();
+    let mut much = much_memory(held.get(), held.limit(), &mut c.blob_collect_over.0);
+    much |= foreign && much_memory(held.foreign(), held.foreign_limit(), &mut c.blob_collect_over.1);
+    if much {
+        vm.request_gc();
+    }
+}
+
+/// `$.blobHold(size)`: takes the bytes of a new Blob object from the budget of the page. The result is an
+/// object that the Blob object keeps. A `RangeError`: the page has no memory for the bytes.
+fn blob_hold(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let size = vm.to_number(arg(args, 0))?;
+    let size = if size.is_finite() && size > 0.0 { size as usize } else { 0 };
+    let foreign = super::worker::foreign(vm);
+    let Some(held) = core(vm).map(|c| c.blob_held.clone()) else { return Ok(Value::NULL) };
+    let Some(charge) = Charge::take(&held, size, foreign) else {
+        // The bytes of the Blob objects that the script dropped come back with the next collection.
+        vm.request_gc();
+        return vm.throw(ErrorType::Range, NO_BLOB_MEMORY);
+    };
+    // No script gets the object, so its prototype has no effect.
+    let proto = match this.as_obj() {
+        Some(o) => o,
+        None => vm.new_object(),
+    };
+    let hold = vm.new_host_object(proto, Box::new(BlobHold { _charge: charge }));
+    collect_if_many_blobs(vm, foreign);
+    Ok(Value::obj(hold))
+}
 
 /// `$.blob(what, ...)`: `create(bytes, type)` gives a new `blob:` URL, `revoke(url)` removes it, and `get(url)`
 /// gives `[type, bytes]` or `null`.
@@ -571,18 +632,24 @@ fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "create" => {
             let bytes = buffer_bytes(vm, arg(args, 1));
             let content_type = string(vm, arg(args, 2))?;
+            let foreign = super::worker::foreign(vm);
             let Some(c) = core(vm) else { return Ok(Value::NULL) };
             let origin = Url::parse(c.origin_url(), None).map(|u| u.origin().serialize()).unwrap_or_else(|_| "null".to_string());
             let id: Vec<String> = (0..4).map(|_| format!("{:08x}", c.random())).collect();
             let target = format!("blob:{origin}/{}", id.join("-"));
-            let owner = c.origin.clone();
-            c.blobs.insert(target.clone(), (bytes, content_type, owner));
+            // The URL has a copy of the bytes. The text of the URL and of the type count also, so a script
+            // cannot make URLs without an end.
+            let Some(charge) = Charge::take(&c.blob_held, bytes.len() + target.len() + content_type.len(), foreign) else {
+                return vm.throw(ErrorType::Range, NO_BLOB_MEMORY);
+            };
+            let url = BlobUrl { bytes, content_type, origin: c.origin.clone(), doc: c.doc_id, _charge: charge };
+            c.blobs.insert(target.clone(), url);
             Ok(vm.str(&target))
         }
         "revoke" => {
             let target = string(vm, arg(args, 1))?;
             if let Some(c) = core(vm) {
-                if c.blobs.get(&target).is_some_and(|b| b.2.same(&c.origin)) {
+                if c.blobs.get(&target).is_some_and(|b| b.origin.same(&c.origin)) {
                     c.blobs.remove(&target);
                 }
             }
@@ -592,7 +659,7 @@ fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let target = string(vm, arg(args, 1))?;
             let target = target.split('#').next().unwrap_or("").to_string();
             // Only a document with the origin of the document that made the URL reads the bytes.
-            let found = core(vm).and_then(|c| c.blobs.get(&target).filter(|b| b.2.same(&c.origin)).map(|b| (b.0.clone(), b.1.clone())));
+            let found = core(vm).and_then(|c| c.blobs.get(&target).filter(|b| b.origin.same(&c.origin)).map(|b| (b.bytes.clone(), b.content_type.clone())));
             let Some((bytes, content_type)) = found else { return Ok(Value::NULL) };
             let values = vec![vm.str(&content_type), new_buffer(vm, &bytes)?];
             Ok(Value::obj(vm.new_array(values)))
@@ -676,6 +743,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("multipartDecode", 2, multipart_decode),
         ("formEntries", 2, form_entries),
         ("blob", 3, blob),
+        ("blobHold", 1, blob_hold),
         ("env", 0, env),
         ("cookie", 0, cookie),
         ("setCookie", 1, set_cookie),

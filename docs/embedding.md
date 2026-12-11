@@ -875,10 +875,29 @@ is 64. With 0, the page starts no worker. A worker above the limit does not star
 uses more stops, and the worker continues with its next task. An error that no code of the worker and no
 listener of its owner handles is a `PageEvent::ScriptError`; its `url` is the script of the worker.
 
+**The memory of messages and of Blob objects.** A script controls two more kinds of memory, and the page has a
+limit for each of them, as it has for the canvases:
+
+| | The default | The host sets | The host reads | Above the limit |
+|---|---|---|---|---|
+| The messages that wait: `postMessage` to a worker, to its owner, to a message port in another heap, and to a window of another origin | 128 MiB | `Page::set_message_limit(bytes)` | `Page::message_memory()` | `postMessage` throws `QuotaExceededError`; a message for a window of another origin does not go, and the log gets a `Warn` line |
+| The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
+
+The frames whose origin is not the origin of the page, and their workers, get at most one half of each number
+together. A limit that the host makes smaller frees nothing: the page keeps what it holds, and it takes no more.
+`Page::memory_peaks()` gives the largest values of the two numbers since the host made the page.
+For a small device: the largest numbers of the 40 saved pages of the acceptance run are 0.4 MiB of messages and
+1.0 MiB of Blob objects, so small numbers break few pages. A page that makes a file for a download, or that sends an image to a worker,
+needs the size of that data two times (the object and its copy). Start with 8 MiB for the messages and 16 MiB for
+the Blob objects on a device with 256 MiB of memory, read `memory_peaks` with the pages that the device must
+show, and make the numbers larger if a page needs more.
+
 **Memory.** Each document has its own engine with its own heap. A navigation drops the engine of the old
 document with all its objects, timers, and listeners. The engine collects garbage on its own while scripts run.
 `Page::gc()` collects now and returns the number of items that it freed; a host does not need it. There is no limit
-for the size of the heap or of a response. A decoded image has at most 64 * 1024 * 1024 pixels (256 MB); the
+for the size of the heap or of a response: a script that keeps ArrayBuffer objects or strings takes memory until
+the operating system stops the process (`docs/browser-design.md`, section 9, "The heap has no limit", has the
+measurements). Give the process of the page a memory limit of the operating system. A decoded image has at most 64 * 1024 * 1024 pixels (256 MB); the
 decoder of a WebP picture needs at most 1.5 bytes for each pixel more while it works.
 
 **The stack.** Input that nests deep does not overflow the stack of the thread. Each recursive function of the
@@ -986,7 +1005,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
 | `NavSettings` | Fields will come. |
-| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `eval`, `gc` | Expected to change. |
+| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `memory_peaks`, `eval`, `gc` | Expected to change. |
 | `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |
 | The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
 | The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |
