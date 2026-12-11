@@ -1393,52 +1393,126 @@ impl Page {
 ### Frames (`<iframe>`)
 
 The code is `frames.rs`, `js/frames.rs`, and the parts of `page.rs`, `navigate.rs`, and `dom.rs` that this section
-names. The tests are `tests/frames.rs` (the behavior) and `tests/frames_security.rs` (the origin check).
+names. The tests are `tests/frames.rs` (the behavior), `tests/frames_security.rs` (each way to bring a document of
+another origin into a frame), and `tests/frames_cross_origin.rs` (the attacks on a frame of another origin).
 
 **The security rule.** A page has one engine and one heap. Each frame has its own realm and its own document in
-that heap (`Vm::create_realm`). A script of one frame can reach each object of the other frames: there is no
-window proxy and no check at an object operation. Thus the rule is: **a frame shows only a document of the origin
-of the page.** A document of another origin is never in the heap. The page does not parse it, and no script of it
-runs. The frame is then an empty box.
+that heap (`Vm::create_realm`). The engine has no check at an object operation: a script that holds an object of
+another realm can do each operation on it. Thus the rule is: **a script gets an object of another document only
+if the two documents have the same origin.** The native functions of the bindings enforce the rule. The script of
+the bindings (`prelude.js` and the other files of a realm) is not a part of the barrier: a script of the page can
+change the built-in objects that it uses.
 
-One function makes the decision: `Core::frame_url_allowed` (`frames.rs`). It allows `about:blank`, `about:srcdoc`,
-and an `http:` or `https:` URL with the scheme, the host, and the port of the document of the page. It refuses each
-other URL: another origin, `data:`, `blob:`, `file:`, `about:` with another path, and a URL that does not parse.
-Each way to give a frame a document goes through it:
+Each document has an origin (`page::DocOrigin`, in `Core.origin`): the scheme, the host, and the port of its URL,
+or an opaque origin. An opaque origin is the same as no other origin. `about:blank` and `srcdoc` take the origin
+of the document that has the `iframe` element. A `sandbox` attribute without `allow-same-origin` gives a new
+opaque origin.
+
+Two functions make the decisions (`frames.rs`):
+
+- `frames::can_read(vm, id)`: true if the document that runs has the origin of the document of the frame `id`.
+- `frames::frame_window(vm, id)`: the window of a frame for the script that runs. It is the one function that
+  gives a window to a script. If `can_read` is true, the result is the global object of the document. If not,
+  the result is the **cross-origin window** of the frame: an object of the realm of the reader (`js/cross.js`)
+  that knows only the id of the frame. No object of the other document is in it or behind it. A document that
+  the page unloaded gets nothing.
+
+Each path between two documents uses them:
+
+| The path | What a document of another origin gets |
+|---|---|
+| `iframe.contentWindow`, `window[i]`, `frames`, `parent`, `top`, `window.open(url, name)`, `MessageEvent.source` | the cross-origin window (`frame_window`) |
+| `iframe.contentDocument`, `getSVGDocument` | `null` |
+| `window.frameElement` | `null` |
+| A property of the window with the `name` of a frame | the element or the window that `frame_window` gives; a name on a cross-origin window throws |
+| `postMessage` | the sender makes the text of the structured clone, and the receiver makes its own objects from the text |
+| An error that a script of the other document throws | nothing: each task runs in one realm, and `ScriptError`, `onerror`, and `unhandledrejection` go to the realm of the script |
+| `Function.prototype.caller`, `arguments.callee`, `error.stack` | no function of the other realm calls a function of this realm; script text without a file has the URL of its own document as its name |
+| Module files, import maps | each document has its own table (`AllModuleFiles`) |
+| `blob:` URLs | only a document of the origin that made the URL reads it |
+| `localStorage`, `sessionStorage` | the key is the origin of the document; a document with an opaque origin has a store of its own that the page does not save |
+| Cookies | the URL of the document; a frame of another site is a cross-site context for `SameSite` |
+| `fetch`, `XMLHttpRequest`, the `Referer` and `Origin` headers | the origin and the URL of the document of the frame |
+| Pointer and key events, the focus, the selection, hit tests | an event goes to one document; the document around a frame sees the `iframe` element only |
+
+**The cross-origin window.** A script of another origin can read `window`, `self`, `frames`, `location`,
+`closed`, `length`, `top`, `parent`, `opener` (always `null`), and the child frames by index. It can call
+`postMessage`, `close`, `focus`, and `blur` (the last three do nothing). It can set `location` and
+`location.href`, and it can call `location.replace`. Each other operation throws a `SecurityError`
+`DOMException` of the realm of the reader. The prototype is `null`. The functions and the accessors are
+functions of the realm of the reader. The native functions behind it (`$.xInfo`, `$.xWindow`, `$.xPost`,
+`$.xNavigate` in `js/frames.rs`) take the id of a frame; each of them is safe for each caller and each id.
+
+**Messages across origins.** `postMessage` to a cross-origin window puts a `CrossMessage` (the text, the origin
+of the sender, and the target origin) into `Core.messages`. `Page::pump` gives each message to the realm of the
+receiver in a task of its own (`Page::deliver_messages`). The page compares the target origin with the origin of
+the document that the frame shows at that time. `event.origin` comes from `Core.origin` of the sender, and
+`event.source` comes from `frame_window`: a script cannot forge the two. At most 1024 messages wait, and a
+message has at most 16 MiB; the page drops the others and writes a warning. An `ArrayBuffer` of the transfer list
+is detached in the sender. A `MessagePort` cannot go to another origin: `postMessage` throws a `DataCloneError`.
+
+**Which documents a frame loads.** `Core::frame_url_allowed` (`frames.rs`) is the one function that decides if a
+frame may load a URL. It allows `about:blank`, `about:srcdoc`, and an `http:` or `https:` URL. It refuses each
+other URL: `data:`, `blob:`, `file:`, `about:` with another path, and a URL that does not parse. Each way to give
+a frame a document goes through it:
 
 | The way | The place of the check |
 |---|---|
 | The attribute `src`, also when a script changes it | `Page::load_frame`, before the frame gets a realm |
 | `location`, a link, a form, `window.open(url, name)`, a `target`, a refresh | `Page::navigate_with`, before the request |
+| `location` of a cross-origin window | `Page::navigate_other`, then `Page::navigate_with` |
 | A redirect that the page follows | `Page::document_event`, before the next request |
-| A redirect that the host followed (the response has another URL) | `Page::document_event`; the page does not read the body and does not store the cookies |
-| `history.pushState` in a frame | the prelude compares the origin; `js/state.rs` calls the check again |
+| A redirect that the host followed (the response has another URL) | `Page::document_event`; the document gets the origin of the URL of the response |
+| `history.pushState` in a frame | the prelude compares the origin; `js/state.rs` calls `Core::url_has_own_origin` |
 | Each new document of a frame | `Page::commit` calls the check one more time |
 
-A navigation that the check refuses unloads the frame: the old document goes away, and the frame shows nothing.
+A navigation that a rule refuses unloads the frame: the old document goes away, and the frame shows nothing.
 The page writes a warning to the console log, emits `PageEvent::FrameBlocked { url, reason }`, and dispatches a
 `load` event at the `iframe` element, so that a script cannot tell why the frame is empty. `contentWindow` and
-`contentDocument` of such a frame are `null`, and the window of the parent has no property for it.
+`contentDocument` of such a frame are `null`, and the window of the parent has no property for it. The reasons:
+
+| `reason` | The cause |
+|---|---|
+| `the URL of the document does not parse` | `frame_url_allowed` |
+| `a frame does not show a document with this scheme` | `frame_url_allowed`: `data:`, `blob:`, `file:`, and the others |
+| `the frame has too many frames around it` | the depth limit, 8 (`MAX_FRAME_DEPTH`) |
+| `the page has too many frames` | the limit for one page, 256 (`MAX_FRAMES`) |
+| `the frame would show the document of a frame around it` | a frame whose URL is the URL of one of its ancestors |
+| `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
+| `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |
+| `the frame-ancestors directive of the response forbids the frame` | `Content-Security-Policy`: one of the documents around the frame is not in the source list |
+
+**Who navigates which frame** (`Page::may_navigate`). A document navigates its own frame and each frame in it.
+It navigates another frame only if it has the origin of the document of that frame or of the document around
+that frame. It navigates the top frame if it has the origin of the page, or if the user did an action in the
+frame not more than 5 seconds before (`ACTIVATION_MS`; a pointer event or a key event that the page routed into
+the frame). A refused navigation is a warning in the console log; the frames stay as they are. A `javascript:`
+URL for the window of another origin does not run.
 
 More rules:
 
-- `srcdoc` and `about:blank` are the only documents that take the origin of the page without a URL of that origin.
-  `Core::origin_url` gives the URL for their cookies, storage, `fetch`, and module requests.
+- `Core::origin_url` gives the URL for the cookies, the storage, `fetch`, and the module requests of a document
+  that has no URL of its own origin (`about:blank`, `srcdoc`, a sandboxed document).
 - `document.domain` has a getter only. An assignment does nothing (it throws in strict mode). No script can
   change an origin.
 - A `javascript:` URL in `src` does not run. The frame shows `about:blank`, and the log gets a warning.
-- `sandbox`: the page cannot give a document an opaque origin, and it cannot stop the scripts of one document.
-  Thus a frame whose `sandbox` attribute does not have `allow-same-origin` and `allow-scripts` together shows
-  nothing, and the page sends no request for it. With the two tokens the document loads, and the page enforces
-  `allow-forms`, `allow-modals`, `allow-popups`, and `allow-top-navigation`. The frames in the frame get the
-  same limits. The other tokens are parsed and not used.
-- `X-Frame-Options` and `frame-ancestors` of `Content-Security-Policy` (`navigate::frame_forbidden`): `DENY`,
-  `'none'`, and a source list without the origin of the page refuse the document. `SAMEORIGIN` and `'self'`
-  allow it, because each ancestor has the origin of the page. `frame-ancestors` is used in place of
-  `X-Frame-Options`. A source that the page does not know refuses the document.
-- The depth limit is 8 frames (`MAX_FRAME_DEPTH`). A frame whose URL is the URL of one of its ancestors does not
-  load.
-- The process is the second barrier: the host runs Gloria in a process of its own.
+- `sandbox` (`page::Sandbox`; `HTMLIFrameElement.sandbox` is a `DOMTokenList`). Without `allow-same-origin` the
+  document has an opaque origin. Without `allow-scripts` the page runs no script of the document: no `script`
+  element, no event handler attribute, and no `javascript:` URL. The page enforces `allow-forms`,
+  `allow-modals`, `allow-popups`, `allow-top-navigation`, and `allow-top-navigation-by-user-activation`. A
+  sandboxed document navigates only its own frame, the frames in it, and, with a token, the top frame. The
+  frames in the frame get the same limits. The page reads the attribute when the frame loads a document. The
+  other tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
+  window of its parent of the same origin, so the other limits do not hold against it; the HTML Standard has
+  the same warning.
+- `X-Frame-Options` and `frame-ancestors` of `Content-Security-Policy` (`navigate::frame_forbidden`) look at each
+  document around the frame (`Page::ancestor_origin_urls`). `frame-ancestors` is used in place of
+  `X-Frame-Options`. A source with a scheme, a host (also `*.host`), and a port matches; a source that the page
+  does not know refuses the document.
+- A frame whose URL is the URL of one of its ancestors does not load.
+- `Page::frame_stats` counts the frames, the realms, the nodes, and the timers.
+- The process is the second barrier: the host runs Gloria in a process of its own. All origins of a page are in
+  one address space, so the rule above does not stop an attack that reads memory through a timing side channel.
 
 **The structure.**
 
@@ -1458,8 +1532,8 @@ More rules:
 - The page of a new document still gets a new engine. All frames go away with the old engine.
 - Each frame has its own session history. `Page::go_back` moves only through the history of the page.
 
-**The load.** `src` starts a document request with the frame as the initiator, the cookies of the page, and the
-URL of the parent as the referrer. `srcdoc` parses its text with the URL `about:srcdoc`. A frame without `src`
+**The load.** `src` starts a document request with the frame as the initiator, the cookies of the URL of the
+document, and the URL of the parent as the referrer (only the origin, if the frame has another origin). `srcdoc` parses its text with the URL `about:srcdoc`. A frame without `src`
 gets an empty document at once. The `load` event of the `iframe` element comes after the `load` event of the
 window of the frame, and the `load` event of the parent waits for each frame. The host gets the navigation events
 of the page only; an event of a frame that the host gets is `FrameBlocked`, `ScriptError`, `StorageChanged`,
@@ -1468,7 +1542,8 @@ of the page only; an event of a frame that the host gets is `FrameBlocked`, `Scr
 **Scripts.** `contentWindow`, `contentDocument`, `window[i]`, `window.frames`, a property with the `name` of the
 frame, `length`, `parent`, `top`, `frameElement`, and `self`. `window.postMessage` makes the message again in the
 realm of the target; `event.source` is the window of the caller, `event.origin` is its origin, and a
-`targetOrigin` that is not the origin of the target drops the message.
+`targetOrigin` that is not the origin of the target drops the message. Between two origins these give the
+cross-origin window, `null`, or a message as text (see the rule above).
 
 **Targets.** `target` and `formtarget` with the name of a frame, `_self`, `_parent`, or `_top` navigate that
 frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigate the frame of the link.
@@ -1488,16 +1563,23 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
 
 **Not implemented.**
 
-- A frame of another origin (see above). A page that needs a widget of another site shows an empty box.
-- A window proxy. `contentWindow` is the global object of the document. After a navigation of the frame it is
-  another object, and the old object stays the window of the old document.
+- A window proxy for a document of the same origin. `contentWindow` is then the global object of the document.
+  After a navigation of the frame it is another object, and the old object stays the window of the old document.
+- One identity for a cross-origin window. Each realm has its own object for the window of a frame. Thus two
+  documents of one origin get two objects for the same window of another origin, and the two are not `===`.
+- A `MessagePort` in a message to a window of another origin. A name of a frame as a property of a cross-origin
+  window (it throws). `location.ancestorOrigins`. `BroadcastChannel` and the `storage` event.
+- A frame with a `data:`, `blob:`, or `file:` document.
+- The content of `noscript` in a frame whose sandbox stops the scripts.
+- The check of the focus: `element.focus()` in a frame does not move the keyboard to the frame, so a frame
+  cannot take the keys of the user. The dialogs (`alert`, `confirm`, `prompt`) of a frame of another origin go
+  to the host without the origin of the frame.
 - The joint session history: `history.back()` in a frame moves through the history of that frame only.
 - `unload`, `pagehide`, and `beforeunload` events when a frame goes away.
 - `<base target>`, the attributes `loading`, `allow`, `referrerpolicy`, and `csp` of `iframe`, and the elements
   `frame`, `frameset`, `object`, and `embed`.
-- `Page::cursor_at` does not look into a frame. `element.focus()` in a frame does not move the
-  focus of the parent to the `iframe` element.
-- A page with a `file:` URL shows only `srcdoc` and `about:blank` frames, because a `file:` URL has an opaque origin.
+- `Page::cursor_at` does not look into a frame.
+- A page with a `file:` URL shows only `srcdoc` and `about:blank` frames. They take the opaque origin of the page.
 - A `srcdoc` frame makes the realm of its first `about:blank` document and then the realm of its document; the
   GC frees the first one.
 
@@ -1704,7 +1786,7 @@ Not implemented:
   `Date`, and a cycle are correct states, and a later document of the entry reads the same value.
 - `MessageChannel` and `MessagePort` work in the one thread of the page. A message is a task. A port starts with
   `start()` or with an assignment to `onmessage`. A port that moves in a transfer list takes the messages that
-  wait in it. `window.postMessage` sends to the same window. `BroadcastChannel` is not defined.
+  wait in it. `window.postMessage` sends to the same window or to the window of a frame (section 9, "Frames"). `BroadcastChannel` is not defined.
 - The `storage` event does not fire: a page is one document, and the event is for the other documents of an origin.
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
@@ -1721,9 +1803,9 @@ Not implemented:
 - A `meta` element with `http-equiv="refresh"` that a script puts into the document, or whose attributes a script
   sets while it is in the document, starts the refresh after the task.
 - A `link` element with a style sheet in a `data:` URL gets no `load` event.
-- An `iframe` shows a document of the origin of the page. A frame of another origin is an empty box that gets a
-  `load` event; its `contentWindow` and `contentDocument` are `null`. Section 9, "Frames", has the rule and the
-  list of what is not implemented.
+- An `iframe` shows a document of each origin. For a frame of another origin, `contentDocument` is `null` and
+  `contentWindow` is the cross-origin window. The `sandbox` attribute is implemented. Section 9, "Frames", has
+  the rule and the list of what is not implemented.
 - Custom elements (`js/custom.js`; the tests are `tests/dom_custom_elements.rs`): `customElements.define`, `get`,
   `getName`, `whenDefined`, and `upgrade` for autonomous custom elements, `new` of a defined class, and the
   reactions `connectedCallback`, `disconnectedCallback`, and `attributeChangedCallback` with
@@ -1753,7 +1835,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument` (a frame of the origin of the page; section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `CanvasRenderingContext2D`, `OffscreenCanvas`, `requestFullscreen` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` (false: no command is supported) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 

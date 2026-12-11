@@ -57,10 +57,10 @@ pub enum PageEvent {
     StorageChanged { origin: String },
     /// A form submission stopped because a control is not valid.
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
-    /// The page did not load a document into a frame, and the frame shows nothing: the document does not have
-    /// the origin of the document of the page, a header of the response forbids a frame, or the `sandbox`
-    /// attribute asks for a thing that the page cannot do. `url` is the URL of the document and `reason` is a
-    /// text for a person. The console log has the same text.
+    /// The page did not load a document into a frame, and the frame shows nothing: the URL has a scheme that a
+    /// frame does not show, the page has too many frames, or a header of the response forbids a frame. A frame
+    /// of another origin loads. `url` is the URL of the document and `reason` is a text for a person
+    /// (`docs/browser-design.md`, section 9, "Frames", has the list). The console log has the same text.
     FrameBlocked { url: String, reason: String },
 }
 
