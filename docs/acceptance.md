@@ -179,6 +179,16 @@ Each line says what the reader saw. "The cause is not known" means: no one exami
   `undefined is not a function` is gone, and the class stays "broken". The page still shows the same text: its
   check of the browser needs `CSS.supports("(color: hsl(from white h s l))")` (the relative color syntax) and
   `CSS.supports("(grid-template-rows: subgrid)")`, and the two give false.
+  The tree of 2026-12-12 has the relative color syntax and subgrid, and the two checks give true. In a run of all
+  40 pages on that tree, the page shows its login form at the two widths: the heading, the two text fields, the
+  login button, and the buttons of the two login services. The class is "usable with defects", and the cause of
+  the defects is the replay, not the engine: the page now asks for files that the store does not have. They are
+  the script with the SVG icons (the buttons have no icons), the logo for a narrow viewport (a box with a border
+  at 480), and two POST requests. The page has 2 script errors at each width, and each one is a request that is
+  not in the store. `scripts/acceptance.py more` downloads the two files. The same run and a run of the commit
+  before the two features have the same counts of errors for the other 39 pages. Their PNG files are equal except
+  for `mdn-article` (a banner has its background from `color-mix()` now) and `pypi-login` (no difference that a
+  reader sees).
 - `mail163-login`: the page shows its QR panel, and the QR code is larger than the layer on top of it (the cause
   is not known). The document of the login frame loads. A script of the frame stops with
   `Cannot read properties of undefined (reading 'prototype')`: the script reads `arguments.callee.caller`, and the
