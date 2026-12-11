@@ -14,6 +14,7 @@
 
   // The definitions, by name and by constructor.
   const byName = new Map(), byConstructor = new Map();
+  S.shadowDisabled = (el) => byName.get(el.localName)?.noShadow === true;
   // The promises of `whenDefined` for the names that have no definition.
   const waiting = new Map();
   // The definition of each custom element. The value is `null` for an element whose constructor failed.
@@ -154,6 +155,9 @@
           const list = ctor.observedAttributes;
           if (list !== undefined) def.observed = new Set([...list].map(String));
         }
+        // `disabledFeatures` with 'shadow': `attachShadow` of an element of the class is an error.
+        const disabled = ctor.disabledFeatures;
+        def.noShadow = disabled !== undefined && [...disabled].map(String).includes('shadow');
       } finally {
         defining = false;
       }

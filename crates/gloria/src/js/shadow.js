@@ -48,6 +48,7 @@
       if (init === null || (typeof init !== 'object' && typeof init !== 'function')) throw new TypeError('attachShadow needs an object with a mode');
       const mode = member(init, 'mode', ['open', 'closed'], undefined);
       const assignment = member(init, 'slotAssignment', ['named', 'manual'], 'named');
+      if (S.shadowDisabled(this)) throw new DOMException('The definition of the element disables shadow trees', 'NotSupportedError');
       return $.attachShadow(this, mode === 'open', Boolean(init.delegatesFocus), assignment === 'manual', Boolean(init.clonable), Boolean(init.serializable));
     },
     get shadowRoot() {

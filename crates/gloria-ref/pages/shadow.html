@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shadow trees</title>
+<style>
+  body { margin: 20px; font: 16px/1.4 sans-serif; background: #f4f1ea; color: #1f2933; }
+  h1 { font-size: 22px; margin: 0 0 12px; }
+  /* The rules of the document do not go into a shadow tree. */
+  .bar { height: 40px; background: #c62828; }
+  header { background: #c62828; }
+  .swatch { width: 40px; height: 24px; }
+  x-card { margin-bottom: 12px; }
+  /* The document gives a style to a part of the shadow tree. */
+  x-card::part(foot) { background: #6a1b9a; }
+  #note { margin: 12px 0 0; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Shadow trees</h1>
+
+<!-- A custom element: its constructor makes the shadow tree. -->
+<x-card id="card">
+  <span slot="title">A named slot</span>
+  <div class="swatch" id="swatch"></div>
+  <div class="swatch plain" id="plain"></div>
+  <b slot="nothing" id="lost">No slot has this name: the page does not show this text.</b>
+</x-card>
+
+<!-- A host without children: the slots show their fallback content. -->
+<x-card id="warn" class="warn"></x-card>
+
+<section class="dark"><x-card id="dark"><span slot="title">:host-context(.dark)</span></x-card></section>
+
+<!-- A declarative shadow root: the parser makes it. -->
+<div id="decl">
+  <template shadowrootmode="open">
+    <style>
+      :host { display: block; margin-bottom: 12px; border-left: 6px solid #2e7d32; }
+      .bar { height: 20px; background: #2e7d32; }
+      ::slotted(p) { margin: 0; padding-left: 8px; height: 24px; background: #bbdefb; }
+    </style>
+    <div class="bar" id="inner"></div>
+    <slot></slot>
+  </template>
+  <p id="light">A declarative shadow root</p>
+</div>
+
+<div class="bar" id="outer"></div>
+<p id="note"></p>
+
+<script>
+  customElements.define('x-card', class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: 'open' }).innerHTML = `
+        <style>
+          :host { display: block; border: 2px solid #1f3a5f; background: #fff; }
+          :host(.warn) { border-color: #c62828; }
+          :host-context(.dark) { background: #263238; }
+          header { height: 28px; padding-left: 8px; background: #1f3a5f; color: #fff; }
+          .body { padding: 8px; }
+          ::slotted(.swatch) { background: #ff8f00; }
+          ::slotted(.plain) { margin-top: 4px; background: #00838f; }
+          .fallback { display: block; width: 40px; height: 24px; background: #9e9e9e; }
+          footer { height: 10px; background: #ddd; }
+        </style>
+        <header id="head"><slot name="title">No title</slot></header>
+        <div class="body" id="body"><slot><span class="fallback" id="fallback"></span></slot></div>
+        <footer part="foot" id="foot"></footer>`;
+    }
+  });
+  const card = document.getElementById('card');
+  const path = [];
+  card.addEventListener('ping', (e) => path.push(e.target.id, e.composedPath().length));
+  document.getElementById('swatch').dispatchEvent(new Event('ping', { bubbles: true }));
+  card.shadowRoot.getElementById('foot').dispatchEvent(new Event('ping', { bubbles: true, composed: true }));
+  document.getElementById('note').textContent = [
+    'Bars that the document finds: ' + document.querySelectorAll('.bar').length,
+    'slots of the card: ' + card.shadowRoot.querySelectorAll('slot').length,
+    'boxes of the element without a slot: ' + document.getElementById('lost').getClientRects().length,
+    'targets: ' + path.join(' '),
+  ].join('; ') + '.';
+</script>
+</body>
+</html>

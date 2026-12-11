@@ -220,12 +220,12 @@ fn ev_composed_path(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     before.reverse();
     before.push(path[at]);
     let (mut hidden, mut max) = (level, level);
-    for i in at + 1..path.len() {
+    for (i, item) in path.iter().enumerate().skip(at + 1) {
         if flag(i, SLOT_IN_CLOSED_TREE) {
             hidden += 1;
         }
         if hidden <= max {
-            before.push(path[i]);
+            before.push(*item);
         }
         if flag(i, ROOT_OF_CLOSED_TREE) {
             hidden -= 1;
@@ -251,10 +251,18 @@ fn internal_set_related(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 /// A node as the trees around its shadow tree see it: the node, the host of its shadow tree, the host of the
 /// shadow tree of that host, and so on. Each item has the shadow root that contains it.
-struct Retarget(Vec<(NodeId, Option<NodeId>)>);
+///
+/// The dispatch moves along the path with a stack of the shadow roots that contain the item of the path, the
+/// outermost one first. `common` is the number of the roots at the start of that stack that also contain the
+/// node. `enter` and `leave` keep the number current, so each step of the path costs constant time.
+struct Retarget {
+    chain: Vec<(NodeId, Option<NodeId>)>,
+    common: usize,
+}
 
 impl Retarget {
-    fn new(vm: &Vm, n: NodeId) -> Retarget {
+    /// The chain of a node. `inside` is the stack of the item at which the dispatch starts.
+    fn new(vm: &Vm, n: NodeId, inside: &[NodeId]) -> Retarget {
         let mut chain = Vec::new();
         let mut cur = n;
         loop {
@@ -262,15 +270,39 @@ impl Retarget {
             chain.push((cur, root));
             match root.and_then(|r| vm.shadow_host(r)) {
                 Some(host) => cur = host,
-                None => return Retarget(chain),
+                None => break,
             }
+        }
+        let mut out = Retarget { chain, common: 0 };
+        while out.common < inside.len() && out.root(out.common) == Some(inside[out.common]) {
+            out.common += 1;
+        }
+        out
+    }
+
+    /// The shadow root number `k` that contains the node, where the outermost one has the number 0.
+    fn root(&self, k: usize) -> Option<NodeId> {
+        self.chain.len().checked_sub(2 + k).and_then(|i| self.chain[i].1)
+    }
+
+    /// The path goes into the shadow tree of `root`. `depth` is the length of the stack before the step.
+    fn enter(&mut self, depth: usize, root: NodeId) {
+        if self.common == depth && self.root(depth) == Some(root) {
+            self.common += 1;
         }
     }
 
-    /// The node for an item that is in the shadow trees `inside` and in no other one (DOM Standard, "retarget").
-    fn at(&self, inside: &[NodeId]) -> NodeId {
-        let found = self.0.iter().find(|(_, root)| root.is_none_or(|r| inside.contains(&r)));
-        found.unwrap_or(self.0.last().expect("the chain has the node")).0
+    /// The path goes out of the innermost shadow tree. `depth` is the length of the stack before the step.
+    fn leave(&mut self, depth: usize) {
+        if self.common == depth {
+            self.common -= 1;
+        }
+    }
+
+    /// The node for the item of the path: the item is in the shadow trees of the stack and in no other one
+    /// (DOM Standard, "retarget").
+    fn at(&self) -> NodeId {
+        self.chain[self.chain.len() - 1 - self.common].0
     }
 }
 
@@ -613,16 +645,16 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
     let mut seen: Vec<(Value, Value)> = vec![(target, related)];
     if let Some(n) = NodeId::from_value(vm, target) {
         let shadow = vm.has_shadow_trees();
-        let target_chain = if shadow { Some(Retarget::new(vm, n)) } else { None };
-        let related_chain = match NodeId::from_value(vm, related) {
-            Some(r) if shadow => Some(Retarget::new(vm, r)),
-            _ => None,
-        };
         // The shadow roots that contain the item, with the innermost one last.
         let mut inside = if shadow { shadow_roots_around(vm, n) } else { Vec::new() };
         inside.reverse();
+        let mut target_chain = if shadow { Some(Retarget::new(vm, n, &inside)) } else { None };
+        let mut related_chain = match NodeId::from_value(vm, related) {
+            Some(r) if shadow => Some(Retarget::new(vm, r, &inside)),
+            _ => None,
+        };
         if let Some(chain) = &related_chain {
-            let r = chain.at(&inside);
+            let r = chain.at();
             // An event between two nodes of one shadow tree does not leave the tree; an event from a host to a
             // node of its own shadow tree does not start.
             if r == n && !same(related, target) {
@@ -642,6 +674,9 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                 if vm.shadow_data(root).is_some_and(|d| !d.open) {
                     flag |= SLOT_IN_CLOSED_TREE;
                 }
+                for chain in target_chain.iter_mut().chain(related_chain.iter_mut()) {
+                    chain.enter(inside.len(), root);
+                }
                 inside.push(root);
                 slot
             } else if let Some(p) = vm.parent(cur) {
@@ -649,6 +684,9 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
             } else if let Some(host) = if shadow { vm.shadow_host(cur) } else { None } {
                 if !composed && tree_root == Some(cur) {
                     break;
+                }
+                for chain in target_chain.iter_mut().chain(related_chain.iter_mut()) {
+                    chain.leave(inside.len());
                 }
                 inside.pop();
                 host
@@ -658,8 +696,8 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
             if vm.shadow_data(parent).is_some_and(|d| !d.open) {
                 flag |= ROOT_OF_CLOSED_TREE;
             }
-            let t = target_chain.as_ref().map_or(target, |c| c.at(&inside).value());
-            let r = related_chain.as_ref().map_or(related, |c| c.at(&inside).value());
+            let t = target_chain.as_ref().map_or(target, |c| c.at().value());
+            let r = related_chain.as_ref().map_or(related, |c| c.at().value());
             // The event came to the related target: the trees outside do not see it.
             if same(t, parent.value()) && same(r, parent.value()) {
                 break;
@@ -715,18 +753,20 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
         })
     };
     for i in (1..path.len()).rev() {
-        if !at_target(i) {
-            see(vm, i);
-            invoke(vm, path[i], event, &kind, Some(true), 1, checkpoint)?;
-        }
+        see(vm, i);
+        invoke(vm, path[i], event, &kind, Some(true), if at_target(i) { 2 } else { 1 }, checkpoint)?;
     }
-    for i in 0..path.len() {
-        if at_target(i) {
+    for (i, item) in path.iter().enumerate() {
+        if i == 0 {
+            // The first target: its listeners run in the order in which the script added them.
             see(vm, i);
-            invoke(vm, path[i], event, &kind, None, 2, checkpoint)?;
+            invoke(vm, *item, event, &kind, None, 2, checkpoint)?;
+        } else if at_target(i) {
+            see(vm, i);
+            invoke(vm, *item, event, &kind, Some(false), 2, checkpoint)?;
         } else if bubbles {
             see(vm, i);
-            invoke(vm, path[i], event, &kind, Some(false), 3, checkpoint)?;
+            invoke(vm, *item, event, &kind, Some(false), 3, checkpoint)?;
         }
     }
     // After the dispatch, the event has the target that the outermost tree saw. A target in a shadow tree is

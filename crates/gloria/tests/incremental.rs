@@ -102,6 +102,13 @@ impl Harness {
     /// Makes `count` random changes. The check runs after each change for an even seed, and after each third
     /// change for an odd seed: then a change starts from a state that an incremental update made.
     fn mutate(&mut self, name: &str, seed: u64, count: usize) {
+        // A change of a class is the most frequent change.
+        self.mutate_with(name, seed, count, MUTATE, &[0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 11]);
+    }
+
+    /// The same, with the script that makes a change and the list of its changes. A change that is in the list
+    /// more than one time is more frequent.
+    fn mutate_with(&mut self, name: &str, seed: u64, count: usize, script: &str, ops: &[u32]) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         self.settle();
         self.check(&format!("the load of {name}"));
@@ -131,10 +138,9 @@ impl Harness {
                     format!("{ms} ms")
                 }
                 _ => {
-                    // A change of a class is the most frequent change.
-                    let op = [0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 11][rng.below(20) as usize];
+                    let op = ops[rng.below(ops.len() as u64) as usize];
                     let call = format!("({op}, {}, {}, {})", rng.below(1000), rng.below(1000), rng.below(1000));
-                    if let Err(e) = self.page.eval(&format!("{MUTATE}{call}")) {
+                    if let Err(e) = self.page.eval(&format!("{script}{call}")) {
                         panic!("{name}: the change {call} failed: {e}");
                     }
                     format!("the change {call}")
@@ -321,5 +327,141 @@ fn known_changes() {
         h.page.eval(script).unwrap();
         h.settle();
         h.check(script);
+    }
+}
+
+/// The script that makes one change of a document with shadow trees. The elements `e` and `f` are elements of the
+/// document or of a shadow tree.
+const SHADOW_MUTATE: &str = r#"
+(function (op, a, b, c) {
+    var pick = function (list, n) { return list[n % list.length]; };
+    var all = [];
+    var collect = function (root, depth) {
+        var list = root.querySelectorAll('*');
+        for (var i = 0; i < list.length; i++) {
+            all.push(list[i]);
+            if (list[i].shadowRoot && depth < 6) collect(list[i].shadowRoot, depth + 1);
+        }
+    };
+    collect(document.body, 0);
+    if (!all.length) { document.body.appendChild(document.createElement('div')); return; }
+    var e = pick(all, a), f = pick(all, b);
+    // True if `n` is `m`, or in the tree below `m`, or in a shadow tree below `m`.
+    var inside = function (m, n) {
+        for (; n; n = n.parentNode || n.host) if (n === m) return true;
+        return false;
+    };
+    var classes = ['a', 'b', 'on', 'hl', 'dark', 'item'];
+    var slots = ['', 'title', 'foot', 'none'];
+    var parts = ['', 'label', 'label box', 'box'];
+    var sheets = [
+        ':host { display: block; border: 1px solid; } :host(.on) { background: yellow } ::slotted(.a) { color: red } slot[name=title]::slotted(*) { font-weight: bold }',
+        ':host(.hl) span { margin-left: 9px } ::slotted(*) { margin-left: 4px } .on { color: green } :host-context(.dark) { color: gray }',
+        'span + span { padding-left: 3px } :host(:hover) { opacity: .8 } ::slotted(.item)::before { content: "-" } :focus { outline: 2px solid }',
+        '.a ::slotted(p) { text-decoration: underline } x-box::part(label) { color: purple } :host { --gap: 6px } div { margin-top: var(--gap) }',
+        ''
+    ];
+    var trees = [
+        '<style></style><span part=label>label</span><slot name=title>no title</slot><div class=a><slot></slot></div><slot name=foot></slot>',
+        '<style></style><p><slot></slot></p><span class=on part=box>end</span>',
+        '<style></style><x-box class=b exportparts="label: box"><span slot=title>inner title</span><slot></slot></x-box><input>',
+        '<slot name=title></slot><slot name=title>second</slot>'
+    ];
+    var names = ['div', 'span', 'p', 'slot', 'x-box', 'b', 'input', 'style'];
+    var hosts = ['DIV', 'SPAN', 'P', 'SECTION', 'X-BOX'];
+    var roots = all.filter(function (n) { return n.shadowRoot; }).map(function (n) { return n.shadowRoot; });
+    switch (op) {
+    case 0: e.setAttribute('class', pick(classes, c) + (c % 3 ? '' : ' ' + pick(classes, c >> 4))); break;
+    case 1: if (c % 4) e.setAttribute('slot', pick(slots, c)); else e.removeAttribute('slot'); break;
+    case 2:
+        var list = all.filter(function (n) { return n.localName === 'slot'; });
+        if (list.length) { if (c % 5) pick(list, a).setAttribute('name', pick(slots, c)); else pick(list, a).removeAttribute('name'); }
+        break;
+    case 3: if (c % 4) e.setAttribute('part', pick(parts, c)); else e.removeAttribute('part'); break;
+    case 4:
+        if (hosts.indexOf(e.tagName) >= 0 && !e.shadowRoot) {
+            var root = e.attachShadow({ mode: 'open', slotAssignment: c % 9 ? 'named' : 'manual' });
+            root.innerHTML = pick(trees, c);
+            var st = root.querySelector('style');
+            if (st) st.textContent = pick(sheets, c >> 3);
+        }
+        break;
+    case 5:
+        if (inside(e, f)) break;
+        var to = c % 3 ? f : (f.shadowRoot || f);
+        if (c % 2 && f.parentNode) f.parentNode.insertBefore(e, f); else to.appendChild(e);
+        break;
+    case 6: if (e.querySelectorAll('*').length < 4 && !e.shadowRoot) e.parentNode.removeChild(e); else e.setAttribute('class', pick(classes, c)); break;
+    case 7:
+        var n = document.createElement(pick(names, c));
+        n.setAttribute('class', pick(classes, c >> 3));
+        if (n.localName === 'style') n.textContent = pick(sheets, c >> 2);
+        else if (n.localName === 'slot') { if (c % 2) n.setAttribute('name', pick(slots, c >> 2)); }
+        else if (c % 2) n.appendChild(document.createTextNode('new ' + c % 7));
+        if (c % 3 === 0) n.setAttribute('slot', pick(slots, c >> 5));
+        var parent = c % 4 ? f : (f.shadowRoot || f);
+        if (c % 5 < 2 && f.parentNode) f.parentNode.insertBefore(n, f); else parent.appendChild(n);
+        break;
+    case 8:
+        var styles = [];
+        for (var i = 0; i < roots.length; i++) { var q = roots[i].querySelectorAll('style'); for (var j = 0; j < q.length; j++) styles.push(q[j]); }
+        if (styles.length) pick(styles, a).textContent = pick(sheets, c);
+        break;
+    case 9: if (e.querySelectorAll('*').length < 8 && f.parentNode && !inside(e, f)) f.parentNode.insertBefore(e.cloneNode(true), f); break;
+    case 10: e.setAttribute('style', pick(['', 'color:red', 'display:none', 'display:block', 'font-size:20px', 'display:contents', 'float:left', '--gap:2px'], c)); break;
+    case 11: if (c % 3) e.setAttribute('exportparts', pick(['label', 'label: box', 'box, label'], c)); else e.removeAttribute('exportparts'); break;
+    case 12:
+        var manual = all.filter(function (n) { return n.localName === 'slot' && n.getRootNode().slotAssignment === 'manual'; });
+        if (manual.length) {
+            var slot = pick(manual, a), host = slot.getRootNode().host;
+            var kids = []; for (var k = host.firstChild; k; k = k.nextSibling) if (k.nodeType === 1 || k.nodeType === 3) kids.push(k);
+            if (kids.length && c % 4) slot.assign(pick(kids, c), pick(kids, c >> 3)); else slot.assign();
+        }
+        break;
+    case 13:
+        var texts = [];
+        for (var t = e.firstChild; t; t = t.nextSibling) if (t.nodeType === 3) texts.push(t);
+        if (e.localName === 'style') break;
+        if (texts.length) pick(texts, c).data = pick(['', 'x', 'some words here'], c >> 3);
+        else e.appendChild(document.createTextNode('text'));
+        break;
+    case 14: if (roots.length && c % 2) pick(roots, a).innerHTML = pick(trees, c); break;
+    }
+})"#;
+
+/// Pages with shadow trees: slots, `:host`, `::slotted()`, `::part()`, and a shadow tree in a shadow tree.
+const SHADOW_CASES: &[(&str, &str)] = &[
+    (
+        "slots and the host",
+        "<style>.a { color: navy } #host > .on { text-decoration: underline } .dark p { background: silver } x-box::part(label) { font-style: italic }</style>
+         <section class=dark><div id=host class=on><b slot=title class=a>title</b><p class=item>one</p>text<p class=a>two</p><i slot=foot>foot</i><u slot=none>none</u></div></section>
+         <p class=b>after</p><x-box id=box><span class=item>in the box</span></x-box>
+         <script>
+           const r = document.getElementById('host').attachShadow({ mode: 'open' });
+           r.innerHTML = '<style>:host { display: block; padding: 2px } :host(.on) header { color: green } ::slotted(.item) { margin-left: 8px } ::slotted(.a) { font-size: 20px }' +
+             'header ::slotted(*) { letter-spacing: 1px } .hl { background: yellow }</style><header><slot name=title>no title</slot></header><div class=a><slot></slot></div><footer><slot name=foot>no foot</slot></footer>';
+           const b = document.getElementById('box').attachShadow({ mode: 'open' });
+           b.innerHTML = '<style>:host { display: block } span { color: teal }</style><span part=label class=on>label</span><slot></slot>';
+         </script>",
+    ),
+    (
+        "a declarative shadow tree in a shadow tree",
+        "<style>x-box::part(box) { border: 1px solid red } div:focus-within { background: lime } .hl ::part(label) { color: red }</style>
+         <div class=a><x-box class=on><template shadowrootmode=open><style>:host { display: block } :host(.on) ::slotted(span) { color: blue } :host-context(.hl) p { margin-left: 5px }
+           x-box::part(label) { font-weight: bold }</style><p part=box>shadow <slot></slot></p>
+           <x-box exportparts='label'><template shadowrootmode=open><style>:host { display: inline-block } ::slotted(*) { padding: 1px }</style><span part=label>inner</span><slot name=title></slot><slot></slot><input></template><b slot=title>t</b><i>i</i></x-box>
+         </template><span class=item>light</span><span slot=none>hidden</span></x-box></div><div class=b><input><p>end</p></div>",
+    ),
+];
+
+#[test]
+fn shadow_trees() {
+    // The changes of a class and of a slot are the most frequent changes.
+    const OPS: [u32; 26] = [0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 7, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14];
+    for (seed, (name, html)) in SHADOW_CASES.iter().enumerate() {
+        for round in 0..3 * rounds() {
+            let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
+            h.mutate_with(name, (seed + round * 1000) as u64 + 300, 60, SHADOW_MUTATE, &OPS);
+        }
     }
 }

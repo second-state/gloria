@@ -71,6 +71,17 @@ pub(crate) struct Scopes {
     pub(crate) features: Option<Rc<Features>>,
 }
 
+/// How the cascade matches the selectors of a rule set against an element.
+#[derive(Clone, Copy)]
+enum How {
+    /// The selectors are selectors of the document, and the matcher has the ancestors of the element.
+    Document,
+    /// The selectors are selectors of a shadow tree with this host, or of the document (no host).
+    Tree(Option<NodeId>),
+    /// The element is the host of the shadow tree of the selectors.
+    Host,
+}
+
 /// What the subject of a selector is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Subject {
@@ -639,8 +650,7 @@ impl<'a> Cx<'a> {
     }
 
     /// Adds the declarations of the selectors `list` of a rule set that match the element. `author` is false if
-    /// the rules of the origin `Author` do not apply. `fast`: the matcher has the ancestors of the element, and the
-    /// selectors are selectors of the document. `host` is the host of the shadow tree of the rule set.
+    /// the rules of the origin `Author` do not apply.
     #[allow(clippy::too_many_arguments)]
     fn add_matches(
         &mut self,
@@ -650,8 +660,7 @@ impl<'a> Cx<'a> {
         node: NodeId,
         pseudo: Option<Pseudo>,
         author: bool,
-        fast: bool,
-        host: Option<NodeId>,
+        how: How,
         rank: i32,
         matched: &mut Vec<(Key, Cow<'a, Declaration>)>,
     ) {
@@ -660,10 +669,10 @@ impl<'a> Cx<'a> {
             if rule.pseudo != pseudo || (!author && rule.origin == Origin::Author) {
                 continue;
             }
-            let hit = if fast {
-                self.matcher.matches_fast(&rule.selector, &rule.hashes, dom, node, pseudo)
-            } else {
-                self.matcher.matches_scoped(&rule.selector, dom, node, pseudo, host)
+            let hit = match how {
+                How::Document => self.matcher.matches_fast(&rule.selector, &rule.hashes, dom, node, pseudo),
+                How::Tree(host) => self.matcher.matches_scoped(&rule.selector, dom, node, pseudo, host),
+                How::Host => self.matcher.matches_host(&rule.selector, dom, node, pseudo),
             };
             if !hit {
                 continue;
@@ -692,12 +701,12 @@ impl<'a> Cx<'a> {
         if let Some(set) = root.and_then(|r| scopes.get(&r)) {
             let mut candidates = std::mem::take(&mut self.scratch);
             set.candidates(dom, node, &mut candidates);
-            self.add_matches(set, &candidates, dom, node, pseudo, true, false, root.and_then(host_of), 0, matched);
+            self.add_matches(set, &candidates, dom, node, pseudo, true, How::Tree(root.and_then(host_of)), 0, matched);
             self.scratch = candidates;
         }
         // `:host` in the shadow tree of the element.
         if let Some(set) = dom.shadow_root(node).and_then(|r| scopes.get(&r)) {
-            self.add_matches(set, &set.host_rules, dom, node, pseudo, true, false, Some(node), HOST_RANK, matched);
+            self.add_matches(set, &set.host_rules, dom, node, pseudo, true, How::Host, HOST_RANK, matched);
         }
         // `::slotted()` in the tree of the slot of the element, and in the tree of the slot of that slot.
         let mut slot = dom.assigned_slot(node);
@@ -705,7 +714,7 @@ impl<'a> Cx<'a> {
         while let Some(s) = slot.filter(|_| rank >= -MAX_SCOPES) {
             let slot_root = dom.containing_shadow_root(s);
             if let Some(set) = slot_root.and_then(|r| scopes.get(&r)) {
-                self.add_matches(set, &set.slotted_rules, dom, node, pseudo, true, false, slot_root.and_then(host_of), rank, matched);
+                self.add_matches(set, &set.slotted_rules, dom, node, pseudo, true, How::Tree(slot_root.and_then(host_of)), rank, matched);
             }
             slot = dom.assigned_slot(s);
             rank -= 1;
@@ -721,7 +730,7 @@ impl<'a> Cx<'a> {
                     None => Some(doc),
                 };
                 if let Some(set) = set {
-                    self.add_matches(set, &set.part_rules, dom, node, pseudo, true, false, outer.and_then(host_of), rank, matched);
+                    self.add_matches(set, &set.part_rules, dom, node, pseudo, true, How::Tree(outer.and_then(host_of)), rank, matched);
                 }
                 if !dom.has_attr(host, "exportparts") {
                     break;
@@ -742,7 +751,7 @@ impl<'a> Cx<'a> {
         let root = if self.shadow { dom.containing_shadow_root(node) } else { None };
         let mut candidates = std::mem::take(&mut self.scratch);
         rules.candidates(dom, node, &mut candidates);
-        self.add_matches(rules, &candidates, dom, node, pseudo, root.is_none(), true, None, 0, &mut matched);
+        self.add_matches(rules, &candidates, dom, node, pseudo, root.is_none(), How::Document, 0, &mut matched);
         self.scratch = candidates;
         if self.shadow {
             self.collect_scoped(dom, node, pseudo, root, &mut matched);

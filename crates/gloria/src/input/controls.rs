@@ -39,7 +39,7 @@ impl Page {
             if self.activate_element(n) {
                 return;
             }
-            cur = self.dom.parent_element(n);
+            cur = self.dom.flat_parent_element(n);
         }
     }
 
@@ -141,7 +141,7 @@ impl Page {
                 }
                 return;
             }
-            cur = self.dom.parent_element(n);
+            cur = self.dom.flat_parent_element(n);
         }
     }
 

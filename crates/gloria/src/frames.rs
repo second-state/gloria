@@ -450,7 +450,8 @@ impl Page {
         self.c.frames_version = Some(version);
         let me = self.frame;
         let dom: &Dom = &self.dom;
-        let elements: Vec<NodeId> = dom.descendants(dom.document()).into_iter().filter(|n| dom.is_html(*n, "iframe")).collect();
+        // An `iframe` element in a shadow tree has a frame too.
+        let elements: Vec<NodeId> = dom.composed_descendants(dom.document()).into_iter().filter(|n| dom.is_html(*n, "iframe")).collect();
         let gone: Vec<u32> = self.c.frames.iter().filter(|f| f.parent == me && !elements.contains(&f.element)).map(|f| f.id).collect();
         for id in gone {
             self.destroy_frame(id);
@@ -475,7 +476,7 @@ impl Page {
         // `window[i]` is the frame of the `iframe` element with the index `i` in tree order: the records of
         // this document get the order of their elements.
         let dom: &Dom = &self.dom;
-        let order: Vec<NodeId> = dom.descendants(dom.document()).into_iter().filter(|n| dom.is_html(*n, "iframe")).collect();
+        let order: Vec<NodeId> = dom.composed_descendants(dom.document()).into_iter().filter(|n| dom.is_html(*n, "iframe")).collect();
         let place = |f: &FrameRec| order.iter().position(|n| *n == f.element).unwrap_or(usize::MAX);
         let frames = &mut self.c.frames;
         let slots: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].parent == me).collect();

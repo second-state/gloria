@@ -404,3 +404,49 @@ fn svg_page() {
         }
     }
 }
+
+#[test]
+fn shadow_page() {
+    use gloria::dom::DomTree;
+    let (page, pixmap) = render("shadow.html");
+    assert!(!page.is_loading());
+    let dom = page.dom();
+    let by_id = |id: &str| dom.descendants(dom.document()).into_iter().find(|n| dom.attr(*n, "id") == Some(id)).expect("the element");
+    // An element of the shadow tree of a host.
+    let inner = |host: &str, id: &str| dom.composed_descendants(by_id(host)).into_iter().find(|n| dom.attr(*n, "id") == Some(id)).expect("the element");
+    let at = |node, dx: f32, dy: f32| {
+        let r = dom.layout_rect(node).expect("the element has a box");
+        // A negative distance counts from the right edge or the bottom edge.
+        let x = if dx < 0.0 { r.x + r.width + dx } else { r.x + dx };
+        let y = if dy < 0.0 { r.y + r.height + dy } else { r.y + dy };
+        pixel(&pixmap, x as u32, y as u32)
+    };
+    let (navy, red, white) = ((0x1f, 0x3a, 0x5f), (0xc6, 0x28, 0x28), (255, 255, 255));
+    // The card: the rule `header` of the document does not color the header of the shadow tree.
+    assert_eq!(at(inner("card", "head"), -10.0, 10.0), navy);
+    assert_eq!(at(by_id("card"), 1.0, 1.0), navy);
+    assert_eq!(at(inner("card", "body"), -10.0, 10.0), white);
+    // The children of the host are in the default slot, and `::slotted()` gives their colors.
+    assert_eq!(at(by_id("swatch"), 5.0, 5.0), (0xff, 0x8f, 0x00));
+    assert_eq!(at(by_id("plain"), 5.0, 5.0), (0x00, 0x83, 0x8f));
+    assert!(dom.layout_rect(by_id("swatch")).unwrap().y > dom.layout_rect(inner("card", "head")).unwrap().y);
+    assert!(dom.layout_rect(by_id("lost")).is_none());
+    // `::part()` of the document colors the footer of each card.
+    for card in ["card", "warn", "dark"] {
+        assert_eq!(at(inner(card, "foot"), 20.0, 5.0), (0x6a, 0x1b, 0x9a), "{card}");
+    }
+    // `:host(.warn)`, the fallback content of a slot, and `:host-context(.dark)`.
+    assert_eq!(at(by_id("warn"), 1.0, 1.0), red);
+    assert_eq!(at(inner("warn", "fallback"), 5.0, 5.0), (0x9e, 0x9e, 0x9e));
+    assert!(dom.layout_rect(inner("card", "fallback")).is_none());
+    assert_eq!(at(inner("dark", "body"), -10.0, 10.0), (0x26, 0x32, 0x38));
+    // The declarative shadow root: its bar has the color and the height of its own style sheet.
+    let bar = inner("decl", "inner");
+    assert_eq!((at(bar, 50.0, 5.0), dom.layout_rect(bar).unwrap().height), ((0x2e, 0x7d, 0x32), 20.0));
+    assert_eq!(at(by_id("light"), -10.0, 5.0), (0xbb, 0xde, 0xfb));
+    assert_eq!((at(by_id("outer"), 50.0, 5.0), dom.layout_rect(by_id("outer")).unwrap().height), (red, 40.0));
+    assert_eq!(
+        dom.text_content(by_id("note")),
+        "Bars that the document finds: 1; slots of the card: 2; boxes of the element without a slot: 0; targets: swatch 9 card 7."
+    );
+}

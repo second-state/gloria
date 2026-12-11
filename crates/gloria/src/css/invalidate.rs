@@ -133,7 +133,13 @@ impl Features {
             }
             Component::Nth(_) => raise(&mut self.structural, reach),
             Component::Empty => raise(&mut self.empty, reach),
-            Component::NonTSPseudoClass(pc) => self.pseudo_class(*pc, reach),
+            // An ancestor of the host changes: the host and its shadow tree are below that ancestor.
+            Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => {
+                for s in list.0.slice() {
+                    self.scan(s, Reach::Subtree);
+                }
+            }
+            Component::NonTSPseudoClass(pc) => self.pseudo_class(pc, reach),
             // These parts do not change while the document is the same document.
             Component::LocalName(_)
             | Component::ExplicitUniversalType
@@ -151,7 +157,7 @@ impl Features {
     }
 
     /// The things that `El::match_non_ts_pseudo_class` reads for a pseudo-class.
-    fn pseudo_class(&mut self, pc: PseudoClass, reach: Reach) {
+    fn pseudo_class(&mut self, pc: &PseudoClass, reach: Reach) {
         use PseudoClass as P;
         match pc {
             P::Hover => self.state(ElementState::HOVER, reach),
@@ -184,8 +190,8 @@ impl Features {
                 self.attr("value", reach);
                 raise(&mut self.value, reach);
             }
-            // These pseudo-classes match no element.
-            P::Visited | P::Indeterminate => {}
+            // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
+            P::Visited | P::Indeterminate | P::HostContext(_) => {}
         }
     }
 

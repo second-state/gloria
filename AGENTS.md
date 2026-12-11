@@ -117,7 +117,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `template` elements. Each node knows its owner document; `DomTree::is_connected` is true only in the document
   that the page shows. `Range` and `Selection` are in `js/documents.js`. `document.write` gives its text to the
   parser in the call (`html::DocumentParser`, `docs/browser-design.md`, section 4).
-  Autonomous custom elements are in `js/custom.js`. Shadow DOM is not implemented: `attachShadow` is not defined.
+  Autonomous custom elements are in `js/custom.js`.
+  Shadow DOM is done (`docs/browser-design.md`, section 3, "Shadow trees", and section 5, "The style sheets of
+  shadow trees"; `js/shadow.rs`, `js/shadow.js`; tests: `tests/shadow_*.rs`, `crates/gloria-ref/pages/shadow.html`).
+  A shadow root has no parent, so `parent` and `descendants` stay in one tree. Code that must see the shadow trees
+  uses the composed tree (`composed_descendants`); code that follows what the page shows uses the flat tree
+  (`flat_children`, `flat_parent_element`). Select the tree on purpose in each new walker.
+  `adoptedStyleSheets`, `attachInternals`, and `ElementInternals` are not defined.
   An `iframe` shows a document of the origin of the page: each frame has its own realm and its own document in the
   heap of the page (`frames.rs`, `js/frames.rs`; tests: `tests/frames.rs`, `tests/frames_security.rs`). There is no
   window proxy, so a frame of another origin never loads: it is an empty box, and the host gets

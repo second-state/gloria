@@ -381,7 +381,7 @@ impl Page {
     pub(crate) fn paint_text_controls(&mut self) -> HashMap<NodeId, Vec<DisplayItem>> {
         let boxes = self.boxes();
         let mut out = HashMap::new();
-        for n in self.dom.descendants(self.dom.document()) {
+        for n in self.dom.composed_descendants(self.dom.document()) {
             let Some(kind) = text_control_kind(&self.dom, n) else { continue };
             let Some(geom) = boxes.get(&n).copied() else { continue };
             let Some(style) = self.dom.style(n).cloned() else { continue };

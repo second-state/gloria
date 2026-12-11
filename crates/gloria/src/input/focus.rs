@@ -46,7 +46,8 @@ pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
 pub fn sequential_focus_order(dom: &Dom) -> Vec<NodeId> {
     let mut positive: Vec<(i32, NodeId)> = Vec::new();
     let mut rest = Vec::new();
-    for n in dom.descendants(dom.document()) {
+    // The order of the flat tree: the elements of a shadow tree are at the place of their host.
+    for n in dom.flat_descendants(dom.document()) {
         if !is_focusable(dom, n) {
             continue;
         }
@@ -75,8 +76,9 @@ fn is_labelable(dom: &Dom, n: NodeId) -> bool {
 /// The control of a `label`: the element that the `for` attribute names, or the first labelable descendant.
 pub fn labeled_control(dom: &Dom, label: NodeId) -> Option<NodeId> {
     match dom.attr(label, "for") {
+        // The `for` attribute names an element of the tree of the label.
         Some(id) => dom
-            .descendants(dom.document())
+            .descendants(dom.root_of(label))
             .into_iter()
             .find(|n| dom.element(*n).is_some_and(|e| e.id() == Some(id)))
             .filter(|n| is_labelable(dom, *n)),
@@ -97,7 +99,13 @@ impl Page {
             if is_focusable(&self.dom, n) {
                 return Some(n);
             }
-            cur = self.dom.parent_element(n);
+            // A host with `delegatesFocus` gives the focus to the first element of its shadow tree that can have it.
+            if self.dom.shadow_root(n).is_some_and(|r| self.dom.shadow_data(r).is_some_and(|d| d.delegates_focus)) {
+                if let Some(to) = crate::js::events::focus_target(&self.dom, n) {
+                    return Some(to);
+                }
+            }
+            cur = self.dom.flat_parent_element(n);
         }
         None
     }
@@ -109,7 +117,7 @@ impl Page {
             if self.dom.is_html(n, "label") {
                 return Some(n);
             }
-            cur = self.dom.parent_element(n);
+            cur = self.dom.flat_parent_element(n);
         }
         None
     }
@@ -215,7 +223,7 @@ impl Page {
             // The element with the focus is not in the order (a negative `tabindex`): go on from its place in the tree.
             (None, _) => match self.dom.document_data().focus {
                 Some(f) => {
-                    let all = self.dom.descendants(self.dom.document());
+                    let all = self.dom.flat_descendants(self.dom.document());
                     let place = |n: &NodeId| all.iter().position(|x| x == n).unwrap_or(0);
                     let here = place(&f);
                     if backward {

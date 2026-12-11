@@ -285,6 +285,18 @@ fn cases() -> Vec<(&'static str, String)> {
         ("svg-file-over-limit", format!("html:<img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>{}<rect width='9' height='9'/>{}</svg>\">", rep("<g>", 50000), rep("</g>", 50000))),
         ("svg-file-use-chain", format!("html:<img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>{}<rect id='u3000' width='9' height='9'/><use href='%23u0'/></svg>\">", (0..3000).map(|i| format!("<g id='u{i}'><use href='%23u{}'/></g>", i + 1)).collect::<String>())),
         ("svg-file-deep-style", format!("html:<img src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><style>{} rect{{fill:red}}</style>{}<rect width='9' height='9' transform='{}'/>{}</svg>\">", rep("g ", 5000), rep("<g>", 400), rep("scale(1 ", 5000), rep("</g>", 400))),
+        // Shadow trees. Each host of `shadow_chain` has a shadow tree with the next host, and the slot of each
+        // shadow tree is a child of the next host: the chain nests the hosts and the slots.
+        ("shadow-nested-hosts", js(shadow_chain("[n, document.body.innerText.length, getComputedStyle(d).color, d.getRootNode({composed:true})===document, d.isConnected, document.querySelectorAll('div').length, document.elementFromPoint(3,3)===document.body.firstChild]"))),
+        ("shadow-nested-slots", js(shadow_chain("var s=document.body.firstChild.shadowRoot.querySelector('slot');[s.assignedNodes({flatten:true}).length, s.assignedElements({flatten:true}).length, s.assignedNodes().length, document.body.firstChild.firstChild.assignedSlot!==null]"))),
+        ("shadow-nested-events", js(shadow_chain("var k=0,p=0;document.body.addEventListener('x',e=>{k++;p=e.composedPath().length});d.dispatchEvent(new Event('x',{bubbles:true,composed:true}));d.dispatchEvent(new Event('x',{bubbles:true}));d.tabIndex=0;d.focus();[k,p>5000,document.activeElement===document.body.firstChild]"))),
+        ("shadow-nested-focus", js(shadow_chain("d.tabIndex=0;document.body.firstChild.focus();var a=document.activeElement;document.body.firstChild.click();[a===document.body.firstChild, document.body.firstChild.shadowRoot.activeElement!==null]"))),
+        ("shadow-nested-html", js(shadow_chain("var h=document.body.getHTML({serializableShadowRoots:true});var c=document.body.firstChild.cloneNode(true);document.body.firstChild.remove();[h.length>100000, c.shadowRoot!==null, d.isConnected, document.body.innerText.length]"))),
+        ("shadow-nested-style", js(shadow_chain("document.body.className='dark';var a=getComputedStyle(d).color;document.body.firstChild.className='on';document.body.firstChild.shadowRoot.querySelector('slot').name='t';[a, getComputedStyle(d).color, d.offsetWidth>=0]"))),
+        ("shadow-declarative-deep", format!("html:{}<b>x</b>", rep("<div><template shadowrootmode=open shadowrootdelegatesfocus><style>:host{color:red}::slotted(*){margin:0}</style><slot></slot>", 5000))),
+        ("shadow-declarative-unsafe", js(format!("document.body.setHTMLUnsafe('{}<b>x</b>');var n=0,c=document.body.firstChild;while(c&&c.shadowRoot){{c=c.shadowRoot.lastChild;n++}} var o=Document.parseHTMLUnsafe(document.body.getHTML({{serializableShadowRoots:true}}));[n, o.body.childNodes.length]", rep("<div><template shadowrootmode=open shadowrootserializable>", 5000)))),
+        ("shadow-slot-chain-fallback", js(format!("var h=document.createElement('div');document.body.appendChild(h);h.attachShadow({{mode:'open'}}).innerHTML='{}x{}';var s=h.shadowRoot.firstChild;[s.assignedNodes({{flatten:true}}).length, document.body.innerText]", rep("<slot>", 5000), rep("</slot>", 5000)))),
+        ("css-deep-host", js(format!("var h=document.createElement('div');document.body.appendChild(h);var r=h.attachShadow({{mode:'open'}});r.innerHTML='<style>{}div{}{{color:red}} :host({}div{}){{color:blue}} {}b{}{{color:green}} {}div{}{{color:red}}</style><b>x</b>';getComputedStyle(h).color", rep(":host(:is(", 3000), rep("))", 3000), rep(":not(", 3000), rep(")", 3000), rep("::slotted(:is(", 3000), rep("))", 3000), rep(":host-context(", 3000), rep(")", 3000)))),
         ("css-deep-var", format!("html:<style>:root{{--v0:1px;{}}}</style><div style='width:var(--v999)'>x", (1..1000).map(|i| format!("--v{i}:var(--v{});", i - 1)).collect::<String>())),
     ]
 }
@@ -294,6 +306,18 @@ fn cases() -> Vec<(&'static str, String)> {
 fn deep(tag: &str, style: &str, then: &str) -> String {
     format!(
         "var d=document.body;for(var i=0;i<5000;i++){{var c=document.createElement('{tag}');c.style.cssText='{style}';d.appendChild(c);d=c}} d.textContent='x'; {then}"
+    )
+}
+
+/// A script that makes 5000 nested shadow hosts below the body. The shadow tree of each host has a style sheet,
+/// and the next host with the slot of the shadow tree as its child. `d` is the light child of the first host: it
+/// goes through each slot. `n` is the number of hosts. The script ends with the expression `then`.
+fn shadow_chain(then: &str) -> String {
+    format!(
+        "var d=document.createElement('b');d.textContent='x';var h=document.createElement('div');document.body.appendChild(h);h.appendChild(d);var n=0;\
+         for(var i=0;i<5000;i++){{var r=h.attachShadow({{mode:i%2?'closed':'open',delegatesFocus:true,serializable:true,clonable:true}});\
+         r.innerHTML=i%50?'<div><slot></slot></div>':'<style>:host{{color:red}} :host(.on) ::slotted(*){{color:blue}} :host-context(.dark) div{{color:green}} ::slotted(b){{margin:0}} div::part(p){{color:red}}</style><div part=p exportparts=p><slot></slot></div>';\
+         h=r.lastChild;n++}} {then}"
     )
 }
 

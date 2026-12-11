@@ -1038,7 +1038,9 @@ impl Core {
             return Vec::new();
         }
         let device = self.device();
-        let mut sheets: Vec<(NodeId, Vec<(Origin, Rc<Stylesheet>)>)> = Vec::new();
+        // The sheets of each shadow root, in the order of the tree.
+        type Sheets = Vec<(Origin, Rc<Stylesheet>)>;
+        let mut sheets: Vec<(NodeId, Sheets)> = Vec::new();
         for s in self.doc_sheets.iter().filter(|s| s.scope.is_some()) {
             let root = s.scope.expect("a sheet of a shadow tree");
             let mut list = Vec::new();
@@ -2785,7 +2787,7 @@ impl Page {
         let dom: &Dom = &self.dom;
         let Some(mut n) = self.hit_test(x, y) else { return Cursor::Default };
         if !dom.is_element(n) {
-            match dom.parent_element(n) {
+            match dom.flat_parent_element(n) {
                 Some(p) => n = p,
                 None => return Cursor::Default,
             }
@@ -2799,7 +2801,7 @@ impl Page {
             if dom.is_html(e, "a") && dom.has_attr(e, "href") {
                 return Cursor::Pointer;
             }
-            cur = dom.parent_element(e);
+            cur = dom.flat_parent_element(e);
         }
         let text_field = dom.is_html(n, "textarea")
             || (dom.is_html(n, "input")
@@ -2814,13 +2816,14 @@ impl Page {
         }
     }
 
-    /// The element at a point, or the parent element of the text at the point.
+    /// The element at a point, or the parent element of the text at the point. The element can be in a shadow
+    /// tree: the dispatch of an event gives each listener the target of its tree.
     pub(crate) fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
         let n = self.hit_test(x, y)?;
         if self.dom.is_element(n) {
             Some(n)
         } else {
-            self.dom.parent_element(n)
+            self.dom.flat_parent_element(n)
         }
     }
 
@@ -2828,7 +2831,8 @@ impl Page {
         let mut cur = from;
         while let Some(n) = cur {
             self.dom.set_state(n, state, on);
-            cur = self.dom.parent_element(n);
+            // The ancestors in the flat tree: a slot and a shadow host are in the chain.
+            cur = self.dom.flat_parent_element(n);
         }
     }
 

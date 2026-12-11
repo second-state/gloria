@@ -833,7 +833,9 @@
   // Form controls.
   hooks.patternMismatch = (form) => [...form.elements].find((el) => el.localName === 'input' && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
-  const labels = (el) => [...doc.querySelectorAll('label')].filter((l) => l.control === el);
+  // The document or the shadow root that has the node. The labels of a control are in the tree of the control.
+  const scope = (n) => { const r = n.getRootNode(); return r.nodeType === 9 || r.nodeType === 11 ? r : doc; };
+  const labels = (el) => [...scope(el).querySelectorAll('label')].filter((l) => l.control === el);
   // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
   const problems = { ValueMissing: 'valueMissing', TypeMismatch: 'typeMismatch', BadInput: 'badInput', TooShort: 'tooShort', TooLong: 'tooLong',
     RangeUnderflow: 'rangeUnderflow', RangeOverflow: 'rangeOverflow', CustomError: 'customError' };
@@ -977,7 +979,7 @@
     get control() {
       const id = $.attr(this, 'for');
       if (id !== null) {
-        const el = doc.getElementById(id);
+        const el = scope(this).getElementById(id);
         return el && ['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'].includes(el.localName) ? el : null;
       }
       return this.querySelector('button, input:not([type=hidden]), meter, output, progress, select, textarea');
