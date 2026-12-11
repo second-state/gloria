@@ -2,7 +2,7 @@
 
 use super::properties::{has_var, parse_property, Decl, Declaration};
 use super::select::{parse_selectors, Impl};
-use super::values::{dimension, parse_ident, Ctx, Len};
+use super::values::{dimension, parse_ident, parse_len, Ctx, Len};
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserInput, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
@@ -33,6 +33,11 @@ enum Feature {
     ReducedMotion(bool),
     /// A feature with a fixed answer.
     Const(bool),
+    /// All of the features: a list with `and`, or a range with two limits (`400px < width <= 700px`).
+    All(Vec<Feature>),
+    /// One or more of the features: a list with `or`.
+    Any(Vec<Feature>),
+    Not(Box<Feature>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,6 +134,9 @@ impl Feature {
             Feature::Orientation(portrait) => (d.height >= d.width) == *portrait,
             Feature::ReducedMotion(reduce) => d.reduced_motion == *reduce,
             Feature::Const(b) => *b,
+            Feature::All(list) => list.iter().all(|f| f.eval(d)),
+            Feature::Any(list) => list.iter().any(|f| f.eval(d)),
+            Feature::Not(f) => !f.eval(d),
         }
     }
 }
@@ -140,6 +148,7 @@ fn parse_query(input: &mut Parser) -> Result<MediaQuery, ()> {
         features: Vec::new(),
     };
     let mut need_and = false;
+    let mut has_type = false;
     if let Ok(word) = input.try_parse(parse_ident) {
         let mut word = word;
         if word == "not" || word == "only" {
@@ -150,20 +159,59 @@ fn parse_query(input: &mut Parser) -> Result<MediaQuery, ()> {
         if !word.is_empty() {
             q.type_matches = matches!(word.as_str(), "all" | "screen");
             need_and = true;
+            has_type = true;
         }
     }
-    while !input.is_exhausted() {
-        if need_and {
-            input.expect_ident_matching("and").map_err(|_| ())?;
-        }
-        input.expect_parenthesis_block().map_err(|_| ())?;
-        let feature = input
-            .parse_nested_block(|i| parse_feature(i).map_err(|_| i.new_custom_error::<(), ()>(())))
-            .map_err(|_| ())?;
-        q.features.push(feature);
-        need_and = true;
+    if need_and && !input.is_exhausted() {
+        input.expect_ident_matching("and").map_err(|_| ())?;
+    }
+    if !input.is_exhausted() {
+        // A query with a media type or with `not` has only `and` between its features.
+        q.features.push(parse_condition(input, !has_type && !q.negated)?);
     }
     Ok(q)
+}
+
+/// A list of features in parentheses with `and` or with `or` between them.
+fn parse_condition(input: &mut Parser, or_allowed: bool) -> Result<Feature, ()> {
+    let mut list = vec![parse_in_parens(input)?];
+    let mut any = None;
+    while !input.is_exhausted() {
+        let or = match parse_ident(input)?.as_str() {
+            "and" => false,
+            "or" if or_allowed => true,
+            _ => return Err(()),
+        };
+        // One list does not have `and` and `or`.
+        if any.is_some_and(|a| a != or) {
+            return Err(());
+        }
+        any = Some(or);
+        list.push(parse_in_parens(input)?);
+    }
+    Ok(if any == Some(true) { Feature::Any(list) } else { Feature::All(list) })
+}
+
+/// One feature in parentheses, or a condition in parentheses: `(width < 600px)`, `(not (hover))`,
+/// `((width < 600px) or (width > 900px))`.
+fn parse_in_parens(input: &mut Parser) -> Result<Feature, ()> {
+    input.expect_parenthesis_block().map_err(|_| ())?;
+    input
+        .parse_nested_block(|i| {
+            if let Ok(f) = i.try_parse(|i| {
+                let f = parse_feature(i)?;
+                if i.is_exhausted() { Ok(f) } else { Err(()) }
+            }) {
+                return Ok(f);
+            }
+            let r = if i.try_parse(|i| i.expect_ident_matching("not")).is_ok() {
+                parse_in_parens(i).map(|f| Feature::Not(Box::new(f)))
+            } else {
+                parse_condition(i, true)
+            };
+            r.map_err(|_| i.new_custom_error::<(), ()>(()))
+        })
+        .map_err(|_| ())
 }
 
 /// The value of a media feature in pixels, as a ratio, or as a resolution in `dppx`.
@@ -174,6 +222,13 @@ fn feature_value(input: &mut Parser) -> Result<f32, ()> {
         vw: 0.0,
         vh: 0.0,
     };
+    // A length with a math function: `calc(1rem * 2 + 31rem)`, `min()`, `max()`, `clamp()`.
+    let state = input.state();
+    if matches!(input.next(), Ok(Token::Function(_))) {
+        input.reset(&state);
+        return parse_len(input, false, false).map(|l| l.to_px(&ctx, 0.0)).map_err(|_| ());
+    }
+    input.reset(&state);
     match input.next().map_err(|_| ())?.clone() {
         Token::Number { value, .. } => {
             if input.try_parse(|i| i.expect_delim('/')).is_ok() {
@@ -216,10 +271,10 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
         if input.is_exhausted() {
             return Ok(first);
         }
-        // `a < width < b` has two limits. Only the first limit is kept; the second is read.
-        let _ = parse_cmp(input)?;
-        let _ = feature_value(input)?;
-        return Ok(first);
+        // `a < width < b` has two limits.
+        let cmp = parse_cmp(input)?;
+        let v = feature_value(input)?;
+        return Ok(Feature::All(vec![first, make(&name, cmp, v)?]));
     }
     let name = parse_ident(input)?;
     if input.is_exhausted() {

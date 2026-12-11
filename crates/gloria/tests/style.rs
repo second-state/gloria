@@ -812,3 +812,32 @@ fn media_queries_read_the_reduced_motion_setting() {
         assert_eq!(list.matches(&device(true)), reduced, "{query}");
     }
 }
+
+#[test]
+fn media_queries_have_math_functions_ranges_and_conditions() {
+    use gloria::css::sheet::MediaList;
+    let device = |width| Device { width, height: 600.0, device_pixel_ratio: 1.0, reduced_motion: false };
+    // The query, and the answer at 480 px and at 1000 px. 1rem is 16px in a media query.
+    for (query, narrow, wide) in [
+        ("(width < calc(1rem * 2 + 15rem + 2rem + 31rem))", true, false),
+        ("(width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))", true, true),
+        ("(min-width: calc(10rem + 5px))", true, true),
+        ("(max-width: max(30rem, 100px))", true, false),
+        ("screen and (width >= calc(40rem))", false, true),
+        ("(400px < width <= 700px)", true, false),
+        ("(400px < width <= calc(70rem))", true, true),
+        ("(500px < width < 900px)", false, false),
+        ("(width < 500px) or (width > 900px)", true, true),
+        ("(width < 400px) or (width > 900px)", false, true),
+        ("(width > 400px) and ((width < 500px) or (orientation: portrait))", true, false),
+        ("(not (width < 500px))", false, true),
+        ("not (width < 500px)", false, true),
+        ("(width < 500px) and (height > 100px) or (width > 900px)", false, false),
+        ("screen and (width < 500px) or (width > 900px)", false, false),
+        ("(width < calc(1rem +))", false, false),
+    ] {
+        let list = MediaList::parse_str(query);
+        assert_eq!(list.matches(&device(480.0)), narrow, "{query} at 480");
+        assert_eq!(list.matches(&device(1000.0)), wide, "{query} at 1000");
+    }
+}
