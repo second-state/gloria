@@ -8,7 +8,7 @@
   const { secret, expose, mix, fail, isNode } = S;
   const doc = win.document;
   const P = (name) => win[name].prototype;
-  const createElement = P('Document').createElement, cloneNode = P('Node').cloneNode;
+  const createElement = P('Document').createElement, importNode = P('Document').importNode, cloneNode = P('Node').cloneNode;
   const getAttribute = P('Element').getAttribute;
   const report = (e) => hooks.reportError(e);
 
@@ -208,6 +208,15 @@
       const el = createElement.call(this, name, arguments[1]);
       if (byName.size !== 0 && $.isShown(this)) upgrade(el);
       return el;
+    },
+    // The copy is in this document, so its elements are upgraded before the call returns. Thus each element of
+    // the copy has its class when the first `connectedCallback` runs (a template that a library copies).
+    importNode(n) {
+      const copy = importNode.call(this, n, arguments[1]);
+      if (byName.size !== 0 && $.isShown(this)) {
+        for (const el of elements(copy)) upgrade(el);
+      }
+      return copy;
     },
   });
   mix(P('Node'), {
