@@ -256,8 +256,8 @@ pub struct Vm {
     /// The promises that were rejected without a handler, if the host asked for them (`track_rejections`).
     pub(crate) rejections: Vec<ObjId>,
     pub(crate) track_rejections: bool,
-    /// True if `import.meta` gets the property `url` with the name of the module (`set_import_meta_url`).
-    pub(crate) import_meta_url: bool,
+    /// The function of the host that fills `import.meta` (`set_import_meta_hook`).
+    pub(crate) import_meta_hook: Option<crate::host::ImportMetaHook>,
     pub steps: u64,
     pub step_limit: u64,
     /// An error that JS cannot catch: step limit exceeded, or a feature that is not implemented.
@@ -367,7 +367,7 @@ impl Vm {
             jobs: std::collections::VecDeque::new(),
             rejections: Vec::new(),
             track_rejections: false,
-            import_meta_url: false,
+            import_meta_hook: None,
             steps: 0,
             step_limit: 0,
             fatal: None,

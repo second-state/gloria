@@ -789,21 +789,48 @@
 
   // The handlers of the requests that wait for the network, by the id of the request.
   const exchanges = new Map();
-  // The `imports` of an import map as lines: a specifier, then its URL. The page keeps them (`Page::add_import_map`).
+  // The entries of an import map as lines: the URL of the scope (empty for `imports`), a specifier, and its URL
+  // (empty for an entry that blocks the specifier). The page keeps them (`Page::add_import_map`).
   hooks.importMap = (text, base) => {
     const map = JSON.parse(text);
-    if (map === null || typeof map !== 'object' || Array.isArray(map)) throw new TypeError('An import map must be an object.');
-    for (const name of ['scopes', 'integrity']) {
-      if (map[name] !== undefined) console.warn(`not implemented: \`${name}\` of an import map`);
-    }
+    const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!isObject(map)) throw new TypeError('An import map must be an object.');
+    if (map.integrity !== undefined) console.warn('not implemented: `integrity` of an import map');
     const lines = [];
-    const isUrl = (s) => s.startsWith('/') || s.startsWith('./') || s.startsWith('../') || URL.canParse(s);
-    for (const [key, value] of Object.entries(map.imports ?? {})) {
-      if (typeof value !== 'string' || key === '' || /[\r\n]/.test(key + value) || !URL.canParse(value, base)) continue;
-      const from = isUrl(key) ? new URL(key, base).href : key;
-      lines.push(from, new URL(value, base).href);
+    // A specifier that starts with `/`, `./`, or `../` is a URL relative to the base; each other one is a URL only if it is absolute.
+    const urlLike = (s) => {
+      const relative = s.startsWith('/') || s.startsWith('./') || s.startsWith('../');
+      return URL.parse(s, relative ? base : undefined);
+    };
+    const add = (scope, entries, name) => {
+      if (!isObject(entries)) throw new TypeError(`The ${name} of an import map must be an object.`);
+      for (const [key, value] of Object.entries(entries)) {
+        if (key === '' || /[\r\n]/.test(key)) continue;
+        const from = urlLike(key)?.href ?? key;
+        let to = typeof value === 'string' ? (urlLike(value)?.href ?? '') : '';
+        if (from.endsWith('/') && !to.endsWith('/')) to = '';
+        lines.push(scope, from, to);
+      }
+    };
+    if (map.imports !== undefined) add('', map.imports, '`imports`');
+    if (map.scopes !== undefined) {
+      if (!isObject(map.scopes)) throw new TypeError('The `scopes` of an import map must be an object.');
+      for (const [prefix, entries] of Object.entries(map.scopes)) {
+        const scope = URL.parse(prefix, base);
+        if (!isObject(entries)) throw new TypeError(`The scope \`${prefix}\` of an import map must be an object.`);
+        if (scope) add(scope.href, entries, 'scope');
+      }
     }
     return lines.join('\n');
+  };
+  // `import.meta` of a module of the page: `url`, and `resolve`, which gives the URL that `import` loads for a specifier.
+  hooks.importMeta = (meta, url) => {
+    meta.url = url;
+    meta.resolve = {
+      resolve(specifier) {
+        return $.moduleResolve(`${specifier}`, url);
+      },
+    }.resolve;
   };
   hooks.netEvent = (id, kind, a, b, c) => {
     const handler = exchanges.get(id);

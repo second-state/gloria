@@ -2087,7 +2087,7 @@ Implemented:
   `img`, also for elements that a script inserts; `new Image()`, `img.complete`, `naturalWidth`, `naturalHeight`,
   `img.decode()`; `img.currentSrc`, `srcset`, `sizes`, `loading`, and `decoding` (the tests are `tests/images.rs`); `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
   content of a `template` is inert; module scripts with static imports, JSON modules, `import()`, and
-  `import.meta.url`. The page asks for the file of a module one time.
+  `import.meta.url`, `import.meta.resolve`, and import maps. The page asks for the file of a module one time.
 - The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
   `localStorage` and `sessionStorage` (for each origin, with a quota of 5 MiB of UTF-16 code units),
   `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange`, the setters of `location`,
@@ -2133,10 +2133,19 @@ Not implemented:
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
 - The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
-- An import map (`<script type="importmap">` with its text in the document) gives the URL of a module specifier.
-  Only `imports` is implemented: `scopes`, `integrity`, and a map with `src` give a warning with the text
-  `not implemented` in the console log. A specifier that is not a URL and that no map has is resolved as a
-  relative URL; the standard makes it an error. `import.meta.resolve` is not implemented.
+- An import map (`<script type="importmap">` with its text in the document) gives the URL of a module specifier
+  (`ModuleFiles::resolve` in `page.rs`; the tests are `tests/dom_modules.rs`). `imports` and `scopes` are
+  implemented, with the keys that end with `/` and with the entries that block a specifier (a value that is not
+  a URL). A scope applies to a module if the URL of the module is the URL of the scope or starts with it.
+  A specifier that is not a URL and that no map has is an error: a relative specifier starts with `/`, `./`, or `../`.
+  `import.meta.resolve(specifier)` gives the URL that `import` loads for the specifier in that module, and it
+  throws a TypeError where `import` fails. The two use one function. The engine calls the page for the content
+  of `import.meta` (`Vm::set_import_meta_hook`; `hooks.importMeta` in `js/net.js`).
+  The URL of an inline module is the base URL of the document. The position of an error in it has that URL too.
+  Not implemented: `integrity` and a map with `src` (the console log gets a warning with the text
+  `not implemented`). A later import map adds only the specifiers that the maps before do not have; the standard
+  also ignores a new entry for a specifier that a module resolved already. Two inline modules of one document
+  share one `import.meta` object: the engine keeps one object for each module URL.
   The page does not check the MIME type of the file of a module.
   A module script that fails to load gets no `error` event at its element: the error goes to `window.onerror`.
   A module script runs in a task, so the GC does not collect while the body of the module runs.

@@ -322,27 +322,86 @@ pub(crate) struct ModuleFiles {
     wanted: Vec<String>,
     /// The URLs that the engine asked for.
     asked: std::collections::HashSet<String>,
-    /// The `imports` of the import maps of the document: a specifier, or the start of a specifier that ends with
-    /// `/`, and the URL in its place.
-    imports: Vec<(String, String)>,
+    /// The `imports` of the import maps of the document.
+    imports: SpecifierMap,
+    /// The `scopes` of the import maps of the document: the URL of a scope, or the start of a URL that ends with
+    /// `/`, and the map for the modules in it. The largest URL is first.
+    scopes: Vec<(String, SpecifierMap)>,
+}
+
+/// A specifier map of an import map: a specifier, or the start of a specifier that ends with `/`, and the URL in
+/// its place. An entry without a URL blocks the specifier. The largest key is first, thus the longest start
+/// that matches is the first one that matches.
+type SpecifierMap = Vec<(String, Option<String>)>;
+
+/// Adds an entry to a specifier map. An entry that the map has already wins: a later import map does not change
+/// the URL of a specifier.
+fn add_specifier(map: &mut SpecifierMap, key: &str, address: Option<&str>) {
+    if let Err(at) = map.binary_search_by(|(k, _)| key.cmp(k)) {
+        map.insert(at, (key.to_string(), address.map(str::to_string)));
+    }
+}
+
+/// A specifier that starts with `/`, `./`, or `../` is a URL relative to `base`; each other specifier is a URL
+/// only if it is an absolute URL (HTML, "resolve a URL-like module specifier").
+fn url_like_specifier(specifier: &str, base: &Url) -> Option<Url> {
+    if specifier.starts_with('/') || specifier.starts_with("./") || specifier.starts_with("../") {
+        return Url::parse(specifier, Some(base)).ok();
+    }
+    Url::parse(specifier, None).ok()
+}
+
+/// The entry of a specifier map for a specifier (HTML, "resolve an imports match"). `Ok(None)` says that the
+/// map has no entry.
+fn imports_match(normalized: &str, as_url: Option<&Url>, map: &SpecifierMap) -> Result<Option<String>, String> {
+    for (key, address) in map {
+        let exact = key == normalized;
+        if !exact && !(key.ends_with('/') && normalized.starts_with(key.as_str()) && as_url.is_none_or(Url::is_special)) {
+            continue;
+        }
+        let Some(address) = address else {
+            return Err(format!("the import map has no URL for '{key}'"));
+        };
+        if exact {
+            return Ok(Some(address.clone()));
+        }
+        let url = Url::parse(address, None).and_then(|a| Url::parse(&normalized[key.len()..], Some(&a))).map(|u| u.href());
+        return match url {
+            // The rest of the specifier must not go out of the directory of the entry (`kit/../secret.js`).
+            Ok(url) if url.starts_with(address.as_str()) => Ok(Some(url)),
+            _ => Err(format!("the import map gives no URL in '{address}'")),
+        };
+    }
+    Ok(None)
 }
 
 impl ModuleFiles {
-    /// The URL of a module specifier: the import maps of the document first, then the URL of the referrer.
-    fn resolve(&self, referrer: &str, specifier: &str) -> String {
-        // A specifier that starts with `/`, `./`, or `../`, or that is a URL, is a URL before the map sees it.
-        let is_url = specifier.starts_with('/') || specifier.starts_with("./") || specifier.starts_with("../") || Url::parse(specifier, None).is_ok();
-        let key = if is_url { resolve(referrer, specifier) } else { specifier.to_string() };
-        if let Some((_, to)) = self.imports.iter().find(|(from, _)| *from == key) {
-            return to.clone();
+    /// The URL of a module specifier (HTML, "resolve a module specifier"): the scopes of the import maps that
+    /// contain the referrer first, then the `imports`, then the specifier as a URL. A specifier that is not a
+    /// URL and that no map has is an error.
+    fn resolve(&self, referrer: &str, specifier: &str) -> Result<String, String> {
+        let base = Url::parse(referrer, None).map_err(|_| format!("the URL of the importer '{referrer}' is not valid"))?;
+        let as_url = url_like_specifier(specifier, &base);
+        let normalized = as_url.as_ref().map_or_else(|| specifier.to_string(), Url::href);
+        let base = base.href();
+        let scopes = self.scopes.iter().filter(|(scope, _)| *scope == base || (scope.ends_with('/') && base.starts_with(scope.as_str())));
+        for map in scopes.map(|(_, map)| map).chain([&self.imports]) {
+            if let Some(url) = imports_match(&normalized, as_url.as_ref(), map)? {
+                return Ok(url);
+            }
         }
-        // The longest start that matches wins.
-        let starts = self.imports.iter().filter(|(from, to)| from.ends_with('/') && to.ends_with('/') && key.starts_with(from.as_str()));
-        match starts.max_by_key(|(from, _)| from.len()) {
-            Some((from, to)) => resolve(to, &key[from.len()..]),
-            None if is_url => key,
-            None => resolve(referrer, specifier),
+        match as_url {
+            Some(_) => Ok(normalized),
+            None => Err("the specifier is not a URL, and no import map has it; a relative specifier starts with '/', './', or '../'".to_string()),
         }
+    }
+}
+
+impl AllModuleFiles {
+    /// The URL of a module specifier for the document `doc` (`import.meta.resolve`). The module loader gives the same URL.
+    pub(crate) fn resolve(&mut self, doc: u64, referrer: &str, specifier: &str) -> Result<String, String> {
+        self.current = doc;
+        self.scope().resolve(referrer, specifier)
     }
 }
 
@@ -2327,8 +2386,8 @@ impl Page {
         }
     }
 
-    /// Adds the `imports` of a `<script type="importmap">` element to the module map of the document.
-    /// `scopes` and `integrity` are not implemented: the console log gets a warning for them.
+    /// Adds the `imports` and the `scopes` of a `<script type="importmap">` element to the import maps of the
+    /// document. `integrity` is not implemented: the console log gets a warning for it.
     fn add_import_map(&mut self, node: NodeId) {
         let is_map = self.dom.attr(node, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"));
         if !is_map || !self.dom.is_connected(node) || js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE {
@@ -2342,7 +2401,8 @@ impl Page {
         let text = self.dom.text_content(node);
         self.c.refresh_base(&self.dom);
         let base = self.c.base_url.clone();
-        // The engine parses the JSON text. The result is one text: a line for each specifier, then a line for its URL.
+        // The engine parses the JSON text. The result is one text with three lines for each entry: the URL of
+        // its scope (empty for `imports`), the specifier, and its URL (empty for an entry that blocks the specifier).
         let lines = self.task(move |vm| {
             let (text, base) = (vm.str(&text), vm.str(&base));
             let out = js::hook(vm, "importMap", &[text, base])?;
@@ -2353,11 +2413,20 @@ impl Page {
         let mut all = self.c.module_files.borrow_mut();
         all.current = self.c.doc_id;
         let files = all.scope();
-        while let (Some(from), Some(to)) = (lines.next(), lines.next()) {
-            // The first map that has a specifier wins.
-            if !files.imports.iter().any(|(key, _)| key == from) {
-                files.imports.push((from.to_string(), to.to_string()));
-            }
+        while let (Some(scope), Some(from), Some(to)) = (lines.next(), lines.next(), lines.next()) {
+            let map = if scope.is_empty() {
+                &mut files.imports
+            } else {
+                let at = match files.scopes.binary_search_by(|(s, _)| scope.cmp(s)) {
+                    Ok(at) => at,
+                    Err(at) => {
+                        files.scopes.insert(at, (scope.to_string(), Vec::new()));
+                        at
+                    }
+                };
+                &mut files.scopes[at].1
+            };
+            add_specifier(map, from, (!to.is_empty()).then_some(to));
         }
     }
 
@@ -2468,6 +2537,14 @@ impl Page {
             // The engine loads the graph of the module through the module loader of the page. The link and the
             // evaluation run in a job: in this task if the page has each file, or after the last file came.
             let deferred = self.c.scripts[index].mode == ScriptMode::Defer;
+            // The URL of an inline module is the base URL of the document: its imports and `import.meta.url` use it.
+            // The engine has one name for a module, thus the position of an error also has this URL.
+            let url = if external {
+                url
+            } else {
+                self.c.refresh_base(&self.dom);
+                self.c.base_url.clone()
+            };
             let record = self.task(move |vm| match vm.start_module(&text, &url, line, 0) {
                 Ok(start) => {
                     let on_rejected = vm.make_native_closure("", 1, module_failed, Vec::new());
@@ -3490,7 +3567,7 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     engine.set_module_loader(Box::new(move |specifier, referrer| {
         let mut all = files.borrow_mut();
         let files = all.scope();
-        let url = files.resolve(referrer, specifier);
+        let url = files.resolve(referrer, specifier)?;
         match files.files.get(&url) {
             Some(Ok((final_url, bytes))) => return Ok((final_url.clone(), gloria_js::ModuleData::Bytes(bytes.clone()))),
             Some(Err(reason)) => return Err(reason.clone()),

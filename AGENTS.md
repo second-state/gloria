@@ -82,6 +82,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   a module that the host compiled and that has only a module source object, or `Pending` (the host calls
   `Vm::continue_module_loads` when it has the file). `Engine::eval_module` needs a loader that does not answer
   `Pending`; `Vm::start_module` and `import()` wait. The page loads the files of modules through its event loop.
+  The host fills `import.meta` in a hook (`Vm::set_import_meta_hook`). The page gives `url` and `resolve`, and it has
+  import maps with `imports` and `scopes`; `import` and `import.meta.resolve` use one function (`ModuleFiles::resolve`
+  in `page.rs`; tests: `crates/gloria/tests/dom_modules.rs`).
 - Done for modules: `import defer`, `import.defer()`, `import source`, `import.source()`, `type: "json"`, `type: "text"`, `type: "bytes"`.
 - Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
   decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and

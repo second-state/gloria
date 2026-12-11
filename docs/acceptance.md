@@ -175,6 +175,10 @@ Each line says what the reader saw. "The cause is not known" means: no one exami
   the navigation are readable. At 1280 the main headline is in a narrow column at the left of an empty picture area.
 - `discourse-login` (broken): the page shows its text for a browser that it does not support.
   `import.meta.resolve` is not implemented.
+  A later tree has `import.meta.resolve` (one load of this page, not a full run): the script error
+  `undefined is not a function` is gone, and the class stays "broken". The page still shows the same text: its
+  check of the browser needs `CSS.supports("(color: hsl(from white h s l))")` (the relative color syntax) and
+  `CSS.supports("(grid-template-rows: subgrid)")`, and the two give false.
 - `mail163-login`: the page shows its QR panel, and the QR code is larger than the layer on top of it (the cause
   is not known). The document of the login frame loads. A script of the frame stops with
   `Cannot read properties of undefined (reading 'prototype')`: the script reads `arguments.callee.caller`, and the
