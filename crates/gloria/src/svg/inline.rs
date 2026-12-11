@@ -26,6 +26,12 @@ pub fn is_svg(dom: &Dom, node: NodeId, name: &str) -> bool {
     dom.element(node).is_some_and(|e| &*e.name.ns == SVG_NS && &*e.name.local == name)
 }
 
+/// True if the node is an SVG element, or a node whose parent is an SVG element (the text of a `style` element,
+/// for example). A change of such a node can change a drawing, and it can leave each style and each box as it was.
+pub fn in_svg(dom: &Dom, node: NodeId) -> bool {
+    [Some(node), dom.parent(node)].into_iter().flatten().any(|n| dom.element(n).is_some_and(|e| &*e.name.ns == SVG_NS))
+}
+
 /// The `width` and the `height` attributes of an `svg` element as absolute lengths in CSS pixels, and the ratio
 /// of its width to its height.
 pub fn intrinsic(dom: &Dom, node: NodeId, font_size: f32) -> (Option<f32>, Option<f32>, Option<f32>) {

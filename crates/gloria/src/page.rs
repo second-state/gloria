@@ -1079,6 +1079,10 @@ impl Core {
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
             self.collect(dom);
         }
+        // The elements in an `svg` element have no boxes: the paint reads them from the tree.
+        if changes.as_ref().is_some_and(|c| c.iter().any(|change| change.nodes().into_iter().flatten().any(|n| crate::svg::inline::in_svg(dom, n)))) {
+            self.paint_dirty = true;
+        }
         let rules = self.rule_set();
         let mut roots = Vec::new();
         match &changes {

@@ -263,6 +263,25 @@ fn an_svg_image_starts_no_request_and_runs_no_script() {
 }
 
 #[test]
+fn a_change_in_an_svg_element_that_changes_no_style_and_no_box_makes_a_new_drawing() {
+    let html = "<svg style='display:none'><symbol id=s viewBox='0 0 1 1'><rect id=inner width=1 height=1 fill=red /></symbol></svg>
+        <svg id=a width=20 height=20><rect width=20 height=20 fill=red /><rect id=top width=20 height=20 fill=blue /></svg>
+        <svg id=b width=20 height=20><use href='#s' /></svg>
+        <svg id=c width=20 height=20><circle id=dot cx=10 cy=10 r=2 fill=red /></svg>";
+    let mut h = load(html, &[]);
+    assert_eq!((px(drawing(&h, "a"), 10, 10), px(drawing(&h, "b"), 10, 10), px(drawing(&h, "c"), 2, 2)), (BLUE, RED, NONE));
+    // One change for each pump: the removal of an element, an attribute that is not a style, and an attribute
+    // of an element that has no box and that another `svg` element shows.
+    eval(&mut h, "document.getElementById('top').remove(); return 0;");
+    assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
+    eval(&mut h, "document.getElementById('dot').setAttribute('r', '10'); return 0;");
+    assert_eq!(px(drawing(&h, "c"), 4, 10), RED);
+    eval(&mut h, "document.getElementById('inner').setAttribute('width', '0.25'); return 0;");
+    assert_eq!((px(drawing(&h, "b"), 2, 10), px(drawing(&h, "b"), 10, 10)), (RED, NONE));
+    h.page.check_incremental().expect("the incremental update");
+}
+
+#[test]
 fn a_large_size_has_a_limit() {
     let file = "<svg xmlns='http://www.w3.org/2000/svg' width='1e9' height='1e9'><rect width='100%' height='100%' fill='red'/></svg>";
     let html = "<img id=i src='/a.svg' alt=a><svg id=s width=100000 height=100000><rect width=100% height=100% fill=blue /></svg>
