@@ -532,7 +532,6 @@ fn a_canvas_of_a_document_that_the_page_unloaded_counts_for_the_limit() {
 }
 
 #[test]
-#[ignore = "defect: the work of a draw does not count as steps of the task"]
 fn the_step_budget_of_a_task_stops_a_script_that_only_draws() {
     // The defect: the step budget of a task (`Page::set_step_budget`) counts interpreter steps only. A draw on
     // a canvas is one step, and it can change 16 million pixels: measured 1.25 s for each `fillRect` of this
@@ -551,7 +550,6 @@ fn the_step_budget_of_a_task_stops_a_script_that_only_draws() {
 }
 
 #[test]
-#[ignore = "defect: the canvases of all frames of a page share one memory limit"]
 fn a_frame_of_another_origin_does_not_take_the_canvas_memory_of_the_page() {
     // The defect: `Core::canvas_held` is one number for all documents of a page. A frame of another origin
     // that keeps patterns or bitmaps up to `MAX_PAGE_BYTES` makes each later bitmap of the page fail: the
@@ -689,6 +687,9 @@ fn outlines_and_numbers_of_a_host_that_are_not_usual_do_not_stop_the_page() {
     let hosts = Hosts { text: Box::new(HostileText { inner: FixedText::new(), outline: outline.clone(), width: width.clone() }), network: Box::new(h.net.clone()), clock: Box::new(h.clock.clone()), entropy: Box::new(TestEntropy::new()) };
     h.page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
     open(&mut h, "<canvas id=c width=40 height=40></canvas>", &[]);
+    // The longest outline has 400 000 commands, and one task draws it 36 times: that work is more than the
+    // step budget of a task. This test is about the values of the host, so it has no budget.
+    h.page.set_step_budget(0);
     let (nan, inf, max) = (f32::NAN, f32::INFINITY, f32::MAX);
     let mut long = vec![MoveTo(0.0, 0.0)];
     long.extend((0..if cfg!(debug_assertions) { 5_000 } else { 400_000 }).map(|i| if i % 3 == 0 { CurveTo(i as f32, 1.0, 2.0, i as f32, 5.0, 5.0) } else { LineTo((i % 40) as f32, (i % 37) as f32) }));

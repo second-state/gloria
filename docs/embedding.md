@@ -288,7 +288,9 @@ form of an image by its id must thus not keep it for an id that the display list
 `Image` item too: the image has the size of the bitmap, and each draw of a script gives the item another id, so a
 host that keeps textures by id needs no other signal. `Page::canvas_memory` gives the bytes that the canvases of
 the page hold; the page stops at 256 MiB (the canvas then loses its context). A host on a small device sets a
-smaller number with `Page::set_canvas_limit`. For an `img` with `srcset`, Gloria selects the source with the
+smaller number with `Page::set_canvas_limit`. The canvases of the frames whose origin is not the origin of the
+page hold at most one half of that number together, so such a frame cannot take the memory of the page.
+For an `img` with `srcset`, Gloria selects the source with the
 device pixel ratio of the `Viewport`, so the `source` of an `Image` item can have more pixels than its `rect` has
 CSS pixels. An `ImageId` is valid for one document: after
 `PageEvent::NavigationCommitted` the host drops its own forms of the images.
@@ -853,6 +855,8 @@ calls. Take the log regularly: the page does not limit its length.
 callback of a timer, one event). The default is `gloria::page::DEFAULT_STEP_BUDGET` (200 000 000). A task that
 uses more stops, the log gets an `Error` line, and the page continues with the next task. 0 means no limit: then
 a script with an endless loop blocks `pump` and `handle_event` for all time. There is no limit of wall time.
+The work of a draw on a `canvas` counts as steps (about one step for 5 ns of work), so a task that only draws
+stops at the budget also.
 
 **The frame limit.** `Page::set_frame_limit(frames)` limits the number of frames (`iframe` elements with a
 document) of a page. The default is 32, and the largest value is 256. Each frame has a realm of its own, and the page

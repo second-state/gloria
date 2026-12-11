@@ -158,3 +158,74 @@ fn a_shadow_with_a_very_large_blur_does_not_take_much_time_or_memory() {
     // Numbers at the end of the range of a float.
     assert_eq!(eval(&mut h, "x.reset(); x.fillRect(-1e30, -1e30, 2e30, 2e30); x.moveTo(1e300, 0); x.lineTo(0, 1e300); x.lineTo(-1e300, -1e300); x.fill(); x.stroke(); x.arc(0, 0, 1e30, 0, 7); x.fill(); x.scale(1e200, 1e200); x.scale(1e200, 1e200); x.fillRect(0, 0, 1, 1); x.setLineDash([1e-30, 1e-30]); x.strokeRect(0, 0, 10, 10); return typeof x.getImageData(0, 0, 1, 1).data[3]"), r#""number""#);
 }
+
+#[test]
+fn the_work_of_a_draw_counts_for_the_step_budget_of_a_task() {
+    let mut h = page();
+    eval(&mut h, "globalThis.d = make(400, 400); globalThis.y = d.getContext('2d'); y.fillRect(0, 0, 400, 400); globalThis.data = y.getImageData(0, 0, 400, 400); globalThis.long = new Path2D(); for (let i = 0; i < 20000; i++) long.lineTo(i % 400, (i * 7) % 400); globalThis.g = y.createConicGradient(0, 200, 200); g.addColorStop(0, 'red'); g.addColorStop(1, 'blue'); globalThis.p = y.createPattern(c, 'repeat'); globalThis.opaque = make(400, 400).getContext('2d', { alpha: false }); return 1");
+    // Each loop has 200 turns, which are some thousand steps of the interpreter. The work of its calls is more
+    // than the budget.
+    h.page.set_step_budget(100_000);
+    for call in [
+        "y.fillRect(0, 0, 400, 400)",
+        "y.fillStyle = g; y.fillRect(0, 0, 400, 400)",
+        "y.fillStyle = p; y.fillRect(0, 0, 400, 400)",
+        "y.globalCompositeOperation = 'copy'; y.fillRect(0, 0, 1, 1)",
+        "y.shadowColor = 'black'; y.shadowBlur = 20; y.fillRect(100, 100, 200, 200)",
+        "y.clearRect(0, 0, 400, 400)",
+        "y.strokeRect(10, 10, 300, 300)",
+        "y.fill(long)",
+        "y.lineWidth = 0.1; y.stroke(long)",
+        "y.setLineDash([1, 1]); y.stroke(long)",
+        "y.rect(0, 0, 300, 300); y.clip()",
+        "y.isPointInPath(long, 5, 5)",
+        "y.isPointInStroke(long, 5, 5)",
+        "y.drawImage(d, 0, 0)",
+        "y.drawImage(c, 0, 0, 400, 400)",
+        "y.getImageData(0, 0, 400, 400)",
+        "y.putImageData(data, 0, 0)",
+        "d.toDataURL()",
+        "d.toBlob(() => {})",
+        "make(400, 400).toDataURL()",
+        "y.createPattern(make(400, 400), 'repeat')",
+        "new Path2D(long)",
+        "new Path2D().addPath(long)",
+        "make(400, 400).getContext('2d', { alpha: false })",
+        // A new size of a context without alpha makes a new bitmap. The setter of the attribute gives no error:
+        // the interpreter stops the task at its next check.
+        "opaque.canvas.width = 400",
+    ] {
+        eval(&mut h, "y.reset(); y.beginPath(); y.fillRect(0, 0, 1, 1); return 1");
+        let result = h.page.eval(&format!("for (let i = 0; i < 200; i++) {{ {call}; }} 'all calls ran'"));
+        assert!(result.is_err(), "{call}: {result:?}");
+        assert_eq!(warnings(&mut h, "more steps than the budget"), 1, "{call}");
+    }
+    // The next task draws: the stop of a task leaves no state in the context.
+    assert_eq!(eval(&mut h, "y.reset(); y.fillStyle = '#ff0000'; y.fillRect(0, 0, 2, 2); return Array.from(y.getImageData(1, 1, 1, 1).data)"), "[255,0,0,255]");
+    // One draw with much work stops before its end: the rasterizer gets only the work that the task has left.
+    h.page.set_step_budget(1_000_000);
+    eval(&mut h, "globalThis.wide = make(2000, 2000).getContext('2d'); wide.fillRect(0, 0, 1, 1); return 1");
+    let start = std::time::Instant::now();
+    assert!(h.page.eval("wide.fill(long, 'evenodd'); 'the draw ran'").is_err());
+    let stopped = start.elapsed();
+    h.page.set_step_budget(0);
+    let start = std::time::Instant::now();
+    assert!(h.page.eval("wide.fill(long, 'evenodd'); 'the draw ran'").is_ok());
+    assert!(stopped < start.elapsed(), "{stopped:?} {:?}", start.elapsed());
+}
+
+#[test]
+fn the_usual_draws_of_a_task_are_in_the_step_budget() {
+    // The default budget: a task draws a scene of 1000 by 1000 pixels with some thousand shapes, reads it, and
+    // makes its file.
+    let mut h = page();
+    let got = eval(
+        &mut h,
+        "const d = make(1000, 1000), y = d.getContext('2d'); const g = y.createLinearGradient(0, 0, 1000, 1000); g.addColorStop(0, '#102030'); g.addColorStop(1, '#f0e0d0'); y.fillStyle = g; y.fillRect(0, 0, 1000, 1000); \
+         y.shadowColor = 'rgba(0, 0, 0, 0.5)'; y.shadowBlur = 8; for (let i = 0; i < 200; i++) { y.fillStyle = `hsl(${i * 7}, 80%, 50%)`; y.beginPath(); y.arc((i * 37) % 1000, (i * 91) % 1000, 20 + i % 30, 0, 7); y.fill(); } y.shadowColor = 'transparent'; \
+         y.lineWidth = 2; for (let i = 0; i < 3000; i++) { y.strokeRect((i * 13) % 950, (i * 29) % 950, 40, 40); y.fillRect((i * 17) % 990, (i * 23) % 990, 6, 6); } \
+         for (let i = 0; i < 20; i++) y.drawImage(d, i, i, 500, 500); const data = y.getImageData(0, 0, 1000, 1000); y.putImageData(data, 0, 0); return [data.data.length, d.toDataURL().length > 1000]",
+    );
+    assert_eq!(got, "[4000000,true]");
+    assert_eq!(warnings(&mut h, "more steps than the budget"), 0);
+}

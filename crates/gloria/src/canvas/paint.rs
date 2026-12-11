@@ -86,6 +86,11 @@ impl Op {
     fn unbounded(self) -> bool {
         matches!(self, Op::SourceIn | Op::SourceOut | Op::DestinationIn | Op::DestinationAtop | Op::Copy)
     }
+
+    /// True for a blend mode: an operator that is not a Porter-Duff operator.
+    fn blends(self) -> bool {
+        self as u8 >= Op::Multiply as u8
+    }
 }
 
 fn lum(c: [f32; 3]) -> f32 {
@@ -263,6 +268,98 @@ fn blend(p: &mut [u8], s: [f32; 4], op: Op, m: f32) {
     store(p, r);
 }
 
+/// The work of the draws of a context. The unit is the time of about one nanosecond on the machine of the
+/// measurement (docs/browser-design.md, section 6, "Canvas", "The work of a draw"). The bindings change the work
+/// into steps of the task, so the step budget of a task stops a script that only draws.
+pub struct Work {
+    /// The work that the task can still do. A draw stops when it needs more.
+    left: u64,
+    /// The work that the task did not get as steps yet.
+    spent: u64,
+    /// True after a draw stopped because it needed more work than `left`.
+    over: bool,
+}
+
+/// The units of work for one step of the interpreter.
+pub const WORK_PER_STEP: u64 = 5;
+/// The work for one side of a shape on one line of the rasterizer.
+pub const SCAN_WORK: u64 = 16;
+/// The work for one pixel that a draw changes with one color and the operator `source-over`.
+pub const PIXEL_WORK: u64 = 8;
+/// The work for one value of one pass of the blur of a shadow.
+pub const BLUR_WORK: u64 = 4;
+/// The work for one pixel of the mask of a clipping region.
+pub const MASK_WORK: u64 = 2;
+/// The number of bytes that a copy moves for one unit of work.
+pub const COPY_BYTES: u64 = 16;
+/// The work for one point of the lines of a path.
+pub const POINT_WORK: u64 = 8;
+/// The work for one point of the lines of a stroke with dashes.
+pub const DASH_POINT_WORK: u64 = 32;
+/// The work for one byte of the pixels of a PNG file.
+pub const ENCODE_WORK: u64 = 3;
+
+impl Default for Work {
+    fn default() -> Work {
+        Work { left: u64::MAX, spent: 0, over: false }
+    }
+}
+
+impl Work {
+    /// Sets the work that the task can still do. The work that the task did not get as steps yet counts.
+    pub fn set_left(&mut self, left: u64) {
+        self.left = left.saturating_sub(self.spent);
+    }
+
+    /// Counts `n` units. False: the task has less work left, and the caller does not do the work.
+    pub fn take(&mut self, n: u64) -> bool {
+        self.spent = self.spent.saturating_add(n);
+        if n > self.left {
+            (self.left, self.over) = (0, true);
+            return false;
+        }
+        self.left -= n;
+        true
+    }
+
+    /// Counts the work of a copy of `bytes` bytes. The copy is fast, so the caller does it in each case.
+    pub fn copy(&mut self, bytes: usize) {
+        self.take(bytes as u64 / COPY_BYTES);
+    }
+
+    /// The steps of the work since the last call, and true if a draw stopped. The part of a step stays.
+    pub fn settle(&mut self) -> (u64, bool) {
+        let steps = self.spent / WORK_PER_STEP;
+        self.spent %= WORK_PER_STEP;
+        (steps, std::mem::take(&mut self.over))
+    }
+}
+
+/// Runs the rasterizer for a draw. `lines` is the number of steps of the rasterizer that the draw can still do
+/// (`MAX_WORK`). `cost` is the work for each pixel that `row` gets. When the task has no work left, the
+/// rasterizer stops, and `row` gets no more pixels.
+#[allow(clippy::too_many_arguments)]
+fn metered_scan(edges: &mut Vec<Edge>, even_odd: bool, w: usize, h: usize, work: &mut Work, lines: &mut u64, cost: u64, row: &mut dyn FnMut(usize, usize, &[f32])) {
+    // The rasterizer makes two buffers with one value for each pixel of a row.
+    work.copy(w * 8);
+    let allowed = (*lines).min(work.left / SCAN_WORK);
+    let most_pixels = work.left / cost.max(1);
+    let (mut rest, mut pixels) = (allowed, 0u64);
+    scan(edges, even_odd, w, h, &mut rest, &mut |y, x0, cov| {
+        if pixels <= most_pixels {
+            pixels += cov.len() as u64;
+            row(y, x0, cov);
+        }
+    });
+    let used = allowed - rest;
+    *lines -= used;
+    work.take(used.saturating_mul(SCAN_WORK).saturating_add(pixels.saturating_mul(cost)));
+    // The rasterizer stopped at the work of the task, not at the limit of one draw.
+    if (rest == 0 && *lines > 0) || pixels > most_pixels {
+        (work.left, work.over) = (0, true);
+    }
+}
+
 /// The pixels of an image as a source of color: `drawImage` and a pattern.
 #[derive(Clone)]
 pub struct ImageSource<'a> {
@@ -349,6 +446,22 @@ pub enum Source<'a> {
 }
 
 impl Source<'_> {
+    /// The work for one pixel that a draw changes with this source and this operator.
+    fn pixel_work(&self, op: Op) -> u64 {
+        let source = match self {
+            Source::Solid(_) => 0,
+            Source::Gradient(_) => 8,
+            Source::Image(i) => {
+                if i.smooth {
+                    20
+                } else {
+                    10
+                }
+            }
+        };
+        PIXEL_WORK + source + if op.blends() { 10 } else { 0 }
+    }
+
     /// The color at a point of the bitmap, with premultiplied alpha.
     #[inline]
     fn at(&self, x: f32, y: f32) -> [f32; 4] {
@@ -458,10 +571,11 @@ fn box_line(values: &mut [f32], start: usize, count: usize, step: usize, size: u
     }
 }
 
-fn blur(values: &mut [f32], w: usize, h: usize, sigma: f32) {
+fn blur(values: &mut [f32], w: usize, h: usize, sigma: f32, work: &mut Work) {
     let mut line = Vec::new();
     for size in box_sizes(sigma) {
-        if size <= 1 {
+        // One pass along the rows and one pass along the columns.
+        if size <= 1 || !work.take((values.len() as u64).saturating_mul(2 * BLUR_WORK)) {
             continue;
         }
         for y in 0..h {
@@ -474,7 +588,7 @@ fn blur(values: &mut [f32], w: usize, h: usize, sigma: f32) {
 }
 
 /// Draws the shadow of a shape. Returns false if the buffer of the shadow would be too large.
-fn draw_shadow(t: &mut Target, shape: &Shape, src: &Source, shadow: &Shadow, work: &mut u64) -> bool {
+fn draw_shadow(t: &mut Target, shape: &Shape, src: &Source, shadow: &Shadow, work: &mut Work, lines: &mut u64) -> bool {
     // The blur does not go farther than the margin of the buffer, so a larger deviation has no use. The limit
     // also keeps the sizes of the box filters in the range of their integers.
     let sigma = (shadow.blur / 2.0).max(0.0).min(MAX_SHADOW_MARGIN as f32 / 3.0);
@@ -500,10 +614,16 @@ fn draw_shadow(t: &mut Target, shape: &Shape, src: &Source, shadow: &Shadow, wor
     if bw.saturating_mul(bh) > MAX_SHADOW_CELLS {
         return false;
     }
+    // The buffer, and the pixels of the bitmap that get the shadow.
+    let pixels = ((x1.min(w) - x0.max(0)).max(0) * (y1.min(h) - y0.max(0)).max(0)) as u64;
+    if !work.take((bw * bh) as u64 / COPY_BYTES * 4 + pixels.saturating_mul(PIXEL_WORK)) {
+        return true;
+    }
     let mut cover = vec![0.0f32; bw * bh];
     let (ox, oy) = (shadow.dx - x0 as f32, shadow.dy - y0 as f32);
     let mut edges = shape.edges(ox, oy);
-    scan(&mut edges, shape.even_odd, bw, bh, work, &mut |y, x0, cov| {
+    let cost = src.pixel_work(Op::SourceOver) - PIXEL_WORK + 1;
+    metered_scan(&mut edges, shape.even_odd, bw, bh, work, lines, cost, &mut |y, x0, cov| {
         for (i, &k) in cov.iter().enumerate() {
             if k > 0.0 {
                 let alpha = match src {
@@ -515,7 +635,7 @@ fn draw_shadow(t: &mut Target, shape: &Shape, src: &Source, shadow: &Shadow, wor
         }
     });
     if sigma > 0.0 {
-        blur(&mut cover, bw, bh, sigma);
+        blur(&mut cover, bw, bh, sigma, work);
     }
     for y in y0.max(0)..y1.min(h) {
         for x in x0.max(0)..x1.min(w) {
@@ -529,19 +649,25 @@ fn draw_shadow(t: &mut Target, shape: &Shape, src: &Source, shadow: &Shadow, wor
 }
 
 /// Draws a shape with a source of color: the shadow first, then the shape. Returns false if the shadow was
-/// not drawn because its buffer would be too large.
-pub fn draw(t: &mut Target, shape: &Shape, src: &Source, shadow: Option<&Shadow>, work: &mut u64) -> bool {
+/// not drawn because its buffer would be too large. `lines` is the number of steps of the rasterizer that the
+/// draw can do; it is zero after a draw that stopped at this limit. The draw counts its work in `work`, and it
+/// stops when the task has no work left.
+pub fn draw(t: &mut Target, shape: &Shape, src: &Source, shadow: Option<&Shadow>, work: &mut Work, lines: &mut u64) -> bool {
     let shadow_ok = match shadow {
-        Some(shadow) => draw_shadow(t, shape, src, shadow, work),
+        Some(shadow) => draw_shadow(t, shape, src, shadow, work, lines),
         None => true,
     };
     let mut edges = shape.edges(0.0, 0.0);
     let (w, h, alpha) = (t.w, t.h, t.alpha);
+    let cost = src.pixel_work(t.op);
     if t.op.unbounded() {
         // The operator changes also the pixels that the shape does not cover: the coverage of each pixel of the
         // bitmap is necessary.
+        if !work.take((w * h) as u64 / COPY_BYTES * 4 + ((w * h) as u64).saturating_mul(PIXEL_WORK)) {
+            return shadow_ok;
+        }
         let mut cover = vec![0.0f32; w * h];
-        scan(&mut edges, shape.even_odd, w, h, work, &mut |y, x0, cov| cover[y * w + x0..y * w + x0 + cov.len()].copy_from_slice(cov));
+        metered_scan(&mut edges, shape.even_odd, w, h, work, lines, cost - PIXEL_WORK + 1, &mut |y, x0, cov| cover[y * w + x0..y * w + x0 + cov.len()].copy_from_slice(cov));
         for y in 0..h {
             for x in 0..w {
                 let k = cover[y * w + x];
@@ -551,7 +677,7 @@ pub fn draw(t: &mut Target, shape: &Shape, src: &Source, shadow: Option<&Shadow>
         }
         return shadow_ok;
     }
-    scan(&mut edges, shape.even_odd, w, h, work, &mut |y, x0, cov| {
+    metered_scan(&mut edges, shape.even_odd, w, h, work, lines, cost, &mut |y, x0, cov| {
         for (i, &k) in cov.iter().enumerate() {
             if k > 0.0 {
                 let x = x0 + i;
@@ -563,10 +689,11 @@ pub fn draw(t: &mut Target, shape: &Shape, src: &Source, shadow: Option<&Shadow>
 }
 
 /// Makes the mask of a clipping region: the coverage of a shape, multiplied by the mask before it.
-pub fn clip_mask(w: usize, h: usize, shape: &Shape, before: Option<&[u8]>, work: &mut u64) -> Vec<u8> {
+pub fn clip_mask(w: usize, h: usize, shape: &Shape, before: Option<&[u8]>, work: &mut Work, lines: &mut u64) -> Vec<u8> {
     let mut mask = vec![0u8; w * h];
+    work.copy(w * h);
     let mut edges = shape.edges(0.0, 0.0);
-    scan(&mut edges, shape.even_odd, w, h, work, &mut |y, x0, cov| {
+    metered_scan(&mut edges, shape.even_odd, w, h, work, lines, MASK_WORK, &mut |y, x0, cov| {
         for (i, &k) in cov.iter().enumerate() {
             let at = y * w + x0 + i;
             let old = before.map_or(1.0, |b| b[at] as f32 / 255.0);
@@ -631,7 +758,7 @@ mod tests {
         let (w, h) = (64, 64);
         let mut values = vec![0.0f32; w * h];
         values[32 * w + 32] = 1.0;
-        blur(&mut values, w, h, 3.0);
+        blur(&mut values, w, h, 3.0, &mut Work::default());
         let sum: f32 = values.iter().sum();
         assert!((sum - 1.0).abs() < 1e-3, "{sum}");
         assert!(values[32 * w + 32] > values[32 * w + 36] && values[32 * w + 36] > 0.0);
