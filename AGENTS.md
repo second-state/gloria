@@ -165,10 +165,18 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria/tests/incremental.rs` calls it after random changes. The times are in `docs/performance.md`
   (`cargo run --release -p gloria-ref --example update_time`).
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
-  the first frame of a GIF with its own decoder. WebP, AVIF, and SVG are not decoded: no `zune-*` crate does it.
+  the first frame of a GIF with its own decoder. WebP and AVIF are not decoded: no `zune-*` crate does it.
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
+- SVG: the engine draws SVG itself into an RGBA image (`crates/gloria/src/svg/`; `docs/browser-design.md`, section 6,
+  "SVG"). An SVG file is an image in each place for an image, and an `svg` element of a document is a replaced box
+  whose children get their styles from the cascade of the page. The display list has no item for SVG.
+  `svg::inline::Store` keeps the drawings of a page by source and size, and it frees the ones that the display list
+  does not show. Text in SVG, `image`, `filter`, `pattern`, `marker`, and animations are not drawn. An SVG image
+  starts no request and runs no script. The limits for input that is not trusted are in the design, and
+  `stack_probe.rs` has the cases `svg-*`. `mask-image` works for the usual icon only: a background color with an SVG
+  file as the mask. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
 - The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
   `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page
   under its URL without the network (`ReplayNetwork`). `scripts/acceptance.py run` loads each page of

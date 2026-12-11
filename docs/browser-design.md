@@ -659,7 +659,8 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
   A box that is not replaced, with a ratio and an `auto` height, gets its height from its width; the content can make it
   taller if `overflow` is `visible`. A float, an inline-block, or an absolutely positioned box with a ratio, a definite
   height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
-- `<canvas>`, `<video>`, `<svg>`, and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
+- `<canvas>`, `<video>`, and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
+- `<svg>` is a replaced box that shows a drawing (see "SVG" below).
 
 ### Images
 
@@ -673,8 +674,8 @@ patterns of the MIME Sniffing standard say. The URL and the `Content-Type` heade
 | BMP | zune-bmp | |
 | GIF | `image.rs` | The first frame only, on the logical screen, with the transparent color and with interlacing. |
 
-No published `zune-*` crate decodes WebP, AVIF, or the ICO format, so the engine does not decode them. SVG is not
-an image format of the engine. An image of such a format is an image that failed.
+No published `zune-*` crate decodes WebP, AVIF, or the ICO format, so the engine does not decode them. An image of
+such a format is an image that failed. An SVG file is an image: the engine draws it (see "SVG" below).
 
 **The source of an `img`.** `srcset::select` gives the URL and the pixel density of the source that an `img` shows:
 
@@ -714,6 +715,106 @@ hint). A box with a width from CSS and `height: auto` thus has its final height 
 `image-rendering` is an inherited property. `pixelated` and `crisp-edges` give `Sampling::Nearest` in the `Image`
 item; `auto`, `smooth`, and `high-quality` give `Sampling::Smooth`. It applies to `img`, to background images, to
 list marker images, and to the images of `content`.
+
+### SVG
+
+No permitted crate reads SVG. The engine has its own reader, renderer, and rasterizer in `crates/gloria/src/svg/`.
+A drawing is an RGBA image of the page, like a decoded PNG. The display list has no item for SVG, and the host
+interfaces did not change: the host draws an `Image` item.
+
+| File | Content |
+|---|---|
+| `xml.rs` | The XML reader for an SVG file. It has no recursion. It does not load a DTD or an external entity. |
+| `style.rs` | Lengths, colors, paints, transforms, the presentation attributes, and the style sheets of an SVG file (selectors with a type, a class, an id, `*`, and the descendant and child combinators). |
+| `path.rs` | Path data with all commands, arcs, the basic shapes, and the change of curves to lines. |
+| `stroke.rs` | The outline of a stroke: caps, joins, the miter limit, and dashes. |
+| `raster.rs` | The rasterizer: 16 lines for each row of pixels and an exact part of each pixel in the row. The fill rules are `nonzero` and `evenodd`. It has layers, masks, and gradients. |
+| `render.rs` | The walk through the tree of a document. |
+| `inline.rs` | The `svg` element of an HTML document, and the store of the drawings of a page. |
+
+**The two sources.** One renderer draws the two:
+
+1. An SVG file. It is an image in each place for an image: `img`, `srcset` and `picture`, `background-image`,
+   `list-style-image`, `content: url()`, `input type=image`, and a `data:` URL. The page takes a response as an SVG
+   file if the image decoders do not know the first bytes and the bytes are an XML document with the root `svg`.
+   The content type has no effect. The natural size comes from `width`, `height`, and `viewBox` (CSS Images 3,
+   section 5.2): a file with only a `viewBox` has a ratio and no size, and a file with nothing is 300 by 150.
+   An image with only a ratio is as wide as its containing block lets it be, and as a background it has the size of
+   `contain`. The file has its own style sheets (`<style>`); the styles of the page do not apply in it.
+2. An `svg` element in an HTML document. It is a replaced inline box. The `width` and `height` attributes are
+   presentational hints, and the `viewBox` gives the ratio. The cascade of the page computes the styles of the
+   elements in it: the presentation attributes are presentational hints, and the rules of the document, the
+   `style` attribute, `:hover`, `currentColor`, and inheritance from HTML apply. A `style` element in an `svg`
+   element is a style sheet of the document. The SVG properties are `fill`, `stroke`, `fill-opacity`,
+   `stroke-opacity`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`,
+   `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, and `stop-opacity`. A computed style keeps the text
+   of their values. `clip-path` and `mask` of an element in an `svg` element come only from the attributes.
+   A reference (`use`, a paint, a clip path, a mask) can name an element of another `svg` element of the same
+   document, also one with `display: none`.
+
+**Drawings.** The paint asks the store of the page (`svg::inline::Store`) for a drawing of a source at the size of
+its box in device pixels. The store keeps a drawing by its source and its size, so a new size or a new device pixel
+ratio makes a new drawing. For an `svg` element, each paint builds the tree of the element again and compares it
+with the last one; a change drops the drawings of the element. After the paint, the store frees each drawing that
+the display list does not show. The id of a freed image can name a new image later.
+The base image of an SVG file (`Page::image` with the id that the layout uses) is empty; the items of the display
+list name the drawings.
+
+**What the renderer draws.** `svg` (also inside another), `g`, `a`, `switch` (its first child), `path`, `rect` with
+round corners, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `use` with `defs` and `symbol`, `viewBox` with
+`preserveAspectRatio`, the `transform` attribute with all functions, `fill`, `fill-rule`, `fill-opacity`, `stroke`
+and its properties, `opacity` of a group, `display`, `visibility`, `linearGradient` and `radialGradient`
+(`gradientUnits`, `gradientTransform`, `spreadMethod`, and `href` to another gradient), `clipPath`
+(`clipPathUnits`, `clip-rule`, and a clip path on a clip path), `mask` (the luminance of its content), the CSS colors, and
+lengths with units and percentages.
+
+**What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
+
+- `text` and its children. The text interface of the host measures and shapes text for the display list; it gives no
+  pixels to the engine. Thus the engine cannot put text into a drawing.
+- `image`, `foreignObject`, `marker`, and a `pattern` as a paint (the fallback color after the `url()` applies).
+- `filter`: the element shows without the filter.
+- Animations (SMIL elements, and CSS animations and transitions of the SVG properties: a property takes its
+  final value at once).
+- The CSS `transform` property on an element in an `svg` element. Only the `transform` attribute applies.
+- A script in an SVG file, and each event handler attribute of a file: they never run.
+- A reference to another file (`use href="icons.svg#a"`, `fill="url(other.svg#g)"`, `@import`, an external entity).
+  An SVG image starts no request.
+- The SVG interfaces of the DOM: an element has only `SVGElement`. `getBBox`, `getCTM`, `getTotalLength`,
+  `SVGSVGElement`, and the others are not defined.
+- The hit test does not know the shapes: the target of a pointer event in an `svg` element is the `svg` element.
+
+**The limits for input that is not trusted.** All numbers are constants in `svg/`.
+
+| Limit | Value | Effect |
+|---|---|---|
+| The bytes of a file | 16 MiB | The image fails. |
+| The nodes and the depth of a file | 100 000 and 512 | The image fails. |
+| Entities of the internal subset | 64, each 1024 bytes; the text of an entity is not parsed again | More are ignored. |
+| The pixels of one drawing | 8 388 608, and 8192 on a side | A larger box gets a drawing with fewer pixels, and the host scales it. |
+| The pixels of all drawings of a page | 48 MiB of pixels (192 MiB of memory) | A drawing over the limit does not show. |
+| The elements that one drawing visits (a `use` counts each time) | 200 000 | The rest does not show. |
+| The segments of one path, and the points of one drawing | 500 000 and 4 000 000 | The rest does not show. |
+| The steps of the rasterizer for one drawing | 400 000 000 | The rest does not show. |
+| Open references (`use`, clip path, mask) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
+| Layers at one time (groups with opacity or a mask) | 8 | A deeper group draws without its own layer. |
+| The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
+| The rules of the style sheets of a file, the numbers of a dash list, the functions of a transform | 1024, 64, 256 | |
+
+The recursive functions (`render::node`, the clip path, and the bounds) call
+`guard::stack_low()`. The XML reader and the copy of an `svg` element have no recursion. `scripts/stack-probe.sh` has the cases `svg-*`.
+
+**`mask-image`.** `mask-image`, `mask-position`, `mask-size`, `mask-repeat`, and the shorthand `mask` parse, also
+with the `-webkit-` prefix. The paint implements one case, which is the usual icon: a box with a background color,
+without a background image, and with an SVG file as the first mask image. The store makes a drawing of the file
+in the background color, with the alpha of the file, and the box shows it as its background at the position, the
+size, and the repeat mode of the mask. The content of the box is not masked. With an image as the mask in each
+other case (the image failed, it is not an SVG file, the box has a background image, or the color is transparent),
+the background of the box does not show, as for a mask image that failed in other browsers. A gradient as a mask
+and a mask that names an element (`url(#id)`) have no effect: the box shows without a mask.
+
+The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
+the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
 
 ### Form controls
 
@@ -1338,7 +1439,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Tab characters in `white-space: pre` are spaces.
 - `subgrid`, multi-column.
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
-- `filter`, `backdrop-filter`, `mix-blend-mode`, `mask` and its longhands. They do not parse.
+- `filter`, `backdrop-filter`, `mix-blend-mode`. They do not parse. `mask-image` works only for a box with a
+  background color and an SVG file as the mask (section 6, "SVG").
 - `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
@@ -1362,8 +1464,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
-- Images, not supported: SVG (as an image and as an element); animated images (a GIF and an animated PNG show one
-  frame); WebP, AVIF, and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
+- Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF
+  and an animated PNG show one frame); WebP, AVIF, and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.
 - Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
