@@ -5,18 +5,91 @@
 
 use super::{arg, core, string, R};
 use crate::net::mime::MimeType;
-use crate::worker::{Creator, Message, Out};
+use crate::worker::{Creator, Home, Message, Out};
 use gloria_js::{ObjId, Value, Vm};
 
 fn id_arg(vm: &mut Vm, v: Value) -> gloria_js::JsResult<u32> {
     Ok(vm.to_number(v)? as u32)
 }
 
-/// The message of a script: the text of the records, and the bytes of the ArrayBuffer objects of a list.
-fn message(vm: &mut Vm, text: Value, buffers: Value) -> gloria_js::JsResult<Message> {
+/// The message of a script: the text of the records, the bytes of the ArrayBuffer objects of a list, and the
+/// numbers of the ends of the ports of the message.
+fn message(vm: &mut Vm, text: Value, buffers: Value, ports: Value) -> gloria_js::JsResult<Message> {
     let text = string(vm, text)?;
     let buffers = super::net::list(vm, buffers)?.into_iter().map(|b| super::net::buffer_bytes(vm, b)).collect();
-    Ok(Message { text, buffers })
+    let mut ends = Vec::new();
+    for v in super::net::list(vm, ports)? {
+        ends.push(id_arg(vm, v)?);
+    }
+    Ok(Message { text, buffers, ports: ends })
+}
+
+/// The global scope of the caller, as the home of an end of a pipe.
+fn home(c: &crate::page::Core) -> Home {
+    Home { doc: c.doc_id, frame: c.frame_id, worker: c.worker_id }
+}
+
+/// `$.portPipe()`: makes a pipe for a port that goes to another heap. The result is the number of the end of
+/// the port that stays; the other end is the next number. 0: the page has too many pipes.
+fn port_pipe(vm: &mut Vm, _: Value, _: &[Value]) -> R {
+    let end = core(vm).map_or(0, |c| {
+        let home = home(c);
+        c.workers.pipe(home)
+    });
+    Ok(Value::num(end as f64))
+}
+
+/// `$.portHome(end)`: a port came out of a message into this global scope.
+fn port_home(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let end = id_arg(vm, arg(args, 0))?;
+    if let Some(c) = core(vm) {
+        let home = home(c);
+        c.workers.home_end(end, home);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.portLeave(end, waiting)`: a port of this global scope goes into a message. `waiting` is a list of
+/// `[text, buffers, ports]`: the messages that the port got and did not dispatch.
+fn port_leave(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let end = id_arg(vm, arg(args, 0))?;
+    let mut waiting = Vec::new();
+    for item in super::net::list(vm, arg(args, 1))? {
+        let parts = super::net::list(vm, item)?;
+        waiting.push(message(vm, arg(&parts, 0), arg(&parts, 1), arg(&parts, 2))?);
+    }
+    if let Some(c) = core(vm) {
+        let doc = c.doc_id;
+        c.workers.leave_end(end, doc, waiting);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.portPost(end, text, buffers, ports)`: a message from the port of the end `end` to the other end. The
+/// result is false if the queue of the other end is full.
+fn port_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let end = id_arg(vm, arg(args, 0))?;
+    let message = message(vm, arg(args, 1), arg(args, 2), arg(args, 3))?;
+    let ok = match core(vm) {
+        Some(c) => {
+            let doc = c.doc_id;
+            c.workers.post_end(end, doc, message)
+        }
+        None => true,
+    };
+    Ok(Value::bool(ok))
+}
+
+/// `$.portClose(end)`: `close()` of a port of this global scope.
+fn port_close(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let end = id_arg(vm, arg(args, 0))?;
+    if let Some(c) = core(vm) {
+        let h = home(c);
+        if c.workers.ends.get(&end).is_some_and(|e| e.home == Some(h)) {
+            c.workers.close_end(end);
+        }
+    }
+    Ok(Value::UNDEFINED)
 }
 
 /// `$.workerCreate(url, module, name)`: makes the record of a worker for the caller. The result is the id, 0 if
@@ -54,11 +127,11 @@ fn worker_start(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.workerPost(id, text, buffers)`: a message for a worker of the caller. The result is false if the queue of
+/// `$.workerPost(id, text, buffers, ports)`: a message for a worker of the caller. The result is false if the queue of
 /// the worker is full.
 fn worker_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = id_arg(vm, arg(args, 0))?;
-    let message = message(vm, arg(args, 1), arg(args, 2))?;
+    let message = message(vm, arg(args, 1), arg(args, 2), arg(args, 3))?;
     let ok = match core(vm) {
         Some(c) => {
             let owner = c.doc_id;
@@ -79,10 +152,10 @@ fn worker_terminate(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.workerSend(text, buffers)`: a message from the global scope of a worker to its owner. The result is false
+/// `$.workerSend(text, buffers, ports)`: a message from the global scope of a worker to its owner. The result is false
 /// if the queue of the owner is full.
 fn worker_send(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let message = message(vm, arg(args, 0), arg(args, 1))?;
+    let message = message(vm, arg(args, 0), arg(args, 1), arg(args, 2))?;
     let ok = match core(vm).filter(|c| c.worker_id != 0) {
         Some(c) => {
             let id = c.worker_id;
@@ -140,9 +213,14 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("workerCreate", 3, worker_create),
         ("workerStart", 3, worker_start),
-        ("workerPost", 3, worker_post),
+        ("workerPost", 4, worker_post),
+        ("portPipe", 0, port_pipe),
+        ("portHome", 1, port_home),
+        ("portLeave", 2, port_leave),
+        ("portPost", 4, port_post),
+        ("portClose", 1, port_close),
         ("workerTerminate", 1, worker_terminate),
-        ("workerSend", 2, worker_send),
+        ("workerSend", 3, worker_send),
         ("workerClose", 0, worker_close),
         ("workerInfo", 0, worker_info),
         ("workerRun", 2, worker_run),

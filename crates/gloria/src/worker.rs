@@ -14,6 +14,9 @@
 //!   Thus the code of the page for tasks, timers, requests, and module files runs for a worker without a copy.
 //!
 //! No value of one heap goes to the other heap: a message is text and bytes (`Message`).
+//!
+//! A `MessagePort` that goes to another heap becomes an end of a pipe of the hub (`End`). The port object of
+//! each heap knows only the number of its end, and the page carries the messages between the two ends.
 
 use crate::dom;
 use crate::host::RequestId;
@@ -41,11 +44,38 @@ pub(crate) const MAX_QUEUE_BYTES: usize = 64 << 20;
 /// The largest number of tasks of one worker, and of events for one owner, in one `Page::pump`.
 const MAX_TASKS: usize = 64;
 
-/// A message between a worker and its owner: the records of the structured clone as JSON text, and the bytes of
-/// the ArrayBuffer objects of the message.
+/// The largest number of ends of pipes of a page: two for each message port that went to another heap.
+pub(crate) const MAX_ENDS: usize = 1024;
+
+/// A message between a worker and its owner, or between the two ends of a pipe: the records of the structured
+/// clone as JSON text, the bytes of the ArrayBuffer objects of the message, and the ends of the message ports
+/// that go with the message.
 pub(crate) struct Message {
     pub text: String,
     pub buffers: Vec<Vec<u8>>,
+    pub ports: Vec<u32>,
+}
+
+/// The global scope that has the port object of an end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Home {
+    /// The identity of the document, or of the global scope of the worker.
+    pub doc: u64,
+    pub frame: u32,
+    /// The id of the worker. 0: a document.
+    pub worker: u32,
+}
+
+/// One end of a pipe. The ends `2n` and `2n + 1` are one pipe: a message that a script posts at one end waits in
+/// the queue of the other end.
+#[derive(Default)]
+pub(crate) struct End {
+    /// `None`: the port is in a message that waits, or the end is closed.
+    pub home: Option<Home>,
+    pub queue: Queue<Message>,
+    pub closed: bool,
+    /// The other end closed. The page tells the port of this end after its last message, and then the pipe goes away.
+    pub peer_gone: bool,
 }
 
 impl Message {
@@ -103,13 +133,18 @@ impl<T> Queue<T> {
         Some(item)
     }
 
-    fn clear(&mut self) {
-        self.items.clear();
+    /// Removes all messages and returns them.
+    fn take(&mut self) -> Vec<T> {
         self.bytes = 0;
+        self.items.drain(..).map(|(item, _)| item).collect()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.items.len()
     }
 }
 
@@ -157,11 +192,14 @@ pub(crate) struct Hub {
     /// The number of workers that the page started, and the size of the heap of the last one after its script.
     pub started: usize,
     pub last_start_heap: usize,
+    /// The ends of the pipes, by their numbers.
+    pub ends: std::collections::BTreeMap<u32, End>,
+    next_pipe: u32,
 }
 
 impl Default for Hub {
     fn default() -> Hub {
-        Hub { recs: Vec::new(), next_id: 1, limit: DEFAULT_WORKERS, started: 0, last_start_heap: 0 }
+        Hub { recs: Vec::new(), next_id: 1, limit: DEFAULT_WORKERS, started: 0, last_start_heap: 0, ends: Default::default(), next_pipe: 1 }
     }
 }
 
@@ -240,49 +278,161 @@ impl Hub {
 
     /// `worker.terminate()`, and the end of a worker whose script did not load.
     pub(crate) fn terminate(&mut self, id: u32, owner_doc: u64) {
-        if let Some(r) = self.owned(id, owner_doc) {
-            r.kill();
+        if self.owned(id, owner_doc).is_some() {
+            self.kill(id);
         }
     }
 
     /// `worker.postMessage()`. Returns false if the queue of the worker is full. A worker that ended takes
     /// each message and does nothing with it.
     pub(crate) fn post(&mut self, id: u32, owner_doc: u64, message: Message) -> bool {
+        let bytes = message.bytes();
         match self.owned(id, owner_doc).filter(|r| r.life != Life::Closing) {
-            Some(r) => {
-                let bytes = message.bytes();
-                r.inbox.push(message, bytes)
+            Some(r) if r.inbox.len() < MAX_QUEUE && r.inbox.bytes + bytes <= MAX_QUEUE_BYTES => r.inbox.push(message, bytes),
+            Some(_) => {
+                self.discard(vec![message]);
+                false
             }
-            None => true,
+            None => {
+                self.discard(vec![message]);
+                true
+            }
         }
     }
 
     /// `postMessage()` of the global scope of a worker, and the report of an error. Returns false if the queue
     /// of the owner is full.
     pub(crate) fn send(&mut self, id: u32, out: Out) -> bool {
-        let Some(r) = self.rec(id) else { return true };
         let bytes = match &out {
             Out::Message(m) => m.bytes(),
             Out::Error { message, file, .. } => message.len() + file.len(),
         };
-        r.outbox.push(out, bytes)
+        let full = match self.rec(id) {
+            Some(r) if r.outbox.len() < MAX_QUEUE && r.outbox.bytes + bytes <= MAX_QUEUE_BYTES => return r.outbox.push(out, bytes),
+            Some(_) => true,
+            None => false,
+        };
+        if let Out::Message(message) = out {
+            self.discard(vec![message]);
+        }
+        !full
     }
 
     /// `close()` of the global scope of a worker.
     pub(crate) fn close(&mut self, id: u32) {
-        if let Some(r) = self.rec(id) {
-            r.life = Life::Closing;
-            r.inbox.clear();
+        let Some(r) = self.rec(id) else { return };
+        r.life = Life::Closing;
+        let dropped = r.inbox.take();
+        self.discard(dropped);
+    }
+
+    /// Ends a worker: its messages go away, and the ends of its ports close.
+    pub(crate) fn kill(&mut self, id: u32) {
+        let Some(r) = self.recs.iter_mut().find(|r| r.id == id) else { return };
+        r.life = Life::Dead;
+        r.script = None;
+        let mut dropped = r.inbox.take();
+        dropped.extend(r.outbox.take().into_iter().filter_map(|out| match out {
+            Out::Message(m) => Some(m),
+            Out::Error { .. } => None,
+        }));
+        self.discard(dropped);
+        let ends: Vec<u32> = self.ends.iter().filter(|(_, e)| e.home.is_some_and(|h| h.worker == id)).map(|(n, _)| *n).collect();
+        for end in ends {
+            self.close_end(end);
         }
     }
-}
 
-impl Rec {
-    fn kill(&mut self) {
-        self.life = Life::Dead;
-        self.script = None;
-        self.inbox.clear();
-        self.outbox.clear();
+    /// Closes the ends of the ports of messages that no script gets.
+    fn discard(&mut self, messages: Vec<Message>) {
+        let mut ends: Vec<u32> = messages.into_iter().flat_map(|m| m.ports).collect();
+        while let Some(end) = ends.pop() {
+            ends.extend(self.take_end(end).into_iter().flat_map(|m| m.ports));
+        }
+    }
+
+    /// Closes an end and returns the messages that waited for it. A pipe with two closed ends goes away.
+    fn take_end(&mut self, end: u32) -> Vec<Message> {
+        let Some(e) = self.ends.get_mut(&end) else { return Vec::new() };
+        e.closed = true;
+        e.home = None;
+        let dropped = e.queue.take();
+        match self.ends.get_mut(&(end ^ 1)).filter(|other| !other.closed) {
+            Some(other) => other.peer_gone = true,
+            None => {
+                self.ends.remove(&end);
+                self.ends.remove(&(end ^ 1));
+            }
+        }
+        dropped
+    }
+
+    pub(crate) fn close_end(&mut self, end: u32) {
+        let dropped = self.take_end(end);
+        self.discard(dropped);
+    }
+
+    /// True if the end exists and its port object is in the global scope `doc`.
+    fn at_home(&self, end: u32, doc: u64) -> bool {
+        self.ends.get(&end).is_some_and(|e| e.home.is_some_and(|h| h.doc == doc))
+    }
+
+    /// Makes a pipe. The result is the number of the end that the caller has; the other end is the next number,
+    /// and it has no home yet. The result is 0 if the page has too many ends.
+    pub(crate) fn pipe(&mut self, home: Home) -> u32 {
+        if self.ends.len() + 2 > MAX_ENDS {
+            return 0;
+        }
+        let end = self.next_pipe * 2;
+        self.next_pipe += 1;
+        self.ends.insert(end, End { home: Some(home), ..Default::default() });
+        self.ends.insert(end + 1, End::default());
+        end
+    }
+
+    /// A port came out of a message: the caller has its port object now.
+    pub(crate) fn home_end(&mut self, end: u32, home: Home) {
+        if let Some(e) = self.ends.get_mut(&end).filter(|e| e.home.is_none() && !e.closed) {
+            e.home = Some(home);
+        }
+    }
+
+    /// A port goes into a message. `waiting` has the messages that the port got and did not dispatch: they come
+    /// before the messages that wait in the hub.
+    pub(crate) fn leave_end(&mut self, end: u32, doc: u64, waiting: Vec<Message>) {
+        let ours = self.at_home(end, doc) || self.ends.get(&end).is_some_and(|e| e.home.is_none() && !e.closed && e.queue.is_empty());
+        let Some(e) = self.ends.get_mut(&end).filter(|_| ours) else {
+            self.discard(waiting);
+            return;
+        };
+        e.home = None;
+        let later = e.queue.take();
+        for message in waiting.into_iter().chain(later) {
+            let bytes = message.bytes();
+            // The limits were checked when the messages came.
+            e.queue.items.push_back((message, bytes));
+            e.queue.bytes += bytes;
+        }
+    }
+
+    /// `postMessage` of a port whose other port is in another heap. Returns false if the queue is full.
+    pub(crate) fn post_end(&mut self, from: u32, doc: u64, message: Message) -> bool {
+        let bytes = message.bytes();
+        if !self.at_home(from, doc) {
+            self.discard(vec![message]);
+            return true;
+        }
+        match self.ends.get_mut(&(from ^ 1)).filter(|e| !e.closed) {
+            Some(e) if e.queue.len() < MAX_QUEUE && e.queue.bytes + bytes <= MAX_QUEUE_BYTES => e.queue.push(message, bytes),
+            Some(_) => {
+                self.discard(vec![message]);
+                false
+            }
+            None => {
+                self.discard(vec![message]);
+                true
+            }
+        }
     }
 }
 
@@ -311,6 +461,8 @@ pub struct WorkerStats {
     pub last_start_heap: usize,
     /// The number of heap items of the engine of the page.
     pub page_heap: usize,
+    /// The ends of the pipes for message ports that went to another heap. A pipe has two ends.
+    pub port_ends: usize,
 }
 
 impl WorkerVm {
@@ -331,7 +483,7 @@ impl Page {
 
     pub fn worker_stats(&mut self) -> WorkerStats {
         let hub = &self.c.workers;
-        WorkerStats { live: hub.recs.iter().filter(|r| r.life != Life::Dead).count(), engines: self.workers.len(), started: hub.started, last_start_heap: hub.last_start_heap, page_heap: self.dom.engine().heap_size() }
+        WorkerStats { live: hub.recs.iter().filter(|r| r.life != Life::Dead).count(), engines: self.workers.len(), started: hub.started, last_start_heap: hub.last_start_heap, port_ends: hub.ends.len(), page_heap: self.dom.engine().heap_size() }
     }
 
     /// Runs a function with a worker as the current context: `self.dom` is the engine of the worker, and `self.c`
@@ -371,7 +523,9 @@ impl Page {
     /// The time of the next task of a worker: now if a message or a script waits, or the time of a timer.
     pub(crate) fn workers_next_timer(&self) -> Option<f64> {
         let hub = &self.c.workers;
-        if hub.recs.iter().any(|r| r.life == Life::Ready || r.life == Life::Dead || !r.outbox.is_empty() || (r.life == Life::Running && r.evaluated && !r.inbox.is_empty())) {
+        if hub.recs.iter().any(|r| r.life == Life::Ready || r.life == Life::Dead || !r.outbox.is_empty() || (r.life == Life::Running && r.evaluated && !r.inbox.is_empty()))
+            || hub.ends.values().any(|e| e.home.is_some() && (!e.queue.is_empty() || e.peer_gone))
+        {
             return Some(self.c.clock_now());
         }
         self.workers.iter().flat_map(|w| w.core.timers.iter().map(|t| t.due)).reduce(f64::min)
@@ -380,15 +534,16 @@ impl Page {
     /// Ends all workers: the document of the page goes away.
     pub(crate) fn drop_workers(&mut self) {
         for r in &mut self.c.workers.recs {
-            r.kill();
+            r.life = Life::Dead;
         }
+        self.c.workers.ends.clear();
         self.remove_dead_workers();
     }
 
     /// The work of `pump` for the workers: the page ends the workers whose owner went away, starts the workers
     /// whose script came, runs the timers and the messages of each worker, and gives each owner its events.
     pub(crate) fn run_workers(&mut self) {
-        if self.c.workers.recs.is_empty() {
+        if self.c.workers.recs.is_empty() && self.c.workers.ends.is_empty() {
             return;
         }
         self.end_orphan_workers();
@@ -402,6 +557,7 @@ impl Page {
             self.run_worker(id);
         }
         self.give_worker_events();
+        self.give_port_messages();
         self.hold_workers();
         self.remove_dead_workers();
     }
@@ -416,8 +572,9 @@ impl Page {
             }
         }
         // An owner comes before its workers in the list.
-        let recs = &mut self.c.workers.recs;
-        for i in 0..recs.len() {
+        let hub = &mut self.c.workers;
+        for i in 0..hub.recs.len() {
+            let recs = &hub.recs;
             if recs[i].life == Life::Dead {
                 continue;
             }
@@ -426,8 +583,14 @@ impl Page {
                 Some(parent) => recs[..i].iter().any(|p| p.id == parent && p.life == Life::Running),
             };
             if !alive {
-                recs[i].kill();
+                let id = recs[i].id;
+                hub.kill(id);
             }
+        }
+        // The ports of a document that went away.
+        let gone: Vec<u32> = hub.ends.iter().filter(|(_, e)| e.home.is_some_and(|h| h.worker == 0 && !documents.contains(&h.doc))).map(|(n, _)| *n).collect();
+        for end in gone {
+            hub.close_end(end);
         }
     }
 
@@ -435,10 +598,9 @@ impl Page {
     /// `close()` keeps its record until the owner has its last messages.
     fn remove_dead_workers(&mut self) {
         let hub = &mut self.c.workers;
-        for r in &mut hub.recs {
-            if r.life == Life::Closing && r.outbox.is_empty() {
-                r.kill();
-            }
+        let closed: Vec<u32> = hub.recs.iter().filter(|r| r.life == Life::Closing && r.outbox.is_empty()).map(|r| r.id).collect();
+        for id in closed {
+            hub.kill(id);
         }
         let gone: Vec<u32> = hub.recs.iter().filter(|r| r.life != Life::Running).map(|r| r.id).collect();
         hub.recs.retain(|r| r.life != Life::Dead);
@@ -592,6 +754,46 @@ impl Page {
         }
     }
 
+    /// Gives each port its messages from the port of another heap: one task for one message.
+    fn give_port_messages(&mut self) {
+        let ends: Vec<(u32, Home)> = self.c.workers.ends.iter().filter(|(_, e)| !e.queue.is_empty() || e.peer_gone).filter_map(|(n, e)| e.home.map(|h| (*n, h))).collect();
+        for (end, home) in ends {
+            // A worker that called `close()` runs no more tasks.
+            if home.worker != 0 && self.c.workers.rec(home.worker).is_none_or(|r| r.life != Life::Running) {
+                continue;
+            }
+            let Some(e) = self.c.workers.ends.get_mut(&end) else { continue };
+            let mut messages = Vec::new();
+            while messages.len() < MAX_TASKS {
+                match e.queue.pop() {
+                    Some(message) => messages.push(message),
+                    None => break,
+                }
+            }
+            // The other end closed, and this end has its last message: the port object gets to know it.
+            let gone = e.peer_gone && e.queue.is_empty();
+            self.in_owner(home.doc, home.frame, (home.worker != 0).then_some(home.worker), move |page| {
+                for message in messages {
+                    page.task(move |vm| {
+                        let mut args = vec![Value::num(end as f64)];
+                        args.extend(message_values(vm, message)?);
+                        js::hook(vm, "portMessage", &args)?;
+                        Ok(())
+                    });
+                }
+                if gone {
+                    page.task(move |vm| {
+                        js::hook(vm, "portGone", &[Value::num(end as f64)])?;
+                        Ok(())
+                    });
+                }
+            });
+            if gone {
+                self.c.workers.close_end(end);
+            }
+        }
+    }
+
     /// Runs a function in the context of the owner of a worker, if the owner is there.
     fn in_owner(&mut self, owner_doc: u64, frame: u32, parent: Option<u32>, f: impl FnOnce(&mut Page)) {
         let run = move |page: &mut Page| {
@@ -623,7 +825,7 @@ impl Page {
                 continue;
             }
             let state = self.workers.iter().find(|w| w.id == r.id).map(|w| &w.core);
-            let has_child = hub.recs.iter().any(|c| c.parent == Some(r.id) && c.life != Life::Dead);
+            let has_child = hub.recs.iter().any(|c| c.parent == Some(r.id) && c.life != Life::Dead) || hub.ends.values().any(|e| e.home.is_some_and(|h| h.worker == r.id));
             let busy = r.life != Life::Running
                 || !r.inbox.is_empty()
                 || !r.outbox.is_empty()

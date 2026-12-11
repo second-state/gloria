@@ -2,43 +2,18 @@
 //
 // A worker is an engine of its own. The owner loads the text of the script with the fetch algorithm of `net.js`
 // and gives it to the page. A message goes to the other heap as text and bytes: the records of the structured
-// clone as JSON text, and the bytes of the ArrayBuffer objects (`pack` and `unpack`). The page calls
-// `hooks.workerEvent` for each message and each error of a worker of this owner.
+// clone as JSON text, and the bytes of the ArrayBuffer objects (`pack` and `unpack` of `common.js`). The page
+// calls `hooks.workerEvent` for each message and each error of a worker of this owner.
 //
 // The value of the file is a function. `$` has the internal functions of Rust (`worker.rs`), `hooks` has the
-// functions that Rust calls, and `S` has the values that the prelude shares. The file adds `pack` and `unpack` to `S`.
+// functions that Rust calls, and `S` has the values that the prelude shares.
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, dispatch, handlerAccessor, setTimer, transferOf, MessageEvent } = S;
+  const { expose, fail, dispatch, handlerAccessor, setTimer, MessageEvent, pack, unpack } = S;
   const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN } = S.net;
-  const Event = win.Event, ErrorEvent = win.ErrorEvent, WeakRef = win.WeakRef, JSON = win.JSON;
+  const Event = win.Event, ErrorEvent = win.ErrorEvent, WeakRef = win.WeakRef;
 
-  // ---- Messages ----
-
-  // The text and the buffers of a message. A message port stays in its heap: it cannot go to a worker.
-  const pack = (message, options) => {
-    const transfer = transferOf(options);
-    if (transfer.some((x) => S.ports.is(x))) fail('DataCloneError', 'A MessagePort cannot go to a worker or to the owner of a worker');
-    const data = S.serialize(message, false, transfer);
-    const buffers = [];
-    for (const r of data.records) {
-      if (r[0] === 'ArrayBuffer') {
-        buffers.push(r[1]);
-        r[1] = buffers.length - 1;
-      }
-    }
-    return [JSON.stringify([data.root, data.records]), buffers];
-  };
-  const unpack = (text, buffers) => {
-    const [root, records] = JSON.parse(text);
-    for (const r of records) {
-      if (r[0] === 'ArrayBuffer') r[1] = buffers[r[1]];
-    }
-    return S.deserialize({ root, records });
-  };
-  S.pack = pack;
-  S.unpack = unpack;
   const full = () => fail('QuotaExceededError', 'Too many messages wait for the receiver');
 
   // ---- Worker ----
@@ -109,8 +84,9 @@
       });
     }
     postMessage(message, options) {
-      const [text, buffers] = pack(message, options);
-      if (this.#id !== 0 && !$.workerPost(this.#id, text, buffers)) full();
+      const [text, buffers, ends] = pack(message, options);
+      // A worker that ended takes each message and does nothing with it: the page closes the ports.
+      if (!$.workerPost(this.#id, text, buffers, ends)) full();
     }
     terminate() {
       if (this.#id === 0) return;
@@ -133,14 +109,14 @@
         }
         if (!worker) return;
         if (kind === 'message') {
-          let data;
+          let data, ports;
           try {
-            data = unpack(a, b);
+            [data, ports] = unpack(a, b);
           } catch {
             dispatch.call(worker, new MessageEvent('messageerror', {}));
             return;
           }
-          dispatch.call(worker, new MessageEvent('message', { data }));
+          dispatch.call(worker, new MessageEvent('message', { data, ports }));
         } else if (kind === 'error') {
           // An error that no script of the worker handled. If no listener of the owner cancels the event, the
           // owner reports the error as its own: the host gets it, or the owner of the owner.

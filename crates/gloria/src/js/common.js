@@ -74,6 +74,64 @@
   // The two ports of a channel are in one thread. Each port has a state: the state of the other port, the
   // messages that wait, and the port object that owns the state now. A transfer gives the state to a new port
   // object, and the old object has no state after that.
+  //
+  // A port that goes to another heap (to a worker, or from one) cannot share a state with the other port. The
+  // page then has a pipe with two ends (`worker.rs`, `End`). The state of a port with `remote` not 0 is the end
+  // with that number: `postMessage` gives the message to the page, and the page calls `hooks.portMessage` for
+  // each message that comes. `remotes` has the states of the ends of this global scope.
+  const remotes = new Map();
+  const full = () => fail('QuotaExceededError', 'Too many messages wait for the receiver');
+  // The text, the buffers, and the ends of the ports of the records of `serialize`, for another heap.
+  const packData = (data) => {
+    const ends = data.ports.map((port) => S.ports.out(port));
+    const buffers = [];
+    for (const r of data.records) {
+      if (r[0] === 'ArrayBuffer') {
+        buffers.push(r[1]);
+        r[1] = buffers.length - 1;
+      } else if (r[0] === 'Port') {
+        r[1] = ends[data.ports.indexOf(r[1])];
+      }
+    }
+    return [win.JSON.stringify([data.root, data.records, ends]), buffers, ends];
+  };
+  // The records of a message of another heap. The ports of the message get port objects of this global scope.
+  const unpackData = (text, buffers) => {
+    const [root, records, ends] = win.JSON.parse(text);
+    const ports = ends.map((end) => S.ports.arrive(end));
+    for (const r of records) {
+      if (r[0] === 'ArrayBuffer') r[1] = buffers[r[1]];
+      else if (r[0] === 'Port') r[1] = ports[ends.indexOf(r[1])];
+    }
+    return { root, records, ports };
+  };
+  // A message for a worker, or for the owner of a worker: `[text, buffers, ends]`.
+  S.pack = (message, options) => packData(S.serialize(message, false, transferOf(options)));
+  // The value and the ports of a message of another heap.
+  S.unpack = (text, buffers) => {
+    const data = unpackData(text, buffers);
+    return [S.deserialize(data), data.ports];
+  };
+  hooks.portMessage = (end, text, buffers) => {
+    const state = remotes.get(end);
+    if (!state) return;
+    let data;
+    try {
+      data = unpackData(text, buffers);
+    } catch {
+      if (state.owner !== null) dispatch.call(state.owner, new MessageEvent('messageerror', {}));
+      return;
+    }
+    state.queue.push(data);
+    if (state.started) deliver(state);
+  };
+  // The port of the other heap closed, or its global scope went away: the port has no other port now.
+  hooks.portGone = (end) => {
+    const state = remotes.get(end);
+    if (!state) return;
+    remotes.delete(end);
+    state.remote = 0;
+  };
   const deliver = (state) => {
     // One task for one message. A task finds no message when the port was closed or moved in the meantime.
     setTimer(false, () => {
@@ -104,6 +162,11 @@
       // The other port is in the transfer list: the message has no receiver after the transfer.
       const lost = s !== null && s.other !== null && transfer.includes(s.other.owner);
       const data = S.serialize(message, false, transfer);
+      if (s !== null && s.remote !== 0) {
+        const [text, buffers, ends] = packData(data);
+        if (!$.portPost(s.remote, text, buffers, ends)) full();
+        return;
+      }
       if (s === null || s.other === null || lost) return;
       s.other.queue.push(data);
       if (s.other.started) deliver(s.other);
@@ -118,6 +181,11 @@
       const s = this.#s;
       if (s === null) return;
       if (s.other !== null) s.other.other = null;
+      if (s.remote !== 0) {
+        remotes.delete(s.remote);
+        $.portClose(s.remote);
+        s.remote = 0;
+      }
       s.other = null;
       s.queue.length = 0;
       s.owner = null;
@@ -135,6 +203,42 @@
         s.started = false;
         return new MessagePort(secret, s);
       };
+      // Gives a port to another heap. The result is the number of the end that the port object of that heap gets.
+      S.ports.out = (port) => {
+        const s = port.#s;
+        if (s === null) fail('DataCloneError', 'The port was moved or closed');
+        port.#s = null;
+        s.owner = null;
+        let end = s.remote;
+        if (end !== 0) {
+          // The port was an end already: the end goes on.
+          remotes.delete(end);
+          s.remote = 0;
+        } else {
+          const stays = $.portPipe();
+          if (stays === 0) fail('DataCloneError', 'The page has too many message ports between a worker and its owner');
+          end = stays + 1;
+          const other = s.other;
+          if (other === null) {
+            $.portClose(stays);
+          } else {
+            // The other port stays here, and it is the other end of the pipe now.
+            other.other = null;
+            other.remote = stays;
+            remotes.set(stays, other);
+          }
+          s.other = null;
+        }
+        // The messages that the port got and did not dispatch go with it.
+        $.portLeave(end, s.queue.splice(0).map(packData));
+        return end;
+      };
+      S.ports.arrive = (end) => {
+        $.portHome(end);
+        const s = { other: null, queue: [], started: false, owner: null, remote: end };
+        remotes.set(end, s);
+        return new MessagePort(secret, s);
+      };
     }
   }
   S.handlerAccessor(MessagePort.prototype, 'messageerror');
@@ -143,8 +247,8 @@
   class MessageChannel {
     #ports;
     constructor() {
-      const a = { other: null, queue: [], started: false, owner: null };
-      const b = { other: a, queue: [], started: false, owner: null };
+      const a = { other: null, queue: [], started: false, owner: null, remote: 0 };
+      const b = { other: a, queue: [], started: false, owner: null, remote: 0 };
       a.other = b;
       this.#ports = [new MessagePort(secret, a), new MessagePort(secret, b)];
     }

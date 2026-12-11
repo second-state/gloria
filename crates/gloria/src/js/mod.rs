@@ -45,6 +45,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
+    "portPipe", "portHome", "portLeave", "portPost", "portClose",
 ];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.

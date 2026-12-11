@@ -153,7 +153,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and `Page::in_worker` puts the engine of the worker in the place of the engine of the page for a task.
   The engine cannot stop a task and continue it: a task of a worker that is longer than the step budget ends
   with an `error` event at the `Worker` object, and the worker lives. A message is text and bytes; no value goes
-  from one heap to another. The bindings of a worker are the parts that need no document (`prelude.js`, `net.js`,
+  from one heap to another. A `MessagePort` that goes to another heap becomes an end of a pipe of the hub
+  (`worker::End`; tests: `tests/worker_ports.rs`). The bindings of a worker are the parts that need no document (`prelude.js`, `net.js`,
   `common.js`; `S.dom` is false there) and the internal functions of the list `WORKER_INTERNAL` in `js/mod.rs`.
   A new binding for a worker needs an attack test in `tests/worker_security.rs` and a name in the lists of
   `tests/worker_scope.rs`. `Page::set_worker_limit` sets the largest number of workers (default 8).

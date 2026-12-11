@@ -18,19 +18,19 @@
   // ---- Messages ----
 
   expose('postMessage', (message, options) => {
-    const [text, buffers] = pack(message, options);
-    if (!$.workerSend(text, buffers)) fail('QuotaExceededError', 'Too many messages wait for the owner of the worker');
+    const [text, buffers, ends] = pack(message, options);
+    if (!$.workerSend(text, buffers, ends)) fail('QuotaExceededError', 'Too many messages wait for the owner of the worker');
   });
   // The page calls this function for each message of the owner: one task for one message.
   hooks.workerMessage = (text, buffers) => {
-    let data;
+    let data, ports;
     try {
-      data = unpack(text, buffers);
+      [data, ports] = unpack(text, buffers);
     } catch {
       dispatch.call(self, new MessageEvent('messageerror', {}));
       return;
     }
-    dispatch.call(self, new MessageEvent('message', { data }));
+    dispatch.call(self, new MessageEvent('message', { data, ports }));
   };
   expose('close', () => { $.workerClose(); });
 

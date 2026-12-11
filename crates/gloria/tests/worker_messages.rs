@@ -169,23 +169,6 @@ fn a_transfer_moves_the_bytes_and_detaches_the_source() {
 }
 
 #[test]
-fn a_message_port_does_not_go_to_a_worker() {
-    let mut h = page(&[("/w.js", "onmessage = (e) => { const c = new MessageChannel(); try { postMessage('p', [c.port1]); } catch (x) { postMessage(x.name); } c.port2.onmessage = (m) => postMessage('local ' + m.data); c.port1.postMessage(e.data); };")]);
-    let thrown = eval(
-        &mut h,
-        "globalThis.out = []; globalThis.w = new Worker('/w.js'); w.onmessage = (e) => out.push(e.data);
-         const c = new MessageChannel(); let r = []; 
-         try { w.postMessage('x', [c.port1]); r.push('sent'); } catch (e) { r.push(e.name); }
-         try { w.postMessage({ port: c.port2 }); r.push('sent'); } catch (e) { r.push(e.name); }
-         c.port2.onmessage = (e) => out.push('page ' + e.data); c.port1.postMessage('still works');
-         w.postMessage('go'); JSON.stringify(r)",
-    );
-    assert_eq!(thrown, r#"["DataCloneError","DataCloneError"]"#);
-    // A channel works in the page and in the worker: the two ports are in one heap.
-    assert_eq!(json(&mut h, "out.sort()"), r#"["DataCloneError","local go","page still works"]"#);
-}
-
-#[test]
 fn the_queue_of_a_worker_has_a_limit() {
     let mut h = page(&[("/w.js", "let n = 0; onmessage = (e) => { n++; if (e.data === 'count') postMessage(n); if (e.data === 'flood') { let sent = 0; try { for (;;) { postMessage(0); sent++; } } catch (x) { self.r = [x.name, sent]; } } if (e.data === 'report') postMessage(self.r); };")]);
     let facts = eval(
