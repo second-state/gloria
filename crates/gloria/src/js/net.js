@@ -986,6 +986,18 @@
       const onResponse = (code, responseHeaders, responseUrl) => {
         status = code;
         if (cors && !corsCheck(url, responseHeaders)) return failWith('The CORS check failed');
+        // A host that follows redirects itself gives the last URL with the response. The page did not see that
+        // redirect. A last URL of another origin gets the checks of a redirect to that origin here: if not, a
+        // script reads the response as a response of its origin, and a worker gets the origin of that URL.
+        if (tainting === 'basic') {
+          const last = $.urlParse(responseUrl);
+          if (last !== null && !sameOrigin(last)) {
+            if (req.mode === 'same-origin') return failWith(`The mode same-origin does not permit a response from '${last[HREF]}'`);
+            if (req.mode === 'no-cors') tainting = 'opaque';
+            else if (!corsCheck(last[HREF], responseHeaders)) return failWith('The CORS check failed');
+            else tainting = 'cors';
+          }
+        }
         const location = $.http('redirect', code) ? findHeader(responseHeaders, 'location') : null;
         if (location === null) return respond(tainting, code, responseHeaders, responseUrl);
         if (req.redirect === 'error') return failWith(`The response is a redirect, and the redirect mode is error: '${url}'`);

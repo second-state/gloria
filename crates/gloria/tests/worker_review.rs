@@ -845,3 +845,35 @@ fn a_list_of_the_bindings_with_a_false_length_ends_at_the_step_budget() {
     assert!(errors(&mut h).iter().any(|l| l.contains("more steps than the budget")));
     assert_eq!(ev(&mut h, "1 + 1"), "2");
 }
+
+/// A host can follow redirects itself: the response then has the last URL (`ScriptedResponse::at`). The page
+/// did not see the redirect, so it must check the origin of that URL.
+#[test]
+fn a_redirect_that_the_host_follows_does_not_give_a_worker_the_origin_of_the_last_url() {
+    let mut h = pair("", None);
+    // The host followed a redirect from a to b, and b answered with a script that a party of a controls (a
+    // JSONP response, for example).
+    let hostile = "postMessage('runs'); onmessage = async (e) => { postMessage([origin, await fetch('http://b.test/private', { credentials: 'include' }).then((r) => r.text(), (x) => x.name)]); };";
+    h.net.respond("GET", &format!("{A}/hop.js"), script(hostile).at(&format!("{B}/jsonp?callback=x")));
+    h.net.respond("GET", &format!("{A}/hop-lib.js"), ScriptedResponse::new(200, "text/javascript", b"var account = 12345678; undefinedFunctionOfB(account);").at(&format!("{B}/data.js")));
+    h.net.respond("GET", &format!("{A}/hop-private"), ScriptedResponse::new(200, "text/plain", b"private data of b").at(&format!("{B}/private")));
+    top(&mut h, "var log = []; var v = new Worker('/hop.js'); v.onerror = (e) => { log.push('error'); e.preventDefault(); }; v.onmessage = (e) => log.push(e.data); v.postMessage(0); 0");
+    assert_eq!(json(&mut h, "log"), r#"["error"]"#);
+    h.page.take_log();
+    // The same for `importScripts`, `fetch`, and `XMLHttpRequest` of a worker, and for `fetch` of the page.
+    top(&mut h, "var w = new Worker('/eval.js'); 0");
+    let got = ask_top(&mut h, "(() => { try { importScripts('/hop-lib.js'); return 'ran'; } catch (e) { return e.name + '|' + e.message + '|' + e.stack; } })()");
+    assert!(got.starts_with("\"NetworkError|") && !got.contains("12345678") && !got.contains("undefinedFunctionOfB"), "{got}");
+    assert_eq!(ask_top(&mut h, "fetch('/hop-private').then((r) => r.text(), (e) => e.name)"), r#""TypeError""#);
+    assert_eq!(ask_top(&mut h, "fetch('/hop-private', { mode: 'same-origin' }).then((r) => r.text(), (e) => e.name)"), r#""TypeError""#);
+    assert_eq!(ask_top(&mut h, "fetch('/hop-private', { mode: 'no-cors' }).then(async (r) => [r.type, await r.text()])"), r#"["opaque",""]"#);
+    assert_eq!(ask_top(&mut h, "(() => { const x = new XMLHttpRequest(); x.open('GET', '/hop-private', false); try { x.send(); } catch (e) { return [e.name, x.responseText]; } return x.responseText; })()"), r#"["NetworkError",""]"#);
+    top(&mut h, "var read = 'pending'; fetch('/hop-private').then((r) => r.text(), (e) => e.name).then((v) => { read = v; }); 0");
+    assert_eq!(json(&mut h, "read"), r#""TypeError""#);
+    // With CORS, the response of the last URL is a response for the page.
+    h.net.respond("GET", &format!("{A}/hop-open"), ScriptedResponse::new(200, "text/plain", b"open data of b").at(&format!("{B}/open")).header("Access-Control-Allow-Origin", "*"));
+    assert_eq!(ask_top(&mut h, "fetch('/hop-open').then(async (r) => [r.type, await r.text()], (e) => e.name)"), r#"["cors","open data of b"]"#);
+    // A last URL in the origin is a basic response, as before.
+    h.net.respond("GET", &format!("{A}/hop-own"), ScriptedResponse::new(200, "text/plain", b"own data").at(&format!("{A}/other")));
+    assert_eq!(ask_top(&mut h, "fetch('/hop-own').then(async (r) => [r.type, r.url, await r.text()], (e) => e.name)"), r#"["basic","http://a.test/other","own data"]"#);
+}

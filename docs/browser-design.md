@@ -1539,7 +1539,9 @@ The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; 
 - The page makes timers now: the caret of a text control changes each 530 ms, and a `Refresh` waits for its time.
   `Pump::next_timer` gives the next of these times.
 - The page follows redirects itself. A host that follows redirects gives the last URL in `NetworkEvent::Response`; the page
-  uses that URL as the URL of the document. The page puts `Cookie`, `Referer`, `Origin`, `User-Agent`, `Accept`, and
+  uses that URL as the URL of the document. For a request of a script (`fetch`, `XMLHttpRequest`, the script of a
+  worker, `importScripts`), a last URL of another origin gets the checks of a redirect to that origin: the mode
+  `same-origin` fails, the mode `no-cors` gives an opaque response, and the mode `cors` needs the CORS headers. The page puts `Cookie`, `Referer`, `Origin`, `User-Agent`, `Accept`, and
   `Accept-Language` into a request. The host must not add cookies of its own.
 - `host::ScriptedNetwork`, `host::ScriptedResponse`, and `host::ManualClock` are a network and a clock in memory for tests.
   They are in `gloria` and not in `gloria-ref`, because the tests of `gloria` use them and `gloria` does not depend on `gloria-ref`.
@@ -2129,6 +2131,8 @@ origin of its own. The rules:
 
 `tests/worker_security.rs` has the attack tests. A new native function for a worker must be in `WORKER_INTERNAL`
 on purpose, and a new way from a worker to its owner needs a test there.
+The URL of the script of a worker gives the worker its origin for requests. Thus the script must come from the
+origin of the owner also when the host followed a redirect (section 8, "The host interfaces").
 `tests/worker_review.rs` has the attack tests of an independent review. Its measurements (a release build, the
 machine of the other measurements, the default limits): 8 workers whose tasks do not end keep one `pump` for
 6.6 s when their scripts start, and for 3.2 s after that (0.4 s for one step budget). The memory of the
