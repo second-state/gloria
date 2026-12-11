@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SVG</title>
+<style>
+  html, body { margin: 0; background: white; font: 12px/16px sans-serif; color: #222; }
+  .row { display: flex; height: 56px; margin: 4px 8px; }
+  .row > * { flex: none; margin-right: 8px; }
+  .cell { width: 48px; height: 48px; position: relative; }
+  svg, img { display: block; }
+  .fill { position: absolute; background: #c82828; }
+  .green { color: #1e9632; }
+  .icon path { fill: #1e64c8; }
+  .icon:hover path { fill: #c82828; }
+  #bg { background: url(badge.svg) no-repeat center / 32px 32px #eee; }
+  #grad-css { background: linear-gradient(to right, #c82828, #1e64c8); }
+  li { list-style-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Crect width='8' height='8' fill='%231e9632'/%3E%3C/svg%3E"); }
+</style>
+</head>
+<body>
+
+<!-- The symbols of the page are in an element that has no box. -->
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="plus" viewBox="0 0 12 12"><path d="M4 0h4v4h4v4h-4v4h-4v-4h-4v-4h4z"/></symbol>
+</svg>
+
+<!-- Row 1: each drawing is next to the same shape from CSS. -->
+<div class="row">
+  <svg id="rect" width="48" height="48"><rect x="8" y="8" width="32" height="32" fill="#c82828"/></svg>
+  <div class="cell"><div class="fill" style="left:8px;top:8px;width:32px;height:32px"></div></div>
+  <svg id="circle" width="48" height="48"><circle cx="24" cy="24" r="20" fill="#c82828"/></svg>
+  <div class="cell"><div class="fill" style="left:4px;top:4px;width:40px;height:40px;border-radius:50%"></div></div>
+  <svg id="round" width="48" height="48"><rect x="4" y="12" width="40" height="24" rx="8" fill="#c82828"/></svg>
+  <div class="cell"><div class="fill" style="left:4px;top:12px;width:40px;height:24px;border-radius:8px"></div></div>
+  <svg id="stroke" width="48" height="48"><rect x="10" y="10" width="28" height="28" fill="none" stroke="#c82828" stroke-width="4"/></svg>
+  <div class="cell"><div style="position:absolute;left:8px;top:8px;width:24px;height:24px;border:4px solid #c82828"></div></div>
+</div>
+
+<!-- Row 2: a gradient, the opacity of a group, a view box, and a path with arcs. -->
+<div class="row">
+  <svg id="grad" width="48" height="48">
+    <defs><linearGradient id="lg"><stop offset="0" stop-color="#c82828"/><stop offset="1" stop-color="#1e64c8"/></linearGradient></defs>
+    <rect width="48" height="48" fill="url(#lg)"/>
+  </svg>
+  <div class="cell" id="grad-css"></div>
+  <svg id="opacity" width="48" height="48"><g opacity="0.5"><rect x="4" y="4" width="28" height="28" fill="#c82828"/><rect x="16" y="16" width="28" height="28" fill="#c82828"/></g></svg>
+  <!-- The group has one opacity: the part where the two squares overlap is not darker. The reference has the mixed color. -->
+  <div class="cell"><div class="fill" style="left:4px;top:4px;width:28px;height:28px;background:#e39393"></div><div class="fill" style="left:16px;top:16px;width:28px;height:28px;background:#e39393"></div></div>
+  <svg id="viewbox" width="48" height="48" viewBox="0 0 4 4"><rect x="1" y="1" width="2" height="2" fill="#c82828"/></svg>
+  <div class="cell"><div class="fill" style="left:12px;top:12px;width:24px;height:24px"></div></div>
+  <svg id="arc" width="48" height="48"><path d="M4 24 A20 20 0 0 1 44 24 Z" fill="#c82828"/></svg>
+  <div class="cell"><div class="fill" style="left:4px;top:4px;width:40px;height:20px;border-radius:20px 20px 0 0"></div></div>
+</div>
+
+<!-- Row 3: the color of the text, a rule of the document, a symbol, and a transform. -->
+<div class="row">
+  <span class="green"><svg id="current" width="48" height="48"><rect x="8" y="8" width="32" height="32" fill="currentColor"/></svg></span>
+  <div class="cell"><div class="fill" style="left:8px;top:8px;width:32px;height:32px;background:#1e9632"></div></div>
+  <svg id="rule" class="icon" width="48" height="48"><path d="M8 8h32v32h-32z"/></svg>
+  <div class="cell"><div class="fill" style="left:8px;top:8px;width:32px;height:32px;background:#1e64c8"></div></div>
+  <svg id="use" class="green" width="48" height="48" fill="currentColor"><use href="#plus"/></svg>
+  <div class="cell"><div class="fill" style="left:16px;top:0;width:16px;height:48px;background:#1e9632"></div><div class="fill" style="left:0;top:16px;width:48px;height:16px;background:#1e9632"></div></div>
+  <svg id="transform" width="48" height="48"><rect width="16" height="16" fill="#c82828" transform="translate(24 8) scale(1.5 2)"/></svg>
+  <div class="cell"><div class="fill" style="left:24px;top:8px;width:24px;height:32px"></div></div>
+</div>
+
+<!-- Row 4: a clip path, the even-odd rule, dashes, and a radial gradient. These have no shape from CSS. -->
+<div class="row">
+  <svg id="clip" width="48" height="48"><clipPath id="cp"><circle cx="24" cy="24" r="16"/></clipPath><rect width="48" height="48" fill="#1e64c8" clip-path="url(#cp)"/></svg>
+  <svg id="evenodd" width="48" height="48"><path fill-rule="evenodd" fill="#1e64c8" d="M4 4h40v40h-40z M16 16h16v16h-16z"/></svg>
+  <svg id="dash" width="48" height="48"><path d="M4 24h40" stroke="#1e64c8" stroke-width="8" stroke-dasharray="8 8"/></svg>
+  <svg id="radial" width="48" height="48"><radialGradient id="rg"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="#1e64c8"/></radialGradient><circle cx="24" cy="24" r="24" fill="url(#rg)"/></svg>
+  <svg id="join" width="48" height="48"><polyline points="8,40 24,8 40,40" fill="none" stroke="#1e64c8" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>
+  <svg id="mask" width="48" height="48"><mask id="m"><rect width="48" height="48" fill="white"/><circle cx="24" cy="24" r="10" fill="black"/></mask><rect width="48" height="48" fill="#1e64c8" mask="url(#m)"/></svg>
+</div>
+
+<!-- Row 5: SVG files. An `img`, a data URL, a background, and a file that fills the width of its box. -->
+<div class="row">
+  <img id="file" src="badge.svg" width="48" height="48" alt="badge">
+  <img id="data" alt="square" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0OCIgaGVpZ2h0PSI0OCI+PHJlY3QgeD0iOCIgeT0iOCIgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiBmaWxsPSIjYzgyODI4Ii8+PC9zdmc+">
+  <div class="cell" id="bg"></div>
+  <div style="width:32px"><img id="fluid" src="badge.svg" alt="badge"></div>
+</div>
+
+<!-- Row 6: what the engine does not draw shows nothing: text, an image, a pattern, a filter. -->
+<div class="row">
+  <svg id="nothing" width="48" height="48">
+    <text x="4" y="24">text</text>
+    <image href="scene.png" width="48" height="48"/>
+    <pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="2" height="2"/></pattern>
+    <rect width="48" height="48" fill="url(#p)"/>
+    <foreignObject width="48" height="48"><div class="fill" style="width:48px;height:48px"></div></foreignObject>
+    <use href="other.svg#shape"/>
+  </svg>
+  <ul style="margin:0"><li id="item">item</li></ul>
+</div>
+
+</body>
+</html>

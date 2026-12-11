@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A badge: a blue disc with a white bar. The file has no size, only a view box. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <style>.disc { fill: #1e64c8 } #bar { fill: white }</style>
+  <circle class="disc" cx="12" cy="12" r="12"/>
+  <rect id="bar" x="5" y="10" width="14" height="4"/>
+  <text x="2" y="8">text is not drawn</text>
+  <script>document.title = "a script in an SVG image does not run"</script>
+</svg>
