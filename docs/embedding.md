@@ -280,7 +280,7 @@ Fill the viewport with `DisplayList::background` first, or with white if it is t
   the forward, and the text of each canvas is then absent. `gloria_ref::CosmicText::outline` is the example.
 
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
-premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, and the first frame of a GIF; the Exif
+premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, WebP, and the first frame of a GIF or of an animated WebP; the Exif
 orientation of a JPEG is already applied to the pixels. Gloria draws SVG itself: an SVG picture is an `Image` item
 whose image has the size of its `rect` in device pixels. When the size of the box changes, the item names another
 image, and Gloria frees the old one; the id of a freed image can name a new image later. A host that keeps its own
@@ -374,7 +374,7 @@ The page does not send `data:`, `about:`, and `javascript:` URLs to the host. `m
 
 | Header | Who makes it |
 |---|---|
-| `Accept`, `Accept-Language`, `User-Agent` | The page (`Page::settings_mut()`: `NavSettings { user_agent, accept_language, max_redirects }`). |
+| `Accept`, `Accept-Language`, `User-Agent` | The page (`Page::settings_mut()`: `NavSettings { user_agent, accept_language, max_redirects }`). The `Accept` of a document and of an image names `image/webp`, so a server can answer with WebP. |
 | `Cookie` | The page, from its cookie jar. **The host must not add cookies of its own.** |
 | `Referer`, `Origin` | The page. |
 | `Content-Type` | The page, for a request with a body. |
@@ -867,7 +867,8 @@ host gets `FrameBlocked`.
 **Memory.** Each document has its own engine with its own heap. A navigation drops the engine of the old
 document with all its objects, timers, and listeners. The engine collects garbage on its own while scripts run.
 `Page::gc()` collects now and returns the number of items that it freed; a host does not need it. There is no limit
-for the size of the heap, of a response, or of a decoded image.
+for the size of the heap or of a response. A decoded image has at most 64 * 1024 * 1024 pixels (256 MB); the
+decoder of a WebP picture needs at most 1.5 bytes for each pixel more while it works.
 
 **The stack.** Input that nests deep does not overflow the stack of the thread. Each recursive function of the
 engine and of the page compares the address of the stack with a limit (`gloria::guard`, which is

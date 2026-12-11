@@ -1,4 +1,5 @@
-//! Image decoding: PNG, JPEG, and BMP with the zune crates, and the first frame of a GIF with the decoder of this file.
+//! Image decoding: PNG, JPEG, and BMP with the zune crates, the first frame of a GIF with the decoder of this file,
+//! and WebP with the decoder of `crate::webp`.
 //!
 //! The bytes of the image give its format (`sniff`). The URL and the `Content-Type` header do not.
 //! An SVG image is not in this file: `crate::svg` draws it at the size that the page shows.
@@ -18,7 +19,6 @@ pub enum Format {
     Jpeg,
     Gif,
     Bmp,
-    /// The engine does not decode WebP.
     WebP,
     /// The engine does not decode the ICO format.
     Ico,
@@ -47,7 +47,7 @@ pub fn sniff(data: &[u8]) -> Option<Format> {
 /// True if the engine decodes images of this MIME type. A `source` element with another `type` is skipped.
 pub fn decodes_type(mime: &str) -> bool {
     let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    matches!(essence.as_str(), "image/png" | "image/x-png" | "image/apng" | "image/jpeg" | "image/pjpeg" | "image/gif" | "image/bmp" | "image/x-ms-bmp" | "image/svg+xml")
+    matches!(essence.as_str(), "image/png" | "image/x-png" | "image/apng" | "image/jpeg" | "image/pjpeg" | "image/gif" | "image/bmp" | "image/x-ms-bmp" | "image/webp" | "image/svg+xml")
 }
 
 /// Decodes an image to RGBA pixels. Returns `None` for a format that the engine does not decode and for data that
@@ -58,11 +58,13 @@ pub fn decode(data: &[u8]) -> Option<Image> {
         Format::Jpeg => decode_jpeg(data),
         Format::Gif => decode_gif(data),
         Format::Bmp => decode_bmp(data),
-        Format::WebP | Format::Ico => None,
+        Format::WebP => crate::webp::decode(data),
+        Format::Ico => None,
     }
 }
 
-fn pixel_count(width: usize, height: usize) -> Option<usize> {
+/// The number of pixels of an image, or `None` if the image is empty or larger than the limit.
+pub(crate) fn pixel_count(width: usize, height: usize) -> Option<usize> {
     let count = width.checked_mul(height)?;
     (width > 0 && height > 0 && width <= u32::MAX as usize && height <= u32::MAX as usize && count <= MAX_PIXELS).then_some(count)
 }
@@ -510,13 +512,13 @@ mod tests {
         assert_eq!(sniff(&[0, 0, 1, 0, 1, 0]), Some(Format::Ico));
         assert_eq!(sniff(b"<svg xmlns='http://www.w3.org/2000/svg'/>"), None);
         assert_eq!(sniff(b""), None);
-        // The engine does not decode these formats.
+        // Data that is not valid, and a format that this file does not decode.
         assert!(decode(b"RIFF\x10\0\0\0WEBPVP8 ........").is_none());
         assert!(decode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
         assert!(decodes_type("image/png") && decodes_type("IMAGE/JPEG; q=1") && decodes_type("image/gif") && decodes_type("image/bmp"));
         // An SVG image is not a raster format: `crate::svg` draws it.
-        assert!(decodes_type("image/svg+xml"));
-        assert!(!decodes_type("image/webp") && !decodes_type("image/avif") && !decodes_type(""));
+        assert!(decodes_type("image/svg+xml") && decodes_type("image/webp"));
+        assert!(!decodes_type("image/avif") && !decodes_type("image/x-icon") && !decodes_type(""));
     }
 
     #[test]
@@ -604,6 +606,15 @@ mod tests {
         assert_eq!((image.width, image.height), (2, 2));
         assert_eq!(image.rgba, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 1, 2, 3, 255]);
         assert!(decode(b"BM not a bitmap").is_none());
+    }
+
+    /// The tests of the WebP decoder are in `tests/webp.rs`.
+    #[test]
+    fn webp_becomes_rgba() {
+        let image = decode(include_bytes!("../tests/webp/lossless-1x1.webp")).expect("a WebP image");
+        assert_eq!((image.width, image.height, image.rgba), (1, 1, vec![200, 100, 50, 255]));
+        let image = decode(include_bytes!("../tests/webp/lossy-16x16.webp")).expect("a WebP image");
+        assert_eq!((image.width, image.height, image.rgba.len()), (16, 16, 1024));
     }
 
     /// The JPEG files have 16 by 8 pixels: the left half is red, the right half is blue.

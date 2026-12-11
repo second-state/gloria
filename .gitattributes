@@ -1,0 +1,3 @@
+# Test pictures. Git does not change their bytes and does not show their content in a diff.
+*.webp binary
+crates/gloria/tests/webp/*.png binary
