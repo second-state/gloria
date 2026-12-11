@@ -2981,7 +2981,13 @@ impl Page {
     }
 
     /// Runs the timers that are due at the start of the call, in the order of their times.
-    pub(crate) fn run_timers(&mut self) {
+    ///
+    /// For a worker, the result is the number of steps of the tasks, and the tasks of one call use at most the
+    /// step budget of one task together: the timers that are left run in the next `pump`. Without this limit, a
+    /// worker with many timers keeps the page from its work for the time of many budgets.
+    pub(crate) fn run_timers(&mut self) -> u64 {
+        let budget = self.step_budget;
+        let mut steps = 0u64;
         let now = self.c.clock_now();
         let mut due: Vec<(f64, u32)> = self.c.timers.iter().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
         due.sort_by(|a, b| a.partial_cmp(b).expect("a time is a number"));
@@ -3009,7 +3015,14 @@ impl Page {
                 Ok(())
             });
             self.c.timer_nesting = 0;
+            if self.worker.is_some() {
+                steps = steps.saturating_add(self.dom.engine().vm_ref().steps);
+                if budget != 0 && steps >= budget {
+                    break;
+                }
+            }
         }
+        steps
     }
 
     /// True if a request is not complete: a request of the document, or a request of a script.

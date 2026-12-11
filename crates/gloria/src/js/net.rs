@@ -91,6 +91,9 @@ pub(crate) fn list(vm: &mut Vm, v: Value) -> JsResult<Vec<Value>> {
     let length = vm.get(o, key, v)?;
     let length = vm.to_number(length)?;
     let length = if length.is_finite() && length > 0.0 { length.min(u32::MAX as f64) as u32 } else { 0 };
+    // A script can change the lists of the bindings (it can replace `Array.prototype.map`). The task pays for
+    // the length before the loop, so a false length ends the task at once and makes no large list.
+    vm.tick(length as u64)?;
     (0..length).map(|i| vm.get(o, PropKey::Index(i), v)).collect()
 }
 

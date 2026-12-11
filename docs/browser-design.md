@@ -1622,7 +1622,9 @@ The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; 
 - The page makes timers now: the caret of a text control changes each 530 ms, and a `Refresh` waits for its time.
   `Pump::next_timer` gives the next of these times.
 - The page follows redirects itself. A host that follows redirects gives the last URL in `NetworkEvent::Response`; the page
-  uses that URL as the URL of the document. The page puts `Cookie`, `Referer`, `Origin`, `User-Agent`, `Accept`, and
+  uses that URL as the URL of the document. For a request of a script (`fetch`, `XMLHttpRequest`, the script of a
+  worker, `importScripts`), a last URL of another origin gets the checks of a redirect to that origin: the mode
+  `same-origin` fails, the mode `no-cors` gives an opaque response, and the mode `cors` needs the CORS headers. The page puts `Cookie`, `Referer`, `Origin`, `User-Agent`, `Accept`, and
   `Accept-Language` into a request. The host must not add cookies of its own.
 - `host::ScriptedNetwork`, `host::ScriptedResponse`, and `host::ManualClock` are a network and a clock in memory for tests.
   They are in `gloria` and not in `gloria-ref`, because the tests of `gloria` use them and `gloria` does not depend on `gloria-ref`.
@@ -2070,8 +2072,10 @@ and continues it later. Thus a task of a worker has the step budget of a task of
 - A task that uses more steps ends. The `Worker` object of the owner gets an `error` event with the message
   `A task of the worker used more steps than the budget of a task. The page stopped the task.`
 - The worker lives. It runs its next task, and its timers run.
-- In one `pump`, the page runs the message tasks of one worker until their steps together reach the budget of
-  one task, or until 64 tasks ran. The other messages wait for the next `pump`.
+- In one `pump`, the page runs the timer tasks and the message tasks of one worker until their steps together
+  reach the budget of one task, or until 64 message tasks ran. The other timers and messages wait for the next
+  `pump`. A task that starts below the budget can use a full budget, so one worker uses less than two budgets
+  in one `pump`, and one budget more in the `pump` that runs its script.
 
 This is a known difference from a browser, where a worker can calculate for a long time. A script that does a
 long calculation in one task must do it in parts. To stop and continue a task, the interpreter must save its
@@ -2120,6 +2124,8 @@ node, no storage, and no `document.cookie`. `console` writes to the console log 
 - `importScripts` loads each script in the call: the page waits for the network, as it does for a synchronous
   `XMLHttpRequest`. The request has the mode `no-cors`, so a script of another origin loads, as with a `script`
   element. An error of such a script goes to the caller as `NetworkError` without the text of the error.
+  For a script of another origin that did not load, the `NetworkError` has no status, no MIME type, and no
+  network error of the response: the worker cannot read that response.
   A relative URL has the URL of the script of the worker as its base.
 - The page has no Content Security Policy for scripts, so `worker-src` is not checked.
 
@@ -2140,6 +2146,9 @@ page, and `Page::give_port_messages` gives each end its messages in a task of th
 worker and come back. The messages that waited at a port go with the port. When one end closes, or its global
 scope goes away, the page tells the other port after its last message, and the pipe goes away. A message that
 no script gets (a worker that ended, a full queue) closes the ports that are in it.
+An end that no script can get closes also (`Hub::sweep_ends`): its port object left a global scope and went
+into no message, or the message with the end waits at an end that is lost also. The second case is a port that
+a script sent through its own channel.
 Limits: a page has at most 512 pipes (`MAX_ENDS`); a transfer above that throws `DataCloneError`. A worker that
 has a port of a pipe is not freed by the GC, and a port object with a pipe is not freed while the pipe is open:
 a script must call `close()`, or the document must go away. A port that moves from a document to a frame of the
@@ -2158,8 +2167,9 @@ a line. For a worker of a worker, the error goes to the outer worker first.
 |---|---|---|
 | The workers of a page, with the workers of all frames | 8 (`worker::DEFAULT_WORKERS`), or the number of `Page::set_worker_limit` (at most 64; 0 starts no worker) | The constructor does not throw. The object gets an `error` event, and the console log gets a line. |
 | A worker of a worker | One level (`MAX_WORKER_DEPTH`): a worker of a document makes workers, and those make none | The same |
+| The workers of the foreign documents together | One half of the limit of the page. A document is foreign if a frame shows it and its origin is not the origin of the document of the page (`frames::foreign_document`); its workers are foreign also | The same |
 | The messages that wait for one receiver (a worker, an owner, or a port of a pipe) | 1024 messages and 64 MiB (`MAX_QUEUE`, `MAX_QUEUE_BYTES`) | `postMessage` throws `QuotaExceededError` |
-| The message ports between two heaps | 512 pipes (`MAX_ENDS` is 1024 ends) | `postMessage` throws `DataCloneError` |
+| The message ports between two heaps | 512 pipes (`MAX_ENDS` is 1024 ends). The foreign documents and their workers together make at most 256 | `postMessage` throws `DataCloneError` |
 | The steps of one task | The step budget of the page | The task ends with an `error` event (see above) |
 
 Measured in a release build on the machine of the other measurements
@@ -2188,7 +2198,12 @@ origin of its own. The rules:
 
 - A worker and its owner have no object in common: a message is text and bytes, and an error is four values.
 - A native function for a port finds the end by its number and by the identity of the caller (`Hub::at_home`).
-  A script cannot make the number of an end: the bindings write it into the text of a message.
+- The number of an end that the bindings give to the page is not a fact. The bindings are JavaScript of the
+  global scope, and a script can replace `JSON.stringify` or `Array.prototype.map` under them. Thus the page
+  records for each end which global scope let it go (`End::sender`), it takes an end into a message only from
+  that global scope (`Hub::accept`), and only the receiver of the message makes the port object, in the task
+  of the message (`End::claim`, `Page::deliver`). A new native function that takes the number of an end, or
+  the id of a worker, must check it against the identity of the caller in Rust.
 - A native function finds a worker by its id and by the identity of the caller (`Hub::owned`): a document
   cannot post to, or end, the worker of another document.
 - The events of a worker go only to the document that made it. If that document is not there, they are dropped.
@@ -2199,6 +2214,14 @@ origin of its own. The rules:
 
 `tests/worker_security.rs` has the attack tests. A new native function for a worker must be in `WORKER_INTERNAL`
 on purpose, and a new way from a worker to its owner needs a test there.
+The URL of the script of a worker gives the worker its origin for requests. Thus the script must come from the
+origin of the owner also when the host followed a redirect (section 8, "The host interfaces").
+`tests/worker_review.rs` has the attack tests of an independent review. Its measurements (a release build, the
+machine of the other measurements, the default limits): 8 workers whose tasks do not end keep one `pump` for
+6.6 s when their scripts start, and for 3.2 s after that (0.4 s for one step budget). The memory of the
+messages that wait has no limit for the page as a whole: 8 workers and 16 ports with 60 MiB each held 1500 MiB,
+and the limits permit 64 MiB for each of 16 queues of workers and 1024 ends. The `blob:` URLs have no limit.
+One defect is open: a `postMessage` that throws at the limit of the pipes loses the ports of its transfer list.
 
 **Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `OffscreenCanvas`, `BroadcastChannel`,
 `FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
