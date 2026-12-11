@@ -385,6 +385,9 @@ impl TextHost for PageText {
     fn font_formats(&self) -> FontFormats {
         self.host.font_formats()
     }
+    fn outline(&mut self, font: FontId, size: f32, text: &str, letter_spacing: f32, word_spacing: f32) -> Option<Vec<crate::host::OutlineCommand>> {
+        self.host.outline(font, size, text, letter_spacing, word_spacing)
+    }
 }
 
 #[cfg(test)]
