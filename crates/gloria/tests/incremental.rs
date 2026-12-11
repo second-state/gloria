@@ -426,6 +426,15 @@ const SHADOW_MUTATE: &str = r#"
         else e.appendChild(document.createTextNode('text'));
         break;
     case 14: if (roots.length && c % 2) pick(roots, a).innerHTML = pick(trees, c); break;
+    case 15:
+        // The sheets of a script: two sheets that the document and the shadow roots adopt, change, and drop.
+        if (!window.__sheets) window.__sheets = [new CSSStyleSheet(), new CSSStyleSheet()];
+        var sheet = pick(window.__sheets, a), owner = c % 5 ? pick(roots.concat([document]), b) : document;
+        if (c % 4 === 0) sheet.replaceSync(pick(sheets, c >> 2));
+        else if (c % 4 === 1) owner.adoptedStyleSheets = c % 3 ? [sheet] : [];
+        else if (c % 4 === 2) owner.adoptedStyleSheets.push(sheet);
+        else sheet.insertRule(pick(['.a { color: maroon }', ':host { margin-top: 3px }', '::slotted(*) { opacity: .9 }', 'span { display: block }'], c >> 2), 0);
+        break;
     }
 })"#;
 
@@ -457,7 +466,7 @@ const SHADOW_CASES: &[(&str, &str)] = &[
 #[test]
 fn shadow_trees() {
     // The changes of a class and of a slot are the most frequent changes.
-    const OPS: [u32; 26] = [0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 7, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14];
+    const OPS: [u32; 28] = [0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 7, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 15];
     for (seed, (name, html)) in SHADOW_CASES.iter().enumerate() {
         for round in 0..3 * rounds() {
             let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));

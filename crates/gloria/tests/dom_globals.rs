@@ -70,7 +70,7 @@ const OBJECTS: &str = "
     window self globalThis top parent frames document navigator screen location history performance console
     localStorage sessionStorage crypto crypto.subtle CSS customElements
     document.documentElement document.head document.body document.defaultView
-    document.styleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
+    document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
     navigator.languages
 ";
@@ -94,13 +94,13 @@ const ABSENT: &str = "
     Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel
     ReadableStream WritableStream CompressionStream
     document.body.animate document.body.requestFullscreen document.fonts
-    document.body.attachInternals ElementInternals ShadowRoot.prototype.adoptedStyleSheets ShadowRoot.prototype.styleSheets
+    document.body.attachInternals ElementInternals
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
     CanvasRenderingContext2D OffscreenCanvas WebGLRenderingContext
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
-    FontFace document.adoptedStyleSheets document.createElement('link').sheet
+    FontFace document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent CompositionEvent ontouchstart document.ontouchstart
     Audio visualViewport screen.orientation

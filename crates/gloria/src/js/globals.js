@@ -648,8 +648,9 @@
   // ---- The style sheet of a `style` element ----
   //
   // A script can read and change the rules of a `style` element (`insertRule`, `deleteRule`, `cssRules`): the
-  // libraries that write CSS from scripts use this. The sheet of a `link` element has no object, and a document
-  // has no `adoptedStyleSheets`. A rule has its text; it has no `style` object.
+  // libraries that write CSS from scripts use this. The sheet of a `link` element has no object. A rule has its
+  // text; it has no `style` object. A sheet that a script made with `new CSSStyleSheet()` gives its rules to the
+  // documents and the shadow roots that have it in `adoptedStyleSheets`.
 
   // The rules at the top level of a sheet.
   const splitRules = (text) => {
@@ -689,14 +690,55 @@
     get selectorText() { return this.#text.startsWith('@') ? undefined : this.#text.slice(0, this.#text.indexOf('{')).trim(); }
   }
   const sheets = new WeakMap();
+  // The adopted sheets of a document or of a shadow root: the list and its proxy (`adoptedStyleSheets`).
+  const adopted = new WeakMap();
+  const WeakRef = win.WeakRef;
+  let syncAdopted, isConstructed;
   class CSSStyleSheet {
     #owner; #source; #rules;
-    // `new CSSStyleSheet()` makes a sheet without an element. No document uses its rules: a script can only
-    // use it to learn if the text of a rule is valid.
+    // The media query and the `disabled` flag of a sheet that a script made, and the documents and the shadow
+    // roots that have the sheet in `adoptedStyleSheets`. The set has weak references: a sheet that a script
+    // keeps does not keep a shadow tree that the document dropped.
+    #media = ''; #disabled = false; #adopters = new Set();
+    // `new CSSStyleSheet()` makes a sheet without an element.
     constructor(key, owner) {
       this.#owner = key === secret ? owner : null;
       this.#source = this.#owner === null ? '' : owner.textContent;
       this.#rules = splitRules(this.#source).map((text) => new CSSRule(secret, text, this));
+      if (this.#owner === null && key !== undefined && key !== null) {
+        if (key.media !== undefined) this.#media = String(key.media);
+        this.#disabled = Boolean(key.disabled);
+      }
+    }
+    static {
+      syncAdopted = (root, before) => CSSStyleSheet.#sync(root, before);
+      // True for a sheet that a script made.
+      isConstructed = (v) => v !== null && typeof v === 'object' && #owner in v && v.#owner === null;
+    }
+    // Gives the sheets of `root` to the page. `before` is the list before the change.
+    static #sync(root, before) {
+      const { list, ref } = adopted.get(root);
+      for (const s of before) if (!list.includes(s)) s.#adopters.delete(ref);
+      const out = [];
+      for (const s of list) {
+        s.#adopters.add(ref);
+        if (!s.#disabled) out.push(s.#media, s.#rules.map((r) => r.cssText).join('\n'));
+      }
+      $.setAdopted(root, out);
+    }
+    // The text of a sheet that a script made replaces its rules. `@import` rules are ignored.
+    replaceSync(text) {
+      if (this.#owner !== null) fail('NotAllowedError', 'The sheet belongs to an element');
+      this.#rules = splitRules(String(text)).filter((rule) => !/^@import\b/i.test(rule)).map((rule) => new CSSRule(secret, rule, this));
+      this.#changed();
+    }
+    replace(text) {
+      try {
+        this.replaceSync(text);
+        return Promise.resolve(this);
+      } catch (e) {
+        return Promise.reject(e);
+      }
     }
     static of(el) {
       let sheet = sheets.get(el);
@@ -709,11 +751,18 @@
     get href() { this.#owner; return null; }
     get type() { this.#owner; return 'text/css'; }
     get title() { return this.#owner === null ? null : this.#owner.getAttribute('title'); }
-    get disabled() { this.#owner; return false; }
+    get disabled() { return this.#disabled; }
     // The list is the list of the sheet: a script must not change it.
     get cssRules() { return this.#rules; }
     get rules() { return this.#rules; }
-    #changed() { if (this.#owner !== null) $.setSheetRules(this.#owner, this.#source, this.#rules.map((r) => r.cssText).join('\n')); }
+    #changed() {
+      if (this.#owner !== null) $.setSheetRules(this.#owner, this.#source, this.#rules.map((r) => r.cssText).join('\n'));
+      for (const ref of [...this.#adopters]) {
+        const root = ref.deref();
+        if (root === undefined) this.#adopters.delete(ref);
+        else CSSStyleSheet.#sync(root, []);
+      }
+    }
     insertRule(rule, index = 0) {
       const i = Math.trunc(Number(index)) || 0;
       if (i < 0 || i > this.#rules.length) fail('IndexSizeError', 'The index is not in the range of the rules');
@@ -734,13 +783,59 @@
   }
   const sheetOf = CSSStyleSheet.of;
   delete CSSStyleSheet.of;
+
+  // `adoptedStyleSheets` of a document and of a shadow root. The value is an array that tells the page each
+  // change (`push`, `splice`, an assignment to an index). An item is a sheet that a script made.
+  const adoptedOf = (root) => {
+    const kind = root !== null && typeof root === 'object' ? $.kind(root) : 0;
+    if (kind !== 9 && !(kind === 11 && $.shadowInfo(root) !== null)) throw new TypeError('Illegal invocation');
+    let entry = adopted.get(root);
+    if (entry === undefined) {
+      const list = [];
+      const change = (apply) => {
+        const before = [...list];
+        const ok = apply();
+        syncAdopted(root, before);
+        return ok;
+      };
+      const index = (key) => typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key);
+      const proxy = new Proxy(list, {
+        set(target, key, value, receiver) {
+          if (index(key) && !isConstructed(value)) fail('NotAllowedError', 'An adopted style sheet must come from new CSSStyleSheet()');
+          return change(() => Reflect.set(target, key, value, receiver));
+        },
+        defineProperty(target, key, descriptor) {
+          if (index(key) && !isConstructed(descriptor.value)) fail('NotAllowedError', 'An adopted style sheet must come from new CSSStyleSheet()');
+          return change(() => Reflect.defineProperty(target, key, descriptor));
+        },
+        deleteProperty(target, key) { return change(() => Reflect.deleteProperty(target, key)); },
+      });
+      adopted.set(root, entry = { list, proxy, ref: new WeakRef(root) });
+    }
+    return entry;
+  };
+  for (const name of ['Document', 'ShadowRoot']) {
+    Object.defineProperty(win[name].prototype, 'adoptedStyleSheets', {
+      get() { return adoptedOf(this).proxy; },
+      set(value) {
+        const { list } = adoptedOf(this);
+        const next = [...value];
+        if (!next.every(isConstructed)) fail('NotAllowedError', 'An adopted style sheet must come from new CSSStyleSheet()');
+        const before = list.splice(0, list.length, ...next);
+        syncAdopted(this, before);
+      },
+      enumerable: true, configurable: true,
+    });
+  }
   for (const C of [CSSStyleSheet, CSSRule]) { tag(C, C.name); expose(C.name, C); }
   Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return this.isConnected ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   // The sheets of the `style` elements. The sheets of the `link` elements are not in the list.
-  Object.defineProperty(win.Document.prototype, 'styleSheets', {
-    get() { return [...this.querySelectorAll('style')].filter((el) => el.namespaceURI === 'http://www.w3.org/1999/xhtml').map(sheetOf); },
-    enumerable: true, configurable: true,
-  });
+  for (const name of ['Document', 'ShadowRoot']) {
+    Object.defineProperty(win[name].prototype, 'styleSheets', {
+      get() { return [...this.querySelectorAll('style')].filter((el) => el.namespaceURI === 'http://www.w3.org/1999/xhtml').map(sheetOf); },
+      enumerable: true, configurable: true,
+    });
+  }
 
   // ---- User Timing and PerformanceObserver ----
   //

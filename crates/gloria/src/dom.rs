@@ -199,6 +199,8 @@ pub struct DocumentData {
     changes: Option<Vec<Change>>,
     /// The `slot` elements whose assigned nodes changed and that did not get their `slotchange` event. They are roots.
     slot_signals: Vec<NodeId>,
+    /// The sheets of `document.adoptedStyleSheets`: the media query and the text of each sheet.
+    adopted: Vec<(Rc<str>, Rc<str>)>,
 }
 
 /// The data of a shadow root.
@@ -216,11 +218,13 @@ pub struct ShadowData {
     pub declarative: bool,
     /// The `slot` elements of the shadow tree, in tree order.
     slots: Vec<NodeId>,
+    /// The sheets of `shadowRoot.adoptedStyleSheets`: the media query and the text of each sheet.
+    adopted: Vec<(Rc<str>, Rc<str>)>,
 }
 
 impl ShadowData {
     pub fn new(host: NodeId, open: bool) -> ShadowData {
-        ShadowData { host, open, delegates_focus: false, manual: false, clonable: false, serializable: false, declarative: false, slots: Vec::new() }
+        ShadowData { host, open, delegates_focus: false, manual: false, clonable: false, serializable: false, declarative: false, slots: Vec::new(), adopted: Vec::new() }
     }
 }
 
@@ -257,12 +261,14 @@ pub(crate) enum Change {
     /// The flat tree below an element changed: the element got a shadow root, or the assigned nodes of the slots
     /// of its shadow tree changed. The element is the shadow host.
     Flat(NodeId),
+    /// The adopted style sheets of a document or of a shadow root changed. The node is the document or the shadow root.
+    Sheets(NodeId),
 }
 
 impl Change {
     pub(crate) fn nodes(&self) -> [Option<NodeId>; 2] {
         match *self {
-            Change::Attr { node, .. } | Change::State { node, .. } | Change::Text(node) | Change::Value(node) | Change::Restyle(node) | Change::Flat(node) => {
+            Change::Attr { node, .. } | Change::State { node, .. } | Change::Text(node) | Change::Value(node) | Change::Restyle(node) | Change::Flat(node) | Change::Sheets(node) => {
                 [Some(node), None]
             }
             Change::Insert { parent, child } => [Some(parent), Some(child)],
@@ -457,6 +463,7 @@ impl DocumentData {
             pinned: Vec::new(),
             changes: None,
             slot_signals: Vec::new(),
+            adopted: Vec::new(),
         }
     }
 }
@@ -1025,6 +1032,28 @@ pub trait DomTree {
         match &mut node_mut(self.vm_mut(), root).data {
             NodeData::Fragment(Some(s)) => Some(s),
             _ => None,
+        }
+    }
+
+    /// The adopted style sheets of a document or of a shadow root: the media query and the text of each sheet.
+    fn adopted_sheets(&self, root: NodeId) -> &[(Rc<str>, Rc<str>)] {
+        match &node(self.vm(), root).data {
+            NodeData::Document(d) => &d.adopted,
+            NodeData::Fragment(Some(s)) => &s.adopted,
+            _ => &[],
+        }
+    }
+
+    /// Sets the adopted style sheets of a document or of a shadow root.
+    fn set_adopted_sheets(&mut self, root: NodeId, sheets: Vec<(Rc<str>, Rc<str>)>) {
+        let list = match &mut node_mut(self.vm_mut(), root).data {
+            NodeData::Document(d) => &mut d.adopted,
+            NodeData::Fragment(Some(s)) => &mut s.adopted,
+            _ => return,
+        };
+        if *list != sheets {
+            *list = sheets;
+            note(self.vm_mut(), Change::Sheets(root));
         }
     }
 

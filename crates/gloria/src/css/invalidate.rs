@@ -300,6 +300,7 @@ pub(crate) fn changes_resources(change: &Change) -> bool {
         // `disabled` on a `link` element takes its sheet away.
         Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled"),
         Change::State { .. } | Change::Value(_) | Change::Restyle(_) | Change::Flat(_) => false,
+        Change::Sheets(_) => true,
     }
 }
 
@@ -399,6 +400,9 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     out.layout = true;
                 }
             }
+            // The page finds the shadow trees with new rules (`Core::scope_rule_sets`), and new sheets of the
+            // document make all styles unknown (`Core::collect`).
+            Change::Sheets(_) => {}
         }
         if out.full {
             break;

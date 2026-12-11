@@ -1025,6 +1025,28 @@ impl Core {
                 }
             }
         }
+        // The sheets that a script gave to the document or to a shadow root (`adoptedStyleSheets`) come after the
+        // sheets of the elements of the tree. The shadow roots with the same sheet share its slot.
+        let roots = std::iter::once(dom.document()).chain(nodes.iter().copied().filter(|n| shadow && dom.shadow_data(*n).is_some()));
+        for root in roots {
+            let scope = (root != dom.document()).then_some(root);
+            for (media, text) in dom.adopted_sheets(root) {
+                let key = format!("a{media}\0{text}");
+                let same = |s: &&DocSheet| s.key == key && (s.node == root || (scope.is_some() && s.scope.is_some()));
+                let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
+                let slot = found.unwrap_or_else(|| {
+                    let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] };
+                    let slot = self.new_slot(None);
+                    let base = self.base_url.clone();
+                    self.install_sheet(slot, text, &base, media, 0);
+                    slot
+                });
+                if scope.is_none() {
+                    self.top_slots.push(slot);
+                }
+                self.doc_sheets.push(DocSheet { node: root, key, slot, scope });
+            }
+        }
         // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
         let of_document = |list: &[DocSheet]| list.iter().filter(|s| s.scope.is_none()).map(|s| s.slot).collect::<Vec<_>>();
         if of_document(&old) != of_document(&self.doc_sheets) {

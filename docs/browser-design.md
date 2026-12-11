@@ -261,7 +261,7 @@ Three groups of functions of `DomTree` give the other views:
   of a form outside of the tree, and it is not submitted with that form.
 - **The fragment of a URL** (`#id`, `:target`) finds only an element of the document tree.
 - **Limits.** The Tab order is the order of the flat tree: a `tabindex` larger than zero is not local to its
-  shadow tree. `adoptedStyleSheets`, `ShadowRoot.styleSheets`, `attachInternals`, and `ElementInternals` are not
+  shadow tree. `attachInternals` and `ElementInternals` are not
   defined. `getComputedStyle` ignores its pseudo-element argument, also for `::slotted()` and `::part()` rules
   on a pseudo-element. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
 
@@ -393,6 +393,13 @@ parse and index their rules one time.
   of the host in the flat tree matches `S`. `S` is one compound selector.
 - Inherited properties and custom properties go along the flat tree: a slotted node inherits from its slot,
   and the first elements of a shadow tree inherit from the host.
+- **`adoptedStyleSheets`.** A document and a shadow root have a list of the sheets that a script made
+  (`new CSSStyleSheet()`, `replaceSync`, `replace`, `insertRule`, `deleteRule`). The list is an array behind a
+  `Proxy` that tells the page each change. The page gets the media query and the text of each sheet
+  (`DomTree::set_adopted_sheets`, `Change::Sheets`), and `Core::collect` puts them after the sheets of the
+  elements of the tree. The shadow roots with the same text share one parsed sheet. `@import` in such a sheet
+  is ignored. Libraries that test for the feature (Lit) use it in the place of one `style` element in each
+  shadow tree.
 - An `animation-name` finds its `@keyframes` first in the sheets of the tree of the element, then in the
   document. `@font-face` has no scope.
 - **The incremental update.** `Features` records the names that `:host()`, `:host-context()`, `::slotted()`, and
@@ -1728,8 +1735,7 @@ Not implemented:
   `:defined` reads the state `ElementState::CUSTOM_DEFINED`, which the prelude sets when an element gets its definition.
 - Shadow DOM: `attachShadow`, `ShadowRoot`, `HTMLSlotElement`, `assignedSlot`, `getHTML`, `setHTMLUnsafe`,
   `Document.parseHTMLUnsafe`, declarative shadow roots, and the style and event rules of shadow trees (section 3,
-  "Shadow trees"; section 5, "The style sheets of shadow trees"). Not defined on purpose:
-  `ShadowRoot.prototype.adoptedStyleSheets`, `ShadowRoot.prototype.styleSheets`, `attachInternals`, and `ElementInternals`.
+  "Shadow trees"; section 5, "The style sheets of shadow trees"). Not defined on purpose: `attachInternals` and `ElementInternals`.
 - Not implemented, and not defined: `element.animate`. `window.open` with the name of a frame navigates the frame and returns its
   window. With another name it gives the URL to the host (`PageEvent::OpenUrlRequest`) and returns `null`.
 
@@ -1743,8 +1749,8 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals`, `ShadowRoot.prototype.adoptedStyleSheets`, `ShadowRoot.prototype.styleSheets` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) | The sheet of a `link` element (`link.sheet`), `document.adoptedStyleSheets`, the `style` object of a rule, `FontFace`, `document.fonts` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument` (a frame of the origin of the page; section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
@@ -1758,7 +1764,9 @@ Notes on the table:
   uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
 - `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
 - `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
-- `new CSSStyleSheet()` makes a sheet that no document uses. A script can use it to test the text of a rule.
+- `new CSSStyleSheet()` makes a sheet for `adoptedStyleSheets` of a document or of a shadow root (section 5,
+  "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
+  `disabled` has no setter.
   `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.
 - `dialog.showModal()` shows the dialog as `show()` does. The top layer, the backdrop, and the inert state of the
   rest of the document are not implemented.

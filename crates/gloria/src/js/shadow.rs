@@ -184,6 +184,29 @@ fn shadow_hit(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(nv(el.map(|e| super::events::retarget(vm, e, root))))
 }
 
+/// `$.setAdopted(root, list)`: the adopted style sheets of a document or of a shadow root. The list has the
+/// media query and the text of each sheet: `[media, text, media, text, ...]`.
+fn set_adopted(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let root = node_arg(vm, arg(args, 0))?;
+    let mut sheets = Vec::new();
+    if let Some(o) = arg(args, 1).as_obj() {
+        let key = vm.key("length");
+        let length = vm.get(o, key, arg(args, 1))?;
+        let length = vm.to_number(length)? as u32;
+        for i in (0..length.saturating_sub(1)).step_by(2) {
+            let mut item = |vm: &mut Vm, i: u32| {
+                let key = vm.key(&i.to_string());
+                let v = vm.get(o, key, arg(args, 1))?;
+                string_or_empty(vm, v)
+            };
+            let (media, text) = (item(vm, i)?, item(vm, i + 1)?);
+            sheets.push((std::rc::Rc::from(media.trim()), std::rc::Rc::from(text.as_str())));
+        }
+    }
+    vm.set_adopted_sheets(root, sheets);
+    Ok(Value::UNDEFINED)
+}
+
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("attachShadow", 6, attach_shadow),
@@ -198,6 +221,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("setHTMLUnsafe", 2, set_html_unsafe),
         ("shadowActive", 1, shadow_active),
         ("shadowHit", 3, shadow_hit),
+        ("setAdopted", 2, set_adopted),
     ];
     for (name, length, func) in list {
         vm.method(internal, name, *length, *func);

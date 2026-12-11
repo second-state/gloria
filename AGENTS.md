@@ -123,7 +123,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A shadow root has no parent, so `parent` and `descendants` stay in one tree. Code that must see the shadow trees
   uses the composed tree (`composed_descendants`); code that follows what the page shows uses the flat tree
   (`flat_children`, `flat_parent_element`). Select the tree on purpose in each new walker.
-  `adoptedStyleSheets`, `attachInternals`, and `ElementInternals` are not defined.
+  `attachInternals` and `ElementInternals` are not defined. `adoptedStyleSheets` is in `js/globals.js` (`tests/shadow_adopted.rs`).
   An `iframe` shows a document of the origin of the page: each frame has its own realm and its own document in the
   heap of the page (`frames.rs`, `js/frames.rs`; tests: `tests/frames.rs`, `tests/frames_security.rs`). There is no
   window proxy, so a frame of another origin never loads: it is an empty box, and the host gets
