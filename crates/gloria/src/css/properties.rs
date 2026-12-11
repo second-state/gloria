@@ -145,6 +145,8 @@ pub enum Syn {
     Ratio,
     /// A list with commas of items of a transition or animation property.
     Items(ItemSyn),
+    /// A presentation property of SVG with this name. The value is the text of the declaration.
+    Svg(&'static str),
 }
 
 macro_rules! kw {
@@ -327,6 +329,20 @@ properties! {
     WordBreak, "word-break", word_break, true, kw!(WordBreak);
     OverflowWrap, "overflow-wrap", overflow_wrap, true, kw!(OverflowWrap);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
+    Fill, "fill", fill, true, Syn::Svg("fill");
+    Stroke, "stroke", stroke, true, Syn::Svg("stroke");
+    FillOpacity, "fill-opacity", fill_opacity, true, Syn::Svg("fill-opacity");
+    StrokeOpacity, "stroke-opacity", stroke_opacity, true, Syn::Svg("stroke-opacity");
+    StrokeWidth, "stroke-width", stroke_width, true, Syn::Svg("stroke-width");
+    StrokeLinecap, "stroke-linecap", stroke_linecap, true, Syn::Svg("stroke-linecap");
+    StrokeLinejoin, "stroke-linejoin", stroke_linejoin, true, Syn::Svg("stroke-linejoin");
+    StrokeMiterlimit, "stroke-miterlimit", stroke_miterlimit, true, Syn::Svg("stroke-miterlimit");
+    StrokeDasharray, "stroke-dasharray", stroke_dasharray, true, Syn::Svg("stroke-dasharray");
+    StrokeDashoffset, "stroke-dashoffset", stroke_dashoffset, true, Syn::Svg("stroke-dashoffset");
+    FillRule, "fill-rule", fill_rule, true, Syn::Svg("fill-rule");
+    ClipRule, "clip-rule", clip_rule, true, Syn::Svg("clip-rule");
+    StopColor, "stop-color", stop_color, false, Syn::Svg("stop-color");
+    StopOpacity, "stop-opacity", stop_opacity, false, Syn::Svg("stop-opacity");
 }
 
 use Prop as P;
@@ -532,6 +548,16 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         |input: &mut Parser, words: &[&str]| ident_in(input, |s| words.contains(&s)).map(Sv::Kw);
     match syn {
         Syn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
+        Syn::Svg(name) => {
+            let start = input.position();
+            while input.next().is_ok() {}
+            let text = input.slice_from(start).trim();
+            if crate::svg::style::is_valid(name, text) {
+                Ok(Sv::Str(text.to_string()))
+            } else {
+                Err(())
+            }
+        }
         Syn::Len => parse_len(input, false, quirk).map(Sv::Len),
         Syn::Lp => parse_len(input, true, quirk).map(Sv::Len),
         Syn::LpNN => parse_len_nonneg(input, true)

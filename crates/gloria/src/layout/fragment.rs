@@ -42,6 +42,8 @@ pub enum BoxContent {
     None,
     /// An image, and its pixel density: the number of image pixels for each CSS pixel.
     Image(ImageId, f32),
+    /// The drawing of the `svg` element of the box.
+    Svg,
     /// The icon of an image that did not load.
     BrokenIcon,
     /// A check box (`radio` false) or a radio button (`radio` true).

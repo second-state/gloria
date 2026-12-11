@@ -14,8 +14,11 @@ pub struct PaintInput<'a> {
     pub dom: &'a Dom,
     /// The decoded image for the absolute URL of a background image.
     pub background: &'a dyn Fn(&str) -> Option<ImageInfo>,
-    /// The size of a decoded image.
+    /// The size of a decoded image in pixels. For an SVG file it is the natural size in CSS pixels.
     pub image_size: &'a dyn Fn(super::ImageId) -> Option<(u32, u32)>,
+    /// The drawing of an SVG document for a box of this width and height in CSS pixels: the image and its size
+    /// in pixels. The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
+    pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> Option<Option<(super::ImageId, u32, u32)>>,
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
@@ -866,6 +869,13 @@ impl<'a> Builder<'a> {
                 let Some((iw, ih)) = (self.input.image_size)(*id) else { return };
                 self.replaced_image(*id, (iw as f32, ih as f32), *density, style, content_box, radii.shrink(&b.border).shrink(&b.padding));
             }
+            BoxContent::Svg => {
+                let drawing = b.node.filter(|_| !content_box.is_empty()).and_then(|n| (self.input.svg)(crate::svg::inline::Source::Element(n), content_box.width, content_box.height));
+                if let Some(Some((image, w, h))) = drawing {
+                    let source = Rect::new(0.0, 0.0, w as f32, h as f32);
+                    self.items.push(DisplayItem::Image { rect: content_box, image, source, radii: Radii::ZERO, sampling: style.image_rendering.sampling() });
+                }
+            }
             BoxContent::BrokenIcon => self.broken_icon(content_box),
             BoxContent::Check { radio, checked } => {
                 if !*checked {
@@ -945,6 +955,21 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Adds an image item. For an SVG file, the image of the item is the drawing of the file at the size of `rect`.
+    fn image_item(&mut self, rect: Rect, id: super::ImageId, source: Rect, radii: Radii, sampling: super::Sampling) {
+        if self.hit.is_some() {
+            return;
+        }
+        match (self.input.svg)(crate::svg::inline::Source::File(id), rect.width, rect.height) {
+            None => self.items.push(DisplayItem::Image { rect, image: id, source, radii, sampling }),
+            Some(Some((image, w, h))) => {
+                let source = Rect::new(0.0, 0.0, w as f32, h as f32);
+                self.items.push(DisplayItem::Image { rect, image, source, radii, sampling });
+            }
+            Some(None) => {}
+        }
+    }
+
     /// Paints the image of a replaced box. `pixels` is the size of the image in pixels. The natural size of the
     /// image in CSS pixels is that size divided by `density`.
     fn replaced_image(&mut self, id: super::ImageId, pixels: (f32, f32), density: f32, style: &ComputedStyle, content: Rect, radii: Radii) {
@@ -956,7 +981,7 @@ impl<'a> Builder<'a> {
         let sampling = style.image_rendering.sampling();
         let scale = match style.object_fit {
             ObjectFit::Fill => {
-                self.items.push(DisplayItem::Image { rect: content, image: id, source: whole, radii, sampling });
+                self.image_item(content, id, whole, radii, sampling);
                 return;
             }
             ObjectFit::Contain => (content.width / iw).min(content.height / ih),
@@ -972,7 +997,7 @@ impl<'a> Builder<'a> {
         let dest = Rect::new(content.x + dx, content.y + dy, w, h);
         // The part of the image outside the content box is not drawn.
         self.push_clip(content, radii);
-        self.items.push(DisplayItem::Image { rect: dest, image: id, source: whole, radii: Radii::ZERO, sampling });
+        self.image_item(dest, id, whole, Radii::ZERO, sampling);
         self.pop_clip();
     }
 
@@ -1034,6 +1059,11 @@ impl<'a> Builder<'a> {
             Tile::Gradient(_) => None,
         };
         let size = *style.background_size.get(i);
+        // An SVG image with a ratio and without a size is as large as the area lets it be.
+        let size = match (size, source) {
+            (BgSize::Explicit(sw, sh), Tile::Image(info)) if info.ratio_only && sw.is_auto() && sh.is_auto() => BgSize::Contain,
+            _ => size,
+        };
         let (mut w, mut h) = match (size, natural) {
             (BgSize::Cover, Some((iw, ih))) => {
                 let s = (area.width / iw).max(area.height / ih);
@@ -1108,7 +1138,7 @@ impl<'a> Builder<'a> {
                 }
                 Tile::Image(info) if contains(&clip, &first) => {
                     let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
-                    self.items.push(DisplayItem::Image { rect: first, image: info.id, source, radii: clip_radii, sampling: style.image_rendering.sampling() });
+                    self.image_item(first, info.id, source, clip_radii, style.image_rendering.sampling());
                     return;
                 }
                 Tile::Image(_) => {}
@@ -1126,7 +1156,7 @@ impl<'a> Builder<'a> {
                 match source {
                     Tile::Image(info) => {
                         let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
-                        self.items.push(DisplayItem::Image { rect, image: info.id, source, radii: Radii::ZERO, sampling: style.image_rendering.sampling() });
+                        self.image_item(rect, info.id, source, Radii::ZERO, style.image_rendering.sampling());
                     }
                     Tile::Gradient(g) => {
                         let gradient = resolve_gradient(g, style, rect);

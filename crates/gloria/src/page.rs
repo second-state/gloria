@@ -628,6 +628,8 @@ pub(crate) struct Core {
     outbox: Vec<(RequestId, String, ResourceKind)>,
     next_request: Rc<Cell<u32>>,
     pub(crate) images: Vec<Image>,
+    /// The SVG documents of the page and their drawings. The paint asks for drawings through a shared reference.
+    pub(crate) svgs: RefCell<crate::svg::inline::Store>,
     image_urls: HashMap<String, ImageState>,
     pub(crate) fragment: Option<Fragment>,
     /// The styles of the fragments without an element (`tree::Derived`).
@@ -826,9 +828,21 @@ impl Core {
     }
 
     pub(crate) fn install_image(&mut self, target: &str, bytes: &[u8]) {
-        let state = match crate::image::decode(bytes) {
+        // An SVG file has no pixels of its own: its image is a place holder, and the paint asks for a drawing at
+        // the size that the page shows. The bytes say that the file is SVG; the `Content-Type` header does not.
+        let svg = if crate::image::sniff(bytes).is_none() { crate::svg::Document::parse(bytes) } else { None };
+        let natural = svg.as_ref().map(crate::svg::Document::natural);
+        let decoded = match natural {
+            Some(_) => Some(Image { width: 0, height: 0, rgba: Vec::new() }),
+            None => crate::image::decode(bytes),
+        };
+        let state = match decoded {
             Some(image) => {
-                let (width, height) = (image.width, image.height);
+                // The size of an SVG image is its natural size in CSS pixels.
+                let (width, height) = match natural {
+                    Some(n) => (n.width.ceil() as u32, n.height.ceil() as u32),
+                    None => (image.width, image.height),
+                };
                 let id = match self.free_images.pop() {
                     Some(id) => {
                         self.images[id as usize] = image;
@@ -839,7 +853,10 @@ impl Core {
                         self.images.len() as u32 - 1
                     }
                 };
-                ImageState::Ready(ImageInfo { id: ImageId(id), width, height })
+                if let Some(document) = svg {
+                    self.svgs.get_mut().add_file(id, document);
+                }
+                ImageState::Ready(ImageInfo { id: ImageId(id), width, height, ratio_only: natural.is_some_and(|n| n.ratio_only) })
             }
             None => ImageState::Failed,
         };
@@ -951,9 +968,10 @@ impl Core {
             if dom.is_html(n, "title") && !has_title {
                 has_title = true;
                 self.title = dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" ");
-            } else if dom.is_html(n, "style") || dom.is_html(n, "link") {
+            } else if dom.is_html(n, "style") || dom.is_html(n, "link") || crate::svg::inline::is_svg(dom, n, "style") {
                 let media = media_of(n);
-                let (key, link) = if dom.is_html(n, "style") {
+                // A `style` element of SVG is a style sheet of the document, as a `style` element of HTML is.
+                let (key, link) = if !dom.is_html(n, "link") {
                     (format!("s{media}\0{}", dom.sheet_text(n)), None)
                 } else {
                     let rel = dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
@@ -1177,6 +1195,7 @@ impl Core {
             dom,
             background: &|_| None,
             image_size: &|_| None,
+            svg: &|_, _, _| None,
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
@@ -1381,6 +1400,7 @@ impl Page {
             outbox: Vec::new(),
             next_request: Rc::new(Cell::new(1)),
             images: Vec::new(),
+            svgs: RefCell::default(),
             image_urls: HashMap::new(),
             fragment: None,
             derived: Vec::new(),
@@ -1828,6 +1848,7 @@ impl Page {
         core.top_slots.clear();
         core.doc_sheets.clear();
         core.images.clear();
+        core.svgs.borrow_mut().clear();
         core.image_urls.clear();
         core.scroll = Point::default();
         core.fragment = None;
@@ -2216,6 +2237,9 @@ impl Page {
         }
         // No display list has the images of the documents that went away.
         let core = &mut *self.c;
+        for id in &core.stale_images {
+            core.svgs.get_mut().remove_file(*id);
+        }
         core.free_images.append(&mut core.stale_images);
         let text_input_changed = self.update_text_input();
         let next_timer = self.min_over_frames(|page| {
@@ -2457,6 +2481,7 @@ impl Page {
         let frames = self.child_lists();
         let top = self.frame == 0;
         let core = &mut *self.c;
+        core.svgs.get_mut().begin(std::mem::take(&mut core.free_images), core.images.len() as u32);
         core.list = match &core.fragment {
             Some(f) => {
                 let base = &core.base_url;
@@ -2466,11 +2491,14 @@ impl Page {
                     Some(ImageState::Ready(info)) => Some(*info),
                     _ => None,
                 };
-                let image_size = |id: ImageId| images.get(id.0 as usize).map(|i| (i.width, i.height));
+                let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio);
+                let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
+                let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio);
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
                     image_size: &image_size,
+                    svg: &svg,
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
@@ -2486,10 +2514,18 @@ impl Page {
             }
             None => DisplayList::default(),
         };
+        // The paint asked for drawings of SVG documents: the store draws the new ones now.
+        let core = &mut *self.c;
+        core.free_images = core.svgs.get_mut().draw(&mut core.images);
         // The list of a `select` and the validation message are above the document.
         let mut overlay = Vec::new();
         self.paint_overlay(&mut overlay);
         self.c.list.items.extend(overlay);
+        if top {
+            // The list of the top frame has the items of all frames: a drawing that is not in it shows nowhere.
+            let core = &mut *self.c;
+            core.svgs.get_mut().sweep(&core.list, &mut core.images, &mut core.free_images);
+        }
         self.c.dirty = true;
         true
     }

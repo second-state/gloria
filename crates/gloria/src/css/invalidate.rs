@@ -172,6 +172,8 @@ fn hint_reach(name: &str) -> Reach {
         "cellpadding" => Reach::Subtree,
         "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "cellspacing"
         | "hspace" | "vspace" => Reach::Element,
+        // The presentation attributes of an SVG element.
+        _ if crate::svg::style::PRESENTATION.contains(&name) => Reach::Element,
         _ => Reach::None,
     }
 }
