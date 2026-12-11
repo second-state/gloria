@@ -16,6 +16,60 @@ pub struct FontQuery<'a> {
     /// 100 to 900.
     pub weight: u16,
     pub italic: bool,
+    /// The fonts of the page that the selection can use: the ids that `TextHost::add_font` gave for families
+    /// of `families`. A family of the page comes before a font of the system with the same name. The first
+    /// font of the list that has a character draws it. The page gives only the faces whose
+    /// weight and style are the best match for the query. The list is empty for a page without web fonts.
+    pub web_fonts: &'a [WebFontId],
+}
+
+/// One font file of a page that the host has (`TextHost::add_font`). The host makes the id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WebFontId(pub u32);
+
+/// A set of formats of font files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct FontFormats(pub u8);
+
+impl FontFormats {
+    pub const NONE: FontFormats = FontFormats(0);
+    /// A TrueType or OpenType file (`format("truetype")`, `format("opentype")`).
+    pub const SFNT: FontFormats = FontFormats(1);
+    /// WOFF 1 (`format("woff")`): the tables have the compression of zlib.
+    pub const WOFF: FontFormats = FontFormats(2);
+    /// WOFF 2 (`format("woff2")`): the tables have the compression of Brotli.
+    pub const WOFF2: FontFormats = FontFormats(4);
+
+    pub fn contains(self, other: FontFormats) -> bool {
+        other.0 != 0 && self.0 & other.0 == other.0
+    }
+
+    pub fn with(self, other: FontFormats) -> FontFormats {
+        FontFormats(self.0 | other.0)
+    }
+}
+
+/// The descriptors of the `@font-face` rule of a font file that the page gives to the host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WebFontFace<'a> {
+    /// The family name of the rule. A `FontQuery` names the family with the same text; the comparison ignores
+    /// the case. The name in the file does not count.
+    pub family: &'a str,
+    /// The range of weights of the rule, 1 to 1000. The two numbers are equal for a rule with one weight.
+    pub weight: (u16, u16),
+    pub italic: bool,
+    /// The characters that the font draws: each range has its first and its last code point. The font does not
+    /// draw a character outside of the ranges, also if the file has a glyph for it.
+    pub unicode_ranges: &'a [(u32, u32)],
+}
+
+/// Why the host did not add a font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontError {
+    /// The host does not add fonts, or it does not read this format.
+    NotSupported,
+    /// The bytes are not a font file that the host can use.
+    Invalid,
 }
 
 /// The metrics of a font at one size, in CSS pixels. All numbers are positive.
@@ -54,6 +108,20 @@ pub trait TextHost {
     fn shape(&mut self, _font: FontId, _size: f32, _text: &str) -> Vec<Glyph> {
         Vec::new()
     }
+    /// The formats of font files that `add_font` reads. The page asks for a file of an `@font-face` rule only if
+    /// its format is in the set. The default is the empty set: the page loads no web font, and text has the
+    /// fonts of the host.
+    fn font_formats(&self) -> FontFormats {
+        FontFormats::NONE
+    }
+    /// Adds a font file of a page. The bytes come from the network and are not trusted. After `Ok`, a
+    /// `FontQuery` with the id in `web_fonts` selects the font; the page lays out its text again. The host
+    /// keeps the font until `remove_font`.
+    fn add_font(&mut self, _face: &WebFontFace, _bytes: &[u8]) -> Result<WebFontId, FontError> {
+        Err(FontError::NotSupported)
+    }
+    /// Removes a font: its document went away, or its rule did. No later query has the id.
+    fn remove_font(&mut self, _font: WebFontId) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -234,15 +302,47 @@ impl Clock for StdClock {
 /// A Text implementation for tests. Each character has a fixed width, so the results do not depend on fonts.
 ///
 /// A character is 0.5 em wide. A wide character (CJK) is 1 em wide. The ascent is 0.8 em and the descent is 0.2 em.
+///
+/// `FixedText::with_web_fonts` makes a host that adds the fonts of a page. A font is valid if its bytes start with
+/// the tag of a TrueType or OpenType file, or with `wOFF`. A character that a font of the query draws is 1 em
+/// wide, so a test sees which text has a web font. All clones share the fonts: a test keeps a clone and reads
+/// `web_fonts`.
+#[derive(Clone)]
 pub struct FixedText {
-    queries: Vec<(Vec<String>, u16, bool)>,
+    queries: Vec<(Vec<String>, u16, bool, Vec<WebFontId>)>,
+    formats: FontFormats,
+    fonts: std::rc::Rc<std::cell::RefCell<FixedFonts>>,
+}
+
+#[derive(Default)]
+struct FixedFonts {
+    next: u32,
+    /// The id, the family, the weight range, the style, the ranges, and the number of bytes of each font.
+    faces: Vec<FixedFont>,
+}
+
+/// A font that a `FixedText` has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FixedFont {
+    pub id: WebFontId,
+    pub family: String,
+    pub weight: (u16, u16),
+    pub italic: bool,
+    pub unicode_ranges: Vec<(u32, u32)>,
+    pub bytes: usize,
 }
 
 impl FixedText {
     pub fn new() -> FixedText {
-        FixedText {
-            queries: Vec::new(),
-        }
+        FixedText { queries: Vec::new(), formats: FontFormats::NONE, fonts: Default::default() }
+    }
+    /// A host that adds the fonts of a page in the TrueType, OpenType, and WOFF formats.
+    pub fn with_web_fonts() -> FixedText {
+        FixedText { formats: FontFormats::SFNT.with(FontFormats::WOFF), ..FixedText::new() }
+    }
+    /// The fonts that the host has now.
+    pub fn web_fonts(&self) -> Vec<FixedFont> {
+        self.fonts.borrow().faces.clone()
     }
     pub fn char_width(c: char, size: f32) -> f32 {
         if crate::layout::linebreak::is_wide(c) {
@@ -263,7 +363,7 @@ impl Default for FixedText {
 
 impl TextHost for FixedText {
     fn font(&mut self, query: &FontQuery) -> FontId {
-        let key = (query.families.to_vec(), query.weight, query.italic);
+        let key = (query.families.to_vec(), query.weight, query.italic, query.web_fonts.to_vec());
         if let Some(i) = self.queries.iter().position(|q| *q == key) {
             return FontId(i as u32);
         }
@@ -278,8 +378,39 @@ impl TextHost for FixedText {
             x_height: size * 0.5,
         }
     }
-    fn measure(&mut self, _font: FontId, size: f32, text: &str) -> f32 {
-        text.chars().map(|c| FixedText::char_width(c, size)).sum()
+    fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
+        let web = self.queries.get(font.0 as usize).map(|q| q.3.as_slice()).unwrap_or(&[]);
+        if web.is_empty() {
+            return text.chars().map(|c| FixedText::char_width(c, size)).sum();
+        }
+        let fonts = self.fonts.borrow();
+        let drawn = |c: char| {
+            let has = |f: &&FixedFont| web.contains(&f.id) && f.unicode_ranges.iter().any(|(first, last)| (*first..=*last).contains(&(c as u32)));
+            fonts.faces.iter().any(|f| has(&f))
+        };
+        text.chars().map(|c| if drawn(c) && FixedText::char_width(c, size) > 0.0 { size } else { FixedText::char_width(c, size) }).sum()
+    }
+    fn font_formats(&self) -> FontFormats {
+        self.formats
+    }
+    fn add_font(&mut self, face: &WebFontFace, bytes: &[u8]) -> Result<WebFontId, FontError> {
+        let format = match bytes.get(..4) {
+            Some([0, 1, 0, 0] | b"OTTO" | b"true") => FontFormats::SFNT,
+            Some(b"wOFF") => FontFormats::WOFF,
+            Some(b"wOF2") => FontFormats::WOFF2,
+            _ => return Err(FontError::Invalid),
+        };
+        if !self.formats.contains(format) {
+            return Err(FontError::NotSupported);
+        }
+        let mut fonts = self.fonts.borrow_mut();
+        fonts.next += 1;
+        let id = WebFontId(fonts.next);
+        fonts.faces.push(FixedFont { id, family: face.family.to_string(), weight: face.weight, italic: face.italic, unicode_ranges: face.unicode_ranges.to_vec(), bytes: bytes.len() });
+        Ok(id)
+    }
+    fn remove_font(&mut self, font: WebFontId) {
+        self.fonts.borrow_mut().faces.retain(|f| f.id != font);
     }
 }
 

@@ -401,7 +401,7 @@ parse and index their rules one time.
   is ignored. Libraries that test for the feature (Lit) use it in the place of one `style` element in each
   shadow tree.
 - An `animation-name` finds its `@keyframes` first in the sheets of the tree of the element, then in the
-  document. `@font-face` has no scope.
+  document. `@font-face` has no scope: a rule of a shadow tree is a rule of the document (section 6, "Web fonts").
 - **The incremental update.** `Features` records the names that `:host()`, `:host-context()`, `::slotted()`, and
   `::part()` selectors read. A change of an attribute or of a state of a host restyles the host; if a
   `:host()` rule reads the name, the shadow tree is in the reach. A `Change::Flat(host)` restyles the subtree of
@@ -845,6 +845,68 @@ hint). A box with a width from CSS and `height: auto` thus has its final height 
 item; `auto`, `smooth`, and `high-quality` give `Sampling::Smooth`. It applies to `img`, to background images, to
 list marker images, and to the images of `content`.
 
+### Web fonts
+
+`css/font_face.rs` parses an `@font-face` rule: `font-family`, `src` (`url()` with `format()`, and `local()`),
+`font-weight` (one weight or a range), `font-style`, `unicode-range`, and `font-display`. A rule without a family or
+without a source is dropped. `font.rs` has the faces of a document (`FontSet`) and the Text interface that the page
+uses (`PageText`). The engine does not read a font file: the host gets the bytes.
+
+- **The scope.** A document has one list of faces: the rules of the sheets of the document, then the rules of the
+  sheets of each shadow tree in tree order. A rule of a shadow tree is thus known in the full document, as CSS
+  Scoping says. A frame is a document: it has its own list, and it does not get the fonts of its parent.
+  Two rules with the same descriptors are one face.
+- **A font loads when text uses it.** After each layout, `FontSet::scan` reads the text fragments of the fragment
+  tree (a list of work, not recursion). For each text it takes the families of the style before the first generic
+  family, and for each family the faces whose weight and style fit best (CSS Fonts Level 4, section 5.2). A face
+  whose `unicode-range` has a character of the text starts its load. Text without a box asks for no font.
+  The value of a text control is not a text fragment, so it does not start a load.
+- **The source.** The page takes the first `src` entry whose format the host reads (`TextHost::font_formats`).
+  An entry without `format()` gets its format from the extension of its path (`.ttf`, `.otf`, `.woff`, `.woff2`); an
+  entry whose format is not known is tried if the host reads a format. `local()` is never used: the page does
+  not ask the host for a font of the system by name, which also gives a page no list of the installed fonts.
+  If one file fails, the page does not try the next entry.
+- **The request.** The request has `ResourceKind::Font`. It is in CORS mode with the credentials mode
+  `same-origin` (CSS Fonts Level 4, section 4.8.2): a request to another origin has the `Origin` header and no
+  cookies, and its response needs `Access-Control-Allow-Origin` with the origin or `*`. A `data:` URL is a font
+  file without a request. The `load` event of the window waits for the fonts that started before it.
+- **The host.** The page gives the bytes and the descriptors of the rule to `TextHost::add_font`. The host answers
+  with a `WebFontId`, or it refuses the bytes. From then on, each `FontQuery` of that document has the ids of the
+  fonts for its families in `web_fonts`: only the faces with the best fit, a family of the query before the next
+  one, and in one family the later rule first. The host does not match weights or families of web fonts: it uses
+  the fonts of the list, in order, for the characters that they have and that are in their ranges.
+  A font belongs to one document. `PageText` gives a query only the fonts of the document of the current frame,
+  and it calls `TextHost::remove_font` when the rule goes away, when the document goes away, and when the page
+  is dropped. Thus a font of one page never draws the text of another page.
+- **`font-display`.** There is no block period: text always shows in the fallback font while its file loads, and
+  layout runs again when the host has the font. `auto`, `block`, and `swap` take the font whenever it arrives.
+  `fallback` takes it only in the first 3100 ms after the start of the request, and `optional` only in the
+  first 100 ms. The clock of the host gives the time.
+- **A font that fails.** The file did not arrive, the response did not allow the origin, the host refused the
+  bytes, or a limit stopped it: the text keeps the fallback font, the console log gets one warning, and the
+  page does not ask again for that face.
+- **The limits.** The input is not trusted. The numbers are for a device with a small memory: an icon font and
+  a text font in a few weights fit, a set of CJK fonts does not.
+
+  | Limit | Value |
+  |---|---|
+  | `@font-face` rules of one sheet, and of one document (`MAX_FONT_FACE_RULES`) | 256 |
+  | Size of one font file (`MAX_FONT_FILE_BYTES`); the page cancels the request at this size | 2 MiB |
+  | Font files that one document asks for (`MAX_FONT_FILES`) | 16 |
+  | Sum of the sizes of the font files of one document (`MAX_FONT_BYTES`) | 8 MiB |
+
+  The host parses the file, so the host has the limits for the content of a file. The reference backend makes
+  a WOFF file into a font file of not more than 8 MiB (`gloria_ref::woff::MAX_SFNT_BYTES`).
+- **The reference backend.** `CosmicText` reads TrueType and OpenType files, and WOFF 1 files: `woff.rs` makes the
+  font file that a WOFF file contains, with `zune-inflate` for the tables. WOFF 2 needs Brotli, and no accepted
+  crate decodes it, so a page with WOFF 2 sources only keeps the fallback font. The database of cosmic-text gets
+  each face under a private name that no style can select. cosmic-text keeps the bytes of a face that it
+  shaped, so `remove_font` does not free them in the reference backend.
+
+`document.fonts` and `FontFace` are not defined. The tests are `crates/gloria/tests/fonts.rs` (with `FixedText::with_web_fonts`)
+and `crates/gloria-ref/tests/web_fonts.rs`; the page is `crates/gloria-ref/pages/fonts.html`. Its font, "Gloria Blocks",
+is a font of this repository: the test makes its bytes.
+
 ### SVG
 
 No permitted crate reads SVG. The engine has its own reader, renderer, and rasterizer in `crates/gloria/src/svg/`.
@@ -1083,7 +1145,13 @@ pub struct FontQuery<'a> {
     pub families: &'a [String],   // in order; generic names are "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui"
     pub weight: u16,              // 100 to 900
     pub italic: bool,
+    pub web_fonts: &'a [WebFontId],   // the fonts of the page for these families; the first one that has a character draws it
 }
+
+pub struct WebFontId(pub u32);
+pub struct FontFormats(pub u8);   // a set of NONE, SFNT, WOFF, WOFF2
+pub struct WebFontFace<'a> { pub family: &'a str, pub weight: (u16, u16), pub italic: bool, pub unicode_ranges: &'a [(u32, u32)] }
+pub enum FontError { NotSupported, Invalid }
 
 pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, pub x_height: f32 }
 
@@ -1098,8 +1166,17 @@ pub trait TextHost {
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     /// The positions of the glyphs. The default returns an empty list: then the host shapes the string again at paint time.
     fn shape(&mut self, font: FontId, size: f32, text: &str) -> Vec<Glyph> { Vec::new() }
+    /// The formats of font files that `add_font` reads. The default is the empty set: the page loads no web font.
+    fn font_formats(&self) -> FontFormats { FontFormats::NONE }
+    /// Adds a font file of a page. The default is `Err(FontError::NotSupported)`.
+    fn add_font(&mut self, face: &WebFontFace, bytes: &[u8]) -> Result<WebFontId, FontError>;
+    /// Removes a font: its document or its rule went away. The default does nothing.
+    fn remove_font(&mut self, font: WebFontId) {}
 }
 ```
+
+The three functions for web fonts have defaults, so a host without them compiles and shows the fonts that it has.
+Section 6, "Web fonts", has the rules.
 
 ### Paint
 
@@ -1563,7 +1640,9 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - The selection of text outside of a text control.
 - `TextDecoder` for encodings other than UTF-8, UTF-16, and windows-1252; `TextEncoder` is UTF-8 only, as the standard says.
 - Bidirectional text and vertical writing modes. The line breaker does not have all classes of UAX 14, and it has no hyphenation.
-- Web fonts: `@font-face` rules are recorded and not loaded. `font-variant`, `font-stretch`, and font features.
+- For web fonts: WOFF 2 (the reference backend has no Brotli decoder), `local()`, `document.fonts`, `FontFace`, the
+  descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
+  a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.
 - A generic `monospace` family does not make the default font size 13px.
 - `text-align: justify` adds space only at space characters, so a line of Chinese text is not justified.
 - Tab characters in `white-space: pre` are spaces.

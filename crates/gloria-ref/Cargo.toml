@@ -14,6 +14,8 @@ gloria-tzif = { path = "../gloria-tzif" }
 # The trait of the clock of the engine: the replay of a saved page gives the engine a clock that does not use the system.
 gloria-js = { path = "../gloria-js" }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+# The tables of a WOFF 1 font file have the compression of zlib (`woff.rs`). The PNG decoder of `gloria` uses this crate too.
+zune-inflate = { version = "0.2", default-features = false, features = ["std", "zlib"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
 
 [features]

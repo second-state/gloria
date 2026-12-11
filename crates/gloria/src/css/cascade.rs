@@ -169,6 +169,8 @@ pub(crate) struct RuleSet {
     has_pseudo: [bool; Pseudo::COUNT],
     /// The `@keyframes` rules whose media queries match. The last rule with a name wins.
     keyframes: HashMap<String, Rc<Keyframes>>,
+    /// The `@font-face` rules whose media queries match, in the order of the sheets.
+    pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
     sheets: Vec<(Origin, Rc<Stylesheet>)>,
     device: Device,
     /// What the selectors read, for `invalidate`.
@@ -207,6 +209,7 @@ impl RuleSet {
             part_rules: Vec::new(),
             has_pseudo: [false; Pseudo::COUNT],
             keyframes: HashMap::new(),
+            font_faces: Vec::new(),
             sheets: sheets.to_vec(),
             device,
             features: Features::default(),
@@ -254,6 +257,7 @@ impl RuleSet {
                     set.keyframes.insert(k.name.clone(), k.clone());
                 }
             }
+            set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
         }
         set
     }

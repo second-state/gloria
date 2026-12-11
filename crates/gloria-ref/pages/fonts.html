@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Web fonts</title>
+<style>
+  /* "Gloria Blocks" is a font of this repository: `A` is a block, and `B` is the lower half of a block. */
+  @font-face { font-family: "Blocks"; src: url(blocks.woff2) format("woff2"), url(blocks.ttf) format("truetype"); }
+  @font-face { font-family: "Packed Blocks"; src: local("No Such Font"), url(blocks.woff) format("woff"); font-display: swap; }
+  @font-face { font-family: "Missing"; src: url(blocks.woff2) format("woff2"), url(no-such-font.ttf); }
+  @font-face { font-family: "Only B"; src: url(blocks.ttf); unicode-range: U+42; }
+  /* No text uses this family: the page does not ask for the file. */
+  @font-face { font-family: "Not Used"; src: url(not-used.ttf); }
+  body { margin: 16px; font: 16px/1.5 sans-serif; color: #222; background: #fff; }
+  p { margin: 0 0 4px; }
+  .sample { display: inline-block; font-size: 40px; line-height: 48px; }
+  #ttf { font-family: "Blocks", sans-serif; color: #c0392b; line-height: 40px; }
+  #woff { font-family: "Packed Blocks", sans-serif; color: #1f5fbf; }
+  #range { font-family: "Only B", sans-serif; color: #c0392b; }
+  #failed { font-family: "Missing", sans-serif; }
+</style>
+</head>
+<body>
+<p>A TrueType file:</p>
+<div><span class="sample" id="ttf">AAAA</span></div>
+<p>A WOFF file:</p>
+<div><span class="sample" id="woff">ABAB</span></div>
+<p>A rule with a range that has only the letter B:</p>
+<div><span class="sample" id="range">AB</span></div>
+<p>A font that does not load:</p>
+<div><span class="sample" id="failed">AB</span></div>
+</body>
+</html>

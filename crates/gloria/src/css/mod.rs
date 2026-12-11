@@ -5,6 +5,7 @@
 
 pub mod cascade;
 pub mod counter;
+pub mod font_face;
 pub mod grid;
 pub(crate) mod invalidate;
 pub mod properties;

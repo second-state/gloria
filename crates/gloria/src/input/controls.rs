@@ -466,7 +466,7 @@ impl Page {
                     (false, true) => Color { r: 0, g: 0, b: 0, a: 0xff },
                     (false, false) => Color { r: 0x9a, g: 0x9a, b: 0x9a, a: 0xff },
                 };
-                let width = self.c.hosts.text.measure(layout.font, layout.size, label);
+                let width = self.c.hosts.text.as_mut().measure(layout.font, layout.size, label);
                 out.push(DisplayItem::Text {
                     origin: Point::new(inner.x + POPUP_PAD - 1.0, y + (layout.row - layout.ascent - layout.descent) / 2.0 + layout.ascent),
                     text: label.clone(),

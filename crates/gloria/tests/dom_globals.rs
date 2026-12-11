@@ -90,6 +90,8 @@ const VALUES: &str = "
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
 /// `element.animate` and the others here have no partial object in their place.
+/// `document.fonts` and `FontFace` are here: the page loads the fonts of `@font-face` rules, but a script
+/// cannot add a font or wait for one. A library that tests for `document.fonts` then uses its own way.
 const ABSENT: &str = "
     Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel
     ReadableStream WritableStream CompressionStream
