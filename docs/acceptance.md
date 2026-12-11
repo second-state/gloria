@@ -1,7 +1,7 @@
 # Acceptance run with real web pages
 
-2026-12-11, on the tree after commit 6cf17d0 of `main` (CSS grid, incremental style, frames of the same origin,
-the old encodings). All numbers come from `scripts/acceptance.py run` (the file `results.tsv` of the run). They
+2026-12-11, on the tree after commit a9351c0 of `main` with the corrections of layout defects (the list is at
+the end of this document). All numbers come from `scripts/acceptance.py run` (the file `results.tsv` of the run). They
 are not estimates.
 
 ## Method
@@ -60,14 +60,17 @@ demo), 7 Chinese pages, and 8 international pages.
 
 | Class | Pages |
 |---|---|
-| correct | 10 |
-| usable with defects | 23 |
-| broken | 7 |
+| correct | 11 |
+| usable with defects | 24 |
+| broken | 5 |
 | crash | 0 |
 
 No load ended with a panic. No load ran longer than the hard limit. One load reached the limit of 60 seconds
 (`ustc-login` at 480: the page asks again and again for a file that needs POST).
 13 pages have one or more script errors that no code handled.
+
+The run before this one had 10 correct pages, 23 usable pages with defects, and 7 broken pages. `bbc-news` and
+`openwisp-demo-login` were broken, and `baidu-home` was usable with defects.
 
 The first report had 14 correct pages. The number is smaller now for two reasons that are not faults of the new
 code: the box of a picture that failed now shows a symbol and the `alt` text, so an SVG logo that is not decoded
@@ -78,46 +81,46 @@ load event on the machine of the run.
 
 | Page | Kind | URL | Class | Script errors | Load ms | First script error |
 |---|---|---|---|---|---|---|
-| baidu-login | login-cn | https://passport.baidu.com/v2/?login | usable with defects | 0 / 0 | 1065 / 1004 |  |
-| weibo-login | login-cn | https://passport.weibo.com/sso/signin | usable with defects | 0 / 0 | 90 / 120 |  |
-| zhihu-login | login-cn | https://www.zhihu.com/signin | usable with defects | 4 / 4 | 1512 / 1545 | Uncaught (in promise) Error: 没有获取到 'idInfo.clientId' |
-| bilibili-login | login-cn | https://passport.bilibili.com/login | usable with defects | 2 / 2 | 951 / 936 | Uncaught (in promise) TypeError: The request failed: https://api.bi... |
-| douban-login | login-cn | https://accounts.douban.com/passport/login | broken | 0 / 0 | 62 / 63 |  |
-| gitee-login | login-cn | https://gitee.com/login | usable with defects | 0 / 0 | 548 / 561 |  |
-| csdn-login | login-cn | https://passport.csdn.net/login | usable with defects | 1 / 1 | 535 / 545 | Uncaught ReferenceError: _ref1 is not defined |
-| mail163-login | login-cn | https://mail.163.com/ | usable with defects | 0 / 0 | 2163 / 2186 |  |
-| qqmail-login | login-cn | https://mail.qq.com/ | broken | 0 / 0 | 135 / 139 |  |
-| v2ex-login | login-cn | https://www.v2ex.com/signin | usable with defects | 0 / 0 | 861 / 871 |  |
-| oschina-login | login-cn | https://www.oschina.net/home/login | usable with defects | 2 / 2 | 239 / 246 | Uncaught (in promise) TypeError: The request failed: The CORS check... |
-| tsinghua-login | login-cn | https://id.tsinghua.edu.cn/ | correct | 0 / 0 | 239 / 275 |  |
-| ustc-login | login-cn | https://passport.ustc.edu.cn/login | broken (time limit at 480) | 0 / 0 | 27 / 33 |  |
-| jd-login | login-cn | https://passport.jd.com/new/login.aspx | usable with defects | 3 / 3 | 1418 / 1420 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
-| cnblogs-login | login-cn | https://account.cnblogs.com/signin | usable with defects | 0 / 0 | 952 / 862 |  |
-| github-login | login-intl | https://github.com/login | correct | 1 / 1 | 481 / 462 | Uncaught TypeError: Cannot read properties of undefined (reading 'c... |
-| wikipedia-login | login-intl | https://en.wikipedia.org/w/index.php?title=Special:UserLogin | usable with defects | 0 / 0 | 670 / 406 |  |
-| hn-login | login-intl | https://news.ycombinator.com/login | correct | 0 / 0 | 137 / 147 |  |
-| pypi-login | login-intl | https://pypi.org/account/login/ | usable with defects | 2 / 2 | 321 / 332 | Uncaught (in promise) Error: No ad placements found. |
-| lobsters-login | login-intl | https://lobste.rs/login | correct | 0 / 0 | 347 / 375 |  |
-| sourcehut-login | login-intl | https://meta.sr.ht/login | correct | 0 / 0 | 194 / 178 |  |
-| discourse-login | login-intl | https://meta.discourse.org/login | broken | 1 / 1 | 1327 / 1066 | Uncaught TypeError: undefined is not a function |
-| osm-login | login-intl | https://www.openstreetmap.org/login | usable with defects | 2 / 2 | 340 / 670 | Uncaught ReferenceError: Worker is not defined |
-| bugzilla-login | login-intl | https://bugzilla.mozilla.org/login | usable with defects | 0 / 0 | 197 / 202 |  |
-| openwisp-demo-login | portal | https://demo.openwisp.io/admin/login/ | broken | 0 / 0 | 394 / 419 |  |
-| baidu-home | page-cn | https://www.baidu.com/ | usable with defects | 0 / 0 | 78 / 63 |  |
-| douban-top250 | page-cn | https://movie.douban.com/top250 | usable with defects | 0 / 0 | 967 / 683 |  |
-| bilibili-home | page-cn | https://www.bilibili.com/ | broken | 2 / 2 | 44 / 47 | Uncaught (in promise) TypeError: Cannot read properties of null (re... |
-| ruanyifeng-blog | page-cn | https://www.ruanyifeng.com/blog/ | correct | 0 / 0 | 331 / 421 |  |
-| sina-news | page-cn | https://news.sina.com.cn/ | usable with defects | 7 / 7 | 3921 / 3843 | Uncaught Error: TypeError: undefined is not a function |
-| people-news | page-cn | http://www.people.com.cn/ | correct | 0 / 0 | 846 / 843 |  |
-| zh-wikipedia-article | page-cn | https://zh.wikipedia.org/wiki/%E7%BD%91%E9%A1%B5%E6%B5%8F%E8%A7%88%E5%99%A8 | usable with defects | 0 / 0 | 3659 / 4195 |  |
-| hn | page-intl | https://news.ycombinator.com/ | usable with defects | 0 / 0 | 351 / 346 |  |
-| wikipedia-article | page-intl | https://en.wikipedia.org/wiki/Web_browser | usable with defects | 0 / 0 | 948 / 1056 |  |
-| mdn-article | page-intl | https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input | usable with defects | 2 / 2 | 2338 / 2165 | Uncaught TypeError: undefined is not a function |
-| rust-book | page-intl | https://doc.rust-lang.org/book/ch01-00-getting-started.html | correct | 0 / 0 | 300 / 342 |  |
-| rust-blog | page-intl | https://blog.rust-lang.org/ | correct | 0 / 0 | 183 / 179 |  |
-| bbc-news | page-intl | https://www.bbc.com/news | broken | 2 / 2 | 2989 / 3017 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
-| danluu-blog | page-intl | https://danluu.com/ | correct | 0 / 0 | 79 / 90 |  |
-| python-docs | page-intl | https://docs.python.org/3/tutorial/introduction.html | usable with defects | 0 / 0 | 245 / 331 |  |
+| baidu-login | login-cn | https://passport.baidu.com/v2/?login | usable with defects | 0 / 0 | 882 / 827 |  |
+| weibo-login | login-cn | https://passport.weibo.com/sso/signin | usable with defects | 0 / 0 | 67 / 63 |  |
+| zhihu-login | login-cn | https://www.zhihu.com/signin | usable with defects | 4 / 4 | 1555 / 1536 | Uncaught (in promise) Error: 没有获取到 'idInfo.clientId' |
+| bilibili-login | login-cn | https://passport.bilibili.com/login | usable with defects | 2 / 2 | 936 / 1257 | Uncaught (in promise) TypeError: The request failed: https://api.bi... |
+| douban-login | login-cn | https://accounts.douban.com/passport/login | broken | 0 / 0 | 235 / 244 |  |
+| gitee-login | login-cn | https://gitee.com/login | usable with defects | 0 / 0 | 984 / 872 |  |
+| csdn-login | login-cn | https://passport.csdn.net/login | usable with defects | 1 / 1 | 548 / 1088 | Uncaught ReferenceError: _ref1 is not defined |
+| mail163-login | login-cn | https://mail.163.com/ | usable with defects | 0 / 0 | 2864 / 2146 |  |
+| qqmail-login | login-cn | https://mail.qq.com/ | broken | 0 / 0 | 112 / 115 |  |
+| v2ex-login | login-cn | https://www.v2ex.com/signin | usable with defects | 0 / 0 | 663 / 856 |  |
+| oschina-login | login-cn | https://www.oschina.net/home/login | usable with defects | 2 / 2 | 679 / 336 | Uncaught (in promise) TypeError: The request failed: The CORS check... |
+| tsinghua-login | login-cn | https://id.tsinghua.edu.cn/ | correct | 0 / 0 | 205 / 229 |  |
+| ustc-login | login-cn | https://passport.ustc.edu.cn/login | broken (time limit at 480) | 0 / 0 | 51 / 63 |  |
+| jd-login | login-cn | https://passport.jd.com/new/login.aspx | usable with defects | 3 / 3 | 1179 / 1158 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
+| cnblogs-login | login-cn | https://account.cnblogs.com/signin | usable with defects | 0 / 0 | 646 / 624 |  |
+| github-login | login-intl | https://github.com/login | correct | 1 / 1 | 383 / 368 | Uncaught TypeError: Cannot read properties of undefined (reading 'c... |
+| wikipedia-login | login-intl | https://en.wikipedia.org/w/index.php?title=Special:UserLogin | usable with defects | 0 / 0 | 202 / 193 |  |
+| hn-login | login-intl | https://news.ycombinator.com/login | correct | 0 / 0 | 46 / 44 |  |
+| pypi-login | login-intl | https://pypi.org/account/login/ | usable with defects | 2 / 2 | 141 / 128 | Uncaught (in promise) Error: No ad placements found. |
+| lobsters-login | login-intl | https://lobste.rs/login | correct | 0 / 0 | 81 / 84 |  |
+| sourcehut-login | login-intl | https://meta.sr.ht/login | correct | 0 / 0 | 55 / 55 |  |
+| discourse-login | login-intl | https://meta.discourse.org/login | broken | 1 / 1 | 928 / 884 | Uncaught TypeError: undefined is not a function |
+| osm-login | login-intl | https://www.openstreetmap.org/login | usable with defects | 2 / 2 | 214 / 216 | Uncaught ReferenceError: Worker is not defined |
+| bugzilla-login | login-intl | https://bugzilla.mozilla.org/login | usable with defects | 0 / 0 | 103 / 96 |  |
+| openwisp-demo-login | portal | https://demo.openwisp.io/admin/login/ | usable with defects | 0 / 0 | 172 / 166 |  |
+| baidu-home | page-cn | https://www.baidu.com/ | correct | 0 / 0 | 33 / 30 |  |
+| douban-top250 | page-cn | https://movie.douban.com/top250 | usable with defects | 0 / 0 | 515 / 497 |  |
+| bilibili-home | page-cn | https://www.bilibili.com/ | broken | 2 / 2 | 47 / 48 | Uncaught (in promise) TypeError: Cannot read properties of null (re... |
+| ruanyifeng-blog | page-cn | https://www.ruanyifeng.com/blog/ | correct | 0 / 0 | 158 / 161 |  |
+| sina-news | page-cn | https://news.sina.com.cn/ | usable with defects | 7 / 7 | 3900 / 3708 | Uncaught Error: TypeError: undefined is not a function |
+| people-news | page-cn | http://www.people.com.cn/ | correct | 0 / 0 | 597 / 577 |  |
+| zh-wikipedia-article | page-cn | https://zh.wikipedia.org/wiki/%E7%BD%91%E9%A1%B5%E6%B5%8F%E8%A7%88%E5%99%A8 | usable with defects | 0 / 0 | 3607 / 3983 |  |
+| hn | page-intl | https://news.ycombinator.com/ | usable with defects | 0 / 0 | 118 / 112 |  |
+| wikipedia-article | page-intl | https://en.wikipedia.org/wiki/Web_browser | usable with defects | 0 / 0 | 614 / 751 |  |
+| mdn-article | page-intl | https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input | usable with defects | 2 / 2 | 1737 / 1925 | Uncaught TypeError: undefined is not a function |
+| rust-book | page-intl | https://doc.rust-lang.org/book/ch01-00-getting-started.html | correct | 0 / 0 | 110 / 114 |  |
+| rust-blog | page-intl | https://blog.rust-lang.org/ | correct | 0 / 0 | 86 / 77 |  |
+| bbc-news | page-intl | https://www.bbc.com/news | usable with defects | 2 / 2 | 2887 / 2977 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
+| danluu-blog | page-intl | https://danluu.com/ | correct | 0 / 0 | 51 / 48 |  |
+| python-docs | page-intl | https://docs.python.org/3/tutorial/introduction.html | usable with defects | 0 / 0 | 136 / 193 |  |
 
 ### The pages whose class comes from the replay, not from the engine
 
@@ -136,35 +139,25 @@ manifest" changed no class in this run, because the manifest has no URL of a POS
 
 ### What the PNG files show for the other pages that are not correct
 
-- `bbc-news` (broken): the text of the first articles is on one line and goes out of the page. The pictures are
-  WebP (140 files), which the engine does not decode. The box of a picture that failed has its `alt` text, and
-  the layout dump shows that this box is 1603 px wide in a column of 932 px: the text does not wrap, and the
-  grid track gets its width. In the run before the rebase, a failed picture had no text, and the page was
-  "usable with defects".
+- `bbc-news`: the pictures are WebP (140 files), which the engine does not decode. The box of a picture that
+  failed has its `alt` text. The lines of that text are on top of each other where the page sets
+  `line-height: 0` on the parent of the picture.
 - `discourse-login` (broken): the page shows its text for a browser that it does not support.
   `import.meta.resolve` is not implemented.
 - `qqmail-login` (broken), `mail163-login`: the login form is in a frame of another origin, which stays empty.
-- `openwisp-demo-login` (broken): the dark layer of a consent dialog (the cookieconsent library) covers the page,
-  and the dialog is not there. Checked: the layout dump has the layer `#cc--main` with the size of the viewport,
-  and its child `#cc_div` has no box inside; the rules that show the dialog are `visibility: visible !important`
-  on an element in a `position: fixed` parent with `visibility: hidden` and a transition of `visibility`.
-  The cause is not known. The logo is an SVG picture.
+- `openwisp-demo-login`: the consent dialog is on top of the form, as the page asks. The logo is an SVG picture.
 - The three Wikipedia pages, `mdn-article`: black squares are in the place of the icons. The icons are a
   `background-color` with `mask-image` (365 and 56 uses in the sheets), and `mask-image` is not implemented.
-  The logo is an SVG picture. `mdn-article` at 480: a grid column has the width of one letter, so the title is
-  one letter for each line; the cause is not known (checked: only the PNG).
+  The logo is an SVG picture. `mdn-article` at 480 has a horizontal scroll bar; the cause is not known.
 - `hn`, `python-docs`, `oschina-login`, `osm-login`, `pypi-login`, `v2ex-login`: a logo or an icon is an SVG
   picture, which the engine does not decode. The page shows the box of a failed picture.
 - `bugzilla-login`, `gitee-login`, `pypi-login`: the icons are letters of a font of the page (`@font-face`), which
   the engine does not load. `bugzilla-login` shows the names of the icons (`menu`, `search`) on top of the header.
-- `weibo-login`: each tab of the form has the width of one character, so its text is vertical. Checked: the
-  layout dump (the tab is a flex item of 16 px in a flex container of 352 px), and the sheet has no `writing-mode`.
-  The cause is not known.
-- `baidu-home` at 480: the logo is not there, and the search field starts in the middle. At 1280 the page is
-  correct. The cause is not known (checked: only the PNG).
-- `jd-login` at 1280: the names of the other login methods are vertical below the form. The cause is not known
-  (checked: only the PNG).
-- `bilibili-login`: the QR code is on top of the text next to it. The cause is not known (checked: only the PNG).
+- `weibo-login`: the QR code is not there, because it needs a POST request.
+- `jd-login` at 1280: the page has a horizontal scroll bar. The cause is not known (checked: only the PNG).
+- `bilibili-login`: the QR code is on top of the text next to it. The script draws the code on a `canvas`
+  element. `getContext('2d')` gives no context, so the script makes a table, and it gives the table a margin
+  that it calculates from a width of zero.
 - `sina-news`: some blocks of the page are empty. The page has 7 script errors. Some are errors of the page that
   other browsers have too, and some come from the scripts of advertisers that did not load.
 
@@ -176,13 +169,14 @@ In the order of the number of pages. A page can be in more than one line.
 |---|---|---|---|
 | 1 | SVG pictures are not decoded (`img` and `background-image`) | 11 | the three Wikipedia pages, hn, python-docs, oschina-login, osm-login, pypi-login, v2ex-login, discourse-login, openwisp-demo-login |
 | 2 | A frame of another origin stays empty (`PageEvent::FrameBlocked`) | 9 | qqmail-login and mail163-login (the login form); bilibili-home; bbc-news, bilibili-login, douban-top250, gitee-login, sina-news, v2ex-login (frames of advertisers and of other services) |
-| 3 | Layout faults without a known cause | 6 | weibo-login, baidu-home, jd-login, bilibili-login, mdn-article (480), openwisp-demo-login |
+| 3 | A horizontal scroll bar without a known cause | 2 | jd-login (1280), mdn-article (480) |
 | 4 | `mask-image` is not implemented | 4 | the three Wikipedia pages, mdn-article |
 | 5 | Shadow DOM is not implemented (`attachShadow`, `ShadowRoot`) | 4 | github-login, pypi-login, mdn-article, oschina-login |
 | 6 | The fonts of a page are not loaded (`@font-face`) | 3 | bugzilla-login, gitee-login, pypi-login |
 | 7 | `Worker` is not defined | 2 | zhihu-login, osm-login |
-| 8 | WebP pictures are not decoded; the `alt` text of a failed picture makes a grid track too wide | 1 | bbc-news |
+| 8 | WebP pictures are not decoded | 1 | bbc-news |
 | 9 | `import.meta.resolve` is not implemented | 1 | discourse-login |
+| 10 | The 2D context of `canvas` is not implemented | 1 | bilibili-login |
 
 The pages of line 1 come from the PNG files and from the content types in the manifests. The pages of line 2
 come from the console lines of the run. Line 5: three pages come from the source text at the position of the
@@ -240,3 +234,18 @@ cargo build --release -p gloria-ref
 scripts/acceptance.py save      # downloads the pages that the store does not have
 scripts/acceptance.py run       # writes acceptance-pages/_results/
 ```
+
+## The layout defects that this run no longer has
+
+Each line has a small page in `crates/gloria/tests/pages/` or a test.
+
+| Page | Cause | Test |
+|---|---|---|
+| bbc-news | `min-width: fit-content` was the max-content width | `fit-content-limits` |
+| bbc-news (480) | a child of `display: contents` in a grid was not a grid item | `contents-items` |
+| weibo-login, jd-login | an inline block had its min-content width in the max-content width of its line | `inline-block-intrinsic` |
+| mdn-article (480) | a media query with `calc()` did not parse | `tests/style.rs` |
+| openwisp-demo-login | `clear` on `br`; a fixed box in a fixed box; floats in the measure pass of a flex item | `br-clear`, `fixed-in-fixed` |
+| the Wikipedia pages | a picture with `max-width: 100%` made the table around it as narrow as one letter | `image-max-width-percent` |
+
+`baidu-home` at 480 was not a defect: the page has a width of 1250 px, and the viewport shows its left part.
