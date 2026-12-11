@@ -48,6 +48,8 @@ pub(crate) fn record(
     attr: Option<&str>,
     old: Option<&str>,
 ) -> JsResult<()> {
+    // A change of the tree can change the nodes of a slot.
+    super::shadow::slot_signals(vm)?;
     let (observing, custom) = (js(vm).observing, js(vm).custom);
     if !observing && !custom {
         return Ok(());
@@ -115,8 +117,13 @@ pub(crate) fn remove_node(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     vm.remove(node);
     // A removed element cannot keep the focus.
     if let Some(f) = vm.document_data().focus {
-        if vm.contains(node, f) {
-            vm.set_state(f, dom::ElementState::FOCUS, false);
+        if vm.composed_contains(node, f) {
+            // The hosts of the shadow trees around the element have the state too.
+            let mut cur = Some(f);
+            while let Some(n) = cur {
+                vm.set_state(n, dom::ElementState::FOCUS, false);
+                cur = vm.containing_shadow_root(n).and_then(|r| vm.shadow_host(r));
+            }
             vm.document_data_mut().focus = None;
         }
     }
@@ -159,7 +166,9 @@ fn connected(vm: &mut Vm, root: NodeId) -> JsResult<()> {
     if vm.is_html(root, "script") {
         scripts.push(root);
     }
-    scripts.extend(vm.descendants(root).into_iter().filter(|n| vm.is_html(*n, "script")));
+    // The scripts of a shadow tree run too.
+    let all = if vm.has_shadow_trees() { vm.composed_descendants(root) } else { vm.descendants(root) };
+    scripts.extend(all.iter().copied().filter(|n| vm.is_html(*n, "script")));
     for s in scripts {
         super::window::prepare_script(vm, s)?;
     }
@@ -168,6 +177,7 @@ fn connected(vm: &mut Vm, root: NodeId) -> JsResult<()> {
         metas.push(root);
     }
     metas.extend(vm.descendants(root).into_iter().filter(|n| vm.is_html(*n, "meta")));
+    drop(all);
     for m in metas {
         meta_refresh(vm, m);
     }
@@ -525,9 +535,18 @@ fn is_same_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::bool(vm.strict_equals(this, arg(args, 0))))
 }
 
-fn get_root_node(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+fn get_root_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_node(vm, this)?;
-    Ok(vm.root_of(n).value())
+    // `{ composed: true }`: the root of the tree that has each shadow tree below its host.
+    let composed = match arg(args, 0).as_obj() {
+        Some(o) => {
+            let key = vm.key("composed");
+            let v = vm.get(o, key, arg(args, 0))?;
+            vm.to_boolean(v)
+        }
+        None => false,
+    };
+    Ok(if composed { vm.composed_root(n) } else { vm.root_of(n) }.value())
 }
 
 /// `new Text(data)`, `new Comment(data)`, `new DocumentFragment()`.
@@ -780,7 +799,9 @@ fn inner_html(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 fn set_inner_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_node(vm, this)?;
     let text = string_or_empty(vm, arg(args, 0))?;
-    let fragment = crate::html::parse_fragment(vm, n, &text, true);
+    // The context of the parser for a shadow root is its host.
+    let context = vm.shadow_host(n).unwrap_or(n);
+    let fragment = crate::html::parse_fragment(vm, context, &text, true);
     // The scripts of `innerHTML` do not run.
     for s in vm.descendants(fragment) {
         if vm.is_html(s, "script") {
@@ -1014,7 +1035,8 @@ fn set_title(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 
 fn active_element(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let doc = this_doc(vm, this)?;
-    let focus = vm.doc_data(doc).focus.filter(|f| vm.root_of(*f) == doc);
+    // For an element in a shadow tree, the document shows the host.
+    let focus = vm.doc_data(doc).focus.filter(|f| vm.composed_root(*f) == doc).map(|f| super::events::retarget(vm, f, doc));
     Ok(nv(focus.or_else(|| child_of_root(vm, doc, &["body"]))))
 }
 
@@ -1362,6 +1384,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
     define(vm, protos["SVGElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style))]);
     define(vm, protos["CharacterData"], &[], &[("data", data, Some(set_data_native))]);
     define(vm, protos["DocumentFragment"], &[("getElementById", 1, get_element_by_id)], &[]);
+    define(vm, protos["ShadowRoot"], &[], &[("innerHTML", inner_html, Some(set_inner_html))]);
     define(
         vm,
         protos["Document"],

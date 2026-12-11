@@ -165,6 +165,15 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
     fn parse_nth_child_of(&self) -> bool {
         true
     }
+    fn parse_host(&self) -> bool {
+        true
+    }
+    fn parse_slotted(&self) -> bool {
+        true
+    }
+    fn parse_part(&self) -> bool {
+        true
+    }
 
     fn parse_non_ts_pseudo_class(
         &self,
@@ -300,10 +309,14 @@ impl<'a> selectors::Element for El<'a> {
         self.dom.parent_element(self.id).map(|n| self.el(n))
     }
     fn parent_node_is_shadow_root(&self) -> bool {
-        false
+        self.dom.parent(self.id).is_some_and(|p| self.dom.shadow_data(p).is_some())
     }
     fn containing_shadow_host(&self) -> Option<Self> {
-        None
+        let root = self.dom.containing_shadow_root(self.id)?;
+        self.dom.shadow_host(root).map(|h| self.el(h))
+    }
+    fn assigned_slot(&self) -> Option<Self> {
+        self.dom.assigned_slot(self.id).map(|s| self.el(s))
     }
     fn is_pseudo_element(&self) -> bool {
         false
@@ -392,7 +405,7 @@ impl<'a> selectors::Element for El<'a> {
                 state.contains(ElementState::FOCUS)
                     || self
                         .dom
-                        .descendants(self.id)
+                        .composed_descendants(self.id)
                         .iter()
                         .any(|n| self.dom.state(*n).contains(ElementState::FOCUS))
             }
@@ -451,7 +464,7 @@ impl<'a> selectors::Element for El<'a> {
         })
     }
     fn is_html_slot_element(&self) -> bool {
-        false
+        self.dom.element(self.id).is_some_and(|e| e.name.ns == html5ever::ns!(html) && e.name.local == html5ever::local_name!("slot"))
     }
     fn has_id(&self, id: &Ident, case_sensitivity: CaseSensitivity) -> bool {
         self.dom
@@ -469,11 +482,19 @@ impl<'a> selectors::Element for El<'a> {
     fn has_custom_state(&self, _name: &Ident) -> bool {
         false
     }
-    fn imported_part(&self, _name: &Ident) -> Option<Ident> {
-        None
+    /// The name in the shadow tree of this host of the part that has the name `name` outside (`exportparts`).
+    fn imported_part(&self, name: &Ident) -> Option<Ident> {
+        let list = self.dom.attr(self.id, "exportparts")?;
+        list.split(',').find_map(|item| {
+            let (inner, outer) = match item.split_once(':') {
+                Some((inner, outer)) => (inner.trim(), outer.trim()),
+                None => (item.trim(), item.trim()),
+            };
+            (outer == &*name.0 && !inner.is_empty()).then(|| Ident::from(inner))
+        })
     }
-    fn is_part(&self, _name: &Ident) -> bool {
-        false
+    fn is_part(&self, name: &Ident) -> bool {
+        self.dom.attr(self.id, "part").is_some_and(|p| p.split_ascii_whitespace().any(|t| t == &*name.0))
     }
     fn is_empty(&self) -> bool {
         !self.dom.children(self.id).any(|c| match self.dom.kind(c) {
@@ -562,10 +583,11 @@ impl Matcher {
             self.ancestors.clear();
             self.depth = 0;
         }
-        let mut cur = dom.parent_element(node);
+        // The ancestors in the flat tree: they include the ancestors that a selector of each tree can ask for.
+        let mut cur = dom.flat_parent_element(node);
         while let Some(n) = cur {
             self.enter(dom, n);
-            cur = dom.parent_element(n);
+            cur = dom.flat_parent_element(n);
         }
     }
 
@@ -581,11 +603,25 @@ impl Matcher {
         pseudo: Option<Pseudo>,
     ) -> bool {
         let hashes = (dom.quirks_mode() != QuirksMode::Quirks).then_some(hashes);
-        self.matches_with(selector, hashes, dom, node, pseudo)
+        self.matches_with(selector, hashes, dom, node, pseudo, None)
+    }
+
+    /// The same as `matches`, for a selector of a style sheet of a shadow tree. `host` is the host of that
+    /// shadow tree: `:host` matches it, and `::slotted()` matches the nodes in the slots of the tree.
+    /// For a selector of the document, `host` is `None`.
+    pub(crate) fn matches_scoped(
+        &mut self,
+        selector: &selectors::parser::Selector<Impl>,
+        dom: &Dom,
+        node: NodeId,
+        pseudo: Option<Pseudo>,
+        host: Option<NodeId>,
+    ) -> bool {
+        self.matches_with(selector, None, dom, node, pseudo, host)
     }
 
     /// True if the selector matches the element. A selector with a pseudo-element matches only when `pseudo`
-    /// is that pseudo-element.
+    /// is that pseudo-element. For an element in a shadow tree, `:host` matches the host of that tree.
     pub fn matches(
         &mut self,
         selector: &selectors::parser::Selector<Impl>,
@@ -593,7 +629,8 @@ impl Matcher {
         node: NodeId,
         pseudo: Option<Pseudo>,
     ) -> bool {
-        self.matches_with(selector, None, dom, node, pseudo)
+        let host = dom.containing_shadow_root(node).and_then(|r| dom.shadow_host(r));
+        self.matches_with(selector, None, dom, node, pseudo, host)
     }
 
     fn matches_with(
@@ -603,6 +640,7 @@ impl Matcher {
         dom: &Dom,
         node: NodeId,
         pseudo: Option<Pseudo>,
+        host: Option<NodeId>,
     ) -> bool {
         let wanted = match selector.pseudo_element() {
             None => None,
@@ -632,12 +670,12 @@ impl Matcher {
             NeedsSelectorFlags::No,
             MatchingForInvalidation::No,
         );
-        selectors::matching::matches_selector(
-            selector,
-            0,
-            hashes,
-            &El { dom, id: node },
-            &mut context,
-        )
+        let element = El { dom, id: node };
+        match host {
+            None => selectors::matching::matches_selector(selector, 0, hashes, &element, &mut context),
+            Some(h) => context.with_shadow_host(Some(El { dom, id: h }), |context| {
+                selectors::matching::matches_selector(selector, 0, hashes, &element, context)
+            }),
+        }
     }
 }

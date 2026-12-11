@@ -44,7 +44,7 @@ pub enum NodeKind {
     Element,
     Text,
     Comment,
-    /// A `DocumentFragment`, or the content of a `<template>` element.
+    /// A `DocumentFragment`, the content of a `<template>` element, or a shadow root.
     Fragment,
     /// A processing instruction of an XML document.
     ProcessingInstruction,
@@ -112,6 +112,12 @@ pub struct ElementData {
     classes: Vec<String>,
     state: ElementState,
     template_contents: Option<NodeId>,
+    /// The shadow root of a shadow host.
+    shadow_root: Option<NodeId>,
+    /// For a `slot` element in a shadow tree: the nodes that are assigned to it, in the order of the flat tree.
+    assigned: Vec<NodeId>,
+    /// For a `slot` element: the nodes of `slot.assign()`. A shadow root with manual slot assignment reads them.
+    manual: Vec<NodeId>,
     /// The value of a text control after a change by the user or by a script. `None` means: the default value.
     value: Option<String>,
     /// The checkedness changed after the element was made. Then the `checked` attribute does not set it.
@@ -191,6 +197,42 @@ pub struct DocumentData {
     /// The changes since the last `take_changes`. `None` means: all of the document can be different.
     /// The nodes of the changes are roots.
     changes: Option<Vec<Change>>,
+    /// The `slot` elements whose assigned nodes changed and that did not get their `slotchange` event. They are roots.
+    slot_signals: Vec<NodeId>,
+}
+
+/// The data of a shadow root.
+#[derive(Clone, Debug)]
+pub struct ShadowData {
+    pub host: NodeId,
+    /// The mode: `open` (true) or `closed`.
+    pub open: bool,
+    pub delegates_focus: bool,
+    /// The slot assignment is manual (`slot.assign()`), not by the name of the slot.
+    pub manual: bool,
+    pub clonable: bool,
+    pub serializable: bool,
+    /// The parser made the shadow root from a `template` element, and no script attached it again.
+    pub declarative: bool,
+    /// The `slot` elements of the shadow tree, in tree order.
+    slots: Vec<NodeId>,
+}
+
+impl ShadowData {
+    pub fn new(host: NodeId, open: bool) -> ShadowData {
+        ShadowData { host, open, delegates_focus: false, manual: false, clonable: false, serializable: false, declarative: false, slots: Vec::new() }
+    }
+}
+
+/// The names of the HTML elements that can be a shadow host. An element with a custom element name can be one too.
+const SHADOW_HOSTS: [&str; 18] =
+    ["article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"];
+
+/// True if the name is a possible name of a custom element. The check of `customElements.define` is stricter.
+pub(crate) fn is_custom_name(name: &str) -> bool {
+    const RESERVED: [&str; 8] =
+        ["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"];
+    name.starts_with(|c: char| c.is_ascii_lowercase()) && name.contains('-') && !name.contains(|c: char| c.is_ascii_uppercase()) && !RESERVED.contains(&name)
 }
 
 /// One change of the document. The page reads the changes to find the elements that need new styles
@@ -212,12 +254,17 @@ pub(crate) enum Change {
     /// The descendants of an element need new styles: its effects changed a property that they inherit
     /// (`request_restyle`).
     Restyle(NodeId),
+    /// The flat tree below an element changed: the element got a shadow root, or the assigned nodes of the slots
+    /// of its shadow tree changed. The element is the shadow host.
+    Flat(NodeId),
 }
 
 impl Change {
     pub(crate) fn nodes(&self) -> [Option<NodeId>; 2] {
         match *self {
-            Change::Attr { node, .. } | Change::State { node, .. } | Change::Text(node) | Change::Value(node) | Change::Restyle(node) => [Some(node), None],
+            Change::Attr { node, .. } | Change::State { node, .. } | Change::Text(node) | Change::Value(node) | Change::Restyle(node) | Change::Flat(node) => {
+                [Some(node), None]
+            }
             Change::Insert { parent, child } => [Some(parent), Some(child)],
             Change::Remove { parent, .. } => [Some(parent), None],
         }
@@ -233,7 +280,8 @@ enum NodeData {
     Element(Box<ElementData>),
     Text(String),
     Comment(String),
-    Fragment,
+    /// A fragment. A shadow root has its data.
+    Fragment(Option<Box<ShadowData>>),
     Pi { target: String, data: String },
 }
 
@@ -286,17 +334,31 @@ pub struct Node {
     style: Option<Rc<ComputedStyle>>,
     pseudo_styles: [Option<Rc<ComputedStyle>>; Pseudo::COUNT],
     layout_rect: Option<Rect>,
+    /// The `slot` element that the node is assigned to. Only a child of a shadow host has one.
+    slot: Option<NodeId>,
     js: Option<Box<JsData>>,
     live: Rc<Cell<usize>>,
 }
 
 impl HostObject for Node {
     fn trace(&self, tracer: &mut Tracer) {
-        for link in [self.parent, self.first_child, self.last_child, self.prev, self.next, self.document].into_iter().flatten() {
+        for link in [self.parent, self.first_child, self.last_child, self.prev, self.next, self.document, self.slot].into_iter().flatten() {
             tracer.mark(link.value());
         }
         match &self.data {
-            NodeData::Element(e) => tracer.mark(opt_value(e.template_contents)),
+            NodeData::Element(e) => {
+                tracer.mark(opt_value(e.template_contents));
+                tracer.mark(opt_value(e.shadow_root));
+                for n in e.assigned.iter().chain(&e.manual) {
+                    tracer.mark(n.value());
+                }
+            }
+            NodeData::Fragment(Some(s)) => {
+                tracer.mark(s.host.value());
+                for n in &s.slots {
+                    tracer.mark(n.value());
+                }
+            }
             NodeData::Document(d) => {
                 for n in [d.hover, d.active, d.focus, d.current_script, d.template_owner].into_iter().flatten() {
                     tracer.mark(n.value());
@@ -305,6 +367,9 @@ impl HostObject for Node {
                     tracer.mark(n.value());
                 }
                 for n in d.changes.iter().flatten().flat_map(Change::nodes).flatten() {
+                    tracer.mark(n.value());
+                }
+                for n in &d.slot_signals {
                     tracer.mark(n.value());
                 }
             }
@@ -365,6 +430,8 @@ pub struct DomState {
     state_changes: u64,
     /// The number of nodes that exist.
     live: Rc<Cell<usize>>,
+    /// True after the first shadow root of the heap. While it is false, no function looks for shadow trees.
+    has_shadow: bool,
     /// The prototype of a node when the VM has no bindings.
     node_proto: ObjId,
     /// The bindings: the prototypes of the interfaces. `None` in a VM that runs no scripts.
@@ -389,6 +456,7 @@ impl DocumentData {
             parser_nodes: Vec::new(),
             pinned: Vec::new(),
             changes: None,
+            slot_signals: Vec::new(),
         }
     }
 }
@@ -400,7 +468,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, live, node_proto, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, live, has_shadow: false, node_proto, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -504,7 +572,8 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
         (Some(js), NodeData::Element(e)) => js.element_proto(&e.name),
         (Some(js), NodeData::Text(_)) => js.proto("Text"),
         (Some(js), NodeData::Comment(_)) => js.proto("Comment"),
-        (Some(js), NodeData::Fragment) => js.proto("DocumentFragment"),
+        (Some(js), NodeData::Fragment(None)) => js.proto("DocumentFragment"),
+        (Some(js), NodeData::Fragment(Some(_))) => js.proto("ShadowRoot"),
         (Some(js), NodeData::Pi { .. }) => js.proto("ProcessingInstruction"),
     };
     let live = s.live.clone();
@@ -520,6 +589,7 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
         style: None,
         pseudo_styles: Default::default(),
         layout_rect: None,
+        slot: None,
         js: None,
         live,
     };
@@ -616,6 +686,163 @@ impl Iterator for Children<'_> {
         let n = self.next?;
         self.next = node(self.dom, n).next;
         Some(n)
+    }
+}
+
+/// The children of a node in the flat tree (`DomTree::flat_children`).
+pub enum FlatChildren<'a> {
+    Tree(Children<'a>),
+    Assigned(std::slice::Iter<'a, NodeId>),
+}
+
+impl Iterator for FlatChildren<'_> {
+    type Item = NodeId;
+    fn next(&mut self) -> Option<NodeId> {
+        match self {
+            FlatChildren::Tree(c) => c.next(),
+            FlatChildren::Assigned(a) => a.next().copied(),
+        }
+    }
+}
+
+// ---- Slot assignment (DOM Standard, "Finding slots and slotables") ----
+
+fn is_slot(vm: &Vm, n: NodeId) -> bool {
+    matches!(&node(vm, n).data, NodeData::Element(e) if e.name.ns == html5ever::ns!(html) && e.name.local == html5ever::local_name!("slot"))
+}
+
+/// The `slot` elements in a subtree, with its root, in tree order.
+fn slots_in(vm: &Vm, n: NodeId) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = if is_slot(vm, n) { vec![n] } else { Vec::new() };
+    out.extend(vm.descendants(n).into_iter().filter(|d| is_slot(vm, *d)));
+    out
+}
+
+/// Records that a slot needs a `slotchange` event.
+fn signal_slot(vm: &mut Vm, slot: NodeId) {
+    let document = state(vm).document;
+    if let NodeData::Document(d) = &mut node_mut(vm, document).data {
+        if !d.slot_signals.contains(&slot) {
+            d.slot_signals.push(slot);
+        }
+    }
+}
+
+/// Finds the `slot` elements of a shadow tree again, after a subtree with a slot came or went.
+fn refresh_slots(vm: &mut Vm, root: NodeId) {
+    let slots: Vec<NodeId> = vm.descendants(root).into_iter().filter(|d| is_slot(vm, *d)).collect();
+    if let NodeData::Fragment(Some(s)) = &mut node_mut(vm, root).data {
+        s.slots = slots;
+    }
+}
+
+/// Assigns the children of the host to the slots of a shadow tree ("assign slottables for a tree"). A slot whose
+/// nodes changed gets a `slotchange` event later, and the host gets `Change::Flat`.
+fn assign_slots(vm: &mut Vm, root: NodeId) {
+    let Some((host, manual, slots)) = vm.shadow_data(root).map(|s| (s.host, s.manual, s.slots.clone())) else { return };
+    let mut new: Vec<Vec<NodeId>> = vec![Vec::new(); slots.len()];
+    if manual {
+        for (i, slot) in slots.iter().enumerate() {
+            new[i] = vm.element(*slot).map(|e| e.manual.iter().copied().filter(|n| node(vm, *n).parent == Some(host)).collect()).unwrap_or_default();
+        }
+    } else if !slots.is_empty() {
+        let names: Vec<&str> = slots.iter().map(|s| vm.attr(*s, "name").unwrap_or("")).collect();
+        for c in vm.children(host) {
+            let name = match &node(vm, c).data {
+                NodeData::Element(e) => e.attr("slot").unwrap_or(""),
+                NodeData::Text(_) => "",
+                _ => continue,
+            };
+            // The first slot with the name gets the node.
+            if let Some(i) = names.iter().position(|n| *n == name) {
+                new[i].push(c);
+            }
+        }
+    }
+    let mut changed = false;
+    for (slot, nodes) in slots.iter().zip(&new) {
+        if vm.assigned_nodes(*slot) != nodes.as_slice() {
+            changed = true;
+            if let NodeData::Element(e) = &mut node_mut(vm, *slot).data {
+                e.assigned = nodes.clone();
+            }
+            signal_slot(vm, *slot);
+        }
+    }
+    let children: Vec<NodeId> = vm.children(host).collect();
+    for c in children {
+        node_mut(vm, c).slot = None;
+    }
+    for (slot, nodes) in slots.iter().zip(new) {
+        for n in nodes {
+            node_mut(vm, n).slot = Some(*slot);
+        }
+    }
+    if changed {
+        note(vm, Change::Flat(host));
+    }
+}
+
+fn slots_after_insert(vm: &mut Vm, parent: NodeId, child: NodeId) {
+    if let Some(root) = vm.shadow_root(parent) {
+        assign_slots(vm, root);
+    }
+    if let Some(root) = vm.containing_shadow_root(parent) {
+        if !slots_in(vm, child).is_empty() {
+            refresh_slots(vm, root);
+            assign_slots(vm, root);
+        }
+        // The fallback content of a slot changed.
+        if is_slot(vm, parent) && vm.assigned_nodes(parent).is_empty() {
+            signal_slot(vm, parent);
+        }
+    }
+}
+
+/// `n` was a child of `parent`.
+fn slots_after_remove(vm: &mut Vm, parent: NodeId, n: NodeId) {
+    node_mut(vm, n).slot = None;
+    if let Some(root) = vm.shadow_root(parent) {
+        assign_slots(vm, root);
+    }
+    // A slot that is not in a shadow tree has no assigned nodes.
+    let gone = slots_in(vm, n);
+    for slot in &gone {
+        let nodes = match &mut node_mut(vm, *slot).data {
+            NodeData::Element(e) => std::mem::take(&mut e.assigned),
+            _ => Vec::new(),
+        };
+        if !nodes.is_empty() {
+            for a in nodes {
+                node_mut(vm, a).slot = None;
+            }
+            signal_slot(vm, *slot);
+        }
+    }
+    if let Some(root) = vm.containing_shadow_root(parent) {
+        if !gone.is_empty() {
+            refresh_slots(vm, root);
+            assign_slots(vm, root);
+            // The nodes of a slot that went can have no slot now: the host needs new styles.
+            let host = vm.shadow_host(root).expect("a shadow root");
+            note(vm, Change::Flat(host));
+        }
+        if is_slot(vm, parent) && vm.assigned_nodes(parent).is_empty() {
+            signal_slot(vm, parent);
+        }
+    }
+}
+
+/// The attribute `slot` of a child of a host changed, or the attribute `name` of a slot.
+fn slots_after_attr(vm: &mut Vm, n: NodeId, name: &str) {
+    if name == "slot" {
+        if let Some(root) = vm.parent(n).and_then(|p| vm.shadow_root(p)) {
+            assign_slots(vm, root);
+        }
+    } else if is_slot(vm, n) {
+        if let Some(root) = vm.containing_shadow_root(n) {
+            assign_slots(vm, root);
+        }
     }
 }
 
@@ -717,7 +944,7 @@ pub trait DomTree {
             NodeData::Element(_) => NodeKind::Element,
             NodeData::Text(_) => NodeKind::Text,
             NodeData::Comment(_) => NodeKind::Comment,
-            NodeData::Fragment => NodeKind::Fragment,
+            NodeData::Fragment(_) => NodeKind::Fragment,
             NodeData::Pi { .. } => NodeKind::ProcessingInstruction,
         }
     }
@@ -763,15 +990,227 @@ pub trait DomTree {
     /// True if the node is in a document that a page shows. The steps of the page for a node that comes into a
     /// document use this function: a script runs, an image loads.
     fn is_connected(&self, n: NodeId) -> bool {
-        match &node(self.vm(), self.root_of(n)).data {
+        match &node(self.vm(), self.composed_root(n)).data {
             NodeData::Document(d) => d.shown,
             _ => false,
         }
     }
 
-    /// True if the root of the node is a document: the `isConnected` of the DOM Standard.
+    /// True if the shadow-including root of the node is a document: the `isConnected` of the DOM Standard.
     fn in_document(&self, n: NodeId) -> bool {
-        self.kind(self.root_of(n)) == NodeKind::Document
+        self.kind(self.composed_root(n)) == NodeKind::Document
+    }
+
+    // Shadow trees and the flat tree (docs/browser-design.md, section 3, "Shadow trees").
+
+    /// True if the heap has a shadow root. While it is false, the tree functions do not look for shadow trees.
+    fn has_shadow_trees(&self) -> bool {
+        state(self.vm()).has_shadow
+    }
+
+    /// The shadow root of a shadow host.
+    fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
+        self.element(host)?.shadow_root
+    }
+
+    /// The data of a shadow root. It is `None` for each other node.
+    fn shadow_data(&self, root: NodeId) -> Option<&ShadowData> {
+        match &node(self.vm(), root).data {
+            NodeData::Fragment(Some(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn shadow_data_mut(&mut self, root: NodeId) -> Option<&mut ShadowData> {
+        match &mut node_mut(self.vm_mut(), root).data {
+            NodeData::Fragment(Some(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// True if the handle refers to a node that is a shadow root. The handle can be the handle of an object that
+    /// is not a node.
+    fn is_shadow_root_node(&self, n: NodeId) -> bool {
+        matches!(self.vm().host_data::<Node>(n.value()), Some(Node { data: NodeData::Fragment(Some(_)), .. }))
+    }
+
+    /// True if `attachShadow` can give a shadow root to the element (DOM Standard, "valid shadow host name").
+    fn can_be_shadow_host(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html) && (SHADOW_HOSTS.contains(&&*e.name.local) || is_custom_name(&e.name.local)))
+    }
+
+    /// The host of a shadow root.
+    fn shadow_host(&self, root: NodeId) -> Option<NodeId> {
+        self.shadow_data(root).map(|s| s.host)
+    }
+
+    /// The shadow root of the shadow tree that contains the node, if the node is in a shadow tree.
+    fn containing_shadow_root(&self, n: NodeId) -> Option<NodeId> {
+        if !self.has_shadow_trees() {
+            return None;
+        }
+        let root = self.root_of(n);
+        self.shadow_data(root).map(|_| root)
+    }
+
+    /// The root of the node in the tree that has each shadow tree below its host (the shadow-including root).
+    fn composed_root(&self, n: NodeId) -> NodeId {
+        let mut root = self.root_of(n);
+        while let Some(host) = self.shadow_host(root) {
+            root = self.root_of(host);
+        }
+        root
+    }
+
+    /// The parent of the node, or the host if the node is a shadow root.
+    fn composed_parent(&self, n: NodeId) -> Option<NodeId> {
+        self.parent(n).or_else(|| self.shadow_host(n))
+    }
+
+    /// True if `other` is `n`, a descendant of `n`, or a node in a shadow tree below `n`.
+    fn composed_contains(&self, n: NodeId, other: NodeId) -> bool {
+        let mut cur = Some(other);
+        while let Some(c) = cur {
+            if c == n {
+                return true;
+            }
+            cur = self.composed_parent(c);
+        }
+        false
+    }
+
+    /// All nodes below `n` in tree order, with the nodes of the shadow trees. The shadow root of an element comes
+    /// before the children of the element. `n` is not included.
+    fn composed_descendants(&self, n: NodeId) -> Vec<NodeId> {
+        if !self.has_shadow_trees() {
+            return self.descendants(n);
+        }
+        let mut out = Vec::new();
+        let mut stack: Vec<NodeId> = vec![n];
+        let mut first = true;
+        while let Some(c) = stack.pop() {
+            if !std::mem::take(&mut first) {
+                out.push(c);
+            }
+            let at = stack.len();
+            stack.extend(self.children(c));
+            stack[at..].reverse();
+            stack.extend(self.shadow_root(c));
+        }
+        out
+    }
+
+    /// The `slot` element that a child of a shadow host is assigned to.
+    fn assigned_slot(&self, n: NodeId) -> Option<NodeId> {
+        node(self.vm(), n).slot
+    }
+
+    /// The nodes that are assigned to a `slot` element.
+    fn assigned_nodes(&self, slot: NodeId) -> &[NodeId] {
+        self.element(slot).map_or(&[], |e| &e.assigned)
+    }
+
+    /// The children of a node in the flat tree: the children of the shadow root for a shadow host, the assigned
+    /// nodes for a slot that has assigned nodes, and the children for each other node.
+    fn flat_children(&self, n: NodeId) -> FlatChildren<'_> {
+        if let NodeData::Element(e) = &node(self.vm(), n).data {
+            if let Some(root) = e.shadow_root {
+                return FlatChildren::Tree(self.children(root));
+            }
+            if !e.assigned.is_empty() {
+                return FlatChildren::Assigned(e.assigned.iter());
+            }
+        }
+        FlatChildren::Tree(self.children(n))
+    }
+
+    /// The parent of a node in the flat tree. A child of a shadow host without a slot has none, and the fallback
+    /// content of a slot with assigned nodes has none: such a node makes no box.
+    fn flat_parent(&self, n: NodeId) -> Option<NodeId> {
+        let this = node(self.vm(), n);
+        let p = this.parent?;
+        match &node(self.vm(), p).data {
+            NodeData::Fragment(Some(s)) => Some(s.host),
+            NodeData::Element(e) if e.shadow_root.is_some() => this.slot,
+            NodeData::Element(e) if !e.assigned.is_empty() => None,
+            _ => Some(p),
+        }
+    }
+
+    /// The parent in the flat tree, if it is an element.
+    fn flat_parent_element(&self, n: NodeId) -> Option<NodeId> {
+        self.flat_parent(n).filter(|p| self.is_element(*p))
+    }
+
+    /// All nodes below `n` in the flat tree, in the order of the flat tree. `n` is not included.
+    fn flat_descendants(&self, n: NodeId) -> Vec<NodeId> {
+        if !self.has_shadow_trees() {
+            return self.descendants(n);
+        }
+        let mut out = Vec::new();
+        let mut stack: Vec<NodeId> = self.flat_children(n).collect();
+        stack.reverse();
+        while let Some(c) = stack.pop() {
+            out.push(c);
+            let at = stack.len();
+            stack.extend(self.flat_children(c));
+            stack[at..].reverse();
+        }
+        out
+    }
+
+    /// Gives an element a shadow root. The caller made the checks of `attachShadow`.
+    fn attach_shadow(&mut self, data: ShadowData) -> NodeId {
+        let host = data.host;
+        let doc = self.document_of(host);
+        let root = alloc(self.vm_mut(), Some(doc), NodeData::Fragment(Some(Box::new(ShadowData { slots: Vec::new(), ..data }))));
+        if let Some(e) = self.element_mut(host) {
+            e.shadow_root = Some(root);
+        }
+        state_mut(self.vm_mut()).has_shadow = true;
+        // The children of the host are not in the flat tree now.
+        note(self.vm_mut(), Change::Flat(host));
+        root
+    }
+
+    /// Sets the nodes of `slot.assign()`. A node goes out of the list of each other slot.
+    fn set_manual_slot(&mut self, slot: NodeId, nodes: Vec<NodeId>) {
+        if !self.has_shadow_trees() && self.element(slot).is_none_or(|e| e.manual.is_empty()) && nodes.is_empty() {
+            return;
+        }
+        // The roots of the shadow trees whose slots have one of the nodes.
+        let mut roots: Vec<NodeId> = Vec::new();
+        for n in &nodes {
+            if let Some(host) = self.parent(*n) {
+                if let Some(root) = self.shadow_root(host) {
+                    let others: Vec<NodeId> = self.shadow_data(root).map(|s| s.slots.clone()).unwrap_or_default();
+                    for o in others.into_iter().filter(|o| *o != slot) {
+                        if let Some(e) = self.element_mut(o) {
+                            e.manual.retain(|m| m != n);
+                        }
+                    }
+                    roots.push(root);
+                }
+            }
+        }
+        if let Some(e) = self.element_mut(slot) {
+            e.manual = nodes;
+        }
+        roots.extend(self.containing_shadow_root(slot));
+        roots.sort_unstable();
+        roots.dedup();
+        for root in roots {
+            assign_slots(self.vm_mut(), root);
+        }
+    }
+
+    /// Takes the `slot` elements that wait for their `slotchange` event.
+    fn take_slot_signals(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.document_data_mut().slot_signals)
+    }
+
+    fn has_slot_signals(&self) -> bool {
+        !self.document_data().slot_signals.is_empty()
     }
 
     /// True if `other` is `n` or a descendant of `n`.
@@ -1121,6 +1560,9 @@ pub trait DomTree {
             classes: Vec::new(),
             state: ElementState::default(),
             template_contents: None,
+            shadow_root: None,
+            assigned: Vec::new(),
+            manual: Vec::new(),
             value: None,
             checked_dirty: false,
             selected: None,
@@ -1135,7 +1577,7 @@ pub trait DomTree {
         let id = alloc(self.vm_mut(), Some(doc), NodeData::Element(Box::new(e)));
         if is_template {
             let owner = self.template_owner(doc);
-            let contents = alloc(self.vm_mut(), Some(owner), NodeData::Fragment);
+            let contents = alloc(self.vm_mut(), Some(owner), NodeData::Fragment(None));
             if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), id).data {
                 e.template_contents = Some(contents);
             }
@@ -1177,7 +1619,7 @@ pub trait DomTree {
     }
 
     fn create_fragment_in(&mut self, doc: NodeId) -> NodeId {
-        alloc(self.vm_mut(), Some(doc), NodeData::Fragment)
+        alloc(self.vm_mut(), Some(doc), NodeData::Fragment(None))
     }
 
     fn create_pi_in(&mut self, doc: NodeId, target: &str, data: &str) -> NodeId {
@@ -1201,21 +1643,30 @@ pub trait DomTree {
     /// Makes a copy of a node whose owner document is `doc` (`importNode`).
     fn clone_node_in(&mut self, n: NodeId, deep: bool, doc: NodeId) -> NodeId {
         let root = self.clone_one(n, doc);
-        if deep {
-            // A list of work, not recursion: a tree has no depth limit. An item is a node, its copy, and the
-            // owner document of the copies of its children.
-            let mut work = vec![(n, root, doc)];
-            while let Some((from, to, doc)) = work.pop() {
-                if let (Some(from), Some(to)) = (self.template_contents(from), self.template_contents(to)) {
-                    let owner = self.document_of(to);
-                    work.push((from, to, owner));
+        // A list of work, not recursion: a tree has no depth limit. An item is a node, its copy, the owner
+        // document of the copies of its children, and true if the children get copies.
+        let mut work = vec![(n, root, doc, deep)];
+        while let Some((from, to, doc, deep)) = work.pop() {
+            // A shadow root that is clonable gets a copy with all its descendants, also when `deep` is false.
+            if let Some(data) = self.shadow_root(from).and_then(|r| self.shadow_data(r)).filter(|s| s.clonable).cloned() {
+                if self.shadow_root(to).is_none() {
+                    let from_root = self.shadow_root(from).expect("a shadow host");
+                    let to_root = self.attach_shadow(ShadowData { host: to, ..data });
+                    work.push((from_root, to_root, doc, true));
                 }
-                let kids: Vec<NodeId> = self.children(from).collect();
-                for k in kids {
-                    let c = self.clone_one(k, doc);
-                    self.append_child(to, c);
-                    work.push((k, c, doc));
-                }
+            }
+            if !deep {
+                continue;
+            }
+            if let (Some(from), Some(to)) = (self.template_contents(from), self.template_contents(to)) {
+                let owner = self.document_of(to);
+                work.push((from, to, owner, true));
+            }
+            let kids: Vec<NodeId> = self.children(from).collect();
+            for k in kids {
+                let c = self.clone_one(k, doc);
+                self.append_child(to, c);
+                work.push((k, c, doc, true));
             }
         }
         root
@@ -1238,7 +1689,7 @@ pub trait DomTree {
             NodeData::Comment(t) => Source::Comment(t.clone()),
             NodeData::Doctype { name, public_id, system_id } => Source::Doctype(name.clone(), public_id.clone(), system_id.clone()),
             NodeData::Pi { target, data } => Source::Pi(target.clone(), data.clone()),
-            NodeData::Fragment | NodeData::Document(_) => Source::Fragment,
+            NodeData::Fragment(_) | NodeData::Document(_) => Source::Fragment,
         };
         match source {
             Source::Element => {
@@ -1312,6 +1763,9 @@ pub trait DomTree {
             None => node_mut(vm, parent).last_child = Some(child),
         }
         note(vm, Change::Insert { parent, child });
+        if state(vm).has_shadow {
+            slots_after_insert(vm, parent, child);
+        }
     }
 
     /// Gives a node and its descendants the owner document `doc`. The content of a `template` element goes to
@@ -1321,7 +1775,7 @@ pub trait DomTree {
             return;
         }
         let mut all = vec![n];
-        all.extend(self.descendants(n));
+        all.extend(self.composed_descendants(n));
         for d in all {
             node_mut(self.vm_mut(), d).document = Some(doc);
             if let Some(contents) = self.template_contents(d) {
@@ -1355,6 +1809,9 @@ pub trait DomTree {
         node.next = None;
         let element = matches!(node.data, NodeData::Element(_));
         note(vm, Change::Remove { parent, element });
+        if state(vm).has_shadow {
+            slots_after_remove(vm, parent, n);
+        }
     }
 
     fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
@@ -1369,6 +1826,9 @@ pub trait DomTree {
             };
             e.refresh();
             note(self.vm_mut(), Change::Attr { node: n, name: local, old });
+            if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
+                slots_after_attr(self.vm_mut(), n, name);
+            }
         }
     }
 
@@ -1380,6 +1840,9 @@ pub trait DomTree {
                 e.attrs.retain(|a| !(a.name.ns.is_empty() && &*a.name.local == name));
                 e.refresh();
                 note(self.vm_mut(), Change::Attr { node: n, name: old.name.local, old: Some(old.value) });
+                if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
+                    slots_after_attr(self.vm_mut(), n, name);
+                }
                 return true;
             }
         }

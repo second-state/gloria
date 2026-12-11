@@ -129,10 +129,12 @@
   const modF = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
   const modifier = (e, key) => ({ Control: e.ctrlKey, Shift: e.shiftKey, Alt: e.altKey, Meta: e.metaKey })[key] === true;
   const mouseF = { screenX: 0, screenY: 0, clientX: 0, clientY: 0, ...modF, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 };
+  // The event keeps `relatedTarget` in Rust: a listener outside of a shadow tree gets the host of the tree.
+  const related = (C) => Object.defineProperty(C.prototype, 'relatedTarget', { get() { return $.related(this); }, enumerable: true, configurable: true });
   class MouseEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(type, init); this.#d = fill(init, mouseF); }
-    static { props(this, mouseF, (o) => o.#d); }
+    constructor(type, init) { super(type, init); this.#d = fill(init, mouseF); $.setRelated(this, this.#d.relatedTarget); }
+    static { props(this, mouseF, (o) => o.#d); related(this); }
     get x() { return this.#d.clientX; }
     get y() { return this.#d.clientY; }
     get pageX() { return this.#d.clientX + $.viewport()[3]; }
@@ -174,8 +176,8 @@
   const focusF = { relatedTarget: null };
   class FocusEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(type, init); this.#d = fill(init, focusF); }
-    static { props(this, focusF, (o) => o.#d); }
+    constructor(type, init) { super(type, init); this.#d = fill(init, focusF); $.setRelated(this, this.#d.relatedTarget); }
+    static { props(this, focusF, (o) => o.#d); related(this); }
   }
   const submitF = { submitter: null };
   class SubmitEvent extends Event {

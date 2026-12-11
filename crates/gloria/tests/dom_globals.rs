@@ -58,6 +58,8 @@ const FUNCTIONS: &str = "
     document.body.append document.body.prepend document.body.remove document.body.replaceWith document.body.cloneNode
     document.body.getAttribute document.body.setAttribute document.body.hasAttribute document.body.removeAttribute document.body.toggleAttribute
     document.body.addEventListener document.body.compareDocumentPosition document.body.getRootNode
+    ShadowRoot HTMLSlotElement document.body.attachShadow document.body.getHTML document.body.setHTMLUnsafe Document.parseHTMLUnsafe
+    ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint HTMLSlotElement.prototype.assign
     document.body.classList.add document.body.classList.toggle document.body.style.setProperty document.body.style.getPropertyValue
    
     localStorage.getItem sessionStorage.setItem
@@ -87,17 +89,18 @@ const VALUES: &str = "
 ";
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
-/// `element.animate`, Shadow DOM, and the others here have no partial object in their place.
+/// `element.animate` and the others here have no partial object in their place.
 const ABSENT: &str = "
     Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel
     ReadableStream WritableStream CompressionStream
-    document.body.animate document.body.attachShadow document.body.requestFullscreen document.fonts
+    document.body.animate document.body.requestFullscreen document.fonts
+    document.body.attachInternals ElementInternals ShadowRoot.prototype.adoptedStyleSheets ShadowRoot.prototype.styleSheets
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
     CanvasRenderingContext2D OffscreenCanvas WebGLRenderingContext
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
-    ShadowRoot FontFace document.adoptedStyleSheets document.createElement('link').sheet
+    FontFace document.adoptedStyleSheets document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent CompositionEvent ontouchstart document.ontouchstart
     Audio visualViewport screen.orientation

@@ -14,6 +14,7 @@ pub(crate) mod globals;
 pub(crate) mod net;
 pub(crate) mod state;
 pub(crate) mod node;
+pub(crate) mod shadow;
 pub(crate) mod window;
 
 use crate::dom::{self, DomTree, NodeId, Target};
@@ -28,7 +29,7 @@ pub(crate) type R = JsResult<Value>;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js"))];
+const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js"))];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
 const INTERFACES: &[(&str, &str)] = &[
@@ -38,6 +39,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("Document", "Node"),
     ("XMLDocument", "Document"),
     ("DocumentFragment", "Node"),
+    ("ShadowRoot", "DocumentFragment"),
     ("DocumentType", "Node"),
     ("CharacterData", "Node"),
     ("Text", "CharacterData"),
@@ -83,6 +85,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("HTMLTableRowElement", "HTMLElement"),
     ("HTMLTableSectionElement", "HTMLElement"),
     ("HTMLTemplateElement", "HTMLElement"),
+    ("HTMLSlotElement", "HTMLElement"),
     ("HTMLTextAreaElement", "HTMLElement"),
     ("HTMLTitleElement", "HTMLElement"),
     ("HTMLUListElement", "HTMLElement"),
@@ -142,6 +145,7 @@ const ELEMENTS: &[(&str, &str)] = &[
     ("thead", "HTMLTableSectionElement"),
     ("tfoot", "HTMLTableSectionElement"),
     ("template", "HTMLTemplateElement"),
+    ("slot", "HTMLSlotElement"),
     ("textarea", "HTMLTextAreaElement"),
     ("title", "HTMLTitleElement"),
     ("ul", "HTMLUListElement"),
@@ -153,7 +157,7 @@ const PLAIN: &[&str] = &[
     "footer", "header", "hgroup", "i", "kbd", "main", "mark", "nav", "noscript", "rp", "rt", "ruby", "s", "samp", "section", "small",
     "strong", "sub", "summary", "sup", "u", "var", "wbr", "center", "font", "big", "tt", "strike", "nobr", "details",
     "blockquote", "q", "caption", "col", "colgroup", "legend", "datalist", "output", "progress", "meter", "audio", "video", "source",
-    "picture", "embed", "object", "map", "time", "data", "del", "ins", "menu", "search", "slot",
+    "picture", "embed", "object", "map", "time", "data", "del", "ins", "menu", "search",
 ];
 
 /// The state of the bindings of one document.
@@ -402,6 +406,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     globals::install_internal(vm, internal);
     documents::install_internal(vm, internal);
     frames::install_internal(vm, internal);
+    shadow::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_url(true);

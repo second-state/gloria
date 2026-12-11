@@ -174,11 +174,11 @@ fn scroll_to(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// The sum of the scroll offsets of the scroll containers around a node.
 pub(crate) fn scrolled(vm: &Vm, n: NodeId) -> Point {
     let mut sum = Point::default();
-    let mut cur = vm.parent_element(n);
+    let mut cur = vm.flat_parent_element(n);
     while let Some(p) = cur {
         let s = vm.scroll_offset(p);
         sum = Point::new(sum.x + s.x, sum.y + s.y);
-        cur = vm.parent_element(p);
+        cur = vm.flat_parent_element(p);
     }
     sum
 }
@@ -233,8 +233,10 @@ fn hit_test(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         c.hit_test(vm, x, y)
     })
     .flatten();
-    let el = hit.and_then(|n| if vm.is_element(n) { Some(n) } else { vm.parent_element(n) });
-    Ok(nv(el))
+    let el = hit.and_then(|n| if vm.is_element(n) { Some(n) } else { vm.flat_parent_element(n) });
+    // For an element in a shadow tree, the document gives the host.
+    let document = vm.document();
+    Ok(nv(el.map(|e| super::events::retarget(vm, e, document))))
 }
 
 /// `$.matchMedia(query)`: true if the media query list matches the viewport.
@@ -286,9 +288,10 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         if crate::guard::stack_low() {
             return false;
         }
-        for c in vm.children(n) {
+        // The text that the layout shows is the text of the flat tree.
+        for c in vm.flat_children(n) {
             if let Some(t) = vm.text(c) {
-                let collapse = vm.parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !matches!(s.white_space, crate::style::WhiteSpace::Pre | crate::style::WhiteSpace::PreWrap));
+                let collapse = vm.flat_parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !matches!(s.white_space, crate::style::WhiteSpace::Pre | crate::style::WhiteSpace::PreWrap));
                 if collapse {
                     let mut last_space = out.is_empty() || out.ends_with(['\n', ' ']);
                     for ch in t.chars() {
@@ -314,7 +317,7 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 if matches!(display, None | Some(Display::None)) {
                     continue;
                 }
-                let block = !matches!(display, Some(Display::Inline | Display::InlineBlock));
+                let block = !matches!(display, Some(Display::Inline | Display::InlineBlock | Display::Contents));
                 if block && !out.is_empty() && !out.ends_with('\n') {
                     while out.ends_with(' ') {
                         out.pop();

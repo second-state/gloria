@@ -30,8 +30,8 @@
 
   // True for a node in a document that the page shows.
   const shown = (n) => n.isConnected && $.isShown(n.ownerDocument || n);
-  // The elements of a subtree, in the order of the tree.
-  const elements = (root) => (root.nodeType === 1 ? [root] : []).concat($.descendants(root).filter((n) => n.nodeType === 1));
+  // The elements of a subtree and of the shadow trees in it, in the order of the tree.
+  const elements = (root) => (root.nodeType === 1 ? [root] : []).concat($.composedDescendants(root).filter((n) => n.nodeType === 1));
 
   // Calls a reaction. An error goes to the error handler of the window, not to the script that changed the tree.
   const react = (el, callback, args) => {
