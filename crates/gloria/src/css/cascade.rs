@@ -952,6 +952,11 @@ fn presentational_hints(dom: &Dom, node: NodeId) -> Vec<Declaration> {
                 add("vertical-align", &value.to_ascii_lowercase())
             }
             ("nowrap", "td" | "th") => add("white-space", "nowrap"),
+            ("clear", "br") => match value.to_ascii_lowercase().as_str() {
+                v @ ("left" | "right") => add("clear", v),
+                "all" | "both" => add("clear", "both"),
+                _ => {}
+            },
             ("border", "table") => {
                 let width = value.trim().parse::<f32>().unwrap_or(1.0);
                 if width > 0.0 {
