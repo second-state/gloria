@@ -605,7 +605,15 @@ impl<'a> LayoutCx<'a> {
     pub fn layout_shrink(&mut self, b: &'a LayoutBox, cb: Cb, available: f32) -> Fragment {
         let dims = self.dims(&b.style, cb.width);
         let w = match &b.kind {
-            BoxKind::Replaced(r) => self.replaced_size(b, r, cb, &dims).width,
+            BoxKind::Replaced(r) => {
+                // CSS Sizing 3, section 5.2.1: for the max-content width, a percentage in `max-width` is `none`.
+                let no_limit = !available.is_finite()
+                    && matches!(b.style.max_width, Size::Lp(lp) if lp.has_percent())
+                    && !matches!(b.style.width, Size::Lp(lp) if lp.has_percent());
+                // A large width makes the limit large. It is not infinite: zero percent of it must be zero.
+                let cb = if no_limit { Cb { width: 1.0e9, ..cb } } else { cb };
+                self.replaced_size(b, r, cb, &dims).width
+            }
             _ => self.auto_or_specified_width(b, cb, available, &dims),
         };
         self.layout_box(b, w, cb, None)

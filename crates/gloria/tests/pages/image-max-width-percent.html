@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<title>An image with a percentage max-width in a box that shrinks to fit</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+figure{display:table;margin:0}
+figcaption{display:table-caption;caption-side:bottom}
+img{max-width:100%;vertical-align:top}
+#s{display:inline-block}
+</style>
+<!-- For the max-content width, the percentage in `max-width` is `none`: the table is as wide as the image,
+     and the caption has the width of the table. -->
+<figure id=f><img id=i src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width=120 height=40><figcaption id=c>aaaa bbbb cccc dddd eeee ffff</figcaption></figure>
+<!-- The same in an inline block. -->
+<div><span id=s><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width=90 height=30></span></div>
+<!-- The image still becomes narrow in a narrow box. -->
+<div style="width:50px"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width=90 height=30></div>
