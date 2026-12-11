@@ -1026,6 +1026,7 @@ rasterizer of SVG (`svg/raster.rs`, `svg/stroke.rs`, `svg/path.rs`): the `gloria
 | `canvas/paint.rs` | The sources of color (a color, a gradient, an image), the 26 composite and blend operators, the shadow, and the mask of a clipping region. |
 | `canvas/path.rs` | The transform (`Mat`, 64-bit floats), the path with its limit, and the point-in-path test. |
 | `js/canvas.rs` | The native functions. `picture` is the one function that gives the pixels of an image source with its flag. |
+| `canvas/png.rs` | The PNG writer with DEFLATE compression. |
 | `js/canvas.js` | `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMPoint`, and the members that are simpler in JavaScript. |
 
 **The objects in the heap.** The context is a host object. The canvas element holds it in a slot of its node
@@ -1106,8 +1107,12 @@ No function of the canvas recurses, so `stack_probe.rs` has no case for it. The 
 
 **The cost that stays.** The image of the display list is a second copy of the bitmap of a canvas that shows
 (`Page::image`); the limit of 256 MiB does not count it. Each draw of a canvas that shows copies the bitmap one time
-at the next paint. A PNG of `toDataURL` is not compressed (`zune-png` stores the data), so it has about four bytes
-for each pixel.
+at the next paint.
+
+**The PNG file.** `canvas/png.rs` writes the file of `toDataURL` and `toBlob`. The encoder of `zune-png` stores the
+pixels without compression: a canvas of 300 by 150 pixels then gives a string of 240 000 characters, and the
+scripts of six saved pages that read each character of that string used more steps than the budget of a task.
+The writer compresses with DEFLATE (matches of LZ77, the fixed Huffman codes, and the filter `Up` for each row).
 
 **Not implemented.**
 

@@ -10,6 +10,7 @@
 
 pub mod paint;
 pub mod path;
+mod png;
 
 use crate::geom::Color;
 use crate::svg::path::{flatten, Seg, Sub};
@@ -775,16 +776,7 @@ impl Context {
 
 /// Encodes RGBA pixels without premultiplied alpha as a PNG file.
 pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    use zune_core::bit_depth::BitDepth;
-    use zune_core::colorspace::ColorSpace;
-    use zune_core::options::EncoderOptions;
-    if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
-        return None;
-    }
-    let options = EncoderOptions::default().set_colorspace(ColorSpace::RGBA).set_width(width as usize).set_height(height as usize).set_depth(BitDepth::Eight);
-    let mut out = Vec::new();
-    zune_png::PngEncoder::new(rgba, options).encode(&mut out).ok()?;
-    Some(out)
+    png::encode(rgba, width, height)
 }
 
 #[cfg(test)]
