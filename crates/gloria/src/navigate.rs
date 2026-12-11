@@ -771,7 +771,7 @@ impl Page {
 
     fn fetch_document(&mut self, mut pending: PendingNav) {
         let request = &pending.request;
-        let mut headers = self.common_headers("text/html,application/xhtml+xml,application/xml;q=0.9,image/png,image/jpeg,*/*;q=0.8");
+        let mut headers = self.common_headers("text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/png,image/jpeg,*/*;q=0.8");
         let has_body = !request.method.eq_ignore_ascii_case("GET") && !request.method.eq_ignore_ascii_case("HEAD");
         if has_body {
             if let Some(content_type) = &request.content_type {
@@ -814,7 +814,7 @@ impl Page {
     pub(crate) fn subresource_request(&mut self, url: &str, kind: ResourceKind) -> Request {
         let accept = match kind {
             ResourceKind::StyleSheet => "text/css,*/*;q=0.1",
-            ResourceKind::Image => "image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5",
+            ResourceKind::Image => "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5",
             _ => "*/*",
         };
         let mut headers = self.common_headers(accept);

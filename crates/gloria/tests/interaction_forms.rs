@@ -116,7 +116,7 @@ fn a_post_form_sends_a_urlencoded_body() {
     assert_eq!(
         r.headers,
         [
-            ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/png,image/jpeg,*/*;q=0.8"),
+            ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/png,image/jpeg,*/*;q=0.8"),
             ("Accept-Language", "zh-CN,zh;q=0.9"),
             ("User-Agent", "TestAgent/1.0"),
             ("Content-Type", "application/x-www-form-urlencoded"),

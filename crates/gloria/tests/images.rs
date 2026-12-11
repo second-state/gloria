@@ -121,12 +121,12 @@ fn picture_takes_the_first_source_that_matches() {
     let images = [("/wide.gif", 300, 100), ("/narrow.gif", 100, 100), ("/narrow-2x.gif", 200, 200), ("/fallback.gif", 50, 50)];
     let html = "<picture>
           <source srcset='/a.avif' type='image/avif'>
-          <source srcset='/a.webp 1x, /a-2x.webp 2x' type='image/webp'>
+          <source srcset='/a.heic 1x, /a-2x.heic 2x' type='image/heic'>
           <source srcset='/wide.gif' media='(min-width: 800px)'>
           <source srcset='/narrow.gif, /narrow-2x.gif 2x' type='image/gif'>
           <img id=i src='/fallback.gif' alt=a>
         </picture>";
-    // The engine does not decode AVIF and WebP: it skips those sources.
+    // The engine does not decode AVIF and HEIC: it skips those sources.
     let mut h = load(html, 400.0, 1.0, &images);
     assert_eq!(asked(&h), ["/narrow.gif"]);
     assert_eq!(size(&h, "i"), (100.0, 100.0));
@@ -142,7 +142,7 @@ fn picture_takes_the_first_source_that_matches() {
     h.settle();
     assert_eq!(asked(&h), ["/wide.gif"]);
     // Without a source that matches, the `img` gives the image.
-    let plain = load("<picture><source srcset='/a.webp' type='image/webp'><img id=i src='/fallback.gif'></picture>", 400.0, 1.0, &images);
+    let plain = load("<picture><source srcset='/a.avif' type='image/avif'><img id=i src='/fallback.gif'></picture>", 400.0, 1.0, &images);
     assert_eq!(asked(&plain), ["/fallback.gif"]);
     assert_eq!(size(&plain, "i"), (50.0, 50.0));
     // A script removes the source: the element selects again.
@@ -150,6 +150,57 @@ fn picture_takes_the_first_source_that_matches() {
     h.settle();
     assert_eq!(asked(&h), [] as [&str; 0]);
     assert_eq!(eval(&mut h, FACTS), r#"["/narrow.gif",100,100,true]"#);
+}
+
+#[test]
+fn webp_is_an_image_in_each_place_for_an_image() {
+    let webp = |name: &str| std::fs::read(format!("{}/tests/webp/{name}.webp", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut h = empty();
+    h.net.respond("GET", &url("/a.webp"), ScriptedResponse::new(200, "image/webp", &webp("lossy-q50")));
+    h.net.respond("GET", &url("/b.webp"), ScriptedResponse::new(200, "image/webp", &webp("lossless-colors16")));
+    // The bytes give the format: the type and the extension are wrong.
+    h.net.respond("GET", &url("/c.png"), ScriptedResponse::new(200, "image/png", &webp("alpha-coded")));
+    h.net.respond("GET", &url("/d.webp"), ScriptedResponse::new(200, "image/webp", &webp("animation-offset")));
+    h.net.respond("GET", &url("/e.webp"), ScriptedResponse::new(200, "image/webp", &webp("lossless-1x1")));
+    h.net.respond(
+        "GET",
+        &url("/page"),
+        ScriptedResponse::html(&format!(
+            "<!doctype html>{PLAIN}<style>#bg {{ width: 50px; height: 20px; background: url(/b.webp) }}</style>
+             <picture><source srcset='/a.avif' type='image/avif'><source srcset='/a.webp' type='image/webp'><img id=i src='/fallback.gif'></picture>
+             <div id=bg></div><img id=c src='/c.png'><img id=d src='/d.webp'><img id=e src='/e.webp'><canvas id=canvas width=4 height=4></canvas>"
+        )),
+    );
+    h.page.navigate(&url("/page"));
+    h.settle();
+    // The `picture` element takes the WebP source, and each request for an image says that the page takes WebP.
+    let requests: Vec<_> = h.net.take_requests().into_iter().filter(|r| !r.url.ends_with("/page")).collect();
+    let mut paths: Vec<&str> = requests.iter().map(|r| r.url.trim_start_matches(ORIGIN)).collect();
+    paths.sort();
+    assert_eq!(paths, ["/a.webp", "/b.webp", "/c.png", "/d.webp", "/e.webp"]);
+    for request in &requests {
+        let accept = request.headers.iter().find(|(name, _)| name == "Accept").map(|(_, value)| value.as_str());
+        assert_eq!(accept, Some("image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5"), "{}", request.url);
+    }
+    assert_eq!(eval(&mut h, FACTS), r#"["/a.webp",97,61,true]"#);
+    assert_eq!((size(&h, "i"), size(&h, "c"), size(&h, "d"), size(&h, "e")), ((97.0, 61.0), (97.0, 61.0), (97.0, 61.0), (1.0, 1.0)));
+    // The background is an image of the display list: 61 by 37 pixels.
+    let background = h.page.display_list().items.iter().any(|item| matches!(item, DisplayItem::Image { image, .. } if h.page.image(*image).is_some_and(|i| (i.width, i.height) == (61, 37))));
+    assert!(background, "{:?}", h.page.display_list().items);
+    // A canvas draws the picture. The pixel of the lossless file is (200, 100, 50); the first frame of the
+    // animation does not cover the pixel (0, 0); the alpha plane makes the pixel (60, 30) transparent.
+    let pixels = eval(
+        &mut h,
+        "const y = document.getElementById('canvas').getContext('2d');
+         y.drawImage(document.getElementById('e'), 0, 0);
+         y.drawImage(document.getElementById('d'), 0, 0, 1, 1, 1, 0, 1, 1);
+         y.drawImage(document.getElementById('d'), 36, 12, 1, 1, 2, 0, 1, 1);
+         y.drawImage(document.getElementById('c'), 60, 30, 1, 1, 3, 0, 1, 1);
+         y.drawImage(document.getElementById('c'), 40, 5, 1, 1, 0, 1, 1, 1);
+         const d = y.getImageData(0, 0, 4, 2).data;
+         return [[...d.slice(0, 4)], d[7], d[11], d[15], d[19]];",
+    );
+    assert_eq!(pixels, "[[200,100,50,255],0,255,0,255]");
 }
 
 #[test]
