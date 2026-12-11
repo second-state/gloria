@@ -1028,8 +1028,22 @@ its source), and a unit test compares its CRC-32 with the value of RFC 7932, App
 - The output is one vector that grows with the bytes that the stream makes. The header of a meta-block states its
   length; the decoder compares that length with the limit before it decodes the meta-block. A window size or a
   length in a header does not make the decoder allocate. A copy reads from the output, so there is no window buffer.
-- The tables of the prefix codes of one meta-block are at most approximately 25 MB, for a stream that has 256 codes
-  with the longest code lengths in each of the three groups. A usual stream needs some kilobytes.
+  The decoder makes room in the vector only for bytes that it then appends (at most 4096 literals at a time), and
+  the capacity of the vector is never more than `max_output`.
+- The working memory is all that the decoder allocates and that is not the output. It is less than 1.4 MB for each
+  input, and the decoder needs no limit that refuses a valid stream. The largest part is the lookup tables of the
+  prefix codes. One meta-block has at most 256 literal codes, 256 insert-and-copy codes, and 256 distance codes,
+  with alphabets of 256, 704, and at most 520 symbols. An entry of a table has 16 bits. A code has a root table of
+  256 entries and second tables that are as large as its longest codes need; the largest tables of a full code
+  with `n` symbols have at most `n + 376` entries (630, 1080, and 896 for the three alphabets). The ignored unit
+  test `largest_tables` calculates these numbers from all histograms of code lengths. The decoder reserves
+  `n + 376` entries for each code that the header of a meta-block declares, and it uses the buffers again for the
+  next meta-block.
+- Measured: `tests/brotli.rs` builds a valid stream of 213726 bytes that declares 256 block types in each
+  category and 256 codes in each group, each code with the lengths that give the largest tables. The working
+  memory for it is 1365056 bytes. Before the change of 2026-12-11 an entry had 32 bits and the vectors of the
+  tables grew by doubling: the same stream needed 4237576 bytes. (An older text said 25 MB; that was an estimate
+  and it was wrong.) The streams of the reference encoder in `tests/brotli/` need 5612 to 45168 bytes.
 - Bytes after the end of the stream are an error.
 - Not supported: the large window of Brotli (a window of more than 16 MB, which is not in RFC 7932) gives
   `Error::Unsupported`; a shared dictionary; a stream that arrives in parts (the caller gives all bytes in one call).
@@ -1051,7 +1065,8 @@ checksum of each table and `checkSumAdjustment` of the `head` table.
   metadata block and the private data block. The old WOFF format (version 1, zlib) is a different format.
 
 The tests are `crates/gloria/tests/brotli.rs` (streams of the reference encoder, streams that the test builds for
-each transform of the dictionary, truncated input, random bytes), `crates/gloria/tests/woff2.rs` (a WOFF2 writer
+each transform of the dictionary, a stream that asks for the largest working memory, truncated input, random
+bytes), `crates/gloria/tests/woff2.rs` (a WOFF2 writer
 for the tests, each kind of glyph, changed files), and `crates/gloria-ref/tests/woff2_font.rs` (cosmic-text loads
 and draws the decoded font). `docs/performance.md` has the speed and the code size.
 

@@ -164,6 +164,10 @@ fn vectors() {
         let expected = input();
         let result = decompress(&stream, MAX).unwrap_or_else(|error| panic!("{name} {options}: {error}"));
         assert!(result == expected, "{name} {options}: the output is not the input of the encoder");
+        // The decoder does not allocate more than the limit for the output.
+        assert!(result.capacity() <= MAX);
+        let near = decompress(&stream, expected.len() + 100).unwrap();
+        assert!(near.capacity() <= expected.len() + 100, "{name} {options}: a capacity of {}", near.capacity());
         // The limit is exact.
         assert_eq!(decompress(&stream, expected.len()).map(|out| out.len()), Ok(expected.len()));
         if !expected.is_empty() {
@@ -448,4 +452,190 @@ fn dictionary_reference_out_of_range() {
     // The distance code 63 has 24 extra bits: the transform number is far above 120.
     writer.bits(2, 1).bits(2, 0).bits(6, 63).bits(24, 0xFF_FFFF);
     assert!(matches!(decompress(&writer.end(), MAX), Err(Error::Corrupt(_))));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The working memory of the decoder
+
+/// A prefix code that the test writes into a stream.
+struct Code {
+    lengths: Vec<u8>,
+    codes: Vec<u16>,
+}
+
+impl Code {
+    /// `histogram[i]` is the number of symbols whose code has `i + 1` bits. The symbol `first` gets the first
+    /// length, the symbols after it get the next lengths, and the symbol after the last one is the symbol 0.
+    fn new(alphabet: usize, histogram: &[usize; 15], first: usize) -> Code {
+        let mut lengths = vec![0u8; alphabet];
+        let mut symbol = first;
+        for (index, &count) in histogram.iter().enumerate() {
+            for _ in 0..count {
+                lengths[symbol % alphabet] = index as u8 + 1;
+                symbol += 1;
+            }
+        }
+        // The codes of RFC 7932, section 3.1.
+        let mut next = [0u16; 16];
+        let mut code = 0;
+        for len in 1..16 {
+            code = (code + if len > 1 { histogram[len - 2] as u16 } else { 0 }) << 1;
+            next[len] = code;
+        }
+        let codes = lengths
+            .iter()
+            .map(|&len| {
+                let code = next[len as usize];
+                next[len as usize] += 1;
+                code
+            })
+            .collect();
+        Code { lengths, codes }
+    }
+
+    /// Writes the description of the code as a complex prefix code (RFC 7932, section 3.5).
+    fn describe(&self, writer: &mut BitWriter) {
+        // HSKIP is 0. The code of the code lengths: the lengths 0 to 15 have 4 bits each, and the symbols 16 and
+        // 17 have no code. The stream has the bits 10 for the value 4 and the bits 00 for the value 0.
+        writer.bits(2, 0);
+        for symbol in [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
+            writer.bits(2, (symbol < 16) as u32);
+        }
+        // The decoder stops when the code is full.
+        let mut space = 32768;
+        for &len in &self.lengths {
+            if space == 0 {
+                break;
+            }
+            writer.bits(4, (len.reverse_bits() >> 4) as u32);
+            if len != 0 {
+                space -= 32768 >> len;
+            }
+        }
+        assert_eq!(space, 0, "the code is not full");
+    }
+
+    fn symbol(&self, writer: &mut BitWriter, symbol: usize) {
+        let len = self.lengths[symbol] as u32;
+        assert!(len != 0, "the symbol {symbol} has no code");
+        writer.bits(len, (self.codes[symbol].reverse_bits() >> (16 - len)) as u32);
+    }
+}
+
+/// The lengths of the full code that has the largest lookup tables in the decoder, for each size of alphabet
+/// that a meta-block has. The ignored unit test `largest_tables` of `brotli.rs` makes this list.
+const WORST_26: [usize; 15] = [1, 1, 1, 1, 1, 0, 0, 1, 13, 1, 1, 1, 1, 1, 2];
+const WORST_256: [usize; 15] = [1, 0, 0, 0, 0, 1, 0, 0, 247, 1, 1, 1, 1, 1, 2];
+const WORST_258: [usize; 15] = [1, 0, 0, 0, 0, 1, 0, 0, 245, 5, 1, 1, 1, 1, 2];
+const WORST_272: [usize; 15] = [0, 2, 0, 0, 0, 0, 0, 0, 247, 17, 1, 1, 1, 1, 2];
+const WORST_520: [usize; 15] = [0, 0, 0, 0, 0, 0, 0, 0, 509, 5, 1, 1, 1, 1, 2];
+const WORST_704: [usize; 15] = [0, 0, 0, 0, 0, 0, 0, 0, 325, 373, 1, 1, 1, 1, 2];
+
+/// Writes NBLTYPES or NTREES with the value 256.
+fn count_256(writer: &mut BitWriter) {
+    writer.bits(1, 1).bits(3, 7).bits(7, 127);
+}
+
+/// Writes a context map with 256 trees. The code of the map has the largest alphabet (RLEMAX is 16), and the
+/// last 16 entries are one run of zeros.
+fn write_context_map(writer: &mut BitWriter, map: &[u8]) {
+    writer.bits(1, 1).bits(4, 15);
+    let code = Code::new(272, &WORST_272, 3);
+    code.describe(writer);
+    let (head, tail) = map.split_at(map.len() - 16);
+    assert!(tail.iter().all(|&tree| tree == 0));
+    for &tree in head {
+        code.symbol(writer, if tree == 0 { 0 } else { tree as usize + 16 });
+    }
+    code.symbol(writer, 4);
+    writer.bits(4, 0);
+    // No inverse move-to-front transform.
+    writer.bits(1, 0);
+}
+
+/// A valid stream that makes the decoder allocate as much working memory as one meta-block can ask for: 256
+/// block types in each category, 256 literal codes, 256 insert-and-copy codes, 256 distance codes with the
+/// largest alphabet, context maps with the largest code, and each code has the lengths that give the largest
+/// tables. The second result is the output of the stream.
+fn hostile_stream() -> (Vec<u8>, Vec<u8>) {
+    let literals = *b"Glor";
+    let mut writer = BitWriter::default();
+    writer.window(24).header(8, false);
+
+    // The block types. The first block of literals has 2 literals; the other first blocks have 4 symbols.
+    let type_codes: Vec<Code> = (0..3).map(|category| Code::new(258, &WORST_258, 50 * category)).collect();
+    let count_codes: Vec<Code> = (0..3).map(|category| Code::new(26, &WORST_26, category)).collect();
+    for category in 0..3 {
+        count_256(&mut writer);
+        type_codes[category].describe(&mut writer);
+        count_codes[category].describe(&mut writer);
+        count_codes[category].symbol(&mut writer, 0);
+        writer.bits(2, if category == 0 { 1 } else { 3 });
+    }
+    // NPOSTFIX is 3 and NDIRECT is 120: the distance alphabet has 520 symbols.
+    writer.bits(2, 3).bits(4, 15);
+    // The context mode of each block type of the literals is LSB6.
+    for _ in 0..256 {
+        writer.bits(2, 0);
+    }
+    let mut literal_map: Vec<u8> = (0..64 * 256).map(|index| (index * 37 + 11) as u8).collect();
+    literal_map[64 * 256 - 16..].fill(0);
+    count_256(&mut writer);
+    write_context_map(&mut writer, &literal_map);
+    let mut distance_map: Vec<u8> = (0..4 * 256).map(|index| (index * 29 + 5) as u8).collect();
+    distance_map[4 * 256 - 16..].fill(0);
+    count_256(&mut writer);
+    write_context_map(&mut writer, &distance_map);
+
+    // The codes. Each code of a group gives its lengths to other symbols, so a symbol has a different code in
+    // each tree: a decoder that selects a wrong tree makes a wrong output.
+    let literal_codes: Vec<Code> = (0..256).map(|tree| Code::new(256, &WORST_256, tree)).collect();
+    let command_codes: Vec<Code> = (0..256).map(|tree| Code::new(704, &WORST_704, 3 * tree)).collect();
+    let distance_codes: Vec<Code> = (0..256).map(|tree| Code::new(520, &WORST_520, 2 * tree)).collect();
+    for code in literal_codes.iter().chain(&command_codes).chain(&distance_codes) {
+        code.describe(&mut writer);
+    }
+
+    // One command: 4 literals, then a copy of 4 bytes with the distance 4. The symbol 162 is in the cell that
+    // has the insert length codes 0 to 7 and the copy length codes 0 to 7 with a distance in the stream.
+    command_codes[0].symbol(&mut writer, 128 + (4 << 3) + 2);
+    let mut block = 0;
+    let mut last = 0u8;
+    for (index, &byte) in literals.iter().enumerate() {
+        if index == 2 {
+            // A block switch to the block type 200 with 4 literals.
+            block = 200;
+            type_codes[0].symbol(&mut writer, block + 2);
+            count_codes[0].symbol(&mut writer, 0);
+            writer.bits(2, 3);
+        }
+        let tree = literal_map[block * 64 + (last & 63) as usize];
+        literal_codes[tree as usize].symbol(&mut writer, byte as usize);
+        last = byte;
+    }
+    // The distance context of a copy of 4 bytes is 2. The symbol 19 is the direct distance 4.
+    distance_codes[distance_map[2] as usize].symbol(&mut writer, 19);
+    (writer.end(), [literals, literals].concat())
+}
+
+/// The working memory of the decoder is less than this number of bytes for each input (`Scratch` in `brotli.rs`
+/// has the sum).
+const WORKING_MEMORY_LIMIT: usize = 1_400_000;
+
+#[test]
+fn hostile_stream_needs_little_memory() {
+    let (stream, expected) = hostile_stream();
+    let (result, memory) = gloria::brotli::decompress_counted(&stream, MAX);
+    assert_eq!(result, Ok(expected));
+    println!("the stream has {} bytes; the working memory is {memory} bytes", stream.len());
+    assert!(memory < WORKING_MEMORY_LIMIT, "{memory} bytes");
+    // The stream reaches the largest size of the tables: 256 codes for each of the three alphabets, 16 bits for
+    // each entry, and 630, 1080, and 896 entries for a code.
+    assert!(memory >= 2 * 256 * (630 + 1080 + 896), "{memory} bytes");
+    // A part of the stream is not a reason for more memory.
+    for len in (0..stream.len()).step_by(997) {
+        let (result, part) = gloria::brotli::decompress_counted(&stream[..len], MAX);
+        assert_eq!(result, Err(Error::Truncated));
+        assert!(part <= memory, "{len} bytes of the stream: {part} bytes");
+    }
 }
