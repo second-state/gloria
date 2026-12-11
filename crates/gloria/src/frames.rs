@@ -201,6 +201,21 @@ pub(crate) fn frame_of_document(vm: &Vm, core: &Core, document: NodeId) -> Optio
     core.frames.iter().find(|f| f.realm.is_some_and(|r| dom::frame_document(vm, r) == Some(document))).map(|f| f.id)
 }
 
+/// Runs a function with the state of the document of a node. A node of a document that no frame shows (the
+/// document of `DOMParser`, for example) uses the state of the current realm: its images load there.
+/// `None`: the document of the node has another origin than the current document, or the page unloaded it.
+pub(crate) fn with_document_of<T>(vm: &mut Vm, core: &mut Core, node: NodeId, f: impl FnOnce(&mut Vm, &mut Core) -> T) -> Option<T> {
+    let frame = vm.owner_document(node).and_then(|d| frame_of_document(vm, core, d));
+    let Some(realm) = frame.filter(|id| *id != core.frame_id).and_then(|id| core.realm_of(id)) else { return Some(f(vm, core)) };
+    let origin = core.origin.clone();
+    let from = vm.enter_realm(realm);
+    dom::sync_page(vm, core);
+    let out = (!core.dead && core.origin.same(&origin)).then(|| f(vm, core));
+    vm.leave_realm(from);
+    dom::sync_page(vm, core);
+    out
+}
+
 /// The getter of a property of a window that gives a child frame: `window[0]`, or `window.name`.
 /// The data of the function is the index or the name.
 fn child_frame_get(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {

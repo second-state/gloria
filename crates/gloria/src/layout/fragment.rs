@@ -44,6 +44,8 @@ pub enum BoxContent {
     Image(ImageId, f32),
     /// The drawing of the `svg` element of the box.
     Svg,
+    /// The bitmap of the `canvas` element of the box.
+    Canvas,
     /// The icon of an image that did not load.
     BrokenIcon,
     /// A check box (`radio` false) or a radio button (`radio` true).

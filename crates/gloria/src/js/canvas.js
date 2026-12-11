@@ -1,0 +1,484 @@
+// The parts of the canvas bindings that need no native state: `ImageData`, `TextMetrics`, `DOMMatrix`,
+// `DOMPoint`, and the methods of the 2D context that take a dictionary or give an object.
+//
+// The members of the standard that are not here and not in `canvas.rs` are not defined on purpose:
+// `drawFocusIfNeeded`, `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`,
+// `transferControlToOffscreen`, `captureStream`, `OffscreenCanvas`, `ImageBitmap`, and `createImageBitmap`.
+//
+// The value of the file is a function. `$` has the internal functions of Rust (`canvas.rs`), `hooks` has the
+// functions that Rust calls, and `S` has the values that the prelude shares.
+(function ($, hooks, S) {
+  'use strict';
+  const win = globalThis;
+  const { expose, mix, fail, setTimer } = S;
+  const P = (name) => win[name].prototype;
+  const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  // The largest number of pixels of one ImageData object: the limit of the bitmap of a canvas.
+  const MAX_PIXELS = 16 * 1024 * 1024;
+
+  // ---- DOMPoint ----
+
+  let setPoint;
+  class DOMPointReadOnly {
+    #p;
+    constructor(x = 0, y = 0, z = 0, w = 1) { this.#p = [Number(x), Number(y), Number(z), Number(w)]; }
+    get x() { return this.#p[0]; }
+    get y() { return this.#p[1]; }
+    get z() { return this.#p[2]; }
+    get w() { return this.#p[3]; }
+    matrixTransform(matrix) { return DOMMatrixReadOnly.fromMatrix(matrix).transformPoint(this); }
+    toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
+    static fromPoint(p = {}) { return new this(p.x, p.y, p.z, p.w); }
+    static { setPoint = (o, i, v) => { o.#p[i] = Number(v); }; }
+  }
+  class DOMPoint extends DOMPointReadOnly {
+    get x() { return super.x; }
+    set x(v) { setPoint(this, 0, v); }
+    get y() { return super.y; }
+    set y(v) { setPoint(this, 1, v); }
+    get z() { return super.z; }
+    set z(v) { setPoint(this, 2, v); }
+    get w() { return super.w; }
+    set w(v) { setPoint(this, 3, v); }
+  }
+  tag(DOMPointReadOnly, 'DOMPointReadOnly');
+  tag(DOMPoint, 'DOMPoint');
+  expose('DOMPointReadOnly', DOMPointReadOnly);
+  expose('DOMPoint', DOMPoint);
+
+  // ---- DOMMatrix ----
+
+  // A matrix is 16 numbers in column-major order: m11, m12, m13, m14, m21, ...
+  const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const NAMES = ['m11', 'm12', 'm13', 'm14', 'm21', 'm22', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34', 'm41', 'm42', 'm43', 'm44'];
+  const ALIASES = { a: 0, b: 1, c: 4, d: 5, e: 12, f: 13 };
+  // The indexes that are 0 or 1 in a 2D matrix.
+  const FLAT = [2, 3, 6, 7, 8, 9, 11, 14];
+  const from2d = (v) => [v[0], v[1], 0, 0, v[2], v[3], 0, 0, 0, 0, 1, 0, v[4], v[5], 0, 1];
+  // The product A B: the transform that applies B first.
+  const product = (a, b) => {
+    const out = new Array(16);
+    for (let col = 0; col < 4; col++) {
+      for (let row = 0; row < 4; row++) {
+        let sum = 0;
+        for (let k = 0; k < 4; k++) sum += a[k * 4 + row] * b[col * 4 + k];
+        out[col * 4 + row] = sum;
+      }
+    }
+    return out;
+  };
+  const inverse = (m, flat) => {
+    if (flat) {
+      // The closed form for a 2D matrix is exact for the usual values.
+      const det = m[0] * m[5] - m[1] * m[4];
+      if (det === 0 || !Number.isFinite(det)) return null;
+      const [a, b, c, d] = [m[5] / det, -m[1] / det, -m[4] / det, m[0] / det];
+      return from2d([a, b, c, d, -(a * m[12] + c * m[13]), -(b * m[12] + d * m[13])]);
+    }
+    // Gauss-Jordan elimination with a pivot for each column. `a[row][col]`.
+    const a = [0, 1, 2, 3].map((row) => [0, 1, 2, 3].map((col) => m[col * 4 + row]).concat([0, 1, 2, 3].map((col) => (col === row ? 1 : 0))));
+    for (let col = 0; col < 4; col++) {
+      let pivot = col;
+      for (let row = col + 1; row < 4; row++) if (Math.abs(a[row][col]) > Math.abs(a[pivot][col])) pivot = row;
+      if (!(Math.abs(a[pivot][col]) > 0) || !Number.isFinite(a[pivot][col])) return null;
+      [a[col], a[pivot]] = [a[pivot], a[col]];
+      const scale = a[col][col];
+      for (let k = 0; k < 8; k++) a[col][k] /= scale;
+      for (let row = 0; row < 4; row++) {
+        if (row === col) continue;
+        const factor = a[row][col];
+        if (factor !== 0) for (let k = 0; k < 8; k++) a[row][k] -= factor * a[col][k];
+      }
+    }
+    const out = new Array(16);
+    for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) out[col * 4 + row] = a[row][col + 4];
+    return out;
+  };
+  const same = (a, b) => a === b || (Number.isNaN(a) && Number.isNaN(b));
+  // The values of a `DOMMatrixInit` dictionary: [the 16 numbers, is2D].
+  const fromInit = (init) => {
+    if (init === undefined || init === null) return [IDENTITY.slice(), true];
+    if (typeof init !== 'object') throw new TypeError('The matrix is not an object');
+    const m = IDENTITY.slice();
+    for (const [alias, index] of Object.entries(ALIASES)) {
+      const short = init[alias], long = init[NAMES[index]];
+      if (short !== undefined && long !== undefined && !same(Number(short), Number(long))) throw new TypeError(`The matrix has two values for ${alias}`);
+      const value = short !== undefined ? short : long;
+      if (value !== undefined) m[index] = Number(value);
+    }
+    let flat = true;
+    for (const index of FLAT) {
+      const value = init[NAMES[index]];
+      if (value === undefined) continue;
+      m[index] = Number(value);
+      if (m[index] !== 0) flat = false;
+    }
+    if (init.m33 !== undefined) { m[10] = Number(init.m33); if (m[10] !== 1) flat = false; }
+    if (init.m44 !== undefined) { m[15] = Number(init.m44); if (m[15] !== 1) flat = false; }
+    if (init.is2D !== undefined) {
+      if (init.is2D && !flat) throw new TypeError('The matrix says that it is 2D, and it has a 3D value');
+      flat = Boolean(init.is2D);
+    }
+    return [m, flat];
+  };
+  // The six numbers of a 2D matrix of a `DOMMatrix2DInit` dictionary.
+  const init2d = (init) => {
+    const [m, flat] = fromInit(init);
+    if (!flat) throw new TypeError('The matrix is not a 2D matrix');
+    return [m[0], m[1], m[4], m[5], m[12], m[13]];
+  };
+  // The matrix of a transform list of CSS with absolute lengths: `matrix()`, `translate()`, `scale()`, `rotate()`, ...
+  const parseTransform = (text) => {
+    let m = IDENTITY.slice(), flat = true;
+    const source = text.trim();
+    if (source === '' || source === 'none') return [m, true];
+    const pattern = /\s*([a-zA-Z0-9]+)\(([^()]*)\)\s*/y;
+    let at = 0;
+    const angle = (v) => {
+      const match = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(deg|rad|grad|turn)?$/i.exec(v.trim());
+      if (!match || (!match[2] && Number(match[1]) !== 0)) throw new DOMException('The transform has an angle that does not parse', 'SyntaxError');
+      const n = Number(match[1]);
+      return { deg: n, rad: n * 180 / Math.PI, grad: n * 0.9, turn: n * 360 }[(match[2] || 'deg').toLowerCase()];
+    };
+    const length = (v) => {
+      const match = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(px)?$/i.exec(v.trim());
+      if (!match || (!match[2] && Number(match[1]) !== 0)) throw new DOMException('The transform has a length that is not absolute', 'SyntaxError');
+      return Number(match[1]);
+    };
+    const number = (v) => {
+      const n = Number(v.trim());
+      if (v.trim() === '' || Number.isNaN(n)) throw new DOMException('The transform has a number that does not parse', 'SyntaxError');
+      return n;
+    };
+    while (at < source.length) {
+      pattern.lastIndex = at;
+      const match = pattern.exec(source);
+      if (!match) throw new DOMException('The transform does not parse', 'SyntaxError');
+      at = pattern.lastIndex;
+      const args = match[2].split(',');
+      const name = match[1].toLowerCase();
+      // A `switch`: a chain of `else if` nests one level for each branch, and the parser has a limit of the stack.
+      const n = args.length, tan = (v) => Math.tan(angle(v) * Math.PI / 180);
+      let step = null;
+      switch (name) {
+      case 'matrix': if (n === 6) step = from2d(args.map(number)); break;
+      case 'matrix3d': if (n === 16) { step = args.map(number); flat = false; } break;
+      case 'translate': if (n <= 2) step = from2d([1, 0, 0, 1, length(args[0]), n > 1 ? length(args[1]) : 0]); break;
+      case 'translatex': if (n === 1) step = from2d([1, 0, 0, 1, length(args[0]), 0]); break;
+      case 'translatey': if (n === 1) step = from2d([1, 0, 0, 1, 0, length(args[0])]); break;
+      case 'scale': if (n <= 2) step = from2d([number(args[0]), 0, 0, number(args[n - 1]), 0, 0]); break;
+      case 'scalex': if (n === 1) step = from2d([number(args[0]), 0, 0, 1, 0, 0]); break;
+      case 'scaley': if (n === 1) step = from2d([1, 0, 0, number(args[0]), 0, 0]); break;
+      case 'rotate': if (n === 1) step = rotation(0, 0, 1, angle(args[0])); break;
+      case 'skewx': if (n === 1) step = from2d([1, 0, tan(args[0]), 1, 0, 0]); break;
+      case 'skewy': if (n === 1) step = from2d([1, tan(args[0]), 0, 1, 0, 0]); break;
+      case 'skew': if (n <= 2) step = from2d([1, n > 1 ? tan(args[1]) : 0, tan(args[0]), 1, 0, 0]); break;
+      }
+      if (!step) throw new DOMException(`The transform function ${match[1]} is not supported in a matrix`, 'SyntaxError');
+      m = product(m, step);
+    }
+    return [m, flat];
+  };
+  // The matrix of a rotation around an axis. The angle is in degrees.
+  const rotation = (x, y, z, degrees) => {
+    const size = Math.hypot(x, y, z);
+    if (size === 0) return IDENTITY.slice();
+    x /= size; y /= size; z /= size;
+    const half = degrees * Math.PI / 360;
+    const sc = Math.sin(half) * Math.cos(half), sq = Math.sin(half) ** 2;
+    return [
+      1 - 2 * (y * y + z * z) * sq, 2 * (x * y * sq + z * sc), 2 * (x * z * sq - y * sc), 0,
+      2 * (x * y * sq - z * sc), 1 - 2 * (x * x + z * z) * sq, 2 * (y * z * sq + x * sc), 0,
+      2 * (x * z * sq + y * sc), 2 * (y * z * sq - x * sc), 1 - 2 * (x * x + y * y) * sq, 0,
+      0, 0, 0, 1,
+    ];
+  };
+  let state, setState, make;
+  class DOMMatrixReadOnly {
+    #m;
+    #flat;
+    constructor(init) {
+      if (init === undefined) { this.#m = IDENTITY.slice(); this.#flat = true; return; }
+      if (typeof init === 'string') { [this.#m, this.#flat] = parseTransform(init); return; }
+      const values = Array.from(init, Number);
+      if (values.length === 6) { this.#m = from2d(values); this.#flat = true; }
+      else if (values.length === 16) { this.#m = values; this.#flat = false; }
+      else throw new TypeError('A matrix needs 6 or 16 numbers');
+    }
+    static {
+      state = (o) => [o.#m, o.#flat];
+      setState = (o, m, flat) => { o.#m = m; o.#flat = flat; return o; };
+      make = (C, m, flat) => setState(new C(), m, flat);
+    }
+    static fromMatrix(other) { const [m, flat] = other instanceof DOMMatrixReadOnly ? state(other) : fromInit(other); return make(this, m.slice(), flat); }
+    static fromFloat32Array(array) { return new this(Array.from(array)); }
+    static fromFloat64Array(array) { return new this(Array.from(array)); }
+    get is2D() { return this.#flat; }
+    get isIdentity() { return this.#m.every((v, i) => v === IDENTITY[i]); }
+    translate(tx = 0, ty = 0, tz = 0) { return DOMMatrix.fromMatrix(this).translateSelf(tx, ty, tz); }
+    scale(sx, sy, sz, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scaleSelf(sx, sy, sz, ox, oy, oz); }
+    scaleNonUniform(sx = 1, sy = 1) { return DOMMatrix.fromMatrix(this).scaleSelf(sx, sy, 1, 0, 0, 0); }
+    scale3d(scale, ox, oy, oz) { return DOMMatrix.fromMatrix(this).scale3dSelf(scale, ox, oy, oz); }
+    rotate(rx, ry, rz) { return DOMMatrix.fromMatrix(this).rotateSelf(rx, ry, rz); }
+    rotateFromVector(x, y) { return DOMMatrix.fromMatrix(this).rotateFromVectorSelf(x, y); }
+    rotateAxisAngle(x, y, z, angle) { return DOMMatrix.fromMatrix(this).rotateAxisAngleSelf(x, y, z, angle); }
+    skewX(sx) { return DOMMatrix.fromMatrix(this).skewXSelf(sx); }
+    skewY(sy) { return DOMMatrix.fromMatrix(this).skewYSelf(sy); }
+    multiply(other) { return DOMMatrix.fromMatrix(this).multiplySelf(other); }
+    flipX() { return make(DOMMatrix, product(this.#m, from2d([-1, 0, 0, 1, 0, 0])), this.#flat); }
+    flipY() { return make(DOMMatrix, product(this.#m, from2d([1, 0, 0, -1, 0, 0])), this.#flat); }
+    inverse() { return DOMMatrix.fromMatrix(this).invertSelf(); }
+    transformPoint(point = {}) {
+      const p = [point.x ?? 0, point.y ?? 0, point.z ?? 0, point.w ?? 1].map(Number), m = this.#m;
+      const out = [0, 1, 2, 3].map((row) => m[row] * p[0] + m[4 + row] * p[1] + m[8 + row] * p[2] + m[12 + row] * p[3]);
+      return new DOMPoint(out[0], out[1], out[2], out[3]);
+    }
+    toFloat32Array() { return new Float32Array(this.#m); }
+    toFloat64Array() { return new Float64Array(this.#m); }
+    toString() {
+      if (this.#m.some((v) => !Number.isFinite(v))) fail('InvalidStateError', 'The matrix has a value that is not finite');
+      const m = this.#m;
+      return this.#flat ? `matrix(${[m[0], m[1], m[4], m[5], m[12], m[13]].join(', ')})` : `matrix3d(${m.join(', ')})`;
+    }
+    toJSON() {
+      const out = {};
+      for (const alias of Object.keys(ALIASES)) out[alias] = this[alias];
+      for (const name of NAMES) out[name] = this[name];
+      out.is2D = this.is2D;
+      out.isIdentity = this.isIdentity;
+      return out;
+    }
+  }
+  class DOMMatrix extends DOMMatrixReadOnly {
+    multiplySelf(other) {
+      const [m, flat] = state(this), [o, otherFlat] = other instanceof DOMMatrixReadOnly ? state(other) : fromInit(other);
+      setState(this, product(m, o), flat && otherFlat);
+      return this;
+    }
+    preMultiplySelf(other) {
+      const [m, flat] = state(this), [o, otherFlat] = other instanceof DOMMatrixReadOnly ? state(other) : fromInit(other);
+      setState(this, product(o, m), flat && otherFlat);
+      return this;
+    }
+    #apply(step, flat) { const [m, was] = state(this); setState(this, product(m, step), was && flat); return this; }
+    translateSelf(tx = 0, ty = 0, tz = 0) {
+      [tx, ty, tz] = [Number(tx), Number(ty), Number(tz)];
+      return this.#apply([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, tx, ty, tz, 1], tz === 0);
+    }
+    scaleSelf(sx = 1, sy, sz = 1, ox = 0, oy = 0, oz = 0) {
+      sx = Number(sx);
+      sy = sy === undefined ? sx : Number(sy);
+      [sz, ox, oy, oz] = [Number(sz), Number(ox), Number(oy), Number(oz)];
+      this.translateSelf(ox, oy, oz);
+      this.#apply([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1], sz === 1);
+      return this.translateSelf(-ox, -oy, -oz);
+    }
+    scale3dSelf(scale = 1, ox = 0, oy = 0, oz = 0) { return this.scaleSelf(scale, scale, scale, ox, oy, oz); }
+    rotateSelf(rx = 0, ry, rz) {
+      // One argument is a rotation around the z axis.
+      if (ry === undefined && rz === undefined) { rz = rx; rx = 0; ry = 0; }
+      [rx, ry, rz] = [Number(rx), Number(ry ?? 0), Number(rz ?? 0)];
+      this.#apply(rotation(0, 0, 1, rz), true);
+      if (ry !== 0) this.#apply(rotation(0, 1, 0, ry), false);
+      if (rx !== 0) this.#apply(rotation(1, 0, 0, rx), false);
+      return this;
+    }
+    rotateFromVectorSelf(x = 0, y = 0) {
+      [x, y] = [Number(x), Number(y)];
+      return x === 0 && y === 0 ? this : this.#apply(rotation(0, 0, 1, Math.atan2(y, x) * 180 / Math.PI), true);
+    }
+    rotateAxisAngleSelf(x = 0, y = 0, z = 0, angle = 0) {
+      [x, y, z] = [Number(x), Number(y), Number(z)];
+      return this.#apply(rotation(x, y, z, Number(angle)), x === 0 && y === 0);
+    }
+    skewXSelf(sx = 0) { return this.#apply(from2d([1, 0, Math.tan(Number(sx) * Math.PI / 180), 1, 0, 0]), true); }
+    skewYSelf(sy = 0) { return this.#apply(from2d([1, Math.tan(Number(sy) * Math.PI / 180), 0, 1, 0, 0]), true); }
+    invertSelf() {
+      const [m, flat] = state(this);
+      const out = inverse(m, flat);
+      // A matrix without an inverse becomes a matrix of NaN that is not 2D.
+      setState(this, out ?? new Array(16).fill(NaN), out ? flat : false);
+      return this;
+    }
+    setMatrixValue(text) { const [m, flat] = parseTransform(String(text)); setState(this, m, flat); return this; }
+  }
+  NAMES.forEach((name, index) => {
+    Object.defineProperty(DOMMatrixReadOnly.prototype, name, { get() { return state(this)[0][index]; }, enumerable: true, configurable: true });
+    Object.defineProperty(DOMMatrix.prototype, name, {
+      get() { return state(this)[0][index]; },
+      set(v) { const [m, flat] = state(this); m[index] = Number(v); if (FLAT.includes(index) || index === 10 || index === 15) setState(this, m, flat && m[index] === IDENTITY[index]); },
+      enumerable: true, configurable: true,
+    });
+  });
+  for (const [alias, index] of Object.entries(ALIASES)) {
+    Object.defineProperty(DOMMatrixReadOnly.prototype, alias, { get() { return state(this)[0][index]; }, enumerable: true, configurable: true });
+    Object.defineProperty(DOMMatrix.prototype, alias, { get() { return state(this)[0][index]; }, set(v) { state(this)[0][index] = Number(v); }, enumerable: true, configurable: true });
+  }
+  tag(DOMMatrixReadOnly, 'DOMMatrixReadOnly');
+  tag(DOMMatrix, 'DOMMatrix');
+  expose('DOMMatrixReadOnly', DOMMatrixReadOnly);
+  expose('DOMMatrix', DOMMatrix);
+
+  // ---- ImageData ----
+
+  const size = (v, what) => {
+    const n = Number(v) >>> 0;
+    if (n === 0) fail('IndexSizeError', `The ${what} of an ImageData is zero`);
+    return n;
+  };
+  const colorSpace = (settings) => {
+    const space = settings === undefined || settings === null ? undefined : settings.colorSpace;
+    // The engine has the color space sRGB only.
+    if (space !== undefined && String(space) !== 'srgb') throw new TypeError(`The color space '${space}' is not supported`);
+  };
+  class ImageData {
+    #data;
+    #width;
+    #height;
+    constructor(first, second, third, fourth) {
+      if (arguments.length < 2) throw new TypeError('ImageData needs 2 arguments');
+      if (first instanceof Uint8ClampedArray) {
+        const length = first.length;
+        if (length === 0 || length % 4 !== 0) fail('InvalidStateError', 'The length of the data is not a multiple of 4 that is more than zero');
+        const width = size(second, 'width');
+        if ((length / 4) % width !== 0) fail('IndexSizeError', 'The length of the data is not a multiple of the width');
+        const height = length / 4 / width;
+        if (third !== undefined && size(third, 'height') !== height) fail('IndexSizeError', 'The height does not agree with the length of the data');
+        colorSpace(fourth);
+        [this.#data, this.#width, this.#height] = [first, width, height];
+      } else {
+        const width = size(first, 'width'), height = size(second, 'height');
+        colorSpace(third);
+        if (width * height > MAX_PIXELS) throw new RangeError('The ImageData has too many pixels');
+        [this.#data, this.#width, this.#height] = [new Uint8ClampedArray(width * height * 4), width, height];
+      }
+    }
+    get data() { return this.#data; }
+    get width() { return this.#width; }
+    get height() { return this.#height; }
+    get colorSpace() { return 'srgb'; }
+  }
+  tag(ImageData, 'ImageData');
+  expose('ImageData', ImageData);
+
+  // ---- TextMetrics ----
+
+  const METRICS = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent', 'actualBoundingBoxAscent',
+    'actualBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent', 'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'];
+  let makeMetrics;
+  class TextMetrics {
+    #values;
+    constructor(key, values) {
+      if (key !== METRICS) throw new TypeError('Illegal constructor');
+      this.#values = values;
+    }
+    static { makeMetrics = (values) => new TextMetrics(METRICS, values); }
+    static value(o, i) { return o.#values[i]; }
+  }
+  const metric = TextMetrics.value;
+  delete TextMetrics.value;
+  METRICS.forEach((name, i) => Object.defineProperty(TextMetrics.prototype, name, { get() { return metric(this, i); }, enumerable: true, configurable: true }));
+  tag(TextMetrics, 'TextMetrics');
+  expose('TextMetrics', TextMetrics);
+
+  // ---- The 2D context ----
+
+  // The 8 radii of `roundRect`, or `null` if a value is not finite: upper left, upper right, lower right, lower left.
+  const cornerRadii = (radii) => {
+    let list = radii === undefined ? [0] : radii;
+    if (typeof list === 'number' || list === null || typeof list !== 'object' || typeof list[Symbol.iterator] !== 'function') list = [list];
+    else list = Array.from(list);
+    if (list.length < 1 || list.length > 4) throw new RangeError('roundRect needs 1 to 4 radii');
+    const pairs = [];
+    let finite = true;
+    for (const r of list) {
+      const pair = r !== null && typeof r === 'object' ? [Number(r.x ?? 0), Number(r.y ?? 0)] : [Number(r), Number(r)];
+      if (!Number.isFinite(pair[0]) || !Number.isFinite(pair[1])) { finite = false; continue; }
+      if (pair[0] < 0 || pair[1] < 0) throw new RangeError('A radius of roundRect is negative');
+      pairs.push(pair);
+    }
+    if (!finite) return null;
+    const [a, b = a, c = a, d = b] = pairs;
+    return [...a, ...b, ...c, ...d];
+  };
+  const roundRect = function (x, y, w, h, radii) {
+    if (arguments.length < 4) throw new TypeError('roundRect needs 4 arguments');
+    const corners = cornerRadii(radii);
+    if (corners !== null) $.pathRoundRect(this, x, y, w, h, ...corners);
+  };
+  const C2D = P('CanvasRenderingContext2D');
+  mix(C2D, {
+    roundRect,
+    setTransform(a, b, c, d, e, f) {
+      if (arguments.length <= 1) {
+        const m = init2d(a instanceof DOMMatrixReadOnly ? a.toJSON() : a);
+        $.c2dSetTransform(this, ...m);
+      } else if (arguments.length < 6) {
+        throw new TypeError('setTransform needs 0, 1, or 6 arguments');
+      } else {
+        $.c2dSetTransform(this, a, b, c, d, e, f);
+      }
+    },
+    getTransform() { return new DOMMatrix($.c2dTransform(this)); },
+    measureText(text) {
+      if (arguments.length < 1) throw new TypeError('measureText needs 1 argument');
+      return makeMetrics($.c2dMeasure(this, String(text)));
+    },
+    createImageData(first, second, settings) {
+      if (arguments.length < 1) throw new TypeError('createImageData needs 1 argument');
+      if (arguments.length === 1) {
+        if (!(first instanceof ImageData)) throw new TypeError('The argument is not an ImageData');
+        return new ImageData(first.width, first.height);
+      }
+      const width = Math.abs(Number(first) | 0), height = Math.abs(Number(second) | 0);
+      if (width === 0 || height === 0) fail('IndexSizeError', 'A side of the ImageData is zero');
+      return new ImageData(width, height, settings);
+    },
+    getImageData(sx, sy, sw, sh, settings) {
+      if (arguments.length < 4) throw new TypeError('getImageData needs 4 arguments');
+      [sx, sy, sw, sh] = [sx | 0, sy | 0, sw | 0, sh | 0];
+      if (sw === 0 || sh === 0) fail('IndexSizeError', 'A side of the rectangle is zero');
+      colorSpace(settings);
+      if (sw < 0) { sx += sw; sw = -sw; }
+      if (sh < 0) { sy += sh; sh = -sh; }
+      const buffer = $.c2dGetImageData(this, sx, sy, sw, sh);
+      return new ImageData(new Uint8ClampedArray(buffer), sw, sh);
+    },
+    putImageData(image, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
+      if (arguments.length < 3) throw new TypeError('putImageData needs 3 arguments');
+      if (!(image instanceof ImageData)) throw new TypeError('The first argument is not an ImageData');
+      if (arguments.length > 3 && arguments.length < 7) throw new TypeError('putImageData needs 3 or 7 arguments');
+      const data = image.data;
+      let [x, y, w, h] = arguments.length >= 7 ? [dirtyX | 0, dirtyY | 0, dirtyWidth | 0, dirtyHeight | 0] : [0, 0, image.width, image.height];
+      if (w < 0) { x += w; w = -w; }
+      if (h < 0) { y += h; h = -h; }
+      $.c2dPutImageData(this, data.buffer, data.byteOffset, image.width, image.height, dx | 0, dy | 0, x, y, w, h);
+    },
+  });
+  mix(P('Path2D'), {
+    roundRect,
+    addPath(path, transform) {
+      if (!(path instanceof win.Path2D)) throw new TypeError('The argument of addPath is not a Path2D');
+      $.pathAdd(this, path, ...init2d(transform instanceof DOMMatrixReadOnly ? transform.toJSON() : transform));
+    },
+  });
+  mix(P('CanvasPattern'), {
+    setTransform(transform) { $.patternTransform(this, ...init2d(transform instanceof DOMMatrixReadOnly ? transform.toJSON() : transform)); },
+  });
+  // The size of the bitmap: the attributes as non-negative integers.
+  const dimension = (name, index, dflt) => ({
+    get() { return $.canvasSize(this)[index]; },
+    set(v) { const n = Number(v) >>> 0; $.setAttr(this, name, String(n > 0x7fffffff ? dflt : n)); },
+    enumerable: true, configurable: true,
+  });
+  Object.defineProperty(P('HTMLCanvasElement'), 'width', dimension('width', 0, 300));
+  Object.defineProperty(P('HTMLCanvasElement'), 'height', dimension('height', 1, 150));
+  mix(P('HTMLCanvasElement'), {
+    toBlob(callback, type, quality) {
+      if (typeof callback !== 'function') throw new TypeError('The callback of toBlob is not a function');
+      // A canvas that is not origin-clean throws here, before the task.
+      const png = $.canvasPng(this);
+      setTimer(false, () => callback.call(win, png === null ? null : new win.Blob([png], { type: 'image/png' })), 0, []);
+    },
+  });
+})

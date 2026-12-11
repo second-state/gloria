@@ -209,6 +209,8 @@ pub fn document(dom: &Dom, root: NodeId, ids: &mut Ids) -> Option<Document> {
 pub enum Source {
     File(ImageId),
     Element(NodeId),
+    /// The bitmap of a `canvas` element (`crate::canvas`). The store only gives the image its id.
+    Canvas(NodeId),
     /// An SVG file as a mask of one color (`mask-image`): each pixel has the color (red, green, blue, alpha) times
     /// the alpha of the file.
     Mask(ImageId, [u8; 4]),
@@ -242,6 +244,10 @@ pub struct Store {
     /// The masks from images that are not SVG files, without pixels yet: the id of the mask, the id of the image,
     /// and the color.
     copies: Vec<(u32, u32, [u8; 4])>,
+    /// The version of the bitmap that the image of each `canvas` element shows.
+    canvases: HashMap<NodeId, u64>,
+    /// The images of `canvas` elements that have no pixels yet.
+    canvas_waiting: Vec<(u32, NodeId)>,
     /// The `svg` elements whose documents this paint made.
     current: HashSet<NodeId>,
     ids: Ids,
@@ -254,6 +260,36 @@ impl Store {
     /// Keeps the document of an SVG file. `id` is the id of the image of the file.
     pub fn add_file(&mut self, id: u32, document: Document) {
         self.files.insert(id, Rc::new(document));
+    }
+
+    /// The document of an SVG file.
+    pub fn file(&self, id: ImageId) -> Option<Rc<Document>> {
+        self.files.get(&id.0).cloned()
+    }
+
+    /// The image of the bitmap of a `canvas` element. `version` changes when the bitmap changes: the image gets
+    /// another id then, so a host that keeps its own form of an image by its id makes a new one.
+    pub fn request_canvas(&mut self, node: NodeId, version: u64, width: u32, height: u32) -> (ImageId, u32, u32) {
+        let key = (Source::Canvas(node), width, height);
+        if self.canvases.get(&node) == Some(&version) {
+            if let Some(&id) = self.drawings.get(&key) {
+                return (ImageId(id), width, height);
+            }
+        }
+        // The old image stays until the sweep, so the new image has another id.
+        self.drawings.retain(|k, _| k.0 != Source::Canvas(node));
+        let id = self.new_id();
+        self.drawings.insert(key, id);
+        // The pixels are a copy of the bitmap: the limit of the canvases counts them, not the limit of this store.
+        self.pixels.insert(id, 0);
+        self.canvases.insert(node, version);
+        self.canvas_waiting.push((id, node));
+        (ImageId(id), width, height)
+    }
+
+    /// The images that `request_canvas` made in this paint. The caller gives them their pixels after `draw`.
+    pub fn take_canvases(&mut self) -> Vec<(u32, NodeId)> {
+        std::mem::take(&mut self.canvas_waiting)
     }
 
     pub fn remove_file(&mut self, id: u32) {
@@ -299,6 +335,7 @@ impl Store {
         }
         let document = match source {
             Source::File(id) | Source::Mask(id, _) => self.files.get(&id.0)?.clone(),
+            Source::Canvas(_) => return None,
             Source::Element(node) => {
                 if !self.current.contains(&node) {
                     // The first request of this paint: read the element again, and compare with the last paint.
@@ -393,5 +430,6 @@ impl Store {
         // The document of an element stays while a drawing of the element shows.
         let shown: HashSet<Source> = self.drawings.keys().map(|key| key.0).collect();
         self.elements.retain(|node, _| shown.contains(&Source::Element(*node)));
+        self.canvases.retain(|node, _| shown.contains(&Source::Canvas(*node)));
     }
 }

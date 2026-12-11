@@ -865,18 +865,10 @@ impl<'a> Cx<'a> {
                     style.font_size = font_size(sv, parent.font_size, &ctx)
                 }
                 (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "bolder" => {
-                    style.font_weight = match parent.font_weight {
-                        0..=349 => 400,
-                        350..=549 => 700,
-                        _ => 900,
-                    }
+                    style.font_weight = bolder(parent.font_weight)
                 }
                 (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "lighter" => {
-                    style.font_weight = match parent.font_weight {
-                        0..=549 => 100,
-                        550..=749 => 400,
-                        _ => 700,
-                    }
+                    style.font_weight = lighter(parent.font_weight)
                 }
                 (Prop::FontSize | Prop::FontWeight, v) => {
                     self.apply(style, *p, v, parent, &ctx)
@@ -939,6 +931,64 @@ impl KeyframeSource for Cx<'_> {
         let mut style = base.clone();
         let props = self.apply_declarations(&mut style, decls, parent, false);
         (style, props)
+    }
+}
+
+/// The values of the `font` attribute of the 2D context of a canvas: the style of `parent` with the font
+/// properties of the text. `None`: the text is not a value of the `font` property, or it has a keyword that all
+/// properties have (`inherit`, for example). The line height does not apply to a canvas.
+pub(crate) fn canvas_font(text: &str, parent: &ComputedStyle, mut ctx: Ctx) -> Option<ComputedStyle> {
+    // A keyword that all properties have is not a value of the attribute, also in the place of a family.
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = cssparser::Parser::new(&mut input);
+    while let Ok(token) = parser.next() {
+        if let cssparser::Token::Ident(word) = token {
+            if ["inherit", "initial", "unset", "revert", "revert-layer", "default"].iter().any(|k| word.eq_ignore_ascii_case(k)) {
+                return None;
+            }
+        }
+    }
+    let decls = super::sheet::parse_declaration("font", text, false)?;
+    let mut style = ComputedStyle::inherit(parent);
+    ctx.em = parent.font_size;
+    for d in &decls {
+        let Decl::Longhand(p, PValue::Value(sv)) = &d.decl else { return None };
+        if d.important {
+            return None;
+        }
+        match (p, sv) {
+            (Prop::FontSize, sv) => style.font_size = font_size(sv, parent.font_size, &ctx),
+            (Prop::FontWeight, Sv::Kw(k)) if k == "bolder" => style.font_weight = bolder(parent.font_weight),
+            (Prop::FontWeight, Sv::Kw(k)) if k == "lighter" => style.font_weight = lighter(parent.font_weight),
+            (Prop::LineHeight, _) => {}
+            _ => p.apply(&mut style, sv, &ctx),
+        }
+    }
+    Some(style)
+}
+
+/// A length of the 2D context of a canvas (`letterSpacing`, `wordSpacing`) in pixels.
+pub(crate) fn canvas_length(text: &str, ctx: &Ctx) -> Option<f32> {
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let len = super::values::parse_len(&mut parser, false, false).ok()?;
+    parser.expect_exhausted().ok()?;
+    Some(len.to_px(ctx, 0.0)).filter(|v| v.is_finite())
+}
+
+fn bolder(parent: u16) -> u16 {
+    match parent {
+        0..=349 => 400,
+        350..=549 => 700,
+        _ => 900,
+    }
+}
+
+fn lighter(parent: u16) -> u16 {
+    match parent {
+        0..=549 => 100,
+        550..=749 => 400,
+        _ => 700,
     }
 }
 
@@ -1155,7 +1205,6 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
             | "th"
             | "col"
             | "colgroup"
-            | "canvas"
             | "video"
             | "iframe"
             | "embed"

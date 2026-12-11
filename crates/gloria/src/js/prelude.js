@@ -652,7 +652,6 @@
   reflect('HTMLAreaElement', { href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });
   reflect('HTMLBaseElement', { href: 'url', target: 'str' });
   reflect('HTMLButtonElement', { type: ['enum', 'type', ['submit', 'reset', 'button'], 'submit'], name: 'str', value: 'str', disabled: 'bool', autofocus: 'bool' });
-  reflect('HTMLCanvasElement', { width: ['int', 'width', 300], height: ['int', 'height', 150] });
   reflect('HTMLFieldSetElement', { disabled: 'bool', name: 'str' });
   reflect('HTMLFormElement', {
     action: 'url', method: ['enum', 'method', ['get', 'post', 'dialog'], 'get'], name: 'str', target: 'str', acceptCharset: ['str', 'accept-charset'],
@@ -1077,7 +1076,6 @@
   });
   mix(P('HTMLTitleElement'), { get text() { return this.textContent; }, set text(v) { this.textContent = v; } });
   mix(P('HTMLTemplateElement'), { get content() { return $.templateContent(this); } });
-  mix(P('HTMLCanvasElement'), { getContext() { $.attr(this, 'id'); return null; } });
   const elementConstructor = (name, tag, init) => {
     const C = function (...args) {
       if (!new.target) throw new TypeError(`The constructor ${name} needs 'new'`);
