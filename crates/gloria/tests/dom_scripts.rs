@@ -187,3 +187,41 @@ fn a_task_that_is_too_long_stops() {
     assert_eq!(log(&mut h), ["ERROR A script used more steps than the budget of a task. The page stopped it.", "next task"]);
     assert!(h.texts().contains(&"after".to_string()));
 }
+
+#[test]
+fn the_form_owner_of_each_element_comes_from_one_walk() {
+    // The `form` attribute, a form in a form (only a script can make it), and an element outside of each form.
+    let mut h = harness(
+        "<form id=f><input name=a><fieldset><input name=b form=g><input name=c form=none></fieldset><div id=d></div></form>
+         <form id=g><input name=e></form><input name=h form=f><input name=i>",
+    );
+    let r = h.page.eval(
+        r#"const inner = document.createElement('form'); inner.id = 'inner';
+        inner.innerHTML = '<input name=j><input name=k form=f>';
+        document.getElementById('d').append(inner);
+        const names = (f) => [...f.elements].map((e) => e.name || e.localName).join('');
+        const f = document.getElementById('f'), g = document.getElementById('g');
+        [names(f), names(g), names(inner), f.elements.h === document.getElementsByName('h')[0], f.elements.j, new FormData(f).has('k'),
+         [...document.querySelectorAll('input')].map((e) => e.form ? e.form.id : '-').join()].join(' ')"#,
+    )
+    .expect("the script");
+    assert_eq!(r, "afieldsetkh be j true  true f,g,-,inner,f,g,f,-");
+}
+
+#[test]
+fn a_form_with_deep_fieldsets_is_not_slow() {
+    // Each access of `form.elements` made a new list, and each element of the list walked to its form: the time
+    // was the third power of the depth (2000 levels: 130 s).
+    let start = std::time::Instant::now();
+    let mut h = harness("<body>");
+    let r = h.page.eval(
+        r#"var f = document.createElement('form'); var d = f;
+        for (var i = 0; i < 2000; i++) { var c = document.createElement('fieldset'); d.appendChild(c); d = c; }
+        var inp = document.createElement('input'); inp.name = 'a'; inp.value = 'b'; inp.required = true; d.appendChild(inp);
+        document.body.appendChild(f);
+        [f.elements.length, inp.form === f, f.checkValidity(), new FormData(f).get('a'), inp.matches(':enabled')].join()"#,
+    )
+    .expect("the script");
+    assert_eq!(r, "2001,true,true,b,true");
+    assert!(start.elapsed() < std::time::Duration::from_secs(30), "{:?}", start.elapsed());
+}
