@@ -1,0 +1,93 @@
+//! The time of layout for nested containers. A container can lay out one child more than one time. If each level
+//! does that without a table of the results, the time grows exponentially with the depth: 40 levels with two
+//! layouts for each level are 2^40 layouts. Each test builds 40 levels and has a time limit that a layout with
+//! a linear or a quadratic time passes on a slow machine, and that an exponential time does not pass.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+const LEVELS: usize = 40;
+const LIMIT: Duration = Duration::from_secs(20);
+/// The tests run on a thread with this stack, so that the stack guard does not cut the tree in a debug build.
+const STACK: usize = 64 << 20;
+
+/// Loads a page of `LEVELS` nested copies of `level` around an element with the id `x`. `{h}` in `level` is a
+/// height in pixels that is larger at the outer levels. Returns the rectangle of `x`.
+fn nested(level: &'static str) -> gloria::geom::Rect {
+    let run = move || {
+        let mut html = String::from("<!doctype html><body style='height:100%'>");
+        for i in 0..LEVELS {
+            html.push_str(&level.replace("{h}", &((LEVELS - i) * 30).to_string()));
+        }
+        html.push_str("<b id=x>x</b>");
+        let start = Instant::now();
+        let mut h = common::empty();
+        h.page.set_stack_budget(STACK - (1 << 20));
+        h.page.load_html(&html, &format!("{}/", common::ORIGIN));
+        h.settle();
+        let rect = h.rect("x");
+        let _ = h.page.display_list().items.len();
+        let time = start.elapsed();
+        assert!(time < LIMIT, "the layout of {LEVELS} levels of {level:?} took {time:?}");
+        rect
+    };
+    std::thread::Builder::new().stack_size(STACK).spawn(run).expect("a thread").join().expect("the thread did not panic")
+}
+
+/// The innermost element has a box: the stack guard did not cut the tree.
+fn check(level: &'static str) {
+    let r = nested(level);
+    assert!(r.width > 0.0 && r.height > 0.0, "the innermost element of {level:?} has the box {r:?}");
+}
+
+#[test]
+fn column_flex() {
+    check("<div style='display:flex;flex-direction:column'>");
+    check("<div style='display:flex;flex-direction:column;align-items:center'>");
+    check("<div style='display:flex;flex-direction:column;min-height:{h}px'><p>a</p><div style='flex:1;display:flex;flex-direction:column'>");
+}
+
+#[test]
+fn row_flex() {
+    check("<div style='display:flex'>");
+    // A stretched item has a second layout at the height of the line.
+    check("<div style='display:flex'><div style='height:{h}px;width:5px'></div><div style='display:flex'>a b");
+    check("<div style='display:flex;flex-wrap:wrap'><div style='height:{h}px;width:5px'></div><div style='display:flex;flex-wrap:wrap'>a b");
+    check("<div style='display:flex'><div style='display:flex;flex-direction:column;flex:1'><p>a b</p>");
+}
+
+#[test]
+fn grid() {
+    check("<div style='display:grid'>");
+    check("<div style='display:grid;grid-template-columns:auto 1fr'><div style='height:{h}px'>s</div><div>");
+    check("<div style='display:grid;grid-template-rows:1fr auto;min-height:{h}px'><div>");
+    check("<div style='display:grid;place-items:center'><div>a b");
+}
+
+#[test]
+fn table() {
+    check("<table><tr><td>");
+    check("<table><tr><td style='height:{h}px'>a b</td><td style='vertical-align:middle'>");
+    check("<table style='width:100%;height:100%'><tr><td>a b");
+    check("<div style='display:table'>");
+}
+
+#[test]
+fn shrink_to_fit() {
+    check("<div style='float:left'>a b <div style='float:right'>c</div>");
+    check("<span style='display:inline-block;max-width:90%'>a b ");
+    check("<div style='position:absolute;left:1px'>a b ");
+    check("<div style='width:fit-content;min-width:min-content'>a b ");
+}
+
+#[test]
+fn blocks() {
+    check("<div style='margin:1px 0'><p style='margin:3px 0'></p>");
+    check("<div style='overflow:hidden'><p>a</p>");
+}
+
+#[test]
+fn mixed() {
+    check("<div style='display:flex;flex-direction:column'><div style='display:grid'><table><tr><td><div style='float:left'><span style='display:inline-block'>a b ");
+}

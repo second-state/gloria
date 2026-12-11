@@ -52,6 +52,7 @@ impl Dims {
 }
 
 /// A box with `position: absolute` or `fixed` that waits for the layout of its containing block.
+#[derive(Clone)]
 pub struct AbsPending<'a> {
     pub b: &'a LayoutBox,
     /// The static position, relative to the border box of the fragment that is in work.
@@ -69,10 +70,22 @@ pub struct LayoutCx<'a> {
     /// block. Without them, the time for nested blocks grows with the third power of the depth.
     through: std::cell::RefCell<HashMap<(*const LayoutBox, u32), bool>>,
     top_margins: std::cell::RefCell<HashMap<(*const LayoutBox, u32), block::Margin>>,
+    /// The results of `layout_box`. A container can lay out one child more than one time (a flex item: one time
+    /// for its content size and one time for its used size). Without this table, the time for nested containers
+    /// grows exponentially with the depth. The value is `None` after the first layout and the result after the
+    /// second layout: thus a box that has one layout, which is the usual case, makes no copy of its fragment.
+    boxes: HashMap<BoxKey, Option<BoxResult<'a>>>,
     pub abs: Vec<AbsPending<'a>>,
     /// More than zero while a layout only measures: then boxes out of flow are not recorded.
     measuring: u32,
 }
+
+/// The input of `layout_box`: the box, the content-box width, the containing block, the forced height, and
+/// the mode (a layout that only measures does not record the boxes out of flow). The numbers are bit patterns.
+type BoxKey = (*const LayoutBox, u32, u32, Option<u32>, Option<u32>, bool);
+
+/// The output of `layout_box`: the fragment, and the positioned boxes that still wait for a containing block.
+type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
 /// the positioned boxes whose containing block is the viewport.
@@ -86,6 +99,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         intrinsic: HashMap::new(),
         through: Default::default(),
         top_margins: Default::default(),
+        boxes: HashMap::new(),
         abs: Vec::new(),
         measuring: 0,
     };
@@ -507,12 +521,40 @@ impl<'a> LayoutCx<'a> {
     /// Lays out a box that makes its own formatting context, with a known content-box width.
     /// The fragment is at (0, 0). `forced_height` is a content-box height that the caller decided (stretch).
     pub fn layout_box(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
-        let mark = self.abs.len();
-        let dims = self.dims(&b.style, cb.width);
         // The stack is low (`gloria_js::guard`): the box is empty.
         if crate::guard::stack_low() {
+            let dims = self.dims(&b.style, cb.width);
             return self.make_box(b, GSize::new(content_w, forced_height.unwrap_or(0.0)), &dims, "block");
         }
+        let key: BoxKey = (
+            b as *const LayoutBox,
+            content_w.to_bits(),
+            cb.width.to_bits(),
+            cb.height.map(f32::to_bits),
+            forced_height.map(f32::to_bits),
+            self.measuring > 0,
+        );
+        let mark = self.abs.len();
+        let seen = match self.boxes.get(&key) {
+            Some(Some((frag, abs))) => {
+                let frag = frag.clone();
+                self.abs.extend(abs.iter().cloned());
+                return frag;
+            }
+            Some(None) => true,
+            None => false,
+        };
+        let frag = self.layout_box_now(b, content_w, cb, forced_height);
+        let result = seen.then(|| (frag.clone(), self.abs[mark..].to_vec()));
+        self.boxes.insert(key, result);
+        frag
+    }
+
+    /// The work of `layout_box`.
+    #[inline(never)]
+    fn layout_box_now(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+        let mark = self.abs.len();
+        let dims = self.dims(&b.style, cb.width);
         let mut frag = match &b.kind {
             BoxKind::Replaced(r) => {
                 let size = self.replaced_size(b, r, cb, &dims);

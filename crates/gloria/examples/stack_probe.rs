@@ -216,6 +216,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("layout-deep-inline-ellipsis", js(deep("span", "", "document.body.style.cssText='width:20px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis';d.getBoundingClientRect().width"))),
         ("layout-deep-inline-block", js(deep("span", "display:inline-block", "d.getBoundingClientRect().width"))),
         ("layout-deep-flex", js(deep("div", "display:flex", "d.getBoundingClientRect().width"))),
+        ("layout-deep-flex-column", js(deep("div", "display:flex;flex-direction:column", "d.getBoundingClientRect().width"))),
+        ("layout-deep-flex-stretch", js(deep("div", "display:flex;min-height:9px", "d.getBoundingClientRect().width"))),
         ("layout-deep-inline-flex", js(deep("div", "display:inline-flex", "d.getBoundingClientRect().width"))),
         ("layout-deep-grid", js(deep("div", "display:grid;grid-template-columns:auto 1fr", "d.getBoundingClientRect().width"))),
         ("layout-deep-table", js(deep("div", "display:table", "d.getBoundingClientRect().width"))),
