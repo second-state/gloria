@@ -345,6 +345,10 @@ pub struct FunctionProto {
     pub positions: Box<[u8]>,
     /// Where `source` is in its file. All functions of one compilation share it.
     pub origin: Rc<Origin>,
+    /// The bytes that this function holds, without `source` and without the functions in `protos`.
+    pub bytes: usize,
+    /// The number of the last collection that counted the bytes of this function (`Heap::proto_bytes`).
+    pub gc_stamp: std::cell::Cell<u32>,
 }
 
 /// Where the source text of one compilation is in its file.
@@ -363,6 +367,8 @@ pub struct Origin {
     /// needs it: a file that a tool made small has one line of many thousand characters, and a page can read
     /// the stack of an error many times.
     units: std::cell::OnceCell<Box<[u32]>>,
+    /// The number of the last collection that counted the bytes of the source text.
+    pub(crate) gc_stamp: std::cell::Cell<u32>,
 }
 
 /// The number of bytes of the source text for one item of `Origin::units`.
@@ -376,7 +382,7 @@ fn utf16_units(bytes: &[u8]) -> u32 {
 
 impl Origin {
     pub fn new(line: u32, column: u32, is_eval: bool) -> Origin {
-        Origin { line, column, is_eval, line_starts: Default::default(), units: Default::default() }
+        Origin { line, column, is_eval, line_starts: Default::default(), units: Default::default(), gc_stamp: Default::default() }
     }
 
     /// The line and the column of the byte `offset` of `source`. Both start at 1. The column counts UTF-16 code units.

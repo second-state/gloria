@@ -34,6 +34,14 @@ pub struct BufferData {
 
 /// Code that can get a SharedArrayBuffer must use these functions and not `data`.
 impl BufferData {
+    /// The bytes of memory that the buffer holds. Each engine that has a SharedArrayBuffer counts its block.
+    pub fn bytes(&self) -> usize {
+        match &self.block {
+            Some(b) => lock(&b.bytes).capacity(),
+            None => self.data.capacity(),
+        }
+    }
+
     /// The length in bytes now.
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
@@ -348,7 +356,8 @@ pub fn alloc_buffer(vm: &mut Vm, proto: ObjId, len: f64, max: Option<f64>, share
         return vm.range_err("Array buffer allocation failed");
     }
     let len = len as usize;
-    vm.heap.allocated += len / 64;
+    // `alloc_object` counts the bytes. A buffer that can grow counts its bytes of now.
+    vm.heap_room(len, "Array buffer allocation failed")?;
     let (data, block) = if shared { (Vec::new(), Some(SharedBlock::new(vec![0; len]))) } else { (vec![0; len], None) };
     let d = BufferData { data, max_len: max.map(|m| m as usize), detached: false, shared, block, immutable: false };
     Ok(vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d))))
@@ -438,6 +447,9 @@ fn construct(vm: &mut Vm, args: &[Value], shared: bool) -> JsResult<Value> {
     }
     let default = vm.realm.intrinsics[proto_name];
     let proto = vm.proto_from_ctor(nt, default)?;
+    if len <= MAX_BYTES {
+        vm.make_room(len as usize, &[Value::obj(proto), nt]);
+    }
     Ok(Value::obj(alloc_buffer(vm, proto, len, max, shared)?))
 }
 
@@ -569,7 +581,15 @@ fn ab_resize(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if new_len > max as f64 {
         return vm.range_err("The new length is larger than maxByteLength");
     }
-    buf_mut(&mut vm.heap, o).data.resize(new_len as usize, 0);
+    let new_len = new_len as usize;
+    let old = buf(&vm.heap, o).data.capacity();
+    if new_len > old {
+        vm.heap_room(new_len - old, "Array buffer allocation failed")?;
+    }
+    let data = &mut buf_mut(&mut vm.heap, o).data;
+    data.resize(new_len, 0);
+    let grown = data.capacity() - old;
+    vm.heap.charge(grown);
     Ok(Value::UNDEFINED)
 }
 
@@ -587,7 +607,13 @@ fn sab_grow(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         drop(bytes);
         return vm.range_err("Invalid length for SharedArrayBuffer.prototype.grow");
     }
+    let more = new_len as usize - bytes.len();
+    if vm.heap.no_room(more) {
+        drop(bytes);
+        return vm.range_err("Array buffer allocation failed");
+    }
     bytes.resize(new_len as usize, 0);
+    vm.heap.charge(more);
     Ok(Value::UNDEFINED)
 }
 
@@ -609,8 +635,15 @@ fn transfer(vm: &mut Vm, this: Value, args: &[Value], preserve: bool, method: &s
     if new_len > MAX_BYTES {
         return vm.range_err("Array buffer allocation failed");
     }
+    let old = buf(&vm.heap, o).data.capacity();
+    if new_len as usize > old {
+        vm.heap_room(new_len as usize - old, "Array buffer allocation failed")?;
+    }
     let mut data = std::mem::take(&mut buf_mut(&mut vm.heap, o).data);
     data.resize(new_len as usize, 0);
+    // The buffer became smaller: give the memory back.
+    data.shrink_to_fit();
+    vm.heap.charge(data.capacity().saturating_sub(old));
     detach(vm, o);
     let n = new_plain_buffer(vm, 0.0)?;
     let nb = buf_mut(&mut vm.heap, n);

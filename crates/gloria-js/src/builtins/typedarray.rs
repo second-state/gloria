@@ -380,6 +380,10 @@ fn ctor<const T: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<V
     let Some(src) = first.as_obj() else {
         let len = vm.to_index(first)?;
         let proto = vm.proto_from_ctor(nt, default)?;
+        let bytes = len * ty.size() as f64;
+        if bytes <= super::arraybuffer::MAX_BYTES {
+            vm.make_room(bytes as usize, &[Value::obj(proto), nt]);
+        }
         return Ok(Value::obj(create_with_len(vm, ty, proto, len)?));
     };
     let proto = vm.proto_from_ctor(nt, default)?;
@@ -678,9 +682,7 @@ fn ta_join(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         if let Some(v) = read(&mut vm.heap, &d, k) {
             out.extend_from_slice(&vm.to_u16(v)?);
         }
-        if out.len() > (1 << 29) {
-            return vm.range_err("Invalid string length");
-        }
+        vm.check_str_len(out.len())?;
     }
     Ok(vm.heap.str_from_u16(&out))
 }

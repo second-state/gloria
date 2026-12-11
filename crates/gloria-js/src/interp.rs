@@ -245,6 +245,14 @@ pub struct Vm {
     /// A script or the host asked for a collection (`request_gc`). A safepoint collects if the number of marks
     /// is less than this value. A collection sets it to its number of marks. 0 means no request.
     gc_request: usize,
+    /// The memory that the host reported with `set_external_bytes`.
+    external_bytes: usize,
+    /// The value of `native_depth` in the innermost run of the interpreter.
+    run_depth: usize,
+    /// The value of `native_depth` in a native function that a call instruction of the interpreter called,
+    /// while that function runs and before it called into the engine. `usize::MAX` at all other times.
+    /// In such a function, all values of the interpreter are in registers (`make_room`).
+    safe_native: usize,
     /// The targets that a WeakRef gave to a script in the current job (KeepDuringJob). They are roots.
     kept_alive: HashMap<u64, Value>,
     /// The `new.target` for native constructors. Read it at the very start.
@@ -359,6 +367,9 @@ impl Vm {
             frames: Vec::new(),
             handlers: Vec::new(),
             native_depth: 0,
+            external_bytes: 0,
+            run_depth: 0,
+            safe_native: usize::MAX,
             gc_marks: Vec::new(),
             gc_request: 0,
             kept_alive: HashMap::new(),
@@ -600,13 +611,119 @@ impl Vm {
         }
         self.unsupported(what)
     }
-    /// A long loop in a native function must call this. Then the step limit can stop it.
+    /// A long loop in a native function must call this. Then the step limit and the heap limit can stop it.
     pub fn tick(&mut self, n: u64) -> JsResult<()> {
         self.steps += n;
         if self.step_limit != 0 && self.steps > self.step_limit {
             self.fatal = Some(EngineError::StepLimit);
             return Err(Value::EMPTY);
         }
+        if self.heap.over_limit() {
+            return self.out_of_memory();
+        }
+        Ok(())
+    }
+
+    /// End the task: the heap holds more than its limit. A script cannot catch this error.
+    #[cold]
+    #[inline(never)]
+    pub fn out_of_memory<T>(&mut self) -> JsResult<T> {
+        if self.fatal.is_none() {
+            self.fatal = Some(EngineError::OutOfMemory);
+            self.heap.start_grace();
+        }
+        Err(Value::EMPTY)
+    }
+
+    /// Set the heap limit in bytes. 0 means no limit. See docs/js-engine-design.md, section 2b.
+    pub fn set_heap_limit(&mut self, bytes: usize) {
+        self.heap.set_limit(bytes);
+    }
+
+    /// The bytes that the heap holds now. The number is exact after a collection. Between two collections it
+    /// also has the garbage, and it can count a block two times.
+    pub fn heap_bytes(&self) -> usize {
+        self.heap.bytes()
+    }
+
+    /// The largest value of `heap_bytes` that a collection or this function saw.
+    pub fn heap_bytes_peak(&self) -> usize {
+        self.heap.peak_bytes()
+    }
+
+    /// A native function calls this before it makes a block of `bytes` bytes whose size a script controls:
+    /// the bytes of a buffer, a long string, or memory of the host. If the block does not fit below the heap
+    /// limit, the result is a RangeError with the message `msg`. The function does not count the block.
+    pub fn heap_room(&mut self, bytes: usize, msg: &str) -> JsResult<()> {
+        if self.heap.no_room(bytes) {
+            return self.range_err(msg);
+        }
+        Ok(())
+    }
+
+    /// Before a large allocation: if `bytes` do not fit below the heap limit, collect now, if a collection is
+    /// permitted at this point. It is permitted in an instruction of the interpreter, and in a native function
+    /// that a call instruction of the interpreter called and that did not call into the engine before: there
+    /// the collection is the same as one at the safepoint before the call. `held` must have each value that
+    /// the caller uses after this call and that is not an argument of the native function.
+    /// A native function that other Rust code called gets no collection: that code can hold values.
+    /// Without this function, an allocation fails when the heap holds garbage that the next safepoint frees.
+    pub fn make_room(&mut self, bytes: usize, held: &[Value]) {
+        if !self.heap.no_room(bytes) {
+            return;
+        }
+        let native = if self.native_depth == self.safe_native {
+            1
+        } else if self.native_depth == self.run_depth {
+            0
+        } else {
+            return;
+        };
+        self.native_depth -= native;
+        self.gc_with(held);
+        self.native_depth += native;
+        if self.heap.no_room(bytes) {
+            self.heap.release_empty_blocks();
+        }
+    }
+
+    /// The same for a string of `units` code units: a RangeError if the string is longer than the largest
+    /// string, or if it does not fit below the heap limit.
+    #[inline]
+    pub fn check_str_len(&mut self, units: usize) -> JsResult<()> {
+        if units > self.heap.max_str_len || (units >= 4096 && self.heap.no_room(units * 2)) {
+            return self.range_err("Invalid string length");
+        }
+        Ok(())
+    }
+
+    /// The same for a native function that makes the code units in a vector first: the vector and the string
+    /// hold the code units at the same time. The function collects first if this is permitted (`make_room`).
+    /// The caller must not hold a value of the heap that is not an argument.
+    pub fn check_str_build(&mut self, units: usize) -> JsResult<()> {
+        if units > self.heap.max_str_len {
+            return self.range_err("Invalid string length");
+        }
+        if units >= 4096 {
+            self.make_room(units * 4, &[]);
+            if self.heap.no_room(units * 4) {
+                return self.range_err("Invalid string length");
+            }
+        }
+        Ok(())
+    }
+
+    /// Make the register stack longer. A stack that does not fit below the heap limit is a RangeError.
+    #[cold]
+    #[inline(never)]
+    fn grow_stack(&mut self, len: usize) -> JsResult<()> {
+        let more = (len + 64).saturating_sub(self.stack.capacity()) * 8;
+        if more != 0 && self.heap.no_room(more) {
+            return self.range_err("Maximum call stack size exceeded");
+        }
+        let before = self.stack.capacity();
+        self.stack.resize(len + 64, Value::UNDEFINED);
+        self.heap.charge((self.stack.capacity() - before) * 8);
         Ok(())
     }
 
@@ -698,9 +815,13 @@ impl Vm {
         };
         let nregs = proto.nregs as usize;
         if self.stack.len() < base + nregs.max(argc) {
-            self.stack.resize(base + nregs.max(argc) + 64, Value::UNDEFINED);
+            self.grow_stack(base + nregs.max(argc))?;
         }
         let args = if proto.needs_args { self.stack[base..base + argc].to_vec() } else { Vec::new() };
+        if args.len() >= 256 {
+            // The copy of a long argument list is memory of the frame.
+            self.heap.charge(args.len() * 8);
+        }
         let filled = argc.min(proto.nparams as usize);
         self.stack[base + filled..base + nregs].fill(Value::UNDEFINED);
         self.frames.push(Frame { proto, func: Some(func), upvalues, base, pc: 0, ret_dst, this, new_target, args, is_entry, is_construct, gen: None });
@@ -777,7 +898,7 @@ impl Vm {
             ObjectKind::Closure(_) => {
                 let base = self.stack_top();
                 if self.stack.len() < base + args.len() {
-                    self.stack.resize(base + args.len() + 64, Value::UNDEFINED);
+                    self.grow_stack(base + args.len())?;
                 }
                 self.stack[base..base + args.len()].copy_from_slice(args);
                 self.push_frame(o, this, Value::UNDEFINED, base, args.len(), 0, true, false)?;
@@ -826,10 +947,13 @@ impl Vm {
             return self.range_err("Maximum call stack size exceeded");
         }
         self.native_depth += 1;
+        let run_depth = std::mem::replace(&mut self.run_depth, self.native_depth);
         let mark = self.heap.gc_mark();
         self.gc_marks.push(mark);
         self.heap.set_gc_base(Some(mark));
         let r = self.run();
+        self.run_depth = run_depth;
+        self.safe_native = usize::MAX;
         // The Rust code that gets the result can hold all values that are live after this point.
         // Thus this is the last point at which a collection can free the garbage of this run alone.
         if self.heap.gc_due() {
@@ -860,7 +984,7 @@ impl Vm {
                 let this = if derived { Value::EMPTY } else { Value::obj(self.create_from_ctor(new_target, self.realm.object_proto, ObjectKind::Ordinary)?) };
                 let base = self.stack_top();
                 if self.stack.len() < base + args.len() {
-                    self.stack.resize(base + args.len() + 64, Value::UNDEFINED);
+                    self.grow_stack(base + args.len())?;
                 }
                 self.stack[base..base + args.len()].copy_from_slice(args);
                 self.push_frame(o, this, new_target, base, args.len(), 0, true, true)?;
@@ -952,7 +1076,7 @@ impl Vm {
         let base = self.stack_top();
         let nregs = proto.nregs as usize;
         if self.stack.len() < base + nregs {
-            self.stack.resize(base + nregs + 64, Value::UNDEFINED);
+            self.grow_stack(base + nregs)?;
         }
         self.stack[base..base + nregs].fill(Value::UNDEFINED);
         if self.frames.len() >= MAX_FRAMES {
@@ -1012,7 +1136,7 @@ impl Vm {
         let base = self.stack_top();
         let nregs = proto.nregs as usize;
         if self.stack.len() < base + nregs {
-            self.stack.resize(base + nregs + 64, Value::UNDEFINED);
+            self.grow_stack(base + nregs)?;
         }
         self.stack[base..base + nregs].fill(Value::UNDEFINED);
         if self.frames.len() >= MAX_FRAMES {
@@ -1025,10 +1149,34 @@ impl Vm {
     // ---- GC ----
 
     /// A safepoint of the interpreter: collect if the allocated amount is more than the threshold.
-    pub(crate) fn maybe_gc(&mut self) {
+    /// The result is true if the heap is full after the collection: the caller ends the task (`fatal` is set).
+    #[inline]
+    pub(crate) fn maybe_gc(&mut self) -> bool {
         if self.heap.gc_due() || self.gc_request > self.gc_marks.len() {
-            self.gc_with(&[]);
+            return self.gc_at_safepoint();
         }
+        false
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn gc_at_safepoint(&mut self) -> bool {
+        self.gc_with(&[]);
+        if self.heap.limit == usize::MAX {
+            return false;
+        }
+        // The heap holds more than the limit after the collection. If a native function runs, the collection
+        // freed only the young items: older garbage can stay until that function returns
+        // (docs/js-engine-design.md, section 2).
+        if self.heap.over_limit() {
+            self.heap.release_empty_blocks();
+        }
+        let full = self.heap.over_limit();
+        if full && self.fatal.is_none() {
+            self.fatal = Some(EngineError::OutOfMemory);
+            self.heap.start_grace();
+        }
+        full
     }
 
     /// Ask for a collection. A native function cannot collect directly. The next safepoint of the interpreter
@@ -1079,6 +1227,7 @@ impl Vm {
     /// Collect at a safepoint of the interpreter. If no native function runs, this is a full collection. If not,
     /// the collection frees only items that were allocated after the innermost run of the interpreter started.
     fn gc_with(&mut self, extra: &[Value]) -> usize {
+        self.count_extra_bytes();
         let freed = if self.native_depth == 0 {
             // A full collection frees a realm that has no live object. Thus the roots have only the realms that
             // are in use, and the mark phase asks for the roots of each other realm that it finds.
@@ -1120,6 +1269,27 @@ impl Vm {
         freed
     }
 
+    /// Before a collection: count the memory of the VM that is not in the heap areas. A full collection
+    /// also makes a register stack small again that a deep recursion made large.
+    fn count_extra_bytes(&mut self) {
+        let top = self.stack_top();
+        if self.native_depth == 0 && self.stack.len() > 4096 && self.stack.len() > (top + 64) * 4 {
+            self.stack.truncate(top + 64);
+            self.stack.shrink_to_fit();
+        }
+        if self.native_depth == 0 && self.jobs.is_empty() && self.jobs.capacity() > 16 {
+            self.jobs = Default::default();
+        }
+        let args: usize = self.frames.iter().map(|f| f.args.capacity()).sum();
+        self.heap.extra_bytes = (self.stack.capacity() + args) * 8 + self.jobs.capacity() * std::mem::size_of::<crate::builtins::promise::Job>() + self.external_bytes;
+    }
+
+    /// The host holds `bytes` bytes of memory for the page that are not in the heap: the heap limit counts
+    /// them. The next collection uses the new number.
+    pub fn set_external_bytes(&mut self, bytes: usize) {
+        self.external_bytes = bytes;
+    }
+
     /// The current point in the order of allocation. A native function that has a long loop takes a mark before
     /// the loop and gives it to `safepoint` in the loop.
     pub fn gc_mark(&self) -> GcMark {
@@ -1132,6 +1302,7 @@ impl Vm {
     /// Only the function that took the mark can call this, and not while a call into the engine is active.
     pub fn safepoint(&mut self, mark: GcMark, held: &[Value]) {
         if self.heap.gc_due_after(mark) {
+            self.count_extra_bytes();
             let roots = self.roots(held, true);
             self.heap.collect_young(roots, mark);
             self.queue_cleanup_jobs();
@@ -1236,7 +1407,7 @@ impl Vm {
         let base = self.stack_top();
         let n = f.regs.len();
         if self.stack.len() < base + n {
-            self.stack.resize(base + n + 64, Value::UNDEFINED);
+            self.grow_stack(base + n)?;
         }
         self.stack[base..base + n].copy_from_slice(&f.regs);
         if let Some(d) = f.resume_dst {
@@ -1500,7 +1671,7 @@ impl Vm {
                                     // script at the step limit and runs the GC.
                                     self.steps += *pending;
                                     *pending = 0;
-                                    if (self.step_limit != 0 && self.steps > self.step_limit) || heap.allocated > heap.gc_threshold {
+                                    if (self.step_limit != 0 && self.steps > self.step_limit) || heap.allocated.get() > heap.gc_threshold {
                                         break;
                                     }
                                 }
@@ -1955,7 +2126,9 @@ impl Vm {
                     Instr::Jmp { target } => {
                         if (target as usize) < pc {
                             count_steps!();
-                            self.maybe_gc();
+                            if self.maybe_gc() {
+                                throw!(Value::EMPTY);
+                            }
                         }
                         pc = target as usize;
                     }
@@ -2022,25 +2195,35 @@ impl Vm {
                     Instr::ArrayPush { arr, src } => {
                         let v = reg!(src);
                         let a = reg!(arr).as_obj().unwrap();
+                        let room = self.heap.room();
                         if let ObjectKind::Array(d) = &mut self.heap.obj_mut(a).kind {
-                            d.elems.push(v);
+                            let grown = d.push(v, room);
                             d.length = d.elems.len() as u32;
+                            if grown != 0 {
+                                self.heap.charge(grown);
+                            }
                         }
                     }
                     Instr::ArrayPushHole { arr } => {
                         let a = reg!(arr).as_obj().unwrap();
+                        let room = self.heap.room();
                         if let ObjectKind::Array(d) = &mut self.heap.obj_mut(a).kind {
-                            d.elems.push(Value::EMPTY);
+                            let grown = d.push(Value::EMPTY, room);
                             d.length = d.elems.len() as u32;
+                            if grown != 0 {
+                                self.heap.charge(grown);
+                            }
                         }
                     }
                     Instr::ArraySpread { arr, src } => {
                         let a = reg!(arr).as_obj().unwrap();
                         let s = reg!(src);
                         tri!(self.iterate(s, &mut |vm, v| {
+                            let room = vm.heap.room();
                             if let ObjectKind::Array(d) = &mut vm.heap.obj_mut(a).kind {
-                                d.elems.push(v);
+                                let grown = d.push(v, room);
                                 d.length = d.elems.len() as u32;
+                                vm.heap.charge(grown);
                             }
                             Ok(())
                         }));
@@ -2220,7 +2403,9 @@ impl Vm {
                         let abs = base + b as usize + 2;
                         let argc = argc as usize;
                         count_steps!();
-                        self.maybe_gc();
+                        if self.maybe_gc() {
+                            throw!(Value::EMPTY);
+                        }
                         // The fast paths are only for a function of the current realm. `call` changes the realm.
                         let realm_id = self.heap.realm_id;
                         match callee.as_obj().map(|o| {
@@ -2244,6 +2429,7 @@ impl Vm {
                                 let func = *func;
                                 // A copy of a small number of arguments needs no allocation.
                                 let mut few = [Value::UNDEFINED; 4];
+                                self.safe_native = self.native_depth + 1;
                                 let r = if argc <= few.len() {
                                     few[..argc].copy_from_slice(&self.stack[abs..abs + argc]);
                                     self.call_native(func, this, &few[..argc], Value::UNDEFINED)
@@ -2251,6 +2437,7 @@ impl Vm {
                                     let args = self.stack[abs..abs + argc].to_vec();
                                     self.call_native(func, this, &args, Value::UNDEFINED)
                                 };
+                                self.safe_native = usize::MAX;
                                 reg!(dst) = tri!(r);
                             }
                             Some((_, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. } | ObjectKind::HtmlDda, _)) => {
@@ -2268,7 +2455,9 @@ impl Vm {
                         let abs = base + b as usize + 2;
                         let argc = argc as usize;
                         count_steps!();
-                        self.maybe_gc();
+                        if self.maybe_gc() {
+                            throw!(Value::EMPTY);
+                        }
                         if !self.is_constructor(callee) {
                             let what = self.describe(callee);
                             throw!(self.make_error(ErrorType::Type, &format!("{what} is not a constructor")));
@@ -2287,7 +2476,10 @@ impl Vm {
                             continue 'outer;
                         }
                         let args = self.stack[abs..abs + argc].to_vec();
-                        reg!(dst) = tri!(self.construct(callee, &args, callee));
+                        self.safe_native = self.native_depth + 1;
+                        let r = self.construct(callee, &args, callee);
+                        self.safe_native = usize::MAX;
+                        reg!(dst) = tri!(r);
                     }
                     Instr::CallSpread { dst, callee, this, args } => {
                         let (f, t, a) = (reg!(callee), reg!(this), reg!(args));
@@ -2768,7 +2960,6 @@ impl Vm {
 
     pub fn new_array(&mut self, elems: Vec<Value>) -> ObjId {
         let length = elems.len() as u32;
-        self.heap.allocated += elems.len() / 8;
         self.heap.alloc_object(Value::obj(self.realm.array_proto), ObjectKind::Array(ArrayData { elems, length, length_writable: true }))
     }
 

@@ -394,6 +394,7 @@ impl Vm {
     /// Add a data property that is known not to exist. An array index goes into the contiguous part when possible.
     fn add_data(&mut self, o: ObjId, key: PropKey, value: Value, flags: u8) {
         if let (PropKey::Index(i), true) = (key, flags == WEC) {
+            let room = self.heap.room();
             if let ObjectKind::Array(a) = &mut self.heap.obj_mut(o).kind {
                 let i = i as usize;
                 if i < a.elems.len() {
@@ -401,8 +402,10 @@ impl Vm {
                     return;
                 }
                 if i - a.elems.len() <= MAX_GAP {
+                    let grown = crate::heap::grow_vec_to(&mut a.elems, i + 1, room);
                     a.elems.resize(i, Value::EMPTY);
                     a.elems.push(value);
+                    self.heap.charge(grown);
                     return;
                 }
             }
@@ -423,10 +426,14 @@ impl Vm {
             let (i, n) = (i as usize, a.elems.len());
             let at_end = i == n && a.length as usize == n && a.length_writable && obj.extensible && !self.heap.shape(obj.shape).has_index;
             if at_end || a.elems.get(i).is_some_and(|v| !v.is_empty()) {
+                let room = self.heap.room();
                 if let ObjectKind::Array(a) = &mut self.heap.obj_mut(o).kind {
                     if at_end {
-                        a.elems.push(value);
+                        let grown = a.push(value, room);
                         a.length += 1;
+                        if grown != 0 {
+                            self.heap.charge(grown);
+                        }
                     } else {
                         a.elems[i] = value;
                     }
@@ -1114,9 +1121,10 @@ impl Vm {
         if y == 0 {
             return Ok(a);
         }
-        if x + y > (1 << 29) {
-            return self.range_err("Invalid string length");
+        if x + y >= 4096 && x + y <= self.heap.max_str_len {
+            self.make_room((x + y) * 2, &[a, b]);
         }
+        self.check_str_len(x + y)?;
         Ok(Value::str(self.heap.concat_str(sa, sb)))
     }
 

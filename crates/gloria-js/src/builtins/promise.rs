@@ -829,11 +829,14 @@ enum Comb {
 
 fn arr_set(vm: &mut Vm, arr: Value, i: usize, v: Value) {
     if let ObjectKind::Array(a) = &mut vm.heap.obj_mut(arr.as_obj().unwrap()).kind {
+        let before = a.elems.capacity();
         if a.elems.len() <= i {
             a.elems.resize(i + 1, Value::UNDEFINED);
             a.length = a.elems.len() as u32;
         }
         a.elems[i] = v;
+        let grown = (a.elems.capacity() - before) * 8;
+        vm.heap.charge(grown);
     }
 }
 

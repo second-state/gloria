@@ -86,6 +86,11 @@ impl MapData {
         self.live == 0
     }
 
+    /// The bytes of the entries and of the index.
+    pub fn bytes(&self) -> usize {
+        self.entries.capacity() * std::mem::size_of::<Entry>() + self.buckets.capacity() * 4
+    }
+
     /// The live entries, in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
         self.entries.iter().filter(|e| !e.key.is_empty()).map(|e| (e.key, e.value))
@@ -278,6 +283,10 @@ pub struct FinRegData {
 }
 
 impl FinRegData {
+    /// The bytes of the lists.
+    pub fn bytes(&self) -> usize {
+        self.cells.capacity() * 24 + self.cleanup.capacity() * 8
+    }
     pub fn trace(&self, t: &mut Tracer) {
         t.mark(self.callback);
         for (_, held, _) in &self.cells {
@@ -385,7 +394,17 @@ fn data_mut(heap: &mut Heap, o: ObjId) -> &mut MapData {
 fn set_entry(vm: &mut Vm, o: ObjId, key: Value, value: Value) {
     let key = norm(key);
     let (h, i) = data(&vm.heap, o).find(&vm.heap, key);
-    data_mut(&mut vm.heap, o).put(h, i, key, value);
+    let room = vm.heap.room();
+    let d = data_mut(&mut vm.heap, o);
+    let before = d.bytes();
+    if i.is_none() && d.entries.len() == d.entries.capacity() {
+        crate::heap::grow_vec(&mut d.entries, room);
+    }
+    d.put(h, i, key, value);
+    let grown = d.bytes().saturating_sub(before);
+    if grown != 0 {
+        vm.heap.charge(grown);
+    }
 }
 
 /// `MapData::remove` for a table that is in the heap.
@@ -643,9 +662,11 @@ fn map_group_by(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
                 g
             }
         };
+        let room = vm.heap.room();
         if let Some(ObjectKind::Array(a)) = group.as_obj().map(|g| &mut vm.heap.obj_mut(g).kind) {
-            a.elems.push(v);
+            let grown = a.push(v, room);
             a.length = a.elems.len() as u32;
+            vm.heap.charge(grown);
         }
         i += 1.0;
     }
@@ -1009,9 +1030,15 @@ fn fin_reg_register(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value>
         }
         token = Value::EMPTY;
     }
+    let room = vm.heap.room();
+    let mut grown = 0;
     if let ObjectKind::FinalizationRegistry(r) = &mut vm.heap.obj_mut(o).kind {
+        if r.cells.len() == r.cells.capacity() {
+            grown = crate::heap::grow_vec(&mut r.cells, room);
+        }
         r.cells.push((target, held, token));
     }
+    vm.heap.charge(grown);
     Ok(Value::UNDEFINED)
 }
 

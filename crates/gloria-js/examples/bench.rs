@@ -7,6 +7,7 @@
 //!   --node         Also run each program in Node.js, with `--jitless` and with the JIT. The times are a reference.
 //!                  The runner compares the result of each program with the result of Node.js.
 //!   --out <file>   Also write the table to this file, in Markdown
+//!   --heap-limit <BYTES>  Set the heap limit of each engine (default: no limit)
 //!
 //! One run is one new engine. The time includes the parser and the compiler.
 
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
     let mut node = false;
     let mut out_file: Option<PathBuf> = None;
     let mut filters: Vec<String> = Vec::new();
+    let mut heap_limit = 0usize;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -62,6 +64,7 @@ fn main() -> ExitCode {
             "--dir" => dir = args.next().map(PathBuf::from).unwrap_or(dir),
             "--node" => node = true,
             "--out" => out_file = args.next().map(PathBuf::from),
+            "--heap-limit" => heap_limit = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             _ => filters.push(a),
         }
     }
@@ -83,6 +86,7 @@ fn main() -> ExitCode {
         let (mut best, mut worst, mut result) = (f64::INFINITY, 0.0f64, String::new());
         for _ in 0..runs {
             let mut engine = gloria_js::Engine::new();
+            engine.set_heap_limit(heap_limit);
             let start = Instant::now();
             let r = engine.eval_script(&source);
             let ms = start.elapsed().as_secs_f64() * 1e3;

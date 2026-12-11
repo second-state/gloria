@@ -26,6 +26,7 @@ Options:
   --test262 <dir>      The Test262 directory (default: vendor/test262)
   --jobs <N>           Number of threads (default: the number of CPUs)
   --step-limit <N>     Step limit for each test (default: 50000000)
+  --heap-limit <BYTES> Heap limit for each engine (default: no limit)
   --depth <N>          Number of directory levels in the table (default: 2)
   --include-intl       Also run test/intl402
   --intl-only          Run only test/intl402. Use it with --save-to and --summary: the Intl results have their own files.
@@ -54,6 +55,7 @@ struct Options {
     test262: PathBuf,
     jobs: usize,
     step_limit: u64,
+    heap_limit: Option<usize>,
     depth: usize,
     include_intl: bool,
     intl_only: bool,
@@ -72,6 +74,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
         test262: PathBuf::from("vendor/test262"),
         jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
         step_limit: 50_000_000,
+        heap_limit: None,
         depth: 2,
         include_intl: false,
         intl_only: false,
@@ -95,6 +98,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
             "--test262" => options.test262 = value()?.into(),
             "--jobs" => options.jobs = number(value()?)?.max(1) as usize,
             "--step-limit" => options.step_limit = number(value()?)?,
+            "--heap-limit" => options.heap_limit = Some(number(value()?)? as usize),
             "--depth" => options.depth = number(value()?)?.max(1) as usize,
             "--include-intl" => options.include_intl = true,
             "--intl-only" => {
@@ -187,7 +191,7 @@ enum Outcome {
     CanBlockSkipped,
 }
 
-fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64) -> Outcome {
+fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64, heap_limit: Option<usize>) -> Outcome {
     let source = match fs::read(path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) => {
@@ -202,6 +206,9 @@ fn run_file(path: &Path, harness: &HashMap<String, String>, step_limit: u64) -> 
     let new_host = || {
         let mut engine = Engine::new();
         engine.set_step_limit(step_limit);
+        if let Some(bytes) = heap_limit {
+            engine.set_heap_limit(bytes);
+        }
         engine.install_test_host();
         engine.set_module_loader(Box::new(load_module));
         engine.set_locale_data(Box::new(gloria_locale_data::Cldr));
@@ -235,7 +242,7 @@ fn run_all(paths: &[PathBuf], harness: &HashMap<String, String>, options: &Optio
                         let Some(path) = paths.get(index) else {
                             return done;
                         };
-                        done.push((index, run_file(path, harness, options.step_limit)));
+                        done.push((index, run_file(path, harness, options.step_limit, options.heap_limit)));
                     }
                 };
                 std::thread::Builder::new().stack_size(STACK_SIZE).spawn_scoped(scope, work).expect("cannot start thread")

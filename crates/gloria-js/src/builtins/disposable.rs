@@ -44,6 +44,11 @@ impl DisposableData {
         }))
     }
 
+    /// The bytes of the list.
+    pub fn bytes(&self) -> usize {
+        self.resources.capacity() * 16
+    }
+
     pub fn trace(&self, out: &mut Vec<Value>) {
         for (v, m) in &self.resources {
             out.extend([*v, *m]);

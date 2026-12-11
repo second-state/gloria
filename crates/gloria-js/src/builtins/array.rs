@@ -139,6 +139,7 @@ fn array_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         d.elems = args.to_vec();
         d.length = args.len() as u32;
     }
+    vm.heap.charge(args.len() * 8);
     Ok(Value::obj(a))
 }
 
@@ -254,9 +255,12 @@ fn array_push(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let extensible = vm.heap.obj(o).extensible && !proto_has_index(vm, o, args.len());
     if let ObjectKind::Array(a) = &mut vm.heap.obj_mut(o).kind {
         if extensible && a.length_writable && a.elems.len() == a.length as usize && a.elems.len() + args.len() < u32::MAX as usize {
+            let before = a.elems.capacity();
             a.elems.extend_from_slice(args);
             a.length = a.elems.len() as u32;
-            return Ok(Value::num(a.length as f64));
+            let (grown, length) = ((a.elems.capacity() - before) * 8, a.length);
+            vm.heap.charge(grown);
+            return Ok(Value::num(length as f64));
         }
     }
     let len = len_of(vm, o)?;
@@ -490,9 +494,7 @@ fn array_join(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         if !v.is_nullish() {
             out.extend_from_slice(&vm.to_u16(v)?);
         }
-        if out.len() > (1 << 29) {
-            return vm.range_err("Invalid string length");
-        }
+        vm.check_str_len(out.len())?;
         k += 1.0;
     }
     Ok(vm.heap.str_from_u16(&out))
@@ -961,9 +963,7 @@ fn array_to_locale_string(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<
             let r = vm.call(f, v, &[arg(args, 0), arg(args, 1)])?;
             out.extend_from_slice(&vm.to_u16(r)?);
         }
-        if out.len() > (1 << 29) {
-            return vm.range_err("Invalid string length");
-        }
+        vm.check_str_len(out.len())?;
         k += 1.0;
     }
     Ok(vm.heap.str_from_u16(&out))

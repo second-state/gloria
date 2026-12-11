@@ -61,6 +61,9 @@ pub enum EngineError {
     Unsupported(String),
     /// The step limit was exceeded.
     StepLimit,
+    /// The heap holds more than its limit (`Engine::set_heap_limit`), and a collection did not make sufficient
+    /// space. A script cannot catch this error. The engine is in a usable state for the next call.
+    OutOfMemory,
 }
 
 impl fmt::Display for EngineError {
@@ -71,6 +74,7 @@ impl fmt::Display for EngineError {
             EngineError::Thrown { name: None, message, .. } => write!(f, "uncaught value: {message}"),
             EngineError::Unsupported(what) => write!(f, "not implemented: {what}"),
             EngineError::StepLimit => write!(f, "step limit exceeded"),
+            EngineError::OutOfMemory => write!(f, "out of memory: the heap limit was exceeded"),
         }
     }
 }
@@ -166,12 +170,36 @@ impl Engine {
     /// (an object counts as 2). With 1, each safepoint that follows an allocation collects. 0 sets the usual threshold.
     /// The environment variable `GLORIA_GC_STRESS` sets the same value for all engines of the process.
     pub fn set_gc_stress(&mut self, interval: usize) {
-        self.vm.heap.gc_threshold = if interval == 0 { heap::GC_THRESHOLD } else { interval - 1 };
+        self.vm.heap.set_base_threshold(if interval == 0 { heap::GC_THRESHOLD } else { interval - 1 });
     }
 
-    /// Collect now. Return the number of heap items that the collection freed.
+    /// Set the heap limit in bytes. 0 means no limit, and it is the default. The engine counts the bytes that
+    /// its heap holds (`heap_bytes`). When a collection does not make sufficient space below the limit, an
+    /// allocation of a size that a script gives (a buffer, a string) throws a RangeError, and each other
+    /// allocation ends the call with `EngineError::OutOfMemory`. With a limit, a string holds at most one
+    /// eighth of the limit. See docs/js-engine-design.md, section 2b, for what the count has and what it does not have.
+    pub fn set_heap_limit(&mut self, bytes: usize) {
+        self.vm.set_heap_limit(bytes);
+    }
+
+    /// The bytes that the heap holds now. The number is exact after `gc`.
+    pub fn heap_bytes(&self) -> usize {
+        self.vm.heap_bytes()
+    }
+
+    /// The largest value of `heap_bytes` that a collection or this function saw.
+    pub fn heap_bytes_peak(&self) -> usize {
+        self.vm.heap_bytes_peak()
+    }
+
+    /// Collect now. Return the number of heap items that the collection freed. The collection also gives
+    /// back the memory of the heap areas that has no item.
     pub fn gc(&mut self) -> usize {
-        self.vm.gc()
+        let freed = self.vm.gc();
+        if self.vm.native_depth == 0 {
+            self.vm.heap.release_empty_blocks();
+        }
+        freed
     }
 
     /// The number of live items in the heap: objects, strings, boxes, and BigInt values.

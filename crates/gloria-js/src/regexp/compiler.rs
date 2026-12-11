@@ -91,6 +91,16 @@ pub(super) struct Program {
     pub unicode: bool,
 }
 
+impl Program {
+    /// The bytes of the instructions and of the character sets.
+    pub fn bytes(&self) -> usize {
+        let insts = self.insts.capacity() * std::mem::size_of::<Inst>();
+        let lists: usize = self.insts.iter().map(|i| if let Inst::BackRef { groups, .. } = i { groups.capacity() * 8 } else { 0 }).sum();
+        let sets: usize = self.sets.iter().map(|s| std::mem::size_of::<SetData>() + s.ranges.capacity() * 8).sum();
+        insts + lists + sets
+    }
+}
+
 struct Compiler<'a> {
     insts: Vec<Inst>,
     sets: Vec<SetData>,

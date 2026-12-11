@@ -2,6 +2,7 @@
 //! See docs/js-engine-design.md, sections 2 and 3.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -85,79 +86,161 @@ impl std::hash::Hasher for FastHasher {
 /// A hash map with `FastHasher`.
 pub type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
 
-/// One area: an array of one kind of item, with mark bits and a free list.
+/// See `Tracer::long`.
+const LONG_PART: usize = 4096;
+
+/// The number of slots in one block of an area, as a shift.
+const CHUNK_SHIFT: usize = 10;
+const CHUNK: usize = 1 << CHUNK_SHIFT;
+
+/// One block of slots.
+type Chunk<T> = Box<[Option<T>; CHUNK]>;
+
+/// One area: the slots for one kind of item, with mark bits and a free list. A reference is the index of a
+/// slot. The slots are in blocks of `CHUNK` slots. An item does not move. A full collection frees a block
+/// that got no item after the collection before it, thus the memory of an area becomes small again after
+/// many items died, also when some items with a high index stay. A block that the script fills again after
+/// each collection keeps its memory.
 pub struct Arena<T> {
-    items: Vec<Option<T>>,
+    /// The blocks. `None` is a block without items: its slots are free, and the block has no memory.
+    chunks: Vec<Option<Chunk<T>>>,
+    /// The number of blocks that have memory.
+    held: usize,
+    /// One byte for each slot of `chunks`.
     marks: Vec<u8>,
+    /// The number of slots that were in use at some time: each index below it is an item or is in `free`.
+    len: usize,
     free: Vec<u32>,
     /// The items that were allocated after the last full collection, in the order of allocation.
     /// A `GcMark` is a length of this list. See `Heap::collect_young`.
     young: Vec<u32>,
+    /// The largest value that `len` had.
+    peak: usize,
 }
 
 /// An item is live: the mark phase reached it.
 const MARKED: u8 = 1;
 /// A collection of the young items can free this item.
 const CANDIDATE: u8 = 2;
+/// The slot has an item.
+const USED: u8 = 4;
 
 impl<T> Arena<T> {
     fn new() -> Self {
-        Arena { items: Vec::new(), marks: Vec::new(), free: Vec::new(), young: Vec::new() }
+        Arena { chunks: Vec::new(), held: 0, marks: Vec::new(), len: 0, free: Vec::new(), young: Vec::new(), peak: 0 }
+    }
+    /// The bytes of one slot: the item and its mark.
+    const SLOT: usize = std::mem::size_of::<Option<T>>() + 1;
+    /// The bytes of the blocks that have memory. The lists of the free slots and of the young items are not
+    /// in the count.
+    fn slot_bytes(&self) -> usize {
+        self.held * CHUNK * Self::SLOT
+    }
+    /// Give memory to the block of the slot `i`, and put `item` into the slot.
+    #[cold]
+    #[inline(never)]
+    fn alloc_in_new_chunk(&mut self, i: usize, item: T) {
+        let c = i >> CHUNK_SHIFT;
+        if c == self.chunks.len() {
+            self.chunks.push(None);
+            self.marks.resize((c + 1) * CHUNK, 0);
+        }
+        let mut slots: Vec<Option<T>> = Vec::with_capacity(CHUNK);
+        slots.resize_with(CHUNK, || None);
+        let chunk: Chunk<T> = match slots.into_boxed_slice().try_into() {
+            Ok(chunk) => chunk,
+            Err(_) => unreachable!("the vector has CHUNK items"),
+        };
+        let chunk = self.chunks[c].insert(chunk);
+        chunk[i & (CHUNK - 1)] = Some(item);
+        self.held += 1;
     }
     fn alloc(&mut self, item: T) -> u32 {
-        let i = if let Some(i) = self.free.pop() {
-            self.items[i as usize] = Some(item);
-            i
-        } else {
-            self.items.push(Some(item));
-            self.marks.push(0);
-            (self.items.len() - 1) as u32
+        let i = match self.free.pop() {
+            Some(i) => i as usize,
+            None => {
+                self.len += 1;
+                self.len - 1
+            }
         };
-        self.young.push(i);
-        i
+        match self.chunks.get_mut(i >> CHUNK_SHIFT) {
+            Some(Some(chunk)) => chunk[i & (CHUNK - 1)] = Some(item),
+            _ => self.alloc_in_new_chunk(i, item),
+        }
+        self.marks[i] = USED;
+        self.young.push(i as u32);
+        i as u32
+    }
+    #[inline]
+    fn slot(&self, i: u32) -> Option<&T> {
+        self.chunks.get(i as usize >> CHUNK_SHIFT)?.as_ref()?[i as usize & (CHUNK - 1)].as_ref()
     }
     #[inline]
     fn get(&self, i: u32) -> &T {
-        self.items[i as usize].as_ref().expect("reference to a collected slot")
+        self.slot(i).expect("reference to a collected slot")
     }
     #[inline]
     fn get_mut(&mut self, i: u32) -> &mut T {
-        self.items[i as usize].as_mut().expect("reference to a collected slot")
+        let chunk = self.chunks.get_mut(i as usize >> CHUNK_SHIFT).and_then(Option::as_mut);
+        chunk.and_then(|c| c[i as usize & (CHUNK - 1)].as_mut()).expect("reference to a collected slot")
     }
     /// Mark. Return whether it was not marked before (and the slot is live).
+    #[inline]
     fn mark(&mut self, i: u32) -> bool {
-        let i = i as usize;
-        if i >= self.items.len() || self.marks[i] & MARKED != 0 || self.items[i].is_none() {
-            return false;
+        match self.marks.get_mut(i as usize) {
+            Some(m) if *m & (MARKED | USED) == USED => {
+                *m |= MARKED;
+                true
+            }
+            _ => false,
         }
-        self.marks[i] |= MARKED;
-        true
     }
     #[inline]
     fn is_marked(&self, i: u32) -> bool {
         self.marks[i as usize] & MARKED != 0
     }
     /// Start a collection. With `from`, only the items of `young[from..]` are candidates: the collection must
-    /// keep each other live item. Call `f` for it, or only mark it if there is no `f` (the item refers to nothing).
+    /// keep each other live item. If `keep` is true, the item refers to nothing: mark it, and call `f` for it.
+    /// If `keep` is false, the mark phase gets the other items in parts from `next_old`.
     /// Without `from`, all items are candidates.
-    fn begin(&mut self, from: Option<usize>, mut f: Option<&mut dyn FnMut(u32)>) {
+    fn begin(&mut self, from: Option<usize>, keep: bool, mut f: impl FnMut(u32, &T)) {
         let Some(from) = from else {
             self.young.clear();
             return;
         };
         for i in &self.young[from..] {
-            self.marks[*i as usize] = CANDIDATE;
+            self.marks[*i as usize] |= CANDIDATE;
         }
-        for i in 0..self.items.len() {
-            if self.marks[i] == 0 && self.items[i].is_some() {
-                match &mut f {
-                    Some(f) => f(i as u32),
-                    None => self.marks[i] = MARKED,
+        if !keep {
+            return;
+        }
+        for (c, chunk) in self.chunks.iter().enumerate() {
+            let Some(chunk) = chunk else { continue };
+            let marks = &mut self.marks[c << CHUNK_SHIFT..(c + 1) << CHUNK_SHIFT];
+            for (k, item) in chunk.iter().enumerate() {
+                if marks[k] == USED {
+                    if let Some(item) = item {
+                        f(((c << CHUNK_SHIFT) + k) as u32, item);
+                        marks[k] |= MARKED;
+                    }
                 }
             }
         }
     }
-    fn sweep(&mut self, from: Option<usize>) -> usize {
+    /// A collection of the young items: put the next items that are not candidates and that the mark phase
+    /// did not reach into `out`. Each of them is a root. `at` is the position in the area. The function looks
+    /// at `LONG_PART` slots: the work list of the mark phase stays small. Return false at the end of the area.
+    fn next_old(&self, at: &mut usize, out: &mut Vec<Value>, value: fn(u32) -> Value) -> bool {
+        let end = (*at + LONG_PART).min(self.len);
+        out.extend((*at..end).filter(|i| self.marks[*i] == USED).map(|i| value(i as u32)));
+        *at = end;
+        end < self.len
+    }
+    /// Free the items that the mark phase did not reach. `dead` gets each freed item.
+    /// A full collection (`from` is `None`) also frees each block that had no item before the collection
+    /// (see `Arena`), and it puts the free list in order: the next allocation uses the lowest free slot. Thus
+    /// the items go to the low blocks, and the high blocks become empty.
+    fn sweep(&mut self, from: Option<usize>, mut dead: impl FnMut(&T)) -> usize {
         if let Some(from) = from {
             // A freed item leaves the list. Thus an index is in the list one time at most.
             let marks = &self.marks;
@@ -167,25 +250,82 @@ impl<T> Arena<T> {
                 at <= from || marks[*i as usize] & MARKED != 0
             });
         }
+        let full = from.is_none();
         let mut freed = 0;
-        for i in 0..self.items.len() {
-            if self.marks[i] & MARKED != 0 {
-                self.marks[i] = 0;
-            } else if self.items[i].is_some() {
-                self.marks[i] = 0;
-                self.items[i] = None;
-                self.free.push(i as u32);
-                freed += 1;
+        for (c, slot) in self.chunks.iter_mut().enumerate() {
+            let Some(chunk) = slot else { continue };
+            let marks = &mut self.marks[c << CHUNK_SHIFT..(c + 1) << CHUNK_SHIFT];
+            let mut used = false;
+            for (k, item) in chunk.iter_mut().enumerate() {
+                if marks[k] & MARKED != 0 {
+                    marks[k] = USED;
+                    used = true;
+                } else if marks[k] & USED != 0 {
+                    marks[k] = 0;
+                    if let Some(item) = item {
+                        dead(item);
+                    }
+                    *item = None;
+                    if !full {
+                        self.free.push(((c << CHUNK_SHIFT) + k) as u32);
+                    }
+                    freed += 1;
+                    used = true;
+                }
             }
+            if full && !used {
+                *slot = None;
+                self.held -= 1;
+            }
+        }
+        if !full {
+            return freed;
+        }
+        self.peak = self.peak.max(self.len);
+        // The empty blocks at the end go away.
+        while matches!(self.chunks.last(), Some(None)) {
+            self.chunks.pop();
+        }
+        self.len = self.len.min(self.chunks.len() << CHUNK_SHIFT);
+        self.marks.truncate(self.chunks.len() << CHUNK_SHIFT);
+        // The free list, from the highest slot to the lowest: `pop` gives the lowest.
+        self.free.clear();
+        for i in (0..self.len).rev() {
+            if self.marks[i] & USED == 0 {
+                self.free.push(i as u32);
+            }
+        }
+        // The two lists get items again at once. Make them small only after they were very large: a block
+        // that the system allocator gets and frees in each cycle costs more memory than it saves.
+        if self.free.capacity() > self.free.len() * 4 + (1 << 18) {
+            self.free.shrink_to(self.free.len() * 2 + 1024);
+        }
+        if self.young.capacity() > 1 << 20 {
+            self.young.shrink_to(1 << 16);
+        }
+        if self.marks.capacity() > self.marks.len() * 2 + 4096 {
+            self.marks.shrink_to_fit();
+            self.chunks.shrink_to_fit();
         }
         freed
     }
-    pub fn live(&self) -> usize {
-        self.items.len() - self.free.len()
+    /// Free each block that has no item now. Return whether a block went away.
+    fn release_empty(&mut self) -> bool {
+        let before = self.held;
+        for (c, slot) in self.chunks.iter_mut().enumerate() {
+            if slot.is_some() && self.marks[c << CHUNK_SHIFT..(c + 1) << CHUNK_SHIFT].iter().all(|m| *m & USED == 0) {
+                *slot = None;
+                self.held -= 1;
+            }
+        }
+        self.held != before
     }
-    /// The number of slots. A collection does not make it smaller. Thus it is the largest number of live items.
+    pub fn live(&self) -> usize {
+        self.len - self.free.len()
+    }
+    /// The largest number of slots that the area used. It is not less than the largest number of live items.
     pub fn capacity(&self) -> usize {
-        self.items.len()
+        self.peak.max(self.len)
     }
 }
 
@@ -201,6 +341,24 @@ pub struct GcMark {
     /// The value of `Heap::allocated` at the mark.
     allocated: usize,
 }
+
+/// The bytes of memory for one unit of `Heap::allocated`, as a shift.
+const UNIT_SHIFT: usize = 7;
+/// The string length limit of the language, in code units.
+pub const MAX_STR_LEN: usize = 1 << 29;
+/// With a heap limit, one string holds at most this part of the limit.
+const STR_PART: usize = 8;
+/// With a heap limit, a collection is due after an allocated amount of one half of the free part of the
+/// limit. The amount is not less than one half of this part of the limit, and not less than one half of
+/// `RESERVE_MAX` bytes: a heap that is almost full does not collect after each small allocation.
+const RESERVE_PART: usize = 16;
+const RESERVE_MAX: usize = 2 << 20;
+/// The estimate for one entry of a hash table of the standard library with a key and a value of 8 bytes each.
+const TABLE_ENTRY: usize = 24;
+/// Without a heap limit, a block of this size or more makes a collection due earlier (`Heap::charge`).
+const LARGE_BLOCK: usize = 1024;
+/// The estimate for the block header of the system allocator.
+const BLOCK: usize = 16;
 
 const ASCII_BUF: usize = 40;
 
@@ -241,11 +399,22 @@ pub trait HostObject: Any {
     fn hooks(&self) -> Option<&'static crate::host::HostHooks> {
         None
     }
+    /// The bytes of memory that the object holds outside of the heap of the engine: its own size and the
+    /// blocks that it owns. The engine adds them to the bytes of the heap (`Vm::heap_bytes`) when it makes the
+    /// object and in each collection. An estimate is sufficient, but it must not be much less than the truth:
+    /// the heap limit can only stop what the count shows. The default is 0.
+    fn heap_size(&self) -> usize {
+        0
+    }
 }
 
 /// The work list for marking.
 pub struct Tracer {
     pub(crate) work: Vec<Value>,
+    /// The arrays with many elements, and the index of the next element that goes into the work list. The
+    /// work list gets `LONG_PART` elements in one step. Thus an array with millions of elements does not make
+    /// a work list of the same size: a collection must not need much memory when the heap is full.
+    long: Vec<(ObjId, usize)>,
     /// The WeakMap and WeakSet objects that the mark phase found. Their entries are ephemerons.
     pub(crate) weak: Vec<ObjId>,
     /// The WeakRef and FinalizationRegistry objects that the mark phase found.
@@ -293,6 +462,50 @@ pub struct ArrayData {
     /// `length`. When the array is sparse, it is larger than `elems.len()`.
     pub length: u32,
     pub length_writable: bool,
+}
+
+/// Make space for one more item in a vector that is full. A vector grows to twice its size. If a large
+/// vector does not fit below the heap limit after that step (`room` is the free part of the limit), it grows
+/// by one sixteenth: the count passes the limit by a small step, and the next safepoint ends the task.
+/// Return the bytes by which the block grew.
+#[cold]
+#[inline(never)]
+pub(crate) fn grow_vec<T>(v: &mut Vec<T>, room: usize) -> usize {
+    let size = std::mem::size_of::<T>();
+    let before = v.capacity();
+    if before * size >= 1 << 16 && before * size > room {
+        v.reserve_exact((before / 16).max(16));
+    } else {
+        v.reserve(1);
+    }
+    (v.capacity() - before) * size
+}
+
+/// Make space in a vector for `len` items. The rule is the rule of `grow_vec`. Return the bytes by which the
+/// block grew.
+pub(crate) fn grow_vec_to<T>(v: &mut Vec<T>, len: usize, room: usize) -> usize {
+    let size = std::mem::size_of::<T>();
+    let before = v.capacity();
+    if len <= before {
+        return 0;
+    }
+    if len * size >= 1 << 16 && len.max(before * 2).saturating_sub(before) * size > room {
+        v.reserve_exact(len + len / 16 - v.len());
+    } else {
+        v.reserve(len - v.len());
+    }
+    (v.capacity() - before) * size
+}
+
+impl ArrayData {
+    /// Add an element at the end of `elems`. `room` is `Heap::room`. Return the bytes by which the block of
+    /// the elements grew: the caller gives them to `Heap::charge`.
+    #[inline]
+    pub fn push(&mut self, v: Value, room: usize) -> usize {
+        let grown = if self.elems.len() == self.elems.capacity() { grow_vec(&mut self.elems, room) } else { 0 };
+        self.elems.push(v);
+        grown
+    }
 }
 
 /// The state of for-in: the list of keys and the index of the current key.
@@ -514,13 +727,39 @@ pub struct Heap {
     /// The BigInt values. A value does not change after it is allocated.
     pub bigints: Arena<Rc<BigInt>>,
     pub shapes: Vec<Shape>,
+    /// The dictionary shapes whose object the GC freed. `make_dict` uses them again.
+    free_dicts: Vec<ShapeId>,
     roots_by_proto: FastMap<u64, ShapeId>,
     atoms: HashMap<Rc<[u16]>, Atom>,
     atom_strs: Vec<StrId>,
     pub symbols: Arena<SymbolData>,
     pub symbol_registry: HashMap<Rc<[u16]>, SymId>,
-    /// The amount that was allocated and that no collection examined.
-    pub allocated: usize,
+    /// The amount that was allocated and that no collection examined. A heap item counts as 1 or 2, and
+    /// 128 bytes of memory count as 1. It is in a `Cell`, because the code units of a rope are made behind `&self`.
+    pub allocated: Cell<usize>,
+    /// The bytes that the heap holds: an estimate that is exact for the large blocks. Each collection calculates
+    /// it again from the live items. Between two collections, each allocation and each growth adds to it.
+    /// See docs/js-engine-design.md, section 2b.
+    bytes: Cell<usize>,
+    /// The bytes below 1 unit that `charge` did not add to `allocated` yet.
+    bytes_part: Cell<usize>,
+    /// The part of `bytes` that no collection frees: the shapes and the interned property names.
+    fixed_bytes: usize,
+    /// The part of `bytes` that is not in the heap areas: the register stack of the VM, and the memory that a
+    /// host reports with `Vm::set_external_bytes`.
+    pub(crate) extra_bytes: usize,
+    /// The largest value of `bytes` that a collection or a query saw.
+    peak_bytes: Cell<usize>,
+    /// The heap limit in bytes. `usize::MAX` means no limit.
+    pub(crate) limit: usize,
+    /// See `start_grace`.
+    grace: usize,
+    /// The largest number of code units of a string: `MAX_STR_LEN`, or less with a heap limit.
+    pub(crate) max_str_len: usize,
+    /// The value of `gc_threshold` without a heap limit (the stress mode changes it).
+    base_threshold: usize,
+    /// A number for each collection. The mark phase counts a function prototype one time with it.
+    gc_stamp: u32,
     /// The part of `allocated` that the next collection of an interpreter safepoint cannot examine: the amount
     /// at the innermost mark of the VM. It is 0 if no native function runs.
     pub gc_base: usize,
@@ -562,7 +801,220 @@ impl Default for Heap {
     }
 }
 
+impl Dict {
+    /// The bytes of the table and of the list.
+    fn bytes(&self) -> usize {
+        self.table.capacity() * TABLE_ENTRY + self.order.capacity() * std::mem::size_of::<PropKey>()
+    }
+}
+
+/// The table entry and the list item of an interned property name.
+const ATOM_BYTES: usize = 48;
+
+fn symbol_bytes(description: &Option<Rc<[u16]>>) -> usize {
+    description.as_ref().map_or(0, |d| BLOCK + d.len() * 2)
+}
+
+fn bigint_bytes(b: &Rc<BigInt>) -> usize {
+    2 * BLOCK + std::mem::size_of::<BigInt>() + b.len() * 4
+}
+
+fn string_bytes(s: &JsString) -> usize {
+    s.data.get().map_or(0, |d| BLOCK + d.len() * 2)
+}
+
+/// The bytes that a saved frame holds.
+fn frame_bytes(f: &SavedFrame) -> usize {
+    BLOCK + std::mem::size_of::<SavedFrame>() + (f.regs.capacity() + f.args.capacity()) * 8 + f.handlers.capacity() * 8 + f.upvalues.len() * 4
+}
+
+/// The bytes that an object of this kind holds outside of its slot in the object area, without the bytes
+/// that it shares with other objects (the code of a function).
+pub(crate) fn kind_bytes(kind: &ObjectKind) -> usize {
+    use std::mem::size_of;
+    match kind {
+        ObjectKind::Array(a) => a.elems.capacity() * 8,
+        ObjectKind::Closure(c) => BLOCK + c.upvalues.len() * 4,
+        ObjectKind::Generator(g) => BLOCK + size_of::<GenState>() + g.frame.as_ref().map_or(0, |f| frame_bytes(f)),
+        ObjectKind::NativeClosure { data, .. } => data.capacity() * 8,
+        ObjectKind::Promise(p) => BLOCK + size_of::<PromiseData>() + (p.fulfill.capacity() + p.reject.capacity()) * size_of::<PromiseReaction>(),
+        ObjectKind::AsyncGenerator(a) => BLOCK + size_of::<AsyncGenData>() + a.queue.capacity() * size_of::<(i32, Value, (Value, Value, Value))>(),
+        ObjectKind::Bound { args, .. } => args.capacity() * 8,
+        ObjectKind::Error(e) => e.as_ref().map_or(0, |e| BLOCK + size_of::<crate::bytecode::ErrorData>() + e.frames.len() * size_of::<crate::bytecode::TraceFrame>()),
+        ObjectKind::MappedArguments(map) => map.capacity() * size_of::<Option<CellId>>(),
+        ObjectKind::ForIn(st) => BLOCK + size_of::<ForInState>() + st.keys.capacity() * size_of::<PropKey>(),
+        ObjectKind::Host(h) => BLOCK + h.heap_size(),
+        ObjectKind::Map(m) | ObjectKind::Set(m) | ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) => BLOCK + size_of::<MapData>() + m.bytes(),
+        ObjectKind::FinalizationRegistry(r) => BLOCK + size_of::<FinRegData>() + r.bytes(),
+        ObjectKind::IterHelper(d) => BLOCK + size_of::<IterHelperData>() + d.bytes(),
+        ObjectKind::DisposableStack(d) => BLOCK + size_of::<DisposableData>() + d.bytes(),
+        ObjectKind::ArrayBuffer(b) => BLOCK + size_of::<BufferData>() + b.bytes(),
+        ObjectKind::RegExp(r) => BLOCK + size_of::<crate::builtins::regexp::RegExpData>() + r.bytes(),
+        ObjectKind::Namespace { exports, .. } => exports.capacity() * size_of::<(PropKey, CellId)>(),
+        ObjectKind::ModuleSource(s) => s.len(),
+        ObjectKind::Temporal(_) => BLOCK + size_of::<crate::builtins::temporal::TemporalData>(),
+        ObjectKind::Intl(i) => BLOCK + size_of::<crate::builtins::intl::IntlObject>() + i.values.capacity() * 8 + i.data.bytes(),
+        ObjectKind::Ordinary
+        | ObjectKind::Native { .. }
+        | ObjectKind::AsyncFromSyncIter { .. }
+        | ObjectKind::Boolean(_)
+        | ObjectKind::Number(_)
+        | ObjectKind::Date(_)
+        | ObjectKind::String(_)
+        | ObjectKind::Symbol(_)
+        | ObjectKind::BigInt(_)
+        | ObjectKind::Arguments
+        | ObjectKind::ArrayIter { .. }
+        | ObjectKind::StringIter { .. }
+        | ObjectKind::MapIter(_)
+        | ObjectKind::SetIter(_)
+        | ObjectKind::WeakRef(_)
+        | ObjectKind::Proxy { .. }
+        | ObjectKind::TypedArray(_)
+        | ObjectKind::DataView(_)
+        | ObjectKind::RegExpStringIter { .. }
+        | ObjectKind::HtmlDda
+        | ObjectKind::ShadowRealm(_)
+        | ObjectKind::RawJson => 0,
+    }
+}
+
 impl Heap {
+    // ---- The count of the memory ----
+
+    /// A new heap item: `units` for the count that makes a collection due, the bytes of its slot, and the
+    /// bytes of the blocks that it owns. The units pay for the slot.
+    #[inline]
+    fn count(&self, units: usize, slot: usize, payload: usize) {
+        self.allocated.set(self.allocated.get() + units);
+        self.bytes.set(self.bytes.get() + slot);
+        if payload != 0 {
+            self.charge(payload);
+        }
+    }
+
+    /// The heap holds `n` more bytes: a new block, or a block that became larger. A collection becomes due
+    /// after an amount of bytes, also when the number of new items is small.
+    ///
+    /// Without a heap limit, only a large block adds to the amount: the units of the items pay for the small
+    /// blocks, as before the heap had a count of its bytes. With a limit, each block adds to the amount,
+    /// because a collection must be due before the bytes can reach the limit.
+    #[inline]
+    pub fn charge(&self, n: usize) {
+        self.bytes.set(self.bytes.get() + n);
+        if n >= LARGE_BLOCK || self.limit != usize::MAX {
+            let part = self.bytes_part.get() + n;
+            self.allocated.set(self.allocated.get() + (part >> UNIT_SHIFT));
+            self.bytes_part.set(part & ((1 << UNIT_SHIFT) - 1));
+        }
+    }
+
+    /// The same for bytes that no collection frees.
+    fn charge_fixed(&mut self, n: usize) {
+        self.fixed_bytes += n;
+        self.charge(n);
+    }
+
+    /// The bytes that the heap holds now (see `bytes`).
+    #[inline]
+    pub fn bytes(&self) -> usize {
+        self.bytes.get()
+    }
+
+    /// The largest value that `bytes` had at a collection or at a call of this function.
+    pub fn peak_bytes(&self) -> usize {
+        self.peak_bytes.set(self.peak_bytes.get().max(self.bytes.get()));
+        self.peak_bytes.get()
+    }
+
+    /// Start a new measurement of the largest value.
+    pub fn reset_peak_bytes(&self) {
+        self.peak_bytes.set(self.bytes.get());
+    }
+
+    /// The heap limit in bytes, or `None`.
+    pub fn limit(&self) -> Option<usize> {
+        (self.limit != usize::MAX).then_some(self.limit)
+    }
+
+    /// Set the heap limit. 0 means no limit.
+    pub fn set_limit(&mut self, bytes: usize) {
+        self.limit = if bytes == 0 { usize::MAX } else { bytes };
+        self.max_str_len = if bytes == 0 { MAX_STR_LEN } else { (bytes / STR_PART / 2).min(MAX_STR_LEN) };
+        self.gc_threshold = self.base_threshold;
+        self.tune();
+    }
+
+    /// The stress mode: a collection is due after an allocated amount of `threshold + 1`.
+    pub fn set_base_threshold(&mut self, threshold: usize) {
+        self.base_threshold = threshold;
+        self.gc_threshold = threshold;
+        self.tune();
+    }
+
+    /// See `RESERVE_PART`.
+    fn reserve(&self) -> usize {
+        (self.limit / RESERVE_PART).min(RESERVE_MAX)
+    }
+
+    /// The heap holds more than the limit, and more than the extra part that the heap has after a task ended
+    /// at the limit (`start_grace`).
+    #[inline]
+    pub fn over_limit(&self) -> bool {
+        self.bytes.get() > self.limit.saturating_add(self.grace)
+    }
+
+    /// A task ended because the heap holds more than the limit. The next task must drop the memory, and it
+    /// needs some memory to do that (a call, an event object). Thus the heap gets an extra part: the bytes
+    /// above the limit now, and the reserve; one quarter of the limit at most. The extra part ends when a
+    /// collection leaves the reserve free below the limit. An allocation that throws a RangeError does not use it.
+    pub(crate) fn start_grace(&mut self) {
+        if self.limit != usize::MAX {
+            self.grace = self.grace.max((self.bytes.get().saturating_sub(self.limit) + self.reserve()).min(self.limit / 4));
+        }
+    }
+
+    /// Free the blocks of the areas that have no item. A collection keeps such a block for one more cycle,
+    /// because a script that allocates at a constant rate fills it again. Call this after a collection that
+    /// left the heap above its limit, and when the host wants the smallest heap.
+    pub fn release_empty_blocks(&mut self) {
+        let before = self.slot_bytes();
+        let any = self.objects.release_empty() | self.strings.release_empty() | self.cells.release_empty() | self.bigints.release_empty() | self.symbols.release_empty();
+        if any {
+            self.bytes.set(self.bytes.get() - (before - self.slot_bytes()));
+            self.tune();
+        }
+    }
+
+    fn slot_bytes(&self) -> usize {
+        self.objects.slot_bytes() + self.strings.slot_bytes() + self.cells.slot_bytes() + self.bigints.slot_bytes() + self.symbols.slot_bytes()
+    }
+
+    /// The bytes that are free below the limit. Without a limit, the number is very large.
+    #[inline]
+    pub fn room(&self) -> usize {
+        self.limit.saturating_sub(self.bytes.get())
+    }
+
+    /// `n` more bytes do not fit below the limit.
+    #[inline]
+    pub fn no_room(&self, n: usize) -> bool {
+        self.bytes.get().saturating_add(n) > self.limit
+    }
+
+    /// Set the threshold of the next collection. With a heap limit, a collection is due before the garbage
+    /// can fill one half of the free part, but not more often than each half of the reserve.
+    fn tune(&mut self) {
+        if self.grace != 0 && self.bytes.get() <= self.limit - self.reserve() {
+            self.grace = 0;
+        }
+        if self.limit != usize::MAX {
+            let free = self.limit.saturating_sub(self.bytes.get());
+            let units = (free / 2).max(self.reserve() / 2) >> UNIT_SHIFT;
+            self.gc_threshold = self.base_threshold.min(units);
+        }
+    }
+
     pub fn new() -> Heap {
         let mut heap = Heap {
             objects: Arena::new(),
@@ -570,12 +1022,23 @@ impl Heap {
             cells: Arena::new(),
             bigints: Arena::new(),
             shapes: Vec::new(),
+            free_dicts: Vec::new(),
             roots_by_proto: FastMap::default(),
             atoms: HashMap::new(),
             atom_strs: Vec::new(),
             symbols: Arena::new(),
             symbol_registry: HashMap::new(),
-            allocated: 0,
+            allocated: Cell::new(0),
+            bytes: Cell::new(0),
+            grace: 0,
+            bytes_part: Cell::new(0),
+            fixed_bytes: 0,
+            extra_bytes: 0,
+            peak_bytes: Cell::new(0),
+            limit: usize::MAX,
+            max_str_len: MAX_STR_LEN,
+            base_threshold: stress_interval().map_or(GC_THRESHOLD, |n| n - 1),
+            gc_stamp: 0,
             gc_base: 0,
             gc_threshold: stress_interval().map_or(GC_THRESHOLD, |n| n - 1),
             gc_count: 0,
@@ -598,8 +1061,8 @@ impl Heap {
     // ---- Strings and property names ----
 
     pub fn alloc_str(&mut self, data: Rc<[u16]>) -> StrId {
-        self.allocated += 1 + data.len() / 64;
         let len = data.len();
+        self.count(1, Arena::<JsString>::SLOT + BLOCK, len * 2);
         StrId(self.strings.alloc(JsString { data: data.into(), rope: Default::default(), len, key: None }))
     }
     /// The string `a` followed by the string `b`. The result of two long strings is a rope.
@@ -610,7 +1073,7 @@ impl Heap {
             let data: Rc<[u16]> = self.str_data(a).iter().chain(self.str_data(b).iter()).copied().collect();
             return self.alloc_str(data);
         }
-        self.allocated += 1;
+        self.count(1, Arena::<JsString>::SLOT, 0);
         StrId(self.strings.alloc(JsString { data: Default::default(), rope: std::cell::Cell::new(Some((a, b))), len: la + lb, key: None }))
     }
     /// The number of code units of a string. It does not make the code units of a rope.
@@ -637,6 +1100,8 @@ impl Heap {
             }
         }
         s.rope.set(None);
+        // The string holds its code units from now on. The next safepoint sees the amount.
+        self.charge(BLOCK + out.len() * 2);
         Rc::from(out)
     }
     pub fn str_from(&mut self, s: &str) -> Value {
@@ -678,6 +1143,9 @@ impl Heap {
         // A string that is an array index has an index key, also when the string is interned (the literal `'1'` in `o['1']`).
         let key = array_index(s).map_or(PropKey::Atom(a), PropKey::Index);
         let sid = StrId(self.strings.alloc(JsString { data: data.clone().into(), rope: Default::default(), len: s.len(), key: Some(key) }));
+        // The string is in the string area, and each collection counts it there. The table entry stays.
+        self.bytes.set(self.bytes.get() + Arena::<JsString>::SLOT + BLOCK + s.len() * 2);
+        self.charge_fixed(ATOM_BYTES);
         self.atom_strs.push(sid);
         self.atoms.insert(data, a);
         a
@@ -740,7 +1208,7 @@ impl Heap {
     }
 
     pub fn new_symbol(&mut self, description: Option<Rc<[u16]>>) -> SymId {
-        self.allocated += 1;
+        self.count(1, Arena::<SymbolData>::SLOT, symbol_bytes(&description));
         SymId(self.symbols.alloc(SymbolData { description }))
     }
     #[inline]
@@ -751,7 +1219,7 @@ impl Heap {
     // ---- BigInts ----
 
     pub fn alloc_bigint(&mut self, b: Rc<BigInt>) -> Value {
-        self.allocated += 1 + b.len() / 16;
+        self.count(1, Arena::<Rc<BigInt>>::SLOT, bigint_bytes(&b));
         Value::big(BigId(self.bigints.alloc(b)))
     }
     #[inline]
@@ -762,7 +1230,8 @@ impl Heap {
     // ---- Boxes ----
 
     pub fn alloc_cell(&mut self, v: Value) -> CellId {
-        self.allocated += 1;
+        self.allocated.set(self.allocated.get() + 1);
+        self.bytes.set(self.bytes.get() + Arena::<Value>::SLOT);
         CellId(self.cells.alloc(v))
     }
     #[inline]
@@ -806,6 +1275,9 @@ impl Heap {
     }
 
     fn push_shape(&mut self, s: Shape) -> ShapeId {
+        // A shape stays until the heap goes away. The dictionary of a dictionary shape belongs to its object.
+        let table = s.table.as_ref().map_or(0, |t| t.capacity() * TABLE_ENTRY);
+        self.charge_fixed(std::mem::size_of::<Shape>() + 2 * TABLE_ENTRY + table);
         self.shapes.push(s);
         ShapeId((self.shapes.len() - 1) as u32)
     }
@@ -921,7 +1393,8 @@ impl Heap {
             s = self.shape(s.parent.unwrap());
         }
         order.reverse();
-        let new = self.push_shape(Shape {
+        self.charge(table.capacity() * TABLE_ENTRY + order.capacity() * std::mem::size_of::<PropKey>());
+        let shape = Shape {
             parent: None,
             proto,
             key: PropKey::Index(0),
@@ -934,7 +1407,16 @@ impl Heap {
             dict: Some(Box::new(Dict { table, order })),
             ic_cached: false,
             has_index,
-        });
+        };
+        // The id of a dictionary shape whose object is dead is free: only that object and the inline caches
+        // had it, and each collection makes the cache entries for dictionary shapes invalid (a new epoch).
+        let new = match self.free_dicts.pop() {
+            Some(id) => {
+                self.shapes[id.0 as usize] = shape;
+                id
+            }
+            None => self.push_shape(shape),
+        };
         self.objects.get_mut(o.0).shape = new;
     }
 
@@ -942,7 +1424,11 @@ impl Heap {
 
     pub fn alloc_object(&mut self, proto: Value, kind: ObjectKind) -> ObjId {
         let shape = self.root_shape(proto);
-        self.allocated += 2;
+        let payload = match &kind {
+            ObjectKind::Ordinary | ObjectKind::Closure(_) | ObjectKind::Native { .. } => 0,
+            kind => kind_bytes(kind),
+        };
+        self.count(2, Arena::<Object>::SLOT, payload);
         ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, is_proto: false, kind, private: Vec::new() }))
     }
     #[inline]
@@ -980,12 +1466,16 @@ impl Heap {
             }
             proto = shape.proto;
         }
+        let room = self.room();
         let ObjectKind::Array(a) = &mut self.obj_mut(o).kind else { return false };
         if i < n {
             a.elems[i] = v;
         } else {
-            a.elems.push(v);
+            let grown = a.push(v, room);
             a.length += 1;
+            if grown != 0 {
+                self.charge(grown);
+            }
         }
         true
     }
@@ -1041,16 +1531,32 @@ impl Heap {
             s.len += 1;
             s.has_index |= matches!(key, PropKey::Index(_));
             let d = s.dict.as_mut().unwrap();
+            let before = d.bytes();
             d.table.insert(key, (slot, flags));
             d.order.push(key);
+            let grown = d.bytes() - before;
+            if grown != 0 {
+                self.charge(grown);
+            }
         } else {
             let new = self.shape_add(sid, key, flags);
             self.obj_mut(o).shape = new;
         }
-        let obj = self.obj_mut(o);
+        let obj = self.objects.get_mut(o.0);
+        let before = obj.slots.capacity();
+        if obj.slots.len() == before {
+            grow_vec(&mut obj.slots, self.limit.saturating_sub(self.bytes.get()));
+        }
         obj.slots.push(value);
         if flags & ACCESSOR != 0 {
+            if obj.slots.len() == obj.slots.capacity() {
+                grow_vec(&mut obj.slots, self.limit.saturating_sub(self.bytes.get()));
+            }
             obj.slots.push(value2);
+        }
+        let grown = (obj.slots.capacity() - before) * 8;
+        if grown != 0 {
+            self.charge(grown);
         }
     }
 
@@ -1125,18 +1631,18 @@ impl Heap {
 
     /// The current point in the order of allocation.
     pub fn gc_mark(&self) -> GcMark {
-        GcMark { objects: self.objects.young.len(), strings: self.strings.young.len(), cells: self.cells.young.len(), bigints: self.bigints.young.len(), symbols: self.symbols.young.len(), allocated: self.allocated }
+        GcMark { objects: self.objects.young.len(), strings: self.strings.young.len(), cells: self.cells.young.len(), bigints: self.bigints.young.len(), symbols: self.symbols.young.len(), allocated: self.allocated.get() }
     }
 
     /// A collection is due: the amount that it can examine is more than the threshold.
     #[inline]
     pub fn gc_due(&self) -> bool {
-        self.allocated - self.gc_base > self.gc_threshold
+        self.allocated.get() - self.gc_base > self.gc_threshold
     }
 
     /// The same for a collection with `mark`.
     pub fn gc_due_after(&self, mark: GcMark) -> bool {
-        self.allocated - mark.allocated > self.gc_threshold
+        self.allocated.get() - mark.allocated > self.gc_threshold
     }
 
     /// The VM sets the innermost mark of the interpreter runs.
@@ -1151,43 +1657,82 @@ impl Heap {
     }
 
     fn collect_from(&mut self, roots: Vec<Value>, mark: Option<GcMark>, realm_roots: &mut dyn FnMut(u16, &mut Vec<Value>)) -> (usize, Vec<bool>) {
-        let mut tracer = Tracer { work: roots, weak: Vec::new(), weak_refs: Vec::new(), shapes_seen: vec![false; self.shapes.len()], realms_seen: Vec::new(), new_realms: Vec::new() };
-        // An older item is a root. The mark phase traces it, because it can refer to a young item.
-        let work = &mut tracer.work;
-        self.objects.begin(mark.map(|m| m.objects), Some(&mut |i| work.push(Value::obj(ObjId(i)))));
-        self.cells.begin(mark.map(|m| m.cells), Some(&mut |i| work.push(Value::cell(CellId(i)))));
-        self.strings.begin(mark.map(|m| m.strings), None);
-        self.bigints.begin(mark.map(|m| m.bigints), None);
-        self.symbols.begin(mark.map(|m| m.symbols), None);
+        self.peak_bytes.set(self.peak_bytes.get().max(self.bytes.get()));
+        self.gc_stamp = self.gc_stamp.wrapping_add(1);
+        let mut tracer = Tracer { work: roots, long: Vec::new(), weak: Vec::new(), weak_refs: Vec::new(), shapes_seen: vec![false; self.shapes.len()], realms_seen: Vec::new(), new_realms: Vec::new() };
+        // The bytes of the blocks that the live items own. The mark phase adds each live item one time.
+        let mut live_bytes = 0usize;
+        self.objects.begin(mark.map(|m| m.objects), false, |_, _| {});
+        self.cells.begin(mark.map(|m| m.cells), false, |_, _| {});
+        // The positions of `Arena::next_old` in the objects and in the cells. A full collection has no old item.
+        let (mut old_objects, mut old_cells) = if mark.is_some() { (0, 0) } else { (usize::MAX, usize::MAX) };
+        self.strings.begin(mark.map(|m| m.strings), true, |_, s| live_bytes += string_bytes(s));
+        self.bigints.begin(mark.map(|m| m.bigints), true, |_, b| live_bytes += bigint_bytes(b));
+        self.symbols.begin(mark.map(|m| m.symbols), true, |_, s| live_bytes += symbol_bytes(&s.description));
         for sid in &self.atom_strs {
-            self.strings.mark(sid.0);
+            if self.strings.mark(sid.0) {
+                live_bytes += string_bytes(self.strings.get(sid.0));
+            }
         }
         // A registered symbol stays: `Symbol.for` must give the same symbol again.
         for s in self.symbol_registry.values() {
-            self.symbols.mark(s.0);
+            if self.symbols.mark(s.0) {
+                live_bytes += symbol_bytes(&self.symbols.get(s.0).description);
+            }
         }
         loop {
             while let Some(v) = tracer.work.pop() {
                 if let Some(o) = v.as_obj() {
                     if self.objects.mark(o.0) {
-                        self.trace_object(o, &mut tracer);
+                        live_bytes += self.trace_object(o, &mut tracer);
                     }
                 } else if let Some(s) = v.as_str() {
                     // A rope refers to its two parts.
                     if self.strings.mark(s.0) {
-                        if let Some((l, r)) = self.strings.get(s.0).rope.get() {
+                        let st = self.strings.get(s.0);
+                        live_bytes += string_bytes(st);
+                        if let Some((l, r)) = st.rope.get() {
                             tracer.work.extend([Value::str(l), Value::str(r)]);
                         }
                     }
                 } else if let Some(b) = v.as_big() {
-                    self.bigints.mark(b.0);
+                    if self.bigints.mark(b.0) {
+                        live_bytes += bigint_bytes(self.bigints.get(b.0));
+                    }
                 } else if let Some(c) = v.as_cell() {
                     if self.cells.mark(c.0) {
                         tracer.work.push(*self.cells.get(c.0));
                     }
                 } else if let Some(s) = v.as_sym() {
-                    self.symbols.mark(s.0);
+                    if self.symbols.mark(s.0) {
+                        live_bytes += symbol_bytes(&self.symbols.get(s.0).description);
+                    }
                 }
+            }
+            // A collection of the young items: an older item is a root. The mark phase traces it, because it
+            // can refer to a young item.
+            if old_objects != usize::MAX {
+                if !self.objects.next_old(&mut old_objects, &mut tracer.work, |i| Value::obj(ObjId(i))) {
+                    old_objects = usize::MAX;
+                }
+                continue;
+            }
+            if old_cells != usize::MAX {
+                if !self.cells.next_old(&mut old_cells, &mut tracer.work, |i| Value::cell(CellId(i))) {
+                    old_cells = usize::MAX;
+                }
+                continue;
+            }
+            // The next part of a long array.
+            if let Some((o, at)) = tracer.long.pop() {
+                if let ObjectKind::Array(a) = &self.obj(o).kind {
+                    let end = (at + LONG_PART).min(a.elems.len());
+                    tracer.work.extend(a.elems[at..end].iter().filter(|v| v.is_heap()));
+                    if end < a.elems.len() {
+                        tracer.long.push((o, end));
+                    }
+                }
+                continue;
             }
             // Ephemerons: the value of a weak entry is live only if its key is live.
             // A value that becomes live can make more keys live. Thus repeat until nothing changes.
@@ -1210,7 +1755,7 @@ impl Heap {
         }
         // Remove the weak entries whose key is not live.
         let Heap { objects, strings, bigints, symbols, finalize_ready, .. } = self;
-        let Arena { items, marks, .. } = objects;
+        let Arena { chunks, marks, .. } = objects;
         let live = |v: Value| {
             if let Some(o) = v.as_obj() {
                 marks[o.0 as usize] & MARKED != 0
@@ -1224,8 +1769,11 @@ impl Heap {
                 true
             }
         };
+        fn object(chunks: &mut [Option<Chunk<Object>>], o: ObjId) -> Option<&mut Object> {
+            chunks.get_mut(o.0 as usize >> CHUNK_SHIFT).and_then(Option::as_mut).and_then(|c| c[o.0 as usize & (CHUNK - 1)].as_mut())
+        }
         for o in &tracer.weak {
-            if let Some(Object { kind: ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m), .. }) = &mut items[o.0 as usize] {
+            if let Some(Object { kind: ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m), .. }) = object(chunks, *o) {
                 m.retain_keys(live);
             }
         }
@@ -1233,7 +1781,7 @@ impl Heap {
         // FinalizationRegistry to its cleanup list. The two steps use the same marks. Thus a script cannot
         // see a target through one of them after the other lost it.
         for o in &tracer.weak_refs {
-            match items[o.0 as usize].as_mut().map(|ob| &mut ob.kind) {
+            match object(chunks, *o).map(|ob| &mut ob.kind) {
                 Some(ObjectKind::WeakRef(target)) => {
                     if !live(*target) {
                         *target = Value::UNDEFINED;
@@ -1249,13 +1797,23 @@ impl Heap {
         }
         // An inline cache holds the id of the prototype that has the property. The sweep can free that object.
         self.new_epoch();
-        let freed = self.objects.sweep(mark.map(|m| m.objects))
-            + self.strings.sweep(mark.map(|m| m.strings))
-            + self.cells.sweep(mark.map(|m| m.cells))
-            + self.bigints.sweep(mark.map(|m| m.bigints))
-            + self.symbols.sweep(mark.map(|m| m.symbols));
+        // A dictionary shape belongs to one object. Its dictionary goes away with the object, and
+        // `make_dict` uses the shape again.
+        let (shapes, free_dicts) = (&mut self.shapes, &mut self.free_dicts);
+        let freed = self.objects.sweep(mark.map(|m| m.objects), |o| {
+            if let Some(d) = &mut shapes[o.shape.0 as usize].dict {
+                **d = Dict { table: FastMap::default(), order: Vec::new() };
+                free_dicts.push(o.shape);
+            }
+        }) + self.strings.sweep(mark.map(|m| m.strings), |_| {})
+            + self.cells.sweep(mark.map(|m| m.cells), |_| {})
+            + self.bigints.sweep(mark.map(|m| m.bigints), |_| {})
+            + self.symbols.sweep(mark.map(|m| m.symbols), |_| {});
         // The collection did not examine the items that are older than the mark. They stay in the count.
-        self.allocated = mark.map_or(0, |m| m.allocated);
+        self.allocated.set(mark.map_or(0, |m| m.allocated));
+        self.bytes.set(live_bytes + self.slot_bytes() + self.fixed_bytes + self.extra_bytes);
+        self.bytes_part.set(0);
+        self.tune();
         self.gc_count += 1;
         (freed, tracer.realms_seen)
     }
@@ -1275,16 +1833,31 @@ impl Heap {
         }
     }
 
-    fn trace_object(&self, o: ObjId, t: &mut Tracer) {
+    /// Add the values that the object refers to to the work list. Return the bytes of the blocks that it owns.
+    fn trace_object(&self, o: ObjId, t: &mut Tracer) -> usize {
         let obj = self.obj(o);
+        let shape = self.shape(obj.shape);
+        let mut bytes = obj.slots.capacity() * 8 + obj.private.capacity() * std::mem::size_of::<(SymId, PrivateElement)>() + kind_bytes(&obj.kind);
+        if let Some(d) = &shape.dict {
+            bytes += d.bytes();
+        }
+        match &obj.kind {
+            ObjectKind::Closure(c) => bytes += self.proto_bytes(&c.proto),
+            ObjectKind::Generator(g) => {
+                if let Some(f) = &g.frame {
+                    bytes += self.proto_bytes(&f.proto);
+                }
+            }
+            _ => {}
+        }
         // A function needs the state of its realm when a script calls it. All objects keep their realm, so that
         // the rule is simple: a realm lives as long as one of its objects.
         t.see_realm(obj.realm);
         if let ObjectKind::ShadowRealm(id) = &obj.kind {
             t.see_realm(*id);
         }
-        t.work.push(self.shape(obj.shape).proto);
-        t.work.extend_from_slice(&obj.slots);
+        t.work.push(shape.proto);
+        t.work.extend(obj.slots.iter().filter(|v| v.is_heap()));
         // The symbols that are property keys. All objects of one shape have the same keys. Thus one look at
         // each shape is sufficient.
         let mut sid = obj.shape;
@@ -1311,7 +1884,10 @@ impl Heap {
             }
         }
         match &obj.kind {
-            ObjectKind::Array(a) => t.work.extend_from_slice(&a.elems),
+            // An array of numbers can be large. The work list gets only the values that are in the heap.
+            // The elements of a long array go into the work list in parts (`Tracer::long`).
+            ObjectKind::Array(a) if a.elems.len() > LONG_PART => t.long.push((o, 0)),
+            ObjectKind::Array(a) => t.work.extend(a.elems.iter().filter(|v| v.is_heap())),
             ObjectKind::Closure(c) => {
                 for cell in c.upvalues.iter() {
                     t.work.push(Value::cell(*cell));
@@ -1396,6 +1972,28 @@ impl Heap {
             | ObjectKind::ModuleSource(_)
             | ObjectKind::Arguments => {}
         }
+        bytes
+    }
+
+    /// The bytes of the code of a function, if this collection did not count the function yet. Many closures
+    /// share one function, and the functions of one compilation share the source text.
+    fn proto_bytes(&self, proto: &Rc<FunctionProto>) -> usize {
+        if proto.gc_stamp.get() == self.gc_stamp {
+            return 0;
+        }
+        let mut bytes = 0;
+        let mut todo: Vec<&Rc<FunctionProto>> = vec![proto];
+        while let Some(p) = todo.pop() {
+            if p.gc_stamp.replace(self.gc_stamp) == self.gc_stamp {
+                continue;
+            }
+            bytes += p.bytes;
+            if p.origin.gc_stamp.replace(self.gc_stamp) != self.gc_stamp {
+                bytes += p.source.len();
+            }
+            todo.extend(p.protos.iter());
+        }
+        bytes
     }
 }
 

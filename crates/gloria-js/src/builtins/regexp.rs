@@ -21,6 +21,14 @@ pub struct RegExpData {
     pub legacy: bool,
 }
 
+impl RegExpData {
+    /// The bytes of the program and of the source text. A RegExp object from a literal shares them with the
+    /// function. The count has them for each object.
+    pub fn bytes(&self) -> usize {
+        self.regex.bytes() + (self.source.len() + self.flags.len()) * 2 + 64
+    }
+}
+
 /// The values behind `RegExp.input`, `RegExp.lastMatch`, `RegExp.$1`, and the other legacy static properties.
 /// `None` is the "empty" state of the proposal: a read throws a TypeError.
 pub struct LegacyStatics {
@@ -730,6 +738,7 @@ fn regexp_replace(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
             out.extend_from_slice(&s[next_pos..position]);
             out.extend_from_slice(&replacement);
             next_pos = position + matched.len();
+            vm.check_str_len(out.len())?;
         }
     }
     if next_pos < s.len() {
