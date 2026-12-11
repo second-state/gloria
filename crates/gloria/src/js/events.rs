@@ -16,6 +16,11 @@ pub(crate) struct EventData {
     target: Value,
     current: Value,
     path: Vec<Value>,
+    /// One item for each item of `path`: `ROOT_OF_CLOSED_TREE` and `SLOT_IN_CLOSED_TREE` (`composedPath`).
+    path_flags: Vec<u8>,
+    /// `relatedTarget` as the script gave it, and as the listener that runs now sees it.
+    related: Value,
+    related_now: Value,
     phase: u8,
     bubbles: bool,
     cancelable: bool,
@@ -34,6 +39,8 @@ impl HostObject for EventData {
     fn trace(&self, tracer: &mut Tracer) {
         tracer.mark(self.target);
         tracer.mark(self.current);
+        tracer.mark(self.related);
+        tracer.mark(self.related_now);
         for v in &self.path {
             tracer.mark(*v);
         }
@@ -74,6 +81,9 @@ pub(crate) fn event_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R 
         target: Value::NULL,
         current: Value::NULL,
         path: Vec::new(),
+        path_flags: Vec::new(),
+        related: Value::NULL,
+        related_now: Value::NULL,
         phase: 0,
         bubbles: flag(vm, init, "bubbles")?,
         cancelable: flag(vm, init, "cancelable")?,
@@ -160,9 +170,163 @@ fn ev_set_return_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
+/// True if the two values are the same object.
+fn same(a: Value, b: Value) -> bool {
+    a.as_obj().is_some() && a.as_obj() == b.as_obj()
+}
+
+/// The item is a shadow root with the mode `closed`.
+const ROOT_OF_CLOSED_TREE: u8 = 1;
+/// The item is the slot of the item before it, and the slot is in a shadow tree with the mode `closed`.
+const SLOT_IN_CLOSED_TREE: u8 = 2;
+
+/// `composedPath()`: the path without the items in the closed shadow trees that the current target is not in
+/// (DOM Standard, "composedPath").
 fn ev_composed_path(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    let path = ev(vm, this)?.path.clone();
-    Ok(Value::obj(vm.new_array(path)))
+    let e = ev(vm, this)?;
+    let (path, flags, current) = (e.path.clone(), e.path_flags.clone(), e.current);
+    if path.is_empty() || flags.iter().all(|f| *f == 0) {
+        return Ok(Value::obj(vm.new_array(path)));
+    }
+    let flag = |i: usize, f: u8| flags.get(i).is_some_and(|x| x & f != 0);
+    let mut at = 0;
+    let mut level = 0i32;
+    for i in (0..path.len()).rev() {
+        if flag(i, ROOT_OF_CLOSED_TREE) {
+            level += 1;
+        }
+        if same(path[i], current) {
+            at = i;
+            break;
+        }
+        if flag(i, SLOT_IN_CLOSED_TREE) {
+            level -= 1;
+        }
+    }
+    let mut before = Vec::new();
+    let (mut hidden, mut max) = (level, level);
+    for i in (0..at).rev() {
+        if flag(i, ROOT_OF_CLOSED_TREE) {
+            hidden += 1;
+        }
+        if hidden <= max {
+            before.push(path[i]);
+        }
+        if flag(i, SLOT_IN_CLOSED_TREE) {
+            hidden -= 1;
+            max = max.min(hidden);
+        }
+    }
+    before.reverse();
+    before.push(path[at]);
+    let (mut hidden, mut max) = (level, level);
+    for (i, item) in path.iter().enumerate().skip(at + 1) {
+        if flag(i, SLOT_IN_CLOSED_TREE) {
+            hidden += 1;
+        }
+        if hidden <= max {
+            before.push(*item);
+        }
+        if flag(i, ROOT_OF_CLOSED_TREE) {
+            hidden -= 1;
+            max = max.min(hidden);
+        }
+    }
+    Ok(Value::obj(vm.new_array(before)))
+}
+
+/// `$.related(event)` and `$.setRelated(event, target)`: `relatedTarget`. The dispatch gives each listener the
+/// value for the tree of its target.
+fn internal_related(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    Ok(ev(vm, arg(args, 0))?.related_now)
+}
+
+fn internal_set_related(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let v = if arg(args, 1).is_undefined() { Value::NULL } else { arg(args, 1) };
+    let e = ev(vm, arg(args, 0))?;
+    e.related = v;
+    e.related_now = v;
+    Ok(Value::UNDEFINED)
+}
+
+/// A node as the trees around its shadow tree see it: the node, the host of its shadow tree, the host of the
+/// shadow tree of that host, and so on. Each item has the shadow root that contains it.
+///
+/// The dispatch moves along the path with a stack of the shadow roots that contain the item of the path, the
+/// outermost one first. `common` is the number of the roots at the start of that stack that also contain the
+/// node. `enter` and `leave` keep the number current, so each step of the path costs constant time.
+struct Retarget {
+    chain: Vec<(NodeId, Option<NodeId>)>,
+    common: usize,
+}
+
+impl Retarget {
+    /// The chain of a node. `inside` is the stack of the item at which the dispatch starts.
+    fn new(vm: &Vm, n: NodeId, inside: &[NodeId]) -> Retarget {
+        let mut chain = Vec::new();
+        let mut cur = n;
+        loop {
+            let root = vm.containing_shadow_root(cur);
+            chain.push((cur, root));
+            match root.and_then(|r| vm.shadow_host(r)) {
+                Some(host) => cur = host,
+                None => break,
+            }
+        }
+        let mut out = Retarget { chain, common: 0 };
+        while out.common < inside.len() && out.root(out.common) == Some(inside[out.common]) {
+            out.common += 1;
+        }
+        out
+    }
+
+    /// The shadow root number `k` that contains the node, where the outermost one has the number 0.
+    fn root(&self, k: usize) -> Option<NodeId> {
+        self.chain.len().checked_sub(2 + k).and_then(|i| self.chain[i].1)
+    }
+
+    /// The path goes into the shadow tree of `root`. `depth` is the length of the stack before the step.
+    fn enter(&mut self, depth: usize, root: NodeId) {
+        if self.common == depth && self.root(depth) == Some(root) {
+            self.common += 1;
+        }
+    }
+
+    /// The path goes out of the innermost shadow tree. `depth` is the length of the stack before the step.
+    fn leave(&mut self, depth: usize) {
+        if self.common == depth {
+            self.common -= 1;
+        }
+    }
+
+    /// The node for the item of the path: the item is in the shadow trees of the stack and in no other one
+    /// (DOM Standard, "retarget").
+    fn at(&self) -> NodeId {
+        self.chain[self.chain.len() - 1 - self.common].0
+    }
+}
+
+/// A node as a node of the tree of `against` sees it (DOM Standard, "retarget").
+pub(crate) fn retarget(vm: &Vm, n: NodeId, against: NodeId) -> NodeId {
+    let mut cur = n;
+    while let Some(root) = vm.containing_shadow_root(cur) {
+        if root == against || vm.composed_contains(root, against) {
+            break;
+        }
+        cur = vm.shadow_host(root).expect("a shadow root has a host");
+    }
+    cur
+}
+
+/// The shadow roots that contain a node, from the innermost one.
+fn shadow_roots_around(vm: &Vm, n: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut cur = n;
+    while let Some(root) = vm.containing_shadow_root(cur) {
+        out.push(root);
+        cur = vm.shadow_host(root).expect("a shadow root has a host");
+    }
+    out
 }
 
 fn ev_init(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -471,22 +635,88 @@ fn check_kind(vm: &Vm, n: NodeId) -> Option<bool> {
 /// Dispatches an event at a target. Returns true if no listener canceled the event.
 /// With `checkpoint`, the microtasks run after each listener (the page called, and no script is on the stack).
 pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: bool) -> JsResult<bool> {
-    let kind = with_event(vm, event, |e| e.kind.clone());
-    // The path: the target, its ancestors, and the window for a node of the document.
+    let (kind, composed, related) = with_event(vm, event, |e| (e.kind.clone(), e.composed, e.related));
+    // The path: the target, its ancestors, and the window for a node of the document. The parent of a node in a
+    // slot is the slot, and the parent of a shadow root is its host. An event that is not composed stops at the
+    // shadow root of the tree of its target.
     let mut path = vec![target];
+    let mut flags = vec![0u8];
+    // For each item of the path: the target and the related target as the tree of the item sees them.
+    let mut seen: Vec<(Value, Value)> = vec![(target, related)];
     if let Some(n) = NodeId::from_value(vm, target) {
+        let shadow = vm.has_shadow_trees();
+        // The shadow roots that contain the item, with the innermost one last.
+        let mut inside = if shadow { shadow_roots_around(vm, n) } else { Vec::new() };
+        inside.reverse();
+        let mut target_chain = if shadow { Some(Retarget::new(vm, n, &inside)) } else { None };
+        let mut related_chain = match NodeId::from_value(vm, related) {
+            Some(r) if shadow => Some(Retarget::new(vm, r, &inside)),
+            _ => None,
+        };
+        if let Some(chain) = &related_chain {
+            let r = chain.at();
+            // An event between two nodes of one shadow tree does not leave the tree; an event from a host to a
+            // node of its own shadow tree does not start.
+            if r == n && !same(related, target) {
+                return Ok(true);
+            }
+            seen[0].1 = r.value();
+        }
+        if vm.shadow_data(n).is_some_and(|d| !d.open) {
+            flags[0] |= ROOT_OF_CLOSED_TREE;
+        }
+        let tree_root = if shadow { Some(vm.root_of(n)) } else { None };
         let mut cur = n;
-        while let Some(p) = vm.parent(cur) {
-            path.push(p.value());
-            cur = p;
+        loop {
+            let mut flag = 0;
+            let parent = if let Some(slot) = if shadow { vm.assigned_slot(cur) } else { None } {
+                let root = vm.root_of(slot);
+                if vm.shadow_data(root).is_some_and(|d| !d.open) {
+                    flag |= SLOT_IN_CLOSED_TREE;
+                }
+                for chain in target_chain.iter_mut().chain(related_chain.iter_mut()) {
+                    chain.enter(inside.len(), root);
+                }
+                inside.push(root);
+                slot
+            } else if let Some(p) = vm.parent(cur) {
+                p
+            } else if let Some(host) = if shadow { vm.shadow_host(cur) } else { None } {
+                if !composed && tree_root == Some(cur) {
+                    break;
+                }
+                for chain in target_chain.iter_mut().chain(related_chain.iter_mut()) {
+                    chain.leave(inside.len());
+                }
+                inside.pop();
+                host
+            } else {
+                break;
+            };
+            if vm.shadow_data(parent).is_some_and(|d| !d.open) {
+                flag |= ROOT_OF_CLOSED_TREE;
+            }
+            let t = target_chain.as_ref().map_or(target, |c| c.at().value());
+            let r = related_chain.as_ref().map_or(related, |c| c.at().value());
+            // The event came to the related target: the trees outside do not see it.
+            if same(t, parent.value()) && same(r, parent.value()) {
+                break;
+            }
+            path.push(parent.value());
+            flags.push(flag);
+            seen.push((t, r));
+            cur = parent;
         }
         if vm.kind(cur) == NodeKind::Document && &*kind != "load" {
             path.push(Value::obj(vm.realm.global));
+            flags.push(0);
+            seen.push(*seen.last().expect("the path has the target"));
         }
     }
     let bubbles = with_event(vm, event, |e| {
         e.target = target;
         e.path = path.clone();
+        e.path_flags = flags;
         e.dispatching = true;
         e.stop = false;
         e.stop_now = false;
@@ -513,15 +743,36 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
         }
     }
 
-    for v in path.iter().skip(1).rev() {
-        invoke(vm, *v, event, &kind, Some(true), 1, checkpoint)?;
+    // A shadow host is a target for the listeners of its tree: they run at the target phase, and they run for an
+    // event that does not bubble.
+    let at_target = |i: usize| same(seen[i].0, path[i]);
+    let see = |vm: &mut Vm, i: usize| {
+        with_event(vm, event, |e| {
+            e.target = seen[i].0;
+            e.related_now = seen[i].1;
+        })
+    };
+    for i in (1..path.len()).rev() {
+        see(vm, i);
+        invoke(vm, path[i], event, &kind, Some(true), if at_target(i) { 2 } else { 1 }, checkpoint)?;
     }
-    invoke(vm, target, event, &kind, None, 2, checkpoint)?;
-    if bubbles {
-        for v in path.iter().skip(1) {
-            invoke(vm, *v, event, &kind, Some(false), 3, checkpoint)?;
+    for (i, item) in path.iter().enumerate() {
+        if i == 0 {
+            // The first target: its listeners run in the order in which the script added them.
+            see(vm, i);
+            invoke(vm, *item, event, &kind, None, 2, checkpoint)?;
+        } else if at_target(i) {
+            see(vm, i);
+            invoke(vm, *item, event, &kind, Some(false), 2, checkpoint)?;
+        } else if bubbles {
+            see(vm, i);
+            invoke(vm, *item, event, &kind, Some(false), 3, checkpoint)?;
         }
     }
+    // After the dispatch, the event has the target that the outermost tree saw. A target in a shadow tree is
+    // not shown.
+    let last = *seen.last().expect("the path has the target");
+    let hide = NodeId::from_value(vm, last.0).is_some_and(|n| vm.containing_shadow_root(n).is_some());
     let canceled = with_event(vm, event, |e| {
         e.phase = 0;
         e.current = Value::NULL;
@@ -529,6 +780,8 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
         e.stop = false;
         e.stop_now = false;
         e.path.clear();
+        e.path_flags.clear();
+        (e.target, e.related_now) = if hide { (Value::NULL, Value::NULL) } else { last };
         e.canceled
     });
 
@@ -573,7 +826,13 @@ pub(crate) fn fire(vm: &mut Vm, target: Value, interface: &str, kind: &str, bubb
 pub(crate) fn fire_with(vm: &mut Vm, target: Value, interface: &str, kind: &str, init: ObjId, checkpoint: bool) -> JsResult<bool> {
     let (i, k) = (vm.str(interface), vm.str(kind));
     let event = hook(vm, "makeEvent", &[i, k, Value::obj(init)])?;
-    with_event(vm, event, |e| e.trusted = true);
+    // The events of the user interface go out of a shadow tree (UI Events, `composed`).
+    let composed = matches!(interface, "UIEvent" | "MouseEvent" | "WheelEvent" | "PointerEvent" | "KeyboardEvent" | "InputEvent" | "FocusEvent" | "CompositionEvent" | "TouchEvent")
+        || (interface == "Event" && kind == "input");
+    with_event(vm, event, |e| {
+        e.trusted = true;
+        e.composed |= composed;
+    });
     dispatch(vm, target, event, checkpoint)
 }
 
@@ -596,12 +855,16 @@ pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> Js
     if old == to {
         return Ok(());
     }
-    if let Some(o) = old {
-        vm.set_state(o, ElementState::FOCUS, false);
-    }
-    vm.document_data_mut().focus = to;
-    if let Some(n) = to {
-        vm.set_state(n, ElementState::FOCUS, true);
+    // A shadow host matches `:focus` while an element of its shadow tree has the focus.
+    for (node, on) in [(old, false), (to, true)] {
+        let mut cur = node;
+        while let Some(n) = cur {
+            vm.set_state(n, ElementState::FOCUS, on);
+            cur = vm.containing_shadow_root(n).and_then(|r| vm.shadow_host(r));
+        }
+        if !on {
+            vm.document_data_mut().focus = to;
+        }
     }
     let related = |vm: &mut Vm, v: Option<NodeId>| {
         let init = vm.new_object();
@@ -640,10 +903,29 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
 /// `$.focus(el)` and `$.blur(el)`.
 fn internal_focus(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = super::this_el(vm, arg(args, 0))?;
-    if focusable(vm, el) {
+    if let Some(el) = focus_target(vm, el) {
         set_focus(vm, Some(el), false)?;
     }
     Ok(Value::UNDEFINED)
+}
+
+/// The element that gets the focus when a script or the user gives the focus to `el`: the element, or the first
+/// element in the shadow tree of a host with `delegatesFocus` that can have the focus.
+pub(crate) fn focus_target(vm: &Vm, el: NodeId) -> Option<NodeId> {
+    let delegate = vm.shadow_root(el).filter(|r| vm.shadow_data(*r).is_some_and(|d| d.delegates_focus));
+    match delegate {
+        // The host keeps the focus that an element of its shadow tree has.
+        Some(root) => match vm.document_data().focus.filter(|f| vm.composed_contains(root, *f)) {
+            Some(f) => Some(f),
+            None => {
+                let all = vm.flat_descendants(el);
+                let first = all.iter().find(|n| vm.has_attr(**n, "autofocus") && focusable(vm, **n)).or_else(|| all.iter().find(|n| focusable(vm, **n))).copied();
+                // A host in the shadow tree can delegate again. The stack is not a risk: the tree gets smaller.
+                first.map(|n| if vm.shadow_root(n).is_some() && !crate::guard::stack_low() { focus_target(vm, n).unwrap_or(n) } else { n })
+            }
+        },
+        None => focusable(vm, el).then_some(el),
+    }
 }
 
 fn internal_blur(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -693,6 +975,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "handler", 2, internal_handler);
     vm.method(internal, "setHandler", 3, internal_set_handler);
     vm.method(internal, "setTrusted", 1, internal_set_trusted);
+    vm.method(internal, "related", 1, internal_related);
+    vm.method(internal, "setRelated", 2, internal_set_related);
     vm.method(internal, "focus", 1, internal_focus);
     vm.method(internal, "blur", 1, internal_blur);
 }

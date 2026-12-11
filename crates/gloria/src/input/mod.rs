@@ -341,14 +341,14 @@ impl Page {
         let mut cur = Some(a);
         while let Some(n) = cur {
             chain.push(n);
-            cur = self.dom.parent_element(n);
+            cur = self.dom.flat_parent_element(n);
         }
         let mut cur = Some(b);
         while let Some(n) = cur {
             if chain.contains(&n) {
                 return Some(n);
             }
-            cur = self.dom.parent_element(n);
+            cur = self.dom.flat_parent_element(n);
         }
         None
     }
@@ -480,7 +480,7 @@ impl Page {
             self.input.autofocus = false;
             let first = self
                 .dom
-                .descendants(self.dom.document())
+                .flat_descendants(self.dom.document())
                 .into_iter()
                 .find(|n| self.dom.has_attr(*n, "autofocus") && is_focusable(&self.dom, *n));
             if let Some(n) = first.filter(|_| self.dom.document_data().focus.is_none()) {

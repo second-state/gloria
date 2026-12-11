@@ -76,7 +76,8 @@ fn element_by_id(dom: &Dom, id: &str) -> Option<NodeId> {
 /// The form owner of a control: the form that the `form` attribute names, or the nearest `form` ancestor.
 pub fn form_owner(dom: &Dom, n: NodeId) -> Option<NodeId> {
     if let Some(id) = dom.attr(n, "form") {
-        return element_by_id(dom, id).filter(|f| dom.is_html(*f, "form"));
+        // The attribute names a form of the tree of the control: a control in a shadow tree has no form of the document.
+        return element_by_id(dom, id).filter(|f| dom.is_html(*f, "form") && dom.containing_shadow_root(n).is_none());
     }
     let mut cur = dom.parent_element(n);
     while let Some(p) = cur {

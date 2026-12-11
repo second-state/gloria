@@ -218,6 +218,53 @@ before they call a function.
 - The box tree and the fragment tree hold `NodeId` values. They are valid for the version of the tree that the layout
   read. The page makes them again before it uses them after a change.
 
+### Shadow trees
+
+A shadow root is a `Fragment` node with shadow data (`dom::ShadowData`: the host, the mode, `delegatesFocus`,
+the slot assignment, `clonable`, `serializable`). The host element refers to its shadow root, and `Node::trace`
+reports the two directions. A shadow root has no parent: `parent` and `descendants` stay in one tree, so the
+code that follows the DOM Standard (`querySelector`, `getElementById`, `innerHTML`, `textContent`, `Range`,
+`TreeWalker`, `MutationObserver`) does not cross a shadow root and needs no check.
+
+Three groups of functions of `DomTree` give the other views:
+
+| View | Functions | Users |
+|---|---|---|
+| The tree of a node | `parent`, `children`, `descendants`, `root_of`, `containing_shadow_root` | The functions of the DOM Standard, the scopes of the style sheets |
+| The composed tree: each tree with the shadow trees of its hosts | `composed_parent`, `composed_root`, `composed_contains`, `composed_descendants`, `shadow_root`, `shadow_host` | `isConnected`, `getRootNode({composed})`, the search for style sheets, frames, and custom elements, the reactions, the path of an event |
+| The flat tree: the children of a host are the children of its shadow root, and the children of a slot are its assigned nodes or its fallback content | `flat_children`, `flat_parent`, `flat_parent_element`, `flat_descendants`, `assigned_slot`, `assigned_nodes` | Style inheritance, the box tree, the hit test, the hover chain, the Tab order, `autofocus`, `innerText`, the scroll containers of an element |
+
+- **Slot assignment.** The DOM tree assigns the slots when a change can alter them: a child of a host comes or
+  goes, a `slot` attribute or the `name` of a slot changes, a slot comes into or goes out of a shadow tree, and
+  `slot.assign()`. Each element and each text node keeps its slot, and each slot keeps its nodes. A change of an
+  assignment is a `Change::Flat(host)`, and the slot goes into the list of slot signals of the document. The
+  page gives the list to the prelude before the microtasks run, and the prelude dispatches `slotchange` in a
+  microtask.
+- **The hosts.** `attachShadow` accepts the element names of the DOM Standard and the valid custom element
+  names (`dom::SHADOW_HOSTS`, `is_custom_name`). A definition with `disabledFeatures: ['shadow']` gives a
+  `NotSupportedError`.
+- **Closed trees.** `element.shadowRoot` is `null` for a closed tree, and `composedPath()` hides the nodes of a
+  closed tree from a listener outside of it.
+- **The box tree.** `Builder::children` reads `flat_children`. A `slot` element has `display: contents` in the
+  user-agent sheet, so it makes no box and its assigned nodes inherit through it. A child of a host that has no
+  slot is not in the flat tree: it has no style and no box, and `getComputedStyle` gives empty values for it.
+- **Events.** The path of an event goes from a node to its assigned slot, then to the parent, and from a shadow
+  root to its host. An event that is not composed stops at the root of the tree of its target. Each item of the
+  path sees the target and the related target of its own tree (`events::Retarget`; each step of the path
+  costs constant time). A host is at the target phase for the listeners of its tree. After the dispatch, `target`
+  is the target that the outermost tree saw. The events that the page makes for the pointer, the keyboard, the
+  focus, and `input` are composed. `document.activeElement` is the host, and `shadowRoot.activeElement` is the
+  element in the tree. A host with `delegatesFocus` gives the focus to the first element of its flat tree that
+  can have it. The host matches `:focus` while an element of its shadow tree has the focus.
+- **Forms.** A `label` finds its control, and a control finds its labels, in the tree of the node. The `form`
+  attribute of a control in a shadow tree names no form. A control in a shadow tree is not in `form.elements`
+  of a form outside of the tree, and it is not submitted with that form.
+- **The fragment of a URL** (`#id`, `:target`) finds only an element of the document tree.
+- **Limits.** The Tab order is the order of the flat tree: a `tabindex` larger than zero is not local to its
+  shadow tree. `attachInternals` and `ElementInternals` are not
+  defined. `getComputedStyle` ignores its pseudo-element argument, also for `::slotted()` and `::part()` rules
+  on a pseudo-element. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
+
 ### The cost
 
 The read of a node is an index into the object area, a test of the object kind, and a checked downcast of the
@@ -238,6 +285,16 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
 - The content of a `<template>` is a separate `Fragment` node. Style and layout do not read it. Its owner is not the
   document of the element: each document has one more document that owns the content of its templates
   (`DomTree::template_owner`), as the HTML Standard says. The page does not show that document.
+- **Declarative shadow roots.** A `template` element with `shadowrootmode="open"` or `"closed"` becomes a shadow
+  root of its parent (the hooks `allow_declarative_shadow_roots` and `attach_declarative_shadow` of html5ever).
+  The parser puts the content into the shadow root, and the `template` element is not in the tree.
+  `shadowrootdelegatesfocus`, `shadowrootclonable`, and `shadowrootserializable` set the flags. If the parent
+  cannot be a host or has a shadow root already, the element stays a normal `template`. The parser of a
+  document, `document.write`, `setHTMLUnsafe`, and `Document.parseHTMLUnsafe` do this. `innerHTML`,
+  `insertAdjacentHTML`, and `DOMParser` do not: there the element stays a `template`. A later `attachShadow` with
+  the same mode on a host with a declarative shadow root empties the root and returns it.
+  `getHTML({serializableShadowRoots, shadowRoots})` writes the shadow roots as `template` elements; `innerHTML`
+  and `outerHTML` never write them.
 - The parser stops at a `<script>` element (`DocumentParser::step`). The page runs the script and continues the parse (section 9, "Scripts").
 - **`document.write` is re-entrant.** The parser is in `page::Core`, so the native function reaches it while the
   script runs. Each script of the parser has a queue for the text that it writes (`enter_script`, `leave_script`).
@@ -306,6 +363,52 @@ For each element the cascade:
 4. starts from the inherited properties of the parent and the initial values of the others;
 5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here. `font-size` is applied first,
    because `em` lengths of other properties need it.
+
+### The style sheets of shadow trees
+
+Each tree has its own rule set. `Core::collect` reads the `style` and `link` elements of the composed tree, and
+each sheet knows the shadow root that contains it (`DocSheet::scope`). `cascade::Scopes` has one `RuleSet` for each
+shadow root with a sheet; shadow roots with the same sheets share one rule set, so 100 copies of a component
+parse and index their rules one time.
+
+- A rule of a tree matches only the elements of that tree. A combinator does not cross a shadow root.
+- The matcher is the `selectors` crate; there is no second matcher. The crate parses `:host`, `:host()`,
+  `::slotted()`, and `::part()`, and `El` answers its hooks (`containing_shadow_host`, `assigned_slot`,
+  `is_part`, `imported_part`, `exported_part`).
+- A rule set puts each selector into one of four lists by its rightmost compound: the elements of the tree, the
+  host (`:host`), the slotted nodes (`::slotted()`), or the parts (`::part()`). An element reads the lists that
+  can apply to it: the list of its own tree, the host list of its shadow tree, the slotted lists of the trees of
+  its slots (a slot can be in a slot of an inner tree), and the part lists of the trees around its host
+  (`part`, and `exportparts` for the trees further out).
+- **The order.** The cascade key is the level, the tree rank, the `style` attribute, the specificity, and the
+  source order. For normal declarations a rule of an outer tree wins against a rule of an inner tree; for
+  `!important` declarations the inner tree wins (CSS Scoping). Thus a rule of the document for a host wins
+  against `:host`, and a rule of the document for a slotted element wins against `::slotted()`. The cascade
+  follows at most 64 levels of slots or parts (`MAX_SCOPES`).
+- **The host is featureless.** In the sheet of its shadow tree, only `:host`, `:host()`, and pseudo-elements
+  match the host: `div:host` and `:host:hover` do not match (write `:host(:hover)`). This is the rule of the
+  standard and of the crate.
+- **`:host-context(S)`.** The crate has no such selector. The parser rewrites it to
+  `:host(:host-context(S))`, and the pseudo-class `:host-context` of Gloria matches when the host or an ancestor
+  of the host in the flat tree matches `S`. `S` is one compound selector.
+- Inherited properties and custom properties go along the flat tree: a slotted node inherits from its slot,
+  and the first elements of a shadow tree inherit from the host.
+- **`adoptedStyleSheets`.** A document and a shadow root have a list of the sheets that a script made
+  (`new CSSStyleSheet()`, `replaceSync`, `replace`, `insertRule`, `deleteRule`). The list is an array behind a
+  `Proxy` that tells the page each change. The page gets the media query and the text of each sheet
+  (`DomTree::set_adopted_sheets`, `Change::Sheets`), and `Core::collect` puts them after the sheets of the
+  elements of the tree. The shadow roots with the same text share one parsed sheet. `@import` in such a sheet
+  is ignored. Libraries that test for the feature (Lit) use it in the place of one `style` element in each
+  shadow tree.
+- An `animation-name` finds its `@keyframes` first in the sheets of the tree of the element, then in the
+  document. `@font-face` has no scope.
+- **The incremental update.** `Features` records the names that `:host()`, `:host-context()`, `::slotted()`, and
+  `::part()` selectors read. A change of an attribute or of a state of a host restyles the host; if a
+  `:host()` rule reads the name, the shadow tree is in the reach. A `Change::Flat(host)` restyles the subtree of
+  the host in the flat tree. A change of the children of a shadow root restyles the subtree of the host. A
+  change of the sheets of a shadow tree makes the hosts with those sheets restyle roots.
+  `tests/incremental.rs` (`shadow_trees`) makes random changes of slots, parts, hosts, and sheets and calls
+  `Page::check_incremental`.
 
 ### The incremental update
 
@@ -1630,8 +1733,10 @@ Not implemented:
   Not implemented: a customized built-in element (`extends` gives a `NotSupportedError`), `adoptedCallback`
   (the page does not call it), form-associated custom elements, and `ElementInternals`. The pseudo-class
   `:defined` reads the state `ElementState::CUSTOM_DEFINED`, which the prelude sets when an element gets its definition.
-- Not implemented, and not defined: Shadow DOM (`attachShadow`),
-  `element.animate`. `window.open` with the name of a frame navigates the frame and returns its
+- Shadow DOM: `attachShadow`, `ShadowRoot`, `HTMLSlotElement`, `assignedSlot`, `getHTML`, `setHTMLUnsafe`,
+  `Document.parseHTMLUnsafe`, declarative shadow roots, and the style and event rules of shadow trees (section 3,
+  "Shadow trees"; section 5, "The style sheets of shadow trees"). Not defined on purpose: `attachInternals` and `ElementInternals`.
+- Not implemented, and not defined: `element.animate`. `window.open` with the name of a frame navigates the frame and returns its
   window. With another name it gives the URL to the host (`PageEvent::OpenUrlRequest`) and returns `null`.
 
 ### The global object: implemented, or absent on purpose
@@ -1644,8 +1749,8 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `ShadowRoot`, `attachShadow`, `element.animate` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) | The sheet of a `link` element (`link.sheet`), `document.adoptedStyleSheets`, the `style` object of a rule, `FontFace`, `document.fonts` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument` (a frame of the origin of the page; section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
@@ -1659,7 +1764,9 @@ Notes on the table:
   uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
 - `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
 - `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
-- `new CSSStyleSheet()` makes a sheet that no document uses. A script can use it to test the text of a rule.
+- `new CSSStyleSheet()` makes a sheet for `adoptedStyleSheets` of a document or of a shadow root (section 5,
+  "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
+  `disabled` has no setter.
   `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.
 - `dialog.showModal()` shows the dialog as `show()` does. The top layer, the backdrop, and the inert state of the
   rest of the document are not implemented.

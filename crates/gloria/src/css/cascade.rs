@@ -43,10 +43,77 @@ pub struct Stylist {
 const UA: u8 = 0;
 const HINT: u8 = 1;
 const AUTHOR: u8 = 2;
-const ATTR: u8 = 3;
 const AUTHOR_IMPORTANT: u8 = 4;
-const ATTR_IMPORTANT: u8 = 5;
 const UA_IMPORTANT: u8 = 6;
+
+/// The place of a declaration in the cascade: the level, the rank of the tree of its rule, 1 for a declaration of
+/// the `style` attribute, the specificity, and the order of the rule. The declaration with the largest key wins.
+///
+/// The rank orders the trees of the rules that can match one element (CSS Scoping, section 3.3). The tree of the
+/// element has the rank 0. A tree outside of it (a rule with `::part()`) has a larger rank, and a tree inside of
+/// it (`::slotted()`, then `:host`) has a smaller rank. For a declaration with `!important` the key has the
+/// rank times -1: there the inner tree wins.
+type Key = (u8, i32, u8, u32, u32);
+
+/// The rank of the rules with `:host` of the shadow tree of the element.
+const HOST_RANK: i32 = i32::MIN / 2;
+
+/// The largest number of trees that the cascade examines in one direction from an element: the slots of slots,
+/// and the hosts that export a part. A page with more levels gets no rules from the trees after this number.
+const MAX_SCOPES: i32 = 64;
+
+/// The rule sets of the shadow trees of a document.
+#[derive(Default)]
+pub(crate) struct Scopes {
+    /// The rule set of the style sheets of each shadow tree that has one, by its shadow root.
+    pub(crate) sets: HashMap<NodeId, Rc<RuleSet>>,
+    /// What the selectors of the document and of all shadow trees read. `None` while no shadow tree has a sheet.
+    pub(crate) features: Option<Rc<Features>>,
+}
+
+/// How the cascade matches the selectors of a rule set against an element.
+#[derive(Clone, Copy)]
+enum How {
+    /// The selectors are selectors of the document, and the matcher has the ancestors of the element.
+    Document,
+    /// The selectors are selectors of a shadow tree with this host, or of the document (no host).
+    Tree(Option<NodeId>),
+    /// The element is the host of the shadow tree of the selectors.
+    Host,
+}
+
+/// What the subject of a selector is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    /// An element of the tree of the style sheet.
+    Tree,
+    /// The host of the shadow tree of the style sheet (`:host`).
+    Host,
+    /// A node in a slot of the shadow tree of the style sheet (`::slotted()`).
+    Slotted,
+    /// A part of a shadow tree below the tree of the style sheet (`::part()`).
+    Part,
+}
+
+fn subject(selector: &Selector<Impl>) -> Subject {
+    let mut iter = selector.iter();
+    loop {
+        let mut pseudo = false;
+        for component in &mut iter {
+            match component {
+                Component::Host(_) => return Subject::Host,
+                Component::Slotted(_) => return Subject::Slotted,
+                Component::Part(_) => return Subject::Part,
+                Component::PseudoElement(_) => pseudo = true,
+                _ => {}
+            }
+        }
+        // The compound selector of a pseudo-element is at the right of the compound selector of its element.
+        if !pseudo || iter.next_sequence() != Some(Combinator::PseudoElement) {
+            return Subject::Tree;
+        }
+    }
+}
 
 impl Stylist {
     pub fn new(device: Device) -> Stylist {
@@ -67,7 +134,7 @@ impl Stylist {
 
     /// Computes the style of each element of the document and puts it into the style slot.
     pub fn style_document(&self, dom: &mut Dom) {
-        self.rule_set().style_document(dom, None);
+        self.rule_set().style_document(dom, &Scopes::default(), None);
     }
 }
 
@@ -94,6 +161,10 @@ pub(crate) struct RuleSet {
     classes: HashMap<String, Vec<u32>>,
     names: HashMap<String, Vec<u32>>,
     other: Vec<u32>,
+    /// The selectors whose subject is not in the tree of the style sheet. They are not in the index.
+    host_rules: Vec<u32>,
+    slotted_rules: Vec<u32>,
+    part_rules: Vec<u32>,
     /// True for each pseudo-element that a selector has.
     has_pseudo: [bool; Pseudo::COUNT],
     /// The `@keyframes` rules whose media queries match. The last rule with a name wins.
@@ -131,6 +202,9 @@ impl RuleSet {
             classes: HashMap::new(),
             names: HashMap::new(),
             other: Vec::new(),
+            host_rules: Vec::new(),
+            slotted_rules: Vec::new(),
+            part_rules: Vec::new(),
             has_pseudo: [false; Pseudo::COUNT],
             keyframes: HashMap::new(),
             sheets: sheets.to_vec(),
@@ -157,7 +231,12 @@ impl RuleSet {
                         set.has_pseudo[slot as usize] = true;
                     }
                     let index = set.rules.len() as u32;
-                    set.bucket(selector).push(index);
+                    match subject(selector) {
+                        Subject::Tree => set.bucket(selector).push(index),
+                        Subject::Host => set.host_rules.push(index),
+                        Subject::Slotted => set.slotted_rules.push(index),
+                        Subject::Part => set.part_rules.push(index),
+                    }
                     set.features.add(selector);
                     set.rules.push(Rule {
                         selector: selector.clone(),
@@ -232,9 +311,19 @@ impl RuleSet {
         self.device == device && self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1))
     }
 
-    fn context<'a>(&'a self, dom: &Dom, animator: Option<&'a mut Animator>, partial: Option<Partial>) -> Cx<'a> {
+    fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, animator: Option<&'a mut Animator>, partial: Option<Partial>) -> Cx<'a> {
+        let mut has_pseudo = self.has_pseudo;
+        for set in scopes.sets.values() {
+            for (to, from) in has_pseudo.iter_mut().zip(set.has_pseudo) {
+                *to |= from;
+            }
+        }
         Cx {
             animator,
+            scopes: &scopes.sets,
+            shadow: dom.has_shadow_trees(),
+            has_pseudo,
+            scope: None,
             rules: self,
             matcher: Matcher::new(),
             ctx: Ctx {
@@ -253,11 +342,11 @@ impl RuleSet {
     /// Computes the style of each element, as `Stylist::style_document` does. For an element with a transition or
     /// an animation, `animator` gets the style of the cascade and gives the style with the effects: that style goes
     /// into the style slot, and the children inherit from it.
-    pub(crate) fn style_document(&self, dom: &mut Dom, mut animator: Option<&mut Animator>) {
+    pub(crate) fn style_document(&self, dom: &mut Dom, scopes: &Scopes, mut animator: Option<&mut Animator>) {
         if let Some(a) = animator.as_deref_mut() {
             a.begin_pass();
         }
-        let mut cx = self.context(dom, animator, None);
+        let mut cx = self.context(dom, scopes, animator, None);
         let Some(root) = dom.root_element() else {
             return;
         };
@@ -272,7 +361,7 @@ impl RuleSet {
     /// For a root with `true`, the function computes the style of the root and of all its descendants. For a root
     /// with `false`, it computes the style of the root, and the styles of the children of each element whose style
     /// changed. Returns the elements whose style changed.
-    pub(crate) fn restyle(&self, dom: &mut Dom, roots: &[(NodeId, bool)], mut animator: Option<&mut Animator>) -> Vec<Restyled> {
+    pub(crate) fn restyle(&self, dom: &mut Dom, scopes: &Scopes, roots: &[(NodeId, bool)], mut animator: Option<&mut Animator>) -> Vec<Restyled> {
         let Some(root) = dom.root_element() else {
             return Vec::new();
         };
@@ -283,30 +372,36 @@ impl RuleSet {
         for (node, all) in roots {
             *map.entry(*node).or_default() |= *all;
         }
-        // An ancestor comes before its descendants: the style of the parent of a root is current.
-        let depth = |n: NodeId| std::iter::successors(dom.parent(n), |p| dom.parent(*p)).count();
+        // An ancestor in the flat tree comes before its descendants: the style of the parent of a root is current.
+        let depth = |n: NodeId| std::iter::successors(dom.flat_parent(n), |p| dom.flat_parent(*p)).count();
         let mut order: Vec<(usize, NodeId)> = map.keys().map(|n| (depth(*n), *n)).collect();
         order.sort_unstable();
-        let mut cx = self.context(dom, animator, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
+        let mut cx = self.context(dom, scopes, animator, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
         cx.ctx.rem = dom.style(root).map_or(16.0, |s| s.font_size);
         let initial = Rc::new(ComputedStyle::initial());
         for (_, node) in order {
             if cx.partial.as_ref().is_some_and(|p| p.done.contains(&node)) {
                 continue;
             }
-            let parent = match dom.parent_element(node) {
+            let parent = match dom.flat_parent_element(node) {
                 Some(p) => dom.style(p).filter(|s| s.display != Display::None).cloned().map(|s| {
                     // The box above the element: an ancestor with `display: contents` has no box.
                     let mut display = s.display;
-                    let mut above = dom.parent_element(p);
+                    let mut above = dom.flat_parent_element(p);
                     while display == Display::Contents {
                         let Some(a) = above else { break };
                         display = dom.style(a).map_or(Display::Block, |s| s.display);
-                        above = dom.parent_element(a);
+                        above = dom.flat_parent_element(a);
                     }
                     (display, s)
                 }),
                 None if node == root => None,
+                // The element is in the document and not in the flat tree: a child of a shadow host without a
+                // slot, or the fallback content of a slot that has assigned nodes.
+                None if cx.shadow && dom.is_connected(node) => {
+                    cx.clear(dom, node, true);
+                    continue;
+                }
                 // The element is not in the document.
                 None => continue,
             };
@@ -325,6 +420,16 @@ impl RuleSet {
 struct Cx<'a> {
     /// The transitions and the animations of the document, if the caller has them.
     animator: Option<&'a mut Animator>,
+    /// The rule sets of the shadow trees.
+    scopes: &'a HashMap<NodeId, Rc<RuleSet>>,
+    /// True if the heap has a shadow tree.
+    shadow: bool,
+    /// True for each pseudo-element that a selector of a rule set has.
+    has_pseudo: [bool; Pseudo::COUNT],
+    /// The shadow root of the tree of the element that the pass computes now, and the shadow root of the element.
+    /// `@keyframes` rules of these trees come before the rules of the document.
+    scope: Option<(Option<NodeId>, Option<NodeId>)>,
+    /// The rule set of the document.
     rules: &'a RuleSet,
     matcher: Matcher,
     ctx: Ctx,
@@ -354,9 +459,12 @@ impl<'a> Cx<'a> {
             return;
         }
         let children: Vec<NodeId> = dom
-            .children(node)
+            .flat_children(node)
             .filter(|c| dom.kind(*c) == NodeKind::Element)
             .collect();
+        if self.shadow {
+            self.clear_outside(dom, node);
+        }
         // An element with `display: contents` has no box: its children are the children of the box above it
         // (a child of such an element in a flex or grid container is a flex item or a grid item).
         let display = if style.display == Display::Contents { parent_display } else { Some(style.display) };
@@ -396,6 +504,7 @@ impl<'a> Cx<'a> {
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
         if let Some(animator) = self.animator.take() {
+            self.scope = self.shadow.then(|| (dom.containing_shadow_root(node), dom.shadow_root(node)));
             // An element without a box has no effects.
             if style.display == Display::None {
                 animator.drop_effects(node);
@@ -439,7 +548,7 @@ impl<'a> Cx<'a> {
             Pseudo::Scrollbar,
         ] {
             // Each pseudo-element has a style only on the boxes that use it.
-            let wanted = self.rules.has_pseudo[pseudo as usize]
+            let wanted = self.has_pseudo[pseudo as usize]
                 && match pseudo {
                     Pseudo::Before | Pseudo::After => style.display != Display::None,
                     Pseudo::Marker => style.display == Display::ListItem,
@@ -499,10 +608,26 @@ impl<'a> Cx<'a> {
         Some((style, all))
     }
 
+    /// Removes the styles of the children of an element that are not in the flat tree: the children of a shadow
+    /// host that have no slot, and the fallback content of a slot that has assigned nodes.
+    #[inline(never)]
+    fn clear_outside(&mut self, dom: &mut Dom, node: NodeId) {
+        let host = dom.shadow_root(node).is_some();
+        if !host && dom.assigned_nodes(node).is_empty() {
+            return;
+        }
+        let out: Vec<NodeId> = dom.children(node).filter(|c| dom.is_element(*c) && !(host && dom.assigned_slot(*c).is_some())).collect();
+        for c in out {
+            if dom.style(c).is_some() || self.partial.is_none() {
+                self.clear(dom, c, true);
+            }
+        }
+    }
+
     /// Removes the styles and the effects of the descendants of an element without a box, and of the element
-    /// itself with `this`.
+    /// itself with `this`. The descendants include the elements of shadow trees.
     fn clear(&mut self, dom: &mut Dom, node: NodeId, this: bool) {
-        let mut nodes = dom.descendants(node);
+        let mut nodes = dom.composed_descendants(node);
         if this {
             nodes.push(node);
         }
@@ -524,38 +649,121 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// The declarations that apply to the element (or to its pseudo-element), in cascade order.
-    /// A declaration of a rule is a reference: the function does not copy it.
-    fn collect(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>) -> Vec<Cow<'a, Declaration>> {
-        // The key is (level, specificity, order).
-        let mut matched: Vec<((u8, u32, u32), Cow<'a, Declaration>)> = Vec::new();
-        let rules: &'a RuleSet = self.rules;
-        let mut candidates = std::mem::take(&mut self.scratch);
-        rules.candidates(dom, node, &mut candidates);
-        for &i in &candidates {
-            let rule = &rules.rules[i as usize];
-            if rule.pseudo != pseudo || !self.matcher.matches_fast(&rule.selector, &rule.hashes, dom, node, pseudo) {
+    /// Adds the declarations of the selectors `list` of a rule set that match the element. `author` is false if
+    /// the rules of the origin `Author` do not apply.
+    #[allow(clippy::too_many_arguments)]
+    fn add_matches(
+        &mut self,
+        set: &'a RuleSet,
+        list: &[u32],
+        dom: &Dom,
+        node: NodeId,
+        pseudo: Option<Pseudo>,
+        author: bool,
+        how: How,
+        rank: i32,
+        matched: &mut Vec<(Key, Cow<'a, Declaration>)>,
+    ) {
+        for &i in list {
+            let rule = &set.rules[i as usize];
+            if rule.pseudo != pseudo || (!author && rule.origin == Origin::Author) {
+                continue;
+            }
+            let hit = match how {
+                How::Document => self.matcher.matches_fast(&rule.selector, &rule.hashes, dom, node, pseudo),
+                How::Tree(host) => self.matcher.matches_scoped(&rule.selector, dom, node, pseudo, host),
+                How::Host => self.matcher.matches_host(&rule.selector, dom, node, pseudo),
+            };
+            if !hit {
                 continue;
             }
             for d in rule.declarations.iter() {
-                let level = match (rule.origin, d.important) {
-                    (Origin::UserAgent, false) => UA,
-                    (Origin::UserAgent, true) => UA_IMPORTANT,
-                    (Origin::Author, false) => AUTHOR,
-                    (Origin::Author, true) => AUTHOR_IMPORTANT,
+                let key = match (rule.origin, d.important) {
+                    (Origin::UserAgent, false) => (UA, 0, 0, rule.specificity, rule.order),
+                    (Origin::UserAgent, true) => (UA_IMPORTANT, 0, 0, rule.specificity, rule.order),
+                    (Origin::Author, false) => (AUTHOR, rank, 0, rule.specificity, rule.order),
+                    (Origin::Author, true) => (AUTHOR_IMPORTANT, -rank, 0, rule.specificity, rule.order),
                 };
-                matched.push(((level, rule.specificity, rule.order), Cow::Borrowed(d)));
+                matched.push((key, Cow::Borrowed(d)));
             }
         }
+    }
+
+    /// Adds the declarations of the rules of other trees that match an element: `:host` of its shadow tree,
+    /// `::slotted()` of the trees of its slots, and `::part()` of the trees around its tree. Also the rules of the
+    /// shadow tree of the element.
+    #[inline(never)]
+    fn collect_scoped(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>, root: Option<NodeId>, matched: &mut Vec<(Key, Cow<'a, Declaration>)>) {
+        let scopes: &'a HashMap<NodeId, Rc<RuleSet>> = self.scopes;
+        let doc: &'a RuleSet = self.rules;
+        let host_of = |r: NodeId| dom.shadow_host(r);
+        // The rules of the tree of the element.
+        if let Some(set) = root.and_then(|r| scopes.get(&r)) {
+            let mut candidates = std::mem::take(&mut self.scratch);
+            set.candidates(dom, node, &mut candidates);
+            self.add_matches(set, &candidates, dom, node, pseudo, true, How::Tree(root.and_then(host_of)), 0, matched);
+            self.scratch = candidates;
+        }
+        // `:host` in the shadow tree of the element.
+        if let Some(set) = dom.shadow_root(node).and_then(|r| scopes.get(&r)) {
+            self.add_matches(set, &set.host_rules, dom, node, pseudo, true, How::Host, HOST_RANK, matched);
+        }
+        // `::slotted()` in the tree of the slot of the element, and in the tree of the slot of that slot.
+        let mut slot = dom.assigned_slot(node);
+        let mut rank = -1;
+        while let Some(s) = slot.filter(|_| rank >= -MAX_SCOPES) {
+            let slot_root = dom.containing_shadow_root(s);
+            if let Some(set) = slot_root.and_then(|r| scopes.get(&r)) {
+                self.add_matches(set, &set.slotted_rules, dom, node, pseudo, true, How::Tree(slot_root.and_then(host_of)), rank, matched);
+            }
+            slot = dom.assigned_slot(s);
+            rank -= 1;
+        }
+        // `::part()` in the tree of the host, and in the trees further out while each host exports parts.
+        if root.is_some() && dom.has_attr(node, "part") {
+            let mut inner = root;
+            let mut rank = 1;
+            while let Some(host) = inner.and_then(host_of).filter(|_| rank <= MAX_SCOPES) {
+                let outer = dom.containing_shadow_root(host);
+                let set = match outer {
+                    Some(o) => scopes.get(&o).map(|s| &**s),
+                    None => Some(doc),
+                };
+                if let Some(set) = set {
+                    self.add_matches(set, &set.part_rules, dom, node, pseudo, true, How::Tree(outer.and_then(host_of)), rank, matched);
+                }
+                if !dom.has_attr(host, "exportparts") {
+                    break;
+                }
+                inner = outer;
+                rank += 1;
+            }
+        }
+    }
+
+    /// The declarations that apply to the element (or to its pseudo-element), in cascade order.
+    /// A declaration of a rule is a reference: the function does not copy it.
+    fn collect(&mut self, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>) -> Vec<Cow<'a, Declaration>> {
+        let mut matched: Vec<(Key, Cow<'a, Declaration>)> = Vec::new();
+        let rules: &'a RuleSet = self.rules;
+        // The shadow root of the tree of the element. The author rules of the document match only the elements
+        // of the document tree.
+        let root = if self.shadow { dom.containing_shadow_root(node) } else { None };
+        let mut candidates = std::mem::take(&mut self.scratch);
+        rules.candidates(dom, node, &mut candidates);
+        self.add_matches(rules, &candidates, dom, node, pseudo, root.is_none(), How::Document, 0, &mut matched);
         self.scratch = candidates;
+        if self.shadow {
+            self.collect_scoped(dom, node, pseudo, root, &mut matched);
+        }
         if pseudo.is_none() {
             for d in presentational_hints(dom, node) {
-                matched.push(((HINT, 0, 0), Cow::Owned(d)));
+                matched.push(((HINT, 0, 0, 0, 0), Cow::Owned(d)));
             }
             if let Some(text) = dom.attr(node, "style") {
                 for d in parse_style_attribute(text, self.quirks) {
-                    let level = if d.important { ATTR_IMPORTANT } else { ATTR };
-                    matched.push(((level, 0, 0), Cow::Owned(d)));
+                    let level = if d.important { AUTHOR_IMPORTANT } else { AUTHOR };
+                    matched.push(((level, 0, 1, 0, 0), Cow::Owned(d)));
                 }
             }
         }
@@ -711,6 +919,15 @@ impl<'a> Cx<'a> {
 
 impl KeyframeSource for Cx<'_> {
     fn keyframes(&self, name: &str) -> Option<&Keyframes> {
+        // The rules of the tree of the element come first, then the rules of its shadow tree (for a name in a
+        // rule with `:host`), then the rules of the document.
+        if let Some((tree, own)) = self.scope {
+            for root in [tree, own].into_iter().flatten() {
+                if let Some(k) = self.scopes.get(&root).and_then(|set| set.keyframes.get(name)) {
+                    return Some(k);
+                }
+            }
+        }
         self.rules.keyframes.get(name).map(|k| &**k)
     }
 

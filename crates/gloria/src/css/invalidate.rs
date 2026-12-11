@@ -24,7 +24,7 @@ pub(crate) enum Reach {
 }
 
 /// What the selectors of a rule set read.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Features {
     /// A selector has a part that the analysis does not know, for example `:has()`.
     unknown: bool,
@@ -59,6 +59,24 @@ impl Features {
         self.scan(selector, Reach::Element);
     }
 
+    /// Adds the things that the selectors of another rule set read.
+    pub(crate) fn merge(&mut self, other: &Features) {
+        self.unknown |= other.unknown;
+        self.sibling |= other.sibling;
+        self.focus_within |= other.focus_within;
+        for (to, from) in [(&mut self.classes, &other.classes), (&mut self.ids, &other.ids), (&mut self.attrs, &other.attrs)] {
+            for (name, reach) in from {
+                raise(to.entry(name.clone()).or_default(), *reach);
+            }
+        }
+        for (to, from) in self.states.iter_mut().zip(other.states) {
+            raise(to, from);
+        }
+        raise(&mut self.structural, other.structural);
+        raise(&mut self.empty, other.empty);
+        raise(&mut self.value, other.value);
+    }
+
     /// `reach` is the reach of the rightmost compound selector: `Element` if it matches the subject of the rule.
     fn scan(&mut self, selector: &Selector<Impl>, mut reach: Reach) {
         let mut iter = selector.iter();
@@ -72,9 +90,11 @@ impl Features {
                 Some(Combinator::PseudoElement) => {}
                 Some(combinator) => {
                     match combinator {
-                        Combinator::Child | Combinator::Descendant => {}
+                        // The element at the left of `::slotted()` is the slot, and the element at the left of
+                        // `::part()` is a shadow host. The subject is below them in the flat tree.
+                        Combinator::Child | Combinator::Descendant | Combinator::SlotAssignment | Combinator::Part => {}
                         Combinator::NextSibling | Combinator::LaterSibling => self.sibling = true,
-                        _ => self.unknown = true,
+                        Combinator::PseudoElement => {}
                     }
                     reach = Reach::Subtree;
                 }
@@ -102,9 +122,24 @@ impl Features {
                     self.scan(s, reach);
                 }
             }
+            // `:host(S)` and `::slotted(S)`: the compound selector `S` matches the element that the outer
+            // compound selector matches.
+            Component::Host(None) => {}
+            Component::Host(Some(s)) | Component::Slotted(s) => self.scan(s, reach),
+            Component::Part(_) => {
+                self.attr("part", reach);
+                // A host gives the names of the parts of its shadow tree to the tree outside.
+                self.attr("exportparts", Reach::Subtree);
+            }
             Component::Nth(_) => raise(&mut self.structural, reach),
             Component::Empty => raise(&mut self.empty, reach),
-            Component::NonTSPseudoClass(pc) => self.pseudo_class(*pc, reach),
+            // An ancestor of the host changes: the host and its shadow tree are below that ancestor.
+            Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => {
+                for s in list.0.slice() {
+                    self.scan(s, Reach::Subtree);
+                }
+            }
+            Component::NonTSPseudoClass(pc) => self.pseudo_class(pc, reach),
             // These parts do not change while the document is the same document.
             Component::LocalName(_)
             | Component::ExplicitUniversalType
@@ -116,13 +151,13 @@ impl Features {
             | Component::Scope
             | Component::PseudoElement(_)
             | Component::Combinator(_) => {}
-            // `:has()`, `:nth-child(... of S)`, and the parts for shadow trees and nesting.
+            // `:has()`, `:nth-child(... of S)`, and the parts for nesting.
             _ => self.unknown = true,
         }
     }
 
     /// The things that `El::match_non_ts_pseudo_class` reads for a pseudo-class.
-    fn pseudo_class(&mut self, pc: PseudoClass, reach: Reach) {
+    fn pseudo_class(&mut self, pc: &PseudoClass, reach: Reach) {
         use PseudoClass as P;
         match pc {
             P::Hover => self.state(ElementState::HOVER, reach),
@@ -155,8 +190,8 @@ impl Features {
                 self.attr("value", reach);
                 raise(&mut self.value, reach);
             }
-            // These pseudo-classes match no element.
-            P::Visited | P::Indeterminate => {}
+            // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
+            P::Visited | P::Indeterminate | P::HostContext(_) => {}
         }
     }
 
@@ -217,6 +252,11 @@ impl Invalidation {
     /// is an element.
     fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool) {
         self.layout = true;
+        if let Some(host) = dom.shadow_host(parent) {
+            // A child of a shadow root: the elements of the shadow tree need new styles.
+            self.roots.push((host, true));
+            return;
+        }
         if !dom.is_element(parent) {
             // A child of the document: the root element can be a different element.
             self.full = true;
@@ -259,7 +299,8 @@ pub(crate) fn changes_resources(change: &Change) -> bool {
         Change::Insert { .. } | Change::Remove { .. } | Change::Text(_) => true,
         // `disabled` on a `link` element takes its sheet away.
         Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled"),
-        Change::State { .. } | Change::Value(_) | Change::Restyle(_) => false,
+        Change::State { .. } | Change::Value(_) | Change::Restyle(_) | Change::Flat(_) => false,
+        Change::Sheets(_) => true,
     }
 }
 
@@ -353,6 +394,15 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     out.roots.push((*node, true));
                 }
             }
+            Change::Flat(host) => {
+                if dom.is_connected(*host) {
+                    out.roots.push((*host, true));
+                    out.layout = true;
+                }
+            }
+            // The page finds the shadow trees with new rules (`Core::scope_rule_sets`), and new sheets of the
+            // document make all styles unknown (`Core::collect`).
+            Change::Sheets(_) => {}
         }
         if out.full {
             break;

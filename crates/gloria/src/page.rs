@@ -5,7 +5,7 @@
 //! layout, the timers, and the console log. The page holds it (`Page::c`). While a script runs, it is in the host
 //! state of the VM, so that a native function can reach it. Each document gets a new engine.
 
-use crate::css::cascade::{Origin, RuleSet};
+use crate::css::cascade::{Origin, RuleSet, Scopes};
 use crate::css::invalidate;
 use crate::css::sheet::{parse_stylesheet, Device, MediaList, Stylesheet};
 use crate::css::ua::{QUIRKS_CSS, UA_CSS};
@@ -275,6 +275,8 @@ pub(crate) struct DocSheet {
     node: NodeId,
     key: String,
     slot: usize,
+    /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
+    scope: Option<NodeId>,
 }
 
 pub(crate) enum Pending {
@@ -502,6 +504,7 @@ frame_core! {
     dirty: bool = false,
     seen_tree: Option<u64> = None,
     rules: Option<Rc<RuleSet>> = None,
+    scope_rules: Scopes = Scopes::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
     timers: Vec<Timer> = Vec::new(),
@@ -647,6 +650,8 @@ pub(crate) struct Core {
     seen_tree: Option<u64>,
     /// The rule set of the last cascade pass (`Core::rule_set`).
     rules: Option<Rc<RuleSet>>,
+    /// The rule sets of the shadow trees (`Core::scope_rule_sets`).
+    scope_rules: Scopes,
     quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
@@ -956,7 +961,9 @@ impl Core {
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
     /// the style sheets, and the images. The page calls it after each change of the tree.
     fn collect(&mut self, dom: &Dom) {
-        let nodes: Vec<NodeId> = dom.descendants(dom.document());
+        // The style sheets and the images of a shadow tree count too.
+        let nodes: Vec<NodeId> = dom.composed_descendants(dom.document());
+        let shadow = dom.has_shadow_trees();
         self.quirks = dom.quirks_mode() == QuirksMode::Quirks;
         self.refresh_base(dom);
         self.title.clear();
@@ -965,7 +972,8 @@ impl Core {
         let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim).unwrap_or("").to_string();
         let mut has_title = false;
         for &n in &nodes {
-            if dom.is_html(n, "title") && !has_title {
+            let scope = if shadow { dom.containing_shadow_root(n) } else { None };
+            if dom.is_html(n, "title") && !has_title && scope.is_none() {
                 has_title = true;
                 self.title = dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" ");
             } else if dom.is_html(n, "style") || dom.is_html(n, "link") || crate::svg::inline::is_svg(dom, n, "style") {
@@ -982,8 +990,12 @@ impl Core {
                     let target = resolve(&self.base_url, href);
                     (format!("l{media}\0{target}"), Some(target))
                 };
-                let slot = match old.iter().find(|s| s.node == n && s.key == key) {
-                    Some(s) => s.slot,
+                // A `style` element in a shadow tree with the text of another one has the sheet of that one:
+                // each instance of a component has the same text.
+                let same = |s: &&DocSheet| s.key == key && (s.node == n || (scope.is_some() && s.scope.is_some() && link.is_none()));
+                let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
+                let slot = match found {
+                    Some(slot) => slot,
                     None => {
                         let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(&media))] };
                         let slot = self.new_slot(None);
@@ -997,8 +1009,10 @@ impl Core {
                         slot
                     }
                 };
-                self.top_slots.push(slot);
-                self.doc_sheets.push(DocSheet { node: n, key, slot });
+                if scope.is_none() {
+                    self.top_slots.push(slot);
+                }
+                self.doc_sheets.push(DocSheet { node: n, key, slot, scope });
             } else if dom.is_html(n, "img") {
                 // Only the source that the element shows on this device loads.
                 if let Some((target, _)) = self.element_source(dom, n) {
@@ -1011,9 +1025,87 @@ impl Core {
                 }
             }
         }
-        if old.len() != self.doc_sheets.len() || old.iter().zip(&self.doc_sheets).any(|(a, b)| a.slot != b.slot) {
+        // The sheets that a script gave to the document or to a shadow root (`adoptedStyleSheets`) come after the
+        // sheets of the elements of the tree. The shadow roots with the same sheet share its slot.
+        let roots = std::iter::once(dom.document()).chain(nodes.iter().copied().filter(|n| shadow && dom.shadow_data(*n).is_some()));
+        for root in roots {
+            let scope = (root != dom.document()).then_some(root);
+            for (media, text) in dom.adopted_sheets(root) {
+                let key = format!("a{media}\0{text}");
+                let same = |s: &&DocSheet| s.key == key && (s.node == root || (scope.is_some() && s.scope.is_some()));
+                let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
+                let slot = found.unwrap_or_else(|| {
+                    let media = if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] };
+                    let slot = self.new_slot(None);
+                    let base = self.base_url.clone();
+                    self.install_sheet(slot, text, &base, media, 0);
+                    slot
+                });
+                if scope.is_none() {
+                    self.top_slots.push(slot);
+                }
+                self.doc_sheets.push(DocSheet { node: root, key, slot, scope });
+            }
+        }
+        // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
+        let of_document = |list: &[DocSheet]| list.iter().filter(|s| s.scope.is_none()).map(|s| s.slot).collect::<Vec<_>>();
+        if of_document(&old) != of_document(&self.doc_sheets) {
             self.style_dirty = true;
         }
+    }
+
+    /// Makes the rule sets of the shadow trees current. Returns the hosts of the shadow trees whose rules changed.
+    fn scope_rule_sets(&mut self, dom: &Dom, rules: &Rc<RuleSet>) -> Vec<NodeId> {
+        if self.scope_rules.sets.is_empty() && self.doc_sheets.iter().all(|s| s.scope.is_none()) {
+            return Vec::new();
+        }
+        let device = self.device();
+        // The sheets of each shadow root, in the order of the tree.
+        type Sheets = Vec<(Origin, Rc<Stylesheet>)>;
+        let mut sheets: Vec<(NodeId, Sheets)> = Vec::new();
+        for s in self.doc_sheets.iter().filter(|s| s.scope.is_some()) {
+            let root = s.scope.expect("a sheet of a shadow tree");
+            let mut list = Vec::new();
+            self.flatten(s.slot, &mut list);
+            let list = list.into_iter().map(|sheet| (Origin::Author, sheet));
+            match sheets.iter_mut().find(|(r, _)| *r == root) {
+                Some((_, all)) => all.extend(list),
+                None => sheets.push((root, list.collect())),
+            }
+        }
+        let mut changed: Vec<NodeId> = Vec::new();
+        let mut sets: HashMap<NodeId, Rc<RuleSet>> = HashMap::new();
+        for (root, list) in sheets {
+            // The shadow trees with the same sheets have one rule set.
+            let old = self.scope_rules.sets.get(&root).filter(|set| set.is_for(&list, device));
+            let set = match old {
+                Some(set) => set.clone(),
+                None => {
+                    changed.push(root);
+                    let same = sets.values().chain(self.scope_rules.sets.values()).find(|set| set.is_for(&list, device));
+                    same.cloned().unwrap_or_else(|| Rc::new(RuleSet::new(&list, device)))
+                }
+            };
+            sets.insert(root, set);
+        }
+        changed.extend(self.scope_rules.sets.keys().filter(|r| !sets.contains_key(r)));
+        let stale = self.scope_rules.features.is_none() && !sets.is_empty();
+        self.scope_rules.sets = sets;
+        if !changed.is_empty() || stale || self.style_dirty {
+            self.scope_rules.features = (!self.scope_rules.sets.is_empty()).then(|| {
+                let mut features = rules.features.clone();
+                let mut seen: Vec<*const RuleSet> = Vec::new();
+                for set in self.scope_rules.sets.values() {
+                    if !seen.contains(&Rc::as_ptr(set)) {
+                        seen.push(Rc::as_ptr(set));
+                        features.merge(&set.features);
+                    }
+                }
+                Rc::new(features)
+            });
+        }
+        // A shadow root that the GC collected has no host.
+        changed.into_iter().filter(|r| dom.is_shadow_root_node(*r)).filter_map(|r| dom.shadow_host(r)).collect()
     }
 
     /// The numbers that media queries read.
@@ -1084,11 +1176,13 @@ impl Core {
             self.paint_dirty = true;
         }
         let rules = self.rule_set();
+        let hosts = self.scope_rule_sets(dom, &rules);
         let mut roots = Vec::new();
         match &changes {
             None => self.style_dirty = true,
             Some(changes) if !self.style_dirty && !changes.is_empty() => {
-                let inv = invalidate::invalidate(dom, &rules.features, changes);
+                let features = self.scope_rules.features.as_deref().unwrap_or(&rules.features);
+                let inv = invalidate::invalidate(dom, features, changes);
                 self.style_dirty |= inv.full;
                 self.layout_dirty |= inv.layout;
                 self.paint_dirty |= inv.paint;
@@ -1096,17 +1190,22 @@ impl Core {
             }
             Some(_) => {}
         }
+        // The elements of a shadow tree with new rules, and its host, need new styles.
+        if !hosts.is_empty() {
+            self.layout_dirty = true;
+            roots.extend(hosts.into_iter().filter(|h| dom.is_connected(*h)).map(|h| (h, true)));
+        }
         // The cascade gives each element with a transition or an animation to the animator.
         let mut styled: Vec<NodeId> = Vec::new();
         if self.style_dirty {
             self.style_dirty = false;
             self.animator.sync(self.hosts.clock.now());
-            rules.style_document(dom, Some(&mut self.animator));
-            styled = dom.descendants(dom.document());
+            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
+            styled = dom.composed_descendants(dom.document());
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.hosts.clock.now());
-            let changed = rules.restyle(dom, &roots, Some(&mut self.animator));
+            let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
             styled = changed.iter().map(|c| c.node).collect();
             // Layout runs only if a new style can give a different box tree or a different fragment tree.
             let pairs: Option<Vec<_>> = changed
@@ -1418,6 +1517,7 @@ impl Page {
             dirty: false,
             seen_tree: None,
             rules: None,
+            scope_rules: Scopes::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),
@@ -1558,6 +1658,8 @@ impl Page {
         self.c.task = Some(Box::new(move |vm| {
             let v = f(vm)?;
             *slot.borrow_mut() = Some(v);
+            // The parser can change the nodes of a slot.
+            js::shadow::slot_signals(vm)?;
             gloria_js::builtins::promise::run_jobs(vm)?;
             // A promise that is rejected and has no handler after the jobs: the page reports it.
             for _ in 0..8 {
@@ -2356,7 +2458,7 @@ impl Page {
             let dom: &Dom = &self.dom;
             for (url, ok) in &done {
                 let mut nodes: Vec<NodeId> = ready.iter().filter(|(_, u)| u == url).map(|(n, _)| *n).collect();
-                for n in dom.descendants(dom.document()) {
+                for n in dom.composed_descendants(dom.document()) {
                     let same = dom.is_html(n, "img") && core.element_source(dom, n).is_some_and(|(source, _)| source == *url);
                     if same && !nodes.contains(&n) {
                         nodes.push(n);
@@ -2643,7 +2745,7 @@ impl Page {
         fn snapshot(page: &Page) -> (Styles, String, DisplayList, Vec<Rc<crate::style::ComputedStyle>>) {
             let dom = &page.dom;
             let styles = dom
-                .descendants(dom.document())
+                .composed_descendants(dom.document())
                 .into_iter()
                 .filter(|n| dom.is_element(*n))
                 .map(|n| (n, std::iter::once(dom.style(n)).chain(PSEUDOS.iter().map(|p| dom.pseudo_style(n, *p))).map(|s| s.cloned()).collect()))
@@ -2707,7 +2809,7 @@ impl Page {
         let dom: &Dom = &self.dom;
         let Some(mut n) = self.hit_test(x, y) else { return Cursor::Default };
         if !dom.is_element(n) {
-            match dom.parent_element(n) {
+            match dom.flat_parent_element(n) {
                 Some(p) => n = p,
                 None => return Cursor::Default,
             }
@@ -2721,7 +2823,7 @@ impl Page {
             if dom.is_html(e, "a") && dom.has_attr(e, "href") {
                 return Cursor::Pointer;
             }
-            cur = dom.parent_element(e);
+            cur = dom.flat_parent_element(e);
         }
         let text_field = dom.is_html(n, "textarea")
             || (dom.is_html(n, "input")
@@ -2736,13 +2838,14 @@ impl Page {
         }
     }
 
-    /// The element at a point, or the parent element of the text at the point.
+    /// The element at a point, or the parent element of the text at the point. The element can be in a shadow
+    /// tree: the dispatch of an event gives each listener the target of its tree.
     pub(crate) fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
         let n = self.hit_test(x, y)?;
         if self.dom.is_element(n) {
             Some(n)
         } else {
-            self.dom.parent_element(n)
+            self.dom.flat_parent_element(n)
         }
     }
 
@@ -2750,7 +2853,8 @@ impl Page {
         let mut cur = from;
         while let Some(n) = cur {
             self.dom.set_state(n, state, on);
-            cur = self.dom.parent_element(n);
+            // The ancestors in the flat tree: a slot and a shadow host are in the chain.
+            cur = self.dom.flat_parent_element(n);
         }
     }
 

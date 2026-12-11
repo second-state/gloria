@@ -780,7 +780,8 @@ impl Builder<'_> {
         let mut out = Vec::new();
         self.counters.borrow_mut().depth += 1;
         self.pseudo_box(node, Pseudo::Before, &mut out);
-        for c in dom.children(node) {
+        // The children in the flat tree: the shadow tree of a host, and the assigned nodes of a slot.
+        for c in dom.flat_children(node) {
             match dom.kind(c) {
                 NodeKind::Element => out.extend(self.element(c)),
                 NodeKind::Text => {

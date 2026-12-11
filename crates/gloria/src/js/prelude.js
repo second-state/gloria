@@ -129,10 +129,12 @@
   const modF = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
   const modifier = (e, key) => ({ Control: e.ctrlKey, Shift: e.shiftKey, Alt: e.altKey, Meta: e.metaKey })[key] === true;
   const mouseF = { screenX: 0, screenY: 0, clientX: 0, clientY: 0, ...modF, button: 0, buttons: 0, relatedTarget: null, movementX: 0, movementY: 0 };
+  // The event keeps `relatedTarget` in Rust: a listener outside of a shadow tree gets the host of the tree.
+  const related = (C) => Object.defineProperty(C.prototype, 'relatedTarget', { get() { return $.related(this); }, enumerable: true, configurable: true });
   class MouseEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(type, init); this.#d = fill(init, mouseF); }
-    static { props(this, mouseF, (o) => o.#d); }
+    constructor(type, init) { super(type, init); this.#d = fill(init, mouseF); $.setRelated(this, this.#d.relatedTarget); }
+    static { props(this, mouseF, (o) => o.#d); related(this); }
     get x() { return this.#d.clientX; }
     get y() { return this.#d.clientY; }
     get pageX() { return this.#d.clientX + $.viewport()[3]; }
@@ -174,8 +176,8 @@
   const focusF = { relatedTarget: null };
   class FocusEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(type, init); this.#d = fill(init, focusF); }
-    static { props(this, focusF, (o) => o.#d); }
+    constructor(type, init) { super(type, init); this.#d = fill(init, focusF); $.setRelated(this, this.#d.relatedTarget); }
+    static { props(this, focusF, (o) => o.#d); related(this); }
   }
   const submitF = { submitter: null };
   class SubmitEvent extends Event {
@@ -831,7 +833,9 @@
   // Form controls.
   hooks.patternMismatch = (form) => [...form.elements].find((el) => el.localName === 'input' && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
-  const labels = (el) => [...doc.querySelectorAll('label')].filter((l) => l.control === el);
+  // The document or the shadow root that has the node. The labels of a control are in the tree of the control.
+  const scope = (n) => { const r = n.getRootNode(); return r.nodeType === 9 || r.nodeType === 11 ? r : doc; };
+  const labels = (el) => [...scope(el).querySelectorAll('label')].filter((l) => l.control === el);
   // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
   const problems = { ValueMissing: 'valueMissing', TypeMismatch: 'typeMismatch', BadInput: 'badInput', TooShort: 'tooShort', TooLong: 'tooLong',
     RangeUnderflow: 'rangeUnderflow', RangeOverflow: 'rangeOverflow', CustomError: 'customError' };
@@ -975,7 +979,7 @@
     get control() {
       const id = $.attr(this, 'for');
       if (id !== null) {
-        const el = doc.getElementById(id);
+        const el = scope(this).getElementById(id);
         return el && ['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'].includes(el.localName) ? el : null;
       }
       return this.querySelector('button, input:not([type=hidden]), meter, output, progress, select, textarea');

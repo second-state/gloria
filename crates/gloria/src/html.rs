@@ -50,6 +50,27 @@ struct Sink<A> {
     /// The line of the token that the parser handles now. Only the parser of a document counts lines.
     line: std::cell::Cell<u32>,
     limit: Limit,
+    /// A `template` element with `shadowrootmode` makes a shadow root (a declarative shadow root). The parser of
+    /// a document does this, and the parser of `setHTMLUnsafe`. The parser of `innerHTML` does not.
+    shadow: bool,
+    /// The shadow root that each such `template` element made. The parser puts the content of the element there.
+    shadow_roots: RefCell<HashMap<NodeId, NodeId>>,
+}
+
+/// The values of the fields of a sink that are the same for each parser.
+macro_rules! sink {
+    ($access:expr, $document:expr, $owner:expr, $keep:expr, $shadow:expr) => {
+        Sink {
+            access: $access,
+            document: $document,
+            owner: $owner,
+            keep: $keep,
+            line: Default::default(),
+            limit: Default::default(),
+            shadow: $shadow,
+            shadow_roots: Default::default(),
+        }
+    };
 }
 
 /// The largest depth of a node that the parser inserts. The root element has the depth 1. An element that the
@@ -222,7 +243,34 @@ impl<A: Access> TreeSink for Sink<A> {
         })
     }
 
+    fn allow_declarative_shadow_roots(&self, _intended_parent: &NodeId) -> bool {
+        self.shadow
+    }
+
+    fn attach_declarative_shadow(&self, location: &NodeId, template: &NodeId, attrs: &[Attribute]) -> bool {
+        let value = |name: &str| attrs.iter().find(|a| &*a.name.local == name).map(|a| a.value.to_string());
+        let root = self.access.with(|dom| {
+            if !dom.can_be_shadow_host(*location) || dom.shadow_root(*location).is_some() {
+                return None;
+            }
+            let mut data = crate::dom::ShadowData::new(*location, value("shadowrootmode").as_deref() == Some("open"));
+            data.delegates_focus = value("shadowrootdelegatesfocus").is_some();
+            data.clonable = value("shadowrootclonable").is_some();
+            data.serializable = value("shadowrootserializable").is_some();
+            data.declarative = true;
+            Some(dom.attach_shadow(data))
+        });
+        let Some(root) = root else { return false };
+        self.shadow_roots.borrow_mut().insert(*template, root);
+        self.limit.hosts.borrow_mut().insert(root, *location);
+        self.limit.last.set(None);
+        true
+    }
+
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
+        if let Some(root) = self.shadow_roots.borrow().get(target) {
+            return *root;
+        }
         let contents = self.access.with(|dom| dom.template_contents(*target).expect("the element is a template"));
         self.limit.hosts.borrow_mut().insert(contents, *target);
         contents
@@ -285,12 +333,17 @@ fn options(scripting: bool) -> ParseOpts {
 /// Scripting is off for the parser: the content of `<noscript>` is parsed as elements.
 pub fn parse_document(text: &str, dom: &mut Dom) {
     let document = dom.document();
-    parse_into(text, dom, document);
+    parse_into_with(text, dom, document, true);
 }
 
 /// Parses an HTML document into the empty document `document` (`DOMParser`). No script runs.
 pub fn parse_into(text: &str, dom: &mut Dom, document: NodeId) {
-    let sink = Sink { access: Borrowed(RefCell::new(dom)), document, owner: document, keep: false, line: Default::default(), limit: Default::default() };
+    parse_into_with(text, dom, document, false);
+}
+
+/// The same. With `shadow`, a `template` element with `shadowrootmode` makes a shadow root (`parseHTMLUnsafe`).
+pub fn parse_into_with(text: &str, dom: &mut Dom, document: NodeId, shadow: bool) {
+    let sink = sink!(Borrowed(RefCell::new(dom)), document, document, false, shadow);
     html5ever::parse_document(sink, options(false)).one(text);
 }
 
@@ -304,6 +357,11 @@ pub fn parse(text: &str) -> Dom {
 /// Parses HTML text as the content of `context` (the fragment parsing algorithm of `innerHTML`).
 /// Returns a new fragment node that has the nodes. The nodes have the owner document of `context`.
 pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str, scripting: bool) -> NodeId {
+    parse_fragment_with(dom, context, text, scripting, false)
+}
+
+/// The same. With `shadow`, a `template` element with `shadowrootmode` makes a shadow root (`setHTMLUnsafe`).
+pub fn parse_fragment_with(dom: &mut Dom, context: NodeId, text: &str, scripting: bool, shadow: bool) -> NodeId {
     let owner = dom.document_of(context);
     let holder = dom.create_fragment_in(owner);
     let result = dom.create_fragment_in(owner);
@@ -313,7 +371,7 @@ pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str, scripting: boo
     } else {
         dom.create_element_in(owner, QualName::new(None, html5ever::ns!(html), LocalName::from("body")), Vec::new())
     };
-    let sink = Sink { access: Borrowed(RefCell::new(&mut *dom)), document: holder, owner, keep: false, line: Default::default(), limit: Default::default() };
+    let sink = sink!(Borrowed(RefCell::new(&mut *dom)), holder, owner, false, shadow);
     html5ever::driver::parse_fragment_for_element(sink, options(scripting), context, scripting, None).one(text);
     // The parser puts the nodes into an `html` element below the holder.
     if let Some(root) = dom.first_child(holder) {
@@ -353,7 +411,7 @@ impl DocumentParser {
     /// `spare` is a VM that the parser uses as a place holder (see the field). `into_spare` gives it back.
     pub fn new(vm: &Vm, spare: Box<Vm>) -> DocumentParser {
         let document = vm.document();
-        let sink = Sink { access: Lent(RefCell::new(None)), document, owner: document, keep: true, line: Default::default(), limit: Default::default() };
+        let sink = sink!(Lent(RefCell::new(None)), document, document, true, true);
         let opts = options(true);
         DocumentParser {
             tokenizer: Tokenizer::new(TreeBuilder::new(sink, opts.tree_builder), opts.tokenizer),
@@ -498,33 +556,76 @@ enum Work {
     Node(NodeId, bool),
     /// The end tag of an element.
     Close(NodeId),
+    /// A shadow root, as a `template` element.
+    Shadow(NodeId),
+    /// The end tag of that `template` element.
+    CloseShadow,
+}
+
+/// Which shadow roots the serializer writes, as `template` elements with `shadowrootmode` (`getHTML`).
+#[derive(Default)]
+pub struct ShadowOptions {
+    /// Each shadow root that is serializable.
+    pub serializable: bool,
+    /// These shadow roots.
+    pub roots: Vec<NodeId>,
 }
 
 /// Adds the children of `n` to the work list. The last item of the list is the first child.
-fn push_children(dom: &Dom, n: NodeId, work: &mut Vec<Work>) {
+fn push_children(dom: &Dom, n: NodeId, work: &mut Vec<Work>, shadow: Option<&ShadowOptions>) {
     let n = dom.template_contents(n).unwrap_or(n);
+    let root = shadow.and_then(|o| {
+        let root = dom.shadow_root(n)?;
+        let data = dom.shadow_data(root)?;
+        ((o.serializable && data.serializable) || o.roots.contains(&root)).then_some(root)
+    });
     let raw = dom.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html) && RAW_TEXT.contains(&&*e.name.local));
     let at = work.len();
+    work.extend(root.map(Work::Shadow));
     work.extend(dom.children(n).map(|c| Work::Node(c, raw)));
     work[at..].reverse();
 }
 
 /// Writes the HTML text of the children of a node (the fragment serializing algorithm).
 pub fn serialize_children(dom: &Dom, n: NodeId, out: &mut String) {
+    serialize_children_with(dom, n, out, None);
+}
+
+/// The same, with the shadow roots that the options name (`getHTML`).
+pub fn serialize_children_with(dom: &Dom, n: NodeId, out: &mut String, shadow: Option<&ShadowOptions>) {
     let mut work = Vec::new();
-    push_children(dom, n, &mut work);
-    serialize_work(dom, work, out);
+    push_children(dom, n, &mut work, shadow);
+    serialize_work(dom, work, out, shadow);
 }
 
 /// Writes the HTML text of a node and of its descendants.
 pub fn serialize_node(dom: &Dom, n: NodeId, out: &mut String) {
-    serialize_work(dom, vec![Work::Node(n, false)], out);
+    serialize_work(dom, vec![Work::Node(n, false)], out, None);
 }
 
-fn serialize_work(dom: &Dom, mut work: Vec<Work>, out: &mut String) {
+fn serialize_work(dom: &Dom, mut work: Vec<Work>, out: &mut String, shadow: Option<&ShadowOptions>) {
     while let Some(item) = work.pop() {
         let (n, raw) = match item {
             Work::Node(n, raw) => (n, raw),
+            Work::Shadow(root) => {
+                let data = dom.shadow_data(root).expect("a shadow root");
+                out.push_str(if data.open { "<template shadowrootmode=\"open\"" } else { "<template shadowrootmode=\"closed\"" });
+                for (on, name) in [(data.delegates_focus, "delegatesfocus"), (data.serializable, "serializable"), (data.clonable, "clonable")] {
+                    if on {
+                        out.push_str(" shadowroot");
+                        out.push_str(name);
+                        out.push_str("=\"\"");
+                    }
+                }
+                out.push('>');
+                work.push(Work::CloseShadow);
+                push_children(dom, root, &mut work, shadow);
+                continue;
+            }
+            Work::CloseShadow => {
+                out.push_str("</template>");
+                continue;
+            }
             Work::Close(n) => {
                 out.push_str("</");
                 out.push_str(&dom.element(n).expect("an element").name.local);
@@ -554,7 +655,7 @@ fn serialize_work(dom: &Dom, mut work: Vec<Work>, out: &mut String) {
                     continue;
                 }
                 work.push(Work::Close(n));
-                push_children(dom, n, &mut work);
+                push_children(dom, n, &mut work, shadow);
             }
             NodeKind::Text if raw => out.push_str(dom.text(n).unwrap_or("")),
             NodeKind::Text => escape(dom.text(n).unwrap_or(""), false, out),
@@ -575,7 +676,7 @@ fn serialize_work(dom: &Dom, mut work: Vec<Work>, out: &mut String) {
                 out.push_str(dom.text(n).unwrap_or(""));
                 out.push('>');
             }
-            NodeKind::Document | NodeKind::Fragment => push_children(dom, n, &mut work),
+            NodeKind::Document | NodeKind::Fragment => push_children(dom, n, &mut work, shadow),
         }
     }
 }

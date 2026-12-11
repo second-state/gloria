@@ -24,7 +24,8 @@ fn create_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(vm.create_document(html, &content_type).value())
 }
 
-/// `$.parseDocument(text, contentType)`: a document from HTML text or from XML text. No script of the text runs.
+/// `$.parseDocument(text, contentType, shadow)`: a document from HTML text or from XML text. No script of the
+/// text runs. With `shadow`, a `template` element with `shadowrootmode` makes a shadow root (`parseHTMLUnsafe`).
 /// XML text that is not well-formed gives `[document, message]`: the document has the `parsererror` element.
 fn parse_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
@@ -33,9 +34,10 @@ fn parse_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let doc = vm.create_document(html, &content_type);
     let mut error = Value::NULL;
     if html {
-        crate::html::parse_into(&text, vm, doc);
+        let shadow = vm.to_boolean(arg(args, 2));
+        crate::html::parse_into_with(&text, vm, doc, shadow);
         // A script of this document does not run when a script moves it into the document of the page.
-        for s in vm.descendants(doc) {
+        for s in vm.composed_descendants(doc) {
             if vm.is_html(s, "script") {
                 set_slot(vm, s.value(), SLOT_STARTED, Value::TRUE);
             }

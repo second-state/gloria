@@ -122,6 +122,14 @@
   }
   tag(DOMParser, 'DOMParser');
   expose('DOMParser', DOMParser);
+  Object.defineProperty(win.Document, 'parseHTMLUnsafe', {
+    value: function parseHTMLUnsafe(text) {
+      const d = $.parseDocument(String(text), 'text/html', true)[0];
+      urls.set(d, 'about:blank');
+      return d;
+    },
+    writable: true, configurable: true, enumerable: true,
+  });
   // `XMLHttpRequest` makes the document of a response with this function. XML text that is not well-formed gives `null`.
   S.parseDocument = (text, type, url) => {
     const [d, error] = $.parseDocument(text, type);

@@ -54,6 +54,7 @@ summary { cursor: pointer; }
 details > summary:first-of-type::before { content: "\25B8\00A0"; }
 details[open] > summary:first-of-type::before { content: "\25BE\00A0"; }
 details:not([open]) > :not(summary) { display: none; }
+slot { display: contents; }
 
 hr { color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden; }
 fieldset { margin: 0 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75em 0.625em; min-width: min-content; }
