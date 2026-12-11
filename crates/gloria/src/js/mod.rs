@@ -56,6 +56,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("HTMLBRElement", "HTMLElement"),
     ("HTMLButtonElement", "HTMLElement"),
     ("HTMLCanvasElement", "HTMLElement"),
+    ("HTMLDetailsElement", "HTMLElement"),
     ("HTMLDialogElement", "HTMLElement"),
     ("HTMLDivElement", "HTMLElement"),
     ("HTMLFieldSetElement", "HTMLElement"),
@@ -108,6 +109,7 @@ const ELEMENTS: &[(&str, &str)] = &[
     ("br", "HTMLBRElement"),
     ("button", "HTMLButtonElement"),
     ("canvas", "HTMLCanvasElement"),
+    ("details", "HTMLDetailsElement"),
     ("dialog", "HTMLDialogElement"),
     ("div", "HTMLDivElement"),
     ("fieldset", "HTMLFieldSetElement"),
@@ -155,7 +157,7 @@ const ELEMENTS: &[(&str, &str)] = &[
 const PLAIN: &[&str] = &[
     "abbr", "address", "article", "aside", "b", "bdi", "bdo", "cite", "code", "dd", "dfn", "dl", "dt", "em", "figcaption", "figure",
     "footer", "header", "hgroup", "i", "kbd", "main", "mark", "nav", "noscript", "rp", "rt", "ruby", "s", "samp", "section", "small",
-    "strong", "sub", "summary", "sup", "u", "var", "wbr", "center", "font", "big", "tt", "strike", "nobr", "details",
+    "strong", "sub", "summary", "sup", "u", "var", "wbr", "center", "font", "big", "tt", "strike", "nobr",
     "blockquote", "q", "caption", "col", "colgroup", "legend", "datalist", "output", "progress", "meter", "audio", "video", "source",
     "picture", "embed", "object", "map", "time", "data", "del", "ins", "menu", "search",
 ];

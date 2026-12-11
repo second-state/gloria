@@ -149,7 +149,7 @@ impl<'a> LayoutCx<'a> {
         if let Some(f) = self.fonts.get(&key) {
             return *f;
         }
-        let id = self.text.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic });
+        let id = self.text.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic, web_fonts: &[] });
         self.fonts.insert(key, id);
         id
     }

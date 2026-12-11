@@ -289,6 +289,8 @@ pub(crate) enum Pending {
     Script(usize),
     /// A file of a module that the engine asked for. The text is the URL that the engine asked for.
     Module(String),
+    /// The font file of an `@font-face` rule (`crate::font`).
+    Font(Rc<crate::css::font_face::FontFaceRule>),
 }
 
 /// The files of the modules of one document. The module loader of the engine and the page share it.
@@ -332,6 +334,7 @@ impl Pending {
             Pending::Sheet { .. } => ResourceKind::StyleSheet,
             Pending::Image => ResourceKind::Image,
             Pending::Script(_) | Pending::Module(_) => ResourceKind::Script,
+            Pending::Font(_) => ResourceKind::Font,
         }
     }
 }
@@ -462,6 +465,8 @@ macro_rules! frame_core {
         impl Core {
             pub(crate) fn swap_frame(&mut self, f: &mut FrameCore) {
                 $(std::mem::swap(&mut self.$name, &mut f.$name);)*
+                // The Text interface gives its queries the web fonts of the document of the current frame.
+                self.hosts.text.set_faces(self.fonts.loaded());
             }
         }
     };
@@ -525,6 +530,7 @@ frame_core! {
     image_done: Vec<(String, bool)> = Vec::new(),
     reselect: bool = false,
     observing: bool = false,
+    fonts: crate::font::FontSet = Default::default(),
 }
 
 /// The largest number of `@import` steps from a sheet of the document.
@@ -566,7 +572,8 @@ impl SharedNetwork {
 }
 
 pub(crate) struct CoreHosts {
-    pub(crate) text: Box<dyn TextHost>,
+    /// The Text interface of the host, with the web fonts of the documents (`crate::font::PageText`).
+    pub(crate) text: crate::font::PageText,
     pub(crate) network: SharedNetwork,
     pub(crate) clock: Box<dyn Clock>,
     pub(crate) entropy: Box<dyn Entropy>,
@@ -716,6 +723,8 @@ pub(crate) struct Core {
     pub(crate) script_errors: Vec<ScriptErrorInfo>,
     /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
     pub(crate) observing: bool,
+    /// The `@font-face` rules of the document and the state of their fonts (`crate::font`).
+    pub(crate) fonts: crate::font::FontSet,
     /// The origin whose `localStorage` a script changed in this task.
     pub(crate) storage_changed: Option<String>,
 }
@@ -807,6 +816,11 @@ impl Core {
         for rule in &mut sheet.rules {
             rule.media.extend(media.iter().cloned());
         }
+        for face in &mut sheet.font_faces {
+            if let Some(face) = Rc::get_mut(face) {
+                face.media.extend(media.iter().cloned());
+            }
+        }
         if depth < MAX_IMPORT_DEPTH {
             let imports: Vec<(String, Rc<MediaList>)> = sheet.imports.iter().map(|i| (i.url.clone(), i.media.clone())).collect();
             for (target, import_media) in imports {
@@ -894,7 +908,57 @@ impl Core {
                 let ready = matches!(self.image_urls.get(&load.url), Some(ImageState::Ready(_)));
                 self.image_done.push((load.url, ready));
             }
+            Pending::Font(rule) => {
+                let ok = ok && !(400..600).contains(&load.status);
+                self.install_font(&rule, ok.then_some(&load.data[..]), &load.url);
+            }
             Pending::Document | Pending::Script(_) | Pending::Module(_) => {}
+        }
+    }
+
+    /// The `@font-face` rules of the document: the rules of the sheets of the document, then the rules of the
+    /// sheets of each shadow tree in the order of the tree. All rules are in one scope (see `crate::font`).
+    fn sync_fonts(&mut self, rules: &RuleSet) {
+        let mut all = rules.font_faces.clone();
+        let mut seen: Vec<*const RuleSet> = Vec::new();
+        for sheet in &self.doc_sheets {
+            let Some(set) = sheet.scope.and_then(|root| self.scope_rules.sets.get(&root)) else { continue };
+            // The shadow trees with the same sheets have one rule set.
+            if !set.font_faces.is_empty() && !seen.contains(&Rc::as_ptr(set)) {
+                seen.push(Rc::as_ptr(set));
+                all.extend(set.font_faces.iter().cloned());
+            }
+        }
+        if self.fonts.set_rules(&all, &mut self.hosts.text) {
+            self.layout_dirty = true;
+        }
+    }
+
+    /// Asks for the font files that the text of the last layout uses.
+    fn load_used_fonts(&mut self) {
+        if !self.fonts.can_load() {
+            return;
+        }
+        let Some(root) = &self.fragment else { return };
+        let formats = self.hosts.text.font_formats();
+        for index in self.fonts.scan(root) {
+            let now = self.hosts.clock.now();
+            let Some((rule, source)) = self.fonts.begin(index, formats, now) else { continue };
+            match data_url(&source.url) {
+                Some(bytes) => self.install_font(&rule, Some(&bytes), "data:"),
+                None => self.request(&source.url, Pending::Font(rule)),
+            }
+        }
+    }
+
+    /// Gives the bytes of a font file to the host. `None`: the file did not arrive.
+    fn install_font(&mut self, rule: &Rc<crate::css::font_face::FontFaceRule>, bytes: Option<&[u8]>, url: &str) {
+        let now = self.hosts.clock.now();
+        match self.fonts.finish(rule, bytes, now, &mut self.hosts.text) {
+            // The text has another font now.
+            Ok(true) => self.layout_dirty = true,
+            Ok(false) => {}
+            Err(reason) => self.log(LogLevel::Warn, format!("The font {url} of the family \"{}\" did not load: {reason}.", rule.family)),
         }
     }
 
@@ -1177,6 +1241,7 @@ impl Core {
         }
         let rules = self.rule_set();
         let hosts = self.scope_rule_sets(dom, &rules);
+        self.sync_fonts(&rules);
         let mut roots = Vec::new();
         match &changes {
             None => self.style_dirty = true,
@@ -1232,7 +1297,11 @@ impl Core {
         for target in wanted {
             self.load_image(&target);
         }
-        if self.layout_dirty {
+        // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
+        for _ in 0..3 {
+            if !self.layout_dirty {
+                break;
+            }
             self.layout_dirty = false;
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device() };
             let size = Size::new(self.viewport.width, self.viewport.height);
@@ -1250,6 +1319,7 @@ impl Core {
             }
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.paint_dirty = true;
+            self.load_used_fonts();
         }
     }
 
@@ -1468,7 +1538,7 @@ impl Page {
         let time_origin = hosts.clock.now();
         let network = SharedNetwork { network: Rc::new(RefCell::new(hosts.network)), backlog: Rc::new(RefCell::new(VecDeque::new())) };
         let mut core = Core {
-            hosts: CoreHosts { text: hosts.text, network, clock: hosts.clock, entropy: hosts.entropy },
+            hosts: CoreHosts { text: crate::font::PageText::new(hosts.text), network, clock: hosts.clock, entropy: hosts.entropy },
             dialogs: None,
             viewport,
             realm: 0,
@@ -1550,6 +1620,7 @@ impl Page {
             storage_changed: None,
             script_errors: Vec::new(),
             observing: false,
+            fonts: Default::default(),
             image_waiters: Vec::new(),
             resource_events: Vec::new(),
             resource_dispatch: Vec::new(),
@@ -1661,6 +1732,8 @@ impl Page {
             // The parser can change the nodes of a slot.
             js::shadow::slot_signals(vm)?;
             gloria_js::builtins::promise::run_jobs(vm)?;
+            // A `details` element that opened or closed in this task gets its `toggle` event in a later task.
+            js::shadow::details_signals(vm)?;
             // A promise that is rejected and has no handler after the jobs: the page reports it.
             for _ in 0..8 {
                 let unhandled = vm.take_unhandled_rejections();
@@ -1956,6 +2029,9 @@ impl Page {
         core.images.clear();
         core.svgs.borrow_mut().clear();
         core.image_urls.clear();
+        // The fonts of the old document leave the host.
+        core.fonts = Default::default();
+        core.hosts.text.set_faces(core.fonts.loaded());
         core.scroll = Point::default();
         core.fragment = None;
         core.seen_tree = None;
@@ -2277,7 +2353,7 @@ impl Page {
                 // The frames have one module map: a module of another frame can wait for the same file.
                 self.modules_came = !self.c.frames.is_empty();
             }
-            Pending::Sheet { .. } | Pending::Image => self.c.finish(load, ok),
+            Pending::Sheet { .. } | Pending::Image | Pending::Font(_) => self.c.finish(load, ok),
         }
     }
 
@@ -2370,8 +2446,16 @@ impl Page {
                         Some(Pending::Script(index)) => self.c.scripts.get(*index).is_some_and(|s| s.module),
                         _ => false,
                     };
+                    // A font file is a request in CORS mode, as a module is.
+                    let font_url = match self.c.loads.get(&id) {
+                        Some(load) if matches!(load.what, Pending::Font(_)) => Some(if url.is_empty() { load.fetch_url.clone() } else { url.clone() }),
+                        _ => None,
+                    };
                     let status = if is_module && !self.module_cors_ok(&url, &headers) {
                         self.c.log(LogLevel::Error, format!("The module {url} is from another origin, and its response does not allow this origin."));
+                        403
+                    } else if font_url.as_ref().is_some_and(|u| !self.module_cors_ok(u, &headers)) {
+                        self.c.log(LogLevel::Error, format!("The font {} is from another origin, and its response does not allow this origin.", font_url.unwrap_or_default()));
                         403
                     } else {
                         status
@@ -2393,6 +2477,13 @@ impl Page {
                 NetworkEvent::Data(bytes) => {
                     if let Some(load) = self.c.loads.get_mut(&id) {
                         load.data.extend_from_slice(&bytes);
+                        // A font file that is too large stops here: the page does not keep the rest.
+                        if matches!(load.what, Pending::Font(_)) && load.data.len() > crate::font::MAX_FONT_FILE_BYTES {
+                            self.c.hosts.network.cancel(id);
+                            if let Some(load) = self.c.loads.remove(&id) {
+                                self.c.finish(load, true);
+                            }
+                        }
                     }
                 }
                 NetworkEvent::Done => {

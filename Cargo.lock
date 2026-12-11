@@ -279,6 +279,7 @@ dependencies = [
  "gloria-locale-data",
  "gloria-tzif",
  "tiny-skia",
+ "zune-inflate",
 ]
 
 [[package]]

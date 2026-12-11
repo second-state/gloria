@@ -160,6 +160,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
+- `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
+  tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
+  (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`
+  for the `toggle` event and keeps the name groups.
 - Transitions and animations of CSS are done (`crates/gloria/src/animate.rs`; `docs/browser-design.md`, section 5,
   "Transitions and animations"). The cascade gives each element with an effect to `Animator::restyle`, and `Page::pump`
   calls `Animator::tick` for each frame. The tests are `crates/gloria/tests/animation.rs`.
@@ -173,6 +177,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::check_incremental` compares the state of the page with an update from nothing, and
   `crates/gloria/tests/incremental.rs` calls it after random changes. The times are in `docs/performance.md`
   (`cargo run --release -p gloria-ref --example update_time`).
+- Web fonts: the page loads the font file of an `@font-face` rule when text uses the face, and it gives the bytes to
+  the host (`crates/gloria/src/font.rs`, `css/font_face.rs`; `TextHost::font_formats`, `add_font`, `remove_font`;
+  `docs/browser-design.md`, section 6, "Web fonts", has the rules and the limits). The engine reads no font file.
+  A font belongs to one document: `PageText` puts its id only into the queries of that document. The reference
+  backend reads TrueType, OpenType, and WOFF 1 (`crates/gloria-ref/src/woff.rs`); WOFF 2, `local()`,
+  `document.fonts`, and `FontFace` are not implemented. `crates/gloria-ref/pages/blocks.ttf` is a font of this
+  repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file and `crates/gloria/tests/fonts.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
   the first frame of a GIF with its own decoder. WebP and AVIF are not decoded: no `zune-*` crate does it.
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source

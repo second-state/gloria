@@ -43,7 +43,7 @@ const FUNCTIONS: &str = "
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
     PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
-    CSSStyleSheet CSSRule Navigator HTMLDialogElement HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
+    CSSStyleSheet CSSRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
     console.log console.error console.warn console.info console.debug console.table console.group console.groupEnd console.time console.timeEnd console.assert console.trace
     navigator.sendBeacon navigator.javaEnabled
     history.pushState history.replaceState history.back history.forward history.go
@@ -90,6 +90,8 @@ const VALUES: &str = "
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
 /// `element.animate` and the others here have no partial object in their place.
+/// `document.fonts` and `FontFace` are here: the page loads the fonts of `@font-face` rules, but a script
+/// cannot add a font or wait for one. A library that tests for `document.fonts` then uses its own way.
 const ABSENT: &str = "
     Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel
     ReadableStream WritableStream CompressionStream

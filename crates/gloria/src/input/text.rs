@@ -57,7 +57,7 @@ pub struct TextLayout {
 
 /// The font of a style.
 pub(crate) fn font_of(host: &mut dyn TextHost, style: &ComputedStyle) -> FontId {
-    host.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic: style.font_style == FontStyle::Italic })
+    host.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic: style.font_style == FontStyle::Italic, web_fonts: &[] })
 }
 
 impl TextLayout {

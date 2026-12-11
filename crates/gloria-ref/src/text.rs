@@ -8,7 +8,7 @@ use cosmic_text::{
     Hinting, LayoutGlyph, LineEnding, Shaping, Style, SwashCache, SwashContent, SwashImage, Weight, Wrap,
 };
 use gloria::geom::{Color, Point};
-use gloria::host::{FontId, FontMetrics, FontQuery, TextHost};
+use gloria::host::{FontError, FontFormats, FontId, FontMetrics, FontQuery, TextHost, WebFontFace, WebFontId};
 use tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, Transform};
 
 /// The families that are the user interface font of an operating system. The first one that the database has is used.
@@ -27,11 +27,37 @@ const MONOSPACE: [&str; 6] = ["Menlo", "Monaco", "DejaVu Sans Mono", "Noto Sans 
 const CURSIVE: [&str; 3] = ["Apple Chancery", "Snell Roundhand", "Comic Sans MS"];
 const FANTASY: [&str; 2] = ["Papyrus", "Impact"];
 
+/// The generic family names that `CosmicText::resolve` knows.
+const GENERIC: [&str; 10] = ["serif", "sans-serif", "ui-sans-serif", "monospace", "ui-monospace", "cursive", "fantasy", "system-ui", "-apple-system", "blinkmacsystemfont"];
+
+/// The start of the name that the database has for a font of a page.
+const WEB_PREFIX: &str = "\u{1}gloria-web-font-";
+
 /// One font selection after the family is resolved.
 struct Selection {
     family: FamilyOwned,
     weight: u16,
     italic: bool,
+    /// The fonts of the page that the selection uses. The first one that has a character draws it.
+    web: Vec<WebFontId>,
+}
+
+/// A font of a page (`TextHost::add_font`).
+struct WebFont {
+    face: fontdb::ID,
+    /// The family name of the `@font-face` rule.
+    family: String,
+    /// The name that the database has for the face. No style of a page can name it.
+    private: String,
+    weight: Weight,
+    style: Style,
+    ranges: Vec<(u32, u32)>,
+}
+
+impl WebFont {
+    fn in_range(&self, c: char) -> bool {
+        self.ranges.iter().any(|(first, last)| (*first..=*last).contains(&(c as u32)))
+    }
 }
 
 impl Selection {
@@ -65,7 +91,10 @@ pub struct CosmicText {
     fonts: FontSystem,
     swash: SwashCache,
     selections: Vec<Selection>,
-    ids: HashMap<(Vec<String>, u16, bool), FontId>,
+    ids: HashMap<(Vec<String>, u16, bool, Vec<WebFontId>), FontId>,
+    /// The fonts of the pages. The key is the number of the `WebFontId`.
+    web: HashMap<u32, WebFont>,
+    next_web: u32,
     /// The key is the font and the bits of the size. The inner key is the text.
     widths: HashMap<(u32, u32), HashMap<String, f32>>,
     /// For each family name: true if the family has Han characters.
@@ -82,6 +111,8 @@ impl CosmicText {
             swash: SwashCache::new(),
             selections: Vec::new(),
             ids: HashMap::new(),
+            web: HashMap::new(),
+            next_web: 0,
             widths: HashMap::new(),
             han: HashMap::new(),
             cjk: None,
@@ -148,6 +179,8 @@ impl CosmicText {
             swash: SwashCache::new(),
             selections: Vec::new(),
             ids: HashMap::new(),
+            web: HashMap::new(),
+            next_web: 0,
             widths: HashMap::new(),
             han: HashMap::new(),
             cjk: None,
@@ -169,6 +202,10 @@ impl CosmicText {
 
     /// The name that the database has for a family. The comparison ignores the case of ASCII letters.
     fn database_name(&self, name: &str) -> Option<String> {
+        // The private name of a font of a page: no style can select it.
+        if name.starts_with(WEB_PREFIX) {
+            return None;
+        }
         self.fonts.db().faces().find_map(|face| {
             face.families.iter().find(|(family, _)| family.eq_ignore_ascii_case(name)).map(|(family, _)| family.clone())
         })
@@ -210,6 +247,34 @@ impl CosmicText {
         names.iter().chain(CJK_SANS.iter()).find_map(|n| self.database_name(n))
     }
 
+    /// The fonts of the page that a query uses: the fonts of each family of the list before the first family
+    /// that the system has. The order of `fonts` stays.
+    fn web_fonts_of(&self, families: &[String], fonts: &[WebFontId]) -> Vec<WebFontId> {
+        let mut out = Vec::new();
+        for name in families {
+            let name = name.trim().trim_matches(|c| c == '"' || c == '\'');
+            let of_family = |id: &&WebFontId| self.web.get(&id.0).is_some_and(|f| f.family.eq_ignore_ascii_case(name));
+            let before = out.len();
+            out.extend(fonts.iter().filter(of_family).copied());
+            // A family of the page comes before a font of the system with the same name. A family of the
+            // system, or a generic family, comes before the families after it.
+            if out.len() == before && (GENERIC.contains(&name.to_ascii_lowercase().as_str()) || self.database_name(name).is_some()) {
+                break;
+            }
+        }
+        out
+    }
+
+    /// True if the file of a font of a page has a glyph for the character.
+    fn web_font_has(&mut self, id: WebFontId, c: char) -> bool {
+        let Some(font) = self.web.get(&id.0) else { return false };
+        if !font.in_range(c) {
+            return false;
+        }
+        let (face, weight) = (font.face, font.weight);
+        self.fonts.get_font(face, weight).is_some_and(|f| f.as_swash().charmap().map(c) != 0)
+    }
+
     /// Selects the first family of the list that the database has. The result is sans-serif if there is none.
     fn resolve(&self, families: &[String]) -> FamilyOwned {
         for name in families {
@@ -245,7 +310,7 @@ impl CosmicText {
             return (Vec::new(), 0.0);
         }
         let weight = self.nearest_weight(selection.family.as_family(), selection.weight);
-        let selection = Selection { family: selection.family.clone(), weight, italic: selection.italic };
+        let selection = Selection { family: selection.family.clone(), weight, italic: selection.italic, web: selection.web.clone() };
         let attrs = selection.attrs();
         let mut list = AttrsList::new(&attrs);
         // The fallback of cosmic-text selects a font for each character and prefers an exact weight. Thus bold Chinese
@@ -272,6 +337,23 @@ impl CosmicText {
             }
             if let Some(from) = start {
                 list.add_span(from..text.len(), &cjk_attrs);
+            }
+        }
+        // A font of the page draws the characters of its range that its file has.
+        if !selection.web.is_empty() {
+            let mut run: Option<(usize, WebFontId)> = None;
+            let ends = text.char_indices().map(|(i, c)| (i, Some(c))).chain([(text.len(), None)]);
+            for (i, c) in ends {
+                let font = c.and_then(|c| selection.web.iter().copied().find(|id| self.web_font_has(*id, c)));
+                if run.map(|(_, id)| id) == font {
+                    continue;
+                }
+                if let Some((from, id)) = run {
+                    if let Some(face) = self.web.get(&id.0) {
+                        list.add_span(from..i, &attrs.clone().family(Family::Name(&face.private)).weight(face.weight).style(face.style));
+                    }
+                }
+                run = font.map(|id| (i, id));
             }
         }
         let mut line = BufferLine::new(text, LineEnding::None, list, Shaping::Advanced);
@@ -347,13 +429,14 @@ impl Default for CosmicText {
 
 impl TextHost for CosmicText {
     fn font(&mut self, query: &FontQuery) -> FontId {
-        let key = (query.families.to_vec(), query.weight, query.italic);
+        let key = (query.families.to_vec(), query.weight, query.italic, query.web_fonts.to_vec());
         if let Some(id) = self.ids.get(&key) {
             return *id;
         }
         let id = FontId(self.selections.len() as u32);
         let family = self.resolve(query.families);
-        self.selections.push(Selection { family, weight: query.weight.clamp(1, 1000), italic: query.italic });
+        let web = self.web_fonts_of(query.families, query.web_fonts);
+        self.selections.push(Selection { family, weight: query.weight.clamp(1, 1000), italic: query.italic, web });
         self.ids.insert(key, id);
         id
     }
@@ -363,14 +446,24 @@ impl TextHost for CosmicText {
         let Some(selection) = self.selections.get(font.0 as usize) else {
             return fallback;
         };
-        let weight = Weight(selection.weight);
+        let mut weight = Weight(selection.weight);
         let query = fontdb::Query {
             families: &[selection.family.as_family()],
             weight,
             stretch: fontdb::Stretch::Normal,
             style: if selection.italic { Style::Italic } else { Style::Normal },
         };
-        let Some(id) = self.fonts.db().query(&query) else {
+        // The first font of the page that has the space gives the metrics of the line, as the first font of the
+        // system does.
+        let web = selection.web.iter().filter_map(|id| self.web.get(&id.0)).find(|f| f.in_range(' ')).map(|f| (f.face, f.weight));
+        let id = match web {
+            Some((face, face_weight)) => {
+                weight = face_weight;
+                Some(face)
+            }
+            None => self.fonts.db().query(&query),
+        };
+        let Some(id) = id else {
             return fallback;
         };
         let Some(face) = self.fonts.get_font(id, weight) else {
@@ -397,6 +490,57 @@ impl TextHost for CosmicText {
         let (_, width) = self.layout(font, size, text);
         self.widths.entry(key).or_default().insert(text.to_string(), width);
         width
+    }
+
+    fn font_formats(&self) -> FontFormats {
+        FontFormats::SFNT.with(FontFormats::WOFF)
+    }
+
+    /// Reads a TrueType or OpenType file, or a WOFF 1 file. The database gets the face under a private name:
+    /// only a query with the id selects it, so a page cannot replace a font of the system or of another page.
+    fn add_font(&mut self, face: &WebFontFace, bytes: &[u8]) -> Result<WebFontId, FontError> {
+        if bytes.starts_with(b"wOF2") {
+            return Err(FontError::NotSupported);
+        }
+        let data = if crate::woff::is_woff(bytes) { crate::woff::woff_to_sfnt(bytes).ok_or(FontError::Invalid)? } else { bytes.to_vec() };
+        let db = self.fonts.db_mut();
+        let ids = db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(data)));
+        // A collection has more than one face. The page gets the first one.
+        let mut info = ids.first().and_then(|id| db.face(*id)).cloned();
+        for id in ids {
+            db.remove_face(id);
+        }
+        let Some(mut info) = info.take() else { return Err(FontError::Invalid) };
+        self.next_web += 1;
+        let private = format!("{WEB_PREFIX}{}", self.next_web);
+        info.families = vec![(private.clone(), fontdb::Language::English_UnitedStates)];
+        let (weight, style) = (info.weight, info.style);
+        let id = self.fonts.db_mut().push_face_info(info);
+        // The face must have glyphs that the shaper can read.
+        if self.fonts.get_font(id, weight).is_none() {
+            self.fonts.db_mut().remove_face(id);
+            return Err(FontError::Invalid);
+        }
+        self.web.insert(self.next_web, WebFont { face: id, family: face.family.to_string(), private, weight, style, ranges: face.unicode_ranges.to_vec() });
+        Ok(WebFontId(self.next_web))
+    }
+
+    /// Removes the face from the database, and forgets the selections and the widths that used it.
+    /// cosmic-text keeps the bytes of a face that it shaped: the reference backend does not free them.
+    fn remove_font(&mut self, font: WebFontId) {
+        let Some(web) = self.web.remove(&font.0) else { return };
+        self.fonts.db_mut().remove_face(web.face);
+        let widths = &mut self.widths;
+        self.ids.retain(|key, id| {
+            let uses = key.3.contains(&font);
+            if uses {
+                widths.retain(|(selection, _), _| *selection != id.0);
+            }
+            !uses
+        });
+        for selection in &mut self.selections {
+            selection.web.retain(|id| *id != font);
+        }
     }
 }
 

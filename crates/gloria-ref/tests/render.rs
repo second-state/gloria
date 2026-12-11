@@ -39,7 +39,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32, color: Color) -> DisplayItem {
 }
 
 fn font(text: &mut CosmicText, family: &str) -> FontId {
-    text.font(&FontQuery { families: &[family.to_string()], weight: 400, italic: false })
+    text.font(&FontQuery { families: &[family.to_string()], weight: 400, italic: false, web_fonts: &[] })
 }
 
 /// The number of pixels in the rectangle that are not white.
@@ -601,7 +601,7 @@ fn the_file_network_reads_files() {
 fn a_picture_with_all_items() {
     let mut text = CosmicText::new();
     let sans = font(&mut text, "system-ui");
-    let serif = text.font(&FontQuery { families: &["serif".to_string()], weight: 700, italic: true });
+    let serif = text.font(&FontQuery { families: &["serif".to_string()], weight: 700, italic: true, web_fonts: &[] });
     let mono = font(&mut text, "monospace");
     let gray = Color::rgb(120, 120, 120);
     let round = Radii([(12.0, 12.0); 4]);

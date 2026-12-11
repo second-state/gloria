@@ -197,6 +197,12 @@
     constructor(type, init) { super(type, init); this.#d = fill(init, transitionF); }
     static { props(this, transitionF, (o) => o.#d); }
   }
+  const toggleF = { oldState: '', newState: '' };
+  class ToggleEvent extends Event {
+    #d;
+    constructor(type, init) { super(type, init); this.#d = fill(init, toggleF); }
+    static { props(this, toggleF, (o) => o.#d); }
+  }
   const animationF = { animationName: '', elapsedTime: 0, pseudoElement: '' };
   class AnimationEvent extends Event {
     #d;
@@ -204,7 +210,7 @@
     static { props(this, animationF, (o) => o.#d); }
   }
   const eventClasses = { Event, CustomEvent, UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, SubmitEvent, ErrorEvent,
-    TransitionEvent, AnimationEvent };
+    TransitionEvent, AnimationEvent, ToggleEvent };
   for (const name of Object.keys(eventClasses)) {
     if (name !== 'Event') {
       Object.defineProperty(eventClasses[name].prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -805,6 +811,25 @@
   mix(P('HTMLTableCellElement'), {
     get cellIndex() { $.attr(this, 'id'); const p = this.parentNode; return p !== null && p.localName === 'tr' ? indexIn(p.cells, this) : -1; },
   });
+
+  // A `details` element. Rust records each change of the `open` attribute and keeps the name groups
+  // (`dom::details_after_open`). The `toggle` events of the changes of one task run in one later task, and an
+  // element that changed back gets no event.
+  reflect('HTMLDetailsElement', { open: 'bool', name: 'str' });
+  let togglesPending = false;
+  hooks.detailsSignal = () => {
+    if (togglesPending) return;
+    togglesPending = true;
+    setTimer(false, () => {
+      togglesPending = false;
+      const list = $.takeDetailsToggles();
+      for (let i = 0; i < list.length; i += 2) {
+        const state = (open) => (open ? 'open' : 'closed');
+        const now = $.attr(list[i], 'open') !== null;
+        if (now !== list[i + 1]) dispatch.call(list[i], new ToggleEvent('toggle', { oldState: state(list[i + 1]), newState: state(now) }));
+      }
+    }, 0, []);
+  };
 
   // A dialog. `showModal` shows the dialog as `show` does: the top layer, the backdrop, and the inert state of
   // the rest of the document are not implemented.

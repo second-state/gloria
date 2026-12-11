@@ -21,6 +21,12 @@ pub(crate) fn is_details_summary(dom: &Dom, n: NodeId) -> bool {
         && dom.parent_element(n).is_some_and(|p| dom.is_html(p, "details") && dom.children(p).find(|c| dom.is_html(*c, "summary")) == Some(n))
 }
 
+/// True for a `details` element without a `summary` child. It shows a summary of the user agent, which has no
+/// element: a click on that summary has the `details` element as its target.
+pub(crate) fn has_default_summary(dom: &Dom, n: NodeId) -> bool {
+    dom.is_html(n, "details") && !dom.children(n).any(|c| dom.is_html(c, "summary"))
+}
+
 /// True if the element can get the focus: it has a box, it is not disabled, and it is a link with `href`,
 /// a form control, the `summary` of a `details`, or an element with `tabindex`.
 pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {

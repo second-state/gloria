@@ -126,6 +126,22 @@ fn take_slot_signals(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(array(vm, slots))
 }
 
+/// `$.takeDetailsToggles()`: the `details` elements that wait for their `toggle` event. The list has two entries
+/// for each element: the element, and true if it was open before the change.
+fn take_details_toggles(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let toggles = vm.take_details_toggles();
+    Ok(Value::obj(vm.new_array(toggles.into_iter().flat_map(|(n, was_open)| [n.value(), Value::bool(was_open)]).collect())))
+}
+
+/// Tells the prelude that a `details` element waits for its `toggle` event. The prelude dispatches the events in
+/// a task.
+pub(crate) fn details_signals(vm: &mut Vm) -> gloria_js::JsResult<()> {
+    if vm.has_details_toggles() {
+        hook(vm, "detailsSignal", &[])?;
+    }
+    Ok(())
+}
+
 /// Tells the prelude that a slot waits for its `slotchange` event. The prelude dispatches the events in a
 /// microtask, as it does for the records of a `MutationObserver`.
 pub(crate) fn slot_signals(vm: &mut Vm) -> gloria_js::JsResult<()> {
@@ -217,6 +233,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("assign", 2, assign),
         ("composedDescendants", 1, composed_descendants),
         ("takeSlotSignals", 0, take_slot_signals),
+        ("takeDetailsToggles", 0, take_details_toggles),
         ("getHTML", 3, get_html),
         ("setHTMLUnsafe", 2, set_html_unsafe),
         ("shadowActive", 1, shadow_active),

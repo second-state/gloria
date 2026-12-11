@@ -51,9 +51,8 @@ ol { list-style-type: decimal; margin: 1em 0; padding-left: 40px; }
 li { display: list-item; }
 dd { margin-left: 40px; }
 summary { cursor: pointer; }
-details > summary:first-of-type::before { content: "\25B8\00A0"; }
-details[open] > summary:first-of-type::before { content: "\25BE\00A0"; }
-details:not([open]) > :not(summary) { display: none; }
+details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 slot { display: contents; }
 
 hr { color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden; }

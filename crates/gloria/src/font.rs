@@ -1,0 +1,385 @@
+//! Web fonts: the font faces of a document, the faces that its text uses, and the fonts that the host has.
+//!
+//! The design is in docs/browser-design.md, section 6, "Web fonts".
+//!
+//! - `FontSet` has the `@font-face` rules of one document and the state of each face. `FontSet::scan` reads the
+//!   fragment tree after a layout and finds the faces that text uses and that the page did not ask for.
+//! - `PageText` is the Text interface that the page uses. It gives each `FontQuery` the fonts of the document
+//!   of the current frame, and it removes the fonts of a document that went away.
+//!
+//! The engine does not read a font file. The host gets the bytes (`TextHost::add_font`).
+
+use crate::css::font_face::{FontDisplay, FontFaceRule, FontSource};
+use crate::host::{FontError, FontFormats, FontId, FontMetrics, FontQuery, Glyph, TextHost, WebFontFace, WebFontId};
+use crate::layout::fragment::{FragKind, Fragment};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+
+/// The largest number of `@font-face` rules of one style sheet, and of one document. A later rule is not read.
+pub const MAX_FONT_FACE_RULES: usize = 256;
+/// The largest size of one font file, in bytes. A larger file is a font that failed.
+pub const MAX_FONT_FILE_BYTES: usize = 2 * 1024 * 1024;
+/// The largest number of font files that one document asks for. Text that needs one more face has the fallback font.
+pub const MAX_FONT_FILES: usize = 16;
+/// The largest sum of the sizes of the font files of one document, in bytes.
+pub const MAX_FONT_BYTES: usize = 8 * 1024 * 1024;
+
+/// The time that `font-display: optional` gives a font to arrive, in milliseconds.
+const OPTIONAL_PERIOD_MS: f64 = 100.0;
+/// The time that `font-display: fallback` gives a font to arrive: the block period and the swap period.
+const FALLBACK_PERIOD_MS: f64 = 3100.0;
+
+/// The family names that each host has: a font of a page that comes after one of them in a list is not used.
+const GENERIC: [&str; 14] = [
+    "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "emoji",
+    "math", "-apple-system", "blinkmacsystemfont",
+];
+
+/// How well a face fits a weight and a style: a smaller value is a better fit (CSS Fonts Level 4, section 5.2).
+/// The style counts first, then the weight.
+fn rank(face_weight: (u16, u16), face_italic: bool, weight: u16, italic: bool) -> (bool, u8, u16) {
+    let (low, high) = face_weight;
+    let (class, distance) = if (low..=high).contains(&weight) {
+        (0, 0)
+    } else if (400..=500).contains(&weight) {
+        // First the weights up to 500, then the lighter ones, then the heavier ones.
+        if low > weight && low <= 500 {
+            (1, low - weight)
+        } else if high < weight {
+            (2, weight - high)
+        } else {
+            (3, low - weight)
+        }
+    } else if weight < 400 {
+        if high < weight { (1, weight - high) } else { (2, low - weight) }
+    } else if low > weight {
+        (1, low - weight)
+    } else {
+        (2, weight - high)
+    };
+    (face_italic != italic, class, distance)
+}
+
+/// A font of the document that the host has.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LoadedFace {
+    id: WebFontId,
+    /// The family name in lower case.
+    family: String,
+    weight: (u16, u16),
+    italic: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FaceState {
+    /// No text used the face.
+    Unloaded,
+    /// The request is open. The number is the time of its start.
+    Loading(f64),
+    Loaded(WebFontId),
+    /// The file did not arrive, the host did not take it, a limit stopped it, or it came too late for its
+    /// `font-display`. The page does not ask again.
+    Failed,
+}
+
+struct Face {
+    rule: Rc<FontFaceRule>,
+    state: FaceState,
+}
+
+/// The font faces of one document.
+#[derive(Default)]
+pub(crate) struct FontSet {
+    /// The rules of the last `set_rules`.
+    rules: Vec<Rc<FontFaceRule>>,
+    /// One face for each rule. Two rules with the same descriptors are one face.
+    faces: Vec<Face>,
+    /// The indexes of the faces of each family. The key is the family name in lower case.
+    families: HashMap<String, Vec<usize>>,
+    /// The fonts that the host has, in the order of the rules. `PageText` has a copy of the pointer.
+    loaded: Rc<Vec<LoadedFace>>,
+    /// The fonts of this document are alive while the token is.
+    token: Rc<()>,
+    /// The number of files that the document asked for, and the sum of the sizes of the files that arrived.
+    files: usize,
+    bytes: usize,
+}
+
+impl FontSet {
+    /// Makes the rules of the document the rules of the cascade. A rule that stays keeps its state and its font.
+    /// Returns true if the host lost a font: then the text needs a new layout.
+    pub(crate) fn set_rules(&mut self, rules: &[Rc<FontFaceRule>], text: &mut PageText) -> bool {
+        let rules = &rules[..rules.len().min(MAX_FONT_FACE_RULES)];
+        if self.rules.len() == rules.len() && self.rules.iter().zip(rules).all(|(a, b)| Rc::ptr_eq(a, b)) {
+            return false;
+        }
+        self.rules = rules.to_vec();
+        let mut old = std::mem::take(&mut self.faces);
+        for rule in rules {
+            if self.faces.iter().any(|f| f.rule == *rule) {
+                continue;
+            }
+            // The same rule, or a rule with the same text in a sheet that the page parsed again.
+            let found = old.iter().position(|f| Rc::ptr_eq(&f.rule, rule)).or_else(|| old.iter().position(|f| f.rule == *rule));
+            let state = found.map_or(FaceState::Unloaded, |at| old.swap_remove(at).state);
+            self.faces.push(Face { rule: rule.clone(), state });
+        }
+        let mut lost = false;
+        for face in old {
+            if let FaceState::Loaded(id) = face.state {
+                text.remove(id);
+                lost = true;
+            }
+        }
+        self.families.clear();
+        for (i, face) in self.faces.iter().enumerate() {
+            self.families.entry(face.rule.family.to_ascii_lowercase()).or_default().push(i);
+        }
+        self.refresh(text);
+        lost
+    }
+
+    /// Makes the list of the fonts that the host has, and gives it to the Text interface.
+    fn refresh(&mut self, text: &mut PageText) {
+        let loaded = self.faces.iter().filter_map(|f| match f.state {
+            FaceState::Loaded(id) => Some(LoadedFace { id, family: f.rule.family.to_ascii_lowercase(), weight: f.rule.weight, italic: f.rule.italic }),
+            _ => None,
+        });
+        self.loaded = Rc::new(loaded.collect());
+        text.set_faces(&self.loaded);
+    }
+
+    /// The fonts of the document that the host has. `Core::swap_frame` gives them to the Text interface.
+    pub(crate) fn loaded(&self) -> &Rc<Vec<LoadedFace>> {
+        &self.loaded
+    }
+
+    /// True if a face waits for text that uses it, and the document can ask for one more file.
+    pub(crate) fn can_load(&self) -> bool {
+        self.files < MAX_FONT_FILES && self.bytes < MAX_FONT_BYTES && self.faces.iter().any(|f| f.state == FaceState::Unloaded)
+    }
+
+    /// The faces of a family list that fit a weight and a style best: for each family of the document before the
+    /// first generic family, the faces with the best rank.
+    fn best(&self, families: &[String], weight: u16, italic: bool) -> Vec<usize> {
+        let mut out = Vec::new();
+        for name in families {
+            let name = name.to_ascii_lowercase();
+            if GENERIC.contains(&name.as_str()) {
+                break;
+            }
+            let Some(faces) = self.families.get(&name) else { continue };
+            let of = |i: &usize| rank(self.faces[*i].rule.weight, self.faces[*i].rule.italic, weight, italic);
+            let Some(best) = faces.iter().map(&of).min() else { continue };
+            out.extend(faces.iter().copied().filter(|i| of(i) == best));
+        }
+        out
+    }
+
+    /// Finds the faces that the text of a fragment tree uses and that the page did not ask for. The walk
+    /// reads the text fragments: text without a box (`display: none`) asks for no font. Returns the faces in
+    /// the order of the rules, not more than the document can load.
+    pub(crate) fn scan(&self, root: &Fragment) -> Vec<usize> {
+        let mut wanted: Vec<usize> = Vec::new();
+        // The faces of each font selection that are not loaded. The key has the address of the family list.
+        let mut selections: HashMap<(usize, u16, bool), Vec<usize>> = HashMap::new();
+        // A list of work, not recursion: the tree can be deep.
+        let mut work: Vec<&Fragment> = vec![root];
+        while let Some(f) = work.pop() {
+            work.extend(f.children.iter());
+            let FragKind::Text(t) = &f.kind else { continue };
+            let italic = t.style.font_style == crate::style::FontStyle::Italic;
+            let key = (Rc::as_ptr(&t.style.font_family) as *const u8 as usize, t.style.font_weight, italic);
+            let faces = selections.entry(key).or_insert_with(|| {
+                let mut faces = self.best(&t.style.font_family, t.style.font_weight, italic);
+                faces.retain(|i| self.faces[*i].state == FaceState::Unloaded);
+                faces
+            });
+            faces.retain(|i| {
+                let uses = t.text.chars().any(|c| self.faces[*i].rule.has_char(c));
+                if uses {
+                    wanted.push(*i);
+                }
+                !uses
+            });
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted.truncate(MAX_FONT_FILES.saturating_sub(self.files));
+        wanted
+    }
+
+    /// The rule of a face, and the first file of its `src` that the host reads. A file whose format is not
+    /// known counts as one that the host reads, if the host reads a format. `None` for the file: the face failed.
+    pub(crate) fn begin(&mut self, index: usize, formats: FontFormats, now: f64) -> Option<(Rc<FontFaceRule>, FontSource)> {
+        let face = self.faces.get_mut(index)?;
+        let supported = |s: &&FontSource| match s.format() {
+            Some(format) => formats.contains(format),
+            None => formats != FontFormats::NONE,
+        };
+        match face.rule.sources.iter().find(supported).cloned() {
+            Some(source) => {
+                face.state = FaceState::Loading(now);
+                self.files += 1;
+                Some((face.rule.clone(), source))
+            }
+            None => {
+                face.state = FaceState::Failed;
+                None
+            }
+        }
+    }
+
+    /// The file of a face arrived (`bytes`), or its request failed (`None`). Returns true if the host has a new
+    /// font: then the text needs a new layout.
+    pub(crate) fn finish(&mut self, rule: &Rc<FontFaceRule>, bytes: Option<&[u8]>, now: f64, text: &mut PageText) -> Result<bool, &'static str> {
+        // The rule can be gone: a script removed its sheet while the request was open.
+        let Some(face) = self.faces.iter_mut().find(|f| (Rc::ptr_eq(&f.rule, rule) || f.rule == *rule) && matches!(f.state, FaceState::Loading(_))) else { return Ok(false) };
+        let FaceState::Loading(start) = face.state else { return Ok(false) };
+        face.state = FaceState::Failed;
+        let Some(bytes) = bytes else { return Err("the request failed") };
+        if bytes.len() > MAX_FONT_FILE_BYTES || self.bytes + bytes.len() > MAX_FONT_BYTES {
+            return Err("the file is larger than the limit");
+        }
+        self.bytes += bytes.len();
+        // The text shows in the fallback font while the file loads. A font that comes after the end of the
+        // swap period of its `font-display` does not replace the fallback font.
+        let limit = match face.rule.display {
+            FontDisplay::Optional => OPTIONAL_PERIOD_MS,
+            FontDisplay::Fallback => FALLBACK_PERIOD_MS,
+            FontDisplay::Auto | FontDisplay::Block | FontDisplay::Swap => f64::INFINITY,
+        };
+        if now - start > limit {
+            return Ok(false);
+        }
+        let descriptor = WebFontFace { family: &face.rule.family, weight: face.rule.weight, italic: face.rule.italic, unicode_ranges: &face.rule.ranges };
+        match text.add(&self.token, &descriptor, bytes) {
+            Ok(id) => {
+                face.state = FaceState::Loaded(id);
+                self.refresh(text);
+                Ok(true)
+            }
+            Err(FontError::NotSupported) => Err("the host does not read the format of the file"),
+            Err(FontError::Invalid) => Err("the file is not a font that the host can use"),
+        }
+    }
+}
+
+/// The Text interface of the host, with the fonts of the documents of the page.
+pub(crate) struct PageText {
+    host: Box<dyn TextHost>,
+    /// The fonts of the document of the current frame.
+    faces: Rc<Vec<LoadedFace>>,
+    /// Each font that the page gave to the host, and the token of its document.
+    owned: Vec<(WebFontId, Weak<()>)>,
+}
+
+impl PageText {
+    pub(crate) fn new(host: Box<dyn TextHost>) -> PageText {
+        PageText { host, faces: Rc::default(), owned: Vec::new() }
+    }
+
+    /// The interface for the code that measures text.
+    pub(crate) fn as_mut(&mut self) -> &mut dyn TextHost {
+        self
+    }
+
+    /// Makes the fonts of a document the fonts of the queries that follow. The page calls it when the current
+    /// frame changes. The fonts of a document that went away leave the host here.
+    pub(crate) fn set_faces(&mut self, faces: &Rc<Vec<LoadedFace>>) {
+        if !Rc::ptr_eq(&self.faces, faces) {
+            self.faces = faces.clone();
+        }
+        if !self.owned.is_empty() {
+            self.sweep();
+        }
+    }
+
+    fn sweep(&mut self) {
+        let host = &mut self.host;
+        self.owned.retain(|(id, token)| {
+            let alive = token.strong_count() > 0;
+            if !alive {
+                host.remove_font(*id);
+            }
+            alive
+        });
+    }
+
+    fn add(&mut self, token: &Rc<()>, face: &WebFontFace, bytes: &[u8]) -> Result<WebFontId, FontError> {
+        self.sweep();
+        let id = self.host.add_font(face, bytes)?;
+        self.owned.push((id, Rc::downgrade(token)));
+        Ok(id)
+    }
+
+    fn remove(&mut self, id: WebFontId) {
+        self.owned.retain(|(owned, _)| *owned != id);
+        self.host.remove_font(id);
+    }
+}
+
+impl Drop for PageText {
+    /// The host can live longer than the page: it does not keep the fonts of the page.
+    fn drop(&mut self) {
+        for (id, _) in std::mem::take(&mut self.owned) {
+            self.host.remove_font(id);
+        }
+    }
+}
+
+impl TextHost for PageText {
+    fn font(&mut self, query: &FontQuery) -> FontId {
+        if self.faces.is_empty() {
+            return self.host.font(query);
+        }
+        // For each family of the query in order: the fonts of the document with the best rank. A later rule
+        // comes first: it draws the characters that two rules have (CSS Fonts Level 4, section 4.5).
+        let mut ids: Vec<WebFontId> = Vec::new();
+        for name in query.families {
+            let name = name.to_ascii_lowercase();
+            let of = |f: &LoadedFace| rank(f.weight, f.italic, query.weight, query.italic);
+            let Some(best) = self.faces.iter().filter(|f| f.family == name).map(of).min() else { continue };
+            ids.extend(self.faces.iter().rev().filter(|f| f.family == name && of(f) == best).map(|f| f.id));
+        }
+        self.host.font(&FontQuery { families: query.families, weight: query.weight, italic: query.italic, web_fonts: &ids })
+    }
+    fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics {
+        self.host.metrics(font, size)
+    }
+    fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
+        self.host.measure(font, size, text)
+    }
+    fn shape(&mut self, font: FontId, size: f32, text: &str) -> Vec<Glyph> {
+        self.host.shape(font, size, text)
+    }
+    fn font_formats(&self) -> FontFormats {
+        self.host.font_formats()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rank;
+
+    #[test]
+    fn the_rank_follows_the_font_matching_of_css() {
+        let pick = |faces: &[(u16, u16)], weight: u16| *faces.iter().min_by_key(|f| rank(**f, false, weight, false)).unwrap();
+        let all = [(100, 100), (300, 300), (400, 400), (500, 500), (700, 700), (900, 900)];
+        assert_eq!(pick(&all, 400), (400, 400));
+        assert_eq!(pick(&all, 600), (700, 700));
+        assert_eq!(pick(&all, 200), (100, 100));
+        // 400 goes to 500 before it goes to a lighter weight, and 500 goes to 400 before a heavier one.
+        assert_eq!(pick(&[(300, 300), (500, 500)], 400), (500, 500));
+        assert_eq!(pick(&[(400, 400), (700, 700)], 500), (400, 400));
+        assert_eq!(pick(&[(300, 300), (700, 700)], 450), (300, 300));
+        // A bold text takes a heavier face first, a light text a lighter one.
+        assert_eq!(pick(&[(400, 400), (900, 900)], 700), (900, 900));
+        assert_eq!(pick(&[(400, 400), (600, 600)], 700), (600, 600));
+        assert_eq!(pick(&[(100, 100), (400, 400)], 300), (100, 100));
+        // A range has each of its weights.
+        assert_eq!(pick(&[(100, 900), (700, 700)], 650), (100, 900));
+        // The style counts before the weight.
+        assert!(rank((400, 400), true, 700, true) < rank((700, 700), false, 700, true));
+    }
+}

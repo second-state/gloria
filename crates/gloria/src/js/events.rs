@@ -621,6 +621,18 @@ fn has_activation(vm: &Vm, n: NodeId) -> bool {
         || crate::input::focus::is_details_summary(vm, n)
 }
 
+/// The `details` element that a click on the element opens or closes: the parent of its first `summary`, or the
+/// element itself if it shows the summary of the user agent.
+fn details_of_summary(vm: &Vm, n: NodeId) -> Option<NodeId> {
+    if crate::input::focus::has_default_summary(vm, n) {
+        Some(n)
+    } else if crate::input::focus::is_details_summary(vm, n) {
+        vm.parent_element(n)
+    } else {
+        None
+    }
+}
+
 fn check_kind(vm: &Vm, n: NodeId) -> Option<bool> {
     if !vm.is_html(n, "input") || vm.state(n).contains(ElementState::DISABLED) {
         return None;
@@ -725,7 +737,8 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
 
     // The activation behavior of a click (HTML Standard, "activation behavior").
     let activation = if &*kind == "click" {
-        path.iter().take(if bubbles { path.len() } else { 1 }).filter_map(|v| NodeId::from_value(vm, *v)).find(|n| has_activation(vm, *n))
+        let target = path.first().and_then(|v| NodeId::from_value(vm, *v)).filter(|n| crate::input::focus::has_default_summary(vm, *n));
+        target.or_else(|| path.iter().take(if bubbles { path.len() } else { 1 }).filter_map(|v| NodeId::from_value(vm, *v)).find(|n| has_activation(vm, *n)))
     } else {
         None
     };
@@ -798,6 +811,16 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                 if vm.checked(a) != was && vm.is_connected(a) {
                     fire(vm, a.value(), "Event", "input", true, false, checkpoint)?;
                     fire(vm, a.value(), "Event", "change", true, false, checkpoint)?;
+                }
+            }
+            // A summary opens or closes its `details` element now: a script that calls `click()` reads the new
+            // state after the call. `Page::activate` does the same for a host that calls it.
+            (false, None) if details_of_summary(vm, a).is_some() => {
+                let details = details_of_summary(vm, a).expect("the summary has a `details` element");
+                if vm.has_attr(details, "open") {
+                    vm.remove_attr(details, "open");
+                } else {
+                    vm.set_attr(details, "open", "");
                 }
             }
             (false, None) => {

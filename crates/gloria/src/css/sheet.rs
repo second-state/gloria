@@ -1,5 +1,6 @@
 //! Style sheets: rules, at-rules, and media queries.
 
+use super::font_face::FontFaceRule;
 use super::properties::{has_var, parse_property, Decl, Declaration};
 use super::select::{parse_selectors, Impl};
 use super::values::{dimension, parse_ident, parse_len, Ctx, Len};
@@ -376,13 +377,6 @@ pub struct Import {
     pub media: Rc<MediaList>,
 }
 
-/// An `@font-face` rule. It is recorded. Web fonts are not loaded in this round.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FontFace {
-    pub family: String,
-    pub src: String,
-}
-
 /// One keyframe of an `@keyframes` rule.
 pub struct Keyframe {
     /// The place of the keyframe in one iteration: 0 for `from` and 1 for `to`.
@@ -406,17 +400,25 @@ pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     pub keyframes: Vec<Rc<Keyframes>>,
     pub imports: Vec<Import>,
-    pub font_faces: Vec<FontFace>,
+    /// The `@font-face` rules that are valid (`super::font_face`).
+    pub font_faces: Vec<Rc<FontFaceRule>>,
 }
 
 impl Stylesheet {
-    /// Makes the URLs of the sheet absolute: the `@import` rules and the `background-image` values.
+    /// Makes the URLs of the sheet absolute: the `@import` rules, the `background-image` values, and the files
+    /// of the `@font-face` rules.
     /// A URL in a declaration with `var()` stays as written.
     pub fn resolve_urls(&mut self, base: &str) {
         use crate::css::properties::{Decl, PValue, Sv};
         use crate::style::BgImage;
         for import in &mut self.imports {
             import.url = crate::navigate::resolve(base, &import.url);
+        }
+        for face in &mut self.font_faces {
+            let Some(face) = Rc::get_mut(face) else { continue };
+            for source in &mut face.sources {
+                source.url = crate::navigate::resolve(base, &source.url);
+            }
         }
         for rule in &mut self.rules {
             let Some(decls) = Rc::get_mut(&mut rule.declarations) else { continue };
@@ -699,21 +701,12 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
             }
             AtPrelude::Supports(true) | AtPrelude::Group => self.nested(input),
             AtPrelude::FontFace => {
-                let mut face = FontFace {
-                    family: String::new(),
-                    src: String::new(),
-                };
                 let mut parser = FontFaceParser;
-                for (name, value) in RuleBodyParser::new(input, &mut parser).flatten() {
-                    match name.as_str() {
-                        "font-family" => {
-                            face.family = value.trim_matches(|c| c == '"' || c == '\'').to_string()
-                        }
-                        "src" => face.src = value,
-                        _ => {}
-                    }
+                let descriptors: Vec<(String, String)> = RuleBodyParser::new(input, &mut parser).flatten().collect();
+                // A sheet with more rules than the limit keeps the first ones (`crate::font::MAX_FONT_FACE_RULES`).
+                if self.sheet.font_faces.len() < crate::font::MAX_FONT_FACE_RULES {
+                    self.sheet.font_faces.extend(FontFaceRule::from_descriptors(&descriptors, self.media.clone()).map(Rc::new));
                 }
-                self.sheet.font_faces.push(face);
             }
             AtPrelude::Keyframes(name) => {
                 let mut frames = Vec::new();

@@ -10,6 +10,7 @@ mod raster;
 mod replay;
 mod script;
 mod text;
+pub mod woff;
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -74,6 +75,15 @@ impl TextHost for SharedText {
     }
     fn shape(&mut self, font: FontId, size: f32, text: &str) -> Vec<Glyph> {
         self.0.borrow_mut().shape(font, size, text)
+    }
+    fn font_formats(&self) -> gloria::host::FontFormats {
+        self.0.borrow().font_formats()
+    }
+    fn add_font(&mut self, face: &gloria::host::WebFontFace, bytes: &[u8]) -> Result<gloria::host::WebFontId, gloria::host::FontError> {
+        self.0.borrow_mut().add_font(face, bytes)
+    }
+    fn remove_font(&mut self, font: gloria::host::WebFontId) {
+        self.0.borrow_mut().remove_font(font)
     }
 }
 

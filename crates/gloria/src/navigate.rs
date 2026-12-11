@@ -768,8 +768,15 @@ impl Page {
             if let Some(referrer) = referrer_for(self.c.origin_url(), &target) {
                 headers.push(("Referer".to_string(), referrer));
             }
-            if matches!(target.scheme(), "http" | "https") {
-                let document = Url::parse(self.c.origin_url(), None).ok();
+            let document = Url::parse(self.c.origin_url(), None).ok();
+            // A font file is a request in CORS mode with the credentials mode `same-origin` (CSS Fonts Level 4,
+            // section 4.8.2): a request to another origin has the `Origin` header and no cookies.
+            let cross_origin_font = kind == ResourceKind::Font && !document.as_ref().is_some_and(|d| d.origin().same_origin(&target.origin()));
+            if cross_origin_font {
+                let origin = document.as_ref().filter(|d| matches!(d.scheme(), "http" | "https")).map_or("null".to_string(), |d| d.origin().serialize());
+                headers.push(("Origin".to_string(), origin));
+            }
+            if matches!(target.scheme(), "http" | "https") && !cross_origin_font {
                 let context = RequestContext {
                     same_site: document.as_ref().is_some_and(|d| same_site(d, &target)),
                     top_level_navigation: false,

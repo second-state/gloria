@@ -159,7 +159,7 @@ a function of `Page` that the host called. Thus a host interface never runs on a
 
 ```rust
 pub struct FontId(pub u32);
-pub struct FontQuery<'a> { pub families: &'a [String], pub weight: u16, pub italic: bool }
+pub struct FontQuery<'a> { pub families: &'a [String], pub weight: u16, pub italic: bool, pub web_fonts: &'a [WebFontId] }
 pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, pub x_height: f32 }
 
 pub trait TextHost {
@@ -167,6 +167,10 @@ pub trait TextHost {
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     fn shape(&mut self, _font: FontId, _size: f32, _text: &str) -> Vec<Glyph> { Vec::new() }
+    // Web fonts. The defaults are for a host that does not add fonts.
+    fn font_formats(&self) -> FontFormats { FontFormats::NONE }
+    fn add_font(&mut self, _face: &WebFontFace, _bytes: &[u8]) -> Result<WebFontId, FontError> { Err(FontError::NotSupported) }
+    fn remove_font(&mut self, _font: WebFontId) {}
 }
 ```
 
@@ -186,6 +190,26 @@ The contract:
 - The page calls `measure` many times in one layout. The page caches the results for one layout only: a host
   with slow shaping keeps its own cache.
 - The page does not call `shape` now. Do not implement it.
+
+Web fonts (`@font-face`) are optional. A host that does not implement the three functions shows each text in
+the fonts that it has, and the page asks for no font file. A host that implements them does this:
+
+- `font_formats` says which files `add_font` reads: `FontFormats::SFNT` (TrueType and OpenType), `WOFF`, `WOFF2`,
+  joined with `with`. The page asks only for a file of a format in the set.
+- `add_font` gets the bytes of one file and the descriptors of its rule (`WebFontFace`: the family, the range of
+  weights, the style, and the ranges of characters). The bytes come from the network and are not trusted: use a
+  parser that is safe for bad input. The file is not larger than 2 MiB, and one document adds not more than
+  16 files (`gloria::font`). The host makes the id. `Err` leaves the text in the fallback font.
+- Do not make the font a font that a family name selects. A font is for the queries that have its id in
+  `web_fonts`, and for no other query: another page, or a frame, must not get it.
+- `font` gets the ids in `web_fonts`, and the ids are a part of the query: two queries with different lists are
+  different selections. The page selected the faces for the weight and the style. The host uses the first font
+  of the list that has a character and has it in its `unicode_ranges`; its own fonts draw the other characters.
+  `metrics` gives the metrics of the first font of the list that has the space character.
+- `remove_font` frees a font. No later query has its id.
+- The page lays out its text again after `add_font` and `remove_font`. The host does not tell the page.
+
+`gloria_ref::CosmicText` implements them for TrueType, OpenType, and WOFF 1 (`gloria_ref::woff`).
 
 `gloria::host::FixedText` is a Text interface for tests: each character is 0.5 em wide (1 em for a wide character).
 `gloria_ref::CosmicText` is an implementation with cosmic-text and the fonts of the system.
@@ -897,6 +921,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 |---|---|
 | `TextHost` (`font`, `metrics`, `measure`) | Expected to stay. |
 | `TextHost::shape`, `Glyph` | Expected to change: not used now. A glyph run item can replace it. |
+| `TextHost::font_formats`, `add_font`, `remove_font`, `FontQuery::web_fonts` | New. `WebFontFace` can get fields when `@font-face` gets descriptors. |
 | `Network`, `Request`, `NetworkEvent` | Expected to stay. `ResourceKind` can get variants. A body that streams can come. |
 | Redirects and cookies in the page | Expected to stay. |
 | `Clock` | Expected to stay. |

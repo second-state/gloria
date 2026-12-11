@@ -842,3 +842,38 @@ fn media_queries_have_math_functions_ranges_and_conditions() {
         assert_eq!(list.matches(&device(1000.0)), wide, "{query} at 1000");
     }
 }
+
+/// A CSS-wide keyword is the full value of a custom property. `initial` gives the guaranteed-invalid value, so
+/// `var()` uses its fallback; the other keywords give the inherited value.
+#[test]
+fn css_wide_keywords_on_custom_properties() {
+    let dom = styled(
+        "<style>
+        :root { --a: 1px; --b: 2px; --c: 3px; --d: 4px; --e: 5px; --on: initial; --off: ; }
+        #box { --a: initial; --b: inherit; --c: unset; --d: revert; --e: revert-layer; --new: INHERIT;
+               --chain: var(--a, 9px); --toggle: var(--on) 7px; --space: var(--off) 8px; }
+        #k { margin-left: var(--a, 11px); margin-right: var(--b, 12px); margin-top: var(--c, 13px);
+             margin-bottom: var(--d, 14px); padding-left: var(--e, 15px); padding-right: var(--new, 16px);
+             padding-top: var(--chain); padding-bottom: var(--toggle, 17px); border-left: var(--space) solid; }
+        #important { --a: 6px; --a: initial !important; margin-left: var(--a, 18px); }
+        #deep { --a: inherit; margin-left: var(--a, 19px); }
+        </style>
+        <div id=box><p id=k>x</p><p id=deep>y</p></div><p id=important>z</p>",
+        800.0,
+    );
+    let k = style(&dom, "k");
+    assert_eq!(k.margin_left, Size::Lp(LP::px(11.0)), "initial");
+    assert_eq!(k.margin_right, Size::Lp(LP::px(2.0)), "inherit");
+    assert_eq!(k.margin_top, Size::Lp(LP::px(3.0)), "unset");
+    assert_eq!(k.margin_bottom, Size::Lp(LP::px(4.0)), "revert");
+    assert_eq!(k.padding_left, LP::px(5.0), "revert-layer");
+    assert_eq!(k.padding_right, LP::px(16.0), "inherit without a value in the parent");
+    assert_eq!(k.padding_top, LP::px(9.0), "a reference to a property that is initial");
+    assert_eq!(k.padding_bottom, LP::px(17.0), "a value that refers to the guaranteed-invalid value");
+    assert_eq!(k.border_left_width, 8.0, "an empty value is a valid value");
+    assert_eq!(style(&dom, "important").margin_left, Size::Lp(LP::px(18.0)));
+    // `--a` of the parent is guaranteed-invalid, so `inherit` gives no value.
+    assert_eq!(style(&dom, "deep").margin_left, Size::Lp(LP::px(19.0)));
+    assert!(!style(&dom, "box").custom.contains_key("--a"));
+    assert!(!style(&dom, "box").custom.contains_key("--on"));
+}

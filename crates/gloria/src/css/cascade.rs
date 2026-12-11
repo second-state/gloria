@@ -169,6 +169,8 @@ pub(crate) struct RuleSet {
     has_pseudo: [bool; Pseudo::COUNT],
     /// The `@keyframes` rules whose media queries match. The last rule with a name wins.
     keyframes: HashMap<String, Rc<Keyframes>>,
+    /// The `@font-face` rules whose media queries match, in the order of the sheets.
+    pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
     sheets: Vec<(Origin, Rc<Stylesheet>)>,
     device: Device,
     /// What the selectors read, for `invalidate`.
@@ -207,6 +209,7 @@ impl RuleSet {
             part_rules: Vec::new(),
             has_pseudo: [false; Pseudo::COUNT],
             keyframes: HashMap::new(),
+            font_faces: Vec::new(),
             sheets: sheets.to_vec(),
             device,
             features: Features::default(),
@@ -254,6 +257,7 @@ impl RuleSet {
                     set.keyframes.insert(k.name.clone(), k.clone());
                 }
             }
+            set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
         }
         set
     }
@@ -992,7 +996,8 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
     }
 }
 
-/// Resolves the `var()` references in the value of a custom property. Returns `None` for a cycle or a missing name.
+/// Resolves the `var()` references in the value of a custom property. Returns `None` for a cycle, a missing name,
+/// or the guaranteed-invalid value.
 fn resolve_custom(
     name: &str,
     declared: &HashMap<&str, &str>,
@@ -1002,6 +1007,16 @@ fn resolve_custom(
     let Some(raw) = declared.get(name) else {
         return inherited.get(name).cloned();
     };
+    // A CSS-wide keyword is the full value (CSS Custom Properties, section 2.3). The initial value of a custom
+    // property is the guaranteed-invalid value, so `var()` uses its fallback. A custom property inherits, and no
+    // style sheet of the user agent sets one, so `unset`, `revert`, and `revert-layer` give the inherited value.
+    let keyword = raw.trim();
+    if keyword.eq_ignore_ascii_case("initial") {
+        return None;
+    }
+    if ["inherit", "unset", "revert", "revert-layer"].iter().any(|k| keyword.eq_ignore_ascii_case(k)) {
+        return inherited.get(name).cloned();
+    }
     // A chain of `var()` that is too long for the stack (`gloria_js::guard`) has no value, as a cycle.
     if visiting.iter().any(|v| v == name) || crate::guard::stack_low() {
         return None;
