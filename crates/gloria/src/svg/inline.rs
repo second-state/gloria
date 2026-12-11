@@ -239,6 +239,9 @@ pub struct Store {
     held: usize,
     /// The drawings that `request` gave an id and that have no pixels yet: the id, the document, and the sizes.
     waiting: Vec<Waiting>,
+    /// The masks from images that are not SVG files, without pixels yet: the id of the mask, the id of the image,
+    /// and the color.
+    copies: Vec<(u32, u32, [u8; 4])>,
     /// The `svg` elements whose documents this paint made.
     current: HashSet<NodeId>,
     ids: Ids,
@@ -277,6 +280,23 @@ impl Store {
     /// The drawing of a source for a box of `width` by `height` CSS pixels: the image and its size in pixels.
     /// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
     pub fn request(&mut self, dom: &Dom, source: Source, width: f32, height: f32, device_pixel_ratio: f32) -> Drawing {
+        if let Source::Mask(from, color) = source {
+            if !self.files.contains_key(&from.0) {
+                // A decoded image as a mask: the mask has the pixels of the image. The size 0 by 0 tells the
+                // caller that the item keeps its source rectangle.
+                let id = match self.drawings.get(&(source, 0, 0)) {
+                    Some(&id) => id,
+                    None => {
+                        let id = self.new_id();
+                        self.drawings.insert((source, 0, 0), id);
+                        self.pixels.insert(id, 0);
+                        self.copies.push((id, from.0, color));
+                        id
+                    }
+                };
+                return Some(Some((ImageId(id), 0, 0)));
+            }
+        }
         let document = match source {
             Source::File(id) | Source::Mask(id, _) => self.files.get(&id.0)?.clone(),
             Source::Element(node) => {
@@ -300,10 +320,7 @@ impl Store {
         if self.held + count > MAX_STORE_PIXELS {
             return Some(None);
         }
-        let id = self.free.pop().unwrap_or_else(|| {
-            self.next += 1;
-            self.next - 1
-        });
+        let id = self.new_id();
         self.drawings.insert((source, w, h), id);
         self.pixels.insert(id, count);
         self.held += count;
@@ -312,18 +329,41 @@ impl Store {
         Some(Some((ImageId(id), w, h)))
     }
 
+    fn new_id(&mut self) -> u32 {
+        self.free.pop().unwrap_or_else(|| {
+            self.next += 1;
+            self.next - 1
+        })
+    }
+
     /// Ends a paint: draws the new drawings into the images of the page. Returns the ids that are still free.
     pub fn draw(&mut self, images: &mut Vec<Image>) -> Vec<u32> {
         if images.len() < self.next as usize {
             images.resize(self.next as usize, Image { width: 0, height: 0, rgba: Vec::new() });
         }
+        let tint = |image: &mut Image, [r, g, b, a]: [u8; 4]| {
+            for pixel in image.rgba.as_chunks_mut::<4>().0 {
+                let alpha = (pixel[3] as u32 * a as u32 + 127) / 255;
+                *pixel = [r, g, b, alpha as u8];
+            }
+        };
+        for (id, from, color) in self.copies.drain(..) {
+            let Some(source) = images.get(from as usize) else { continue };
+            let count = source.width as usize * source.height as usize;
+            // Over the limit of the page, the mask stays empty.
+            if self.held + count > MAX_STORE_PIXELS {
+                continue;
+            }
+            let mut image = Image { width: source.width, height: source.height, rgba: source.rgba.clone() };
+            tint(&mut image, color);
+            self.pixels.insert(id, count);
+            self.held += count;
+            images[id as usize] = image;
+        }
         for (id, document, width, height, w, h, color) in self.waiting.drain(..) {
             let mut image = document.render(width, height, w, h);
-            if let Some([r, g, b, a]) = color {
-                for pixel in image.rgba.as_chunks_mut::<4>().0 {
-                    let alpha = (pixel[3] as u32 * a as u32 + 127) / 255;
-                    *pixel = [r, g, b, alpha as u8];
-                }
+            if let Some(color) = color {
+                tint(&mut image, color);
             }
             images[id as usize] = image;
         }

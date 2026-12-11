@@ -806,12 +806,13 @@ The recursive functions (`render::node`, the clip path, and the bounds) call
 
 **`mask-image`.** `mask-image`, `mask-position`, `mask-size`, `mask-repeat`, and the shorthand `mask` parse, also
 with the `-webkit-` prefix. The paint implements one case, which is the usual icon: a box with a background color,
-without a background image, and with an SVG file as the first mask image. The store makes a drawing of the file
-in the background color, with the alpha of the file, and the box shows it as its background at the position, the
-size, and the repeat mode of the mask. The content of the box is not masked. With an image as the mask in each
-other case (the image failed, it is not an SVG file, the box has a background image, or the color is transparent),
-the background of the box does not show, as for a mask image that failed in other browsers. A gradient as a mask
-and a mask that names an element (`url(#id)`) have no effect: the box shows without a mask.
+without a background image, and with an image file as its one mask layer. The store makes an image in the
+background color with the alpha of the file (for an SVG file: a drawing at the size of the tile), and the box shows
+it as its background at the position, the size, and the repeat mode of the mask. The content of the box is not
+masked. With an image file as the mask in each other case (the image failed, the box has a background image, or
+the color is transparent), the background of the box does not show, as for a mask image that failed in other
+browsers. A gradient as a mask and a mask that names an element (`url(#id)`) have no effect: the box shows without
+a mask, and `CSS.supports` is false for them and for a list of two or more layers.
 
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
@@ -1440,7 +1441,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `subgrid`, multi-column.
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
 - `filter`, `backdrop-filter`, `mix-blend-mode`. They do not parse. `mask-image` works only for a box with a
-  background color and an SVG file as the mask (section 6, "SVG").
+  background color and an image file as the mask (section 6, "SVG").
 - `clip-path` with `url()`, `path()`, `rect()`, `xywh()`, `shape()`, or a reference box. They do not parse.
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.

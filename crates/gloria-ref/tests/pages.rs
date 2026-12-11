@@ -392,6 +392,9 @@ fn svg_page() {
         assert_eq!((rect("fluid").width, rect("fluid").height), (32.0, 32.0));
         assert_eq!((at("fluid", 16.0, 16.0), at("fluid", 16.0, 6.0)), (white, blue));
         assert_eq!((at("data", 24.0, 24.0), at("data", 4.0, 4.0)), (red, white));
+        // `mask-image`: the disc of the file in the green background color of the box. The bar is not transparent.
+        let green = (0x1e, 0x96, 0x32);
+        assert_eq!((at("icon", 24.0, 24.0), at("icon", 24.0, 12.0), at("icon", 4.0, 4.0)), (green, green, white));
         // The parts that the engine does not draw show nothing.
         let r = rect("nothing");
         for y in 0..(48.0 * ratio) as u32 {

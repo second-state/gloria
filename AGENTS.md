@@ -175,7 +175,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `svg::inline::Store` keeps the drawings of a page by source and size, and it frees the ones that the display list
   does not show. Text in SVG, `image`, `filter`, `pattern`, `marker`, and animations are not drawn. An SVG image
   starts no request and runs no script. The limits for input that is not trusted are in the design, and
-  `stack_probe.rs` has the cases `svg-*`. `mask-image` works for the usual icon only: a background color with an SVG
+  `stack_probe.rs` has the cases `svg-*`. `mask-image` works for the usual icon only: a background color with an image
   file as the mask. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
 - The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
   `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page

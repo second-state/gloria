@@ -967,9 +967,9 @@ impl<'a> Builder<'a> {
             None => crate::svg::inline::Source::File(id),
         };
         match (self.input.svg)(drawing, rect.width, rect.height) {
-            // A mask from an image that is not an SVG file is not implemented: it shows nothing.
-            None if self.mask.is_some() => {}
             None => self.items.push(DisplayItem::Image { rect, image: id, source, radii, sampling }),
+            // A mask from a decoded image has the pixels of the image.
+            Some(Some((image, 0, 0))) => self.items.push(DisplayItem::Image { rect, image, source, radii, sampling }),
             Some(Some((image, w, h))) => {
                 let source = Rect::new(0.0, 0.0, w as f32, h as f32);
                 self.items.push(DisplayItem::Image { rect, image, source, radii, sampling });

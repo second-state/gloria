@@ -301,7 +301,7 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     let html = "<style>.i{display:inline-block;width:20px;height:20px;background-color:currentColor;color:blue}
         #a{-webkit-mask-image:url(/disc.svg);mask-image:url(/disc.svg);-webkit-mask-size:20px;mask-size:20px}
         #b{mask:url(/disc.svg) center / 10px 10px no-repeat;background-color:rgb(255 0 0 / 50%)}
-        #c{mask-image:url(/none.svg)} #d{mask-image:url(/dot.gif)} #e{mask-image:url(/disc.svg);background-image:linear-gradient(red,blue)}
+        #c{mask-image:url(/none.svg)} #d{mask-image:url(/dot.gif);mask-size:20px 20px} #e{mask-image:url(/disc.svg);background-image:linear-gradient(red,blue)}
         #f{mask-image:linear-gradient(black,transparent)} #g{mask:url(#m)} #h{mask-image:url(/disc.svg);background:none}</style>
         <span class=i id=a></span><span class=i id=b></span><span class=i id=c></span><span class=i id=d></span><span class=i id=e></span><span class=i id=f></span><span class=i id=g></span><span class=i id=h></span>";
     let gif: &[u8] = &[b'G', b'I', b'F', b'8', b'9', b'a', 2, 0, 2, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 1, 0x2C, 0, 0x3B];
@@ -321,16 +321,19 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     let all = images(&h);
     let (rect, b) = all.iter().find(|(rect, _)| (rect.x - r.x - 5.0).abs() < 0.01).expect("the tile of the mask");
     assert_eq!((rect.width, rect.height, px(b, 5, 5)), (10.0, 10.0, [255, 0, 0, 128]));
-    // The masks that the engine cannot show: the box shows nothing. A square of one color is never there.
+    // A mask image that failed, and a mask on a box with a background image: the box shows nothing.
     // A gradient as a mask and a mask that names an element have no effect: the box shows its color.
     let rects: Vec<Rect> = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Rect { rect, .. } = i { Some(*rect) } else { None }).collect();
     let has = |id: &str| rects.iter().any(|rect| (rect.x - h.rect(id).x).abs() < 0.01 && rect.width == 20.0);
     assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(has), [false, false, false, false, false, true, true, false]);
-    assert_eq!(all.len(), 2);
+    // The mask from the GIF file has the pixels of the file, which are transparent.
+    assert_eq!(all.len(), 3);
+    let dot = drawing(&h, "d");
+    assert_eq!((dot.width, dot.height, px(dot, 1, 1)), (2, 2, [0, 0, 255, 0]));
     // A new color makes a new drawing.
     eval(&mut h, "document.getElementById('a').style.color = 'red'; return 0;");
     assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
-    let supports = "return [CSS.supports('mask-image', 'url(a.svg)'), CSS.supports('-webkit-mask', 'url(a.svg) no-repeat 50% / contain'), CSS.supports('mask', 'red')];";
-    assert_eq!(eval(&mut h, supports), "[true,true,false]");
+    let supports = "return [CSS.supports('mask-image', 'url(a.svg)'), CSS.supports('-webkit-mask', 'url(a.svg) no-repeat 50% / contain'), CSS.supports('mask', 'red'), CSS.supports('mask-image', 'linear-gradient(red, blue)')];";
+    assert_eq!(eval(&mut h, supports), "[true,true,false,false]");
     h.page.check_incremental().expect("the incremental update");
 }

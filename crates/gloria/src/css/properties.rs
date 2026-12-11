@@ -2400,6 +2400,10 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
     decls.iter().all(|d| match &d.decl {
         // Only an image from a URL is a list marker.
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
+        // The paint shows one mask layer, and only an image from a URL.
+        Decl::Longhand(P::MaskImage, PValue::Value(Sv::List(layers))) => {
+            layers.len() == 1 && layers.iter().all(|l| matches!(l, Sv::Image(BgImage::None)) || matches!(l, Sv::Image(BgImage::Url(u)) if !u.starts_with('#')))
+        }
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
             (P::Display, "ruby" | "-webkit-box")
