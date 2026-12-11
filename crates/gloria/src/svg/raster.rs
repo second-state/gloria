@@ -282,14 +282,14 @@ impl Layer {
                 Paint::Solid(c) => {
                     let a = c[3] * opacity;
                     let src = [c[0] * a, c[1] * a, c[2] * a, a];
-                    for (p, &k) in row.chunks_exact_mut(4).zip(cov) {
+                    for (p, &k) in row.as_chunks_mut::<4>().0.iter_mut().zip(cov) {
                         if k > 0.0 {
                             blend(p, &src, k);
                         }
                     }
                 }
                 Paint::Gradient(g) => {
-                    for (i, (p, &k)) in row.chunks_exact_mut(4).zip(cov).enumerate() {
+                    for (i, (p, &k)) in row.as_chunks_mut::<4>().0.iter_mut().zip(cov).enumerate() {
                         if k > 0.0 {
                             blend(p, &g.at((x0 + i) as f32 + 0.5, y as f32 + 0.5), k * opacity);
                         }
@@ -326,7 +326,7 @@ impl Layer {
     pub fn into_rgba(mut self) -> Vec<u8> {
         let d = self.dirty;
         for y in d.y0..d.y1 {
-            for p in self.px[(y * self.w + d.x0) * 4..(y * self.w + d.x1) * 4].chunks_exact_mut(4) {
+            for p in self.px[(y * self.w + d.x0) * 4..(y * self.w + d.x1) * 4].as_chunks_mut::<4>().0 {
                 let a = p[3] as u32;
                 if a != 0 && a != 255 {
                     for c in &mut p[..3] {

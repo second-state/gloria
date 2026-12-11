@@ -298,7 +298,7 @@ impl Renderer<'_> {
         }
         let view_box = if root {
             // The box of an SVG file scales the drawing. Without a `viewBox`, the natural size is the view box.
-            doc.view_box.or_else(|| match (doc.image, doc.width, doc.height) {
+            doc.view_box.or(match (doc.image, doc.width, doc.height) {
                 (true, Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some([0.0, 0.0, w, h]),
                 _ => None,
             })
@@ -527,7 +527,7 @@ impl Renderer<'_> {
         let kind = if radial {
             let (cx, cy) = (coordinate("cx", 0.5, vp.w), coordinate("cy", 0.5, vp.h));
             let r = coordinate("r", 0.5, vp.diagonal());
-            if !(r > 0.0) {
+            if r.is_nan() || r <= 0.0 {
                 return Some(Paint::Solid(last));
             }
             let fx = if attr("fx").is_some() { coordinate("fx", 0.5, vp.w) } else { cx };

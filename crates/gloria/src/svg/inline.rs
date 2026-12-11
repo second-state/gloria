@@ -208,6 +208,14 @@ pub enum Source {
     Mask(ImageId, [u8; 4]),
 }
 
+/// A drawing without pixels: the id of its image, the document, the size of the box in CSS pixels, the size in
+/// pixels, and the color of a mask.
+type Waiting = (u32, Rc<Document>, f32, f32, u32, u32, Option<[u8; 4]>);
+
+/// The answer to a request for a drawing: the image and its size in pixels.
+/// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
+pub type Drawing = Option<Option<(ImageId, u32, u32)>>;
+
 /// The SVG documents of a page and their drawings.
 ///
 /// A drawing is an image of the page (`Page::image`) for one source at one size in pixels. The paint of the page
@@ -224,7 +232,7 @@ pub struct Store {
     /// The sum of `pixels`.
     held: usize,
     /// The drawings that `request` gave an id and that have no pixels yet: the id, the document, and the sizes.
-    waiting: Vec<(u32, Rc<Document>, f32, f32, u32, u32, Option<[u8; 4]>)>,
+    waiting: Vec<Waiting>,
     /// The `svg` elements whose documents this paint made.
     current: HashSet<NodeId>,
     ids: Ids,
@@ -262,7 +270,7 @@ impl Store {
 
     /// The drawing of a source for a box of `width` by `height` CSS pixels: the image and its size in pixels.
     /// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
-    pub fn request(&mut self, dom: &Dom, source: Source, width: f32, height: f32, device_pixel_ratio: f32) -> Option<Option<(ImageId, u32, u32)>> {
+    pub fn request(&mut self, dom: &Dom, source: Source, width: f32, height: f32, device_pixel_ratio: f32) -> Drawing {
         let document = match source {
             Source::File(id) | Source::Mask(id, _) => self.files.get(&id.0)?.clone(),
             Source::Element(node) => {
@@ -306,9 +314,9 @@ impl Store {
         for (id, document, width, height, w, h, color) in self.waiting.drain(..) {
             let mut image = document.render(width, height, w, h);
             if let Some([r, g, b, a]) = color {
-                for pixel in image.rgba.chunks_exact_mut(4) {
+                for pixel in image.rgba.as_chunks_mut::<4>().0 {
                     let alpha = (pixel[3] as u32 * a as u32 + 127) / 255;
-                    pixel.copy_from_slice(&[r, g, b, alpha as u8]);
+                    *pixel = [r, g, b, alpha as u8];
                 }
             }
             images[id as usize] = image;

@@ -134,7 +134,7 @@ pub fn dash(subs: &[Sub], dashes: &[f32], offset: f32, budget: &mut usize) -> Ve
 pub fn stroke(subs: &[Sub], style: &StrokeStyle, tolerance: f32, budget: &mut usize) -> Vec<Vec<P>> {
     let hw = style.width / 2.0;
     let mut out = Out { polys: Vec::new(), budget };
-    if !(hw > 0.0) || !hw.is_finite() {
+    if hw <= 0.0 || !hw.is_finite() {
         return out.polys;
     }
     // The pattern is valid if no value is negative and the sum is more than zero. An odd list counts two times.

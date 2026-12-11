@@ -291,7 +291,7 @@ pub fn ellipse(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<Seg> {
 /// The path of the points of a `polyline` or a `polygon`. An odd number at the end is dropped.
 pub fn polyline(points: &[f32], close: bool) -> Vec<Seg> {
     let mut out = Vec::new();
-    for (i, p) in points.chunks_exact(2).enumerate() {
+    for (i, p) in points.as_chunks::<2>().0.iter().enumerate() {
         out.push(if i == 0 { Seg::Move(p[0], p[1]) } else { Seg::Line(p[0], p[1]) });
     }
     if close && !out.is_empty() {

@@ -18,7 +18,7 @@ pub struct PaintInput<'a> {
     pub image_size: &'a dyn Fn(super::ImageId) -> Option<(u32, u32)>,
     /// The drawing of an SVG document for a box of this width and height in CSS pixels: the image and its size
     /// in pixels. The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
-    pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> Option<Option<(super::ImageId, u32, u32)>>,
+    pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> crate::svg::inline::Drawing,
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
