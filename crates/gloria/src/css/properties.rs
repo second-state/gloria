@@ -243,6 +243,10 @@ properties! {
     BackgroundOrigin, "background-origin", background_origin, false, Syn::Layers(LayerSyn::Box);
     BackgroundClip, "background-clip", background_clip, false, Syn::Layers(LayerSyn::Box);
     BackgroundAttachment, "background-attachment", background_attachment, false, Syn::Layers(LayerSyn::Attachment);
+    MaskImage, "mask-image", mask_image, false, Syn::Layers(LayerSyn::Image);
+    MaskPosition, "mask-position", mask_position, false, Syn::Layers(LayerSyn::Position);
+    MaskSize, "mask-size", mask_size, false, Syn::Layers(LayerSyn::Size);
+    MaskRepeat, "mask-repeat", mask_repeat, false, Syn::Layers(LayerSyn::Repeat);
     TextDecorationLine, "text-decoration-line", text_decoration_line, false, Syn::DecorLine;
     TextDecorationColor, "text-decoration-color", text_decoration_color, false, Syn::Color;
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
@@ -448,6 +452,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundAttachment,
             ]
         }
+        "mask" => vec![P::MaskImage, P::MaskPosition, P::MaskSize, P::MaskRepeat],
         "font" => vec![
             P::FontStyle,
             P::FontWeight,
@@ -1960,6 +1965,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "background" => parse_background(input, out),
+        "mask" => parse_mask(input, out),
         "font" => {
             let (mut style, mut weight) = (None, None);
             for _ in 0..4 {
@@ -2267,6 +2273,63 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         }
     }
     out.push((P::BackgroundColor, color.unwrap_or(Sv::Color(CssColor::Rgba(crate::geom::Color::TRANSPARENT)))));
+    for ((prop, _, _), list) in layer_props.iter().zip(lists) {
+        out.push((*prop, Sv::List(list)));
+    }
+    Ok(())
+}
+
+/// Parses the `mask` shorthand: one or more layers. The engine keeps the image, the position, the size, and the
+/// repeat mode of a layer. It reads the boxes, the composite operator, and the mode, and it does not keep them.
+fn parse_mask(input: &mut Parser, out: &mut Out) -> PR<()> {
+    let layer_props = [
+        (P::MaskImage, LayerSyn::Image, Sv::Image(BgImage::None)),
+        (P::MaskPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+        (P::MaskSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
+        (P::MaskRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
+    ];
+    const POSITION: usize = 1;
+    const SIZE: usize = 2;
+    let mut lists: Vec<Vec<Sv>> = vec![Vec::new(); layer_props.len()];
+    loop {
+        let mut values: Vec<Option<Sv>> = vec![None; layer_props.len()];
+        let mut any = false;
+        'layer: loop {
+            for (k, (_, syn, _)) in layer_props.iter().enumerate() {
+                if k == SIZE || values[k].is_some() {
+                    continue;
+                }
+                if let Ok(v) = input.try_parse(|i| parse_layer(*syn, i)) {
+                    values[k] = Some(v);
+                    if k == POSITION && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                        values[SIZE] = Some(parse_layer(LayerSyn::Size, input)?);
+                    }
+                    any = true;
+                    continue 'layer;
+                }
+            }
+            let other = |s: &str| {
+                matches!(
+                    s,
+                    "border-box" | "padding-box" | "content-box" | "fill-box" | "stroke-box" | "view-box" | "no-clip" | "add" | "subtract" | "intersect" | "exclude" | "alpha" | "luminance" | "match-source"
+                )
+            };
+            if ident_in(input, other).is_ok() {
+                any = true;
+                continue;
+            }
+            break;
+        }
+        if !any {
+            return Err(());
+        }
+        for (k, v) in values.into_iter().enumerate() {
+            lists[k].push(v.unwrap_or_else(|| layer_props[k].2.clone()));
+        }
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
     for ((prop, _, _), list) in layer_props.iter().zip(lists) {
         out.push((*prop, Sv::List(list)));
     }

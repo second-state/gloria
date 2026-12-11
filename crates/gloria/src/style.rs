@@ -950,6 +950,11 @@ pub struct ComputedStyle {
     pub background_origin: Layers<BgBox>,
     pub background_clip: Layers<BgBox>,
     pub background_attachment: Layers<BgAttachment>,
+    /// The mask layers. The paint uses only the first layer (`paint/build.rs`, `mask_background`).
+    pub mask_image: Layers<BgImage>,
+    pub mask_position: Layers<[LP; 2]>,
+    pub mask_size: Layers<BgSize>,
+    pub mask_repeat: Layers<BgRepeat>,
     pub text_decoration_line: DecorLines,
     pub text_decoration_color: CssColor,
     pub vertical_align: VerticalAlign,
@@ -1134,6 +1139,10 @@ impl ComputedStyle {
             background_origin: Layers::one(BgBox::PaddingBox),
             background_clip: Layers::one(BgBox::BorderBox),
             background_attachment: Layers::one(BgAttachment::Scroll),
+            mask_image: Layers::one(BgImage::None),
+            mask_position: Layers::one([LP::ZERO; 2]),
+            mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
+            mask_repeat: Layers::one(BgRepeat::REPEAT),
             text_decoration_line: DecorLines(0),
             text_decoration_color: CssColor::Current,
             vertical_align: VerticalAlign::Baseline,
@@ -1302,7 +1311,7 @@ impl ComputedStyle {
             border_top_color border_right_color border_bottom_color border_left_color
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
             background_color background_image background_position background_size background_repeat background_origin
-            background_clip background_attachment
+            background_clip background_attachment mask_image mask_position mask_size mask_repeat
             text_decoration_line text_decoration_color decor_lines decor_color
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
             transform transform_origin translate rotate scale object_position image_rendering
@@ -1327,6 +1336,12 @@ impl ComputedStyle {
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
         for image in self.background_image.0.iter().chain([&self.list_style_image]) {
             if let BgImage::Url(u) = image {
+                f(u);
+            }
+        }
+        // A mask that names an element of the document is not an image.
+        if let BgImage::Url(u) = &self.mask_image.0[0] {
+            if !u.starts_with('#') {
                 f(u);
             }
         }

@@ -57,6 +57,8 @@ struct Builder<'a> {
     items: Vec<DisplayItem>,
     /// The state of a hit test. With it, the builder makes no items: it finds the last box that it paints at one point.
     hit: Option<HitState>,
+    /// The color of the mask that `image_item` makes from an SVG file, while a `mask-image` paints.
+    mask: Option<[u8; 4]>,
 }
 
 /// The state of a hit test. The builder walks the fragments in paint order, so the last fragment that
@@ -88,7 +90,7 @@ impl HitState {
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> Vec<&'f Fragment> {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None };
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state) };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
     if let Some(target) = b.hit.and_then(|h| h.found) {
@@ -158,7 +160,7 @@ pub fn invert(m: [f32; 6]) -> Option<[f32; 6]> {
 
 /// Builds the display list of a page. `root` is the fragment of the viewport.
 pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
-    let mut b = Builder { input, items: Vec::new(), hit: None };
+    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None };
     b.context(root, Point::default(), true);
     DisplayList { items: b.items, background: canvas_color(root, input.dom) }
 }
@@ -960,7 +962,13 @@ impl<'a> Builder<'a> {
         if self.hit.is_some() {
             return;
         }
-        match (self.input.svg)(crate::svg::inline::Source::File(id), rect.width, rect.height) {
+        let drawing = match self.mask {
+            Some(color) => crate::svg::inline::Source::Mask(id, color),
+            None => crate::svg::inline::Source::File(id),
+        };
+        match (self.input.svg)(drawing, rect.width, rect.height) {
+            // A mask from an image that is not an SVG file is not implemented: it shows nothing.
+            None if self.mask.is_some() => {}
             None => self.items.push(DisplayItem::Image { rect, image: id, source, radii, sampling }),
             Some(Some((image, w, h))) => {
                 let source = Rect::new(0.0, 0.0, w as f32, h as f32);
@@ -1014,6 +1022,25 @@ impl<'a> Builder<'a> {
         let layers = style.background_image.0.len();
         // The color is below the images. It has the clip of the last layer.
         let color = style.background_color.resolve(style.color);
+        // `mask-image` with an image: the engine implements one case, a box with only a background color.
+        // The mask image shows in that color. In each other case the background does not show. To show the full
+        // box is worse: an icon would be a square of one color.
+        // A gradient as a mask, and a mask that names an element of the document, have no effect.
+        if let BgImage::Url(url) = &style.mask_image.0[0] {
+            if !url.starts_with('#') {
+                let plain = style.background_image.0.iter().all(|i| matches!(i, BgImage::None));
+                match (self.input.background)(url) {
+                    Some(info) if plain && !color.is_transparent() && info.width > 0 && info.height > 0 && !rect.is_empty() => {
+                        self.mask = Some([color.r, color.g, color.b, color.a]);
+                        let layer = Layer { size: *style.mask_size.get(0), repeat: *style.mask_repeat.get(0), position: *style.mask_position.get(0) };
+                        self.background_layer(Tile::Image(info), style, layer, rect, rect, radii);
+                        self.mask = None;
+                    }
+                    _ => {}
+                }
+                return;
+            }
+        }
         let (clip, clip_radii) = box_of(*style.background_clip.get(layers - 1));
         if !color.is_transparent() && !clip.is_empty() {
             self.items.push(DisplayItem::Rect { rect: clip, color, radii: clip_radii });
@@ -1046,19 +1073,20 @@ impl<'a> Builder<'a> {
                 }
             };
             if !area.is_empty() && !clip.is_empty() {
-                self.background_layer(source, style, i, area, clip, clip_radii);
+                let layer = Layer { size: *style.background_size.get(i), repeat: *style.background_repeat.get(i), position: *style.background_position.get(i) };
+                self.background_layer(source, style, layer, area, clip, clip_radii);
             }
         }
     }
 
     /// Paints the tiles of one background layer. `area` is the positioning area. The tiles show only in `clip`.
-    fn background_layer(&mut self, source: Tile, style: &ComputedStyle, i: usize, area: Rect, clip: Rect, clip_radii: Radii) {
+    fn background_layer(&mut self, source: Tile, style: &ComputedStyle, layer: Layer, area: Rect, clip: Rect, clip_radii: Radii) {
         // The natural size of an image. A gradient has no natural size and no ratio.
         let natural = match source {
             Tile::Image(info) => Some((info.width as f32, info.height as f32)),
             Tile::Gradient(_) => None,
         };
-        let size = *style.background_size.get(i);
+        let size = layer.size;
         // An SVG image with a ratio and without a size is as large as the area lets it be.
         let size = match (size, source) {
             (BgSize::Explicit(sw, sh), Tile::Image(info)) if info.ratio_only && sw.is_auto() && sh.is_auto() => BgSize::Contain,
@@ -1087,7 +1115,7 @@ impl<'a> Builder<'a> {
         if w < 0.5 || h < 0.5 {
             return;
         }
-        let repeat = *style.background_repeat.get(i);
+        let repeat = layer.repeat;
         // `round` changes the size so that a whole number of tiles fills the area. An `auto` size on the other
         // axis keeps the ratio of the image.
         let (auto_w, auto_h) = match size {
@@ -1108,7 +1136,7 @@ impl<'a> Builder<'a> {
             }
             h = fitted;
         }
-        let position = style.background_position.get(i);
+        let position = &layer.position;
         let (x0, step_x, mut columns) = tile_axis(repeat.x, area.x, area.width, w, &position[0], clip.x, clip.right());
         let (y0, step_y, mut rows) = tile_axis(repeat.y, area.y, area.height, h, &position[1], clip.y, clip.bottom());
         // A page cannot make a list without a limit with a very small tile.
@@ -1186,6 +1214,14 @@ fn polygon_contains(points: &[Point], even_odd: bool, p: Point) -> bool {
         }
     }
     if even_odd { crossings % 2 == 1 } else { winding != 0 }
+}
+
+/// The size, the repeat mode, and the position of one layer of a background or of a mask.
+#[derive(Clone, Copy)]
+struct Layer {
+    size: BgSize,
+    repeat: BgRepeat,
+    position: [LP; 2],
 }
 
 /// The image of one background layer.

@@ -203,6 +203,9 @@ pub fn document(dom: &Dom, root: NodeId, ids: &mut Ids) -> Option<Document> {
 pub enum Source {
     File(ImageId),
     Element(NodeId),
+    /// An SVG file as a mask of one color (`mask-image`): each pixel has the color (red, green, blue, alpha) times
+    /// the alpha of the file.
+    Mask(ImageId, [u8; 4]),
 }
 
 /// The SVG documents of a page and their drawings.
@@ -221,7 +224,7 @@ pub struct Store {
     /// The sum of `pixels`.
     held: usize,
     /// The drawings that `request` gave an id and that have no pixels yet: the id, the document, and the sizes.
-    waiting: Vec<(u32, Rc<Document>, f32, f32, u32, u32)>,
+    waiting: Vec<(u32, Rc<Document>, f32, f32, u32, u32, Option<[u8; 4]>)>,
     /// The `svg` elements whose documents this paint made.
     current: HashSet<NodeId>,
     ids: Ids,
@@ -261,7 +264,7 @@ impl Store {
     /// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
     pub fn request(&mut self, dom: &Dom, source: Source, width: f32, height: f32, device_pixel_ratio: f32) -> Option<Option<(ImageId, u32, u32)>> {
         let document = match source {
-            Source::File(id) => self.files.get(&id.0)?.clone(),
+            Source::File(id) | Source::Mask(id, _) => self.files.get(&id.0)?.clone(),
             Source::Element(node) => {
                 if !self.current.contains(&node) {
                     // The first request of this paint: read the element again, and compare with the last paint.
@@ -290,7 +293,8 @@ impl Store {
         self.drawings.insert((source, w, h), id);
         self.pixels.insert(id, count);
         self.held += count;
-        self.waiting.push((id, document, width, height, w, h));
+        let color = if let Source::Mask(_, color) = source { Some(color) } else { None };
+        self.waiting.push((id, document, width, height, w, h, color));
         Some(Some((ImageId(id), w, h)))
     }
 
@@ -299,8 +303,15 @@ impl Store {
         if images.len() < self.next as usize {
             images.resize(self.next as usize, Image { width: 0, height: 0, rgba: Vec::new() });
         }
-        for (id, document, width, height, w, h) in self.waiting.drain(..) {
-            images[id as usize] = document.render(width, height, w, h);
+        for (id, document, width, height, w, h, color) in self.waiting.drain(..) {
+            let mut image = document.render(width, height, w, h);
+            if let Some([r, g, b, a]) = color {
+                for pixel in image.rgba.chunks_exact_mut(4) {
+                    let alpha = (pixel[3] as u32 * a as u32 + 127) / 255;
+                    pixel.copy_from_slice(&[r, g, b, alpha as u8]);
+                }
+            }
+            images[id as usize] = image;
         }
         std::mem::take(&mut self.free)
     }
