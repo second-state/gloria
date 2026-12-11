@@ -268,16 +268,20 @@ impl<'a> LayoutCx<'a> {
     pub fn clamp_width(&mut self, b: &'a LayoutBox, w: f32, cb_width: f32, dims: &Dims) -> f32 {
         let style = &b.style;
         let mut w = w;
+        // `fit-content` is the max-content width, but not more than the width that is available in the
+        // containing block, and not less than the min-content width (CSS Sizing 3, section 2.1).
         match style.max_width {
             Size::Lp(lp) => w = w.min(Self::content_size(style, lp.resolve(cb_width), dims.bp_h())),
             Size::MinContent => w = w.min(self.intrinsic(b).0),
-            Size::MaxContent | Size::FitContent => w = w.min(self.intrinsic(b).1),
+            Size::MaxContent => w = w.min(self.intrinsic(b).1),
+            Size::FitContent => w = w.min(self.shrink_to_fit(b, cb_width, dims)),
             Size::Auto => {}
         }
         match style.min_width {
             Size::Lp(lp) => w = w.max(Self::content_size(style, lp.resolve(cb_width), dims.bp_h())),
             Size::MinContent => w = w.max(self.intrinsic(b).0),
-            Size::MaxContent | Size::FitContent => w = w.max(self.intrinsic(b).1),
+            Size::MaxContent => w = w.max(self.intrinsic(b).1),
+            Size::FitContent => w = w.max(self.shrink_to_fit(b, cb_width, dims)),
             Size::Auto => {}
         }
         w.max(0.0)
