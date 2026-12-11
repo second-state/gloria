@@ -805,6 +805,43 @@ document with all its objects, timers, and listeners. The engine collects garbag
 `Page::gc()` collects now and returns the number of items that it freed; a host does not need it. There is no limit
 for the size of the heap, of a response, or of a decoded image.
 
+**The stack.** Input that nests deep does not overflow the stack of the thread. Each recursive function of the
+engine and of the page compares the address of the stack with a limit (`gloria::guard`, which is
+`gloria_js::guard`), and it stops before the end of the stack. The guard must know how much stack the thread has:
+
+- `Page::set_stack_budget(bytes)` states that `bytes` of stack are free below the caller. Call it on the thread
+  of the page, from a function near the start of the thread, before the first document. `Engine::set_stack_budget`
+  and `gloria::guard::set_stack_budget` are the same statement: it belongs to the thread, not to one page.
+- Without the call, the budget is `guard::DEFAULT_STACK_BUDGET` (512 KB) below the first check. That is correct
+  only for a thread with a stack of 1 MB or more. **A host with a smaller stack must make the call.**
+- The guard keeps `guard::STACK_RESERVE` (48 KB) of the budget free for the code between two checks.
+- A function of the host that the page calls (text, network, clock) runs inside the reserve when a script is at
+  the limit. Keep the stack of these functions below 16 KB, or state a budget that is smaller than the stack.
+
+What the page does at the limit:
+
+| Input | Result |
+|---|---|
+| Script source that nests too deep | `SyntaxError: nesting too deep` or `expression too long` |
+| A script that calls too deep (also through getters, callbacks, `eval`, bound functions, proxies) | `RangeError: Maximum call stack size exceeded` |
+| `JSON`, `structuredClone`, `flat`, `join` on a value that nests too deep | `RangeError` |
+| HTML with more than 512 open elements | The parser makes a deeper element a child of the element at the limit |
+| A tree that a script builds deeper than the stack permits | The DOM operations work; the subtree below the limit has no style and no box |
+| A CSS value or a selector with more than 32 levels of brackets | The declaration or the rule is not valid |
+
+The depth that the stack permits grows with the stack. Measured in a release build for AArch64:
+
+| Stack of the thread | 128 KB | 256 KB | 1 MB | 8 MB |
+|---|---|---|---|---|
+| Nested parentheses in a script | 18 | 57 | 289 | 1994 |
+| Nested function expressions in a script | 5 | 16 | 85 | 498 |
+| Nested calls through a native function (`[1].map(f)`) | 59 | 91 | 91 | 91 |
+| Nested elements that get a box | 14 | 43 | 217 | 1844 |
+
+A page of the web has 30 or more nested elements, and its scripts nest functions. Give the thread of the page a
+stack of 1 MB or more. A debug build needs approximately eight times as much stack for the same depth; its
+default budget is 1.5 MB (for a thread of 2 MB), and its reserve is 192 KB.
+
 **Threads.** `Page` is not `Send` and not `Sync`: it holds `Rc` values and the boxes of the host interfaces.
 Make the page on the thread that uses it, and call all its functions from that thread. A host with a network
 thread or a render thread sends data over channels: `Network::poll` reads a channel with `try_recv`, and the
@@ -821,6 +858,7 @@ of the network. A problem arrives as data:
 | A sub-resource fails | A `script` element gets an `error` event; an image shows its `alt` text; a style sheet is not applied |
 | A script throws | `LogEntry` with `LogLevel::Error`, and the `error` event of the window |
 | A script uses too many steps | `LogEntry` with `LogLevel::Error` |
+| Input that nests deeper than the stack permits | A JavaScript error, or a part of the page that is not rendered ("The stack", above) |
 | A feature that is not implemented | The script gets a JavaScript error, or the declaration of CSS is ignored (browser-design.md, section 12) |
 
 `Page::eval(source) -> Result<String, String>` runs a script of the host in the document, for tests and tools.

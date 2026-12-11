@@ -58,6 +58,41 @@ The next `pump` runs only the steps that the changes need (section 5, "The incre
 
 All layout numbers are `f32` CSS pixels. The device pixel ratio is applied only by the host when it draws.
 
+### Input that nests deep
+
+No document makes the page overflow the stack of the thread. The stack guard of the engine
+(`gloria::guard`; js-engine-design.md, section 5a) is the limit, and the host states the stack with
+`Page::set_stack_budget`. Each step has a rule:
+
+- **Parse.** The tree sink limits the depth of the open elements to `html::MAX_DEPTH` (512). An element that
+  would be deeper becomes a child of the element at the limit, as in the usual browsers. The limit also
+  applies to `innerHTML`, `DOMParser`, and `document.write`. The content of nested `template` elements counts
+  from the outermost template. html5ever and the XML parser keep their own stacks.
+- **DOM operations.** Serialization (`innerHTML`, `outerHTML`, `XMLSerializer`), `cloneNode`, `importNode`,
+  `textContent`, `remove`, `normalize`, the selector queries, the ranges, and the GC trace are loops or walks
+  with a work list: they work at each depth. `innerText` needs the layout: it throws a `RangeError` at the limit.
+  `structuredClone` and `postMessage` throw a `RangeError` for a value that nests too deep.
+- **Style, box tree, layout, paint, hit test.** A script can build a tree of each depth. Each recursive function of
+  these steps checks the guard. At the limit, the subtree is not rendered: `style_element` gives the
+  descendants no style, `Builder::element` makes no box, `layout_box` makes an empty box, and the walks of
+  the fragment tree do not go deeper. A style or a layout that a script reads while its own recursion is at the
+  limit has the same cut, and it stays until the next change of the element.
+  `style_element` keeps its large values in a second function (`style_self`), so one level of the tree uses
+  approximately 0.2 KB there. One level of the box tree builder uses approximately 4.5 KB: it gives the
+  depth that a stack permits (embedding.md, section 9).
+- **Trees that stay.** `Fragment` and `LayoutBox` have a `Drop` with a work list: the page drops a deep tree
+  when the stack can be at its limit.
+- **CSS.** cssparser reads nested blocks without recursion, but the `selectors` crate parses and matches a
+  nested selector recursively, and Gloria cannot put the guard into that crate. Thus the limit is a count:
+  a declaration or a selector with more than `css::MAX_NESTING` (32) levels of brackets is not valid, and the
+  page drops it (`css::nests_too_deep`). The same function refuses a text with more than 4 levels if the free
+  stack is less than 4 KB for each level. The callbacks of the selector matcher (`El::parent_element` and the
+  sibling functions) return `None` at the limit, so a selector with a long chain of combinators does not match
+  there. A chain of `var()` that is too long for the stack is not valid at computed-value time. An `@import`
+  chain has a limit of 8.
+- `scripts/stack-probe.sh` runs each case of `crates/gloria/examples/stack_probe.rs` in its own process, on
+  threads with 128, 256, 1024, and 8192 KB. `tests/stack.rs` has cases on a thread with 256 KB.
+
 ## 3. The DOM tree API
 
 A node of the DOM tree is a host object in the heap of the engine (design.md, section 5: there is only one GC).
@@ -197,6 +232,7 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
 ## 4. HTML parsing
 
 - `html::parse_document(text, &mut Dom)` runs html5ever with a `TreeSink` that calls the DOM tree API.
+- The sink limits the depth of the open elements to 512 (`html::MAX_DEPTH`; section 2, "Input that nests deep").
 - html5ever decodes character references and reports the quirks mode. `Dom::quirks_mode()` returns it.
 - The content of a `<template>` is a separate `Fragment` node. Style and layout do not read it. Its owner is not the
   document of the element: each document has one more document that owns the content of its templates
