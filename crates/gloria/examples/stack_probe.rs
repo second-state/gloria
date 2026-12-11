@@ -2,8 +2,11 @@
 //! caller starts one process for each case: `cargo run --release -p gloria --example stack_probe -- CASE KILOBYTES`.
 //! `list` prints the names of the cases.
 
-use gloria::host::{FixedText, ManualClock, ScriptedNetwork, TestEntropy};
-use gloria::page::{Hosts, Page, Viewport};
+use gloria::host::{FixedText, ManualClock, ScriptedNetwork, ScriptedResponse, TestEntropy};
+use gloria::page::{Hosts, InputEvent, Page, PointerButton, Viewport};
+
+/// The stack that the start code of a thread uses before the closure runs. The number is an upper limit.
+const THREAD_START: usize = 4096;
 
 fn rep(s: &str, n: usize) -> String {
     s.repeat(n)
@@ -73,36 +76,316 @@ fn cases() -> Vec<(&'static str, String)> {
         ("css-deep-not", format!("html:<style>{}a{}{{color:red}}</style>x", rep(":not(", 5000), rep(")", 5000))),
         ("css-deep-calc", format!("html:<div style='width:{}1px{}'>x", rep("calc(", 5000), rep(")", 5000))),
         ("css-deep-blocks", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@media all{", 5000), rep("}", 5000))),
-        ("css-deep-var", format!("html:<style>:root{{--v0:1px;{}}}</style><div style='width:var(--v2999)'>x", (1..3000).map(|i| format!("--v{i}:var(--v{});", i - 1)).collect::<String>())),
+        // ---- More cases of the parser and the compiler ----
+        ("parse-unary", js(format!("{}1", rep("!", 1900)))),
+        ("parse-new", js(format!("try{{{}Object}}catch(e){{e.name}}", rep("new ", 1900)))),
+        ("parse-labels", js(format!("{};", rep("a:", 1900)))),
+        ("parse-pattern", js(format!("var {}a{}=[];1", rep("[", 1900), rep("]", 1900)))),
+        ("parse-object", js(format!("({}1{})", rep("{a:", 900), rep("}", 900)))),
+        ("parse-class", js(format!("{}{}", rep("class C{static{", 600), rep("}}", 600)))),
+        ("parse-calls", js(format!("var f=()=>f;f{}", rep("()", 20000)))),
+        ("parse-call-args", js(format!("var f=x=>x;{}1{}", rep("f(", 1900), rep(")", 1900)))),
+        ("parse-optional", js(format!("var a={{}};a.b=a;a{}", rep("?.b", 20000)))),
+        ("parse-exponent", js(format!("{}1", rep("1**", 1900)))),
+        ("parse-assign", js(format!("var a;{}1", rep("a=", 1900)))),
+        ("parse-comma-in-parens", js(format!("{}1{}", rep("(1,", 1900), rep(")", 1900)))),
+        ("parse-try-finally", js(format!("{}{}", rep("try{", 600), rep("}finally{}", 600)))),
+        ("parse-finally-chain", js(format!("L:{{{}break L;{}}}", rep("try{", 300), rep("}finally{1+1+1+1}", 300)))),
+        ("parse-switch", js(format!("{}{}", rep("switch(1){case 1:", 600), rep("}", 600)))),
+        ("parse-generators", js(format!("{}1{}", rep("(function*(){yield ", 600), rep("})", 600)))),
+        ("parse-async-arrows", js(format!("{}1", rep("async x=>", 1900)))),
+        ("parse-regexp-literal", js(format!("try{{/{}a{}/.test('a')}}catch(e){{e.name}}", rep("(", 240), rep(")", 240)))),
+        ("parse-function-ctor", js(format!("try{{new Function('{}1{}')}}catch(e){{e.name}}", rep("(", 50000), rep(")", 50000)))),
+        ("parse-over-limit-uncaught", js(format!("{}1{}", rep("(", 50000), rep(")", 50000)))),
+        ("parse-functions-over-limit", js(format!("{}1{}", rep("(function(){", 50000), rep("})", 50000)))),
+        ("parse-html-inline-script", format!("html:<script>{}1{}</script>x", rep("[", 50000), rep("]", 50000))),
+        ("parse-html-handler", format!("html:<body onload='{}1{}'>x", rep("(", 50000), rep(")", 50000))),
+        // ---- More cases of calls ----
+        // In the cases with the name `in-recursion`, a function calls itself through a native function until the
+        // stack has only its reserve. Then each level tries the work again, so the work runs at each small
+        // amount of free stack.
+        ("call-toprimitive-recursion", js("var o={[Symbol.toPrimitive](){return +this}}; try{+o}catch(e){e.name}".to_string())),
+        ("call-valueof-compare", js("var o={valueOf(){return o<1}}; try{o<1}catch(e){e.name}".to_string())),
+        ("call-setter-recursion", js("var o={set x(v){this.x=v}}; try{o.x=1}catch(e){e.name}".to_string())),
+        ("call-proxy-trap-recursion", js("var p=new Proxy({},{get(t,k,r){return r[k]}}); try{p.x}catch(e){e.name}".to_string())),
+        ("call-proxy-has-chain", js("var p={};for(var i=0;i<100000;i++)p=new Proxy(p,{}); try{'x' in p}catch(e){e.name}".to_string())),
+        ("call-proxy-proto-chain", js("var p={};for(var i=0;i<100000;i++)p=new Proxy(p,{}); try{Object.getPrototypeOf(p)===Object.prototype}catch(e){e.name}".to_string())),
+        ("call-proxy-keys-chain", js("var p={};for(var i=0;i<100000;i++)p=new Proxy(p,{}); try{Object.keys(p).length}catch(e){e.name}".to_string())),
+        ("call-proxy-function-chain", js("var p=function(){};for(var i=0;i<100000;i++)p=new Proxy(p,{}); try{p()}catch(e){e.name}".to_string())),
+        ("call-proxy-construct-chain", js("var p=function(){};for(var i=0;i<100000;i++)p=new Proxy(p,{}); try{typeof new p()}catch(e){e.name}".to_string())),
+        ("call-proxy-isarray-chain", js("var p=[];for(var i=0;i<100000;i++)p=new Proxy(p,{}); try{Array.isArray(p)}catch(e){e.name}".to_string())),
+        ("call-bound-construct-chain", js("var f=function(){};for(var i=0;i<100000;i++)f=f.bind(null); try{typeof new f()}catch(e){e.name}".to_string())),
+        ("call-bound-instanceof", js("var f=function(){};for(var i=0;i<100000;i++)f=f.bind(null); try{({}) instanceof f}catch(e){e.name}".to_string())),
+        ("call-call-chain", js("var f=function(){return 1};for(var i=0;i<100000;i++)f=Function.prototype.call.bind(f); try{f()}catch(e){e.name}".to_string())),
+        ("call-iterator-helper-chain", js("var it=[1,2].values();for(var i=0;i<100000;i++)it=it.map(x=>x); try{[...it].length}catch(e){e.name}".to_string())),
+        ("call-iterator-recursion", js("var o={[Symbol.iterator](){return [...o]}}; try{[...o]}catch(e){e.name}".to_string())),
+        ("call-foreach-recursion", js("function f(){[1].forEach(f)} try{f()}catch(e){e.name}".to_string())),
+        ("call-reduce-recursion", js("function f(){return [1,2].reduce(f)} try{f()}catch(e){e.name}".to_string())),
+        ("call-from-recursion", js("function f(){return Array.from([1],f)} try{f()}catch(e){e.name}".to_string())),
+        ("call-tojson-recursion", js("var o={toJSON(){return JSON.stringify(o)}}; try{JSON.stringify(o)}catch(e){e.name}".to_string())),
+        ("call-replacer-recursion", js("function f(k,v){return JSON.stringify([1],f)} try{f()}catch(e){e.name}".to_string())),
+        ("call-regexp-exec-recursion", js("var r=/a/;r.exec=function(){return r.test('a')}; try{r.test('a')}catch(e){e.name}".to_string())),
+        ("call-species-recursion", js("class A extends Array{static get [Symbol.species](){return function(){return new A(1).map(x=>x)}}} try{new A(1).map(x=>x).length}catch(e){e.name}".to_string())),
+        ("call-then-recursion", js("var o={then(r){return Promise.resolve(o)}}; try{Promise.resolve(o);1}catch(e){e.name}".to_string())),
+        ("call-new-function-recursion", js("function f(){return new Function('return f()')()} try{f()}catch(e){e.name}".to_string())),
+        ("call-indirect-eval-recursion", js("function f(){return (0,eval)('f()')} try{f()}catch(e){e.name}".to_string())),
+        ("call-shadowrealm-recursion", js("function f(){return new ShadowRealm().evaluate('('+f+')()')} try{typeof ShadowRealm=='function'?f():0}catch(e){e.name}".to_string())),
+        ("call-class-field-recursion", js("class A{x=new A()} try{new A()}catch(e){e.name}".to_string())),
+        ("call-super-chain", js("var C=class{};for(var i=0;i<5000;i++)C=class extends C{}; try{typeof new C()}catch(e){e.name}".to_string())),
+        ("call-async-generator-recursion", js("async function* g(){yield* g()} try{g().next();1}catch(e){e.name}".to_string())),
+        ("call-dynamic-import-recursion", js("var n=0;function f(){n++;return n<3000?import('data:text/javascript,1').then(f,f):0} try{f();1}catch(e){e.name}".to_string())),
+        ("call-click-recursion", js("var b=document.body;b.onclick=function(){b.click()}; try{b.click();1}catch(e){e.name}".to_string())),
+        ("call-dispatch-recursion", js("var b=document.body;b.addEventListener('x',function(){b.dispatchEvent(new Event('x'))}); try{b.dispatchEvent(new Event('x'))}catch(e){e.name}".to_string())),
+        ("call-focus-recursion", js("var a=document.createElement('input'),b=document.createElement('input');document.body.append(a,b);a.onfocus=function(){b.focus()};b.onfocus=function(){a.focus()}; try{a.focus();1}catch(e){e.name}".to_string())),
+        ("call-write-recursion", js("function f(){document.write('<script>f()<\\/script>')} try{f();1}catch(e){e.name}".to_string())),
+        ("call-innerhtml-custom-recursion", js("class E extends HTMLElement{connectedCallback(){this.innerHTML='<x-e></x-e>'}} try{customElements.define('x-e',E);document.body.innerHTML='<x-e></x-e>';1}catch(e){e.name}".to_string())),
+        ("call-custom-ctor-recursion", js("class E extends HTMLElement{constructor(){super();document.createElement('x-f')}} try{customElements.define('x-f',E);document.createElement('x-f');1}catch(e){e.name}".to_string())),
+        ("call-layout-in-recursion", js("var d=document.body;for(var i=0;i<300;i++){var c=document.createElement('div');d.appendChild(c);d=c} d.textContent='x'; function f(){try{return [0].map(f)[0]}catch(e){return d.getBoundingClientRect().width+document.body.innerText.length+document.elementFromPoint(1,1).nodeName.length}} try{f()}catch(e){e.name}".to_string())),
+        ("call-getter-layout", js("var n=0;var o={get x(){try{return this.x}catch(e){n++;document.body.innerHTML='<p style=\"width:calc(1px + 2px)\">a<b>b</b></p>';return document.body.firstChild.offsetWidth}}}; try{o.x+n}catch(e){e.name}".to_string())),
+        ("call-natives-in-recursion", js("function f(){try{return [0].map(f)[0]}catch(e){return /(a|b)*c/.test('ababababc')+JSON.stringify({a:[1,{b:2}]})+new Intl.NumberFormat('en').format(1234.5)+new Date(0).toISOString()+'x'.normalize('NFD')+encodeURIComponent('é')+[3,1,2].sort()+(10n**40n)+parseFloat('1e21')+(0.1).toFixed(20)+new Intl.DateTimeFormat('en',{dateStyle:'full'}).format(0)}} try{f()}catch(e){e.name}".to_string())),
+        ("call-css-limit-in-recursion", js(format!("function f(){{try{{return [0].map(f)[0]}}catch(e){{try{{var d=document.body;d.innerHTML='<p><a>x</a></p>';d.style.setProperty('width','{c}1px{e}');var st=document.createElement('style');st.textContent='{n}a{e}{{color:red}}';document.head.appendChild(st);return [document.querySelectorAll('{n}b{e}').length,d.firstChild.matches('{n}a{e}'),CSS.supports('width','{c}1px{e}'),getComputedStyle(d).width,d.offsetWidth]}}catch(e2){{throw e2}}}}}} try{{String(f())}}catch(e){{e.name}}", n = rep(":not(", 32), c = rep("calc(", 32), e = rep(")", 32)))),
+        (
+            "call-restyle-in-recursion",
+            format!(
+                "html:<style>:root{{--v0:1px;{vars}}} p{n}p{e}{{margin-left:{c}1px{e};width:var(--v30)}} {n}p{e} i{{color:red}} .x p{{padding:{c}2px{e}}}</style><p id=p><i>x</i></p><script>var p=document.getElementById('p'),k=0;function f(){{try{{return [0].map(f)[0]}}catch(e){{document.body.className=(k++%2)?'x':'';var s=getComputedStyle(p);return [s.marginLeft,s.paddingLeft,s.width,p.offsetWidth,p.matches('p i, p'),getComputedStyle(p.firstChild).color].join()}}}} try{{document.title=f()}}catch(e){{document.title=e.name}}</script>",
+                vars = (1..31).map(|i| format!("--v{i}:calc(1px + var(--v{}));", i - 1)).collect::<String>(),
+                n = rep(":not(", 32),
+                c = rep("calc(", 32),
+                e = rep(")", 32)
+            ),
+        ),
+        ("call-parse-in-recursion", js("function f(){try{return [0].map(f)[0]}catch(e){try{return eval('(function(){return [1,2,{a:`${1+2}`}]})()').length}catch(e2){throw e2}}} try{String(f())}catch(e){e.name}".to_string())),
+        ("call-realm-in-recursion", js("function f(){try{return [0].map(f)[0]}catch(e){try{return typeof ShadowRealm=='function'?new ShadowRealm().evaluate('1+1'):0}catch(e2){throw e2}}} try{String(f())}catch(e){e.name}".to_string())),
+        ("call-dom-in-recursion", js("function f(){try{return [0].map(f)[0]}catch(e){try{document.body.innerHTML='<table><tr><td>a<style>td{color:red}</style><input value=1><select><option>o</select>';var x=new XMLHttpRequest();x.open('GET','http://probe.test/none');x.send();fetch('http://probe.test/none').catch(()=>0);return getComputedStyle(document.querySelector('td')).color+new DOMParser().parseFromString('<a><b/></a>','application/xml').documentElement.nodeName+new URL('http://a/b?c#d').search+structuredClone({a:[1]}).a.length+crypto.randomUUID().length+btoa('a')+new TextEncoder().encode('é').length}catch(e2){throw e2}}} try{String(f())}catch(e){e.name}".to_string())),
+        // ---- More cases of data ----
+        ("data-nested-array-flatmap", js("var a=[];for(var i=0;i<100000;i++)a=[a]; try{a.flatMap(x=>x).length}catch(e){e.name}".to_string())),
+        ("data-nested-array-tolocale", js("var a=[1];for(var i=0;i<100000;i++)a=[a]; try{a.toLocaleString().length}catch(e){e.name}".to_string())),
+        ("data-nested-array-concat", js("var a=[1];for(var i=0;i<100000;i++)a=[a]; try{[].concat(a).length}catch(e){e.name}".to_string())),
+        ("data-nested-object-json", js("var a={};for(var i=0;i<100000;i++)a={a:a}; try{JSON.stringify(a).length}catch(e){e.name}".to_string())),
+        ("data-json-parse-objects", js(format!("try{{typeof JSON.parse('{}1{}')}}catch(e){{e.name}}", rep("{\"a\":", 100000), rep("}", 100000)))),
+        ("data-json-reviver-deep", js(format!("try{{typeof JSON.parse('{}1{}',(k,v)=>v)}}catch(e){{e.name}}", rep("[", 400), rep("]", 400)))),
+        ("data-json-indent", js("var a=[];for(var i=0;i<400;i++)a=[a]; try{JSON.stringify(a,null,10).length>0}catch(e){e.name}".to_string())),
+        ("data-post-message", js("var a=[];for(var i=0;i<100000;i++)a=[a]; try{var c=new MessageChannel();c.port1.postMessage(a);1}catch(e){e.name}".to_string())),
+        ("data-history-state", js("var a={};for(var i=0;i<100000;i++)a={a:a}; try{history.pushState(a,'');1}catch(e){e.name}".to_string())),
+        ("data-map-chain-gc", js("var m=new Map();for(var i=0;i<300000;i++){var n=new Map();n.set(1,m);m=n} 1".to_string())),
+        ("data-weakmap-chain-gc", js("var w=new WeakMap();var k={};var k0=k;for(var i=0;i<20000;i++){var n={};w.set(k,n);k=n} 1".to_string())),
+        ("data-promise-chain-gc", js("var p=new Promise(()=>{});for(var i=0;i<300000;i++)p=p.then(x=>x); 1".to_string())),
+        ("data-generator-chain-gc", js("function* g(x){yield x} var it=g(null);for(var i=0;i<300000;i++)it=g(it); 1".to_string())),
+        ("data-bound-chain-gc", js("var f=function(){};for(var i=0;i<5000;i++)f=f.bind(f); 1".to_string())),
+        ("data-proxy-chain-gc", js("var p={};for(var i=0;i<300000;i++)p=new Proxy(p,{}); 1".to_string())),
+        ("data-nested-functions-drop", js(format!("var f={}1{};f=null;1", rep("(function(){return ", 300), rep("})", 300)))),
+        ("data-error-stack-deep", js("function f(n){return n?f(n-1):new Error('x').stack.length} try{f(5000)>0}catch(e){e.name}".to_string())),
+        ("data-inspect-object", js("var a={};for(var i=0;i<100000;i++)a={a:a}; try{console.log(a);console.dir(a);String(a)}catch(e){e.name}".to_string())),
+        ("data-aggregate-error", js("var e=new Error('x');for(var i=0;i<100000;i++)e=new AggregateError([e],'x'); try{String(e).length>0}catch(x){x.name}".to_string())),
+        ("data-rope-compare", js("var s='';for(var i=0;i<300000;i++)s+='ab'; var t=s+'c'; [s<t, s.indexOf('c'), t.at(-1), s.localeCompare(t), JSON.stringify(t).length, new RegExp(t.slice(0,10)).test(t)].join()".to_string())),
+        // ---- More cases of regular expressions ----
+        ("regexp-nested-lookahead", js(format!("try{{new RegExp('{}a{}').test('a')}}catch(e){{e.name}}", rep("(?=", 240), rep(")", 240)))),
+        ("regexp-nested-noncapture-star", js(format!("try{{new RegExp('{}a{}').test('a')}}catch(e){{e.name}}", rep("(?:", 240), rep(")*", 240)))),
+        ("regexp-nested-class-v", js(format!("try{{new RegExp('{}a{}','v').test('a')}}catch(e){{e.name}}", rep("[", 240), rep("]", 240)))),
+        ("regexp-class-v-over-limit", js(format!("try{{new RegExp('{}a{}','v').test('a')}}catch(e){{e.name}}", rep("[", 50000), rep("]", 50000)))),
+        ("regexp-long-alternation", js(format!("try{{new RegExp('{}a').test('a')}}catch(e){{e.name}}", rep("a|", 100000)))),
+        ("regexp-long-sequence", js(format!("try{{new RegExp('{}').test('a')}}catch(e){{e.name}}", rep("a?", 20000)))),
+        ("regexp-backref-deep", js("try{/(?:(a)|b)*\\1+$/.test('ab'.repeat(100000))}catch(e){e.name}".to_string())),
+        // ---- DOM operations on a deep tree that a script builds ----
+        ("dom-deep-serialize", js(deep("div", "", "[document.body.outerHTML.length, new XMLSerializer().serializeToString(document.body).length]"))),
+        ("dom-deep-innertext", js(deep("div", "", "try{document.body.innerText.length}catch(e){e.name}"))),
+        ("dom-deep-clone", js(deep("div", "", "var c=document.body.cloneNode(true);var n=0;while(c.firstChild){c=c.firstChild;n++} var i=document.importNode(document.body,true); var f=document.createDocumentFragment();f.append(document.body.firstChild.cloneNode(true)); n+f.cloneNode(true).childNodes.length+i.childNodes.length"))),
+        ("dom-deep-adopt", js(deep("div", "", "var o=document.implementation.createHTMLDocument('');o.body.appendChild(document.body.firstChild);[d.ownerDocument===o, o.body.contains(d), document.body.contains(d)]"))),
+        ("dom-deep-compare", js(deep("div", "", "[d.compareDocumentPosition(document.body), document.body.contains(d), d.closest('body')===document.body, d.isConnected, d.getRootNode()===document, document.body.isEqualNode(document.body.cloneNode(true)), d.matches('body div div'), d.parentNode.parentNode!==null]"))),
+        ("dom-deep-normalize", js(deep("div", "", "d.append('a','b');document.body.normalize();d.childNodes.length"))),
+        ("dom-deep-query", js(deep("div", "", "[document.querySelectorAll('div div div').length, document.querySelectorAll('body > div > div div:last-child').length, document.querySelector('div:not(:has(div))')===d, document.getElementsByTagName('div').length, d.matches(':is(div div) :where(div) > div')]"))),
+        ("dom-deep-events", js(deep("div", "", "var n=0;document.body.addEventListener('x',()=>n++,true);document.addEventListener('x',()=>n++);d.dispatchEvent(new Event('x',{bubbles:true,composed:true}));var e=new Event('y',{bubbles:true});d.addEventListener('y',ev=>n+=ev.composedPath().length);d.dispatchEvent(e);n"))),
+        ("dom-deep-observer", js(deep("div", "", "var n=0;new MutationObserver(r=>n+=r.length).observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});d.setAttribute('a','b');d.textContent='y';d.remove();n"))),
+        ("dom-deep-range", js(deep("div", "", "var r=document.createRange();r.setStart(document.body,0);r.setEnd(d,0);var a=r.commonAncestorContainer===document.body;var f=r.cloneContents();var s=getSelection();s.selectAllChildren(document.body);[a,f.childNodes.length,String(s).length,r.toString().length]"))),
+        ("dom-deep-walker", js(deep("div", "", "var w=document.createTreeWalker(document.body);var n=0;while(w.nextNode())n++;var it=document.createNodeIterator(document.body);while(it.nextNode())n++;n"))),
+        ("dom-deep-style", js(deep("div", "", "[getComputedStyle(d).display, d.offsetWidth, d.offsetParent===document.body, d.getClientRects().length, d.scrollHeight, document.elementFromPoint(2,2)!==null]"))),
+        ("dom-deep-replace", js(deep("div", "", "document.body.firstChild.firstChild.replaceWith(document.createElement('p'));document.body.replaceChildren();document.body.innerHTML='<p>x</p>';document.body.textContent.length"))),
+        ("dom-deep-innerhtml-set", js(format!("document.body.innerHTML='{}x';var n=0,c=document.body;while(c.firstElementChild){{c=c.firstElementChild;n++}} [n, document.body.innerHTML.length>0]", rep("<div>", 20000)))),
+        ("dom-deep-template", js(format!("document.body.innerHTML='{}x';var n=0,c=document.body.firstChild;while(c&&c.content&&c.content.firstChild){{c=c.content.firstChild;n++}} [n, document.body.cloneNode(true).childNodes.length, document.body.innerHTML.length>0]", rep("<template>", 20000)))),
+        ("dom-deep-template-script", js("var t=document.createElement('template');var top=t;for(var i=0;i<20000;i++){var c=document.createElement('template');t.content.appendChild(c);t=c} document.body.appendChild(top);var o=document.implementation.createHTMLDocument('');[document.body.innerHTML.length>0, document.body.cloneNode(true).childNodes.length, o.adoptNode(top)===top, document.importNode(top,true)!==top]".to_string())),
+        ("dom-deep-xml", js(format!("var x=new DOMParser().parseFromString('{}{}','application/xml');var n=0,c=x.documentElement;while(c.firstChild){{c=c.firstChild;n++}} [n,new XMLSerializer().serializeToString(x).length,x.documentElement.cloneNode(true).nodeName,x.documentElement.textContent.length]", rep("<a>", 20000), rep("</a>", 20000)))),
+        ("dom-deep-domparser", js(format!("var x=new DOMParser().parseFromString('{}x','text/html');var n=0,c=x.body;while(c.firstElementChild){{c=c.firstElementChild;n++}} n", rep("<div>", 20000)))),
+        ("dom-deep-write", js(format!("document.write('{}x');var n=0,c=document.body;while(c&&c.firstElementChild){{c=c.firstElementChild;n++}} n", rep("<div>", 20000)))),
+        ("dom-deep-custom", js("var n=0;class E extends HTMLElement{connectedCallback(){n++}disconnectedCallback(){n++}} customElements.define('x-d',E);var d=document.body;for(var i=0;i<20000;i++){var c=document.createElement('x-d');d.appendChild(c);d=c} document.body.firstChild.remove();n".to_string())),
+        ("dom-deep-form", js("var f=document.createElement('form');var d=f;for(var i=0;i<300;i++){var c=document.createElement('fieldset');d.appendChild(c);d=c} var inp=document.createElement('input');inp.name='a';inp.value='b';inp.required=true;d.appendChild(inp);document.body.appendChild(f);var l=document.createElement('label');d.appendChild(l);l.appendChild(document.createElement('select')).appendChild(document.createElement('option')).textContent='o';[f.elements.length, inp.form===f, f.checkValidity(), new FormData(f).get('a'), inp.labels.length, l.control!==null, inp.matches(':enabled')]".to_string())),
+        ("dom-deep-click", js(deep("div", "", "var n=0;document.body.onclick=()=>n++;d.click();var a=document.createElement('a');a.href='#x';d.appendChild(a);a.appendChild(document.createElement('span')).click();var l=document.createElement('label');d.appendChild(l);var i=document.createElement('input');i.type='checkbox';l.appendChild(i);l.click();[n,i.checked]"))),
+        // ---- Layout and paint of a deep tree that a script builds ----
+        ("layout-deep-block", js(deep("div", "", "d.getBoundingClientRect().width"))),
+        ("layout-deep-block-margins", js(deep("div", "margin:1px 0", "d.getBoundingClientRect().width"))),
+        ("layout-deep-inline", js(deep("span", "", "d.getBoundingClientRect().width"))),
+        ("layout-deep-inline-ellipsis", js(deep("span", "", "document.body.style.cssText='width:20px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis';d.getBoundingClientRect().width"))),
+        ("layout-deep-inline-block", js(deep("span", "display:inline-block", "d.getBoundingClientRect().width"))),
+        ("layout-deep-flex", js(deep("div", "display:flex", "d.getBoundingClientRect().width"))),
+        ("layout-deep-inline-flex", js(deep("div", "display:inline-flex", "d.getBoundingClientRect().width"))),
+        ("layout-deep-grid", js(deep("div", "display:grid;grid-template-columns:auto 1fr", "d.getBoundingClientRect().width"))),
+        ("layout-deep-table", js(deep("div", "display:table", "d.getBoundingClientRect().width"))),
+        ("layout-deep-table-cell", js(deep("div", "display:table-cell", "d.getBoundingClientRect().width"))),
+        ("layout-deep-float", js(deep("div", "float:left", "d.getBoundingClientRect().width"))),
+        ("layout-deep-abs", js(deep("div", "position:absolute;overflow:auto", "d.getBoundingClientRect().width"))),
+        ("layout-deep-relative", js(deep("div", "position:relative;left:1px;z-index:1", "d.getBoundingClientRect().width"))),
+        ("layout-deep-fixed", js(deep("div", "position:fixed", "d.getBoundingClientRect().width"))),
+        ("layout-deep-sticky", js(deep("div", "position:sticky;top:0;overflow:auto;height:50px", "scrollTo(0,10);d.getBoundingClientRect().width"))),
+        ("layout-deep-list", js(deep("li", "display:list-item;counter-increment:c", "d.getBoundingClientRect().width"))),
+        ("layout-deep-transform", js(deep("div", "transform:rotate(1deg);opacity:.9;clip-path:inset(0)", "d.getBoundingClientRect().width"))),
+        ("layout-deep-scroll", js(deep("div", "overflow:scroll;height:20px;border-radius:3px", "d.scrollTop=5;d.getBoundingClientRect().width"))),
+        ("layout-deep-shrink", js(deep("div", "width:fit-content;min-width:min-content", "d.getBoundingClientRect().width"))),
+        ("layout-deep-first-letter", format!("html:<style>div::first-letter{{color:red}}div::before{{content:counters(c,\".\")}}div{{counter-increment:c}}</style><script>{}</script>", deep("div", "", "1"))),
+        ("layout-deep-mixed", js("var d=document.body;var s=['display:flex','display:grid','display:table','float:left','display:inline-block','position:absolute','','display:table-cell','display:inline'];for(var i=0;i<9000;i++){var c=document.createElement(i%9==8?'span':'div');c.style.cssText=s[i%9];d.appendChild(c);d=c} d.textContent='x';d.getBoundingClientRect().width".to_string())),
+        ("layout-deep-restyle", js(deep("div", "", "d.getBoundingClientRect();document.body.firstChild.style.color='red';document.body.firstChild.className='a';var st=document.createElement('style');st.textContent='.a div{color:blue} div div div{margin:0}';document.head.appendChild(st);getComputedStyle(d).color.length"))),
+        ("layout-deep-transition", js(deep("div", "transition:opacity 1s", "d.getBoundingClientRect();document.body.firstChild.style.opacity='.5';d.style.opacity='.5';getComputedStyle(d).opacity.length"))),
+        ("layout-deep-table-html", format!("html:{}x", rep("<table><tbody><tr><td>", 300))),
+        ("layout-deep-select-html", format!("html:{}x", rep("<select><option><optgroup>", 5000))),
+        ("layout-deep-button-html", format!("html:{}x", rep("<button><fieldset><legend><details><summary>", 2000))),
+        ("layout-deep-svg-html", format!("html:{}x", rep("<svg><g><foreignObject><math><mi>", 2000))),
+        ("layout-deep-font-html", format!("html:{}x", rep("<font><i><u><a href=x><nobr>", 2000))),
+        ("layout-deep-template-html", format!("html:{}x", rep("<template>", 20000))),
+        ("layout-deep-frameset-html", format!("html:{}", rep("<frameset>", 20000))),
+        ("layout-wide-and-deep", js("var d=document.body;for(var i=0;i<400;i++){var c=document.createElement('div');d.appendChild(document.createElement('p')).textContent='a';d.appendChild(c);d.appendChild(document.createElement('p')).textContent='b';d=c} d.getBoundingClientRect().width".to_string())),
+        // ---- More cases of CSS ----
+        ("css-nesting-at-limit", format!("html:<style>{}a{}{{color:red}}</style><div style='width:{}1px{}'><a>x</a>", rep(":not(", 32), rep(")", 32), rep("calc(", 32), rep(")", 32))),
+        ("css-deep-is", format!("html:<style>{}a{}{{color:red}}</style><a>x</a>", rep(":is(", 5000), rep(")", 5000))),
+        ("css-deep-has", format!("html:<style>{}a{}{{color:red}}</style><a>x</a>", rep(":has(", 5000), rep(")", 5000))),
+        ("css-deep-attr-brackets", format!("html:<style>a{}{}{{color:red}}</style><a>x</a>", rep("[", 5000), rep("]", 5000))),
+        ("css-deep-minmax", format!("html:<div style='width:{}1px{}'>x", rep("min(max(", 2500), rep("))", 2500))),
+        ("css-deep-var-fallback", format!("html:<div style='width:{}1px{}'>x", rep("var(--a,", 5000), rep(")", 5000))),
+        ("css-deep-var-calc", format!("html:<style>:root{{--v0:1px;{}}}</style><div style='width:var(--v99)'>x", (1..100).map(|i| format!("--v{i}:calc(1px + var(--v{}));", i - 1)).collect::<String>())),
+        ("css-deep-custom-braces", format!("html:<div style='--a:{}1{};width:var(--a)'>x", rep("{[(", 3000), rep(")]}", 3000))),
+        ("css-deep-supports", format!("html:<style>@supports {}(color:red){}{{a{{color:red}}}}</style>x", rep("(", 5000), rep(")", 5000))),
+        ("css-deep-supports-nest", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@supports (color:red){", 5000), rep("}", 5000))),
+        ("css-deep-media-query", format!("html:<style>@media {}(min-width:1px){}{{a{{color:red}}}}</style>x", rep("(", 5000), rep(")", 5000))),
+        ("css-deep-layer", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@layer a{", 5000), rep("}", 5000))),
+        ("css-deep-nesting-rules", format!("html:<style>{}color:red{}</style><a>x</a>", rep("a{", 5000), rep("}", 5000))),
+        ("css-deep-gradient", format!("html:<div style='background:{}red{}'>x", rep("linear-gradient(", 5000), rep(")", 5000))),
+        ("css-deep-grid-repeat", format!("html:<div style='display:grid;grid-template-columns:{}1px{}'>x", rep("repeat(2,", 5000), rep(")", 5000))),
+        ("css-deep-color", format!("html:<div style='color:{}red{}'>x", rep("color-mix(in srgb,", 5000), rep(",blue)", 5000))),
+        ("css-deep-transform-fn", format!("html:<div style='transform:{}1{}'>x", rep("matrix(", 5000), rep(")", 5000))),
+        ("css-deep-url", format!("html:<div style='background:{}a{}'>x", rep("url(", 5000), rep(")", 5000))),
+        ("css-deep-unclosed", format!("html:<style>a{{width:{}</style><div style='width:{}'>x", rep("calc(", 50000), rep("((", 50000))),
+        ("css-deep-set-property", js(format!("try{{document.body.style.setProperty('width','{}1px{}');document.body.style.cssText='height:{}1px{}';[document.body.style.width.length,CSS.supports('width','{}1px{}'),CSS.supports('{}width:1px{}'),matchMedia('{}min-width:1px{}').matches]}}catch(e){{e.name}}", rep("calc(", 5000), rep(")", 5000), rep("calc(", 5000), rep(")", 5000), rep("calc(", 5000), rep(")", 5000), rep("(", 5000), rep(")", 5000), rep("(", 5000), rep(")", 5000)))),
+        ("css-deep-query-selector", js(format!("try{{document.querySelector('{}a{}')}}catch(e){{e.name}}", rep(":not(", 5000), rep(")", 5000)))),
+        ("css-long-descendant-match", format!("html:<style>{}{{color:red}} {}{{color:blue}} {}{{color:green}}</style>{}<i>x</i>", rep("div ", 500), rep("div>", 499) + "div", rep("div~", 400) + "i", rep("<div>", 505))),
+        ("css-long-sibling-match", format!("html:<style>{}i{{color:red}} {}i{{color:blue}}</style>{}<i>x</i>", rep("b+", 5000), rep("b~", 5000), rep("<b></b>", 5001))),
+        ("css-long-descendant-query", js(deep("div", "", &format!("[document.querySelectorAll('{}').length, d.matches('{}'), d.closest('{}')!==null]", rep("div ", 5000) + "div", rep("div>", 5000) + "div", rep("div ", 300) + "div")))),
+        ("css-long-has-match", js(deep("div", "", "[document.querySelectorAll('body:has(div div div div)').length, document.querySelectorAll('div:has(> div > div)').length>0, document.body.matches(':has(p)')]"))),
+        ("css-long-selector-list", format!("html:<style>{}a{{color:red}}</style><a>x</a>", rep("a:not(b),", 20000))),
+        ("css-var-cycle-long", format!("html:<style>:root{{{}--v999:var(--v0)}}</style><div style='width:var(--v0)'>x", (0..999).map(|i| format!("--v{i}:var(--v{});", i + 1)).collect::<String>())),
+        ("css-import-chain", "net:import".to_string()),
+        ("module-chain", "net:module".to_string()),
+        ("module-star-chain", "net:star".to_string()),
+        ("module-cycle", "net:cycle".to_string()),
+        ("module-async-chain", "net:tla".to_string()),
+        ("css-deep-var", format!("html:<style>:root{{--v0:1px;{}}}</style><div style='width:var(--v999)'>x", (1..1000).map(|i| format!("--v{i}:var(--v{});", i - 1)).collect::<String>())),
     ]
 }
 
+/// A script that makes 5000 nested elements below the body. `d` is the deepest one, and it holds the text `x`.
+/// The script ends with the expression `then`.
+fn deep(tag: &str, style: &str, then: &str) -> String {
+    format!(
+        "var d=document.body;for(var i=0;i<5000;i++){{var c=document.createElement('{tag}');c.style.cssText='{style}';d.appendChild(c);d=c}} d.textContent='x'; {then}"
+    )
+}
+
+/// The files of a case that loads a chain of files from the network: the document and the other files.
+fn files(kind: &str) -> (String, Vec<(String, &'static str, String)>) {
+    const N: usize = 3000;
+    let js = "text/javascript";
+    let url = |i: usize, ext: &str| format!("http://probe.test/f{i}.{ext}");
+    let mut out = Vec::new();
+    let html = match kind {
+        "import" => {
+            for i in 0..N {
+                let next = if i + 1 < N { format!("@import url(f{}.css);", i + 1) } else { String::new() };
+                out.push((url(i, "css"), "text/css", format!("{next} body{{color:red}}")));
+            }
+            "<link rel=stylesheet href=f0.css>x".to_string()
+        }
+        "module" => {
+            for i in 0..N {
+                let body = if i + 1 < N { format!("import {{v}} from './f{}.js'; export {{v}};", i + 1) } else { "export var v=1;".to_string() };
+                out.push((url(i, "js"), js, body));
+            }
+            "<script type=module>import {v} from './f0.js'; document.title='v'+v;</script>x".to_string()
+        }
+        "star" => {
+            for i in 0..N {
+                let body = if i + 1 < N { format!("export * from './f{}.js';", i + 1) } else { "export var v=1;".to_string() };
+                out.push((url(i, "js"), js, body));
+            }
+            "<script type=module>import * as ns from './f0.js'; import {v} from './f0.js'; document.title='v'+v+Object.keys(ns).length;</script>x".to_string()
+        }
+        "cycle" => {
+            for i in 0..N {
+                out.push((url(i, "js"), js, format!("import './f{}.js'; export var v{i}=1;", (i + 1) % N)));
+            }
+            "<script type=module>import './f0.js'; document.title='done';</script>x".to_string()
+        }
+        _ => {
+            for i in 0..N {
+                let body = if i + 1 < N { format!("import {{v}} from './f{}.js'; await 0; export {{v}};", i + 1) } else { "await 0; export var v=1;".to_string() };
+                out.push((url(i, "js"), js, body));
+            }
+            "<script type=module>import {v} from './f0.js'; document.title='v'+v;</script>x".to_string()
+        }
+    };
+    (html, out)
+}
+
 fn run(input: &str) -> String {
+    let network = ScriptedNetwork::new();
     let hosts = Hosts {
         text: Box::new(FixedText::new()),
-        network: Box::new(ScriptedNetwork::new()),
+        network: Box::new(network.clone()),
         clock: Box::new(ManualClock::new()),
         entropy: Box::new(TestEntropy::new()),
     };
     let mut page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    let net_html;
     let (html, script) = match input.split_once(':') {
         Some(("js", s)) => ("<body></body>", Some(s)),
+        Some(("net", kind)) => {
+            let (html, list) = files(kind);
+            for (url, content_type, body) in list {
+                network.respond("GET", &url, ScriptedResponse::new(200, content_type, body.as_bytes()));
+            }
+            net_html = html;
+            (net_html.as_str(), None)
+        }
         Some((_, h)) => (h, None),
         None => unreachable!(),
     };
     page.load_html(html, "http://probe.test/");
-    for _ in 0..10 {
+    let mut pumps = 0;
+    while pumps < 20000 && (pumps < 10 || page.is_loading()) {
         page.pump();
+        pumps += 1;
     }
     let mut out = match script {
         Some(s) => format!("{:?}", page.eval(s)),
-        None => format!("{} items", page.display_list().items.len()),
+        None => format!("{} items, title {:?}", page.display_list().items.len(), page.title()),
     };
     out.truncate(60);
     for _ in 0..10 {
         page.pump();
     }
+    // The functions that a host calls for each frame and for each input event.
+    let _ = page.display_list().items.len();
+    let _ = page.hit_test(5.0, 5.0);
+    let _ = page.cursor_at(5.0, 5.0);
+    let _ = page.dump_layout().len();
+    let _ = page.content_size();
+    page.handle_event(InputEvent::PointerMove { x: 5.0, y: 5.0 });
+    page.handle_event(InputEvent::PointerDown { x: 5.0, y: 5.0, button: PointerButton::Primary });
+    page.handle_event(InputEvent::PointerUp { x: 5.0, y: 5.0, button: PointerButton::Primary });
+    page.handle_event(InputEvent::Wheel { x: 5.0, y: 5.0, dx: 0.0, dy: 10.0 });
+    page.scroll_to(0.0, 20.0);
+    page.set_viewport(Viewport { width: 300.0, height: 300.0, device_pixel_ratio: 1.0 });
+    for _ in 0..3 {
+        page.pump();
+    }
+    let _ = page.display_list().items.len();
     page.gc();
+    drop(page);
     out
 }
 
@@ -117,7 +400,17 @@ fn main() {
     }
     let kilobytes: usize = args.get(2).and_then(|k| k.parse().ok()).unwrap_or(128);
     let (_, input) = cases().into_iter().find(|(n, _)| *n == name).expect("the name of a case");
-    let thread = std::thread::Builder::new().stack_size(kilobytes * 1024).spawn(move || run(&input)).expect("a thread");
+    let thread = std::thread::Builder::new()
+        .stack_size(kilobytes * 1024)
+        .spawn(move || {
+            // The host states the stack of its thread. The start of the thread used a part of it.
+            // `STACK_PROBE_SLACK` is a number of bytes that the probe states more than the thread has. It makes the
+            // reserve of the guard smaller: this measures how much of the reserve the code needs.
+            let slack = std::env::var("STACK_PROBE_SLACK").ok().and_then(|s| s.parse().ok()).unwrap_or(0usize);
+            gloria::guard::set_stack_budget(kilobytes * 1024 - THREAD_START + slack);
+            run(&input)
+        })
+        .expect("a thread");
     match thread.join() {
         Ok(out) => println!("ok {out}"),
         Err(_) => println!("panic"),
