@@ -1066,7 +1066,7 @@ fn parse_function(name: &str, input: &mut Parser, depth: usize) -> PR<Node> {
             Func::Rgb => units[1] != units[0] || units[2] != units[0],
             _ => units[1] != Unit::Percent || units[2] != Unit::Percent,
         };
-        if bad || comps.iter().any(|c| *c == Comp::None) {
+        if bad || comps.contains(&Comp::None) {
             return Err(());
         }
     }

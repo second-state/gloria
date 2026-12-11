@@ -1,0 +1,59 @@
+viewport <anon> 0,0 400x452
+  block <html> 0,0 400x447
+    block <body> 0,0 400x447
+      grid <div#nested> 0,0 300x50
+        grid <div#o1> 0,0 100x50
+          block <div#r1> 0,0 100x10
+          grid <div#o2> 0,10 100x40
+            block <div#u1> 0,10 100x15
+            block <div#u2> 0,25 100x25
+      grid <div#gapfixed> 0,55 300x80
+        grid <div#sg> 0,55 100x80
+          block <div#v1> 0,55 100x25
+          block <div#v2> 0,80 100x30
+          block <div#v3> 0,110 100x25
+      grid <div#gapauto> 0,140 300x70
+        grid <div#sh> 0,140 100x70
+          block <div#v4> 0,140 100x20
+          block <div#v5> 0,190 100x20
+      block <div> 0,215 400x12
+        line 0,215 400x12
+          grid <div#ig> 0,215 38x12
+            grid <div#si> 0,215 38x12
+              block <div#i1> 4,215 20x12
+                line 4,215 20x12
+                  text "aaaa" 4,216 20x10
+              block <div#i2> 24,215 10x12
+                line 24,215 10x12
+                  text "bb" 24,216 10x10
+      grid <div#spanning> 0,232 300x12
+        grid <div#ss> 0,232 55x12
+          block <div#p1> 0,232 50x12
+            line 0,232 50x12
+              text "aaaaaaaaaa" 0,233 50x10
+          block <div#p2> 50,232 5x12
+            line 50,232 5x12
+              text "b" 50,233 5x10
+      grid <div#flexible> 0,249 300x10
+        grid <div#sf> 0,249 300x10
+          block <div#x1> 0,249 100x10
+          block <div#x2> 100,249 200x10
+      grid <div#rowonly> 0,264 300x38
+        grid <div#so> 0,264 150x38
+          block <div#w1> 0,264 50x10
+          block <div#w2> 50,264 100x14
+          block <div#w3> 0,282 50x20
+          block <div#w4> 50,282 100x6
+        block <div#w5> 150,264 150x18
+      grid <div#definite> 0,307 300x90
+        grid <div#sd> 0,307 100x90
+          block <div#z1> 0,307 100x30
+          block <div#z2> 0,337 100x60
+      grid <div#overflow> 0,402 300x20
+        grid <div#sv> 0,402 60x20
+          block <div#e1> 0,402 20x10
+          block <div#e2> 0,412 20x10
+          block <div#e3> 0,412 20x10
+      grid <div#positioned> 0,427 300x20
+        grid <div#sq> 0,427 180x20
+          block <div#ab> 40,432 140x5

@@ -24,6 +24,13 @@ impl Default for LP {
 
 impl LP {
     pub const ZERO: LP = LP::new(0.0, 0.0);
+    /// The value `normal` of `row-gap` and `column-gap`: a length of zero that `is_normal` knows. Its lower
+    /// limit is zero, which no other length without a percentage has (see `limited`).
+    pub const NORMAL: LP = LP { px: 0.0, percent: 0.0, lo: 0.0, hi: f32::INFINITY };
+    /// True for the value `normal` of a gap.
+    pub fn is_normal(&self) -> bool {
+        *self == LP::NORMAL
+    }
     pub const fn new(px: f32, percent: f32) -> LP {
         LP { px, percent, lo: f32::NEG_INFINITY, hi: f32::INFINITY }
     }

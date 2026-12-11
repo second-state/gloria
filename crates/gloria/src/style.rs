@@ -363,7 +363,7 @@ impl FromSv for LP {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<LP> {
         match sv {
             Sv::Len(l) => Some(l.to_lp(ctx)),
-            Sv::Kw(s) if s == "normal" => Some(LP::ZERO),
+            Sv::Kw(s) if s == "normal" => Some(LP::NORMAL),
             _ => None,
         }
     }
@@ -1160,8 +1160,8 @@ impl ComputedStyle {
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
             align_content: AlignContent::Stretch,
-            row_gap: LP::ZERO,
-            column_gap: LP::ZERO,
+            row_gap: LP::NORMAL,
+            column_gap: LP::NORMAL,
             order: 0,
             justify_items: JustifyItems::Normal,
             justify_self: JustifySelf::Auto,

@@ -581,7 +581,9 @@ Grid: `display: grid` and `inline-grid`, `grid-template-columns`, `grid-template
 `grid-column-end`, `justify-items`, `justify-self`, and the shorthands `grid-template`, `grid`, `grid-row`, `grid-column`,
 `grid-area`, `place-items`, `place-self`, `place-content`. A track list has lengths, percentages, `fr`, `min-content`,
 `max-content`, `auto`, `minmax()`, `fit-content()`, line names, and `repeat()` with a number, `auto-fill`, or `auto-fit`.
-The parser expands a `repeat()` with a number. `subgrid` does not parse.
+The parser expands a `repeat()` with a number. `grid-template-columns` and `grid-template-rows` take `subgrid` with
+its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `gap: normal` is a value of its own
+(`LP::NORMAL`): it is zero, but a subgrid with this value has the gap of its parent.
 
 ### `CSS.supports` and `@supports`
 
@@ -706,7 +708,7 @@ A layout tree dump prints the fragment tree. The tests compare this text.
 A container can lay out one child more than one time: a flex container lays out a column item for its content
 height and then for its used size, and a stretched item of a row or of a grid area has a second layout.
 `LayoutCx::layout_box` keeps its results for one layout pass. The key is the box, the content-box width, the
-containing block, the forced height, and the mode. The table stores a result at the second layout with the same
+containing block, the forced height, and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
 key, so a box with one layout makes no copy of its fragment. Without the table, the time for nested containers
 grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode with a time limit.
 The layout has three modes: the usual one, a layout that only measures (it does not record the positioned boxes),
@@ -759,7 +761,7 @@ and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the conten
 
 ### Grid layout
 
-`layout::grid` is CSS Grid Layout Level 1 with `gap`. The steps:
+`layout::grid` is CSS Grid Layout Level 1 with `gap`, and `subgrid` of Level 2. The steps:
 
 1. **The explicit grid.** The track lists and the areas give the explicit tracks and the names of the lines. An area
    gives the names `name-start` and `name-end`. `repeat(auto-fill)` and `repeat(auto-fit)` fill the content box when its
@@ -780,7 +782,37 @@ and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the conten
 5. **Positioned children.** A child with `position: absolute` and a grid position has its grid area as its containing
    block, if the grid container is its containing block. A line that is `auto` is the padding edge of the container.
 
-The limits: no `subgrid`; the column sizes are not computed again after the row sizes (section 11.1, step 3 and 4); a
+**Subgrid** (CSS Grid Layout Level 2, section 9). A grid item that is a grid container can have `subgrid` for its
+columns, for its rows, or for the two axes. On such an axis the box has no tracks of its own.
+
+- The box is a subgrid only if it is an item in flow of a grid container (`sub_axes`). For each other box (the child
+  of a block or of a flex container, a box with `position: absolute`) the value is `none`.
+- The explicit grid of the axis is the tracks of the parent that the area of the subgrid covers. It has no implicit
+  tracks: an item with a position out of this grid goes to the last track on that side, and a span ends at the last
+  line. A subgrid without a span in its grid position covers the tracks that its line names or its areas give.
+- A line has the names of the line of the parent (also the `-start` and `-end` names of the areas of the parent), the
+  names of the subgrid, and the names of the areas of the subgrid.
+- The grid that owns the tracks sizes them. `column_spans` and `row_spans` collect the contributions: an item of a
+  subgrid gives its contribution to the tracks that it covers, as an item of the outer grid does. An item at the
+  first or the last line of the subgrid needs more space: the margin, the border, and the padding of the subgrid on
+  that side. The subgrid is also an item without content, with these sizes. For the rows, `row_spans` places the items
+  of the subgrid, finds its columns, and lays out each item at the width of its columns.
+- The subgrid fills its area on a subgridded axis: the alignment and the `width`, `height`, `min-` and `max-` sizes of
+  its style do not apply. The parent gives it the positions of the tracks (`SubAxis`, `LayoutCx::set_subgrid`) before
+  the layout. The number of this record is a part of the key of `layout_box`.
+- The area of an item of the subgrid ends at the content box of the subgrid.
+- The gap of a subgrid with `gap: normal` is the gap of its parent. If the subgrid has its own gap, the tracks stay,
+  and each side of an area that has a gutter moves by one half of the difference between the two gaps. An item needs
+  this half more (or less) space in the track sizing.
+- A subgrid in a subgrid gets the tracks of the grid that owns them, not the areas of the subgrid between the two.
+- The time: the outer grid visits each level of its subgrids one time for the columns and one time for the rows, and
+  each subgrid has one layout for each layout of its parent. `tests/layout_time.rs` has 40 levels of subgrids.
+
+The limits of subgrid: the baseline alignment does not go through a subgrid (the items of a subgrid and the items
+of its parent share no baseline); a gap of a subgrid with a percentage is zero while the tracks get their sizes; the
+placement in a subgrid for the track sizing reads no `repeat(auto-fill)` of the other axis with its definite size.
+
+The other limits: the column sizes are not computed again after the row sizes (section 11.1, step 3 and 4); a
 replaced element does not stretch (`normal` and `stretch` are the same value in `ComputedStyle`); the baseline alignment
 is only for the block axis and for items that span one row; a percentage track or gap in a container of unknown size is `auto` or zero;
 an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.

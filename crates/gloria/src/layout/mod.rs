@@ -75,6 +75,10 @@ pub struct LayoutCx<'a> {
     /// grows exponentially with the depth. The value is `None` after the first layout and the result after the
     /// second layout: thus a box that has one layout, which is the usual case, makes no copy of its fragment.
     boxes: HashMap<BoxKey, Option<BoxResult<'a>>>,
+    /// What each subgrid gets from the grid of its parent (`grid::SubInfo`), with a number that is not zero.
+    /// The number is a part of the key of `layout_box`: a subgrid with other tracks has another layout.
+    subgrids: HashMap<*const LayoutBox, (u32, grid::SubInfo)>,
+    subgrid_count: u32,
     pub abs: Vec<AbsPending<'a>>,
     /// More than zero while a layout only measures: then boxes out of flow are not recorded.
     measuring: u32,
@@ -85,8 +89,9 @@ pub struct LayoutCx<'a> {
 
 /// The input of `layout_box`: the box, the content-box width, the containing block, the forced height, and
 /// the mode (a layout that only measures does not record the boxes out of flow, and a layout for an intrinsic
-/// width does not place the floats of inline content). The numbers are bit patterns.
-type BoxKey = (*const LayoutBox, u32, u32, Option<u32>, Option<u32>, u8);
+/// width does not place the floats of inline content), and the number of the tracks that a subgrid got from its
+/// parent (zero for other boxes). The numbers are bit patterns.
+type BoxKey = (*const LayoutBox, u32, u32, Option<u32>, Option<u32>, u8, u32);
 
 /// The output of `layout_box`: the fragment, and the positioned boxes that still wait for a containing block.
 type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
@@ -104,6 +109,8 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         through: Default::default(),
         top_margins: Default::default(),
         boxes: HashMap::new(),
+        subgrids: HashMap::new(),
+        subgrid_count: 0,
         abs: Vec::new(),
         measuring: 0,
         sizing: 0,
@@ -568,6 +575,7 @@ impl<'a> LayoutCx<'a> {
             cb.height.map(f32::to_bits),
             forced_height.map(f32::to_bits),
             (self.measuring > 0) as u8 + (self.sizing > 0) as u8,
+            if b.kind == BoxKind::Grid { self.subgrids.get(&(b as *const LayoutBox)).map_or(0, |e| e.0) } else { 0 },
         );
         let mark = self.abs.len();
         let seen = match self.boxes.get(&key) {
@@ -676,6 +684,21 @@ impl<'a> LayoutCx<'a> {
             _ => self.auto_or_specified_width(b, cb, available, &dims),
         };
         self.layout_box(b, w, cb, None)
+    }
+
+    /// Records what a subgrid gets from the grid of its parent. The parent calls this before it lays out the box.
+    pub(super) fn set_subgrid(&mut self, b: &LayoutBox, info: grid::SubInfo) {
+        let key = b as *const LayoutBox;
+        if self.subgrids.get(&key).is_some_and(|e| e.1 == info) {
+            return;
+        }
+        self.subgrid_count += 1;
+        self.subgrids.insert(key, (self.subgrid_count, info));
+    }
+
+    /// What a box gets as a subgrid.
+    pub(super) fn subgrid(&self, b: &LayoutBox) -> grid::SubInfo {
+        self.subgrids.get(&(b as *const LayoutBox)).map(|e| e.1.clone()).unwrap_or_default()
     }
 
     /// Starts a layout that only measures: boxes out of flow are not recorded.

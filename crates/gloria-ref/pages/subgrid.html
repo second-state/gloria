@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Subgrid and relative colors</title>
+<style>
+  :root { --brand: #2463eb; }
+  body { margin: 20px; font: 15px/1.4 sans-serif; background: #f4f1ea; color: #1f2933; }
+  h2 { font-size: 16px; margin: 18px 0 8px; }
+  /* The swatches are first: their pixels do not depend on the fonts. */
+  #swatches { display: grid; grid-template-columns: repeat(6, 60px); gap: 10px; }
+  #swatches div { height: 40px; }
+  #w1 { background: oklch(from red l c h); }
+  #w2 { background: color-mix(in srgb, red, blue); }
+  #w3 { background: hsl(from var(--brand) calc(h + 180) s l); }
+  #w4 { background: rgb(from var(--brand) r g b / 0.5); }
+  #w5 { background: color-mix(in oklch, var(--brand) 40%, white); }
+  #w6 { color: #0a7f3f; background: rgb(from currentColor g r b); }
+
+  /* The three parts of each card are in the rows of the outer grid: the parts have one height in all cards. */
+  #cards { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: auto auto auto; gap: 0 15px; }
+  .card { display: grid; grid-row: span 3; grid-template-rows: subgrid; background: white; border: 1px solid color-mix(in srgb, var(--brand), white 60%); }
+  .card > * { margin: 0; padding: 6px 8px; }
+  .head { background: var(--brand); color: white; font-weight: bold; }
+  .foot { background: hsl(from var(--brand) h s 92%); font-size: 13px; }
+
+  /* Each field is a subgrid: the labels are in one column. */
+  #form { display: grid; grid-template-columns: [label] max-content [value] 1fr; gap: 8px 12px; }
+  .field { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+  .field > i { grid-column: value; height: 24px; background: white; border: 1px solid #9aa5b1; }
+  #inset { padding: 4px 10px; border: 2px solid var(--brand); }
+
+  /* The gap of a subgrid: the tracks stay, and the areas change. */
+  #gaps { display: grid; grid-template-columns: repeat(3, 120px); gap: 6px 30px; }
+  #gaps > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+  #gaps i { height: 18px; background: oklch(0.7 0.12 150); }
+  #gaps .tight { column-gap: 0; }
+  #gaps .tight i { background: oklch(0.7 0.12 60); }
+  #gaps .wide { column-gap: 60px; }
+  #gaps .wide i { background: oklch(0.7 0.12 300); }
+</style>
+</head>
+<body>
+<div id="swatches"><div id="w1"></div><div id="w2"></div><div id="w3"></div><div id="w4"></div><div id="w5"></div><div id="w6"></div></div>
+
+<h2>Rows of a subgrid</h2>
+<div id="cards">
+  <div class="card"><p class="head">Plan</p><p class="body">One line.</p><p class="foot">Free</p></div>
+  <div class="card"><p class="head">A plan with a long name</p><p class="body">This card has more text than the other cards, so its text has more lines.</p><p class="foot">10 each month</p></div>
+  <div class="card"><p class="head">Team</p><p class="body">Two lines of text are in this card.</p><p class="foot">Ask for the price of this plan</p></div>
+</div>
+
+<h2>Columns of a subgrid</h2>
+<div id="form">
+  <div class="field"><span>Name</span><i class="bar"></i></div>
+  <div class="field"><span>Address of the network</span><i class="bar"></i></div>
+  <div class="field" id="inset"><span>Key</span><i class="bar"></i></div>
+</div>
+
+<h2>The gap of a subgrid</h2>
+<div id="gaps">
+  <div><i class="cell"></i><i class="cell"></i><i class="cell"></i></div>
+  <div class="tight"><i class="cell"></i><i class="cell"></i><i class="cell"></i></div>
+  <div class="wide"><i class="cell"></i><i class="cell"></i><i class="cell"></i></div>
+</div>
+</body>
+</html>
