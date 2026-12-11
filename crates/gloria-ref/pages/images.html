@@ -9,6 +9,8 @@
   figure img { display: block; margin: 0 auto 2px; }
   .pixelated { image-rendering: pixelated; }
   .frame { border: 1px solid #bbb; }
+  .behind { background: #e0a030; }
+  #webp-background { width: 96px; height: 64px; background: url(scene.webp) 0 0 / 96px 64px; }
   .fluid { width: 100%; max-width: 180px; height: auto; background: #dde; }
 </style>
 <h2>Formats</h2>
@@ -16,6 +18,13 @@
 <figure><img id="jpeg" src="scene.jpg" width="96" height="64" alt="JPEG"><figcaption>JPEG</figcaption></figure>
 <figure><img id="gif" src="scene.gif" width="96" height="64" alt="GIF"><figcaption>GIF</figcaption></figure>
 <figure><img id="bmp" src="scene.bmp" width="96" height="64" alt="BMP"><figcaption>BMP</figcaption></figure>
+
+<h2>WebP</h2>
+<figure><img id="webp" src="scene.webp" width="96" height="64" alt="WebP"><figcaption>lossy</figcaption></figure>
+<figure><img id="webp-lossless" class="pixelated" src="tiny.webp" width="64" height="64" alt="WebP"><figcaption>lossless</figcaption></figure>
+<figure><img id="webp-alpha" class="behind" src="alpha.webp" width="97" height="61" alt="WebP"><figcaption>alpha plane</figcaption></figure>
+<figure><img id="webp-animation" class="behind" src="animation.webp" width="97" height="61" alt="WebP"><figcaption>first frame</figcaption></figure>
+<figure><div id="webp-background"></div><figcaption>background</figcaption></figure>
 
 <h2>srcset and picture</h2>
 <figure>

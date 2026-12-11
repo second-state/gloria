@@ -290,7 +290,7 @@ fn images_page() {
             pixel(&pixmap, ((r.x + dx) * ratio) as u32, ((r.y + dy) * ratio) as u32)
         };
         // Each format shows the same picture: a blue sky at the top left, a green hill at the bottom.
-        for id in ["png", "jpeg", "gif", "bmp", "picture"] {
+        for id in ["png", "jpeg", "gif", "bmp", "webp", "webp-background", "picture"] {
             assert_eq!((rect(id).width, rect(id).height), (96.0, 64.0), "{id}");
             let (sky, hill) = (at(id, 6.0, 6.0), at(id, 34.0, 58.0));
             assert!(sky.2 > 180 && sky.2 > sky.0 + 60, "{id} at {ratio}: {sky:?}");
@@ -303,6 +303,15 @@ fn images_page() {
         // `image-rendering: pixelated`: a pixel of the image is a square of 16 pixels with one color.
         let (cream, red) = ((250, 240, 200), (200, 40, 40));
         assert_eq!((at("pixelated", 30.0, 8.0), at("pixelated", 34.0, 8.0)), (cream, red));
+        // The lossless WebP file has the same pixels as the PNG file.
+        assert_eq!((at("webp-lossless", 30.0, 8.0), at("webp-lossless", 34.0, 8.0)), (cream, red));
+        // The alpha plane of a lossy WebP file: the hole shows the background of the element, and the top does not.
+        let behind = (0xe0, 0xa0, 0x30);
+        assert_eq!(at("webp-alpha", 60.0, 30.0), behind);
+        assert!(at("webp-alpha", 40.0, 5.0) != behind);
+        // An animation shows its first frame: 33 by 21 pixels at (20, 10) on a transparent canvas.
+        assert_eq!((at("webp-animation", 8.0, 30.0), at("webp-animation", 70.0, 20.0)), (behind, behind));
+        assert!(at("webp-animation", 36.0, 12.0) != behind);
         // The smooth filter mixes the two colors near the border between two pixels.
         let mixed = at("smooth", 32.0, 8.0);
         assert!(mixed.1 > 60 && mixed.1 < 220, "{mixed:?}");
