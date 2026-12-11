@@ -165,3 +165,20 @@ fn the_incremental_update_is_correct_after_the_new_changes() {
         h.page.check_incremental().unwrap_or_else(|e| panic!("{step}: {e}"));
     }
 }
+
+/// A page puts a box at `left: 50%` and moves it back with a transform. The scrollable overflow of the page has
+/// the place of the box after the transform. The viewport of the test is 400 pixels wide.
+#[test]
+fn a_transform_moves_the_scrollable_overflow() {
+    let mut h = harness(
+        "<!doctype html><style>body { margin: 0 } #a { position: absolute; left: 80%; top: 0; width: 150px; height: 10px; transform: translateX(-50%) }</style>
+         <body><div id=a></div></body>",
+    );
+    // Without the transform, the box ends at 470.
+    assert_eq!(eval(&mut h, "return document.documentElement.scrollWidth"), "400");
+    // A change of the transform needs no layout, but the overflow follows it.
+    assert_eq!(eval(&mut h, "document.getElementById('a').style.transform = 'none'; return document.documentElement.scrollWidth"), "470");
+    h.page.check_incremental().unwrap();
+    assert_eq!(eval(&mut h, "const s = document.getElementById('a').style; s.left = '0'; s.transformOrigin = '0 0'; s.transform = 'scale(3)'; return document.documentElement.scrollWidth"), "450");
+    h.page.check_incremental().unwrap();
+}

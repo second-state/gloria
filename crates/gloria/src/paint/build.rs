@@ -229,7 +229,7 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
 }
 
 /// The matrix of a `transform` list for a box at `rect` (page coordinates).
-fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
+pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
     fn mul(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
         [
             a[0] * b[0] + a[2] * b[1],
