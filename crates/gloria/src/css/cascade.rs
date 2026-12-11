@@ -761,7 +761,7 @@ impl<'a> Cx<'a> {
             self.collect_scoped(dom, node, pseudo, root, &mut matched);
         }
         if pseudo.is_none() {
-            for d in presentational_hints(dom, node) {
+            for d in presentational_hints(dom, node, &rules.device) {
                 matched.push(((HINT, 0, 0, 0, 0), Cow::Owned(d)));
             }
             if let Some(text) = dom.attr(node, "style") {
@@ -1119,7 +1119,7 @@ fn svg_hints(el: &crate::dom::ElementData) -> Vec<Declaration> {
     out
 }
 
-fn presentational_hints(dom: &Dom, node: NodeId) -> Vec<Declaration> {
+fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declaration> {
     let Some(el) = dom.element(node) else {
         return Vec::new();
     };
@@ -1162,17 +1162,27 @@ fn presentational_hints(dom: &Dom, node: NodeId) -> Vec<Declaration> {
             | "object"
             | "hr"
     );
+    // The `source` element of a `picture` that gives the image can give the size in the place of the `img`.
+    let sizer = if name == "img" { crate::srcset::dimension_source(dom, node, device) } else { node };
     if name == "img" {
         // The `width` and `height` attributes of an image give the ratio of its box before the image loads, so
         // that the content after it does not move when the image arrives.
-        let number = |attr: &str| dom.attr(node, attr).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| *n > 0.0 && n.is_finite());
+        let number = |attr: &str| dom.attr(sizer, attr).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| *n > 0.0 && n.is_finite());
         if let (Some(w), Some(h)) = (number("width"), number("height")) {
             add("aspect-ratio", &format!("auto {w} / {h}"));
+        }
+        if sizer != node {
+            for prop in ["width", "height"] {
+                if let Some(v) = dom.attr(sizer, prop).and_then(dimension) {
+                    add(prop, &v);
+                }
+            }
         }
     }
     for a in &el.attrs {
         let value = a.value.as_str();
         match (&*a.name.local, name) {
+            ("width" | "height", "img") if sizer != node => {}
             ("width", _) if sized => {
                 if let Some(v) = dimension(value) {
                     add("width", &v);
@@ -1186,6 +1196,8 @@ fn presentational_hints(dom: &Dom, node: NodeId) -> Vec<Declaration> {
             ("bgcolor", "body" | "table" | "tr" | "td" | "th" | "thead" | "tbody" | "tfoot") => {
                 add("background-color", &legacy_color(value))
             }
+            // HTML, section 15.4.3: the border goes away if the value is zero or is not an integer.
+            ("frameborder", "iframe") if value.trim().parse::<i32>().map_or(true, |n| n == 0) => add("border-width", "0"),
             ("text", "body") => add("color", &legacy_color(value)),
             ("color", "font") => add("color", &legacy_color(value)),
             ("face", "font") => add("font-family", value),
