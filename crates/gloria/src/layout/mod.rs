@@ -639,6 +639,39 @@ impl<'a> LayoutCx<'a> {
                 let cb = if no_limit { Cb { width: 1.0e9, ..cb } } else { cb };
                 self.replaced_size(b, r, cb, &dims).width
             }
+            // CSS Sizing 3, section 5.2.1: for the max-content width of the container, a percentage in `width`
+            // is `auto`, and a percentage in `max-width` is `none`.
+            _ if !available.is_finite() => {
+                let style = &b.style;
+                let w = match style.width {
+                    Size::Lp(lp) if !lp.has_percent() => self.definite_width(style, cb.width, &dims),
+                    Size::MinContent => Some(self.intrinsic(b).0),
+                    _ => None,
+                };
+                let w = match w.or_else(|| self.control_size(b).0).or_else(|| self.ratio_width(style, cb.height, &dims)) {
+                    Some(w) => w,
+                    None => self.intrinsic(b).1,
+                };
+                let (min, max) = (style.min_width, style.max_width);
+                let percent = |s: Size| matches!(s, Size::Lp(lp) if lp.has_percent());
+                if percent(min) || percent(max) {
+                    // The limits without the percentages.
+                    let mut w = w;
+                    if let Size::Lp(lp) = max {
+                        if !lp.has_percent() {
+                            w = w.min(Self::content_size(style, lp.px, dims.bp_h()));
+                        }
+                    }
+                    if let Size::Lp(lp) = min {
+                        if !lp.has_percent() {
+                            w = w.max(Self::content_size(style, lp.px, dims.bp_h()));
+                        }
+                    }
+                    w.max(0.0)
+                } else {
+                    self.clamp_width(b, w, cb.width, &dims)
+                }
+            }
             _ => self.auto_or_specified_width(b, cb, available, &dims),
         };
         self.layout_box(b, w, cb, None)
