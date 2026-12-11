@@ -100,6 +100,13 @@ fn is_shown(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::bool(vm.doc_data(doc).shown))
 }
 
+/// `$.customDefined(element)`: the custom element has its definition. The selector `:defined` reads this state.
+fn custom_defined(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let el = super::this_el(vm, arg(args, 0))?;
+    vm.set_state(el, crate::dom::ElementState::CUSTOM_DEFINED, true);
+    Ok(Value::UNDEFINED)
+}
+
 /// `$.piTarget(node)`.
 fn pi_target(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let n = node_arg(vm, arg(args, 0))?;
@@ -158,6 +165,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("createDoctype", 4, create_doctype),
         ("doctypeIds", 1, doctype_ids),
         ("isShown", 1, is_shown),
+        ("customDefined", 1, custom_defined),
         ("piTarget", 1, pi_target),
         ("textRect", 1, text_rect),
     ];

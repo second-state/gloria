@@ -210,3 +210,33 @@ fn set_attribute_loads_an_image_that_is_not_in_the_document() {
     got.sort();
     assert_eq!(got, ["a 2x1 true", "b error", "c load"]);
 }
+
+/// The acceptance run found this with a real page. The GC freed an `Image` that a script made and did not keep:
+/// the element was not a root in the task that set its `src`, and the list of the `load` events was not a root
+/// while the first event ran.
+#[test]
+fn the_gc_keeps_an_image_that_waits_for_its_load_event() {
+    let mut h = empty();
+    h.page.set_engine_setup(Box::new(|engine| engine.set_gc_stress(1)));
+    let url = |path: &str| format!("{ORIGIN}{path}");
+    h.net.respond(
+        "GET",
+        &url("/page"),
+        ScriptedResponse::html(
+            "<!doctype html><body><script>
+               var count = 0;
+               for (let i = 0; i < 4; i++) {
+                 const image = new Image();
+                 image.onload = () => { count += 1; const junk = []; for (let j = 0; j < 2000; j++) junk.push({ j }); };
+                 image.src = '/dot.png?' + i;
+               }
+             </script></body>",
+        ),
+    );
+    for i in 0..4 {
+        h.net.respond("GET", &url(&format!("/dot.png?{i}")), ScriptedResponse::new(200, "image/png", &png()));
+    }
+    h.page.navigate(&url("/page"));
+    h.settle();
+    assert_eq!(eval(&mut h, "return count"), "4");
+}

@@ -237,6 +237,8 @@ fn attribute_changed(vm: &mut Vm, el: NodeId, name: &str) -> JsResult<()> {
     // An image loads when its `src` changes, also when the element is not in the document (`new Image()`, or an
     // element that a script made and did not insert yet). The element gets a `load` or an `error` event.
     if matches!(name, "src" | "srcset" | "sizes") && vm.is_html(el, "img") {
+        // The page holds the element until its event. The GC must keep it in this task also.
+        vm.document_data_mut().pinned.push(el);
         super::with_core(vm, |vm, c| c.script_image(vm, el));
     }
     if matches!(name, "content" | "http-equiv") && vm.is_html(el, "meta") {
@@ -1182,6 +1184,14 @@ fn internal_set_slot(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
+/// `$.setSheetRules(style, source, rules)`: a script changed the rules of the sheet of a `style` element.
+fn internal_set_sheet_rules(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let (source, rules) = (string(vm, arg(args, 1))?, string(vm, arg(args, 2))?);
+    vm.set_sheet_rules(el, &source, &rules);
+    Ok(Value::UNDEFINED)
+}
+
 /// `$.control(el, what)` and `$.setControl(el, what, value)`: the state of a form control.
 fn internal_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
@@ -1349,6 +1359,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
         ],
     );
     define(vm, protos["HTMLElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style))]);
+    define(vm, protos["SVGElement"], &[], &[("dataset", dataset, None), ("style", style, Some(set_style))]);
     define(vm, protos["CharacterData"], &[], &[("data", data, Some(set_data_native))]);
     define(vm, protos["DocumentFragment"], &[("getElementById", 1, get_element_by_id)], &[]);
     define(
@@ -1397,6 +1408,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("setAttr", 3, internal_set_attr),
         ("slot", 2, internal_slot),
         ("setSlot", 3, internal_set_slot),
+        ("setSheetRules", 3, internal_set_sheet_rules),
         ("control", 2, internal_control),
         ("setControl", 3, internal_set_control),
         ("descendants", 1, internal_descendants),

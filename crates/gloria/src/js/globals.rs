@@ -139,6 +139,10 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let what = string(vm, arg(args, 0))?;
     let el = super::this_el(vm, arg(args, 1))?;
     if what == "load" {
+        // The page holds the element until its event. The GC must keep it in this task also.
+        vm.document_data_mut().pinned.push(el);
+    }
+    if what == "load" {
         super::with_core(vm, |vm, c| c.script_image(vm, el));
         return Ok(Value::UNDEFINED);
     }

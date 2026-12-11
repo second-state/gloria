@@ -31,6 +31,11 @@ pub(crate) enum Kind {
     FormElements,
     /// `select.options`.
     Options,
+    /// The child elements with one of these names: `table.tBodies`, the `rows` of a table section, `row.cells`.
+    ChildTags(&'static [&'static str]),
+    /// `table.rows`: the rows of the `thead` elements, then the rows of the table and of its `tbody` elements, then
+    /// the rows of the `tfoot` elements.
+    TableRows,
     /// `classList`: the tokens of an attribute.
     Tokens(&'static str),
     /// `attributes`.
@@ -79,7 +84,7 @@ impl HostObject for AttrRef {
 pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
     let name = match kind {
         Kind::ChildNodes | Kind::Name(_) | Kind::Static(_) => "NodeList",
-        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options => "HTMLCollection",
+        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
@@ -146,6 +151,13 @@ fn nodes(vm: &Vm, o: ObjId) -> Vec<Value> {
                 .collect()
         }
         Kind::Options => all(&|n| vm.is_html(n, "option")),
+        Kind::ChildTags(tags) => vm.children(root).filter(|n| tags.iter().any(|t| vm.is_html(*n, t))).map(NodeId::value).collect(),
+        Kind::TableRows => {
+            let rows = |section: NodeId| vm.children(section).filter(|n| vm.is_html(*n, "tr")).collect::<Vec<_>>();
+            let sections = |name: &str| vm.children(root).filter(|n| vm.is_html(*n, name)).flat_map(rows).collect::<Vec<_>>();
+            let body: Vec<NodeId> = vm.children(root).flat_map(|n| if vm.is_html(n, "tr") { vec![n] } else if vm.is_html(n, "tbody") { rows(n) } else { Vec::new() }).collect();
+            sections("thead").into_iter().chain(body).chain(sections("tfoot")).map(NodeId::value).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -527,7 +539,7 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         }
         (Kind::Style | Kind::Computed, _) => None,
         (_, PropKey::Index(i)) => read_only(*nodes(vm, o).get(i as usize)?),
-        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options, PropKey::Atom(_)) => {
+        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
             let found = named(vm, &nodes(vm, o), &name)?;
             Some(Prop::Data { value: found, flags: CONFIGURABLE })
@@ -708,6 +720,10 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let kind = match string(vm, arg(args, 1))?.as_str() {
         "formElements" => Kind::FormElements,
         "options" => Kind::Options,
+        "tBodies" => Kind::ChildTags(&["tbody"]),
+        "sectionRows" => Kind::ChildTags(&["tr"]),
+        "cells" => Kind::ChildTags(&["td", "th"]),
+        "tableRows" => Kind::TableRows,
         "computed" => Kind::Computed,
         "rel" => Kind::Tokens("rel"),
         _ => return vm.type_err("The collection kind is not known"),

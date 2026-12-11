@@ -299,6 +299,28 @@ pub(crate) struct ModuleFiles {
     wanted: Vec<String>,
     /// The URLs that the engine asked for.
     asked: std::collections::HashSet<String>,
+    /// The `imports` of the import maps of the document: a specifier, or the start of a specifier that ends with
+    /// `/`, and the URL in its place.
+    imports: Vec<(String, String)>,
+}
+
+impl ModuleFiles {
+    /// The URL of a module specifier: the import maps of the document first, then the URL of the referrer.
+    fn resolve(&self, referrer: &str, specifier: &str) -> String {
+        // A specifier that starts with `/`, `./`, or `../`, or that is a URL, is a URL before the map sees it.
+        let is_url = specifier.starts_with('/') || specifier.starts_with("./") || specifier.starts_with("../") || Url::parse(specifier, None).is_ok();
+        let key = if is_url { resolve(referrer, specifier) } else { specifier.to_string() };
+        if let Some((_, to)) = self.imports.iter().find(|(from, _)| *from == key) {
+            return to.clone();
+        }
+        // The longest start that matches wins.
+        let starts = self.imports.iter().filter(|(from, to)| from.ends_with('/') && to.ends_with('/') && key.starts_with(from.as_str()));
+        match starts.max_by_key(|(from, _)| from.len()) {
+            Some((from, to)) => resolve(to, &key[from.len()..]),
+            None if is_url => key,
+            None => resolve(referrer, specifier),
+        }
+    }
 }
 
 impl Pending {
@@ -676,6 +698,8 @@ pub(crate) struct Core {
     pub(crate) image_waiters: Vec<(NodeId, String)>,
     /// The `load` (true) and `error` events that elements get at the next `pump`.
     pub(crate) resource_events: Vec<(NodeId, bool)>,
+    /// The `load` and `error` events that `Page::resource_events` dispatches now. The next event is the last item.
+    pub(crate) resource_dispatch: Vec<(NodeId, bool)>,
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
@@ -927,7 +951,7 @@ impl Core {
             } else if dom.is_html(n, "style") || dom.is_html(n, "link") {
                 let media = media_of(n);
                 let (key, link) = if dom.is_html(n, "style") {
-                    (format!("s{media}\0{}", dom.text_content(n)), None)
+                    (format!("s{media}\0{}", dom.sheet_text(n)), None)
                 } else {
                     let rel = dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
                     let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet") && !rel.split_ascii_whitespace().any(|t| t == "alternate");
@@ -944,7 +968,7 @@ impl Core {
                             Some(target) => self.load_sheet(slot, &target, media, 0),
                             None => {
                                 let base = self.base_url.clone();
-                                self.install_sheet(slot, &dom.text_content(n), &base, media, 0);
+                                self.install_sheet(slot, &dom.sheet_text(n), &base, media, 0);
                             }
                         }
                         slot
@@ -1399,6 +1423,7 @@ impl Page {
             observing: false,
             image_waiters: Vec::new(),
             resource_events: Vec::new(),
+            resource_dispatch: Vec::new(),
             sheet_done: Vec::new(),
             image_done: Vec::new(),
             reselect: false,
@@ -1469,6 +1494,7 @@ impl Page {
         let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator);
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
+        held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
         held
     }
 
@@ -1804,6 +1830,7 @@ impl Page {
         core.observing = false;
         core.image_waiters.clear();
         core.resource_events.clear();
+        core.resource_dispatch.clear();
         core.sheet_done.clear();
         core.image_done.clear();
         core.time_origin = core.hosts.clock.now();
@@ -1841,13 +1868,48 @@ impl Page {
         }
     }
 
+    /// Adds the `imports` of a `<script type="importmap">` element to the module map of the document.
+    /// `scopes` and `integrity` are not implemented: the console log gets a warning for them.
+    fn add_import_map(&mut self, node: NodeId) {
+        let is_map = self.dom.attr(node, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"));
+        if !is_map || !self.dom.is_connected(node) || js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE {
+            return;
+        }
+        js::node::set_slot(&mut self.dom, node.value(), js::node::SLOT_STARTED, Value::TRUE);
+        if self.dom.has_attr(node, "src") {
+            self.c.log(LogLevel::Warn, "not implemented: an import map with a `src` attribute".to_string());
+            return;
+        }
+        let text = self.dom.text_content(node);
+        self.c.refresh_base(&self.dom);
+        let base = self.c.base_url.clone();
+        // The engine parses the JSON text. The result is one text: a line for each specifier, then a line for its URL.
+        let lines = self.task(move |vm| {
+            let (text, base) = (vm.str(&text), vm.str(&base));
+            let out = js::hook(vm, "importMap", &[text, base])?;
+            vm.to_rust_string(out)
+        });
+        let Some(lines) = lines else { return };
+        let mut lines = lines.lines();
+        let mut files = self.c.module_files.borrow_mut();
+        while let (Some(from), Some(to)) = (lines.next(), lines.next()) {
+            // The first map that has a specifier wins.
+            if !files.imports.iter().any(|(key, _)| key == from) {
+                files.imports.push((from.to_string(), to.to_string()));
+            }
+        }
+    }
+
     /// Starts a script element: it runs now, or the page asks for its file. `parser` says that the HTML parser made
     /// the element. Returns the index of a script that the parser must wait for.
     fn start_script(&mut self, node: NodeId, parser: bool) -> Option<usize> {
         if self.dom.kind(node) != NodeKind::Element || js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE {
             return None;
         }
-        let module = self.script_kind(node)?;
+        let Some(module) = self.script_kind(node) else {
+            self.add_import_map(node);
+            return None;
+        };
         // A script in the content of a `template` element is not in the document: it does not run.
         if parser && !self.dom.is_connected(node) {
             return None;
@@ -2273,7 +2335,12 @@ impl Page {
                 events.push((f.element, true));
             }
         }
-        for (node, ok) in events {
+        // The list stays in the state of the page while the events run: the GC must keep a node that only this
+        // list refers to (an `Image` that a script made and did not keep).
+        events.reverse();
+        events.append(&mut self.c.resource_dispatch);
+        self.c.resource_dispatch = events;
+        while let Some((node, ok)) = self.c.resource_dispatch.pop() {
             if !self.dom.is_connected(node) && self.dom.is_html(node, "iframe") {
                 continue;
             }
@@ -2861,8 +2928,8 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     core.module_files = Rc::default();
     let files = core.module_files.clone();
     engine.set_module_loader(Box::new(move |specifier, referrer| {
-        let url = resolve(referrer, specifier);
         let mut files = files.borrow_mut();
+        let url = files.resolve(referrer, specifier);
         match files.files.get(&url) {
             Some(Ok((final_url, bytes))) => return Ok((final_url.clone(), gloria_js::ModuleData::Bytes(bytes.clone()))),
             Some(Err(reason)) => return Err(reason.clone()),

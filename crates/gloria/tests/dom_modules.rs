@@ -149,3 +149,32 @@ fn a_module_with_a_syntax_error_and_a_missing_file_report_errors() {
     assert!(lines.iter().any(|l| l.starts_with("onerror Uncaught TypeError: Cannot load the module './none.js'")), "{lines:?}");
     assert_eq!(lines.last().unwrap(), "the next module runs");
 }
+
+#[test]
+fn an_import_map_gives_the_url_of_a_specifier() {
+    let mut h = empty();
+    h.net.respond("GET", &url("/lib/app-1.js"), js("import { part } from 'kit/part.js'; export const name = 'app ' + part;"));
+    h.net.respond("GET", &url("/kit-2/part.js"), js("export const part = 'part';"));
+    h.net.respond("GET", &url("/new/x.js"), js("export const x = 'new x';"));
+    page(
+        &mut h,
+        r#"<script type="importmap">{ "imports": { "app": "/lib/app-1.js", "kit/": "/kit-2/", "/old/x.js": "/new/x.js", "bad": 5 }, "scopes": {} }</script>
+           <script type=module>
+             import { name } from 'app';
+             import { x } from '/old/x.js';
+             console.log(name, x);
+           </script>"#,
+    );
+    h.settle();
+    assert_eq!(log(&mut h), ["not implemented: `scopes` of an import map", "app part new x"]);
+}
+
+#[test]
+fn an_import_map_that_is_not_json_is_an_error_in_the_log() {
+    let mut h = empty();
+    page(&mut h, r#"<script type="importmap">{ imports </script><script>console.log('next');</script>"#);
+    h.settle();
+    let lines = log(&mut h);
+    assert!(lines[0].starts_with("ERROR uncaught SyntaxError"), "{lines:?}");
+    assert_eq!(lines[1], "next");
+}

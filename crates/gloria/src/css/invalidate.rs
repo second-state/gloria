@@ -131,6 +131,7 @@ impl Features {
             P::FocusVisible => self.state(ElementState::FOCUS_VISIBLE, reach),
             P::FocusWithin => self.focus_within = true,
             P::Target => self.state(ElementState::TARGET, reach),
+            P::Defined => self.state(ElementState::CUSTOM_DEFINED, reach),
             P::Checked => {
                 self.state(ElementState::CHECKED, reach);
                 self.attr("checked", reach);

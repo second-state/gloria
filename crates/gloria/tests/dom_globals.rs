@@ -41,6 +41,9 @@ const FUNCTIONS: &str = "
     addEventListener removeEventListener dispatchEvent
     CSS.supports CSS.escape crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
+    performance.getEntries performance.clearMarks performance.clearMeasures
+    PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
+    CSSStyleSheet CSSRule Navigator HTMLDialogElement HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
     console.log console.error console.warn console.info console.debug console.table console.group console.groupEnd console.time console.timeEnd console.assert console.trace
     navigator.sendBeacon navigator.javaEnabled
     history.pushState history.replaceState history.back history.forward history.go
@@ -65,7 +68,7 @@ const OBJECTS: &str = "
     window self globalThis top parent frames document navigator screen location history performance console
     localStorage sessionStorage crypto crypto.subtle CSS customElements
     document.documentElement document.head document.body document.defaultView
-    document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
+    document.styleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
     navigator.languages
 ";
@@ -94,10 +97,9 @@ const ABSENT: &str = "
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
-    ShadowRoot CSSStyleSheet FontFace PerformanceObserver
+    ShadowRoot FontFace document.adoptedStyleSheets document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent CompositionEvent ontouchstart document.ontouchstart
-    document.styleSheets
     Audio visualViewport screen.orientation
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
     crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey

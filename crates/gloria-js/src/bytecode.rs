@@ -346,11 +346,24 @@ pub struct Origin {
     pub is_eval: bool,
     /// The offset of the start of each line. The first report that needs a line number makes the list.
     line_starts: std::cell::OnceCell<Box<[u32]>>,
+    /// The number of UTF-16 code units before each block of `UNITS_BLOCK` bytes of the source text. A column
+    /// needs it: a file that a tool made small has one line of many thousand characters, and a page can read
+    /// the stack of an error many times.
+    units: std::cell::OnceCell<Box<[u32]>>,
+}
+
+/// The number of bytes of the source text for one item of `Origin::units`.
+const UNITS_BLOCK: usize = 256;
+
+/// The number of UTF-16 code units of the characters that start in `bytes`.
+fn utf16_units(bytes: &[u8]) -> u32 {
+    // A byte that continues a character is 10xxxxxx. A character of 4 bytes has 2 code units.
+    bytes.iter().map(|b| if b & 0xC0 == 0x80 { 0 } else if *b >= 0xF0 { 2 } else { 1 }).sum()
 }
 
 impl Origin {
     pub fn new(line: u32, column: u32, is_eval: bool) -> Origin {
-        Origin { line, column, is_eval, line_starts: Default::default() }
+        Origin { line, column, is_eval, line_starts: Default::default(), units: Default::default() }
     }
 
     /// The line and the column of the byte `offset` of `source`. Both start at 1. The column counts UTF-16 code units.
@@ -382,7 +395,21 @@ impl Origin {
         while !source.is_char_boundary(end) {
             end -= 1;
         }
-        let col = source.get(start..end).map_or(0, |s| s.encode_utf16().count()) as u32;
+        let units = self.units.get_or_init(|| {
+            let mut total = 0;
+            let before_block = |block| {
+                let before = total;
+                total += utf16_units(block);
+                before
+            };
+            source.as_bytes().chunks(UNITS_BLOCK).map(before_block).collect()
+        });
+        // The code units before a byte offset: the count of its block, and the characters of the block before it.
+        let before = |at: usize| {
+            let block = at / UNITS_BLOCK;
+            units.get(block).copied().unwrap_or(0) + utf16_units(&source.as_bytes()[(block * UNITS_BLOCK).min(at)..at])
+        };
+        let col = before(end) - before(start);
         let first = if line == 0 { self.column } else { 0 };
         (self.line + line as u32 + 1, first + col + 1)
     }
@@ -466,6 +493,22 @@ pub struct ErrorData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_counts_utf16_code_units_in_a_long_line() {
+        // A line of more than one block, with characters of 1, 2, 3, and 4 bytes.
+        let line: String = "aé中𝒳".repeat(200);
+        let source = format!("first\n{line}\nlast");
+        let origin = Origin::new(0, 0, false);
+        for (at, c) in line.char_indices() {
+            let want = line[..at].encode_utf16().count() as u32 + 1;
+            assert_eq!(origin.line_col(&source, (6 + at) as u32), (2, want), "{c} at {at}");
+        }
+        assert_eq!(origin.line_col(&source, source.len() as u32), (3, 5));
+        assert_eq!(origin.line_col(&source, 0), (1, 1));
+        // An offset in a character gives the column of the character.
+        assert_eq!(origin.line_col(&source, 8), origin.line_col(&source, 7));
+    }
 
     #[test]
     fn an_instruction_is_12_bytes() {
