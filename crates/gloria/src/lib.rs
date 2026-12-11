@@ -29,5 +29,6 @@ pub mod style;
 pub mod svg;
 mod webp;
 pub mod worker;
+mod worker_task;
 pub mod woff2;
 pub mod xml;
