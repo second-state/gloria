@@ -24,8 +24,9 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             let state = opt_string(vm, arg(args, 1))?;
             let url = string(vm, arg(args, 2))?;
             let replace = vm.to_boolean(arg(args, 3));
-            // The prelude checked the URL. For the document of a frame, the origin check of frames is one more guard.
-            if let Some(c) = core(vm).filter(|c| c.frame_id == 0 || c.frame_url_allowed(&url).is_ok()) {
+            // The prelude checked the URL. For the document of a frame, this is one more guard: the new URL
+            // must have the origin of the document.
+            if let Some(c) = core(vm).filter(|c| c.frame_id == 0 || c.url_has_own_origin(&url)) {
                 if c.base_url == c.url {
                     c.base_url = url.clone();
                 }
@@ -87,7 +88,12 @@ fn storage(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let key = if args.len() > 2 { string(vm, arg(args, 2))? } else { String::new() };
     let value = if args.len() > 3 { string(vm, arg(args, 3))? } else { String::new() };
     let Some(c) = core(vm) else { return Ok(Value::NULL) };
-    let origin = storage_origin(c.origin_url());
+    // A document of a frame with an opaque origin has a storage area of its own: no other document reads it.
+    let origin = match &c.origin {
+        crate::page::DocOrigin::Opaque(id) if c.frame_id != 0 => format!("null#{id}"),
+        _ => storage_origin(c.origin_url()),
+    };
+    let own_area = origin.starts_with("null#");
     let area = if session { &mut c.session_storage } else { &mut c.storage };
     let mut changed = false;
     enum Out {
@@ -116,7 +122,7 @@ fn storage(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         }
         _ => Out::Bool(false),
     };
-    if changed && !session {
+    if changed && !session && !own_area {
         c.storage_changed = Some(origin);
     }
     Ok(match out {

@@ -529,6 +529,8 @@ fn sync_core(frames: &mut std::collections::HashMap<u16, FrameEntry>, current: u
         }
     }
     core.realm = current;
+    // The module loader gives a script the files of its own document.
+    core.module_files.borrow_mut().current = core.doc_id;
 }
 
 /// Makes the state of the page the state of the frame of the current realm. The realm can change while the VM

@@ -1,10 +1,12 @@
 # Acceptance run with real web pages
 
-2026-12-11, on the tree that adds shadow trees and `adoptedStyleSheets` to commit 7be99ed of `main`. All numbers
-come from one run of `scripts/acceptance.py run` on this tree (the file `results.tsv` of the run). They are not
-estimates. The section "The run with shadow trees" compares this run with the run on commit 7be99ed.
+2026-12-11, on the tree that adds frames of another origin to commit 5d89134 of `main`. All numbers come from
+one run of `scripts/acceptance.py run` on this tree (the file `results.tsv` of the run), and from a second run
+of two pages after the saver got the documents of their frames. They are not estimates. The section "The run
+with frames of another origin" compares this run with a run of the binary of commit 5d89134 on the same day.
+The section "The run with shadow trees" is the record of the run before.
 
-The runs before these two were on trees that had only a part of the work. The sections "What this work fixed" and
+The runs before these were on trees that had only a part of the work. The sections "What this work fixed" and
 "The run with SVG images" at the end are the record of those runs. Their numbers are not the numbers of this tree.
 
 ## Method
@@ -64,17 +66,19 @@ demo), 7 Chinese pages, and 8 international pages.
 | Class | Pages |
 |---|---|
 | correct | 13 |
-| usable with defects | 22 |
-| broken | 5 |
+| usable with defects | 23 |
+| broken | 4 |
 | crash | 0 |
 
 No load ended with a panic. Each load had its load event. One load reached the limit of 60 seconds after its load
 event: `ustc-login` at 480 (see "The run with shadow trees").
-12 pages have one or more script errors that no code handled.
+13 pages have one or more script errors that no code handled.
 
 The class of a page comes from its two PNG files. A reader looked at all 80 files of the run on commit 7be99ed.
-In this run, 74 of the 80 files are the same as in that run, byte for byte; the reader looked at the 6 files
-that are different, and no class changed. This reader was
+In the run with shadow trees, 74 of the 80 files were the same as in that run, byte for byte; the reader looked
+at the 6 files that were different, and no class changed. In this run, 78 of the 80 files are the same as the
+files of the binary of commit 5d89134; the 2 other files are the files of `qqmail-login`, and its class changed
+(see "The run with frames of another origin"). This reader was
 stricter than the reader of the runs before: `python-docs`, `lobsters-login`, and `tsinghua-login` have a small
 fault that the runs before did not record, so the count of correct pages is not comparable with the count of the
 run before (14). No one compared the old and the new PNG files of these three pages.
@@ -84,54 +88,54 @@ load event on the machine of the run.
 
 | Page | Kind | URL | Class | Script errors | Load ms | First script error |
 |---|---|---|---|---|---|---|
-| baidu-login | login-cn | https://passport.baidu.com/v2/?login | usable with defects | 0 / 0 | 725 / 726 |  |
-| weibo-login | login-cn | https://passport.weibo.com/sso/signin | usable with defects | 0 / 0 | 55 / 55 |  |
-| zhihu-login | login-cn | https://www.zhihu.com/signin | usable with defects | 4 / 4 | 3050 / 3016 | Uncaught (in promise) Error: 没有获取到 'idInfo.clientId' |
-| bilibili-login | login-cn | https://passport.bilibili.com/login | usable with defects | 2 / 2 | 867 / 886 | Uncaught (in promise) TypeError: The request failed: https://api.bi... |
-| douban-login | login-cn | https://accounts.douban.com/passport/login | broken | 0 / 0 | 29 / 31 |  |
-| gitee-login | login-cn | https://gitee.com/login | usable with defects | 0 / 0 | 420 / 430 |  |
-| csdn-login | login-cn | https://passport.csdn.net/login | usable with defects | 1 / 1 | 304 / 307 | Uncaught ReferenceError: _ref1 is not defined |
-| mail163-login | login-cn | https://mail.163.com/ | usable with defects | 0 / 0 | 1779 / 1795 |  |
-| qqmail-login | login-cn | https://mail.qq.com/ | broken | 0 / 0 | 75 / 75 |  |
-| v2ex-login | login-cn | https://www.v2ex.com/signin | correct | 0 / 0 | 404 / 394 |  |
-| oschina-login | login-cn | https://www.oschina.net/home/login | usable with defects | 1 / 1 | 160 / 159 | Uncaught (in promise) TypeError: The request failed: The CORS check... |
-| tsinghua-login | login-cn | https://id.tsinghua.edu.cn/ | usable with defects | 0 / 0 | 112 / 127 |  |
-| ustc-login | login-cn | https://passport.ustc.edu.cn/login | broken | 0 / 0 | 27 / 27 |  |
-| jd-login | login-cn | https://passport.jd.com/new/login.aspx | usable with defects | 3 / 3 | 1098 / 1110 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
-| cnblogs-login | login-cn | https://account.cnblogs.com/signin | usable with defects | 0 / 0 | 591 / 579 |  |
-| github-login | login-intl | https://github.com/login | correct | 0 / 0 | 341 / 342 |  |
-| wikipedia-login | login-intl | https://en.wikipedia.org/w/index.php?title=Special:UserLogin | correct | 0 / 0 | 211 / 191 |  |
-| hn-login | login-intl | https://news.ycombinator.com/login | correct | 0 / 0 | 42 / 44 |  |
-| pypi-login | login-intl | https://pypi.org/account/login/ | usable with defects | 1 / 1 | 127 / 131 | Uncaught (in promise) Error: No ad placements found. |
-| lobsters-login | login-intl | https://lobste.rs/login | usable with defects | 0 / 0 | 74 / 73 |  |
-| sourcehut-login | login-intl | https://meta.sr.ht/login | correct | 0 / 0 | 51 / 52 |  |
-| discourse-login | login-intl | https://meta.discourse.org/login | broken | 1 / 1 | 824 / 820 | Uncaught TypeError: undefined is not a function |
-| osm-login | login-intl | https://www.openstreetmap.org/login | usable with defects | 2 / 2 | 208 / 202 | Uncaught ReferenceError: Worker is not defined |
-| bugzilla-login | login-intl | https://bugzilla.mozilla.org/login | usable with defects | 0 / 0 | 93 / 92 |  |
-| openwisp-demo-login | portal | https://demo.openwisp.io/admin/login/ | usable with defects | 0 / 0 | 146 / 146 |  |
-| baidu-home | page-cn | https://www.baidu.com/ | correct | 0 / 0 | 29 / 27 |  |
-| douban-top250 | page-cn | https://movie.douban.com/top250 | usable with defects | 0 / 0 | 434 / 468 |  |
-| bilibili-home | page-cn | https://www.bilibili.com/ | broken | 2 / 2 | 41 / 41 | Uncaught (in promise) TypeError: Cannot read properties of null (re... |
-| ruanyifeng-blog | page-cn | https://www.ruanyifeng.com/blog/ | correct | 0 / 0 | 135 / 140 |  |
-| sina-news | page-cn | https://news.sina.com.cn/ | usable with defects | 7 / 7 | 3346 / 3251 | Uncaught Error: TypeError: undefined is not a function |
-| people-news | page-cn | http://www.people.com.cn/ | correct | 0 / 0 | 524 / 532 |  |
-| zh-wikipedia-article | page-cn | https://zh.wikipedia.org/wiki/%E7%BD%91%E9%A1%B5%E6%B5%8F%E8%A7%88%E5%99%A8 | correct | 0 / 0 | 3217 / 3643 |  |
-| hn | page-intl | https://news.ycombinator.com/ | correct | 0 / 0 | 99 / 98 |  |
-| wikipedia-article | page-intl | https://en.wikipedia.org/wiki/Web_browser | usable with defects | 0 / 0 | 617 / 728 |  |
-| mdn-article | page-intl | https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input | usable with defects | 1 / 1 | 2070 / 2150 | Uncaught TypeError: Cannot read properties of undefined (reading 't... |
-| rust-book | page-intl | https://doc.rust-lang.org/book/ch01-00-getting-started.html | correct | 0 / 0 | 112 / 109 |  |
-| rust-blog | page-intl | https://blog.rust-lang.org/ | correct | 0 / 0 | 76 / 82 |  |
-| bbc-news | page-intl | https://www.bbc.com/news | usable with defects | 2 / 2 | 2663 / 2785 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
-| danluu-blog | page-intl | https://danluu.com/ | correct | 0 / 0 | 48 / 44 |  |
-| python-docs | page-intl | https://docs.python.org/3/tutorial/introduction.html | usable with defects | 0 / 0 | 119 / 172 |  |
+| baidu-login | login-cn | https://passport.baidu.com/v2/?login | usable with defects | 0 / 0 | 732 / 711 |  |
+| weibo-login | login-cn | https://passport.weibo.com/sso/signin | usable with defects | 0 / 0 | 60 / 57 |  |
+| zhihu-login | login-cn | https://www.zhihu.com/signin | usable with defects | 4 / 4 | 3027 / 3081 | Uncaught (in promise) Error: 没有获取到 `idInfo.clientId` |
+| bilibili-login | login-cn | https://passport.bilibili.com/login | usable with defects | 2 / 2 | 927 / 911 | Uncaught (in promise) TypeError: The request failed: https://api.bi... |
+| douban-login | login-cn | https://accounts.douban.com/passport/login | broken | 0 / 0 | 31 / 30 |  |
+| gitee-login | login-cn | https://gitee.com/login | usable with defects | 0 / 0 | 485 / 418 |  |
+| csdn-login | login-cn | https://passport.csdn.net/login | usable with defects | 1 / 1 | 322 / 315 | Uncaught ReferenceError: _ref1 is not defined |
+| mail163-login | login-cn | https://mail.163.com/ | usable with defects | 1 / 1 | 578 / 612 | Uncaught TypeError: Cannot read properties of undefined (reading 'p... |
+| qqmail-login | login-cn | https://mail.qq.com/ | usable with defects | 1 / 1 | 150 / 153 | Uncaught TypeError: Cannot read properties of undefined or null |
+| v2ex-login | login-cn | https://www.v2ex.com/signin | correct | 0 / 0 | 402 / 397 |  |
+| oschina-login | login-cn | https://www.oschina.net/home/login | usable with defects | 1 / 1 | 170 / 160 | Uncaught (in promise) TypeError: The request failed: The CORS check... |
+| tsinghua-login | login-cn | https://id.tsinghua.edu.cn/ | usable with defects | 0 / 0 | 120 / 132 |  |
+| ustc-login | login-cn | https://passport.ustc.edu.cn/login | broken | 0 / 0 | 29 / 28 |  |
+| jd-login | login-cn | https://passport.jd.com/new/login.aspx | usable with defects | 3 / 3 | 1114 / 1110 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
+| cnblogs-login | login-cn | https://account.cnblogs.com/signin | usable with defects | 0 / 0 | 577 / 580 |  |
+| github-login | login-intl | https://github.com/login | correct | 0 / 0 | 351 / 341 |  |
+| wikipedia-login | login-intl | https://en.wikipedia.org/w/index.php?title=Special:UserLogin | correct | 0 / 0 | 215 / 192 |  |
+| hn-login | login-intl | https://news.ycombinator.com/login | correct | 0 / 0 | 42 / 43 |  |
+| pypi-login | login-intl | https://pypi.org/account/login/ | usable with defects | 1 / 1 | 153 / 136 | Uncaught (in promise) Error: No ad placements found. |
+| lobsters-login | login-intl | https://lobste.rs/login | usable with defects | 0 / 0 | 73 / 75 |  |
+| sourcehut-login | login-intl | https://meta.sr.ht/login | correct | 0 / 0 | 53 / 50 |  |
+| discourse-login | login-intl | https://meta.discourse.org/login | broken | 1 / 1 | 841 / 831 | Uncaught TypeError: undefined is not a function |
+| osm-login | login-intl | https://www.openstreetmap.org/login | usable with defects | 2 / 2 | 203 / 212 | Uncaught ReferenceError: Worker is not defined |
+| bugzilla-login | login-intl | https://bugzilla.mozilla.org/login | usable with defects | 0 / 0 | 97 / 94 |  |
+| openwisp-demo-login | portal | https://demo.openwisp.io/admin/login/ | usable with defects | 0 / 0 | 165 / 157 |  |
+| baidu-home | page-cn | https://www.baidu.com/ | correct | 0 / 0 | 29 / 30 |  |
+| douban-top250 | page-cn | https://movie.douban.com/top250 | usable with defects | 0 / 0 | 456 / 452 |  |
+| bilibili-home | page-cn | https://www.bilibili.com/ | broken | 2 / 2 | 59 / 56 | Uncaught (in promise) undefined |
+| ruanyifeng-blog | page-cn | https://www.ruanyifeng.com/blog/ | correct | 0 / 0 | 146 / 148 |  |
+| sina-news | page-cn | https://news.sina.com.cn/ | usable with defects | 7 / 7 | 3638 / 3367 | Uncaught Error: TypeError: undefined is not a function |
+| people-news | page-cn | http://www.people.com.cn/ | correct | 0 / 0 | 558 / 520 |  |
+| zh-wikipedia-article | page-cn | https://zh.wikipedia.org/wiki/%E7%BD%91%E9%A1%B5%E6%B5%8F%E8%A7%88%E5%99%A8 | correct | 0 / 0 | 3199 / 3614 |  |
+| hn | page-intl | https://news.ycombinator.com/ | correct | 0 / 0 | 103 / 95 |  |
+| wikipedia-article | page-intl | https://en.wikipedia.org/wiki/Web_browser | usable with defects | 0 / 0 | 613 / 753 |  |
+| mdn-article | page-intl | https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input | usable with defects | 0 / 0 | 2654 / 2694 |  |
+| rust-book | page-intl | https://doc.rust-lang.org/book/ch01-00-getting-started.html | correct | 0 / 0 | 105 / 114 |  |
+| rust-blog | page-intl | https://blog.rust-lang.org/ | correct | 0 / 0 | 82 / 79 |  |
+| bbc-news | page-intl | https://www.bbc.com/news | usable with defects | 2 / 2 | 2796 / 2831 | Uncaught TypeError: Cannot read properties of undefined (reading 'l... |
+| danluu-blog | page-intl | https://danluu.com/ | correct | 0 / 0 | 48 / 45 |  |
+| python-docs | page-intl | https://docs.python.org/3/tutorial/introduction.html | usable with defects | 0 / 0 | 128 / 166 |  |
 
 ### The pages whose class comes from the replay, not from the engine
 
 - `ustc-login` (broken): the page needs the answer of a POST request before it shows its form. The two PNG files
   are empty.
 - `douban-login` (broken): the saver did not get the main script (418).
-- `bilibili-home` (broken): the scripts need requests with credentials, which the replay cannot answer, and a
-  frame of another origin.
+- `bilibili-home` (broken): the scripts need requests with credentials, which the replay cannot answer, and
+  the document of a frame of another origin, which the saved page does not have.
 - `wikipedia-login` (correct): the saved page is the page "Login error" of the site, because the saver has no
   cookies. It has no form. The PNG files show this page without a visible fault.
 - `baidu-login`, `csdn-login`, `zhihu-login`, `cnblogs-login`, `weibo-login` (usable with defects): the form is
@@ -226,6 +230,35 @@ Causes that are not in the engine:
 - Errors of the page that other browsers have too: `csdn-login` (a name without a declaration in strict mode),
   `sina-news` (a string with a wrong escape, and code that needs a file of an advertiser).
 - Scripts that examine the browser (`zhihu-login`, `jd-login`, `baidu-login`). Their code is not readable.
+
+## The run with frames of another origin
+
+The baseline is a run of the binary of commit 5d89134 on the same day and the same saved pages: 13 pages
+correct, 22 usable with defects, 5 broken, no crash, and 12 pages with script errors.
+
+A frame of another origin was an empty box in the baseline (`frame-blocked` in the record). In this run, no
+page has a `frame-blocked` record: the baseline had 20 at 1280 on 9 pages (`bbc-news`, `bilibili-home`,
+`bilibili-login`, `douban-top250`, `gitee-login`, `mail163-login`, `qqmail-login`, `sina-news`, `v2ex-login`).
+The page now asks for the document of each such frame. The saved pages did not have these documents, because
+the engine of the saver never asked for them. Thus, in the first run, each of these frames shows the error page
+of the replay, and 78 of the 80 PNG files are the same as in the baseline.
+
+For the two mail pages, `scripts/acceptance.py more qqmail-login mail163-login` downloaded the documents of the
+frames and their files (GET requests only; 16 URLs and 6 URLs). The rows of the two pages in the table come from
+a run after that. The other 7 pages have frames of advertisers, of a chat, and of a captcha; no one downloaded
+their documents, and their classes did not change.
+
+| Page | Class before / now | Script errors before / now (each width) | What changed |
+|---|---|---|---|
+| qqmail-login | broken / usable with defects | 0 / 1 | The login form is in a frame of another origin. The frame shows the panel "quick login" with its links. A click on the link for the password login shows the two fields and the button, and text that the reader typed with `--do` went into the first field. The QR code is a gray box: it needs a request that the saved page does not have. The placeholder of the field stays visible behind the text (no known cause). The script error is in the frame, after a script of the frame did not load (the saved page does not have it). |
+| mail163-login | usable with defects / usable with defects | 0 / 1 | The document of the login frame loads. A script of the frame stops with `Cannot read properties of undefined (reading 'prototype')`, so the frame does not show the form with the password. No one examined the cause. The PNG files show the QR panel of the page, as before. |
+| mdn-article | usable with defects / usable with defects | 1 / 0 | The script that stopped at `toString` runs to its end. The 26 live samples of the article are now `mdn-live-sample-result` elements with a frame of another origin in a shadow tree. The saved page does not have the documents of these frames. The PNG files did not change: the samples are below the first 800 pixels. |
+| bilibili-home | broken / broken | 2 / 2 | One error is new: the page waits for a message of its frame, and the saved page does not have the document of the frame. |
+
+What the run does not show: a login. The saver sends no cookies and no form, so no saved page has the answer
+of a login request. The tests `a_login_form_in_a_frame_of_another_origin` and
+`attack_42_the_page_does_not_see_the_input_of_the_frame` (`crates/gloria/tests/frames_cross_origin.rs`) show the
+click, the text, and the POST request of a form in a frame of another origin with a scripted network.
 
 ## The run with shadow trees
 

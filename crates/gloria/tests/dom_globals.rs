@@ -72,7 +72,7 @@ const OBJECTS: &str = "
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages
+    navigator.languages document.createElement('iframe').sandbox
 ";
 
 /// Expressions that must have the type `string`, `number`, or `boolean`.
@@ -96,7 +96,7 @@ const ABSENT: &str = "
     Worker SharedWorker WebSocket EventSource Notification indexedDB caches BroadcastChannel
     ReadableStream WritableStream CompressionStream
     document.body.animate document.body.requestFullscreen document.fonts
-    document.body.attachInternals ElementInternals
+    document.body.attachInternals ElementInternals location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
     CanvasRenderingContext2D OffscreenCanvas WebGLRenderingContext
     HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis

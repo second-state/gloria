@@ -1,9 +1,16 @@
 //! Frames: the documents of the `iframe` elements (docs/browser-design.md, section 9).
 //!
 //! A page has one engine. Each frame has its own realm and its own document in the heap of that engine.
-//! A frame loads only a document that has the origin of the document of the page: `Core::frame_url_allowed` is
-//! the one check, and `Page::commit` calls it for each document of a frame. A frame whose navigation fails the
-//! check shows nothing: the page unloads its document and tells the host (`PageEvent::FrameBlocked`).
+//! Each document has an origin (`DocOrigin`). A script gets an object of another document only if the two
+//! documents have the same origin: `frame_window` is the one function that gives a window to a script, and
+//! `frame_element` and `content_document` in `js/frames.rs` use the same check. For a document of another origin
+//! the script gets a cross-origin window: an object of its own realm that knows only the id of the frame
+//! (`js/cross.js`). Its operations are native functions that take the id, and each of them does only what the
+//! HTML Standard permits across origins.
+//!
+//! `Core::frame_url_allowed` decides if a frame can load a URL, and `Page::commit` calls it for each document
+//! of a frame. A frame whose navigation fails a check shows nothing: the page unloads its document and tells the
+//! host (`PageEvent::FrameBlocked`).
 
 use crate::dom::{self, Dom, DomTree, NodeId, ReadyState};
 use crate::geom::Point;
@@ -12,7 +19,7 @@ use crate::input::InputState;
 use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::Url;
-use crate::page::{Core, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, MAX_FRAME_DEPTH};
+use crate::page::{Core, CrossMessage, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
 use std::rc::Rc;
@@ -33,32 +40,61 @@ impl Core {
     }
 
     /// The URL whose origin is the origin of the document. A document of a frame with the URL `about:blank` or
-    /// `about:srcdoc` has the origin of the document of the page.
+    /// `about:srcdoc` has the origin of the document that has its `iframe` element. A document with a sandboxed
+    /// origin gives `about:blank`: it has no cookies, and each HTTP URL is another origin for it.
     pub(crate) fn origin_url(&self) -> &str {
-        if self.frame_id != 0 && self.url.starts_with("about:") {
-            &self.top_url
-        } else {
-            &self.url
+        self.origin_source.as_deref().unwrap_or(&self.url)
+    }
+
+    /// The identity for a new document.
+    pub(crate) fn new_doc_id(&mut self) -> u64 {
+        self.next_doc += 1;
+        self.next_doc
+    }
+
+    /// Decides if a frame can load a document with this URL. A frame shows `about:blank`, `about:srcdoc`, or a
+    /// document with an HTTP URL that has a host. The origin of the URL is the origin of the document
+    /// (`doc_identity`). Each other URL (`data:`, `blob:`, `file:`, `javascript:`) does not load into a frame.
+    pub(crate) fn frame_url_allowed(&self, url: &str) -> Result<(), &'static str> {
+        let Ok(target) = Url::parse(url, None) else { return Err("the URL of the document does not parse") };
+        match target.scheme() {
+            "about" if matches!(without_fragment(url), "about:blank" | "about:srcdoc") => Ok(()),
+            "http" | "https" if !target.origin().is_opaque() => Ok(()),
+            _ => Err("a frame does not show a document with this scheme"),
         }
     }
 
-    /// The origin check for the document of a frame. A frame shows `about:blank`, `about:srcdoc`, or a document
-    /// with an HTTP URL that has the origin of the document of the page. Each other URL has another origin or an
-    /// opaque origin (`data:`, `blob:`, `file:`), and the frame does not show it.
-    pub(crate) fn frame_url_allowed(&self, url: &str) -> Result<(), &'static str> {
-        let Ok(target) = Url::parse(url, None) else { return Err("the URL of the document has no origin") };
-        match target.scheme() {
-            "about" if matches!(without_fragment(url), "about:blank" | "about:srcdoc") => Ok(()),
-            "http" | "https" => match Url::parse(&self.top_url, None) {
-                Ok(top) if top.origin().same_origin(&target.origin()) => Ok(()),
-                _ => Err("the document does not have the origin of the page"),
-            },
-            _ => Err("a document with this scheme has an opaque origin"),
+    /// True if a URL has the origin of the document. `history.pushState` uses it.
+    pub(crate) fn url_has_own_origin(&self, url: &str) -> bool {
+        // A document with a sandboxed origin can change the path of its URL also.
+        match (Url::parse(&self.url, None), Url::parse(url, None)) {
+            (Ok(mine), Ok(u)) => !u.origin().is_opaque() && u.origin().same_origin(&mine.origin()),
+            _ => false,
         }
+    }
+
+    /// The context of a request of the document for the `SameSite` attribute of cookies: true if the URL and each
+    /// document around this document have the site of this document.
+    pub(crate) fn same_site_context(&self, target: &Url) -> bool {
+        !self.third_party && Url::parse(self.origin_url(), None).is_ok_and(|d| crate::navigate::same_site(&d, target))
+    }
+
+    /// The frames around a frame, the nearest first. The top frame has none.
+    pub(crate) fn ancestors(&self, mut id: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        while let Some(f) = self.frames.iter().find(|f| f.id == id) {
+            out.push(f.parent);
+            id = f.parent;
+            if out.len() > MAX_FRAMES {
+                break;
+            }
+        }
+        out
     }
 
     /// Stops the requests of a document that goes away, and keeps what the next document can use.
     pub(crate) fn release(&mut self, mut old: FrameCore) {
+        self.module_files.borrow_mut().forget(old.doc_id);
         for id in old.loads.keys().chain(old.fetches.keys()) {
             self.hosts.network.cancel(*id);
         }
@@ -100,6 +136,63 @@ impl Core {
     }
 }
 
+/// The origin, the URL that gives the origin, and the third-party state of the document that a frame shows.
+/// `core` is the state of the current realm.
+fn doc_facts(vm: &Vm, core: &Core, id: u32) -> Option<(DocOrigin, String, bool)> {
+    if core.frame_id == id {
+        return (!core.dead).then(|| (core.origin.clone(), core.origin_url().to_string(), core.third_party));
+    }
+    let realm = core.realm_of(id)?;
+    let c = &dom::state(vm).frames.get(&realm)?.core;
+    (!c.dead).then(|| (c.origin.clone(), c.origin_source.clone().unwrap_or_else(|| c.url.clone()), c.third_party))
+}
+
+/// True if the document of the current realm can read the document that a frame shows: the two have the same
+/// origin. A document that the page unloaded reads nothing.
+pub(crate) fn can_read(vm: &Vm, id: u32) -> bool {
+    let Some(core) = dom::state(vm).page.as_deref().filter(|c| !c.dead) else { return false };
+    core.frame_id == id || doc_facts(vm, core, id).is_some_and(|f| f.0.same(&core.origin))
+}
+
+/// The window of a frame for a script of the current realm. This is the one function that gives a window to a
+/// script. The result is the global object of the document only if the two documents have the same origin. If
+/// not, it is the cross-origin window of the current realm for the frame (`js/cross.js`). `null`: the frame
+/// shows nothing, or the page unloaded the document of the current realm.
+pub(crate) fn frame_window(vm: &mut Vm, id: u32) -> JsResult<Value> {
+    let Some(core) = dom::state(vm).page.as_deref().filter(|c| !c.dead) else { return Ok(Value::NULL) };
+    if core.frame_id == id {
+        return Ok(vm.realm_global(core.realm).map_or(Value::NULL, Value::obj));
+    }
+    let Some(realm) = core.realm_of(id) else { return Ok(Value::NULL) };
+    if can_read(vm, id) {
+        return Ok(vm.realm_global(realm).map_or(Value::NULL, Value::obj));
+    }
+    js::hook(vm, "crossWindow", &[Value::num(id as f64)])
+}
+
+/// The identity of a new document of a frame: its id, its origin, the URL that gives the origin if it is not
+/// the URL of the document, and its third-party state.
+fn doc_identity(core: &mut Core, at: usize, url: &str) -> (u64, DocOrigin, Option<String>, bool) {
+    let id = core.new_doc_id();
+    let rec = &core.frames[at];
+    let (mut origin, mut source) = if url.starts_with("about:") {
+        (rec.parent_origin.clone(), Some(rec.parent_origin_url.clone()))
+    } else {
+        (DocOrigin::of_url(url, id), None)
+    };
+    let site = source.as_deref().unwrap_or(url);
+    let same_site = match (Url::parse(&rec.parent_origin_url, None), Url::parse(site, None)) {
+        (Ok(a), Ok(b)) => crate::navigate::same_site(&a, &b),
+        _ => false,
+    };
+    let third_party = rec.parent_third_party || !same_site;
+    if rec.sandbox.origin {
+        origin = DocOrigin::Opaque(id);
+        source = Some("about:blank".to_string());
+    }
+    (id, origin, source, third_party)
+}
+
 /// The id of the frame that shows a document.
 pub(crate) fn frame_of_document(vm: &Vm, core: &Core, document: NodeId) -> Option<u32> {
     if dom::frame_document(vm, TOP_REALM) == Some(document) {
@@ -117,11 +210,13 @@ fn child_frame_get(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value
     let Some(core) = js::core(vm) else { return Ok(Value::UNDEFINED) };
     let me = core.frame_id;
     let mut children = core.frames.iter().filter(|f| f.parent == me);
-    let realm = match &name {
-        Some(name) => children.find(|f| f.name == *name).and_then(|f| f.realm),
-        None => index.and_then(|i| children.nth(i)).and_then(|f| f.realm),
+    let child = match &name {
+        Some(name) => children.find(|f| f.name == *name),
+        None => index.and_then(|i| children.nth(i)),
     };
-    Ok(realm.and_then(|r| vm.realm_global(r)).map_or(Value::UNDEFINED, Value::obj))
+    let Some(id) = child.filter(|f| f.realm.is_some()).map(|f| f.id) else { return Ok(Value::UNDEFINED) };
+    let window = frame_window(vm, id)?;
+    Ok(if window.is_null() { Value::UNDEFINED } else { window })
 }
 
 /// The setter of such a property: the property becomes a data property, as a declaration of a script expects.
@@ -178,16 +273,17 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     let sandbox = Sandbox::parse(vm.attr(element, "sandbox"), inherited);
     let never = if depth > MAX_FRAME_DEPTH {
         Some("the frame has too many frames around it")
-    } else if sandbox.is_none() {
-        Some("the sandbox attribute asks for an opaque origin or for no scripts, and the page cannot give that")
+    } else if core.frames.len() >= core.max_frames {
+        Some("the page has too many frames")
     } else {
         None
     };
+    let (parent_origin, parent_origin_url, parent_third_party) = doc_facts(vm, core, parent)?;
     let id = core.next_frame_id;
     core.next_frame_id += 1;
     let element_root = vm.root(element.value());
     let name = vm.attr(element, "name").unwrap_or("").to_string();
-    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, sandbox: sandbox.unwrap_or(inherited), never });
+    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, sandbox, never, parent_origin, parent_origin_url, parent_third_party });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }
@@ -240,6 +336,7 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
         return None;
     }
     let (id, parent, sandbox) = (rec.id, rec.parent, rec.sandbox);
+    let (doc_id, origin, origin_source, third_party) = doc_identity(core, at, "about:blank");
     // The base URL of the document is the base URL of its parent.
     let base = if core.frame_id == parent {
         core.base_url.clone()
@@ -252,6 +349,10 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
         base_url: base.clone(),
         fallback_base: Some(base),
         sandbox,
+        doc_id,
+        origin,
+        origin_source,
+        third_party,
         viewport: Viewport { width: 300.0, height: 150.0, device_pixel_ratio: core.viewport.device_pixel_ratio },
         time_origin: core.hosts.clock.now(),
         style_dirty: true,
@@ -330,6 +431,7 @@ impl Page {
         self.swap_side(previous, id);
         self.frame_stack.push((previous, previous_realm, self.events.len()));
         self.frame = id;
+        self.name_scripts();
         true
     }
 
@@ -360,6 +462,7 @@ impl Page {
         dom::sync_page(&mut self.dom, &mut self.c);
         self.swap_side(left, previous);
         self.frame = previous;
+        self.name_scripts();
         // A navigation of the frame failed the origin check while the frame was the current frame.
         if left != previous && !self.frame_stack.iter().any(|s| s.0 == left) {
             while let Some(at) = self.frame_blocked.iter().position(|b| b.0 == left) {
@@ -368,6 +471,14 @@ impl Page {
                 self.report_block(left, url, reason);
             }
         }
+    }
+
+    /// Gives the engine the URL of the current document as the name of the script text that has no other name
+    /// (the text of a timer, for example). Without this, such a text of one document has the name of the last
+    /// script of another document, and `error.stack` shows that URL to a script of another origin.
+    fn name_scripts(&mut self) {
+        let url = self.c.url.clone();
+        self.dom.engine().set_script_origin(&url, 0, 0);
     }
 
     /// Runs a function with a frame as the current frame. Returns `None` if the frame shows nothing.
@@ -384,7 +495,7 @@ impl Page {
     }
 
     /// The ids of the frames that show a document, the frame of the page first. A parent comes before its children.
-    fn frame_ids(&self) -> Vec<u32> {
+    pub(crate) fn frame_ids(&self) -> Vec<u32> {
         let mut ids = vec![0];
         ids.extend(self.c.frames.iter().filter(|f| f.realm.is_some()).map(|f| f.id));
         ids.sort_unstable();
@@ -505,6 +616,26 @@ impl Page {
         }
     }
 
+    /// The URL that gives the origin of each document around the current frame, the nearest first.
+    pub(crate) fn ancestor_origin_urls(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut id = self.frame;
+        while let Some(f) = self.c.frames.iter().find(|f| f.id == id) {
+            out.push(f.parent_origin_url.clone());
+            id = f.parent;
+        }
+        out
+    }
+
+    /// The context of a document request of the current frame for the `SameSite` attribute of cookies: true
+    /// for the top frame, and for a frame if each document around it has the site of the URL.
+    pub(crate) fn frame_site_context(&self, target: &Url) -> bool {
+        match self.c.frames.iter().find(|f| f.id == self.frame) {
+            Some(f) => !f.parent_third_party && Url::parse(&f.parent_origin_url, None).is_ok_and(|p| crate::navigate::same_site(&p, target)),
+            None => true,
+        }
+    }
+
     /// Starts the load of a child frame of the current frame for new values of `src` and `srcdoc`.
     fn load_frame(&mut self, id: u32, key: (Option<String>, Option<String>)) {
         let Some(at) = self.c.frames.iter().position(|f| f.id == id) else { return };
@@ -522,6 +653,9 @@ impl Page {
             self.unload_frame(id);
             return self.report_block(id, target, reason.to_string());
         }
+        // The `sandbox` attribute applies to each document that the attributes of the element load.
+        let inherited = self.c.sandbox;
+        self.c.frames[at].sandbox = Sandbox::parse(self.dom.attr(self.c.frames[at].element, "sandbox"), inherited);
         if Url::parse(&target, None).is_ok_and(|u| u.scheme() == "javascript") {
             // The script would run in the first document of the frame. The page does not run it.
             self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in the src attribute of a frame.".to_string());
@@ -619,12 +753,17 @@ impl Page {
         let old_realm = self.c.realm;
         let mut old = FrameCore { dead: true, frame_id: id, ..Default::default() };
         self.c.swap_frame(&mut old);
+        let (doc_id, origin, origin_source, third_party) = doc_identity(&mut self.c, at, url);
         let new_core = FrameCore {
             frame_id: id,
             url: url.to_string(),
             base_url: url.to_string(),
             viewport: old.viewport,
-            sandbox: old.sandbox,
+            sandbox: self.c.frames[at].sandbox,
+            doc_id,
+            origin,
+            origin_source,
+            third_party,
             has_focus: old.has_focus,
             fallback_base: old.fallback_base.clone(),
             nav_state: old.nav_state.take(),
@@ -737,26 +876,85 @@ impl Page {
         self.c.target_frame(target)
     }
 
+    /// Decides if a script or an element of the current frame can navigate another frame (HTML Standard,
+    /// "allowed to navigate"). A frame navigates itself and the frames in it. It navigates the top frame if it has
+    /// the origin of the top document, or if the user did something in it a short time ago; the `sandbox`
+    /// attribute can forbid that or permit that. It navigates each other frame only if it has the origin of the
+    /// document of that frame or of the document around that frame. A frame with a `sandbox` attribute navigates
+    /// only itself, the frames in it, and the top frame.
+    pub(crate) fn may_navigate(&self, to: u32) -> Result<(), &'static str> {
+        let me = self.frame;
+        if to == me || self.c.ancestors(to).contains(&me) {
+            return Ok(());
+        }
+        let sandbox = self.c.sandbox;
+        let active = self.c.hosts.clock.now() - self.c.activated <= ACTIVATION_MS;
+        if to == 0 {
+            if sandbox.top_navigation {
+                return Err("the sandbox attribute of the frame does not allow a navigation of the top frame");
+            }
+            if sandbox.present {
+                // `allow-top-navigation`, or `allow-top-navigation-by-user-activation`.
+                return if !sandbox.top_with_activation || active { Ok(()) } else { Err("a navigation of the top frame from this frame needs an action of the user") };
+            }
+            let same = self.peek(0, |c| c.origin.same(&self.c.origin)).unwrap_or(false);
+            return if same || active { Ok(()) } else { Err("a navigation of the top frame from a frame of another origin needs an action of the user") };
+        }
+        if sandbox.present {
+            return Err("the sandbox attribute of the frame does not allow a navigation of this frame");
+        }
+        let target = self.peek(to, |c| c.origin.clone());
+        let around = self.c.frames.iter().find(|f| f.id == to).map(|f| f.parent_origin.clone());
+        if [target, around].into_iter().flatten().any(|o| o.same(&self.c.origin)) {
+            Ok(())
+        } else {
+            Err("a frame of another origin cannot navigate this frame")
+        }
+    }
+
+    /// Starts a navigation of another frame from the current frame, after the checks. A `javascript:` URL
+    /// would run in the document of the other frame: it runs only if the two documents have the same origin.
+    fn navigate_other(&mut self, id: u32, request: NavRequest, kind: NavKind) {
+        if let Err(reason) = self.may_navigate(id) {
+            self.c.log(LogLevel::Warn, format!("The page did not navigate a frame to {}: {reason}.", request.url));
+            return;
+        }
+        if Url::parse(&request.url, None).is_ok_and(|u| u.scheme() == "javascript") {
+            let same = self.peek(id, |c| c.origin.same(&self.c.origin)).unwrap_or(false);
+            if !same {
+                self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
+                return;
+            }
+        }
+        // A frame that shows nothing gets its first document again, so that it can navigate.
+        if let Some(at) = self.c.frames.iter().position(|f| f.id == id && f.realm.is_none()) {
+            ensure_initial_realm(&mut self.dom, &mut self.c, at, true);
+        }
+        self.later.push((id, request, kind));
+    }
+
     /// Starts a navigation in the frame that a target names. A target that names no frame (`_blank`, or a name
     /// that no frame has) names the current frame: the page has one view.
     pub(crate) fn navigate_target(&mut self, target: &str, request: NavRequest) {
         let me = self.frame;
         match self.target_frame(target) {
-            Some(id) if id != me => {
-                // A frame around this frame: the `sandbox` attribute can forbid the navigation.
-                let around = self.ancestor_urls(me).len() > self.ancestor_urls(id).len();
-                if around && self.c.sandbox.top_navigation {
-                    self.c.log(LogLevel::Warn, "The sandbox attribute of the frame does not allow a navigation of a frame around it.".to_string());
-                    return;
-                }
-                // A frame that shows nothing gets its first document again, so that it can navigate.
-                if let Some(at) = self.c.frames.iter().position(|f| f.id == id && f.realm.is_none()) {
-                    ensure_initial_realm(&mut self.dom, &mut self.c, at, true);
-                }
-                self.later.push((id, request, NavKind::New));
-            }
+            Some(id) if id != me => self.navigate_other(id, request, NavKind::New),
             _ => self.start_navigation(request),
         }
+    }
+
+    /// The navigation that a script asked for through the cross-origin window of a frame
+    /// (`location.href = url`, `location.replace(url)`). The base URL is the base URL of the script.
+    pub(crate) fn navigate_frame(&mut self, id: u32, url: &str, replace: bool) {
+        let url = resolve(&self.c.base_url, url);
+        let kind = if replace { NavKind::Replace } else { NavKind::New };
+        if id == self.frame {
+            return self.navigate_with(NavRequest::get(&url), kind);
+        }
+        if id != 0 && !self.c.frames.iter().any(|f| f.id == id) {
+            return;
+        }
+        self.navigate_other(id, NavRequest::get(&url), kind);
     }
 
     /// `window.open(url, name)`: a name of a frame navigates the frame. Without such a name the host gets the
@@ -770,6 +968,30 @@ impl Page {
             self.c.log(LogLevel::Warn, "The sandbox attribute of the frame does not allow a new view.".to_string());
         } else {
             self.events.push(PageEvent::OpenUrlRequest { url });
+        }
+    }
+
+    // ---- Messages to a window of another origin ----
+
+    /// Gives the current frame the messages that wait for it. A message whose target origin is not the origin of
+    /// the document now is dropped. The source of the event is the window of the sender as the receiver can
+    /// have it: `frame_window` makes it in the realm of the receiver.
+    pub(crate) fn deliver_messages(&mut self) {
+        let me = self.frame;
+        if !self.c.messages.iter().any(|m| m.to == me) {
+            return;
+        }
+        let (mine, other): (Vec<CrossMessage>, Vec<CrossMessage>) = std::mem::take(&mut self.c.messages).into_iter().partition(|m| m.to == me);
+        self.c.messages = other;
+        for message in mine {
+            if message.target_origin.as_ref().is_some_and(|o| !o.same(&self.c.origin)) {
+                continue;
+            }
+            self.task(move |vm| {
+                let source = frame_window(vm, message.from)?;
+                let (data, origin) = (vm.str(&message.data), vm.str(&message.origin));
+                js::hook(vm, "crossMessage", &[data, origin, source])
+            });
         }
     }
 
@@ -852,6 +1074,10 @@ impl Page {
     pub(crate) fn route_event(&mut self, event: InputEvent) -> bool {
         // The hit test needs the layout of the current tree.
         self.update_layout();
+        // An action of the user in a frame is also an action in each frame around it (`Page::may_navigate`).
+        if matches!(event, InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } | InputEvent::KeyDown { .. }) {
+            self.c.activated = self.c.hosts.clock.now();
+        }
         match event {
             InputEvent::PointerMove { x, y } | InputEvent::PointerDown { x, y, .. } | InputEvent::PointerUp { x, y, .. } | InputEvent::Wheel { x, y, .. } => {
                 let Some((id, element, at)) = self.frame_at(x, y) else {

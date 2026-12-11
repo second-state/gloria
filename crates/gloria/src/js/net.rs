@@ -572,20 +572,25 @@ fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let origin = Url::parse(c.origin_url(), None).map(|u| u.origin().serialize()).unwrap_or_else(|_| "null".to_string());
             let id: Vec<String> = (0..4).map(|_| format!("{:08x}", c.random())).collect();
             let target = format!("blob:{origin}/{}", id.join("-"));
-            c.blobs.insert(target.clone(), (bytes, content_type));
+            let owner = c.origin.clone();
+            c.blobs.insert(target.clone(), (bytes, content_type, owner));
             Ok(vm.str(&target))
         }
         "revoke" => {
             let target = string(vm, arg(args, 1))?;
             if let Some(c) = core(vm) {
-                c.blobs.remove(&target);
+                if c.blobs.get(&target).is_some_and(|b| b.2.same(&c.origin)) {
+                    c.blobs.remove(&target);
+                }
             }
             Ok(Value::UNDEFINED)
         }
         "get" => {
             let target = string(vm, arg(args, 1))?;
             let target = target.split('#').next().unwrap_or("").to_string();
-            let Some((bytes, content_type)) = core(vm).and_then(|c| c.blobs.get(&target).cloned()) else { return Ok(Value::NULL) };
+            // Only a document with the origin of the document that made the URL reads the bytes.
+            let found = core(vm).and_then(|c| c.blobs.get(&target).filter(|b| b.2.same(&c.origin)).map(|b| (b.0.clone(), b.1.clone())));
+            let Some((bytes, content_type)) = found else { return Ok(Value::NULL) };
             let values = vec![vm.str(&content_type), new_buffer(vm, &bytes)?];
             Ok(Value::obj(vm.new_array(values)))
         }
@@ -608,7 +613,8 @@ fn cookie(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
         .and_then(|c| {
             let target = Url::parse(c.origin_url(), None).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
             let now = c.hosts.clock.unix_time();
-            Some(c.cookies.document_cookie(&target, true, now))
+            let same_site = !c.third_party;
+            Some(c.cookies.document_cookie(&target, same_site, now))
         })
         .unwrap_or_default();
     Ok(vm.str(&text))
@@ -619,7 +625,8 @@ fn set_cookie(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     if let Some(c) = core(vm) {
         if let Some(target) = Url::parse(c.origin_url(), None).ok().filter(|u| matches!(u.scheme(), "http" | "https")) {
             let now = c.hosts.clock.unix_time();
-            c.cookies.set_document_cookie(&value, &target, true, now, &no_public_suffix);
+            let same_site = !c.third_party;
+            c.cookies.set_document_cookie(&value, &target, same_site, now, &no_public_suffix);
         }
     }
     Ok(Value::UNDEFINED)

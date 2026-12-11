@@ -124,12 +124,16 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   uses the composed tree (`composed_descendants`); code that follows what the page shows uses the flat tree
   (`flat_children`, `flat_parent_element`). Select the tree on purpose in each new walker.
   `attachInternals` and `ElementInternals` are not defined. `adoptedStyleSheets` is in `js/globals.js` (`tests/shadow_adopted.rs`).
-  An `iframe` shows a document of the origin of the page: each frame has its own realm and its own document in the
-  heap of the page (`frames.rs`, `js/frames.rs`; tests: `tests/frames.rs`, `tests/frames_security.rs`). There is no
-  window proxy, so a frame of another origin never loads: it is an empty box, and the host gets
-  `PageEvent::FrameBlocked`. `Core::frame_url_allowed` is the one origin check; each new way to navigate a frame
-  must go through it. `docs/browser-design.md`, section 9 "Frames", has the rule and what is not implemented.
-  do that work in the order that the design gives.
+  An `iframe` shows a document of each origin. Each frame has its own realm and its own document in the heap of
+  the page, and each document has an origin (`page::DocOrigin`). The rule: a script gets an object of another
+  document only if the two have the same origin. `frames::frame_window` is the one function that gives a window:
+  a document of another origin gets the cross-origin window (`js/cross.js`), an object of its own realm that
+  knows only the id of the frame. `postMessage` across origins goes as text (`Page::deliver_messages`).
+  `Core::frame_url_allowed` is the one check of the URL of a frame, and `Page::may_navigate` decides which
+  document navigates which frame. The `sandbox` attribute is done. A new binding that gives a window, a node, or
+  data of another frame must use `frame_window` or `frames::can_read`, and it needs an attack test in
+  `tests/frames_cross_origin.rs`. `docs/browser-design.md`, section 9 "Frames", has the rules, the reasons of
+  `PageEvent::FrameBlocked`, and what is not implemented (tests: `tests/frames.rs`, `tests/frames_security.rs`).
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host
   gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has only `digest` (`js/digest.rs`).
   `tests/dom_globals.rs` lists each usual global: it is implemented, or it is not defined on purpose. Keep the list

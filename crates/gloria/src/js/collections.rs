@@ -724,6 +724,7 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "tableRows" => Kind::TableRows,
         "computed" => Kind::Computed,
         "rel" => Kind::Tokens("rel"),
+        "sandbox" => Kind::Tokens("sandbox"),
         _ => return vm.type_err("The collection kind is not known"),
     };
     Ok(new(vm, arg(args, 0), kind))
