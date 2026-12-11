@@ -534,7 +534,7 @@ pub(crate) struct FrameRec {
 /// The largest number of frames around a frame.
 pub(crate) const MAX_FRAME_DEPTH: u32 = 8;
 
-/// The largest number of frames of a page.
+/// The largest number of frames of a page, if the host sets no other number (`Page::set_frame_limit`).
 pub(crate) const MAX_FRAMES: usize = 256;
 
 /// The time in milliseconds for which a user activation permits a navigation of the top frame.
@@ -688,6 +688,8 @@ pub(crate) struct Core {
     pub(crate) top_url: String,
     /// The identity of the next document.
     pub(crate) next_doc: u64,
+    /// The largest number of frames of the page (`Page::set_frame_limit`).
+    pub(crate) max_frames: usize,
     /// The messages of `postMessage` to a window of another origin that wait for their task.
     pub(crate) messages: Vec<CrossMessage>,
     /// The id of the frame of this state: 0 for the top frame.
@@ -1591,6 +1593,7 @@ impl Page {
             stale_images: Vec::new(),
             top_url: String::new(),
             next_doc: 2,
+            max_frames: MAX_FRAMES,
             messages: Vec::new(),
             frame_id: 0,
             dead: false,
@@ -1735,6 +1738,14 @@ impl Page {
     pub fn set_step_budget(&mut self, steps: u64) {
         self.step_budget = steps;
         self.dom.engine().set_step_limit(steps);
+    }
+
+    /// Sets the largest number of frames (`iframe` elements with a document) of the page. The default is 256.
+    /// Each frame has a realm of its own, and the page makes it in the task that adds the element: a host on a
+    /// small device sets a smaller number. A frame above the limit is an empty box (`PageEvent::FrameBlocked`).
+    /// The number is at most 256.
+    pub fn set_frame_limit(&mut self, frames: usize) {
+        self.c.max_frames = frames.min(MAX_FRAMES);
     }
 
     /// Takes the lines of the console log.

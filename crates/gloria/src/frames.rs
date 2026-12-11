@@ -273,7 +273,7 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     let sandbox = Sandbox::parse(vm.attr(element, "sandbox"), inherited);
     let never = if depth > MAX_FRAME_DEPTH {
         Some("the frame has too many frames around it")
-    } else if core.frames.len() >= MAX_FRAMES {
+    } else if core.frames.len() >= core.max_frames {
         Some("the page has too many frames")
     } else {
         None

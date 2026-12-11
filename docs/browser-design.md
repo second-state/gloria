@@ -1476,7 +1476,7 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `the URL of the document does not parse` | `frame_url_allowed` |
 | `a frame does not show a document with this scheme` | `frame_url_allowed`: `data:`, `blob:`, `file:`, and the others |
 | `the frame has too many frames around it` | the depth limit, 8 (`MAX_FRAME_DEPTH`) |
-| `the page has too many frames` | the limit for one page, 256 (`MAX_FRAMES`) |
+| `the page has too many frames` | the limit for one page: 256 (`MAX_FRAMES`), or the smaller number that the host set (`Page::set_frame_limit`) |
 | `the frame would show the document of a frame around it` | a frame whose URL is the URL of one of its ancestors |
 | `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
 | `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |
@@ -1510,7 +1510,10 @@ More rules:
   `X-Frame-Options`. A source with a scheme, a host (also `*.host`), and a port matches; a source that the page
   does not know refuses the document.
 - A frame whose URL is the URL of one of its ancestors does not load.
-- `Page::frame_stats` counts the frames, the realms, the nodes, and the timers.
+- `Page::frame_stats` counts the frames, the realms, the nodes, and the timers. The time to make frames grows
+  in proportion to their number: 14 ms for each frame, 3.5 s for 256 frames (a release build on the machine of
+  the measurement). With `GLORIA_GC_STRESS` the time grows with the square of the number, so a test of the
+  limit sets a small limit (`Page::set_frame_limit`).
 - The process is the second barrier: the host runs Gloria in a process of its own. All origins of a page are in
   one address space, so the rule above does not stop an attack that reads memory through a timing side channel.
 

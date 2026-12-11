@@ -1102,13 +1102,28 @@ fn attack_54_the_focus_and_the_active_element() {
 
 #[test]
 fn attack_55_too_many_frames() {
-    // The frame of the other origin makes frames without end. The page stops at its limit, and the page still works.
-    let mut h = pair("<script>for (let i = 0; i < 400; i++) document.body.appendChild(document.createElement('iframe'));</script>");
+    // The frame of the other origin makes frames without end. The page stops at its limit, and the page still
+    // works. The host sets a small limit here: the time to make N realms with `GLORIA_GC_STRESS` grows with the
+    // square of N (0.12 s * N * N in a measurement; 256 frames need more than 2 hours).
+    let mut h = empty();
+    h.page.set_frame_limit(12);
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&doc(&format!("<script>var secret = 'the secret of a';</script><iframe id=f src='{B}/frame'></iframe>"))));
+    h.net.respond("GET", &format!("{B}/frame"), other("<script>for (let i = 0; i < 20; i++) document.body.appendChild(document.createElement('iframe'));</script>"));
+    h.page.navigate(&format!("{A}/"));
     settle(&mut h);
-    let stats = h.page.frame_stats();
-    assert!(stats.frames <= 256, "{stats:?}");
-    assert!(blocked(&mut h).iter().any(|b| b.1.contains("too many frames")));
+    assert_eq!(h.page.frame_stats().frames, 12);
+    assert_eq!(blocked(&mut h).iter().filter(|b| b.1 == "the page has too many frames").count(), 9);
     assert_page_clean(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [...document.querySelectorAll('iframe')].filter((f) => f.contentWindow === null).length"), "9");
+    // The limit without a setting of the host is 256 frames. A normal run needs 3.5 s for them; a run with
+    // `GLORIA_GC_STRESS` does not do this part, because it has the same code path as the part above.
+    if std::env::var_os("GLORIA_GC_STRESS").is_none() {
+        let mut h = pair("<script>for (let i = 0; i < 400; i++) document.body.appendChild(document.createElement('iframe'));</script>");
+        settle(&mut h);
+        assert_eq!(h.page.frame_stats().frames, 256);
+        assert!(blocked(&mut h).iter().any(|b| b.1 == "the page has too many frames"));
+        assert_page_clean(&mut h);
+    }
     // Frames in frames: the depth has a limit.
     let deep = other("<iframe src='/deep'></iframe>");
     let mut h = page(&format!("<iframe src='{B}/deep?0'></iframe>"), &[]);
