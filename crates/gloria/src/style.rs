@@ -363,7 +363,7 @@ impl FromSv for LP {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<LP> {
         match sv {
             Sv::Len(l) => Some(l.to_lp(ctx)),
-            Sv::Kw(s) if s == "normal" => Some(LP::ZERO),
+            Sv::Kw(s) if s == "normal" => Some(LP::NORMAL),
             _ => None,
         }
     }
@@ -432,7 +432,7 @@ impl FromSv for Color {
 impl FromSv for CssColor {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CssColor> {
         match sv {
-            Sv::Color(c) => Some(*c),
+            Sv::Color(c) => Some(c.clone()),
             _ => None,
         }
     }
@@ -635,7 +635,7 @@ impl FromSv for Rc<[Shadow]> {
                         y: s.y.to_lp(ctx).px,
                         blur: s.blur.to_lp(ctx).px.max(0.0),
                         spread: s.spread.to_lp(ctx).px,
-                        color: s.color,
+                        color: s.color.clone(),
                         inset: s.inset,
                     })
                     .collect(),
@@ -1028,6 +1028,9 @@ pub struct ComputedStyle {
 
     // Inherited properties.
     pub color: Color,
+    /// The value of `color` with its color space, if the value is not an sRGB color of the old forms
+    /// (`color: oklch(...)`). `color` is this color in sRGB. Only the serialization reads this field.
+    pub color_wide: Option<crate::css::color::AbsColor>,
     pub font_family: Rc<[String]>,
     pub font_size: f32,
     pub font_weight: u16,
@@ -1157,8 +1160,8 @@ impl ComputedStyle {
             align_items: AlignItems::Stretch,
             align_self: AlignSelf::Auto,
             align_content: AlignContent::Stretch,
-            row_gap: LP::ZERO,
-            column_gap: LP::ZERO,
+            row_gap: LP::NORMAL,
+            column_gap: LP::NORMAL,
             order: 0,
             justify_items: JustifyItems::Normal,
             justify_self: JustifySelf::Auto,
@@ -1206,6 +1209,7 @@ impl ComputedStyle {
             animation_fill_mode: Layers::one(AnimationFillMode::None),
             animation_play_state: Layers::one(AnimationPlayState::Running),
             color: Color::BLACK,
+            color_wide: None,
             font_family: Rc::from(vec!["serif".to_string()]),
             font_size: 16.0,
             font_weight: 400,
@@ -1254,6 +1258,7 @@ impl ComputedStyle {
     pub fn inherit(parent: &ComputedStyle) -> ComputedStyle {
         ComputedStyle {
             color: parent.color,
+            color_wide: parent.color_wide,
             text_shadow: parent.text_shadow.clone(),
             image_rendering: parent.image_rendering,
             font_family: parent.font_family.clone(),
@@ -1307,7 +1312,7 @@ impl ComputedStyle {
             ($($field:ident)*) => { $(s.$field = new.$field.clone();)* };
         }
         copy!(
-            color visibility cursor pointer_events opacity z_index
+            color color_wide visibility cursor pointer_events opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
             background_color background_image background_position background_size background_repeat background_origin

@@ -15,8 +15,14 @@ const STACK: usize = 64 << 20;
 /// Loads a page of `LEVELS` nested copies of `level` around an element with the id `x`. `{h}` in `level` is a
 /// height in pixels that is larger at the outer levels. Returns the rectangle of `x`.
 fn nested(level: &'static str) -> gloria::geom::Rect {
+    nested_in("", level)
+}
+
+/// The same, with `outer` around the levels.
+fn nested_in(outer: &'static str, level: &'static str) -> gloria::geom::Rect {
     let run = move || {
         let mut html = String::from("<!doctype html><body style='height:100%'>");
+        html.push_str(outer);
         for i in 0..LEVELS {
             html.push_str(&level.replace("{h}", &((LEVELS - i) * 30).to_string()));
         }
@@ -63,6 +69,25 @@ fn grid() {
     check("<div style='display:grid;grid-template-columns:auto 1fr'><div style='height:{h}px'>s</div><div>");
     check("<div style='display:grid;grid-template-rows:1fr auto;min-height:{h}px'><div>");
     check("<div style='display:grid;place-items:center'><div>a b");
+}
+
+/// A subgrid has no tracks of its own on a subgridded axis: the grid above it sizes the tracks with the items
+/// of all levels, and each level gets its tracks.
+#[test]
+fn subgrid() {
+    const GRID: &str = "<div style='display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto'>";
+    for level in [
+        "<div style='display:grid;grid-template-columns:subgrid;grid-column:1 / 3'><i>s</i>",
+        "<div style='display:grid;grid-template-rows:subgrid;grid-row:1 / 3'><i>s</i>",
+        "<div style='display:grid;grid-template:subgrid / subgrid;grid-area:1 / 1 / 3 / 3;padding:1px;gap:2px'><i style='height:{h}px'>s</i>",
+        // Each second level is a grid with its own tracks.
+        "<div style='display:grid;grid-template:subgrid / subgrid;grid-area:1 / 1 / 3 / 3'><i>s</i><div style='display:grid;grid-template:auto auto / auto 1fr;min-height:{h}px'>",
+        "<div style='display:grid;grid-template-rows:subgrid;grid-row:1 / 3'><i>s</i><div style='display:grid;grid-template:auto auto / auto 1fr'><div style='height:{h}px'>t</div>",
+    ] {
+        // 40 subgrids in one grid: each one is a subgrid of the subgrid above it.
+        let r = nested_in(GRID, level);
+        assert!(r.width > 0.0 && r.height > 0.0, "the innermost element of {level:?} has the box {r:?}");
+    }
 }
 
 #[test]

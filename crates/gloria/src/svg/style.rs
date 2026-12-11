@@ -61,12 +61,21 @@ pub fn parse_len(text: &str) -> Option<Len> {
     })
 }
 
-/// Parses a color in a form of CSS. `currentColor` is `CssColor::Current`.
+/// Parses a color in a form of CSS. `currentColor` is `CssColor::Current`; each other color is
+/// `CssColor::Rgba`. An expression with `currentColor` in it (`color-mix(in srgb, currentColor, red)`) is not
+/// implemented for SVG: it does not parse.
 pub fn parse_color(text: &str) -> Option<CssColor> {
     let mut input = cssparser::ParserInput::new(text);
     let mut parser = cssparser::Parser::new(&mut input);
     let color = crate::css::values::parse_color(&mut parser).ok()?;
-    parser.is_exhausted().then_some(color)
+    if !parser.is_exhausted() {
+        return None;
+    }
+    match color {
+        CssColor::Expr(_) => None,
+        CssColor::Abs(c) => Some(CssColor::Rgba(c.to_color())),
+        color => Some(color),
+    }
 }
 
 /// The value of `fill` or `stroke`.
@@ -103,7 +112,7 @@ pub fn parse_paint(text: &str) -> Option<PaintSpec> {
     }
     match parse_color(text)? {
         CssColor::Current => Some(PaintSpec::Current),
-        CssColor::Rgba(c) => Some(PaintSpec::Color(c)),
+        color => Some(PaintSpec::Color(color.resolve(Color::BLACK))),
     }
 }
 
@@ -256,7 +265,7 @@ impl Spec {
                     self.font_size = Some(v);
                 }
             }
-            "stop-color" => self.stop_color = parse_color(value).or(self.stop_color),
+            "stop-color" => self.stop_color = parse_color(value).or(self.stop_color.take()),
             "clip-path" => self.clip_path = reference(value).or(self.clip_path.take()),
             "mask" => self.mask = reference(value).or(self.mask.take()),
             _ => {}

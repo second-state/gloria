@@ -272,8 +272,9 @@ const CASES: &[(&str, &str)] = &[
     (
         "flex, grid, and positions",
         "<style>.a { display: flex } .a > * { flex: 1 } .b { display: grid; grid-template-columns: 1fr 2fr } .on { position: absolute; top: 5px; right: 5px } .hl { order: -1; background: #ddd }
-         div:hover > .on { top: 20px } .a:hover { gap: 10px } section > div:first-child { float: left; width: 50px }</style>
-         <div class=a><p>one</p><p>two</p><p class=hl>three</p></div><div class=b><span>1</span><span>2</span><span class=on>3</span></div><section><div>f</div><div>g</div>text</section>",
+         div:hover > .on { top: 20px } .a:hover { gap: 10px } section > div:first-child { float: left; width: 50px }
+         .b > div { display: grid; grid-column: 1 / 3; grid-template-columns: subgrid; grid-template-rows: subgrid; padding: 2px } .b > div.hl { column-gap: 6px }</style>
+         <div class=a><p>one</p><p>two</p><p class=hl>three</p></div><div class=b><span>1</span><span>2</span><span class=on>3</span><div><span>4</span><p>5</p></div></div><section><div>f</div><div>g</div>text</section>",
     ),
     (
         "details",

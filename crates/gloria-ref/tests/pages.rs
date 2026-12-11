@@ -541,3 +541,51 @@ fn canvas_page() {
         assert!(p.0.abs_diff(50) <= 3 && p.1.abs_diff(100) <= 3 && p.2 == 128, "{p:?}");
     }
 }
+
+#[test]
+fn subgrid_page() {
+    use gloria::dom::DomTree;
+    let (page, pixmap) = render("subgrid.html");
+    assert!(!page.is_loading());
+    // The swatches: relative colors and `color-mix()`. The page background is #f4f1ea.
+    assert_eq!(pixel(&pixmap, 50, 40), (255, 0, 0), "oklch(from red l c h)");
+    assert_eq!(pixel(&pixmap, 120, 40), (128, 0, 128), "color-mix(in srgb, red, blue)");
+    // The hue of #2463eb plus 180 degrees: the red, the green, and the blue change their order.
+    assert_eq!(pixel(&pixmap, 190, 40), (0xeb, 0xac, 0x24));
+    // One half of #2463eb over the background.
+    let half = pixel(&pixmap, 260, 40);
+    assert!(half.0.abs_diff(140) <= 1 && half.1.abs_diff(170) <= 1 && half.2.abs_diff(235) <= 1, "{half:?}");
+    // `currentColor` is #0a7f3f: the red and the green change places.
+    assert_eq!(pixel(&pixmap, 400, 40), (0x7f, 0x0a, 0x3f));
+
+    let dom = page.dom();
+    let rects = |selector: fn(&str) -> bool| -> Vec<gloria::geom::Rect> {
+        dom.descendants(dom.document())
+            .into_iter()
+            .filter(|n| dom.attr(*n, "class").is_some_and(selector))
+            .filter_map(|n| dom.layout_rect(n))
+            .collect()
+    };
+    // The parts of the three cards are in the rows of the outer grid: each part has one top and one height.
+    for part in [(|c| c == "head") as fn(&str) -> bool, |c| c == "body", |c| c == "foot"] {
+        let r = rects(part);
+        assert_eq!(r.len(), 3);
+        assert!(r.iter().all(|x| x.y == r[0].y && x.height == r[0].height), "{r:?}");
+    }
+    let cards = rects(|c| c == "card");
+    assert!(cards.iter().all(|c| c.height == cards[0].height && (c.width - cards[0].width).abs() < 0.01), "{cards:?}");
+    // The fields are subgrids: the second column starts at one place. The label with the most text gives the
+    // width of the first column, also for the field with a border and padding.
+    let bars = rects(|c| c == "bar");
+    assert_eq!(bars.len(), 3);
+    assert!(bars.iter().all(|b| b.x == bars[0].x), "{bars:?}");
+    assert_eq!(bars[0].right(), 460.0);
+    // The right padding and the right border of the third field take space from its last column.
+    assert_eq!(bars[2].right(), 448.0);
+    // The gaps: 30 pixels between the tracks; a subgrid with a gap of zero and one with a gap of 60 pixels.
+    let gaps: Vec<(f32, f32)> = rects(|c| c == "cell").iter().map(|r| (r.x, r.width)).collect();
+    assert_eq!(
+        gaps,
+        [(20.0, 120.0), (170.0, 120.0), (320.0, 120.0), (20.0, 135.0), (155.0, 150.0), (305.0, 135.0), (20.0, 105.0), (185.0, 90.0), (335.0, 105.0)]
+    );
+}

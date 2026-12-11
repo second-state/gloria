@@ -1,0 +1,95 @@
+viewport <anon> 0,0 400x502
+  block <html> 0,0 400x497
+    block <body> 0,0 400x497
+      grid <div#cols> 0,0 300x24
+        grid <div#s1> 0,0 170x12
+          block <div#c1> 0,0 30x12
+            line 0,0 30x12
+              text "aaaa" 0,1 20x10
+          block <div#c2> 30,0 40x12
+            line 30,0 40x12
+              text "bbbbbbbb" 30,1 40x10
+          block <div#c3> 70,0 100x12
+            line 70,0 100x12
+              text "c" 70,1 5x10
+        block <div#c4> 0,12 30x12
+          line 0,12 30x12
+            text "dddddd" 0,13 30x10
+      grid <div#rows> 0,29 300x50
+        grid <div#card1> 0,29 100x50
+          block <div#h1> 0,29 100x20
+            line 0,29 100x12
+              text "x" 0,30 5x10
+          block <div#t1> 0,49 100x30
+        grid <div#card2> 100,29 100x50
+          block <div#h2> 100,29 100x20
+          block <div#t2> 100,49 100x30
+            line 100,49 100x12
+              text "y" 100,50 5x10
+      grid <div#both> 0,84 300x60
+        grid <div#sb> 50,94 130x50
+          block <div#b1> 50,94 60x20
+          block <div#b2> 110,94 70x20
+          block <div#b3> 50,114 130x30
+      grid <div#gaps> 0,149 300x70
+        grid <div#g1> 0,149 280x10
+          block <div#g1a> 0,149 80x10
+          block <div#g1b> 100,149 80x10
+          block <div#g1c> 200,149 80x10
+        grid <div#g2> 0,179 280x10
+          block <div#g2a> 0,179 90x10
+          block <div#g2b> 90,179 100x10
+          block <div#g2c> 190,179 90x10
+        grid <div#g3> 0,209 280x10
+          block <div#g3a> 0,209 70x10
+          block <div#g3b> 110,209 60x10
+          block <div#g3c> 210,209 70x10
+      grid <div#names> 0,224 300x50
+        grid <div#sn> 50,224 150x30
+          block <div#n1> 100,224 50x10
+          block <div#n2> 100,234 100x10
+          block <div#n3> 50,244 50x10
+          block <div#n4> 150,244 50x10
+        grid <div#sp> 0,254 100x10
+          block <div#n5> 50,254 50x10
+        grid <div#sr> 0,264 200x10
+          block <div#n6> 100,264 100x10
+      grid <div#nested> 0,279 300x10
+        grid <div#o1> 0,279 220x10
+          grid <div#o2> 40,279 180x10
+            block <div#k1> 90,279 60x10
+            block <div#k2> 150,279 70x10
+      grid <div#nestedauto> 0,294 300x10
+        grid <div#q1> 0,294 65x10
+          block <div#y1> 0,294 10x10
+            line 0,294 10x12
+              text "yy" 0,295 10x10
+          grid <div#q2> 10,294 55x10
+            block <div#y2> 10,294 25x12
+            block <div#y3> 35,294 30x12
+              line 35,294 30x12
+                text "zzzzzz" 35,295 30x10
+      grid <div#mbp> 0,309 300x48
+        grid <div#sm> 3,313 64x40
+          block <div#m1> 10,321 20x10
+          block <div#m2> 30,331 30x14
+      grid <div#clamp> 0,362 300x50
+        grid <div#sc> 0,362 100x50
+          block <div#a1> 0,362 50x10
+          block <div#a2> 50,362 50x10
+          block <div#a3> 0,372 50x10
+          block <div#a4> 0,382 100x10
+          block <div#a5> 50,392 50x10
+          block <div#a6> 0,402 50x10
+      grid <div#alone> 0,417 300x20
+        block <div> 0,417 300x10
+          block <div#f1> 0,417 300x10
+        block <div#f2> 0,427 300x10
+      flex <div> 0,442 300x20
+        grid <div#inflex> 0,442 300x20
+          block <div#f3> 0,442 300x10
+          block <div#f4> 0,452 300x10
+      grid <div#absparent> 0,467 300x30
+        grid <div#abs> 0,467 150x20
+          block <div#f5> 0,467 150x10
+          block <div#f6> 0,477 150x10

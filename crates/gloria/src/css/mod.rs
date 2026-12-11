@@ -4,6 +4,7 @@
 #![allow(clippy::result_unit_err)]
 
 pub mod cascade;
+pub mod color;
 pub mod counter;
 pub mod font_face;
 pub mod grid;

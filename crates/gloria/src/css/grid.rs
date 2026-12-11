@@ -1,4 +1,5 @@
-//! The values of the grid properties (CSS Grid Layout Level 1, section 7 and section 8) and their parsers.
+//! The values of the grid properties (CSS Grid Layout Level 1, section 7 and section 8; `subgrid` of Level 2,
+//! section 9) and their parsers.
 
 use super::values::{parse_ident, parse_len_nonneg, Ctx, Len, LP, PR};
 use cssparser::{Parser, Token};
@@ -42,6 +43,51 @@ pub enum TrackEntry<L> {
     /// `repeat(auto-fill, ...)` or `repeat(auto-fit, ...)`. The entries are names and tracks.
     /// A `repeat()` with a number is expanded by the parser.
     Repeat { fit: bool, entries: Vec<TrackEntry<L>> },
+    /// The first entry of the value `subgrid`. The entries after it are `Names` and at most one `NameRepeat`.
+    Subgrid,
+    /// `repeat(auto-fill, [a] [b] ...)` in the line names of a subgrid: the lists of names of one repetition.
+    NameRepeat(Vec<Vec<String>>),
+}
+
+/// True if the value is `subgrid`.
+pub fn is_subgrid<L>(list: &[TrackEntry<L>]) -> bool {
+    matches!(list.first(), Some(TrackEntry::Subgrid))
+}
+
+/// The names that a subgrid gives to its lines: one list for each of the `lines` lines. The repetition with
+/// `auto-fill` fills the lines that the other lists do not use. Names for lines that the subgrid does not have
+/// are ignored (CSS Grid Layout Level 2, section 9.2).
+pub fn subgrid_names<L>(list: &[TrackEntry<L>], lines: usize) -> Vec<Vec<String>> {
+    let fixed = list.iter().filter(|e| matches!(e, TrackEntry::Names(_))).count();
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for e in list {
+        match e {
+            TrackEntry::Names(n) => out.push(n.clone()),
+            TrackEntry::NameRepeat(names) if !names.is_empty() => {
+                for _ in 0..lines.saturating_sub(fixed) / names.len() {
+                    out.extend(names.iter().cloned());
+                }
+            }
+            _ => {}
+        }
+    }
+    out.resize(lines, Vec::new());
+    out
+}
+
+/// The span of a subgrid that has no span in its grid position: the number of its lists of line names minus
+/// one, or the size of its areas (CSS Grid Layout Level 2, section 9.2). A repetition with `auto-fill` counts
+/// one time.
+pub fn subgrid_span<L>(list: &[TrackEntry<L>], area_tracks: usize) -> usize {
+    let lists: usize = list
+        .iter()
+        .map(|e| match e {
+            TrackEntry::Names(_) => 1,
+            TrackEntry::NameRepeat(names) => names.len(),
+            _ => 0,
+        })
+        .sum();
+    lists.saturating_sub(1).max(area_tracks).clamp(1, MAX_TRACKS)
 }
 
 /// The value of `grid-template-columns` and of `grid-template-rows`. An empty list is `none`.
@@ -102,6 +148,8 @@ pub fn compute_list(list: &[TrackEntry<Len>], ctx: &Ctx) -> TrackList<LP> {
             TrackEntry::Names(n) => TrackEntry::Names(n.clone()),
             TrackEntry::Track(t) => TrackEntry::Track(compute_track(t, ctx)),
             TrackEntry::Repeat { fit, entries } => TrackEntry::Repeat { fit: *fit, entries: compute_list(entries, ctx) },
+            TrackEntry::Subgrid => TrackEntry::Subgrid,
+            TrackEntry::NameRepeat(n) => TrackEntry::NameRepeat(n.clone()),
         })
         .collect()
 }
@@ -259,10 +307,73 @@ fn parse_entries(input: &mut Parser, in_repeat: bool) -> PR<TrackList<Len>> {
     Ok(out)
 }
 
-/// Parses the value of `grid-template-columns` or `grid-template-rows`. `subgrid` is not implemented: it is an error.
+/// Parses the line names of a subgrid, after the keyword: `[ <line-names> | repeat(<count> | auto-fill, <line-names>+) ]*`.
+/// A repetition with a number is expanded.
+fn parse_subgrid_names(input: &mut Parser) -> PR<TrackList<Len>> {
+    let mut out: TrackList<Len> = vec![TrackEntry::Subgrid];
+    let mut lists = 0usize;
+    let mut auto = false;
+    loop {
+        if let Ok(names) = input.try_parse(parse_line_names) {
+            out.push(TrackEntry::Names(names));
+            lists += 1;
+        } else if let Ok((count, names)) = input.try_parse(|i| {
+            i.expect_function_matching("repeat").map_err(|_| ())?;
+            i.parse_nested_block(|i| {
+                let r: PR<(Option<usize>, Vec<Vec<String>>)> = (|| {
+                    let count = if keyword(i, "auto-fill") {
+                        None
+                    } else {
+                        let n = i.expect_integer().map_err(|_| ())?;
+                        if n < 1 {
+                            return Err(());
+                        }
+                        Some(n as usize)
+                    };
+                    i.expect_comma().map_err(|_| ())?;
+                    let mut names = vec![parse_line_names(i)?];
+                    while let Ok(n) = i.try_parse(parse_line_names) {
+                        names.push(n);
+                    }
+                    i.expect_exhausted().map_err(|_| ())?;
+                    Ok((count, names))
+                })();
+                r.map_err(|_| i.new_custom_error::<(), ()>(()))
+            })
+            .map_err(|_| ())
+        }) {
+            match count {
+                None if auto => return Err(()),
+                None => {
+                    auto = true;
+                    lists += names.len();
+                    out.push(TrackEntry::NameRepeat(names));
+                }
+                Some(count) => {
+                    let count = count.min(MAX_TRACKS / names.len()).max(1);
+                    lists += count * names.len();
+                    for _ in 0..count {
+                        out.extend(names.iter().cloned().map(TrackEntry::Names));
+                    }
+                }
+            }
+        } else {
+            break;
+        }
+        if lists > MAX_TRACKS + 1 {
+            return Err(());
+        }
+    }
+    Ok(out)
+}
+
+/// Parses the value of `grid-template-columns` or `grid-template-rows`.
 pub fn parse_track_list(input: &mut Parser) -> PR<TrackList<Len>> {
     if keyword(input, "none") {
         return Ok(Vec::new());
+    }
+    if keyword(input, "subgrid") {
+        return parse_subgrid_names(input);
     }
     parse_entries(input, false)
 }

@@ -464,11 +464,62 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 - A length is absolute (`px`) after the cascade. `em`, `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `pc`, `in`, `cm`, `mm`, `Q`
   are resolved. `ex` is 0.5 em and `ch` is 0.5 em: the cascade does not ask the Text interface.
 - A value that can hold a percentage is `LengthPercentage { px, percent }`. `calc()` with lengths and percentages reduces to this pair.
-- `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows.
+- `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows. This is also the
+  rule for a color expression with `currentColor` in it (see "Colors").
 - `line-height` keeps a number as a number, so that it inherits as a factor.
 - `display` is changed for floats, for absolutely positioned boxes, for flex items, and for the root element (CSS 2.2 section 9.7).
   A child of an element with `display: contents` reads the `display` of the box above that element: in a flex
   or grid container it is a flex item or a grid item.
+
+### Colors
+
+`css::color` parses and calculates the colors of CSS Color 4 and the two functions of CSS Color 5.
+
+| Form | State |
+|---|---|
+| Names, hex numbers, `transparent`, `currentColor` | done |
+| The system colors of CSS Color 4 and the old names of CSS 2 | done, with fixed values of a light color scheme |
+| `rgb()`, `rgba()`, `hsl()`, `hsla()` with commas and without commas, `hwb()` | done |
+| `lab()`, `lch()`, `oklab()`, `oklch()` | done |
+| `color()` with `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
+| `none` as a component; `calc()`, `min()`, `max()`, `clamp()` in a component | done |
+| `color-mix()` with two colors, in each space of the table and in `hsl` and `hwb`, with the four hue methods | done |
+| The relative color syntax: `rgb(from <color> ...)` and the same for each other function | done |
+| `light-dark()` | the first color: the engine has only the light color scheme |
+| `color-mix()` with more than two colors, `display-p3-linear`, `color-contrast()`, `contrast-color()`, `device-cmyk()`, `@color-profile` | do not parse |
+
+- The conversions follow the sample code of CSS Color 4 (`conversions.js`). The matrices in `css/color.rs` are copies
+  of the matrices of that file. The unit tests compare the two matrices of each pair, and they compare known
+  colors (the red of sRGB in XYZ, Lab, Oklab, Display P3, and so on).
+- A computed color is `CssColor`: `currentColor`, an sRGB color with 8 bits for each channel (the old forms: a name, a
+  hex number, `rgb()`, `hsl()`, `hwb()`), a color with its color space (`AbsColor`: three numbers, the alpha, and the
+  components that are `none`), or an expression with `currentColor` in it.
+- The parser calculates each part of a color that has no `currentColor`: `rgb(from red g r b)` is a color after the
+  parse. An expression with `currentColor` stays as a tree (`color::Node`), and each use calculates it with the color of
+  the element. Thus the value follows a change of `color`, and it inherits as an expression. For the `color` property,
+  `currentColor` is the inherited color, and the cascade calculates the expression.
+- A component expression of a relative color is a list of steps in postfix order, not a tree: a long `calc()` makes no
+  deep recursion. One component has at most 256 steps. The nesting of color functions has the limit of each
+  declaration value (`css::MAX_NESTING`).
+- A channel keyword is a number: `r`, `g`, and `b` of `rgb()` are from 0 to 255; `s`, `l`, `w`, and `b` of `hsl()` and
+  `hwb()` are from 0 to 100; a hue is a number of degrees. A channel keyword alone gives a `none` of the origin color to
+  the result; in a calculation such a channel is zero. The result of `rgb()`, `hsl()`, and `hwb()` with `from` is a
+  color of `color(srgb ...)`, and its components have no limits.
+- `color-mix()` changes the two colors to the interpolation space, keeps a `none` in the component of the same
+  category (CSS Color 4, section 12.2), makes the hue of a gray `none`, and mixes the components with the alpha as a
+  factor. A sum of the percentages that is less than 100% makes the alpha smaller.
+- **The display list has sRGB colors with 8 bits.** `CssColor::resolve` makes them. A color that is not in the sRGB
+  gamut goes through the gamut mapping of CSS Color 4, section 13.2.2: the chroma in Oklch decreases until the clipped
+  color has no visible difference from the color. A lightness of 1 or more is white. The engine does not clip the
+  components independently, because that changes the hue.
+- `getComputedStyle` gives the used value of a color property. An sRGB color of the old forms is `rgb(r, g, b)` or
+  `rgba(r, g, b, a)`. Each other color keeps its space: `lab(...)`, `lch(...)`, `oklab(...)`, `oklch(...)`, or
+  `color(<space> ...)`. A number has at most five digits after the point. `ComputedStyle::color` is an sRGB color;
+  `ComputedStyle::color_wide` keeps the color with its space for the serialization.
+- The limits: a transition or an animation of a color interpolates in sRGB with 8 bits. A gradient interpolates its
+  stops in sRGB. An SVG paint (`fill`, `stroke`, `stop-color`) takes each color without `currentColor` in an
+  expression; `fill: color-mix(in srgb, currentColor, red)` does not parse. A canvas takes all forms, and it
+  serializes `fillStyle` as an sRGB color.
 
 ### Properties
 
@@ -530,7 +581,9 @@ Grid: `display: grid` and `inline-grid`, `grid-template-columns`, `grid-template
 `grid-column-end`, `justify-items`, `justify-self`, and the shorthands `grid-template`, `grid`, `grid-row`, `grid-column`,
 `grid-area`, `place-items`, `place-self`, `place-content`. A track list has lengths, percentages, `fr`, `min-content`,
 `max-content`, `auto`, `minmax()`, `fit-content()`, line names, and `repeat()` with a number, `auto-fill`, or `auto-fit`.
-The parser expands a `repeat()` with a number. `subgrid` does not parse.
+The parser expands a `repeat()` with a number. `grid-template-columns` and `grid-template-rows` take `subgrid` with
+its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `gap: normal` is a value of its own
+(`LP::NORMAL`): it is zero, but a subgrid with this value has the gap of its parent.
 
 ### `CSS.supports` and `@supports`
 
@@ -655,7 +708,7 @@ A layout tree dump prints the fragment tree. The tests compare this text.
 A container can lay out one child more than one time: a flex container lays out a column item for its content
 height and then for its used size, and a stretched item of a row or of a grid area has a second layout.
 `LayoutCx::layout_box` keeps its results for one layout pass. The key is the box, the content-box width, the
-containing block, the forced height, and the mode. The table stores a result at the second layout with the same
+containing block, the forced height, and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
 key, so a box with one layout makes no copy of its fragment. Without the table, the time for nested containers
 grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode with a time limit.
 The layout has three modes: the usual one, a layout that only measures (it does not record the positioned boxes),
@@ -708,7 +761,7 @@ and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the conten
 
 ### Grid layout
 
-`layout::grid` is CSS Grid Layout Level 1 with `gap`. The steps:
+`layout::grid` is CSS Grid Layout Level 1 with `gap`, and `subgrid` of Level 2. The steps:
 
 1. **The explicit grid.** The track lists and the areas give the explicit tracks and the names of the lines. An area
    gives the names `name-start` and `name-end`. `repeat(auto-fill)` and `repeat(auto-fit)` fill the content box when its
@@ -729,7 +782,37 @@ and `wrap-reverse`. The automatic minimum size (`min-width: auto`) is the conten
 5. **Positioned children.** A child with `position: absolute` and a grid position has its grid area as its containing
    block, if the grid container is its containing block. A line that is `auto` is the padding edge of the container.
 
-The limits: no `subgrid`; the column sizes are not computed again after the row sizes (section 11.1, step 3 and 4); a
+**Subgrid** (CSS Grid Layout Level 2, section 9). A grid item that is a grid container can have `subgrid` for its
+columns, for its rows, or for the two axes. On such an axis the box has no tracks of its own.
+
+- The box is a subgrid only if it is an item in flow of a grid container (`sub_axes`). For each other box (the child
+  of a block or of a flex container, a box with `position: absolute`) the value is `none`.
+- The explicit grid of the axis is the tracks of the parent that the area of the subgrid covers. It has no implicit
+  tracks: an item with a position out of this grid goes to the last track on that side, and a span ends at the last
+  line. A subgrid without a span in its grid position covers the tracks that its line names or its areas give.
+- A line has the names of the line of the parent (also the `-start` and `-end` names of the areas of the parent), the
+  names of the subgrid, and the names of the areas of the subgrid.
+- The grid that owns the tracks sizes them. `column_spans` and `row_spans` collect the contributions: an item of a
+  subgrid gives its contribution to the tracks that it covers, as an item of the outer grid does. An item at the
+  first or the last line of the subgrid needs more space: the margin, the border, and the padding of the subgrid on
+  that side. The subgrid is also an item without content, with these sizes. For the rows, `row_spans` places the items
+  of the subgrid, finds its columns, and lays out each item at the width of its columns.
+- The subgrid fills its area on a subgridded axis: the alignment and the `width`, `height`, `min-` and `max-` sizes of
+  its style do not apply. The parent gives it the positions of the tracks (`SubAxis`, `LayoutCx::set_subgrid`) before
+  the layout. The number of this record is a part of the key of `layout_box`.
+- The area of an item of the subgrid ends at the content box of the subgrid.
+- The gap of a subgrid with `gap: normal` is the gap of its parent. If the subgrid has its own gap, the tracks stay,
+  and each side of an area that has a gutter moves by one half of the difference between the two gaps. An item needs
+  this half more (or less) space in the track sizing.
+- A subgrid in a subgrid gets the tracks of the grid that owns them, not the areas of the subgrid between the two.
+- The time: the outer grid visits each level of its subgrids one time for the columns and one time for the rows, and
+  each subgrid has one layout for each layout of its parent. `tests/layout_time.rs` has 40 levels of subgrids.
+
+The limits of subgrid: the baseline alignment does not go through a subgrid (the items of a subgrid and the items
+of its parent share no baseline); a gap of a subgrid with a percentage is zero while the tracks get their sizes; the
+placement in a subgrid for the track sizing reads no `repeat(auto-fill)` of the other axis with its definite size.
+
+The other limits: the column sizes are not computed again after the row sizes (section 11.1, step 3 and 4); a
 replaced element does not stretch (`normal` and `stretch` are the same value in `ComputedStyle`); the baseline alignment
 is only for the block axis and for items that span one row; a percentage track or gap in a container of unknown size is `auto` or zero;
 an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.

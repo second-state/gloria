@@ -162,13 +162,13 @@ fn css_color(text: &str) -> Option<CssColor> {
 /// Parses a color for a context. `currentColor` is the computed color of the `canvas` element.
 fn context_color(vm: &mut Vm, this: Value, text: &str) -> Option<Color> {
     Some(match css_color(text)? {
-        CssColor::Rgba(c) => c,
-        CssColor::Current => {
+        color @ (CssColor::Current | CssColor::Expr(_)) => {
             let canvas = vm.host_data::<Context>(this).and_then(|c| NodeId::from_value(vm, c.canvas)).filter(|n| vm.is_connected(*n));
             // The style must be current.
             with_core(vm, |vm, core| core.update_layout(vm));
-            canvas.and_then(|n| vm.style(n)).map_or(Color::BLACK, |s| s.color)
+            color.resolve(canvas.and_then(|n| vm.style(n)).map_or(Color::BLACK, |s| s.color))
         }
+        color => color.resolve(Color::BLACK),
     })
 }
 
@@ -1211,8 +1211,7 @@ fn add_color_stop(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     }
     // A gradient has no canvas: `currentColor` is black.
     let color = match css_color(&text) {
-        Some(CssColor::Rgba(c)) => c,
-        Some(CssColor::Current) => Color::BLACK,
+        Some(c) => c.resolve(Color::BLACK),
         None => return dom_err(vm, "SyntaxError", "The color of a color stop does not parse"),
     };
     let added = vm.host_data_mut::<GradientObj>(this).is_some_and(|g| g.add_stop(offset as f32, color));

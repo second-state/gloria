@@ -394,11 +394,23 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("background-image", "repeating-linear-gradient(45deg, red 0 10px, blue 10px 20px)"),
         ("background-image", "linear-gradient(red, 30%, blue)"),
         ("background-image", "url(a.png), none, linear-gradient(red, blue)"),
+        ("grid-template-columns", "subgrid"),
+        ("grid-template-rows", "subgrid [a] [b c] []"),
+        ("grid-template-rows", "subgrid [a] repeat(2, [b] [c]) repeat(auto-fill, [d]) [e]"),
+        ("grid-template", "subgrid / subgrid [a]"),
+        ("grid", "subgrid / 1fr 2fr"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }
     for (name, value) in [
-        ("grid-template-columns", "subgrid"),
+        ("grid-template-columns", "subgrid 100px"),
+        ("grid-template-columns", "subgrid [a] 1fr"),
+        ("grid-template-columns", "[a] subgrid"),
+        ("grid-template-columns", "subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b])"),
+        ("grid-template-columns", "subgrid repeat(0, [a])"),
+        ("grid-template-columns", "subgrid repeat(2, 1fr)"),
+        ("grid-template-columns", "subgrid repeat(auto-fit, [a])"),
+        ("grid-auto-columns", "subgrid"),
         ("display", "ruby"),
         ("display", "-webkit-box"),
         ("white-space", "break-spaces"),
@@ -454,7 +466,8 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         assert!(!supports_declaration(name, value), "{name}: {value}");
     }
     assert!(supports_text("(display: grid) and (not (display: ruby))"));
-    assert!(!supports_text("(display: grid) and (grid-template-columns: subgrid)"));
+    assert!(supports_text("(display: grid) and (grid-template-columns: subgrid)"));
+    assert!(!supports_text("(display: grid) and (grid-template-columns: subgrid 1fr)"));
 }
 
 #[test]

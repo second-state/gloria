@@ -8,7 +8,6 @@ use super::raster::{add_polygon, Edge, Gradient, GradientKind, Layer, Mask, Pain
 use super::stroke::{stroke, Cap, Join, StrokeStyle};
 use super::style::{parse_len, parse_transform, Len, PaintSpec, Spec};
 use super::{parse_view_box, Document, Node, Shared, Tf};
-use crate::css::values::CssColor;
 use crate::geom::Color;
 use std::rc::Rc;
 
@@ -503,7 +502,7 @@ impl Renderer<'_> {
             };
             // An offset is not less than the offset before it.
             let offset = offset.clamp(0.0, 1.0).max(stops.last().map_or(0.0, |s| s.0));
-            let c = stop.spec.stop_color.unwrap_or(CssColor::Rgba(Color::BLACK)).resolve(st.color);
+            let c = stop.spec.stop_color.as_ref().map_or(Color::BLACK, |c| c.resolve(st.color));
             let alpha = c.a as f32 / 255.0 * stop.spec.stop_opacity.unwrap_or(1.0);
             stops.push((offset, [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0, alpha]));
         }

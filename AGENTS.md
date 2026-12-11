@@ -175,6 +175,18 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   "Transitions and animations"). The cascade gives each element with an effect to `Animator::restyle`, and `Page::pump`
   calls `Animator::tick` for each frame. The tests are `crates/gloria/tests/animation.rs`.
   `crates/gloria-ref/pages/spinner.html` is a page with a spinner; `--do "wait 250; shot a.png"` shows a frame of it.
+- Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
+  "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps
+  its color space in the computed value (`CssColor::Abs`); an expression with `currentColor` stays as a tree
+  (`CssColor::Expr`) and each use calculates it, so `CssColor` is not `Copy`. The display list has sRGB colors with
+  8 bits: `CssColor::resolve` maps a color into the gamut (CSS Color 4, section 13.2). The tests are the unit tests
+  of the module and `crates/gloria/tests/css_color.rs`.
+- Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
+  "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
+  items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout
+  (`LayoutCx::set_subgrid`). A new use of the tracks of a grid must read `AxisGeom`: `pos` has the areas of the items,
+  and `raw` has the tracks for a subgrid. The tests are `tests/pages/grid-subgrid*.html` and
+  `crates/gloria-ref/pages/subgrid.html`.
 - Style is incremental (`crates/gloria/src/css/invalidate.rs`; `docs/browser-design.md`, section 5, "The incremental
   update"). The DOM tree records its changes (`dom::Change`), and the cascade runs for the elements that a change can
   reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,
