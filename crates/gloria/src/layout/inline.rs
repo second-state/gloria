@@ -52,6 +52,9 @@ struct Collector<'a, 'c> {
     boxes: Vec<IBox<'a>>,
     state: SegState,
     cb: Cb,
+    /// The width that an atomic inline can have. It is infinite for the max-content width of the container:
+    /// an inline-block then has its own max-content width.
+    available: f32,
     /// True if the lines of the block container can wrap.
     parent_wraps: bool,
 }
@@ -95,7 +98,7 @@ impl<'a> Collector<'a, '_> {
                     // An atomic inline: an inline-block, a replaced element, an inline table, an inline flex container.
                     let start = self.cx.abs.len();
                     let dims = self.cx.dims(&c.style, self.cb.width);
-                    let frag = self.cx.layout_shrink(c, self.cb, self.cb.width);
+                    let frag = self.cx.layout_shrink(c, self.cb, self.available);
                     let end = self.cx.abs.len();
                     let wrap = space_mode(c.style.white_space).wrap || self.parent_wraps;
                     self.units.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end) });
@@ -186,6 +189,7 @@ pub fn layout_inline<'a>(
             boxes: Vec::new(),
             state: SegState { after_space: true, last_char: None },
             cb,
+            available: width,
             parent_wraps,
         };
         col.collect(&b.children);
