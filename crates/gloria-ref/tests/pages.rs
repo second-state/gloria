@@ -541,3 +541,30 @@ fn canvas_page() {
         assert!(p.0.abs_diff(50) <= 3 && p.1.abs_diff(100) <= 3 && p.2 == 128, "{p:?}");
     }
 }
+
+#[test]
+fn worker_page_counts_in_a_worker_and_updates_the_page() {
+    use gloria_ref::{log_lines, run_script, settle, ManualClock};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pages").join("worker.html");
+    let text = SharedText::new(CosmicText::new());
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(text.clone()), network: Box::new(FileNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 480.0, height: 320.0, device_pixel_ratio: 1.0 });
+    page.navigate(&format!("file://{}", path.to_str().expect("a path in UTF-8")));
+    settle(&mut page);
+    run_script(&mut page, &text, &clock, "wait 20").expect("the steps");
+    assert_eq!(log_lines(&mut page), ["result: 2262 below 20000"]);
+    let layout = page.dump_layout();
+    assert!(layout.contains("There are 2262 prime numbers below 20000."), "{layout}");
+    assert_eq!(page.worker_stats().engines, 1);
+    // The bar is full: the color of the fill is at its right end.
+    let full = render_page(&page, &text);
+    let bar = page.eval("JSON.stringify(document.getElementById('fill').getBoundingClientRect())").expect("the script runs");
+    assert!(bar.contains("\"width\":386"), "{bar}");
+    assert_eq!(pixel(&full, 420, 118), (0x24, 0x63, 0xeb));
+    // A click on the button gives the worker a new task.
+    let button = page.eval("(() => { const r = document.getElementById('again').getBoundingClientRect(); return Math.round(r.x + 10) + ',' + Math.round(r.y + 10); })()").expect("the script runs");
+    run_script(&mut page, &text, &clock, &format!("click {button}; wait 20")).expect("the steps");
+    assert_eq!(log_lines(&mut page), ["result: 6057 below 60000"]);
+    assert!(page.dump_layout().contains("There are 6057 prime numbers below 60000."));
+}
