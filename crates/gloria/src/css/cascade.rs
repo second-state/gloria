@@ -992,7 +992,8 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
     }
 }
 
-/// Resolves the `var()` references in the value of a custom property. Returns `None` for a cycle or a missing name.
+/// Resolves the `var()` references in the value of a custom property. Returns `None` for a cycle, a missing name,
+/// or the guaranteed-invalid value.
 fn resolve_custom(
     name: &str,
     declared: &HashMap<&str, &str>,
@@ -1002,6 +1003,16 @@ fn resolve_custom(
     let Some(raw) = declared.get(name) else {
         return inherited.get(name).cloned();
     };
+    // A CSS-wide keyword is the full value (CSS Custom Properties, section 2.3). The initial value of a custom
+    // property is the guaranteed-invalid value, so `var()` uses its fallback. A custom property inherits, and no
+    // style sheet of the user agent sets one, so `unset`, `revert`, and `revert-layer` give the inherited value.
+    let keyword = raw.trim();
+    if keyword.eq_ignore_ascii_case("initial") {
+        return None;
+    }
+    if ["inherit", "unset", "revert", "revert-layer"].iter().any(|k| keyword.eq_ignore_ascii_case(k)) {
+        return inherited.get(name).cloned();
+    }
     // A chain of `var()` that is too long for the stack (`gloria_js::guard`) has no value, as a cycle.
     if visiting.iter().any(|v| v == name) || crate::guard::stack_low() {
         return None;
