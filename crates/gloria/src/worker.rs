@@ -76,6 +76,12 @@ pub(crate) struct End {
     pub closed: bool,
     /// The other end closed. The page tells the port of this end after its last message, and then the pipe goes away.
     pub peer_gone: bool,
+    /// The global scope whose port object left this end, and that did not put the end into a message yet: only
+    /// that global scope can send the end.
+    pub sender: Option<u64>,
+    /// The global scope that gets, in the current task, the message with this end: only that global scope can
+    /// make the port object of the end.
+    pub claim: Option<u64>,
 }
 
 impl Message {
@@ -286,6 +292,7 @@ impl Hub {
     /// `worker.postMessage()`. Returns false if the queue of the worker is full. A worker that ended takes
     /// each message and does nothing with it.
     pub(crate) fn post(&mut self, id: u32, owner_doc: u64, message: Message) -> bool {
+        let message = self.accept(owner_doc, message);
         let bytes = message.bytes();
         match self.owned(id, owner_doc).filter(|r| r.life != Life::Closing) {
             Some(r) if r.inbox.len() < MAX_QUEUE && r.inbox.bytes + bytes <= MAX_QUEUE_BYTES => r.inbox.push(message, bytes),
@@ -303,6 +310,14 @@ impl Hub {
     /// `postMessage()` of the global scope of a worker, and the report of an error. Returns false if the queue
     /// of the owner is full.
     pub(crate) fn send(&mut self, id: u32, out: Out) -> bool {
+        let out = match (out, self.rec(id).map(|r| r.doc_id)) {
+            (Out::Message(message), Some(doc)) => Out::Message(self.accept(doc, message)),
+            (Out::Message(mut message), None) => {
+                message.ports.clear();
+                Out::Message(message)
+            }
+            (out, _) => out,
+        };
         let bytes = match &out {
             Out::Message(m) => m.bytes(),
             Out::Error { message, file, .. } => message.len() + file.len(),
@@ -372,6 +387,73 @@ impl Hub {
         self.discard(dropped);
     }
 
+    /// Takes the ends of a message that the global scope `doc` sends. The list of the ends comes from the
+    /// bindings, and a script can change what the bindings give (it can replace `Array.prototype.map`): the
+    /// page keeps only the ends whose port object left the caller for this message. Thus a script cannot send, or
+    /// close, the end of another global scope.
+    fn accept(&mut self, doc: u64, mut message: Message) -> Message {
+        let mut ports = Vec::new();
+        for end in std::mem::take(&mut message.ports) {
+            if ports.contains(&end) {
+                continue;
+            }
+            if let Some(e) = self.ends.get_mut(&end).filter(|e| e.home.is_none() && !e.closed && e.sender == Some(doc)) {
+                e.sender = None;
+                ports.push(end);
+            }
+        }
+        message.ports = ports;
+        message
+    }
+
+    /// The global scope `doc` gets a message with these ends in the task that comes: it can make their port objects.
+    pub(crate) fn claim(&mut self, ends: &[u32], doc: u64) {
+        for end in ends {
+            if let Some(e) = self.ends.get_mut(end).filter(|e| e.home.is_none() && !e.closed && e.sender.is_none()) {
+                e.claim = Some(doc);
+            }
+        }
+    }
+
+    /// The task of a message ended. An end of the message that got no port object closes: no script has it.
+    pub(crate) fn unclaimed(&mut self, ends: &[u32]) {
+        for end in ends {
+            if self.ends.get(end).is_some_and(|e| e.claim.is_some()) {
+                self.close_end(*end);
+            }
+        }
+    }
+
+    /// Closes the ends that no script can get. Such an end has no port object, and it is in no message that
+    /// goes to a global scope: its port object left a global scope and went into no message, or the message
+    /// with the end waits at an end that is lost also (a port that a script sent through its own channel).
+    pub(crate) fn sweep_ends(&mut self) {
+        if !self.ends.values().any(|e| e.home.is_none() && !e.closed) {
+            return;
+        }
+        let mut work: Vec<u32> = self.ends.iter().filter(|(_, e)| e.home.is_some()).map(|(n, _)| *n).collect();
+        for r in self.recs.iter().filter(|r| r.life != Life::Dead) {
+            work.extend(r.inbox.items.iter().flat_map(|(m, _)| m.ports.iter().copied()));
+            work.extend(r.outbox.items.iter().flat_map(|(out, _)| match out {
+                Out::Message(m) => m.ports.clone(),
+                Out::Error { .. } => Vec::new(),
+            }));
+        }
+        let mut reached = HashSet::new();
+        while let Some(end) = work.pop() {
+            if !reached.insert(end) {
+                continue;
+            }
+            if let Some(e) = self.ends.get(&end) {
+                work.extend(e.queue.items.iter().flat_map(|(m, _)| m.ports.iter().copied()));
+            }
+        }
+        let lost: Vec<u32> = self.ends.iter().filter(|(n, e)| e.home.is_none() && !e.closed && !reached.contains(n)).map(|(n, _)| *n).collect();
+        for end in lost {
+            self.close_end(end);
+        }
+    }
+
     /// True if the end exists and its port object is in the global scope `doc`.
     fn at_home(&self, end: u32, doc: u64) -> bool {
         self.ends.get(&end).is_some_and(|e| e.home.is_some_and(|h| h.doc == doc))
@@ -386,26 +468,30 @@ impl Hub {
         let end = self.next_pipe * 2;
         self.next_pipe += 1;
         self.ends.insert(end, End { home: Some(home), ..Default::default() });
-        self.ends.insert(end + 1, End::default());
+        self.ends.insert(end + 1, End { sender: Some(home.doc), ..Default::default() });
         end
     }
 
     /// A port came out of a message: the caller has its port object now.
     pub(crate) fn home_end(&mut self, end: u32, home: Home) {
-        if let Some(e) = self.ends.get_mut(&end).filter(|e| e.home.is_none() && !e.closed) {
+        if let Some(e) = self.ends.get_mut(&end).filter(|e| e.home.is_none() && !e.closed && e.claim == Some(home.doc)) {
             e.home = Some(home);
+            e.claim = None;
         }
     }
 
     /// A port goes into a message. `waiting` has the messages that the port got and did not dispatch: they come
     /// before the messages that wait in the hub.
     pub(crate) fn leave_end(&mut self, end: u32, doc: u64, waiting: Vec<Message>) {
-        let ours = self.at_home(end, doc) || self.ends.get(&end).is_some_and(|e| e.home.is_none() && !e.closed && e.queue.is_empty());
+        let waiting: Vec<Message> = waiting.into_iter().map(|m| self.accept(doc, m)).collect();
+        // The end is the end of a port object of the caller, or the new end of a pipe that the caller made.
+        let ours = self.at_home(end, doc) || self.ends.get(&end).is_some_and(|e| e.home.is_none() && !e.closed && e.sender == Some(doc) && e.queue.is_empty());
         let Some(e) = self.ends.get_mut(&end).filter(|_| ours) else {
             self.discard(waiting);
             return;
         };
         e.home = None;
+        e.sender = Some(doc);
         let later = e.queue.take();
         for message in waiting.into_iter().chain(later) {
             let bytes = message.bytes();
@@ -417,6 +503,7 @@ impl Hub {
 
     /// `postMessage` of a port whose other port is in another heap. Returns false if the queue is full.
     pub(crate) fn post_end(&mut self, from: u32, doc: u64, message: Message) -> bool {
+        let message = self.accept(doc, message);
         let bytes = message.bytes();
         if !self.at_home(from, doc) {
             self.discard(vec![message]);
@@ -558,6 +645,7 @@ impl Page {
         }
         self.give_worker_events();
         self.give_port_messages();
+        self.c.workers.sweep_ends();
         self.hold_workers();
         self.remove_dead_workers();
     }
@@ -699,7 +787,8 @@ impl Page {
                     break;
                 }
                 let Some(message) = page.c.workers.rec(id).and_then(|r| r.inbox.pop()) else { break };
-                page.task(move |vm| {
+                let ports = message.ports.clone();
+                page.deliver(&ports, move |vm| {
                     let args = message_values(vm, message)?;
                     js::hook(vm, "workerMessage", &args)?;
                     Ok(())
@@ -728,7 +817,11 @@ impl Page {
             let closed = r.life == Life::Closing && r.outbox.is_empty();
             self.in_owner(owner_doc, frame, parent, move |page| {
                 for out in events {
-                    page.task(move |vm| {
+                    let ports = match &out {
+                        Out::Message(message) => message.ports.clone(),
+                        Out::Error { .. } => Vec::new(),
+                    };
+                    page.deliver(&ports, move |vm| {
                         let mut args = vec![Value::num(id as f64)];
                         match out {
                             Out::Message(message) => {
@@ -774,7 +867,8 @@ impl Page {
             let gone = e.peer_gone && e.queue.is_empty();
             self.in_owner(home.doc, home.frame, (home.worker != 0).then_some(home.worker), move |page| {
                 for message in messages {
-                    page.task(move |vm| {
+                    let ports = message.ports.clone();
+                    page.deliver(&ports, move |vm| {
                         let mut args = vec![Value::num(end as f64)];
                         args.extend(message_values(vm, message)?);
                         js::hook(vm, "portMessage", &args)?;
@@ -792,6 +886,15 @@ impl Page {
                 self.c.workers.close_end(end);
             }
         }
+    }
+
+    /// Runs the task that gives a message to the global scope that is the current context. Only this global
+    /// scope, and only this task, can make the port objects of the ends of the message.
+    fn deliver(&mut self, ends: &[u32], f: impl FnOnce(&mut dom::Dom) -> gloria_js::JsResult<()> + 'static) {
+        let doc = self.c.doc_id;
+        self.c.workers.claim(ends, doc);
+        self.task(f);
+        self.c.workers.unclaimed(ends);
     }
 
     /// Runs a function in the context of the owner of a worker, if the owner is there.

@@ -38,6 +38,10 @@
 
   // The function loads each script in the call: the page waits for the network (`$.netWait`), as it does for a
   // synchronous XMLHttpRequest. A script of another origin loads also, as a `script` element of a document does.
+  const sameOrigin = (url) => {
+    const d = documentParts(), u = resolveUrl(url);
+    return Boolean(d) && u !== null && d[ORIGIN] !== 'null' && u[ORIGIN] === d[ORIGIN];
+  };
   expose('importScripts', (...urls) => {
     if ($.workerInfo()[1]) throw new TypeError('A module worker has no importScripts: it uses import');
     const targets = urls.map((url) => {
@@ -47,9 +51,12 @@
     });
     for (const url of targets) {
       let source = null, final = url, status = 0, contentType = '', muted = false, reason = 'the request did not end';
+      // True while the request did not leave the origin of the worker.
+      let own = sameOrigin(url);
       fetching({ method: 'GET', url, headers: [], bytes: null, mode: 'no-cors', credentials: 'include', redirect: 'follow', referrer: 'client', script: true }, { limit: 0 }, {
         response(info, raw) {
           muted = info.type === 'opaque';
+          if (muted) own = false;
           status = raw.status;
           if (raw.url) final = raw.url;
           contentType = findHeader(raw.headers, 'content-type') || '';
@@ -61,7 +68,9 @@
         },
         fail(kind, message) { reason = message; },
       });
-      if (source === null) fail('NetworkError', `The script '${url}' did not load: ${reason}`);
+      // The reason has the status, the type, or the network error of the response. The worker must not get them
+      // for a response of another origin: a script reads only the fact that such a script did not load.
+      if (source === null) fail('NetworkError', own ? `The script '${url}' did not load: ${reason}` : `The script '${url}' of another origin did not load`);
       if (!muted) {
         $.workerRun(source, final);
         continue;
