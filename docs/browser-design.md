@@ -78,8 +78,9 @@ No document makes the page overflow the stack of the thread. The stack guard of 
   the fragment tree do not go deeper. A style or a layout that a script reads while its own recursion is at the
   limit has the same cut, and it stays until the next change of the element.
   `style_element` keeps its large values in a second function (`style_self`), so one level of the tree uses
-  approximately 0.2 KB there. One level of the box tree builder uses approximately 4.5 KB: it gives the
-  depth that a stack permits (embedding.md, section 9).
+  approximately 0.2 KB there. `Builder::element` does the same (`open_element`, `close_element`, `pseudo_box`),
+  and the box that waits for its children is in the heap. The layout functions now give the depth that a
+  stack permits (embedding.md, section 9): a flex or a grid container uses more stack for each level than a block.
 - **Trees that stay.** `Fragment` and `LayoutBox` have a `Drop` with a work list: the page drops a deep tree
   when the stack can be at its limit.
 - **CSS.** cssparser reads nested blocks without recursion, but the `selectors` crate parses and matches a
@@ -263,6 +264,10 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
 
 ### Parsing
 
+- A media query reads the width, the height, the aspect ratio, the resolution, the orientation, and
+  `prefers-reduced-motion`; other features have a fixed answer. A length can be a math function (`calc()`,
+  `min()`, `max()`, `clamp()`). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
+  nested parentheses are read (Media Queries 4, section 3).
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
   `@-webkit-keyframes`. Other at-rules are skipped.
@@ -359,6 +364,8 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 - `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows.
 - `line-height` keeps a number as a number, so that it inherits as a factor.
 - `display` is changed for floats, for absolutely positioned boxes, for flex items, and for the root element (CSS 2.2 section 9.7).
+  A child of an element with `display: contents` reads the `display` of the box above that element: in a flex
+  or grid container it is a flex item or a grid item.
 
 ### Properties
 
@@ -542,6 +549,15 @@ One inline box can make more than one fragment (one for each line).
 A fragment is one of: box, line, text, replaced content (image, form control), list marker.
 A layout tree dump prints the fragment tree. The tests compare this text.
 
+A container can lay out one child more than one time: a flex container lays out a column item for its content
+height and then for its used size, and a stretched item of a row or of a grid area has a second layout.
+`LayoutCx::layout_box` keeps its results for one layout pass. The key is the box, the content-box width, the
+containing block, the forced height, and the mode. The table stores a result at the second layout with the same
+key, so a box with one layout makes no copy of its fragment. Without the table, the time for nested containers
+grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode with a time limit.
+The layout has three modes: the usual one, a layout that only measures (it does not record the positioned boxes),
+and a layout for an intrinsic width (in addition, the inline content does not place its floats).
+
 ### Block layout
 
 - A block formatting context (BFC) places block-level boxes from top to bottom.
@@ -557,6 +573,7 @@ A layout tree dump prints the fragment tree. The tests compare this text.
 - A float goes as high and as far to its side as the rules of section 9.5.1 permit.
 - A line box becomes shorter next to a float. A box that makes a new BFC goes next to the floats or below them.
 - `clear` moves a box below the floats. The height of a BFC root includes its floats.
+  A `br` element with `clear` (the property or the attribute of HTML) moves the next line below the floats.
 
 ### Inline layout
 
@@ -568,6 +585,9 @@ A layout tree dump prints the fragment tree. The tests compare this text.
   The full line breaking tables of UAX 14 are not implemented.
 - `overflow-wrap: anywhere`/`break-word` and `word-break: break-all` permit a break between two characters when a word is longer than the line.
 - The Text interface measures each word. The measurements are cached for one layout.
+- For the max-content width of the container, an atomic inline has its own max-content width. For the
+  min-content width, it has its min-content width.
+  For the max-content width, a percentage in `max-width` of an image is `none` (CSS Sizing 3, section 5.2.1).
 - The height of a line box comes from `line-height` and `vertical-align` (CSS 2.2 section 10.8).
 - `text-align`: `left`, `right`, `center`, `justify`, `start`, `end`.
 - `text-overflow: ellipsis`: if the content of a line is wider than the line and `overflow-x` of the block
@@ -632,7 +652,13 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
   `getBoundingClientRect` add it (`Fragment::origin`). The layout tree dump shows the place in flow.
 - `absolute`: the containing block is the padding box of the nearest positioned ancestor, or the initial containing block.
   Widths and heights follow sections 10.3.7 and 10.6.4. The static position is used when both offsets are `auto`.
+  The static position of a block-level box after the content of a line is below that line; the static position
+  of an inline-level box is after the content, on the line.
 - `fixed`: the containing block is the viewport. The display list marks the item as fixed, so that it does not scroll.
+  The fragment of a fixed box in a positioned box that the viewport contains is a child of that box, so that it
+  paints in the stacking context of that box.
+- `min-width` and `max-width` with `fit-content` use the width that is available in the containing block
+  (CSS Sizing 3, section 2.1).
 
 ### Overflow and scrolling
 
@@ -1354,7 +1380,6 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
 - An absolutely positioned box inside a relatively positioned inline box uses the nearest positioned block ancestor.
-  A block-level box out of flow in the middle of a line has its static position at the top of that line, not below it.
 - `::first-line`. `::selection` outside of a text control. `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `@counter-style` and the counter styles that are not in the list of section 5. `content` on an element (not a pseudo-element).

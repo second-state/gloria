@@ -34,8 +34,8 @@ enum Unit<'a> {
     Word { text: String, width: f32, run: usize, break_before: bool },
     /// White space. `collapsible` space goes away at the two ends of a line.
     Space { text: String, width: f32, run: usize, collapsible: bool },
-    /// A forced line break.
-    Newline,
+    /// A forced line break. A `br` element with `clear` moves the next line below the floats.
+    Newline(Clear),
     Open(usize),
     Close(usize),
     Atomic { b: &'a LayoutBox, frag: Option<Fragment>, dims: Dims, break_before: bool, abs: (usize, usize) },
@@ -52,6 +52,9 @@ struct Collector<'a, 'c> {
     boxes: Vec<IBox<'a>>,
     state: SegState,
     cb: Cb,
+    /// The width that an atomic inline can have. It is infinite for the max-content width of the container:
+    /// an inline-block then has its own max-content width.
+    available: f32,
     /// True if the lines of the block container can wrap.
     parent_wraps: bool,
 }
@@ -72,7 +75,7 @@ impl<'a> Collector<'a, '_> {
             match &c.kind {
                 BoxKind::Text(text) => self.text(c, text),
                 BoxKind::Br => {
-                    self.units.push(Unit::Newline);
+                    self.units.push(Unit::Newline(c.style.clear));
                     self.state = SegState { after_space: true, last_char: None };
                 }
                 BoxKind::Marker(_) => {}
@@ -95,7 +98,7 @@ impl<'a> Collector<'a, '_> {
                     // An atomic inline: an inline-block, a replaced element, an inline table, an inline flex container.
                     let start = self.cx.abs.len();
                     let dims = self.cx.dims(&c.style, self.cb.width);
-                    let frag = self.cx.layout_shrink(c, self.cb, self.cb.width);
+                    let frag = self.cx.layout_shrink(c, self.cb, self.available);
                     let end = self.cx.abs.len();
                     let wrap = space_mode(c.style.white_space).wrap || self.parent_wraps;
                     self.units.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end) });
@@ -132,7 +135,7 @@ impl<'a> Collector<'a, '_> {
                     let width = self.cx.measure(style, &seg.text);
                     self.units.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse });
                 }
-                SegKind::Newline => self.units.push(Unit::Newline),
+                SegKind::Newline => self.units.push(Unit::Newline(Clear::None)),
             }
         }
     }
@@ -186,6 +189,7 @@ pub fn layout_inline<'a>(
             boxes: Vec::new(),
             state: SegState { after_space: true, last_char: None },
             cb,
+            available: width,
             parent_wraps,
         };
         col.collect(&b.children);
@@ -195,7 +199,7 @@ pub fn layout_inline<'a>(
     let style = &b.style;
     let strut = cx.metrics(style);
     let strut_lh = cx.line_height(style);
-    let measuring = !width.is_finite() || cx.is_measuring();
+    let measuring = !width.is_finite() || cx.is_sizing();
     let mut flow = Flow::default();
     let mut y = 0.0f32;
     let mut i = 0usize;
@@ -218,13 +222,15 @@ pub fn layout_inline<'a>(
         let mut last_break: Option<usize> = None;
         let mut has_content = false;
         let mut forced = false;
+        let mut line_clear = Clear::None;
         let mut deferred: Vec<&'a LayoutBox> = Vec::new();
         let mut retry_lower = false;
         let mut j = i;
         while j < units.len() {
             let avail = right - left;
             match &units[j] {
-                Unit::Newline => {
+                Unit::Newline(clear) => {
+                    line_clear = *clear;
                     end = j + 1;
                     forced = true;
                     break;
@@ -387,6 +393,9 @@ pub fn layout_inline<'a>(
         for fb in deferred {
             let frag = cx.layout_float(fb, cb, floats, origin, y);
             flow.fragments.push(frag);
+        }
+        if line_clear != Clear::None && width.is_finite() {
+            y = y.max(floats.clear_y(line_clear) - origin.y);
         }
     }
     flow.height = y;
@@ -787,11 +796,15 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
             Unit::Abs(ab) => {
                 let ab: &'a LayoutBox = ab;
-                // A box that was block-level has its static position at the start of the line.
-                let sx = if ab.style.was_inline { x } else { left };
-                cx.push_abs(ab, Point::new(sx, y));
+                // A box that was block-level has its static position at the start of the line. If the line has
+                // content before the box, the position is below the line: the box would start a new line there
+                // (CSS 2.2, section 10.6.4: the position that the box has with `position: static`).
+                let block_level = !ab.style.was_inline;
+                let sx = if block_level { left } else { x };
+                let sy = if block_level && seen { y + line_height } else { y };
+                cx.push_abs(ab, Point::new(sx, sy));
             }
-            Unit::Newline | Unit::Float(_) | Unit::Done => {}
+            Unit::Newline(_) | Unit::Float(_) | Unit::Done => {}
         }
     }
     let cur_shift = shifts.last().map(|s| s.1).unwrap_or(0.0);

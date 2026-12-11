@@ -52,6 +52,7 @@ impl Dims {
 }
 
 /// A box with `position: absolute` or `fixed` that waits for the layout of its containing block.
+#[derive(Clone)]
 pub struct AbsPending<'a> {
     pub b: &'a LayoutBox,
     /// The static position, relative to the border box of the fragment that is in work.
@@ -69,10 +70,26 @@ pub struct LayoutCx<'a> {
     /// block. Without them, the time for nested blocks grows with the third power of the depth.
     through: std::cell::RefCell<HashMap<(*const LayoutBox, u32), bool>>,
     top_margins: std::cell::RefCell<HashMap<(*const LayoutBox, u32), block::Margin>>,
+    /// The results of `layout_box`. A container can lay out one child more than one time (a flex item: one time
+    /// for its content size and one time for its used size). Without this table, the time for nested containers
+    /// grows exponentially with the depth. The value is `None` after the first layout and the result after the
+    /// second layout: thus a box that has one layout, which is the usual case, makes no copy of its fragment.
+    boxes: HashMap<BoxKey, Option<BoxResult<'a>>>,
     pub abs: Vec<AbsPending<'a>>,
     /// More than zero while a layout only measures: then boxes out of flow are not recorded.
     measuring: u32,
+    /// More than zero while a layout finds the min-content or the max-content width of a box. Then the inline
+    /// content does not place its floats: a float adds its width to the width of the content.
+    sizing: u32,
 }
+
+/// The input of `layout_box`: the box, the content-box width, the containing block, the forced height, and
+/// the mode (a layout that only measures does not record the boxes out of flow, and a layout for an intrinsic
+/// width does not place the floats of inline content). The numbers are bit patterns.
+type BoxKey = (*const LayoutBox, u32, u32, Option<u32>, Option<u32>, u8);
+
+/// The output of `layout_box`: the fragment, and the positioned boxes that still wait for a containing block.
+type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
 /// the positioned boxes whose containing block is the viewport.
@@ -86,8 +103,10 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         intrinsic: HashMap::new(),
         through: Default::default(),
         top_margins: Default::default(),
+        boxes: HashMap::new(),
         abs: Vec::new(),
         measuring: 0,
+        sizing: 0,
     };
     let cb = Cb { width: viewport.width, height: Some(viewport.height) };
     let mut floats = FloatCtx::new();
@@ -254,16 +273,20 @@ impl<'a> LayoutCx<'a> {
     pub fn clamp_width(&mut self, b: &'a LayoutBox, w: f32, cb_width: f32, dims: &Dims) -> f32 {
         let style = &b.style;
         let mut w = w;
+        // `fit-content` is the max-content width, but not more than the width that is available in the
+        // containing block, and not less than the min-content width (CSS Sizing 3, section 2.1).
         match style.max_width {
             Size::Lp(lp) => w = w.min(Self::content_size(style, lp.resolve(cb_width), dims.bp_h())),
             Size::MinContent => w = w.min(self.intrinsic(b).0),
-            Size::MaxContent | Size::FitContent => w = w.min(self.intrinsic(b).1),
+            Size::MaxContent => w = w.min(self.intrinsic(b).1),
+            Size::FitContent => w = w.min(self.shrink_to_fit(b, cb_width, dims)),
             Size::Auto => {}
         }
         match style.min_width {
             Size::Lp(lp) => w = w.max(Self::content_size(style, lp.resolve(cb_width), dims.bp_h())),
             Size::MinContent => w = w.max(self.intrinsic(b).0),
-            Size::MaxContent | Size::FitContent => w = w.max(self.intrinsic(b).1),
+            Size::MaxContent => w = w.max(self.intrinsic(b).1),
+            Size::FitContent => w = w.max(self.shrink_to_fit(b, cb_width, dims)),
             Size::Auto => {}
         }
         w.max(0.0)
@@ -417,12 +440,14 @@ impl<'a> LayoutCx<'a> {
             _ => {
                 if b.has_inline_children() {
                     self.measuring += 1;
+                    self.sizing += 1;
                     let mark = self.abs.len();
                     let mut floats = FloatCtx::new();
                     let min = inline::layout_inline(self, b, 0.0, None, &mut floats, Point::default()).max_line_width;
                     let mut floats = FloatCtx::new();
                     let max = inline::layout_inline(self, b, f32::INFINITY, None, &mut floats, Point::default()).max_line_width;
                     self.abs.truncate(mark);
+                    self.sizing -= 1;
                     self.measuring -= 1;
                     (min, max.max(min))
                 } else {
@@ -507,12 +532,40 @@ impl<'a> LayoutCx<'a> {
     /// Lays out a box that makes its own formatting context, with a known content-box width.
     /// The fragment is at (0, 0). `forced_height` is a content-box height that the caller decided (stretch).
     pub fn layout_box(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
-        let mark = self.abs.len();
-        let dims = self.dims(&b.style, cb.width);
         // The stack is low (`gloria_js::guard`): the box is empty.
         if crate::guard::stack_low() {
+            let dims = self.dims(&b.style, cb.width);
             return self.make_box(b, GSize::new(content_w, forced_height.unwrap_or(0.0)), &dims, "block");
         }
+        let key: BoxKey = (
+            b as *const LayoutBox,
+            content_w.to_bits(),
+            cb.width.to_bits(),
+            cb.height.map(f32::to_bits),
+            forced_height.map(f32::to_bits),
+            (self.measuring > 0) as u8 + (self.sizing > 0) as u8,
+        );
+        let mark = self.abs.len();
+        let seen = match self.boxes.get(&key) {
+            Some(Some((frag, abs))) => {
+                let frag = frag.clone();
+                self.abs.extend(abs.iter().cloned());
+                return frag;
+            }
+            Some(None) => true,
+            None => false,
+        };
+        let frag = self.layout_box_now(b, content_w, cb, forced_height);
+        let result = seen.then(|| (frag.clone(), self.abs[mark..].to_vec()));
+        self.boxes.insert(key, result);
+        frag
+    }
+
+    /// The work of `layout_box`.
+    #[inline(never)]
+    fn layout_box_now(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+        let mark = self.abs.len();
+        let dims = self.dims(&b.style, cb.width);
         let mut frag = match &b.kind {
             BoxKind::Replaced(r) => {
                 let size = self.replaced_size(b, r, cb, &dims);
@@ -552,7 +605,15 @@ impl<'a> LayoutCx<'a> {
     pub fn layout_shrink(&mut self, b: &'a LayoutBox, cb: Cb, available: f32) -> Fragment {
         let dims = self.dims(&b.style, cb.width);
         let w = match &b.kind {
-            BoxKind::Replaced(r) => self.replaced_size(b, r, cb, &dims).width,
+            BoxKind::Replaced(r) => {
+                // CSS Sizing 3, section 5.2.1: for the max-content width, a percentage in `max-width` is `none`.
+                let no_limit = !available.is_finite()
+                    && matches!(b.style.max_width, Size::Lp(lp) if lp.has_percent())
+                    && !matches!(b.style.width, Size::Lp(lp) if lp.has_percent());
+                // A large width makes the limit large. It is not infinite: zero percent of it must be zero.
+                let cb = if no_limit { Cb { width: 1.0e9, ..cb } } else { cb };
+                self.replaced_size(b, r, cb, &dims).width
+            }
             _ => self.auto_or_specified_width(b, cb, available, &dims),
         };
         self.layout_box(b, w, cb, None)
@@ -569,6 +630,11 @@ impl<'a> LayoutCx<'a> {
 
     pub fn is_measuring(&self) -> bool {
         self.measuring > 0
+    }
+
+    /// True while a layout finds an intrinsic width.
+    pub fn is_sizing(&self) -> bool {
+        self.sizing > 0
     }
 
     /// Moves the static positions of the pending positioned boxes from `mark` on.
@@ -599,9 +665,16 @@ impl<'a> LayoutCx<'a> {
             }
             let inner_mark = self.abs.len();
             let mut child = self.layout_absolute(entry.b, cb_rect, entry.pos);
-            // A fixed box inside `child` stays in the list for the viewport. Its position was relative to `child`.
-            let (dx, dy) = (child.rect.x, child.rect.y);
-            self.shift_abs(inner_mark, dx, dy);
+            if all {
+                // This is the viewport: it is also the containing block of the fixed boxes inside `child`.
+                // Their fragments are children of `child`, so that they paint in its stacking context.
+                let rect = Rect::new(cb_rect.x - child.rect.x, cb_rect.y - child.rect.y, cb_rect.width, cb_rect.height);
+                self.resolve_abs(inner_mark, &mut child, rect, true);
+            } else {
+                // A fixed box inside `child` stays in the list for the viewport. Its position was relative to `child`.
+                let (dx, dy) = (child.rect.x, child.rect.y);
+                self.shift_abs(inner_mark, dx, dy);
+            }
             child.compute_overflow();
             frag.children.push(child);
         }

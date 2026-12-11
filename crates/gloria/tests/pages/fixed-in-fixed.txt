@@ -1,0 +1,21 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x52
+    block <body> 0,0 400x52
+      flex <div#col> 0,0 200x52
+        block <div#item> 0,0 200x40
+          block <div> 0,0 200x40
+            block <div> 0,0 60x40
+            line 0,0 200x12
+        block <div#next> 0,40 200x12
+          line 0,40 200x12
+            text "next" 0,41 20x10
+  block <div#layer> 0,0 400x300
+    block <div> 0,0 400x0
+    block <div#dialog> 20,50 100x12
+      line 20,50 100x12
+        text "dialog" 20,51 30x10
+      block <div#deep> 370,290 30x10
+  block <div#abs> 0,200 50x20
+    block <div#in-abs> 300,5 5x12
+      line 300,5 5x12
+        text "x" 300,6 5x10

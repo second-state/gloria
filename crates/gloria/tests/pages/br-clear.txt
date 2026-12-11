@@ -1,0 +1,32 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x256
+    block <body> 0,0 400x256
+      block <div#a> 0,0 200x40
+        block <div> 0,0 50x40
+        line 0,0 200x12
+      block <div#b> 0,44 200x52
+        block <div> 0,44 50x40
+        line 0,44 200x12
+          text "one" 50,45 15x10
+        line 0,84 200x12
+          text "two" 0,85 15x10
+      block <div#c> 0,100 200x52
+        block <div> 0,100 50x40
+        block <div> 150,100 50x60
+        line 0,100 200x12
+          text "one" 50,101 15x10
+        line 0,140 200x12
+          text "two" 0,141 15x10
+      block <div#d> 0,156 200x72
+        block <div> 0,156 50x40
+        block <div> 100,156 50x60
+        line 0,156 200x12
+          text "one" 50,157 15x10
+        line 0,216 200x12
+          text "two" 0,217 15x10
+      block <div#e> 0,232 200x24
+        block <div> 0,232 50x40
+        line 0,232 200x12
+          text "one" 50,233 15x10
+        line 0,244 200x12
+          text "two" 50,245 15x10

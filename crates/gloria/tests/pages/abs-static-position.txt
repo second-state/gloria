@@ -1,0 +1,35 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x160
+    block <body> 0,0 400x160
+      block <div> 0,0 400x40
+        line 0,0 400x20
+          block <a> 0,0 15x20
+            line 0,0 15x20
+              text "tab" 0,5 15x10
+        block <div#p1> 0,20 20x12
+          line 0,20 20x12
+            text "note" 0,21 20x10
+      block <div> 0,40 400x40
+        line 0,40 400x20
+          block <a> 0,40 15x20
+            line 0,40 15x20
+              text "tab" 0,45 15x10
+        block <span#p2> 15,40 20x12
+          line 15,40 20x12
+            text "note" 15,41 20x10
+      block <div> 0,80 400x40
+        line 0,80 400x20
+          block <a> 0,80 15x20
+            line 0,80 15x20
+              text "tab" 0,85 15x10
+        block <div#p3> 0,80 20x12
+          line 0,80 20x12
+            text "note" 0,81 20x10
+      block <div> 0,120 400x40
+        line 0,120 400x12
+          text "one" 0,121 15x10
+        line 0,132 400x12
+          text "two" 0,133 15x10
+        block <div#p4> 0,144 20x12
+          line 0,144 20x12
+            text "note" 0,145 20x10

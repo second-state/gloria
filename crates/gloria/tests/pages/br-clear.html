@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<title>A br element with clear</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.box{width:200px;margin-bottom:4px;background:#eee}
+.l{float:left;width:50px;height:40px}
+.r{float:right;width:50px;height:60px}
+.c{clear:both}
+</style>
+<!-- The line after the `br` is below the float, and the box contains the float. -->
+<div class=box id=a><div class=l></div><br class=c></div>
+<div class=box id=b><div class=l></div>one<br class=c>two</div>
+<!-- `clear: left` goes below the left float only. -->
+<div class=box id=c><div class=l></div><div class=r></div>one<br style="clear:left">two</div>
+<!-- The attribute of HTML. -->
+<div class=box id=d><div class=l></div><div class=r></div>one<br clear=all>two</div>
+<!-- A `br` without `clear` does not move the next line. -->
+<div class=box id=e><div class=l></div>one<br>two</div>

@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<title>min-width and max-width with fit-content</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.w{width:200px;margin-bottom:5px}
+#a{display:grid;grid-template-columns:repeat(2,1fr);width:100%;min-width:fit-content}
+#b{width:50px;min-width:fit-content}
+#c{width:50px;min-width:fit-content}
+#d{max-width:fit-content}
+#e{max-width:fit-content}
+#f{width:50px;min-width:max-content}
+</style>
+<!-- The max-content width of the grid is 2 x 300px. `fit-content` is not more than the 200px that are available. -->
+<div class=w><div id=a><div>aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa</div><div>b</div></div></div>
+<!-- The content is longer than the containing block: `fit-content` is the available width. -->
+<div class=w><div id=b>aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa</div></div>
+<!-- The content is shorter: `fit-content` is the max-content width. -->
+<div class=w><div id=c>aaaaaaaaaa aaaaaaaaaa</div></div>
+<div class=w><div id=d>aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa</div></div>
+<div class=w><div id=e>aaaaaaaaaa aaaaaaaaaa</div></div>
+<!-- `max-content` does not look at the available width. -->
+<div class=w><div id=f>aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa</div></div>

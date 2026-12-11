@@ -1,0 +1,45 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x181
+    block <body> 0,0 400x181
+      block <div> 0,0 200x72
+        grid <div#a> 0,0 200x72
+          block <div> 0,0 100x72
+            line 0,0 100x12
+              text "aaaaaaaaaa" 0,1 50x10
+            line 0,12 100x12
+              text "aaaaaaaaaa" 0,13 50x10
+            line 0,24 100x12
+              text "aaaaaaaaaa" 0,25 50x10
+            line 0,36 100x12
+              text "aaaaaaaaaa" 0,37 50x10
+            line 0,48 100x12
+              text "aaaaaaaaaa" 0,49 50x10
+            line 0,60 100x12
+              text "aaaaaaaaaa" 0,61 50x10
+          block <div> 100,0 100x72
+            line 100,0 100x12
+              text "b" 100,1 5x10
+      block <div> 0,77 200x24
+        block <div#b> 0,77 200x24
+          line 0,77 200x12
+            text "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa" 0,78 160x10
+          line 0,89 200x12
+            text "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa" 0,90 160x10
+      block <div> 0,106 200x12
+        block <div#c> 0,106 105x12
+          line 0,106 105x12
+            text "aaaaaaaaaa aaaaaaaaaa" 0,107 105x10
+      block <div> 0,123 200x24
+        block <div#d> 0,123 200x24
+          line 0,123 200x12
+            text "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa" 0,124 160x10
+          line 0,135 200x12
+            text "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa" 0,136 160x10
+      block <div> 0,152 200x12
+        block <div#e> 0,152 105x12
+          line 0,152 105x12
+            text "aaaaaaaaaa aaaaaaaaaa" 0,153 105x10
+      block <div> 0,169 200x12
+        block <div#f> 0,169 325x12
+          line 0,169 325x12
+            text "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa" 0,170 325x10

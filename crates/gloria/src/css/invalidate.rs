@@ -171,7 +171,7 @@ fn hint_reach(name: &str) -> Reach {
         // The `cellpadding` of a table sets the padding of its cells.
         "cellpadding" => Reach::Subtree,
         "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "cellspacing"
-        | "hspace" | "vspace" => Reach::Element,
+        | "hspace" | "vspace" | "clear" => Reach::Element,
         _ => Reach::None,
     }
 }

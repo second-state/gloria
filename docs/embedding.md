@@ -837,7 +837,9 @@ The depth that the stack permits grows with the stack. Measured in a release bui
 | Nested parentheses in a script | 18 | 57 | 289 | 1994 |
 | Nested function expressions in a script | 5 | 16 | 85 | 498 |
 | Nested calls through a native function (`[1].map(f)`) | 59 | 91 | 91 | 91 |
-| Nested elements that get a box | 14 | 43 | 217 | 1844 |
+| Nested block elements that get a box | 75 | 222 | 1099 | 9291 |
+| Nested column flex containers that get a box | 33 | 96 | 475 | 4003 |
+| Nested grid containers that get a box | 27 | 76 | 372 | 3136 |
 
 A page of the web has 30 or more nested elements, and its scripts nest functions. Give the thread of the page a
 stack of 1 MB or more. A debug build needs approximately eight times as much stack for the same depth; its

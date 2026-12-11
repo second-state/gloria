@@ -141,8 +141,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `guard::stack_low()` at its entry (in a native function: `vm.check_stack()?`) and a case in
   `crates/gloria/examples/stack_probe.rs`. A recursive structure that stays (a tree) needs a `Drop` that does
   not recurse. A test of a count limit (2000 levels of syntax, 180 native calls) must state a large stack.
-  The time for nested flex containers with `flex-direction: column` grows exponentially with the depth; that
-  is not fixed.
+  `LayoutCx::layout_box` keeps its results for one layout pass, so the time for nested flex, grid, and table
+  containers does not grow exponentially with the depth (`crates/gloria/tests/layout_time.rs`; `docs/browser-design.md`,
+  section 6, "The fragment tree"). A new layout mode that changes the result of `layout_box` must be in the key (`BoxKey`).
+  `Builder::element` keeps its frame small (`open_element`, `close_element`); keep large values out of the
+  functions that recurse for each level of the tree.
 - User interaction without scripts is done: the focus, text editing with composition, the other form controls, validation,
   form submission, navigation with cookies and redirects, and the session history (`crates/gloria/src/input/`, `forms.rs`,
   `navigate.rs`; `docs/browser-design.md`, sections 8, 9, and 12). The default actions are functions of `Page`
@@ -174,6 +177,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   under its URL without the network (`ReplayNetwork`). `scripts/acceptance.py run` loads each page of
   `scripts/acceptance-pages.tsv` at two widths and writes the results. The saver sends only GET requests; the replay
   answers a POST request only if the manifest has its URL.
+  `gloria-ref --eval SCRIPT` prints the result of a script after the load: use it to read rectangles and styles of a
+  saved page. A regression page for a layout defect is a small page in `crates/gloria/tests/pages/` with its dump;
+  never copy content of a saved page.
 - `docs/embedding.md` is the embedding guide. It quotes `crates/gloria-ref/examples/minimal_host.rs`, and the test
   `crates/gloria-ref/tests/embedding_doc.rs` compares the two. Change them together.
 

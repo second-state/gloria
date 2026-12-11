@@ -140,11 +140,10 @@ fn nodes(vm: &Vm, o: ObjId) -> Vec<Value> {
         Kind::FormElements => {
             // The controls of the form can be outside of the form element (the `form` attribute).
             let top = vm.root_of(root);
-            vm.descendants(top)
+            crate::forms::owned_by(vm, top, Some(root))
                 .into_iter()
                 .filter(|n| {
                     LISTED.iter().any(|t| vm.is_html(*n, t))
-                        && vm.form_owner(*n) == Some(root)
                         && !(vm.is_html(*n, "input") && vm.attr(*n, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")))
                 })
                 .map(NodeId::value)
@@ -637,10 +636,9 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             .find(|d| ["form", "img", "embed", "iframe", "object"].iter().any(|t| vm.is_html(*d, t)) && vm.attr(*d, "name") == Some(name.as_str()))?
     } else {
         let top = vm.root_of(n);
-        vm.descendants(top).into_iter().find(|d| {
+        crate::forms::owned_by(vm, top, Some(n)).into_iter().find(|d| {
             LISTED.iter().any(|t| vm.is_html(*d, t))
                 && (vm.attr(*d, "name") == Some(name.as_str()) || vm.attr(*d, "id") == Some(name.as_str()))
-                && vm.form_owner(*d) == Some(n)
         })?
     };
     Some(Prop::Data { value: found.value(), flags: CONFIGURABLE })

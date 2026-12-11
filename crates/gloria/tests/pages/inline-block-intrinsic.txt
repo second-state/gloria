@@ -1,0 +1,53 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x48
+    block <body> 0,0 400x48
+      flex <ul> 0,0 400x12
+        block <li> 0,0 55x12
+          line 0,0 55x12
+            block <a> 0,0 55x12
+              line 0,0 55x12
+                text "aa bb cc " 0,1 45x10
+                inline <span> 45,1 10x10
+                  text "dd" 45,1 10x10
+        block <li> 55,0 25x12
+          line 55,0 25x12
+            block <a> 55,0 25x12
+              line 55,0 25x12
+                text "ee ff" 55,1 25x10
+      block <div#f> 0,12 40x12
+        line 0,12 40x12
+          block <a> 0,12 40x12
+            line 0,12 40x12
+              text "aa bb cc" 0,13 40x10
+      flex <div#g> 0,24 400x12
+        block <div> 0,24 50x12
+          line 0,24 50x12
+            text "x " 0,25 10x10
+            block <a> 10,24 40x12
+              line 10,24 40x12
+                text "aa bb cc" 10,25 40x10
+      table <div#t> 0,36 70x12
+        row <anon> 0,36 70x12
+          cell <anon> 0,36 70x12
+            line 0,36 70x12
+              block <a> 0,36 40x12
+                line 0,36 40x12
+                  text "aa bb cc" 0,37 40x10
+              text " " 40,37 5x10
+              block <a> 45,36 25x12
+                line 45,36 25x12
+                  text "dd ee" 45,37 25x10
+      block <div#n> 0,48 10x36
+        line 0,48 10x36
+          block <a> 0,48 10x36
+            line 0,48 10x12
+              text "aa" 0,49 10x10
+            line 0,60 10x12
+              text "bb" 0,61 10x10
+            line 0,72 10x12
+              text "cc" 0,73 10x10
+  block <div#p> 0,100 40x12
+    line 0,100 40x12
+      block <a> 0,100 40x12
+        line 0,100 40x12
+          text "aa bb cc" 0,101 40x10

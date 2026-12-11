@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<title>The static position of a positioned box in inline content</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.c{position:relative;height:40px}
+.a{position:absolute}
+a{display:inline-block;line-height:20px}
+</style>
+<!-- A block-level box after content of a line: below that line. -->
+<div class=c><a>tab</a><div class=a id=p1>note</div></div>
+<!-- An inline-level box: after the content, on the line. -->
+<div class=c><a>tab</a><span class=a id=p2>note</span></div>
+<!-- A block-level box at the start of a line: at the top of the line. -->
+<div class=c><div class=a id=p3>note</div><a>tab</a></div>
+<!-- After the first line: below the second line. -->
+<div class=c>one<br>two<div class=a id=p4>note</div></div>

@@ -88,11 +88,45 @@ pub fn form_owner(dom: &Dom, n: NodeId) -> Option<NodeId> {
     None
 }
 
+/// The elements below `top` whose form owner is `owner`, in tree order. `top` is the root of a tree. The result is the same as a filter with
+/// `form_owner`, but one walk finds the nearest `form` ancestor of each element: the time does not grow with
+/// the depth of the tree for each element.
+pub fn owned_by(dom: &Dom, top: NodeId, owner: Option<NodeId>) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    // The elements that the `form` attribute values name.
+    let mut named: Vec<(&str, Option<NodeId>)> = Vec::new();
+    // A node, and the nearest `form` element above it.
+    let mut work: Vec<(NodeId, Option<NodeId>)> = vec![(top, None)];
+    while let Some((n, form)) = work.pop() {
+        if n != top && dom.is_element(n) {
+            let own = match dom.attr(n, "form") {
+                Some(id) => match named.iter().find(|(k, _)| *k == id) {
+                    Some((_, f)) => *f,
+                    None => {
+                        let f = element_by_id(dom, id).filter(|f| dom.is_html(*f, "form"));
+                        named.push((id, f));
+                        f
+                    }
+                },
+                None => form,
+            };
+            if own == owner {
+                out.push(n);
+            }
+        }
+        let below = if dom.is_html(n, "form") { Some(n) } else { form };
+        let at = work.len();
+        work.extend(dom.children(n).map(|c| (c, below)));
+        work[at..].reverse();
+    }
+    out
+}
+
 /// The submittable elements of a form in tree order: `button`, `input`, `select`, `textarea`.
 pub fn form_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
-    dom.descendants(dom.document())
+    owned_by(dom, dom.document(), Some(form))
         .into_iter()
-        .filter(|n| ["button", "input", "select", "textarea"].iter().any(|name| dom.is_html(*n, name)) && form_owner(dom, *n) == Some(form))
+        .filter(|n| ["button", "input", "select", "textarea"].iter().any(|name| dom.is_html(*n, name)))
         .collect()
 }
 
@@ -104,10 +138,7 @@ pub fn radio_group(dom: &Dom, n: NodeId) -> Vec<NodeId> {
         return vec![n];
     }
     let owner = form_owner(dom, n);
-    dom.descendants(dom.document())
-        .into_iter()
-        .filter(|r| is_radio(dom, *r) && dom.attr(*r, "name") == Some(name) && form_owner(dom, *r) == owner)
-        .collect()
+    owned_by(dom, dom.document(), owner).into_iter().filter(|r| is_radio(dom, *r) && dom.attr(*r, "name") == Some(name)).collect()
 }
 
 /// The default button of a form: its first submit button in tree order.
