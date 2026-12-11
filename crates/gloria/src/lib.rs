@@ -8,6 +8,7 @@ pub mod animate;
 pub mod brotli;
 pub mod canvas;
 pub mod css;
+pub mod deflate;
 pub mod dom;
 pub mod font;
 pub mod forms;

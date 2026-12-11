@@ -369,12 +369,12 @@ fn the_classes_of_fetch_follow_the_standard() {
          let nobody = '';
          try { new Response('x', { status: 204 }); } catch (e) { nobody = e.name; }
          return [r.status, r.ok, r.statusText, r.type, r.headers.get('content-type'), (await c.json()).a, twice, j.status, j.headers.get('content-type'), (await j.json()).b,
-                 red.status, red.headers.get('location'), Response.error().type, Response.error().status, range, nobody, r.body, (await new Response(new Uint8Array([1, 2])).bytes()).length,
+                 red.status, red.headers.get('location'), Response.error().type, Response.error().status, range, nobody, r.body instanceof ReadableStream, (await new Response(new Uint8Array([1, 2])).bytes()).length,
                  (await new Response('a=1&b=2', { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }).formData()).get('b'),
                  (await new Response('hi', { headers: { 'Content-Type': 'Text/Plain; Charset=x' } }).blob()).type];",
     );
     assert_eq!(
         out,
-        format!(r#"[201,true,"Made","default","text/plain;charset=UTF-8",1,"TypeError",202,"application/json",2,301,"{ORIGIN}/to","error",0,"RangeError","TypeError",null,2,"2","text/plain;charset=x"]"#)
+        format!(r#"[201,true,"Made","default","text/plain;charset=UTF-8",1,"TypeError",202,"application/json",2,301,"{ORIGIN}/to","error",0,"RangeError","TypeError",true,2,"2","text/plain;charset=x"]"#)
     );
 }

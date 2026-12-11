@@ -197,6 +197,8 @@
     text() { return Promise.resolve(utf8Text(this.#bytes)); }
     arrayBuffer() { return Promise.resolve(this.#bytes.slice().buffer); }
     bytes() { return Promise.resolve(this.#bytes.slice()); }
+    // The stream is not a byte stream: it gives Uint8Array chunks, and it has no BYOB reader.
+    stream() { return S.streams.fromBytes(this.#bytes); }
     static #is(v) { return v !== null && typeof v === 'object' && #bytes in v; }
     static {
       blobBytes = (b) => b.#bytes;
@@ -572,12 +574,31 @@
       return [new U8(bytes), `multipart/form-data; boundary=${boundary}`];
     }
     if (value !== null && typeof value === 'object' && (isBuffer(value) || ArrayBuffer.isView(value))) return [copyBytes(value), null];
+    // Only a response takes a stream (its constructor reads it): the network gets the body of a request complete.
+    // A stream of another document (of a frame) has the class of that document: no body takes it.
+    if (S.streams.isReadable(value) || (value !== null && typeof value === 'object' && Object.prototype.toString.call(value) === '[object ReadableStream]')) {
+      throw new TypeError('A ReadableStream as the body of a request, and a ReadableStream of another document as a body, are not implemented');
+    }
     return [utf8(usv(value)), 'text/plain;charset=UTF-8'];
   };
   // The body of a request or of a response: `bytes` (or null for no body), `used`, and `wait` (a promise while the
-  // network still sends the bytes).
+  // network still sends the bytes). `stream` is the stream of the body: the stream that the script gave to the
+  // constructor of a response, or the stream that `body` made from the bytes. After that, the stream is the body.
+  const bodyUsed = (body) => body.used || (body.stream !== undefined && S.streams.disturbed(body.stream));
+  const bodyStream = (body) => {
+    if (body.stream === undefined) {
+      if (body.bytes === null && !body.wait) return null;
+      const wait = body.wait;
+      body.stream = body.used ? S.streams.used() : S.streams.fromBytes(wait ? () => wait.then(() => body.bytes || new U8(0)) : body.bytes);
+    }
+    return body.stream;
+  };
   const readBody = (body, headers, convert) => {
-    if (body.used) return Promise.reject(new TypeError('The body is already used'));
+    if (bodyUsed(body)) return Promise.reject(new TypeError('The body is already used'));
+    if (body.stream !== undefined) {
+      if (S.streams.unusable(body.stream)) return Promise.reject(new TypeError('The stream of the body has a reader'));
+      return S.streams.readAll(body.stream).then((chunks) => convert(concat(chunks), findHeader(headers, 'content-type')));
+    }
     if (body.bytes !== null || body.wait) body.used = true;
     const finish = () => convert(body.bytes || new U8(0), findHeader(headers, 'content-type'));
     if (body.wait) return body.wait.then(finish);
@@ -607,9 +628,9 @@
       formData: { value() { return read(this, bodyAsFormData); }, writable: true, enumerable: true, configurable: true },
       json: { value() { return read(this, (bytes) => JSON.parse(utf8Text(bytes))); }, writable: true, enumerable: true, configurable: true },
       text: { value() { return read(this, (bytes) => utf8Text(bytes)); }, writable: true, enumerable: true, configurable: true },
-      bodyUsed: { get() { return state(this).body.used; }, enumerable: true, configurable: true },
-      // `ReadableStream` is not implemented: a script cannot read the body in parts.
-      body: { get() { return null; }, enumerable: true, configurable: true },
+      bodyUsed: { get() { return bodyUsed(state(this).body); }, enumerable: true, configurable: true },
+      // The stream gets the bytes when the network sent them all: a script does not get a part before that.
+      body: { get() { return bodyStream(state(this).body); }, enumerable: true, configurable: true },
     });
   };
   const oneOf = (value, list, what) => {
@@ -680,7 +701,7 @@
           s.headers = headerList(h);
         }
       } else if (inherited && inherited.body.bytes !== null) {
-        if (inherited.body.used) throw new TypeError('The body of the request is already used');
+        if (bodyUsed(inherited.body)) throw new TypeError('The body of the request is already used');
         if (bodyless) throw new TypeError(`A request with the method ${s.method} cannot have a body`);
         // The new request takes the body.
         inherited.body.used = true;
@@ -704,7 +725,7 @@
     get signal() { return this.#s.signal; }
     get duplex() { return 'half'; }
     clone() {
-      if (this.#s.body.used) throw new TypeError('The body of the request is already used');
+      if (bodyUsed(this.#s.body)) throw new TypeError('The body of the request is already used');
       return new Request(this, { body: this.#s.body.bytes === null ? undefined : this.#s.body.bytes });
     }
     static #is(v) { return v !== null && typeof v === 'object' && #s in v; }
@@ -729,14 +750,19 @@
       const statusText = init.statusText === undefined ? '' : String(init.statusText);
       if (/[^\t\x20-\x7E\x80-\xFF]/.test(statusText)) throw new TypeError('The status text is not valid');
       const headers = headersWith(init.headers, 'response');
-      let bytes = null;
+      let bytes = null, stream;
       if (body !== null && body !== undefined) {
         if ($.http('nullBody', status)) throw new TypeError(`A response with the status ${status} cannot have a body`);
-        const [b, type] = extractBody(body);
-        bytes = b;
-        if (type !== null && !headers.has('Content-Type')) headers.append('Content-Type', type);
+        if (S.streams.isReadable(body)) {
+          if (S.streams.unusable(body)) throw new TypeError('The stream has a reader, or a script read from it');
+          stream = body;
+        } else {
+          const [b, type] = extractBody(body);
+          bytes = b;
+          if (type !== null && !headers.has('Content-Type')) headers.append('Content-Type', type);
+        }
       }
-      this.#s = { type: 'default', url: '', redirected: false, status, statusText, headers, body: { bytes, used: false, wait: null } };
+      this.#s = { type: 'default', url: '', redirected: false, status, statusText, headers, body: { bytes, used: false, wait: null, stream } };
     }
     static error() { return makeResponse({ type: 'error', status: 0 }); }
     static redirect(url, status = 302) {
@@ -762,12 +788,14 @@
     get headers() { return this.#s.headers; }
     clone() {
       const s = this.#s;
-      if (s.body.used) throw new TypeError('The body of the response is already used');
+      if (bodyUsed(s.body) || (s.body.stream !== undefined && S.streams.unusable(s.body.stream))) throw new TypeError('The body of the response is already used');
       const copy = makeResponse({ type: s.type, url: s.url, redirected: s.redirected, status: s.status, statusText: s.statusText, headers: headerList(s.headers), bytes: s.body.bytes });
       if (s.body.wait) {
         // The two responses get the same bytes when the network sent them all.
         copy.#s.body.wait = s.body.wait.then(() => { copy.#s.body.bytes = s.body.bytes; });
       }
+      // The two responses get the chunks of the stream.
+      if (s.body.stream !== undefined) [s.body.stream, copy.#s.body.stream] = S.streams.tee(s.body.stream);
       return copy;
     }
     static {

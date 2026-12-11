@@ -385,6 +385,8 @@ The page does not send `data:`, `about:`, and `javascript:` URLs to the host. `m
 The host sends the headers of the request as they are. If the host sends `Accept-Encoding`, it decodes the body
 before it gives `Data`, and it removes `Content-Encoding` and `Content-Length` from the response headers.
 `gloria::brotli::decompress(input, max_output)` decodes a body with `Content-Encoding: br`.
+`gloria::deflate::decompress(format, input, max_output)` decodes a body with `Content-Encoding: gzip`
+(`Format::Gzip`) or `deflate` (`Format::Zlib`); `gloria::deflate::Decompressor` decodes a body that arrives in parts.
 
 **Responses.** `status` is the HTTP status. `headers` has one item for each header line: do not join two
 `Set-Cookie` lines into one. The names of headers are compared without case. `url` is the URL of the request, or

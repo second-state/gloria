@@ -845,6 +845,8 @@ pub(crate) struct Core {
     pub(crate) canvas_epoch: u64,
     /// The number of bytes that the canvases of the page hold (`crate::canvas::Charge`).
     pub(crate) canvas_held: Rc<crate::canvas::Budget>,
+    /// The memory that the states of the compression streams of the page hold (`js::compression`).
+    pub(crate) codec_held: Rc<std::cell::Cell<usize>>,
     /// The number of bytes of the canvases over which the page asks the collector to run
     /// (`crate::js::canvas::collect_if_much_memory`).
     pub(crate) canvas_collect_over: usize,
@@ -1837,6 +1839,7 @@ impl Page {
             canvas_seen: 0,
             canvas_epoch: 0,
             canvas_held: Rc::default(),
+            codec_held: Rc::default(),
             canvas_collect_over: crate::canvas::MAX_PAGE_BYTES / 2,
             canvas_collect_over_foreign: crate::canvas::MAX_PAGE_BYTES / 4,
             fragment: None,
