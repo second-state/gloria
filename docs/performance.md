@@ -185,6 +185,52 @@ The costs that all programs have:
   backward jump leaves the fast loop. This stops when the GC can run in a native function.
 
 
+## The cost of a run that can suspend
+
+A run of the engine can suspend and continue (docs/js-engine-design.md, section 5b). The step check of the
+interpreter compares the step count with one number, as before. An async function now runs in the frame of its
+caller. Before is commit `de3925f`, and after is commit `f9d68ac`. Each side ran 4 times with `--runs 5`, one
+after the other in turns; the table shows the best run of each side in milliseconds. Other programs ran on the
+machine in that time. Measured on 2026-12-12:
+
+| Program | Before | After | Change |
+|---|---:|---:|---:|
+| `alloc` | 74.5 | 74.4 | -0.1 % |
+| `array-dense` | 41.4 | 40.6 | -1.9 % |
+| `array-push-pop` | 36.9 | 36.8 | -0.3 % |
+| `array-sort` | 80.7 | 80.4 | -0.3 % |
+| `build-string` | 34.6 | 34.2 | -1.0 % |
+| `classes` | 56.1 | 56.7 | +1.1 % |
+| `closures` | 82.6 | 84.3 | +2.0 % |
+| `fib` | 33.7 | 33.8 | +0.4 % |
+| `generators` | 70.9 | 71.5 | +0.8 % |
+| `json` | 74.6 | 75.0 | +0.5 % |
+| `map-set` | 70.5 | 70.4 | -0.1 % |
+| `method-calls` | 60.3 | 60.9 | +0.9 % |
+| `mixed-constraints` | 159.5 | 161.2 | +1.1 % |
+| `mixed-nbody` | 90.5 | 91.8 | +1.5 % |
+| `mixed-raytrace` | 53.3 | 54.1 | +1.4 % |
+| `mixed-scheduler` | 279.9 | 284.0 | +1.4 % |
+| `mixed-tokenizer` | 120.8 | 120.2 | -0.5 % |
+| `num-double` | 34.1 | 33.5 | -1.6 % |
+| `num-int` | 68.6 | 67.8 | -1.2 % |
+| `prop-access` | 43.9 | 44.0 | +0.3 % |
+| `regexp` | 137.7 | 137.8 | +0.1 % |
+| `string-charcode` | 51.1 | 50.6 | -1.0 % |
+| `string-concat` | 47.6 | 47.6 | +0.0 % |
+| `string-split-join` | 25.2 | 25.1 | -0.3 % |
+| `try-catch` | 31.0 | 30.9 | -0.2 % |
+| Sum | 1859.9 | 1867.6 | +0.4 % |
+
+No program changed by more than 2 %. The first version of the change made `fib` 5 % slower: the code for the
+return of an async function was in the `Return` instruction. It is now in a function that is not inline
+(`gen_frame_return`).
+
+The update of a page (`update_time`, the next section) did not change with the slices of the tasks of a worker
+(commit `de3925f` against the commit of the slices, 9 runs of each side in turns, the best run): 21 of the 25
+numbers changed by less than 2.5 %, `login.html` `full` was 3.8 % faster, and `spinner.html` `class` was 3.9 %
+slower (76 and 79 microseconds).
+
 ## The update of a page after a small change
 
 2026-12-11. Apple M2 Ultra, rustc 1.98.0.
@@ -318,10 +364,27 @@ it makes 40 workers from a `data:` URL, one after the other. Measured on 2026-12
 |---|---|
 | `Page::new` and an empty document (two engines) | 31 to 32 ms |
 | From `new Worker(url)` to the first message of the worker | 6.1 ms |
-| The heap of the engine of a worker after its script | 5470 items (the engine of the page: 22000) |
+| The heap of the engine of a worker after its script | 5501 items (the engine of the page: 22000) |
 | The resident set for one worker that lives (32 workers) | 2.4 MB |
 
 The page creation took 31.4 ms before the workers, so it did not change. Most of the start time of a worker is
 the compilation of the bindings (`prelude.js`, `net.js`, `common.js`): each engine compiles them again.
 The next cost to remove is that compilation: an engine that shares the compiled functions of another engine
 needs it one time for a process.
+
+### A long task of a worker
+
+The same program runs a proof of work in a worker: one `message` task that calculates 520 679 hashes of a short
+text (146 000 000 steps). The page has an empty document. Measured on 2026-12-12:
+
+| Slice (`Page::set_worker_budget`) | Time of the task | Calls of `pump` | Mean call | Longest call |
+|---|---|---|---|---|
+| No slices: the task runs in one call | 668 ms | 1 | 668 ms | 668 ms |
+| 250 000 steps | 653 ms | 580 | 1.13 ms | 3.36 ms |
+| 1 000 000 steps (the default) | 660 ms | 145 | 4.55 ms | 6.78 ms |
+| 8 000 000 steps | 676 ms | 19 | 35.6 ms | 40.4 ms |
+
+The interpreter runs 220 000 000 steps of this loop in one second. The slices have no cost that the measurement
+shows: the differences of the time of the task are in the noise. The default slice is 1 000 000 steps, so that a
+call of `pump` with one long worker stays shorter than one frame of 16 ms on a machine that is three times slower.
+The default budget of a whole task is 10 000 000 000 steps: 45 s of this loop on this machine.
