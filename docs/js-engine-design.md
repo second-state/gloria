@@ -352,6 +352,10 @@ active calls.
     A hidden variable in a box holds each object. Thus closures and eval code get it as an upvalue.
   - A name that the compiler does not find before the lookup crosses a dynamic scope uses a slow path: `WithHas` or `DynHas` for each object, in order, then `DynGet` or `DynSet`, or the static location.
   - A sloppy function with simple parameters has a mapped arguments object. Its parameters are in boxes. The object refers to the boxes.
+  - A sloppy function has the own property `caller` (old scripts read `arguments.callee.caller`). The value is the
+    function that called the newest active call. It is `null` if the function is not active, if the caller is strict,
+    or if the caller is a function of another realm. The property is not in the shape. A definition that succeeds
+    puts it into the shape, and its value is constant from then on. The own property `arguments` is `undefined`.
 - `using` and `await using`: a scope with such declarations has an array of resources in a register.
   `UsingAdd` adds the value and its dispose method. The compiler treats the scope as a `try` with a finalizer:
   each exit runs `DisposeStep`. `DisposeStep` calls the methods, last first, and makes a `SuppressedError` from a second error.

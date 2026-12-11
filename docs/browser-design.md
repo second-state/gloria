@@ -343,8 +343,8 @@ The order, from low to high:
 4. author `!important` declarations, then the `style` attribute `!important`
 5. user-agent `!important` declarations
 
-Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cellpadding`, `cellspacing`, `color`, `hidden`)
-are author declarations with specificity 0.
+Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cellpadding`, `cellspacing`, `color`, `hidden`,
+`frameborder` of an `iframe`) are author declarations with specificity 0.
 There is no user style sheet. There are no cascade layers (`@layer` is not implemented).
 
 The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
@@ -765,7 +765,8 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
 
 ### Overflow and scrolling
 
-- Each box fragment records its scrollable overflow rectangle.
+- Each box fragment records its scrollable overflow rectangle. The rectangle has the place that the transform of a
+  child gives to that child. A change of a transform runs no layout: the page calculates the rectangles again.
 - `overflow: hidden`, `scroll`, `auto`, `clip` clip the content to the padding box.
 - The page keeps a scroll offset for the viewport and for each scroll container (by `NodeId`). The display list applies the offsets.
 - The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
@@ -838,6 +839,8 @@ and `Line` items. An image that is loading shows no icon.
 
 The `width` and `height` attributes of an `img` give the declaration `aspect-ratio: auto W / H` (a presentational
 hint). A box with a width from CSS and `height: auto` thus has its final height before the image loads.
+If the `source` element that gives the image of a `picture` has `width` or `height`, its attributes are used in the
+place of the attributes of the `img` (`srcset::dimension_source`).
 
 `loading="lazy"` and `decoding` are read as attributes (`img.loading`, `img.decoding`), and each image loads at once.
 
@@ -1485,6 +1488,9 @@ impl Page {
   | key down | `keydown` | `default_key_action`: Tab, the keys of a control, implicit submission, the scroll |
   | key up | `keyup` | none |
   | text | `beforeinput` | the text goes into the control; then `input` |
+
+  Text that comes while no key is down (an on-screen keyboard) has `keydown` before `beforeinput` and `keyup` after
+  `input`. The key is `Unidentified`, and `keyCode` is 229. A listener cannot cancel this text with `keydown`.
 
   A check box and a radio button change before the `click` listeners run, and a canceled `click` puts the old state back.
   After the `click` they get `input` and `change`. A text control gets `change` before its `blur`. A form gets `reset`
