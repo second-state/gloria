@@ -21,12 +21,13 @@ use std::time::Instant;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--font FILE]...";
+const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
     let mut out = None;
     let mut steps = None;
+    let mut eval = None;
     let (mut width, mut height, mut scale) = (480.0f32, 800.0f32, 1.0f32);
     // `--log` prints the console log of the page after the steps.
     let (mut dump, mut full, mut log) = (false, false, false);
@@ -68,6 +69,8 @@ fn main() -> ExitCode {
             "--out" => out = args.next(),
             "--do" => steps = args.next(),
             "--log" => log = true,
+            // `--eval` runs a script after the load and the steps, and it prints the result.
+            "--eval" => eval = args.next(),
             // With `--font`, the command loads only these font files and not the fonts of the system.
             "--font" => fonts.extend(args.next()),
             "--dump" => dump = true,
@@ -138,6 +141,13 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
+    }
+    if let Some(code) = eval {
+        match page.eval(&code) {
+            Ok(v) => println!("{v}"),
+            Err(e) => println!("error: {e}"),
+        }
+        page.pump();
     }
     record.drain(&mut page);
     record.end(&page);
