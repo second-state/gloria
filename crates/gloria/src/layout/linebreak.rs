@@ -116,6 +116,9 @@ pub struct SegState {
     pub after_space: bool,
     /// The last character that is not a space, if the last segment was a word.
     pub last_char: Option<char>,
+    /// True if a line can break after the last space: `white-space` of the text that has the space decides
+    /// this, not the text of the word that follows (CSS Text 3, section 5.1). `None`: no space came yet.
+    pub space_wraps: Option<bool>,
 }
 
 /// Splits text into words, spaces, and forced breaks.
@@ -142,6 +145,7 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
                     // A lone carriage return is white space.
                     out.push(Seg { kind: SegKind::Space, text: " ".to_string(), break_before: false });
                     state.after_space = true;
+                    state.space_wraps = Some(mode.wrap);
                 }
                 continue;
             }
@@ -154,12 +158,14 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
                 }
                 out.push(Seg { kind: SegKind::Newline, text: String::new(), break_before: false });
                 state.after_space = true;
+                state.space_wraps = None;
                 continue;
             }
             if mode.collapse {
                 if !state.after_space {
                     out.push(Seg { kind: SegKind::Space, text: " ".to_string(), break_before: false });
                     state.after_space = true;
+                    state.space_wraps = Some(mode.wrap);
                 }
             } else {
                 // Preserved white space. A tab is eight spaces: tab stops are not implemented.
@@ -169,6 +175,7 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
                     _ => out.push(Seg { kind: SegKind::Space, text: piece.to_string(), break_before: false }),
                 }
                 state.after_space = false;
+                state.space_wraps = Some(mode.wrap);
             }
             continue;
         }
@@ -185,7 +192,8 @@ pub fn segments(text: &str, mode: SpaceMode, break_all: bool, state: &mut SegSta
             }
             None => {
                 // After a space: the break opportunity is after the space, so the word can start a line.
-                word_break_before = mode.wrap;
+                // The space can be in a text box before this one, with another `white-space`.
+                word_break_before = state.space_wraps.unwrap_or(mode.wrap);
             }
         }
         // A soft hyphen is a break opportunity. It is not drawn.
@@ -206,7 +214,7 @@ mod tests {
     const NORMAL: SpaceMode = SpaceMode { collapse: true, keep_newlines: false, wrap: true };
 
     fn words(text: &str, mode: SpaceMode) -> Vec<String> {
-        let mut state = SegState { after_space: true, last_char: None };
+        let mut state = SegState { after_space: true, last_char: None, space_wraps: None };
         segments(text, mode, false, &mut state)
             .into_iter()
             .map(|s| match s.kind {
@@ -246,5 +254,18 @@ mod tests {
         let nowrap = SpaceMode { collapse: true, keep_newlines: false, wrap: false };
         assert_eq!(words("a b", nowrap), ["a", "_", "b"]);
         assert_eq!(words("a\u{00A0}b c", NORMAL), ["|a\u{00A0}b", "_", "|c"]);
+    }
+
+    #[test]
+    fn the_text_with_the_space_decides_the_break_after_it() {
+        let nowrap = SpaceMode { collapse: true, keep_newlines: false, wrap: false };
+        let word = |s: &Seg| format!("{}{}", if s.break_before { "|" } else { "" }, s.text);
+        // The space is in text that wraps, and the next word is in text that does not: a line can break.
+        let mut state = SegState { after_space: true, last_char: None, space_wraps: None };
+        segments("a ", NORMAL, false, &mut state);
+        assert_eq!(segments("b c", nowrap, false, &mut state).iter().map(word).collect::<Vec<_>>(), ["|b", " ", "c"]);
+        // The space is in text that does not wrap: no line break after it.
+        segments(" ", nowrap, false, &mut state);
+        assert_eq!(segments("d e", NORMAL, false, &mut state).iter().map(word).collect::<Vec<_>>(), ["d", " ", "|e"]);
     }
 }

@@ -1,0 +1,50 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x120
+    block <body> 0,0 400x120
+      block <div#a> 0,0 100x24
+        line 0,0 100x12
+          inline <a> 0,1 45x10
+            text "aaaa bbbb" 0,1 45x10
+          text " " 45,1 5x10
+          inline <a> 50,1 45x10
+            text "cccc dddd" 50,1 45x10
+        line 0,12 100x12
+          inline <a> 0,13 45x10
+            text "eeee ffff" 0,13 45x10
+      block <div#b> 0,28 100x36
+        block <ul> 0,28 100x36
+          line 0,28 100x12
+            inline <li> 0,29 55x10
+              inline <a> 0,29 45x10
+                text "aaaa bbbb" 0,29 45x10
+              inline <anon> 45,29 10x10
+                text " ·" 45,29 10x10
+          line 0,40 100x12
+            inline <li> 0,41 55x10
+              inline <a> 0,41 45x10
+                text "cccc dddd" 0,41 45x10
+              inline <anon> 45,41 10x10
+                text " ·" 45,41 10x10
+          line 0,52 100x12
+            inline <li> 0,53 55x10
+              inline <a> 0,53 45x10
+                text "eeee ffff" 0,53 45x10
+              inline <anon> 45,53 10x10
+                text " ·" 45,53 10x10
+      block <div#c> 0,68 60x24
+        line 0,68 60x12
+          inline <span> 0,69 50x10
+            text "aaaa bbbb " 0,69 50x10
+          text "cccc" 50,69 20x10
+        line 0,80 60x12
+          text "dddd" 0,81 20x10
+      block <div> 0,96 100x24
+        table <div#t> 0,96 45x24
+          row <anon> 0,96 45x24
+            cell <anon> 0,96 45x24
+              line 0,96 45x12
+                inline <a> 0,97 45x10
+                  text "aaaa bbbb" 0,97 45x10
+              line 0,108 45x12
+                inline <a> 0,109 45x10
+                  text "cccc dddd" 0,109 45x10
