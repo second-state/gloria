@@ -139,6 +139,13 @@ pub enum GradientKind {
     Linear { x1: f32, y1: f32, x2: f32, y2: f32 },
     /// The position is 0 at the focal point and 1 on the circle.
     Radial { cx: f32, cy: f32, r: f32, fx: f32, fy: f32 },
+    /// The gradient of the 2D context of a canvas between two circles. The position `t` of a point is the largest
+    /// number for which the circle with the center `c0 + t (c1 - c0)` and the radius `r0 + t (r1 - r0)` goes
+    /// through the point and has a radius that is not negative. A point without such a circle has no color.
+    TwoCircles { x0: f32, y0: f32, r0: f32, x1: f32, y1: f32, r1: f32 },
+    /// The position is the angle of the ray from the center to the point, as a part of one turn. Position 0 is
+    /// the ray at `angle` radians from the positive x axis, and the position grows clockwise.
+    Conic { cx: f32, cy: f32, angle: f32 },
 }
 
 /// A gradient that is ready to paint.
@@ -185,8 +192,8 @@ impl Gradient {
         Gradient { inverse, kind, spread, table }
     }
 
-    /// The color at the center of a pixel, with premultiplied alpha.
-    fn at(&self, x: f32, y: f32) -> [f32; 4] {
+    /// The color at a point in pixel coordinates, with premultiplied alpha.
+    pub fn at(&self, x: f32, y: f32) -> [f32; 4] {
         let (gx, gy) = self.inverse.apply(x, y);
         let t = match self.kind {
             GradientKind::Linear { x1, y1, x2, y2 } => {
@@ -206,7 +213,39 @@ impl Gradient {
                     2.0 * a / (-b + (b * b - 4.0 * a * c).max(0.0).sqrt())
                 }
             }
+            GradientKind::TwoCircles { x0, y0, r0, x1, y1, r1 } => {
+                let (cdx, cdy, dr) = ((x1 - x0) as f64, (y1 - y0) as f64, (r1 - r0) as f64);
+                let (pdx, pdy, r0) = ((gx - x0) as f64, (gy - y0) as f64, r0 as f64);
+                // The radius at `t` is the distance to the center at `t`: a t^2 - 2 b t + c = 0.
+                let a = cdx * cdx + cdy * cdy - dr * dr;
+                let b = pdx * cdx + pdy * cdy + r0 * dr;
+                let c = pdx * pdx + pdy * pdy - r0 * r0;
+                let valid = |t: f64| t.is_finite() && r0 + t * dr >= 0.0;
+                let t = if a == 0.0 {
+                    Some(c / (2.0 * b)).filter(|t| b != 0.0 && valid(*t))
+                } else {
+                    let disc = b * b - a * c;
+                    if disc < 0.0 {
+                        None
+                    } else {
+                        let root = disc.sqrt();
+                        let (t1, t2) = ((b + root) / a, (b - root) / a);
+                        let (hi, lo) = (t1.max(t2), t1.min(t2));
+                        Some(hi).filter(|t| valid(*t)).or(Some(lo).filter(|t| valid(*t)))
+                    }
+                };
+                match t {
+                    Some(t) => t as f32,
+                    None => return [0.0; 4],
+                }
+            }
+            GradientKind::Conic { cx, cy, angle } => {
+                let turn = ((gy - cy).atan2(gx - cx) - angle) / std::f32::consts::TAU;
+                // The last position is a little less than one turn: it does not wrap to the first color.
+                (turn - turn.floor()).min(0.999_999)
+            }
         };
+
         let t = match self.spread {
             Spread::Pad => t.clamp(0.0, 1.0),
             Spread::Repeat => t - t.floor(),

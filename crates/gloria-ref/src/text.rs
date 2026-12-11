@@ -8,7 +8,7 @@ use cosmic_text::{
     Hinting, LayoutGlyph, LineEnding, Shaping, Style, SwashCache, SwashContent, SwashImage, Weight, Wrap,
 };
 use gloria::geom::{Color, Point};
-use gloria::host::{FontError, FontFormats, FontId, FontMetrics, FontQuery, TextHost, WebFontFace, WebFontId};
+use gloria::host::{FontError, FontFormats, FontId, FontMetrics, FontQuery, OutlineCommand, TextHost, WebFontFace, WebFontId};
 use tiny_skia::{FillRule, Mask, Paint, PathBuilder, Pixmap, Transform};
 
 /// The families that are the user interface font of an operating system. The first one that the database has is used.
@@ -525,6 +525,33 @@ impl TextHost for CosmicText {
         Ok(WebFontId(self.next_web))
     }
 
+    fn outline(&mut self, font: FontId, size: f32, text: &str, letter_spacing: f32, word_spacing: f32) -> Option<Vec<OutlineCommand>> {
+        // The same glyphs and the same places as `draw_text` uses for a transform that is not a translation.
+        let (glyphs, _) = self.layout(font, size, text);
+        let mut out = Vec::new();
+        let mut extra = 0.0f32;
+        for (i, glyph) in glyphs.iter().enumerate() {
+            let (key, _, _) = CacheKey::new(glyph.font_id, glyph.glyph_id, glyph.font_size, (0.0, 0.0), glyph.font_weight, glyph.cache_key_flags);
+            let x = extra + glyph.x + glyph.font_size * glyph.x_offset;
+            let y = glyph.y - glyph.font_size * glyph.y_offset;
+            if let Some(commands) = self.swash.get_outline_commands(&mut self.fonts, key) {
+                out.extend(commands.iter().map(|command| match command {
+                    Command::MoveTo(p) => OutlineCommand::MoveTo(x + p.x, y - p.y),
+                    Command::LineTo(p) => OutlineCommand::LineTo(x + p.x, y - p.y),
+                    Command::QuadTo(c, p) => OutlineCommand::QuadTo(x + c.x, y - c.y, x + p.x, y - p.y),
+                    Command::CurveTo(c1, c2, p) => OutlineCommand::CurveTo(x + c1.x, y - c1.y, x + c2.x, y - c2.y, x + p.x, y - p.y),
+                    Command::Close => OutlineCommand::Close,
+                }));
+            }
+            if glyphs.get(i + 1).is_none_or(|next| next.start != glyph.start) {
+                extra += letter_spacing;
+                if matches!(text.get(glyph.start..glyph.end), Some(" " | "\u{a0}")) {
+                    extra += word_spacing;
+                }
+            }
+        }
+        Some(out)
+    }
     /// Removes the face from the database, and forgets the selections and the widths that used it.
     /// cosmic-text keeps the bytes of a face that it shaped: the reference backend does not free them.
     fn remove_font(&mut self, font: WebFontId) {

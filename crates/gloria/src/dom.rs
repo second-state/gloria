@@ -1924,6 +1924,7 @@ pub trait DomTree {
             match name {
                 "open" if details => details_after_open(self.vm_mut(), n, was_open),
                 "name" if details => details_joins_group(self.vm_mut(), n),
+                "width" | "height" => crate::canvas::size_attr_changed(self.vm_mut(), n),
                 _ => {}
             }
         }
@@ -1943,6 +1944,9 @@ pub trait DomTree {
                 }
                 if details {
                     details_after_open(self.vm_mut(), n, true);
+                }
+                if matches!(name, "width" | "height") {
+                    crate::canvas::size_attr_changed(self.vm_mut(), n);
                 }
                 return true;
             }

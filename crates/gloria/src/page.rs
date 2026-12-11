@@ -25,7 +25,7 @@ use crate::style::Cursor;
 use gloria_js::heap::WEC;
 use gloria_js::{Engine, EngineError, Handle, JsResult, Value, Vm};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -368,6 +368,22 @@ pub(crate) struct Load {
     pub(crate) redirects: u32,
     /// The status of the response.
     pub(crate) status: u16,
+    /// True if the URL of the request, the target of a redirect, or the URL of the response has another origin
+    /// than the document. The page does no CORS check, so the document must not read such a resource
+    /// (the origin-clean flag of a canvas, `crate::js::canvas`).
+    pub(crate) foreign: bool,
+}
+
+/// What `drawImage` and `createPattern` of a canvas get for an `img` element.
+pub(crate) enum CanvasImage {
+    /// The element has no image, or the image is not complete.
+    None,
+    /// The image did not load, or it did not decode.
+    Broken,
+    /// The image of the page with this id. The size is in pixels; for an SVG file it is the natural size in CSS
+    /// pixels. `density` is the number of pixels for each CSS pixel. `clean` is false for an image from another
+    /// origin.
+    Ready { id: ImageId, width: u32, height: u32, density: f32, clean: bool },
 }
 
 /// The state of the image of one URL.
@@ -599,6 +615,8 @@ frame_core! {
     loads: HashMap<RequestId, Load> = HashMap::new(),
     outbox: Vec<(RequestId, String, ResourceKind)> = Vec::new(),
     image_urls: HashMap<String, ImageState> = HashMap::new(),
+    tainted_images: HashSet<String> = HashSet::new(),
+    canvas_seen: u64 = 0,
     fragment: Option<Fragment> = None,
     derived: Vec<tree::Derived> = Vec::new(),
     list: DisplayList = DisplayList::default(),
@@ -760,6 +778,14 @@ pub(crate) struct Core {
     /// The SVG documents of the page and their drawings. The paint asks for drawings through a shared reference.
     pub(crate) svgs: RefCell<crate::svg::inline::Store>,
     image_urls: HashMap<String, ImageState>,
+    /// The URLs of the images whose bytes came from another origin (`Load::foreign`).
+    tainted_images: HashSet<String>,
+    /// The value of `canvas_epoch` at the last paint of this frame.
+    canvas_seen: u64,
+    /// A number that grows when the bitmap of a canvas of the page changes. All frames share it.
+    pub(crate) canvas_epoch: u64,
+    /// The number of bytes that the canvases of the page hold (`crate::canvas::Charge`).
+    pub(crate) canvas_held: Rc<Cell<usize>>,
     pub(crate) fragment: Option<Fragment>,
     /// The styles of the fragments without an element (`tree::Derived`).
     derived: Vec<tree::Derived>,
@@ -897,10 +923,16 @@ impl Core {
         id
     }
 
+    /// True if a URL has another origin than the document.
+    pub(crate) fn other_origin(&self, url: &str) -> bool {
+        !DocOrigin::of_url(url, 0).same(&self.origin)
+    }
+
     fn request(&mut self, url: &str, what: Pending) {
         let id = self.new_request_id();
         self.outbox.push((id, url.to_string(), what.kind()));
-        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0 });
+        let foreign = self.other_origin(url);
+        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign });
     }
 
     fn cancel_loads(&mut self) {
@@ -1017,6 +1049,9 @@ impl Core {
                 }
             }
             Pending::Image => {
+                if load.foreign {
+                    self.tainted_images.insert(load.url.clone());
+                }
                 if ok {
                     self.install_image(&load.url, &load.data);
                 } else {
@@ -1142,6 +1177,16 @@ impl Core {
             Some(ImageState::Ready(info)) => (true, natural(info.width), natural(info.height), target),
             Some(ImageState::Failed) => (true, 0, 0, target),
             _ => (false, 0, 0, target),
+        }
+    }
+
+    /// The image of an `img` element for a canvas.
+    pub(crate) fn canvas_image(&self, dom: &Dom, node: NodeId) -> CanvasImage {
+        let Some((target, density)) = self.element_source(dom, node) else { return CanvasImage::None };
+        match self.image_urls.get(&target) {
+            Some(ImageState::Ready(info)) => CanvasImage::Ready { id: info.id, width: info.width, height: info.height, density, clean: !self.tainted_images.contains(&target) },
+            Some(ImageState::Failed) => CanvasImage::Broken,
+            _ => CanvasImage::None,
         }
     }
 
@@ -1509,6 +1554,7 @@ impl Core {
             background: &|_| None,
             image_size: &|_| None,
             svg: &|_, _, _| None,
+            canvas: &|_| None,
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
@@ -1723,6 +1769,10 @@ impl Page {
             images: Vec::new(),
             svgs: RefCell::default(),
             image_urls: HashMap::new(),
+            tainted_images: HashSet::new(),
+            canvas_seen: 0,
+            canvas_epoch: 0,
+            canvas_held: Rc::default(),
             fragment: None,
             derived: Vec::new(),
             list: DisplayList::default(),
@@ -2214,6 +2264,7 @@ impl Page {
         core.images.clear();
         core.svgs.borrow_mut().clear();
         core.image_urls.clear();
+        core.tainted_images.clear();
         // The fonts of the old document leave the host.
         core.fonts = Default::default();
         core.hosts.text.set_faces(core.fonts.loaded());
@@ -2873,6 +2924,11 @@ impl Page {
         if !self.c.frames.is_empty() && self.update_child_frames() {
             self.c.paint_dirty = true;
         }
+        // A script drew on a canvas: the display list gets the new image of the canvas.
+        if self.c.canvas_seen != self.c.canvas_epoch {
+            self.c.canvas_seen = self.c.canvas_epoch;
+            self.c.paint_dirty = true;
+        }
         if !self.c.paint_dirty {
             return false;
         }
@@ -2895,11 +2951,17 @@ impl Page {
                 let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio);
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
                 let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio);
+                let canvas = |node: NodeId| {
+                    let context = crate::canvas::context_of(&self.dom, node)?;
+                    context.pixels()?;
+                    Some(svgs.borrow_mut().request_canvas(node, context.version, context.width, context.height))
+                };
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
                     image_size: &image_size,
                     svg: &svg,
+                    canvas: &canvas,
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
@@ -2918,6 +2980,12 @@ impl Page {
         // The paint asked for drawings of SVG documents: the store draws the new ones now.
         let core = &mut *self.c;
         core.free_images = core.svgs.get_mut().draw(&mut core.images);
+        // The images of the canvases that changed get a copy of the bitmaps.
+        for (id, node) in core.svgs.get_mut().take_canvases() {
+            if let Some(px) = crate::canvas::context_of(&self.dom, node).and_then(|c| Some((c.width, c.height, c.pixels()?))) {
+                core.images[id as usize] = Image { width: px.0, height: px.1, rgba: px.2.to_vec() };
+            }
+        }
         // The list of a `select` and the validation message are above the document.
         let mut overlay = Vec::new();
         self.paint_overlay(&mut overlay);
@@ -2949,6 +3017,12 @@ impl Page {
         } else {
             None
         }
+    }
+
+    /// The number of bytes that the canvases of the page hold now: the bitmaps, the masks of the clipping
+    /// regions, and the images of the patterns. The limit is `crate::canvas::MAX_PAGE_BYTES`.
+    pub fn canvas_memory(&self) -> usize {
+        self.c.canvas_held.get()
     }
 
     pub fn image(&self, id: ImageId) -> Option<&Image> {

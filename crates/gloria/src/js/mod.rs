@@ -5,6 +5,7 @@
 //! The functions that are a composition of such steps are JavaScript source (`prelude.js`) that the page evaluates
 //! one time for each document, before the first script of the document.
 
+pub(crate) mod canvas;
 pub(crate) mod collections;
 pub(crate) mod documents;
 pub mod digest;
@@ -29,7 +30,7 @@ pub(crate) type R = JsResult<Value>;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js"))];
+const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js"))];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
 const INTERFACES: &[(&str, &str)] = &[
@@ -98,6 +99,10 @@ const INTERFACES: &[(&str, &str)] = &[
     ("DOMStringMap", ""),
     ("CSSStyleDeclaration", ""),
     ("Attr", ""),
+    ("CanvasRenderingContext2D", ""),
+    ("CanvasGradient", ""),
+    ("CanvasPattern", ""),
+    ("Path2D", ""),
 ];
 
 /// The interface of each HTML element that has an interface of its own.
@@ -363,6 +368,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
             "Event" => events::event_constructor,
             "HTMLElement" => html_element_constructor,
             "Text" | "Comment" | "DocumentFragment" => node::node_constructor,
+            "Path2D" => canvas::path_constructor,
             _ => illegal_constructor,
         };
         let length = if *name == "Event" { 1 } else { 0 };
@@ -382,6 +388,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     node::install(vm, &protos);
     events::install(vm, &protos);
     collections::install(vm, &protos);
+    canvas::install(vm, &protos);
 
     // The global object is the window: an event target with the prototype `Window.prototype`.
     let global = vm.realm.global;
@@ -409,6 +416,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     documents::install_internal(vm, internal);
     frames::install_internal(vm, internal);
     shadow::install_internal(vm, internal);
+    canvas::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_url(true);

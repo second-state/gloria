@@ -482,3 +482,30 @@ fn shadow_trees() {
         }
     }
 }
+
+/// A change of a canvas: a draw, a new size, a style, or a new canvas.
+const CANVAS_MUTATE: &str = r#"((op, a, b, c) => {
+    const pick = (list, n) => list[n % list.length];
+    const all = document.querySelectorAll('canvas');
+    const e = pick(all, a), x = e.getContext('2d');
+    switch (op) {
+    case 0: x.fillStyle = pick(['red', 'rgba(0,0,255,0.5)', '#0a0'], b); x.fillRect(a % 40, b % 40, 5 + c % 30, 5 + b % 30); break;
+    case 1: x.beginPath(); x.arc(a % 60, b % 60, 3 + c % 20, 0, 7); x.stroke(); break;
+    case 2: if (c % 2) e.width = 20 + b % 100; else e.setAttribute('height', 20 + b % 100); break;
+    case 3: e.style.cssText = pick(['', 'width:50px', 'display:none', 'border:3px solid', 'object-fit:contain;width:80px;height:20px', 'display:block'], b); break;
+    case 4: x.clearRect(0, 0, e.width, e.height); break;
+    case 5: if (all.length < 6) e.parentNode.insertBefore(document.createElement('canvas'), e); else if (e.id !== 'keep') e.remove(); break;
+    case 6: x.reset(); break;
+    case 7: x.font = '12px sans-serif'; x.fillText('ab', a % 30, 10 + b % 30); break;
+    }
+})"#;
+
+#[test]
+fn canvases() {
+    const OPS: [u32; 14] = [0, 0, 0, 0, 1, 1, 2, 3, 3, 4, 5, 6, 7, 7];
+    let html = "<!DOCTYPE html><style>canvas { background: #eee } p { margin: 4px }</style><p>text <canvas id=keep width=60 height=40></canvas> more</p><div style='display:flex'><canvas width=30 height=30></canvas><canvas></canvas></div>";
+    for round in 0..3 * rounds() {
+        let mut h = common::harness(html);
+        h.mutate_with("canvases", round as u64 + 700, 60, CANVAS_MUTATE, &OPS);
+    }
+}

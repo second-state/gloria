@@ -1,0 +1,149 @@
+//! The limits of a canvas for input that is not trusted: the size of a bitmap, the memory of the canvases of a
+//! page, the length of a path, a dash list, the stack of states, and the stops of a gradient.
+
+mod common;
+
+use common::{harness, Harness, PLAIN};
+use gloria::canvas::{MAX_PAGE_BYTES, MAX_PIXELS, MAX_SIDE};
+
+const PAGE: &str = "<canvas id=c width=10 height=10></canvas><script>var c = document.getElementById('c'), x = c.getContext('2d');
+function make(w, h) { const d = document.createElement('canvas'); d.width = w; d.height = h; return d; }
+function name(f) { try { f(); return 'no error'; } catch (e) { return e.name; } }
+</script>";
+
+fn page() -> Harness {
+    harness(&format!("{PLAIN}{PAGE}"))
+}
+
+fn eval(h: &mut Harness, code: &str) -> String {
+    h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
+}
+
+/// The warnings of the console log that have a text.
+fn warnings(h: &mut Harness, text: &str) -> usize {
+    h.page.take_log().into_iter().filter(|m| m.text.contains(text)).count()
+}
+
+#[test]
+fn a_bitmap_is_made_at_the_first_draw() {
+    let mut h = page();
+    assert_eq!(h.page.canvas_memory(), 0);
+    // The largest canvas: the context costs nothing before a draw.
+    assert_eq!(eval(&mut h, "globalThis.d = make(4096, 4096); globalThis.y = d.getContext('2d'); y.fillStyle = 'red'; y.save(); y.beginPath(); y.rect(0, 0, 5, 5); y.clearRect(0, 0, 10, 10); return [d.width, y.isContextLost()]"), "[4096,false]");
+    assert_eq!(h.page.canvas_memory(), 0);
+    assert_eq!(eval(&mut h, "x.fillRect(0, 0, 1, 1); return 1"), "1");
+    assert_eq!(h.page.canvas_memory(), 400);
+    assert_eq!(eval(&mut h, "y.fillRect(0, 0, 1, 1); return Array.from(y.getImageData(0, 0, 1, 1).data)"), "[255,0,0,255]");
+    assert_eq!(h.page.canvas_memory(), 400 + MAX_PIXELS * 4);
+    // A new size frees the bitmap.
+    assert_eq!(eval(&mut h, "d.width = 5; c.height = 10; return 1"), "1");
+    assert_eq!(h.page.canvas_memory(), 0);
+    // A read makes no bitmap.
+    assert_eq!(eval(&mut h, "x.getImageData(0, 0, 1, 1); c.toDataURL(); x.isPointInPath(0, 0); x.clearRect(0, 0, 5, 5); return 1"), "1");
+    assert_eq!(h.page.canvas_memory(), 0);
+    assert_eq!(warnings(&mut h, "canvas"), 0);
+}
+
+#[test]
+fn a_canvas_that_is_too_large_has_no_bitmap() {
+    let mut h = page();
+    eval(&mut h, "x.fillRect(0, 0, 1, 1); return 1");
+    for (w, hh) in [(MAX_SIDE + 1, 1), (1, MAX_SIDE + 1), (4097, 4097), (2_000_000_000, 2_000_000_000)] {
+        let got = eval(
+            &mut h,
+            &format!(
+                "const d = make({w}, {hh}), y = d.getContext('2d'); y.fillRect(0, 0, 10, 10); y.rect(0, 0, 5, 5); y.clip(); y.stroke(); y.drawImage(c, 0, 0); y.putImageData(new ImageData(1, 1), 0, 0); y.fillText('a', 0, 10); return [y instanceof CanvasRenderingContext2D, d.getContext('2d') === y, d.width, y.isContextLost(), Array.from(y.getImageData(0, 0, 1, 1).data), d.toDataURL(), y.isPointInPath(1, 1), y.createPattern(d, 'repeat'), name(() => x.drawImage(d, 0, 0)), y.measureText('ab').width]"
+            ),
+        );
+        assert_eq!(got, format!("[true,true,{w},false,[0,0,0,0],\"data:,\",true,null,\"no error\",10]"), "{w} by {hh}");
+        assert_eq!(h.page.canvas_memory(), 400, "only the small canvas has a bitmap");
+        assert_eq!(warnings(&mut h, "it has no bitmap"), 1, "one warning for each context");
+    }
+    // `toBlob` gives `null`. The same canvas without a context gives the same results.
+    assert_eq!(eval(&mut h, "globalThis.got = 'none'; make(20000, 2).toBlob((b) => { got = b; }); return [make(20000, 2).toDataURL(), x.createPattern(make(20000, 2), 'repeat')]"), r#"["data:,",null]"#);
+    h.clock.advance(1.0);
+    h.settle();
+    assert_eq!(h.page.eval("String(got)").unwrap(), "null");
+    // A smaller size makes the canvas work again, and a larger size stops it again.
+    assert_eq!(eval(&mut h, "const d = make(20000, 2), y = d.getContext('2d'); d.width = 2; y.fillRect(0, 0, 2, 2); const a = y.getImageData(0, 0, 1, 1).data[3]; d.height = 20000; y.fillRect(0, 0, 2, 2); return [a, y.getImageData(0, 0, 1, 1).data[3]]"), "[255,0]");
+    // The largest sizes work.
+    assert_eq!(eval(&mut h, &format!("const d = make({MAX_SIDE}, 2), y = d.getContext('2d'); y.fillRect({MAX_SIDE} - 1, 1, 1, 1); return [y.getImageData({MAX_SIDE} - 1, 1, 1, 1).data[3], d.toDataURL().length > 1000]")), "[255,true]");
+    // The box of the element has the size of the attributes.
+    let mut h = harness(&format!("{PLAIN}<canvas id=c width=20000 height=30></canvas><script>document.getElementById('c').getContext('2d').fillRect(0, 0, 5, 5)</script>"));
+    assert_eq!(h.rect("c").width, 20000.0);
+    assert_eq!(warnings(&mut h, "it has no bitmap"), 1);
+}
+
+#[test]
+fn the_canvases_of_a_page_share_a_limit_of_memory() {
+    let mut h = page();
+    let each = MAX_PIXELS * 4;
+    let count = MAX_PAGE_BYTES / each;
+    // The canvases that the limit permits work. The next one loses its context.
+    assert_eq!(eval(&mut h, &format!("globalThis.all = []; for (let i = 0; i < {count} + 1; i++) {{ const d = make(4096, 4096), y = d.getContext('2d'); y.fillRect(0, 0, 1, 1); all.push(y); }} return all.map((y) => y.isContextLost() ? 'lost' : y.getImageData(0, 0, 1, 1).data[3])")), "[255,255,255,255,\"lost\"]");
+    assert_eq!(h.page.canvas_memory(), count * each);
+    assert_eq!(warnings(&mut h, "lost its context"), 1);
+    // A context without a bitmap draws nothing and reads transparent black.
+    assert_eq!(eval(&mut h, "const y = all[4]; y.fillRect(0, 0, 9, 9); y.rect(0, 0, 5, 5); y.clip(); return [Array.from(y.getImageData(0, 0, 1, 1).data), y.canvas.toDataURL(), name(() => x.drawImage(y.canvas, 0, 0)), x.createPattern(y.canvas, 'repeat')]"), r#"[[0,0,0,0],"data:,","no error",null]"#);
+    // The memory of a canvas that no script holds comes back after a collection, and a new size brings a lost
+    // context back.
+    assert_eq!(eval(&mut h, "globalThis.lost = all[4]; all.length = 2; return 1"), "1");
+    // The list of the changes of the tree holds the elements until the next update of the page.
+    h.settle();
+    h.page.gc();
+    assert_eq!(h.page.canvas_memory(), 2 * each);
+    assert_eq!(eval(&mut h, "const y = make(4096, 4096).getContext('2d'); y.fillRect(0, 0, 1, 1); all.push(y); const was = lost.isContextLost(); lost.fillRect(0, 0, 1, 1); const still = lost.isContextLost(); lost.canvas.width = 10; lost.fillRect(0, 0, 1, 1); return [y.isContextLost(), was, still, lost.isContextLost(), lost.getImageData(0, 0, 1, 1).data[3]]"), "[false,true,true,false,255]");
+    assert_eq!(h.page.canvas_memory(), 3 * each + 10 * 4096 * 4);
+    eval(&mut h, "globalThis.all = null; globalThis.lost = null; return 1");
+    h.settle();
+    h.page.gc();
+    assert_eq!(h.page.canvas_memory(), 0);
+}
+
+#[test]
+fn the_masks_of_clipping_regions_count_for_the_limit() {
+    let mut h = page();
+    // One bitmap of 64 MiB, and a mask of 16 MiB for each saved clipping region.
+    let masks = (MAX_PAGE_BYTES - MAX_PIXELS * 4) / MAX_PIXELS;
+    assert_eq!(eval(&mut h, &format!("globalThis.d = make(4096, 4096); globalThis.y = d.getContext('2d'); y.fillRect(0, 0, 1, 1); y.rect(0, 0, 2, 2); let n = 0; while (!y.isContextLost() && n < 100) {{ y.save(); y.clip(); n++; }} return [n, y.isContextLost()]")), format!("[{},true]", masks + 1));
+    assert_eq!(h.page.canvas_memory(), 0);
+    assert_eq!(warnings(&mut h, "lost its context"), 1);
+    // A clip without `save` frees the mask before it.
+    assert_eq!(eval(&mut h, "d.width = 4096; y.fillRect(0, 0, 1, 1); y.rect(0, 0, 2, 2); for (let i = 0; i < 20; i++) y.clip(); return y.isContextLost()"), "false");
+    assert_eq!(h.page.canvas_memory(), MAX_PIXELS * 5);
+    assert_eq!(eval(&mut h, "y.reset(); return 1"), "1");
+    assert_eq!(h.page.canvas_memory(), 0);
+}
+
+#[test]
+fn a_path_has_a_largest_number_of_segments() {
+    let mut h = page();
+    assert_eq!(eval(&mut h, "x.moveTo(0, 0); for (let i = 0; i < 200100; i++) x.lineTo(i % 7, i % 5); x.rect(0, 0, 10, 10); x.fill(); const p = new Path2D(); for (let i = 0; i < 200100; i++) p.lineTo(i % 7, i % 5); p.rect(0, 0, 10, 10); x.fill(p); return [x.getImageData(9, 9, 1, 1).data[3], x.isPointInPath(9, 9), x.isPointInPath(p, 9, 9)]"), "[0,false,false]");
+    assert_eq!(warnings(&mut h, "more than 200000 segments"), 1);
+    // `beginPath` makes the path work again.
+    assert_eq!(eval(&mut h, "x.beginPath(); x.rect(0, 0, 10, 10); x.fill(); return x.getImageData(9, 9, 1, 1).data[3]"), "255");
+    // Path data of SVG has the same limit.
+    assert_eq!(eval(&mut h, "const p = new Path2D('M0 0' + 'h1v1'.repeat(150000) + 'M0 0h10v10h-10z'); return x.isPointInPath(p, 5, 9)"), "false");
+}
+
+#[test]
+fn the_other_lists_have_limits() {
+    let mut h = page();
+    assert_eq!(eval(&mut h, "x.setLineDash([1, 2]); x.setLineDash(new Array(1025).fill(1)); const a = x.getLineDash(); x.setLineDash(new Array(1024).fill(1)); return [a, x.getLineDash().length]"), "[[1,2],1024]");
+    assert_eq!(warnings(&mut h, "dash list"), 1);
+    // An odd list counts two times: 513 items are 1026 items.
+    assert_eq!(eval(&mut h, "x.setLineDash([3]); x.setLineDash(new Array(513).fill(1)); return x.getLineDash()"), "[3,3]");
+    // `save` does nothing at 1024 states.
+    assert_eq!(eval(&mut h, "for (let i = 1; i <= 1100; i++) { x.lineWidth = i; x.save(); } x.lineWidth = 5000; let n = 0, last = 5000; for (;;) { x.restore(); if (x.lineWidth === last) break; last = x.lineWidth; n++; } return [n, last]"), "[1024,1]");
+    assert_eq!(warnings(&mut h, "saved states"), 1);
+    assert_eq!(eval(&mut h, "const g = x.createLinearGradient(0, 0, 10, 0); for (let i = 0; i < 1024; i++) g.addColorStop(0, '#ff0000'); g.addColorStop(1, '#0000ff'); g.addColorStop(1, '#0000ff'); x.fillStyle = g; x.fillRect(0, 0, 10, 10); return Array.from(x.getImageData(9, 0, 1, 1).data)"), "[255,0,0,255]");
+    assert_eq!(warnings(&mut h, "color stops"), 2);
+}
+
+#[test]
+fn a_shadow_with_a_very_large_blur_does_not_take_much_time_or_memory() {
+    let mut h = page();
+    assert_eq!(eval(&mut h, "x.shadowColor = '#ff0000'; x.shadowBlur = 1e9; x.shadowOffsetX = 1e9; x.fillRect(0, 0, 5, 5); x.shadowOffsetX = 0; x.fillRect(0, 0, 5, 5); x.lineWidth = 1e9; x.strokeRect(0, 0, 5, 5); return x.getImageData(2, 2, 1, 1).data[3]"), "255");
+    // Numbers at the end of the range of a float.
+    assert_eq!(eval(&mut h, "x.reset(); x.fillRect(-1e30, -1e30, 2e30, 2e30); x.moveTo(1e300, 0); x.lineTo(0, 1e300); x.lineTo(-1e300, -1e300); x.fill(); x.stroke(); x.arc(0, 0, 1e30, 0, 7); x.fill(); x.scale(1e200, 1e200); x.scale(1e200, 1e200); x.fillRect(0, 0, 1, 1); x.setLineDash([1e-30, 1e-30]); x.strokeRect(0, 0, 10, 10); return typeof x.getImageData(0, 0, 1, 1).data[3]"), r#""number""#);
+}

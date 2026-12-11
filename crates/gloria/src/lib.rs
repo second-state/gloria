@@ -6,6 +6,7 @@ pub use gloria_js::guard;
 
 pub mod animate;
 pub mod brotli;
+pub mod canvas;
 pub mod css;
 pub mod dom;
 pub mod font;
