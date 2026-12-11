@@ -43,7 +43,7 @@ const FUNCTIONS: &str = "
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
     PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
-    CSSStyleSheet CSSRule Navigator HTMLDialogElement HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
+    CSSStyleSheet CSSRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
     console.log console.error console.warn console.info console.debug console.table console.group console.groupEnd console.time console.timeEnd console.assert console.trace
     navigator.sendBeacon navigator.javaEnabled
     history.pushState history.replaceState history.back history.forward history.go

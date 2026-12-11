@@ -774,6 +774,26 @@ impl Builder<'_> {
         }
     }
 
+    /// The children of a `details` element that have boxes, in the order of their boxes (HTML Standard, section
+    /// 15.6.1): the first `summary` child, then the other children if the element has the `open` attribute.
+    /// The content of an element that is closed has no boxes, as the content of an element with `display: none`:
+    /// it takes no space, it gets no pointer event, and it cannot have the focus. An element without a `summary`
+    /// child gets a summary with the text "Details" in `out`.
+    #[inline(never)]
+    fn details_children(&self, node: NodeId, style: &Rc<ComputedStyle>, out: &mut Vec<LayoutBox>) -> Vec<NodeId> {
+        let dom = self.dom;
+        let open = dom.has_attr(node, "open");
+        let summary = dom.children(node).find(|c| dom.is_html(*c, "summary"));
+        if summary.is_none() {
+            let mut b = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
+            let marker = if open { CounterStyle::DisclosureOpen } else { CounterStyle::DisclosureClosed };
+            b.children.push(self.text_box(style, None, &format!("{} Details", counter_text(marker, 0))));
+            out.push(b);
+        }
+        let rest = dom.children(node).filter(|c| open && Some(*c) != summary);
+        summary.into_iter().chain(rest).collect()
+    }
+
     /// The boxes of the children of an element, with the boxes of `::before` and `::after`.
     fn children(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Vec<LayoutBox> {
         let dom = self.dom;
@@ -781,7 +801,10 @@ impl Builder<'_> {
         self.counters.borrow_mut().depth += 1;
         self.pseudo_box(node, Pseudo::Before, &mut out);
         // The children in the flat tree: the shadow tree of a host, and the assigned nodes of a slot.
-        for c in dom.flat_children(node) {
+        // A `details` element shows its summary first, and its other content only if it is open.
+        let order = if dom.is_html(node, "details") { Some(self.details_children(node, style, &mut out)) } else { None };
+        let flat = if order.is_none() { Some(dom.flat_children(node)) } else { None };
+        for c in order.into_iter().flatten().chain(flat.into_iter().flatten()) {
             match dom.kind(c) {
                 NodeKind::Element => out.extend(self.element(c)),
                 NodeKind::Text => {

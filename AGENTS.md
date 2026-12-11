@@ -160,6 +160,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Page::text_input_state` tells a host when to show its on-screen keyboard. `Page::take_events` gives the navigation events.
   `cargo run -p gloria-ref -- page.html --do "click 240,238; type hello; key Tab; shot out.png"` operates a page.
   `--log` prints the console log. `crates/gloria-ref/pages/script.html` is a page that a script builds.
+- `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
+  tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
+  (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`
+  for the `toggle` event and keeps the name groups.
 - Transitions and animations of CSS are done (`crates/gloria/src/animate.rs`; `docs/browser-design.md`, section 5,
   "Transitions and animations"). The cascade gives each element with an effect to `Animator::restyle`, and `Page::pump`
   calls `Animator::tick` for each frame. The tests are `crates/gloria/tests/animation.rs`.

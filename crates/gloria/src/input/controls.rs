@@ -34,6 +34,12 @@ impl Page {
     /// The activation behavior of a click: the nearest element with an activation behavior, from the target up,
     /// does its action. `handle_event` calls this after the `click` event, and only if no listener cancels it.
     pub fn activate(&mut self, target: NodeId) {
+        // The summary of the user agent (`has_default_summary`). A click on a child element of the `details`
+        // element does not come here: the dispatch of the event gives only the target of the click.
+        if super::focus::has_default_summary(&self.dom, target) {
+            self.toggle_details(target);
+            return;
+        }
         let mut cur = Some(target);
         while let Some(n) = cur {
             if self.activate_element(n) {
@@ -41,6 +47,18 @@ impl Page {
             }
             cur = self.dom.flat_parent_element(n);
         }
+    }
+
+    /// Opens a `details` element that is closed, and closes one that is open. The `toggle` event fires in a later
+    /// task (`dom::details_after_open`).
+    fn toggle_details(&mut self, details: NodeId) {
+        if self.dom.has_attr(details, "open") {
+            self.dom.remove_attr(details, "open");
+        } else {
+            self.dom.set_attr(details, "open", "");
+        }
+        // The task tells the prelude that an event waits.
+        self.task(|_| Ok(()));
     }
 
     /// Does the activation behavior of one element. Returns false if the element has none.
@@ -76,12 +94,7 @@ impl Page {
         }
         if is_details_summary(dom, n) {
             if let Some(details) = dom.parent_element(n) {
-                if dom.has_attr(details, "open") {
-                    self.dom.remove_attr(details, "open");
-                } else {
-                    self.dom.set_attr(details, "open", "");
-                }
-                self.dispatch_event(details, crate::page::DomEvent::new("toggle", false, false));
+                self.toggle_details(details);
             }
             return true;
         }

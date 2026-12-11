@@ -199,6 +199,9 @@ pub struct DocumentData {
     changes: Option<Vec<Change>>,
     /// The `slot` elements whose assigned nodes changed and that did not get their `slotchange` event. They are roots.
     slot_signals: Vec<NodeId>,
+    /// The `details` elements whose `open` attribute changed and that did not get their `toggle` event, each with
+    /// the state before the first change: true for open. They are roots.
+    details_toggles: Vec<(NodeId, bool)>,
     /// The sheets of `document.adoptedStyleSheets`: the media query and the text of each sheet.
     adopted: Vec<(Rc<str>, Rc<str>)>,
 }
@@ -378,6 +381,9 @@ impl HostObject for Node {
                 for n in &d.slot_signals {
                     tracer.mark(n.value());
                 }
+                for (n, _) in &d.details_toggles {
+                    tracer.mark(n.value());
+                }
             }
             _ => {}
         }
@@ -463,6 +469,7 @@ impl DocumentData {
             pinned: Vec::new(),
             changes: None,
             slot_signals: Vec::new(),
+            details_toggles: Vec::new(),
             adopted: Vec::new(),
         }
     }
@@ -853,6 +860,47 @@ fn slots_after_attr(vm: &mut Vm, n: NodeId, name: &str) {
     }
 }
 
+/// True for a `details` element that is open.
+fn is_open_details(vm: &Vm, n: NodeId) -> bool {
+    vm.is_html(n, "details") && vm.has_attr(n, "open")
+}
+
+/// The other open `details` elements of the tree of `n` that have the `name` of `n` (HTML Standard, "details name
+/// group"). The list is empty if `n` has no name.
+fn open_details_of_group(vm: &Vm, n: NodeId) -> Vec<NodeId> {
+    let Some(name) = vm.attr(n, "name").filter(|v| !v.is_empty()) else { return Vec::new() };
+    // The group is in one tree: a shadow tree has its own groups.
+    vm.descendants(vm.root_of(n)).into_iter().filter(|d| *d != n && is_open_details(vm, *d) && vm.attr(*d, "name") == Some(name)).collect()
+}
+
+/// The work after a change of the `open` attribute of a `details` element: the element gets a `toggle` event
+/// later, and an element that opens closes the other elements of its name group.
+fn details_after_open(vm: &mut Vm, n: NodeId, was_open: bool) {
+    let open = vm.has_attr(n, "open");
+    if open == was_open {
+        return;
+    }
+    let document = vm.document_of(n);
+    if let NodeData::Document(d) = &mut node_mut(vm, document).data {
+        // The event of two changes has the state before the first one.
+        if d.shown && !d.details_toggles.iter().any(|(e, _)| *e == n) {
+            d.details_toggles.push((n, was_open));
+        }
+    }
+    if open {
+        for other in open_details_of_group(vm, n) {
+            vm.remove_attr(other, "open");
+        }
+    }
+}
+
+/// A `details` element that is open got a name or came into a tree: it closes if its name group has an open element.
+fn details_joins_group(vm: &mut Vm, n: NodeId) {
+    if is_open_details(vm, n) && !open_details_of_group(vm, n).is_empty() {
+        vm.remove_attr(n, "open");
+    }
+}
+
 /// The DOM tree API. `Vm` implements it: call the functions on the VM (`dom.parent(n)`).
 pub trait DomTree {
     #[doc(hidden)]
@@ -1240,6 +1288,15 @@ pub trait DomTree {
 
     fn has_slot_signals(&self) -> bool {
         !self.document_data().slot_signals.is_empty()
+    }
+
+    /// Takes the `details` elements that wait for their `toggle` event, each with its state before the change.
+    fn take_details_toggles(&mut self) -> Vec<(NodeId, bool)> {
+        std::mem::take(&mut self.document_data_mut().details_toggles)
+    }
+
+    fn has_details_toggles(&self) -> bool {
+        !self.document_data().details_toggles.is_empty()
     }
 
     /// True if `other` is `n` or a descendant of `n`.
@@ -1795,6 +1852,8 @@ pub trait DomTree {
         if state(vm).has_shadow {
             slots_after_insert(vm, parent, child);
         }
+        // Only the node that came is examined, not its descendants: the parser inserts each element alone.
+        details_joins_group(vm, child);
     }
 
     /// Gives a node and its descendants the owner document `doc`. The content of a `template` element goes to
@@ -1854,9 +1913,16 @@ pub trait DomTree {
                 }
             };
             e.refresh();
+            let details = matches!(name, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
+            let was_open = old.is_some();
             note(self.vm_mut(), Change::Attr { node: n, name: local, old });
             if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
                 slots_after_attr(self.vm_mut(), n, name);
+            }
+            match name {
+                "open" if details => details_after_open(self.vm_mut(), n, was_open),
+                "name" if details => details_joins_group(self.vm_mut(), n),
+                _ => {}
             }
         }
     }
@@ -1868,9 +1934,13 @@ pub trait DomTree {
                 let old = e.attrs.remove(at);
                 e.attrs.retain(|a| !(a.name.ns.is_empty() && &*a.name.local == name));
                 e.refresh();
+                let details = name == "open" && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
                 note(self.vm_mut(), Change::Attr { node: n, name: old.name.local, old: Some(old.value) });
                 if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
                     slots_after_attr(self.vm_mut(), n, name);
+                }
+                if details {
+                    details_after_open(self.vm_mut(), n, true);
                 }
                 return true;
             }

@@ -1748,8 +1748,8 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
@@ -1796,7 +1796,29 @@ Implemented:
   copy, cut, and paste, `maxlength`, `readonly`, `disabled`, `placeholder`, the mask of a password, horizontal scroll in a
   one-line field, vertical scroll in a text area, a caret that blinks, and Enter as implicit submission.
 - Other controls: check boxes, radio groups with arrow keys, buttons, `select` as a drop-down list and as a list box,
-  `details` and `summary`, `disabled` on a control and on a `fieldset`.
+  `details` and `summary` (see below), `disabled` on a control and on a `fieldset`.
+- `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
+  - Boxes: the box tree (`Builder::details_children`) gives the first `summary` child its box first. The other
+    children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
+    no pointer event, and cannot have the focus, because the hit test and `is_focusable` read the layout. The cascade
+    still gives that content its styles, so `getComputedStyle` shows the values of the rules. The standard uses a
+    shadow tree of the user agent with two slots and `content-visibility: hidden` for this; the engine has
+    neither, and the result is the same for a page.
+  - The marker: the first `summary` is a list item with `list-style: disclosure-closed inside`, or
+    `disclosure-open` (the rules of the user agent). `list-style: none` and `display: block` of a page remove it.
+  - An element without a `summary` child shows a summary of the user agent with the text "Details". That summary
+    has no element. A click with the `details` element itself as the target opens or closes it. Limit: a click on
+    text that is a direct child of an open element without a `summary` also closes it, and the keyboard cannot
+    reach this summary.
+  - A click on the first `summary`, or Enter or Space when it has the focus, changes the `open` attribute at the
+    end of the dispatch of the `click` event, if no listener canceled it.
+  - Each change of the `open` attribute puts the element into a list of the document (`dom::details_after_open`).
+    A later task dispatches one `toggle` event (`ToggleEvent` with `oldState` and `newState`) for each element whose
+    state is different from the state before the first change. Not implemented: the `toggle` event for an element
+    that the parser made with the `open` attribute.
+  - The `name` attribute: when an element opens, the other open elements of its tree with the same name close.
+    An open element that gets a name, or that comes into a tree, closes if its group has an open element.
+    Limit: the engine examines only the node that came, not its descendants.
 - Validation: `required`, `minlength`, `maxlength`, `min`, `max`, and the types `email`, `url`, and `number`; a message at
   the first control that is not valid; `novalidate` and `formnovalidate`.
 - Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the

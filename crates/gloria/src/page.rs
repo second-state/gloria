@@ -1661,6 +1661,8 @@ impl Page {
             // The parser can change the nodes of a slot.
             js::shadow::slot_signals(vm)?;
             gloria_js::builtins::promise::run_jobs(vm)?;
+            // A `details` element that opened or closed in this task gets its `toggle` event in a later task.
+            js::shadow::details_signals(vm)?;
             // A promise that is rejected and has no handler after the jobs: the page reports it.
             for _ in 0..8 {
                 let unhandled = vm.take_unhandled_rejections();

@@ -276,6 +276,14 @@ const CASES: &[(&str, &str)] = &[
          <div class=a><p>one</p><p>two</p><p class=hl>three</p></div><div class=b><span>1</span><span>2</span><span class=on>3</span></div><section><div>f</div><div>g</div>text</section>",
     ),
     (
+        "details",
+        "<style>details[open] { color: red } details > p { margin-left: 10px } summary.a { list-style: none } details[open] > summary { font-weight: bold }
+         .on > summary { display: block } details:not([open]) + p { background: yellow } summary:hover { color: blue }</style>
+         <details><summary>one</summary><p>two <a href=#>x</a></p>text</details><p>three</p>
+         <details open name=g><summary class=a>four</summary><p>five</p><details><summary>six</summary><input><summary>seven</summary></details></details>
+         <details name=g>eight<p>nine</p><summary>ten</summary></details><details>eleven<p class=a>twelve</p></details><details open name=g><p>thirteen</p></details>",
+    ),
+    (
         "style sheets in the tree",
         "<style>p { color: red }</style><style media='(min-width: 1000px)'>p { color: blue }</style>
          <div><p>one</p><p class=a>two</p></div><style>.a { font-size: 30px } @media (max-width: 500px) { .b { margin: 10px } }</style><p class=b>three</p>",
