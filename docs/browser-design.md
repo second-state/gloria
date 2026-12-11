@@ -1782,6 +1782,7 @@ impl Page {
     pub fn set_engine_setup(&mut self, setup: Box<dyn FnMut(&mut gloria_js::Engine)>);
     pub fn set_dialogs(&mut self, dialogs: Box<dyn Dialogs>);     // alert, confirm, prompt
     pub fn set_step_budget(&mut self, steps: u64);                // for one task; 0 is no limit
+    pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
     pub fn take_log(&mut self) -> Vec<LogEntry>;                  // the console, and the errors of the page
     pub fn eval(&mut self, source: &str) -> Result<String, String>;
     pub fn dispatch_event(&mut self, target: NodeId, event: DomEvent) -> bool;
@@ -2051,6 +2052,161 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
 - A `srcdoc` frame makes the realm of its first `about:blank` document and then the realm of its document; the
   GC frees the first one.
 
+### Workers
+
+A dedicated worker (`new Worker(url)`) is done. `SharedWorker`, `ServiceWorker`, and `Worklet` are not defined.
+The code is `crates/gloria/src/worker.rs` (the page side), `js/worker.rs` (the native functions), `js/worker.js`
+(the `Worker` interface), and `js/scope.js` (the global scope of a worker). The tests are `tests/worker_*.rs`.
+
+**One engine for each worker, on the thread of the page.** A worker has an engine of its own with a heap of its
+own. It does not run on a thread of its own: `Page::pump` runs the tasks of the workers after the tasks of the
+documents and before the update of the style. Thus the host interfaces do not change, a host needs no thread,
+and the page stays single-threaded. The cost is that a worker does not make a page faster: a task of a worker
+keeps the page from its next task, as a task of the page does.
+
+**A task of a worker cannot stop and continue.** `gloria_js` has no interface that stops a script at a safepoint
+and continues it later. Thus a task of a worker has the step budget of a task of the page (`Page::set_step_budget`):
+
+- A task that uses more steps ends. The `Worker` object of the owner gets an `error` event with the message
+  `A task of the worker used more steps than the budget of a task. The page stopped the task.`
+- The worker lives. It runs its next task, and its timers run.
+- In one `pump`, the page runs the message tasks of one worker until their steps together reach the budget of
+  one task, or until 64 tasks ran. The other messages wait for the next `pump`.
+
+This is a known difference from a browser, where a worker can calculate for a long time. A script that does a
+long calculation in one task must do it in parts. To stop and continue a task, the interpreter must save its
+state at a safepoint and return to the page; that is possible only while no native function is between two
+interpreter runs on the Rust stack (a callback of `sort`, a getter of a host object). The estimate is 150 to 300
+lines in `interp.rs`, a state for "suspended" in each caller of the interpreter, and the two full Test262 runs.
+
+**The parts.**
+
+| Part | What it has |
+|---|---|
+| `worker::Hub` (`page::Core::workers`) | One record for each worker: its owner, its state (`Loading`, `Ready`, `Running`, `Closing`, `Dead`), the messages for the worker, and the messages and errors for the owner. The native functions change only the records. |
+| `worker::WorkerVm` (`Page::workers`) | The engine of a worker, and the `FrameCore` of its global scope: timers, requests, origin, URL. |
+| `Page::in_worker` | Makes a worker the current context: the engine of the worker takes the place of the engine of the page, and its `FrameCore` takes the place of the one of the top document. `Page::task`, `run_timers`, `net_event`, and `flush_requests` then work for the worker. `Page::worker` is `Some` in that time, and `Page::lend` and `after_task` do not touch nodes, the focus, or frames. |
+| `Page::run_workers` | The stage of `pump`: it ends the workers whose owner went away, makes the engines of the workers whose script came, runs the timers and the messages, gives each owner its events, and does the work for the GC. |
+
+The page makes the engine of a worker when the script came, not in the constructor. A page without a worker
+pays nothing: `run_workers` returns at once.
+
+**The bindings.** `js::install_worker` evaluates the parts of the bindings that need no document: `prelude.js`,
+`net.js`, `common.js`, `worker.js`, and `scope.js`. `dom.js`, `state.js`, `globals.js`, and the other parts are for
+a document only. The worker gets the internal functions of a fixed list (`WORKER_INTERNAL` in `js/mod.rs`): the
+functions for nodes, for cookies, for storage, and for frames are not in it. `S.dom` is false in a worker. A new
+part that a worker loads must not use `document`.
+
+**The global scope** is a `DedicatedWorkerGlobalScope`: `self`, `postMessage`, `close`, `importScripts`,
+`location` (`WorkerLocation`), `navigator` (`WorkerNavigator`), `name`, `origin`, `isSecureContext`, the handler
+attributes (`onmessage`, `onmessageerror`, `onerror`, `onunhandledrejection`, `onrejectionhandled`, `ononline`,
+`onoffline`, `onlanguagechange`), the timers, `queueMicrotask`, `structuredClone`, `reportError`, `fetch`,
+`XMLHttpRequest`, `URL`, `Blob`, `FormData`, `TextEncoder`, `crypto`, `performance`, `console`, `atob`, `btoa`,
+`MessageChannel`, `AbortController`, `EventTarget`, `Event`, and `Worker`. `tests/worker_scope.rs` has the lists
+of the names that are implemented and of the names that are absent on purpose. A worker has no document, no
+node, no storage, and no `document.cookie`. `console` writes to the console log of the page.
+
+**The script.**
+
+- The owner loads the script with the fetch algorithm of `net.js` in the mode `same-origin`. Thus the request
+  has the `Referer` header and the cookies of the owner, it follows redirects, and a redirect to another origin
+  fails. A classic worker sends the credentials to its origin; a module worker uses the `credentials` option.
+- The URL must have the origin of the owner, or it is a `data:` URL. If not, the constructor throws
+  `SecurityError`. A `blob:` URL of the owner works; the constructor starts the load, so a script can revoke
+  the URL after the constructor.
+- A response from a server must have a status of 200 to 299 and a JavaScript MIME type. The text is UTF-8.
+- `type: 'module'` runs the script as a module. The files of its imports go through the module loader of the
+  page as requests of the worker. The worker has a module map of its own.
+- `importScripts` loads each script in the call: the page waits for the network, as it does for a synchronous
+  `XMLHttpRequest`. The request has the mode `no-cors`, so a script of another origin loads, as with a `script`
+  element. An error of such a script goes to the caller as `NetworkError` without the text of the error.
+  A relative URL has the URL of the script of the worker as its base.
+- The page has no Content Security Policy for scripts, so `worker-src` is not checked.
+
+**Messages.** `postMessage` makes the records of the structured clone (`serialize` in `prelude.js`) and sends
+them as JSON text, with the bytes of each `ArrayBuffer` beside the text (`pack`, `unpack`). No value of one heap
+goes to the other heap. An `ArrayBuffer` in the transfer list is detached in the sender, and the receiver gets
+a new buffer with the bytes. The page copies the bytes of each buffer two times (out of one heap, and into the
+other), with or without a transfer.
+A message that the owner sends before the script of the worker ran waits. The messages keep their order.
+No script can make a message that the receiver cannot read, so no test reaches `messageerror`; the handler
+attribute and the event exist.
+
+**Message ports.** A `MessagePort` in the transfer list goes to the other heap. The two ports of a channel
+share a state object while they are in one heap. When one port goes to another heap, the hub makes a pipe with
+two ends (`worker::End`): each port object knows the number of its end, `postMessage` gives the message to the
+page, and `Page::give_port_messages` gives each end its messages in a task of the global scope that has the port
+(`hooks.portMessage`). Thus two workers can talk through a channel that the page made, and a port can go to a
+worker and come back. The messages that waited at a port go with the port. When one end closes, or its global
+scope goes away, the page tells the other port after its last message, and the pipe goes away. A message that
+no script gets (a worker that ended, a full queue) closes the ports that are in it.
+Limits: a page has at most 512 pipes (`MAX_ENDS`); a transfer above that throws `DataCloneError`. A worker that
+has a port of a pipe is not freed by the GC, and a port object with a pipe is not freed while the pipe is open:
+a script must call `close()`, or the document must go away. A port that moves from a document to a frame of the
+same heap after it became an end keeps its messages only while the first document lives.
+
+**Errors.** The `Worker` object of the owner gets an `error` event for: a script that did not load (a plain
+`Event`), an error or a rejected promise that no code of the worker handled (an `ErrorEvent` with the message,
+the URL, the line, and the column; `error` is `null`, because the object stays in the heap of the worker), and a
+task that was longer than the step budget. If no listener cancels the event, the owner reports the error as its
+own: the host gets `PageEvent::ScriptError` with the URL of the script of the worker, and the console log gets
+a line. For a worker of a worker, the error goes to the outer worker first.
+
+**The limits.**
+
+| Limit | Value | What happens above it |
+|---|---|---|
+| The workers of a page, with the workers of all frames | 8 (`worker::DEFAULT_WORKERS`), or the number of `Page::set_worker_limit` (at most 64; 0 starts no worker) | The constructor does not throw. The object gets an `error` event, and the console log gets a line. |
+| A worker of a worker | One level (`MAX_WORKER_DEPTH`): a worker of a document makes workers, and those make none | The same |
+| The messages that wait for one receiver (a worker, an owner, or a port of a pipe) | 1024 messages and 64 MiB (`MAX_QUEUE`, `MAX_QUEUE_BYTES`) | `postMessage` throws `QuotaExceededError` |
+| The message ports between two heaps | 512 pipes (`MAX_ENDS` is 1024 ends) | `postMessage` throws `DataCloneError` |
+| The steps of one task | The step budget of the page | The task ends with an `error` event (see above) |
+
+Measured in a release build on the machine of the other measurements
+(`cargo run --release -p gloria-ref --example worker_time`): 6.1 ms from the constructor to the first message
+of a worker with a `data:` URL, and 2.4 MB of memory for a worker that lives (5470 heap items; the engine of a
+page has 22000). Most of the start time is the compilation of the bindings: each engine compiles them again.
+Thus the default limit is small. A page creation takes the same time as before the workers (31 to 32 ms for the
+two engines of the measurement).
+
+**The end of a worker.**
+
+- `terminate()` ends the worker at once: the messages that wait in the two directions are dropped, and the
+  request for the script stops.
+- `close()` in the worker ends it after the current task. That task runs to its end, and its messages go to
+  the owner. No later task runs, and the timers and the requests stop.
+- A worker ends when its owner goes away: the document of the page or of a frame is replaced, the frame is
+  removed, or the outer worker ends. The page cancels its requests.
+- The GC (HTML Standard, "protected worker" and "permissible worker", as far as a script can see it): the
+  owner holds the `Worker` object while the worker can send a message. That is: the script loads, a message
+  waits, the worker has a timer or a request, or it has a worker of its own. When the worker has no work, the
+  owner holds the object with a weak reference. If no script has the object, the GC frees it; then no message
+  can go to the worker, and the page ends the worker in the next `pump` after the collection.
+
+**Security.** A worker has the origin of the document that made it. A worker from a `data:` URL has an opaque
+origin of its own. The rules:
+
+- A worker and its owner have no object in common: a message is text and bytes, and an error is four values.
+- A native function for a port finds the end by its number and by the identity of the caller (`Hub::at_home`).
+  A script cannot make the number of an end: the bindings write it into the text of a message.
+- A native function finds a worker by its id and by the identity of the caller (`Hub::owned`): a document
+  cannot post to, or end, the worker of another document.
+- The events of a worker go only to the document that made it. If that document is not there, they are dropped.
+- The requests of a worker are requests of its origin: the same CORS checks, cookies, and `Origin` header as
+  for a document of that origin. A worker in a frame of another site is a third party, as the frame is.
+- A sandboxed document without `allow-same-origin` has an opaque origin: it makes a worker only from a `data:`
+  URL. A `blob:` URL of such a document is refused also; a browser permits it.
+
+`tests/worker_security.rs` has the attack tests. A new native function for a worker must be in `WORKER_INTERNAL`
+on purpose, and a new way from a worker to its owner needs a test there.
+
+**Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `OffscreenCanvas`, `BroadcastChannel`,
+`FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
+(the message has a copy of the bytes), `worker-src`, the `Service-Worker-Allowed` and `Referrer-Policy` headers
+of the script, and the events `online`, `offline`, and `languagechange` in a worker (the handler attributes exist,
+and the page does not dispatch the events there). A `blob:` URL that a worker made lives until the document of
+the page goes away.
+
 ## 10. The reference backend
 
 - `gloria_ref::CosmicText` implements `TextHost` with a cosmic-text `FontSystem` and the fonts of the system.
@@ -2314,6 +2470,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `ReadableStream`, `BroadcastChannel`, `navigator.serviceWorker` |
+| Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
 | Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest` (SHA-1, SHA-256, SHA-384, SHA-512), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `visualViewport`, `screen.orientation`, the other functions of `crypto.subtle` (`encrypt`, `decrypt`, `sign`, `verify`, `importKey`, `generateKey`, `deriveBits`, `deriveKey`, `exportKey`) and `CryptoKey`, `navigator.geolocation`, `clipboard`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |

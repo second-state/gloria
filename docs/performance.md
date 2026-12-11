@@ -304,3 +304,24 @@ reference decoder is the "Time to decode picture" of `dwebp -v -nodither` (libwe
 One half of the time of the lossy decoder is the boolean decoder of the coefficients (`read_coefficients`), one
 fifth is the loop filter, and one eighth is the conversion to RGB (from `sample` on a loop of 400 decodes). The
 decoder has no SIMD code.
+
+## The start of a page and of a worker
+
+```sh
+cargo run --release -p gloria-ref --example worker_time
+```
+
+The program is `crates/gloria-ref/examples/worker_time.rs`. It makes a page with an empty document 40 times, and
+it makes 40 workers from a `data:` URL, one after the other. Measured on 2026-12-12:
+
+| What | Value |
+|---|---|
+| `Page::new` and an empty document (two engines) | 31 to 32 ms |
+| From `new Worker(url)` to the first message of the worker | 6.1 ms |
+| The heap of the engine of a worker after its script | 5470 items (the engine of the page: 22000) |
+| The resident set for one worker that lives (32 workers) | 2.4 MB |
+
+The page creation took 31.4 ms before the workers, so it did not change. Most of the start time of a worker is
+the compilation of the bindings (`prelude.js`, `net.js`, `common.js`): each engine compiles them again.
+The next cost to remove is that compilation: an engine that shares the compiled functions of another engine
+needs it one time for a process.

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A page with a worker</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { margin: 24px; max-width: 420px; }
+  h1 { font-size: 24px; margin: 0 0 12px; }
+  .card { border: 1px solid #c8ccd4; border-radius: 8px; padding: 16px; background: #fff; }
+  .bar { height: 12px; border-radius: 6px; background: #e4e7ec; margin: 12px 0; overflow: hidden; }
+  #fill { height: 12px; width: 0; background: #2463eb; }
+  #result { margin: 0 0 12px; min-height: 20px; }
+  button { font-size: 16px; padding: 6px 14px; border: 1px solid #1a56b8; border-radius: 4px; background: #2468d8; color: #fff; }
+</style>
+</head>
+<body>
+<h1>Prime numbers</h1>
+<div class="card">
+  <p id="result">The worker starts.</p>
+  <div class="bar"><div id="fill"></div></div>
+  <button id="again" type="button">Count to 60000</button>
+</div>
+<script>
+  // The worker counts. The page shows the progress and the result, and it stays ready for input.
+  const worker = new Worker('worker-primes.js', { name: 'primes' });
+  const result = document.getElementById('result');
+  const fill = document.getElementById('fill');
+  worker.onmessage = (e) => {
+    const { kind, limit, done, count } = e.data;
+    fill.style.width = Math.round(100 * done / limit) + '%';
+    if (kind === 'result') {
+      result.textContent = `There are ${count} prime numbers below ${limit}.`;
+      console.log(`result: ${count} below ${limit}`);
+    } else {
+      result.textContent = `The worker counts: ${done} of ${limit}.`;
+    }
+  };
+  worker.onerror = (e) => { result.textContent = 'The worker failed: ' + e.message; };
+  worker.postMessage({ limit: 20000 });
+  document.getElementById('again').addEventListener('click', () => worker.postMessage({ limit: 60000 }));
+</script>
+</body>
+</html>

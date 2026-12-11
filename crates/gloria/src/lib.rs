@@ -28,5 +28,6 @@ pub mod storage;
 pub mod style;
 pub mod svg;
 mod webp;
+pub mod worker;
 pub mod woff2;
 pub mod xml;

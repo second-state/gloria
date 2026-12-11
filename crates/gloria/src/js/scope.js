@@ -1,0 +1,98 @@
+// The global scope of a dedicated worker (HTML Standard, section 10.2.1): `postMessage`, `close`, `importScripts`,
+// `location`, `navigator`, `name`, and the event handlers. The worker evaluates this file one time, after the
+// parts of the bindings that need no document. The global scope has no node and no `document`.
+//
+// The value of the file is a function. `$` has the internal functions of Rust (`worker.rs`), `hooks` has the
+// functions that Rust calls, and `S` has the values that the prelude shares.
+(function ($, hooks, S) {
+  'use strict';
+  const self = globalThis;
+  const { secret, expose, fail, dispatch, handlerAccessor, MessageEvent, pack, unpack } = S;
+  const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN } = S.net;
+
+  // The attributes of a global scope are properties of the global object (WebIDL, `[Global]`): `var onmessage`
+  // of a script then sets the handler.
+  for (const kind of ['message', 'messageerror', 'error', 'unhandledrejection', 'rejectionhandled', 'online', 'offline', 'languagechange']) handlerAccessor(self, kind);
+  const attribute = (key, get) => Object.defineProperty(self, key, { get, enumerable: true, configurable: true });
+
+  // ---- Messages ----
+
+  expose('postMessage', (message, options) => {
+    const [text, buffers, ends] = pack(message, options);
+    if (!$.workerSend(text, buffers, ends)) fail('QuotaExceededError', 'Too many messages wait for the owner of the worker');
+  });
+  // The page calls this function for each message of the owner: one task for one message.
+  hooks.workerMessage = (text, buffers) => {
+    let data, ports;
+    try {
+      [data, ports] = unpack(text, buffers);
+    } catch {
+      dispatch.call(self, new MessageEvent('messageerror', {}));
+      return;
+    }
+    dispatch.call(self, new MessageEvent('message', { data, ports }));
+  };
+  expose('close', () => { $.workerClose(); });
+
+  // ---- importScripts ----
+
+  // The function loads each script in the call: the page waits for the network (`$.netWait`), as it does for a
+  // synchronous XMLHttpRequest. A script of another origin loads also, as a `script` element of a document does.
+  expose('importScripts', (...urls) => {
+    if ($.workerInfo()[1]) throw new TypeError('A module worker has no importScripts: it uses import');
+    const targets = urls.map((url) => {
+      const u = resolveUrl(url);
+      if (u === null) fail('SyntaxError', `'${url}' is not a valid URL`);
+      return u[HREF];
+    });
+    for (const url of targets) {
+      let source = null, final = url, status = 0, contentType = '', muted = false, reason = 'the request did not end';
+      fetching({ method: 'GET', url, headers: [], bytes: null, mode: 'no-cors', credentials: 'include', redirect: 'follow', referrer: 'client', script: true }, { limit: 0 }, {
+        response(info, raw) {
+          muted = info.type === 'opaque';
+          status = raw.status;
+          if (raw.url) final = raw.url;
+          contentType = findHeader(raw.headers, 'content-type') || '';
+        },
+        done(bytes) {
+          if (!(status >= 200 && status <= 299)) reason = `the status of the response is ${status}`;
+          else if (/^https?:/i.test(final) && !$.scriptType(contentType)) reason = `'${contentType}' is not a JavaScript MIME type`;
+          else source = bytes === null ? '' : utf8Text(bytes);
+        },
+        fail(kind, message) { reason = message; },
+      });
+      if (source === null) fail('NetworkError', `The script '${url}' did not load: ${reason}`);
+      if (!muted) {
+        $.workerRun(source, final);
+        continue;
+      }
+      // A script of another origin that the worker cannot read: its error does not go to the caller, because the
+      // error can have a part of the text (HTML Standard, "muted errors").
+      try {
+        $.workerRun(source, final);
+      } catch {
+        fail('NetworkError', `The script '${url}' of another origin did not run to its end`);
+      }
+    }
+  });
+
+  // ---- location, navigator, and small values ----
+
+  class WorkerLocation {
+    constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
+    toString() { return this.href; }
+  }
+  ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach((part, i) => Object.defineProperty(WorkerLocation.prototype, part, {
+    get() { const u = $.url(); return u ? u[i] : i === 0 ? $.documentURL() : ''; },
+    enumerable: true,
+    configurable: true,
+  }));
+  Object.defineProperty(WorkerLocation.prototype, Symbol.toStringTag, { value: 'WorkerLocation', configurable: true });
+  expose('WorkerLocation', WorkerLocation);
+  const location = new WorkerLocation(secret);
+  attribute('location', () => location);
+  attribute('name', () => $.workerInfo()[0]);
+  attribute('origin', () => { const d = documentParts(); return d ? d[ORIGIN] : 'null'; });
+  attribute('isSecureContext', () => { const d = documentParts(); return Boolean(d) && d[PROTOCOL] === 'https:'; });
+  for (const key of ['navigator', 'performance', 'crypto', 'console']) Object.defineProperty(self, key, { enumerable: true });
+})

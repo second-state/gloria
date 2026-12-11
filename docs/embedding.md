@@ -864,6 +864,17 @@ makes it in the task that adds the element: 32 frames need 0.45 s on the machine
 each frame; a small device needs more). Measure the time on the device, and set the number that it permits. A frame above the limit is an empty box, and the
 host gets `FrameBlocked`.
 
+**Workers.** A page can make dedicated workers (`new Worker(url)`). The host does nothing for them: a worker
+runs in `Page::pump` on the thread of the page, it sends its requests through the Network interface of the host,
+and `Pump::next_timer` and `Pump::loading` include its timers and its requests. Each worker has an engine of its
+own, and the page gives it the same engine setup. A worker needs about 6 ms to start and about 2.4 MB while it
+lives (measured on the machine of the other measurements; a small device needs more time).
+`Page::set_worker_limit(workers)` limits the number of workers of a page. The default is 8, and the largest value
+is 64. With 0, the page starts no worker. A worker above the limit does not start: its `Worker` object gets an
+`error` event, and the log gets an `Error` line. A task of a worker has the step budget of the page. A task that
+uses more stops, and the worker continues with its next task. An error that no code of the worker and no
+listener of its owner handles is a `PageEvent::ScriptError`; its `url` is the script of the worker.
+
 **Memory.** Each document has its own engine with its own heap. A navigation drops the engine of the old
 document with all its objects, timers, and listeners. The engine collects garbage on its own while scripts run.
 `Page::gc()` collects now and returns the number of items that it freed; a host does not need it. There is no limit
@@ -975,7 +986,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
 | `NavSettings` | Fields will come. |
-| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `eval`, `gc` | Expected to change. |
+| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `eval`, `gc` | Expected to change. |
 | `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |
 | The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
 | The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |

@@ -85,7 +85,7 @@ pub(crate) fn new_buffer(vm: &mut Vm, bytes: &[u8]) -> R {
 }
 
 /// The elements of an array.
-fn list(vm: &mut Vm, v: Value) -> JsResult<Vec<Value>> {
+pub(crate) fn list(vm: &mut Vm, v: Value) -> JsResult<Vec<Value>> {
     let Some(o) = v.as_obj() else { return Ok(Vec::new()) };
     let key = vm.key("length");
     let length = vm.get(o, key, v)?;

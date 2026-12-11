@@ -17,6 +17,7 @@ pub(crate) mod state;
 pub(crate) mod node;
 pub(crate) mod shadow;
 pub(crate) mod window;
+pub(crate) mod worker;
 
 use crate::dom::{self, DomTree, NodeId, Target};
 use crate::page::Core;
@@ -30,7 +31,22 @@ pub(crate) type R = JsResult<Value>;
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js"))];
+const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("worker.js", include_str!("worker.js"))];
+/// The parts of the bindings of the global scope of a worker, after the prelude.
+const WORKER_PARTS: &[(&str, &str)] = &[("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+
+/// The interfaces of the global scope of a worker that have a prototype object made by Rust.
+const WORKER_INTERFACES: &[(&str, &str)] = &[("EventTarget", ""), ("WorkerGlobalScope", "EventTarget"), ("DedicatedWorkerGlobalScope", "WorkerGlobalScope"), ("Event", "")];
+
+/// The internal functions that the bindings of a worker get. The functions for a document, for its cookies, and for
+/// the page are not in the list.
+const WORKER_INTERNAL: &[&str] = &[
+    "handler", "setHandler", "setTrusted", "setTimer", "clearTimer", "now", "log", "url", "documentURL", "originURL", "netStart", "netCancel", "netWait",
+    "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "http", "mime",
+    "multipartEncode", "multipartDecode", "blob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
+    "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
+    "portPipe", "portHome", "portLeave", "portPost", "portClose",
+];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
 const INTERFACES: &[(&str, &str)] = &[
@@ -358,16 +374,12 @@ fn event_target_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(Value::obj(o))
 }
 
-/// Puts the bindings into the current realm of a VM that has the state of the DOM tree. The global object becomes
-/// the window. The realm keeps the objects of the bindings and the document: they live as long as an object of
-/// the realm lives.
-pub fn install(vm: &mut Vm) -> Result<(), String> {
-    let anchor = vm.new_object();
-    vm.realm.intrinsics.insert("GloriaBindings", anchor);
+/// Makes the prototype object and the constructor of each interface of a list.
+fn interfaces(vm: &mut Vm, anchor: ObjId, list: &[(&'static str, &'static str)]) -> HashMap<&'static str, ObjId> {
     let tag = PropKey::Symbol(vm.realm.sym_to_string_tag);
     let mut protos = HashMap::new();
     let mut ctors: HashMap<&'static str, ObjId> = HashMap::new();
-    for (name, parent) in INTERFACES {
+    for (name, parent) in list {
         let proto = vm.new_object();
         let func: NativeFn = match *name {
             "EventTarget" => event_target_constructor,
@@ -389,7 +401,49 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
         protos.insert(*name, proto);
         ctors.insert(*name, ctor);
     }
-    let elements = ELEMENTS.iter().map(|(local, name)| (*local, protos[name])).collect();
+    protos
+}
+
+/// Puts the bindings of the global scope of a dedicated worker into a VM that has the state of the DOM tree
+/// (the functions of the events need it; the VM has no node that a script can reach). The global object is a
+/// `DedicatedWorkerGlobalScope`. The bindings have the parts that need no document.
+pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
+    let anchor = vm.new_object();
+    vm.realm.intrinsics.insert("GloriaBindings", anchor);
+    let protos = interfaces(vm, anchor, WORKER_INTERFACES);
+    events::install(vm, &protos);
+    let global = vm.realm.global;
+    vm.heap.set_proto(global, Value::obj(protos["DedicatedWorkerGlobalScope"]));
+    vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target { js: Default::default() }));
+    vm.data(global, "self", Value::obj(global), ENUMERABLE | CONFIGURABLE);
+    let trampoline = window::trampoline(vm);
+    vm.data(anchor, "trampoline", trampoline, WEC);
+    let all = vm.new_object();
+    events::install_internal(vm, all);
+    window::install_internal(vm, all);
+    net::install_internal(vm, all);
+    globals::install_internal(vm, all);
+    worker::install_internal(vm, all);
+    let internal = vm.new_object();
+    for name in WORKER_INTERNAL {
+        let key = vm.key(name);
+        let f = vm.get(all, key, Value::obj(all)).unwrap_or(Value::UNDEFINED);
+        debug_assert!(!f.is_undefined(), "the internal function {name} exists");
+        vm.data(internal, name, f, WEC);
+    }
+    vm.data(anchor, "internal", Value::obj(internal), WEC);
+    vm.track_rejections(true);
+    vm.set_import_meta_hook(import_meta);
+    run_parts(vm, anchor, internal, protos, HashMap::new(), trampoline, WORKER_PARTS)
+}
+
+/// Puts the bindings into the current realm of a VM that has the state of the DOM tree. The global object becomes
+/// the window. The realm keeps the objects of the bindings and the document: they live as long as an object of
+/// the realm lives.
+pub fn install(vm: &mut Vm) -> Result<(), String> {
+    let anchor = vm.new_object();
+    vm.realm.intrinsics.insert("GloriaBindings", anchor);
+    let protos = interfaces(vm, anchor, INTERFACES);
 
     node::install(vm, &protos);
     events::install(vm, &protos);
@@ -423,10 +477,17 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     frames::install_internal(vm, internal);
     shadow::install_internal(vm, internal);
     canvas::install_internal(vm, internal);
+    worker::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);
     state::install_internal(vm, internal);
+    let elements = ELEMENTS.iter().map(|(local, name)| (*local, protos[name])).collect();
+    run_parts(vm, anchor, internal, protos, elements, trampoline, PARTS)
+}
+
+/// Evaluates the prelude and the parts after it, and keeps the state of the bindings.
+fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'static str, ObjId>, elements: HashMap<&'static str, ObjId>, trampoline: Value, parts: &[(&str, &str)]) -> Result<(), String> {
     // The native functions that the prelude calls at its start need the state of the bindings.
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
     // The text of the bindings has no name. Without this, it gets the name of the last script of the engine:
@@ -442,7 +503,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     js_mut(vm).hooks = hooks;
     let key = vm.key("shared");
     let shared = vm.get(hooks, key, Value::obj(hooks)).unwrap_or(Value::UNDEFINED);
-    for (name, source) in PARTS {
+    for (name, source) in parts {
         let result = vm.eval_script_at(source, "", 0, 0).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
         if let Err(e) = result {
             let (error, message) = vm.error_info(e);

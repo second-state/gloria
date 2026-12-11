@@ -23,3 +23,5 @@ Use one name for one concept. Read this page before you write documents or code.
 | report | The result file that the test runner saves. | |
 | not implemented | A feature for which the engine returns `Unsupported`. The test runner counts it as a failure. | |
 | effect | A transition or an animation of CSS that an element has. The `Animator` of a page holds the effects. | tween |
+| worker | A dedicated worker of the HTML Standard: a script with a global scope and an engine of its own. The page runs its tasks on the thread of the page. | web worker, thread, background script |
+| owner (of a worker) | The document, or the worker, whose script made the worker. The events of the worker go to the `Worker` object of the owner. | parent, creator |
