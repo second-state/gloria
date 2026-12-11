@@ -363,12 +363,19 @@ fn px(v: f32) -> String {
     format!("{r}px")
 }
 
-fn color(c: crate::geom::Color) -> String {
-    if c.a == 255 {
-        format!("rgb({}, {}, {})", c.r, c.g, c.b)
-    } else {
-        format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, (c.a as f32 / 255.0 * 1000.0).round() / 1000.0)
+/// The value of `color` and its serialization. A color that is not an sRGB color of the old forms keeps its
+/// color space (`ComputedStyle::color_wide`), if no animation changed the color after the cascade.
+fn own_color(s: &ComputedStyle) -> (crate::css::color::AbsColor, String) {
+    match s.color_wide {
+        Some(wide) if wide.to_color() == s.color => (wide, wide.text()),
+        _ => (s.color.into(), crate::css::color::legacy_text(s.color)),
     }
+}
+
+/// The used value of a color property as text.
+fn color(c: &crate::css::values::CssColor, s: &ComputedStyle) -> String {
+    let (current, text) = own_color(s);
+    c.used_text(current, &text)
 }
 
 fn size(s: Size) -> String {
@@ -420,12 +427,12 @@ fn computed_text(vm: &Vm, el: NodeId, s: &ComputedStyle, name: &str) -> Option<S
         "border-right-style" => return kw(&s.border_right_style),
         "border-bottom-style" => return kw(&s.border_bottom_style),
         "border-left-style" => return kw(&s.border_left_style),
-        "color" => color(s.color),
-        "background-color" => color(s.background_color.resolve(s.color)),
-        "border-top-color" => color(s.border_top_color.resolve(s.color)),
-        "border-right-color" => color(s.border_right_color.resolve(s.color)),
-        "border-bottom-color" => color(s.border_bottom_color.resolve(s.color)),
-        "border-left-color" => color(s.border_left_color.resolve(s.color)),
+        "color" => own_color(s).1,
+        "background-color" => color(&s.background_color, s),
+        "border-top-color" => color(&s.border_top_color, s),
+        "border-right-color" => color(&s.border_right_color, s),
+        "border-bottom-color" => color(&s.border_bottom_color, s),
+        "border-left-color" => color(&s.border_left_color, s),
         "font-size" => px(s.font_size),
         "font-weight" => s.font_weight.to_string(),
         "font-family" => s.font_family.join(", "),

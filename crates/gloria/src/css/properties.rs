@@ -1146,7 +1146,7 @@ fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
         match input.try_parse(parse_color) {
             Ok(color) => {
                 let pos = input.try_parse(position).ok();
-                stops.push(GradientStop::Color(color, pos));
+                stops.push(GradientStop::Color(color.clone(), pos));
                 colors += 1;
                 // A stop can have two positions: that is two stops of the same color.
                 if let Ok(second) = input.try_parse(position) {

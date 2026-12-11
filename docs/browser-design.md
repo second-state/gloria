@@ -464,11 +464,62 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 - A length is absolute (`px`) after the cascade. `em`, `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `pc`, `in`, `cm`, `mm`, `Q`
   are resolved. `ex` is 0.5 em and `ch` is 0.5 em: the cascade does not ask the Text interface.
 - A value that can hold a percentage is `LengthPercentage { px, percent }`. `calc()` with lengths and percentages reduces to this pair.
-- `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows.
+- `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows. This is also the
+  rule for a color expression with `currentColor` in it (see "Colors").
 - `line-height` keeps a number as a number, so that it inherits as a factor.
 - `display` is changed for floats, for absolutely positioned boxes, for flex items, and for the root element (CSS 2.2 section 9.7).
   A child of an element with `display: contents` reads the `display` of the box above that element: in a flex
   or grid container it is a flex item or a grid item.
+
+### Colors
+
+`css::color` parses and calculates the colors of CSS Color 4 and the two functions of CSS Color 5.
+
+| Form | State |
+|---|---|
+| Names, hex numbers, `transparent`, `currentColor` | done |
+| The system colors of CSS Color 4 and the old names of CSS 2 | done, with fixed values of a light color scheme |
+| `rgb()`, `rgba()`, `hsl()`, `hsla()` with commas and without commas, `hwb()` | done |
+| `lab()`, `lch()`, `oklab()`, `oklch()` | done |
+| `color()` with `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
+| `none` as a component; `calc()`, `min()`, `max()`, `clamp()` in a component | done |
+| `color-mix()` with two colors, in each space of the table and in `hsl` and `hwb`, with the four hue methods | done |
+| The relative color syntax: `rgb(from <color> ...)` and the same for each other function | done |
+| `light-dark()` | the first color: the engine has only the light color scheme |
+| `color-mix()` with more than two colors, `display-p3-linear`, `color-contrast()`, `contrast-color()`, `device-cmyk()`, `@color-profile` | do not parse |
+
+- The conversions follow the sample code of CSS Color 4 (`conversions.js`). The matrices in `css/color.rs` are copies
+  of the matrices of that file. The unit tests compare the two matrices of each pair, and they compare known
+  colors (the red of sRGB in XYZ, Lab, Oklab, Display P3, and so on).
+- A computed color is `CssColor`: `currentColor`, an sRGB color with 8 bits for each channel (the old forms: a name, a
+  hex number, `rgb()`, `hsl()`, `hwb()`), a color with its color space (`AbsColor`: three numbers, the alpha, and the
+  components that are `none`), or an expression with `currentColor` in it.
+- The parser calculates each part of a color that has no `currentColor`: `rgb(from red g r b)` is a color after the
+  parse. An expression with `currentColor` stays as a tree (`color::Node`), and each use calculates it with the color of
+  the element. Thus the value follows a change of `color`, and it inherits as an expression. For the `color` property,
+  `currentColor` is the inherited color, and the cascade calculates the expression.
+- A component expression of a relative color is a list of steps in postfix order, not a tree: a long `calc()` makes no
+  deep recursion. One component has at most 256 steps. The nesting of color functions has the limit of each
+  declaration value (`css::MAX_NESTING`).
+- A channel keyword is a number: `r`, `g`, and `b` of `rgb()` are from 0 to 255; `s`, `l`, `w`, and `b` of `hsl()` and
+  `hwb()` are from 0 to 100; a hue is a number of degrees. A channel keyword alone gives a `none` of the origin color to
+  the result; in a calculation such a channel is zero. The result of `rgb()`, `hsl()`, and `hwb()` with `from` is a
+  color of `color(srgb ...)`, and its components have no limits.
+- `color-mix()` changes the two colors to the interpolation space, keeps a `none` in the component of the same
+  category (CSS Color 4, section 12.2), makes the hue of a gray `none`, and mixes the components with the alpha as a
+  factor. A sum of the percentages that is less than 100% makes the alpha smaller.
+- **The display list has sRGB colors with 8 bits.** `CssColor::resolve` makes them. A color that is not in the sRGB
+  gamut goes through the gamut mapping of CSS Color 4, section 13.2.2: the chroma in Oklch decreases until the clipped
+  color has no visible difference from the color. A lightness of 1 or more is white. The engine does not clip the
+  components independently, because that changes the hue.
+- `getComputedStyle` gives the used value of a color property. An sRGB color of the old forms is `rgb(r, g, b)` or
+  `rgba(r, g, b, a)`. Each other color keeps its space: `lab(...)`, `lch(...)`, `oklab(...)`, `oklch(...)`, or
+  `color(<space> ...)`. A number has at most five digits after the point. `ComputedStyle::color` is an sRGB color;
+  `ComputedStyle::color_wide` keeps the color with its space for the serialization.
+- The limits: a transition or an animation of a color interpolates in sRGB with 8 bits. A gradient interpolates its
+  stops in sRGB. An SVG paint (`fill`, `stroke`, `stop-color`) takes each color without `currentColor` in an
+  expression; `fill: color-mix(in srgb, currentColor, red)` does not parse. A canvas takes all forms, and it
+  serializes `fillStyle` as an sRGB color.
 
 ### Properties
 

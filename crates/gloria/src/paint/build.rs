@@ -835,15 +835,15 @@ impl<'a> Builder<'a> {
             });
         }
         if !b.border.is_zero() {
-            let c = |v: CssColor| v.resolve(style.color);
+            let c = |v: &CssColor| v.resolve(style.color);
             self.items.push(DisplayItem::Border {
                 rect,
                 widths: b.border,
                 colors: [
-                    c(style.border_top_color),
-                    c(style.border_right_color),
-                    c(style.border_bottom_color),
-                    c(style.border_left_color),
+                    c(&style.border_top_color),
+                    c(&style.border_right_color),
+                    c(&style.border_bottom_color),
+                    c(&style.border_left_color),
                 ],
                 styles: [
                     if b.border.top > 0.0 { style.border_top_style } else { BorderStyle::None },

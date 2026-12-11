@@ -4,7 +4,7 @@ use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv
 use super::invalidate::Features;
 use super::select::{Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, Stylesheet};
-use super::values::Ctx;
+use super::values::{CssColor, Ctx};
 use crate::animate::{Animator, KeyframeSource};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
@@ -898,6 +898,29 @@ impl<'a> Cx<'a> {
         parent: &ComputedStyle,
         ctx: &Ctx,
     ) {
+        if p == Prop::Color {
+            // `color` has two fields: the sRGB color, and the color with its color space.
+            let from = match v {
+                PValue::Value(Sv::Color(c)) => {
+                    // `currentColor` in the value of `color` is the inherited color.
+                    let wide = match c {
+                        CssColor::Current => parent.color_wide,
+                        CssColor::Rgba(_) => None,
+                        CssColor::Abs(c) => Some(*c),
+                        CssColor::Expr(node) => Some(node.eval(parent.color_wide.unwrap_or(parent.color.into()))),
+                    };
+                    style.color = c.resolve(parent.color);
+                    style.color_wide = wide;
+                    return;
+                }
+                PValue::Value(_) => return,
+                PValue::Initial => &self.initial,
+                PValue::Inherit | PValue::Unset => parent,
+            };
+            style.color = from.color;
+            style.color_wide = from.color_wide;
+            return;
+        }
         match v {
             PValue::Value(sv) => p.apply(style, sv, ctx),
             PValue::Inherit => p.copy(style, parent),
