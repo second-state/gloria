@@ -475,7 +475,9 @@ fn blur(values: &mut [f32], w: usize, h: usize, sigma: f32) {
 
 /// Draws the shadow of a shape. Returns false if the buffer of the shadow would be too large.
 fn draw_shadow(t: &mut Target, shape: &Shape, src: &Source, shadow: &Shadow, work: &mut u64) -> bool {
-    let sigma = (shadow.blur / 2.0).max(0.0);
+    // The blur does not go farther than the margin of the buffer, so a larger deviation has no use. The limit
+    // also keeps the sizes of the box filters in the range of their integers.
+    let sigma = (shadow.blur / 2.0).max(0.0).min(MAX_SHADOW_MARGIN as f32 / 3.0);
     let m = ((sigma * 3.0).ceil() as i64).min(MAX_SHADOW_MARGIN as i64);
     let unbounded = t.op.unbounded();
     let (w, h) = (t.w as i64, t.h as i64);

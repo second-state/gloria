@@ -786,6 +786,9 @@ pub(crate) struct Core {
     pub(crate) canvas_epoch: u64,
     /// The number of bytes that the canvases of the page hold (`crate::canvas::Charge`).
     pub(crate) canvas_held: Rc<crate::canvas::Budget>,
+    /// The number of bytes of the canvases over which the page asks the collector to run
+    /// (`crate::js::canvas::collect_if_much_memory`).
+    pub(crate) canvas_collect_over: usize,
     pub(crate) fragment: Option<Fragment>,
     /// The styles of the fragments without an element (`tree::Derived`).
     derived: Vec<tree::Derived>,
@@ -1773,6 +1776,7 @@ impl Page {
             canvas_seen: 0,
             canvas_epoch: 0,
             canvas_held: Rc::default(),
+            canvas_collect_over: crate::canvas::MAX_PAGE_BYTES / 2,
             fragment: None,
             derived: Vec::new(),
             list: DisplayList::default(),

@@ -32,15 +32,42 @@ fn cx(vm: &mut Vm, this: Value) -> JsResult<&mut Context> {
     Ok(vm.host_data_mut::<Context>(this).expect("the value is a context"))
 }
 
+/// Asks the collector to run when the canvases of the page hold much memory. The collector counts objects, and
+/// a pattern or a context is one object with many bytes. Without this request, the objects that a script
+/// dropped keep their bytes, and a page that makes one pattern for each frame comes to the limit of the page.
+/// The request comes again only after the memory grew by one more part, so a page that uses much memory does
+/// not collect at each call.
+fn collect_if_much_memory(vm: &mut Vm) {
+    let Some(core) = core(vm) else { return };
+    // The parts follow the limit of the host (`Page::set_canvas_limit`).
+    let limit = core.canvas_held.limit();
+    let step = limit / 8;
+    let held = core.canvas_held.get();
+    if held + step < core.canvas_collect_over {
+        // A collection freed memory.
+        core.canvas_collect_over = (held + step).max(limit / 2);
+    }
+    if held > core.canvas_collect_over {
+        core.canvas_collect_over = held + step;
+        vm.request_gc();
+    }
+}
+
 /// Ends a call that can change the bitmap of a context: the page paints the canvas again, and the console log
 /// gets the warnings of the context.
 pub(crate) fn done(vm: &mut Vm, this: Value) {
+    collect_if_much_memory(vm);
     let Some(c) = vm.host_data_mut::<Context>(this) else { return };
+    let wants_collection = std::mem::take(&mut c.wants_collection);
     let changed = c.take_change();
-    if !changed && c.warnings.is_empty() {
+    let warnings = std::mem::take(&mut c.warnings);
+    if wants_collection {
+        // The context got no memory: the objects that the script dropped give their memory to the next context.
+        vm.request_gc();
+    }
+    if !changed && warnings.is_empty() {
         return;
     }
-    let warnings = std::mem::take(&mut c.warnings);
     if let Some(core) = core(vm) {
         if changed {
             core.canvas_epoch += 1;
@@ -142,6 +169,12 @@ fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         let key = vm.key("alpha");
         let alpha = vm.get(options, key, arg(args, 1))?;
         opaque = !alpha.is_undefined() && !vm.to_boolean(alpha);
+        // The getter of `alpha` can ask for the context of this canvas. A canvas has one context: a second one
+        // would have its own bitmap and its own origin-clean flag.
+        let existing = slot(vm, this, SLOT_CANVAS);
+        if !existing.is_undefined() {
+            return Ok(existing);
+        }
     }
     let (width, height) = crate::canvas::element_size(vm, node);
     let held = core(vm).map(|c| c.canvas_held.clone()).unwrap_or_default();
@@ -1287,13 +1320,17 @@ fn create_pattern(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let Some(px) = px else { return Ok(Value::NULL) };
     let held = core(vm).map(|c| c.canvas_held.clone()).unwrap_or_default();
     let Some(charge) = Charge::take(&held, px.len()) else {
+        // The next call finds the memory of the objects that the script dropped.
+        vm.request_gc();
         return dom_err(vm, "InvalidStateError", "The canvases of the page hold too much memory for the image of a pattern");
     };
     // A pattern has the size of its image in CSS pixels: an image with more pixels has a smaller pattern cell.
     let base = Mat { a: picture.natural.0 / picture.width as f64, d: picture.natural.1 / picture.height as f64, ..Mat::IDENTITY };
     let pattern = PatternObj { px, w: picture.width, h: picture.height, repeat_x, repeat_y, base, tf: base, clean: picture.clean, charge: Some(charge) };
     let proto = js(vm).proto("CanvasPattern");
-    Ok(Value::obj(vm.new_host_object(proto, Box::new(pattern))))
+    let pattern = Value::obj(vm.new_host_object(proto, Box::new(pattern)));
+    collect_if_much_memory(vm);
+    Ok(pattern)
 }
 
 /// `$.patternTransform(pattern, a, b, c, d, e, f)`: `CanvasPattern.setTransform()`.
