@@ -219,6 +219,22 @@ impl Vm {
         self.eval_source_at(src, Vec::new(), false, Some((name, line, column)))
     }
 
+    /// `eval_script_at` for a script of the bindings of the host. The script and each function in it are
+    /// trusted code (docs/js-engine-design.md, section 2c). Text that trusted code gives to `eval` or to
+    /// `Function` is not trusted code.
+    pub fn eval_trusted_script(&mut self, src: &str, name: &str) -> JsResult<Value> {
+        self.next_trusted = true;
+        let r = self.eval_script_at(src, name, 0, 0);
+        self.next_trusted = false;
+        r
+    }
+
+    /// Make each object of the current realm a guarded object (docs/js-engine-design.md, section 2c).
+    /// The host calls this after it made its bindings and before the first script of a page.
+    pub fn guard_realm(&mut self) {
+        self.heap.guard_realm();
+    }
+
     fn eval_source_at(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Atom, u32, u32)>) -> JsResult<Value> {
         use crate::parser::{parse_eval, EvalOuter, ParseError};
         // Text that a script gives while it runs is the text of an `eval`. Text of the host is a script.
@@ -241,7 +257,9 @@ impl Vm {
             }
             None => self.heap.origin = (0, 0, true),
         }
+        self.heap.compile_trusted = std::mem::take(&mut self.next_trusted);
         let proto = crate::compiler::compile_program(&mut self.heap, &program, Rc::from(src), is_eval);
+        self.heap.compile_trusted = false;
         self.heap.referrer = old;
         self.heap.origin = old_origin;
         let proto = match proto {
@@ -908,12 +926,13 @@ fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResu
     match &vm.heap.obj(o).kind {
         // A built-in function that is written in JavaScript must look like a native function.
         ObjectKind::Closure(c) if *c.proto.source == *array::FROM_ASYNC => Ok(vm.str("function fromAsync() { [native code] }")),
-        ObjectKind::Closure(c) => {
+        ObjectKind::Closure(c) if !c.proto.trusted => {
             let (a, b) = c.proto.span;
             let s = c.proto.source.get(a as usize..b as usize).unwrap_or("function () { [native code] }").to_string();
             Ok(vm.str(&s))
         }
-        ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => {
+        // A function of trusted code is a function of the host: it has no source text for a script.
+        ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } => {
             let n = vm.get(o, PropKey::Atom(vm.names.name), this)?;
             let n = if n.is_string() { vm.to_rust_string(n)? } else { String::new() };
             // A name such as `get $&` is not a PropertyName. The NativeFunction syntax does not permit it.

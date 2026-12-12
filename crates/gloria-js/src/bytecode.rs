@@ -317,6 +317,9 @@ pub struct FunctionProto {
     pub length: u16,
     pub name: Atom,
     pub strict: bool,
+    /// The function is trusted code: the host compiled it with `Vm::eval_trusted_script`.
+    /// See docs/js-engine-design.md, section 2c.
+    pub trusted: bool,
     pub is_arrow: bool,
     pub is_generator: bool,
     pub is_async: bool,

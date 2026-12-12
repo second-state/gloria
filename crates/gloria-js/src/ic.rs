@@ -28,7 +28,7 @@
 
 use std::cell::Cell;
 
-use crate::heap::{Atom, Heap, ObjectKind, PropKey, ShapeId, ACCESSOR, DICT_MIN, IC_EPOCH_END, WEC, WRITABLE};
+use crate::heap::{Atom, Heap, ObjectKind, PropKey, ShapeId, ACCESSOR, DICT_MIN, IC_EPOCH_END, MARK_GUARD, MARK_KEPT, MARK_PROTO, WEC, WRITABLE};
 use crate::interp::{JsResult, Vm};
 use crate::value::{ObjId, Value};
 
@@ -75,6 +75,13 @@ fn is_exotic(kind: &ObjectKind) -> bool {
     }
 }
 
+/// A write to an object with these marks must not go through a cache: code that is not trusted changes a
+/// guarded object for the first time, or trusted code changes an object that has a kept copy.
+#[inline(always)]
+fn guarded_write(marks: u8, trusted: bool) -> bool {
+    marks & (MARK_GUARD | MARK_KEPT) != 0 && (marks & MARK_GUARD != 0 || trusted)
+}
+
 /// Put an entry into the cell. The newest entry is first. The oldest entry drops out.
 fn store(cell: &[Cell<IcEntry>], e: IcEntry) {
     let mut prev = e;
@@ -114,11 +121,12 @@ impl Heap {
         let base = ic as usize * IC_WAYS;
         let Some(cell) = caches.get(base..base + IC_WAYS) else { return false };
         let epoch = self.epoch;
+        let trusted = self.trusted;
         let ob = self.obj_mut(id);
         for c in cell {
             let e = c.get();
             if e.shape == ob.shape.0 {
-                if (e.epoch != 0 && e.epoch != epoch) || is_exotic(&ob.kind) {
+                if (e.epoch != 0 && e.epoch != epoch) || is_exotic(&ob.kind) || guarded_write(ob.marks, trusted) {
                     return false;
                 }
                 if e.aux == NONE {
@@ -126,7 +134,7 @@ impl Heap {
                     return true;
                 }
                 // The write adds the property. A new property of a prototype must start a new epoch: use the slow path.
-                if !ob.extensible || ob.is_proto {
+                if !ob.extensible || ob.marks & MARK_PROTO != 0 {
                     return false;
                 }
                 ob.shape = ShapeId(e.aux);
@@ -147,7 +155,7 @@ impl Heap {
     pub(crate) fn ic_get_global(&self, caches: &[Cell<IcEntry>], ic: u16, global: ObjId) -> Option<Value> {
         let e = caches.get(ic as usize * IC_WAYS)?.get();
         let g = self.obj(global);
-        (e.shape == g.shape.0 && e.epoch == self.epoch).then(|| g.slots[e.slot as usize])
+        (e.shape == g.shape.0 && e.epoch == self.epoch).then(|| if e.aux == NONE { g.slots[e.slot as usize] } else { self.obj(ObjId(e.aux)).slots[e.slot as usize] })
     }
 
     /// Write a property of the global object through the cache cell `ic`. Return false if the cache has no valid entry.
@@ -156,8 +164,9 @@ impl Heap {
         let Some(c) = caches.get(ic as usize * IC_WAYS) else { return false };
         let e = c.get();
         let epoch = self.epoch;
+        let trusted = self.trusted;
         let g = self.obj_mut(global);
-        if e.shape == g.shape.0 && e.epoch == epoch {
+        if e.shape == g.shape.0 && e.epoch == epoch && !guarded_write(g.marks, trusted) {
             g.slots[e.slot as usize] = v;
             return true;
         }
@@ -215,16 +224,22 @@ impl Vm {
         let start_is_dict = self.heap.shape(shape).dict.is_some();
         let mut cur = start;
         for hop in 0..MAX_HOPS {
-            let ob = self.heap.obj(cur);
-            if is_exotic(&ob.kind) {
+            if is_exotic(&self.heap.obj(cur).kind) {
                 return None;
             }
+            // Trusted code reads the kept copy of a guarded object. The entry records the copy as the
+            // object that has the property.
+            let seen = self.heap.view(cur);
+            let ob = self.heap.obj(seen);
             if let Some((slot, flags)) = self.heap.shape_lookup(ob.shape, key) {
                 if flags & ACCESSOR != 0 {
                     return None;
                 }
                 let value = ob.slots[slot as usize];
-                let e = if hop == 0 && !start_is_dict {
+                let e = if seen != cur {
+                    self.heap.shapes[shape.0 as usize].ic_cached |= hop == 0;
+                    IcEntry { shape: shape.0, slot, aux: seen.0, epoch: self.ic_epoch()? }
+                } else if hop == 0 && !start_is_dict {
                     IcEntry { shape: shape.0, slot, aux: NONE, epoch: 0 }
                 } else if hop == 0 {
                     self.heap.shapes[shape.0 as usize].ic_cached = true;
@@ -240,7 +255,7 @@ impl Vm {
             }
             cur = self.heap.shape(ob.shape).proto.as_obj()?;
             // `Heap::add_prop` starts a new epoch only for an object with this flag.
-            self.heap.obj_mut(cur).is_proto = true;
+            self.heap.obj_mut(cur).marks |= MARK_PROTO;
         }
         None
     }
@@ -268,7 +283,7 @@ impl Vm {
         }
         let key = PropKey::Atom(name);
         let ob = self.heap.obj(o);
-        if is_exotic(&ob.kind) {
+        if is_exotic(&ob.kind) || guarded_write(ob.marks, self.heap.trusted) {
             return None;
         }
         let shape = ob.shape;
@@ -286,7 +301,7 @@ impl Vm {
             return Some(IcEntry { shape: shape.0, slot, aux: NONE, epoch });
         }
         // A new property. `Heap::add_prop` changes a large shape to a dictionary shape: do not cache that step.
-        if is_dict || !ob.extensible || ob.is_proto || sh.len >= DICT_MIN {
+        if is_dict || !ob.extensible || ob.marks & MARK_PROTO != 0 || sh.len >= DICT_MIN {
             return None;
         }
         let slot = sh.slot_count;
@@ -298,17 +313,17 @@ impl Vm {
                 let new = self.heap.shape_add(shape, key, WEC);
                 return Some(IcEntry { shape: shape.0, slot, aux: new.0, epoch });
             };
-            let pob = self.heap.obj(p);
-            if is_exotic(&pob.kind) {
+            if is_exotic(&self.heap.obj(p).kind) {
                 return None;
             }
+            let pob = self.heap.obj(self.heap.view(p));
             match self.heap.shape_lookup(pob.shape, key) {
                 Some((_, flags)) if flags & (ACCESSOR | WRITABLE) != WRITABLE => return None,
                 // A writable data property on the chain: the write adds an own property to the receiver.
                 Some(_) => cur = Value::NULL,
                 None => cur = self.heap.shape(pob.shape).proto,
             }
-            self.heap.obj_mut(p).is_proto = true;
+            self.heap.obj_mut(p).marks |= MARK_PROTO;
         }
         None
     }
@@ -317,17 +332,22 @@ impl Vm {
     /// global object and no global declaration hides it. With `for_write`, the property must be writable.
     pub(crate) fn ic_fill_global(&mut self, caches: &[Cell<IcEntry>], ic: u16, name: Atom, for_write: bool) {
         let Some(c) = caches.get(ic as usize * IC_WAYS) else { return };
-        if self.global_lex.contains_key(&name) {
+        // Trusted code does not see the global declarations, and it reads the kept copy of the global object.
+        if !self.heap.trusted && self.global_lex.contains_key(&name) {
             return;
         }
         let g = self.realm.global;
+        let seen = self.heap.view(g);
         let shape = self.heap.obj(g).shape;
-        let Some((slot, flags)) = self.heap.shape_lookup(shape, PropKey::Atom(name)) else { return };
+        let Some((slot, flags)) = self.heap.shape_lookup(self.heap.obj(seen).shape, PropKey::Atom(name)) else { return };
         if flags & ACCESSOR != 0 || (for_write && flags & WRITABLE == 0) || is_exotic(&self.heap.obj(g).kind) {
+            return;
+        }
+        if for_write && guarded_write(self.heap.obj(g).marks, self.heap.trusted) {
             return;
         }
         let Some(epoch) = self.ic_epoch() else { return };
         self.heap.shapes[shape.0 as usize].ic_cached = true;
-        c.set(IcEntry { shape: shape.0, slot, aux: NONE, epoch });
+        c.set(IcEntry { shape: shape.0, slot, aux: if seen == g { NONE } else { seen.0 }, epoch });
     }
 }

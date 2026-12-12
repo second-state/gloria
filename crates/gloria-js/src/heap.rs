@@ -171,6 +171,14 @@ impl<T> Arena<T> {
         self.young.push(i as u32);
         i as u32
     }
+    /// Call `f` for each item.
+    fn for_each_mut(&mut self, mut f: impl FnMut(&mut T)) {
+        for i in 0..self.len {
+            if self.marks[i] & USED != 0 {
+                f(self.get_mut(i as u32));
+            }
+        }
+    }
     #[inline]
     fn slot(&self, i: u32) -> Option<&T> {
         self.chunks.get(i as usize >> CHUNK_SHIFT)?.as_ref()?[i as usize & (CHUNK - 1)].as_ref()
@@ -673,6 +681,15 @@ pub enum PrivateElement {
     Accessor(Value, Value),
 }
 
+/// The object is, or was, the prototype of an object. A change of its properties can make an inline cache
+/// wrong, thus such a change starts a new epoch (`Heap::epoch`).
+pub const MARK_PROTO: u8 = 1;
+/// The object is a guarded object that has no kept copy: no code that is not trusted changed it.
+/// See docs/js-engine-design.md, section 2c.
+pub const MARK_GUARD: u8 = 2;
+/// The object is a guarded object that has a kept copy (`Heap::kept`).
+pub const MARK_KEPT: u8 = 4;
+
 pub struct Object {
     pub shape: ShapeId,
     pub slots: Vec<Value>,
@@ -680,9 +697,8 @@ pub struct Object {
     /// The realm that was current when the object was made. For a function, it is the realm of the function.
     /// The field uses bytes that were padding before.
     pub realm: u16,
-    /// The object is, or was, the prototype of an object. A change of its properties can make an inline cache
-    /// wrong, thus such a change starts a new epoch (`Heap::epoch`). The field uses a byte that was padding before.
-    pub is_proto: bool,
+    /// `MARK_PROTO`, `MARK_GUARD`, and `MARK_KEPT`. The field uses a byte that was padding before.
+    pub marks: u8,
     pub kind: ObjectKind,
     /// Private elements. They are not properties: no shape, no prototype chain, no proxy trap.
     pub private: Vec<(SymId, PrivateElement)>,
@@ -785,6 +801,13 @@ pub struct Heap {
     /// The epoch of the inline caches. A cache entry that depends on more than the shape of the receiver records
     /// the epoch and is valid only in this epoch. See `ic.rs`. The value `IC_EPOCH_END` means "never valid".
     pub epoch: u32,
+    /// The innermost function that the interpreter runs is trusted code. `Vm::sync_trust` keeps it current.
+    pub trusted: bool,
+    /// The compiler makes trusted code now. Only `Vm::eval_trusted_script` sets it, for the time of one compilation.
+    pub compile_trusted: bool,
+    /// The kept copy of each guarded object that code that is not trusted changed: the properties and the
+    /// prototype before the first such change. An entry for a dead object stays; nothing reads it.
+    kept: FastMap<u32, ObjId>,
     /// The strings of one ASCII character. They are the strings of atoms, thus the GC does not collect them.
     char_strs: Vec<Value>,
 }
@@ -1070,6 +1093,9 @@ impl Heap {
             realm_id: 0,
             has_html_dda: false,
             epoch: 1,
+            trusted: false,
+            compile_trusted: false,
+            kept: FastMap::default(),
             char_strs: Vec::new(),
         };
         heap.referrer = heap.atom("");
@@ -1271,9 +1297,7 @@ impl Heap {
     pub fn root_shape(&mut self, proto: Value) -> ShapeId {
         if let Some(o) = proto.as_obj() {
             let p = self.objects.get_mut(o.0);
-            if !p.is_proto {
-                p.is_proto = true;
-            }
+            p.marks |= MARK_PROTO;
         }
         if let Some(s) = self.roots_by_proto.get(&proto.bits()) {
             return *s;
@@ -1451,7 +1475,7 @@ impl Heap {
             kind => kind_bytes(kind),
         };
         self.count(2, Arena::<Object>::SLOT, payload);
-        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, is_proto: false, kind, private: Vec::new() }))
+        ObjId(self.objects.alloc(Object { shape, slots: Vec::new(), extensible: true, realm: self.realm_id, marks: 0, kind, private: Vec::new() }))
     }
     #[inline]
     pub fn obj(&self, o: ObjId) -> &Object {
@@ -1502,15 +1526,112 @@ impl Heap {
         true
     }
     pub fn proto_of(&self, o: ObjId) -> Value {
-        self.shape(self.obj(o).shape).proto
+        self.shape(self.obj(self.view(o)).shape).proto
     }
-    pub fn set_proto(&mut self, o: ObjId, proto: Value) {
-        if self.proto_of(o) == proto {
+
+    // ---- Guarded objects (docs/js-engine-design.md, section 2c) ----
+
+    /// The object that has the properties and the prototype of `o` for the code that runs now: the kept copy
+    /// for trusted code, if `o` has one, and `o` itself for all other code.
+    #[inline]
+    pub fn view(&self, o: ObjId) -> ObjId {
+        if self.trusted && self.obj(o).marks & MARK_KEPT != 0 {
+            self.kept[&o.0]
+        } else {
+            o
+        }
+    }
+
+    /// Each mutator of the properties or of the prototype of an object calls this before the change.
+    /// Code that is not trusted changes a guarded object for the first time: make the kept copy.
+    #[inline]
+    pub fn before_change(&mut self, o: ObjId) {
+        if self.obj(o).marks & MARK_GUARD != 0 && !self.trusted {
+            self.keep(o);
+        }
+    }
+
+    #[inline(never)]
+    fn keep(&mut self, o: ObjId) {
+        let (sid, slots) = {
+            let obj = self.obj(o);
+            (obj.shape, obj.slots.clone())
+        };
+        // A dictionary shape belongs to one object and changes in place: the copy gets its own.
+        let shape = self.shape(sid);
+        let (proto, slot_count, len, has_index) = (shape.proto, shape.slot_count, shape.len, shape.has_index);
+        let dict = shape.dict.as_ref().map(|d| Box::new(Dict { table: d.table.clone(), order: d.order.clone() }));
+        let copy_sid = match dict {
+            Some(dict) => {
+                self.charge(dict.bytes());
+                let copy = Shape { parent: None, proto, key: PropKey::Index(0), flags: 0, slot: 0, slot_count, len, transitions: FastMap::default(), table: None, dict: Some(dict), ic_cached: false, has_index };
+                match self.free_dicts.pop() {
+                    Some(id) => {
+                        self.shapes[id.0 as usize] = copy;
+                        id
+                    }
+                    None => self.push_shape(copy),
+                }
+            }
+            None => sid,
+        };
+        let copy = self.alloc_object(Value::NULL, ObjectKind::Ordinary);
+        self.charge(slots.capacity() * 8);
+        let c = self.obj_mut(copy);
+        c.shape = copy_sid;
+        c.slots = slots;
+        // An inline cache of trusted code can hold the copy as the object that has a property.
+        c.marks = MARK_PROTO;
+        let obj = self.obj_mut(o);
+        obj.marks = (obj.marks & !MARK_GUARD) | MARK_KEPT;
+        self.kept.insert(o.0, copy);
+        // The object gets a shape of its own, and the caches that found a property in the object are not valid.
+        self.make_dict(o);
+        self.new_epoch();
+    }
+
+    /// Trusted code changes a property of an object that has a kept copy: the copy gets the same change.
+    /// `to` is the new attributes and values, or `None` if the code removes the property.
+    fn change_kept(&mut self, o: ObjId, key: PropKey, to: Option<(u8, Value, Value)>) {
+        if !self.trusted || self.obj(o).marks & MARK_KEPT == 0 {
             return;
         }
+        let copy = self.kept[&o.0];
+        match (to, self.lookup(copy, key)) {
+            (Some((flags, value, value2)), Some(_)) => self.change_prop(copy, key, flags, value, value2),
+            (Some((flags, value, value2)), None) => self.add_prop(copy, key, flags, value, value2),
+            (None, Some(_)) => self.remove_prop(copy, key),
+            (None, None) => {}
+        }
+    }
+
+    /// Write the value of the own data property in `slot` of an object that can be a guarded object.
+    pub(crate) fn set_slot(&mut self, o: ObjId, key: PropKey, slot: u32, value: Value) {
+        if self.obj(o).marks & (MARK_GUARD | MARK_KEPT) != 0 {
+            let flags = self.lookup(o, key).map_or(WEC, |(_, flags)| flags);
+            return self.change_prop(o, key, flags, value, Value::UNDEFINED);
+        }
+        self.obj_mut(o).slots[slot as usize] = value;
+    }
+
+    /// Make each object of the current realm a guarded object. The host calls this one time, after it made
+    /// the objects of its bindings and before the first script that is not trusted.
+    pub fn guard_realm(&mut self) {
+        let realm = self.realm_id;
+        self.objects.for_each_mut(|obj| {
+            if obj.realm == realm && obj.marks & MARK_KEPT == 0 {
+                obj.marks |= MARK_GUARD;
+            }
+        });
+    }
+    pub fn set_proto(&mut self, o: ObjId, proto: Value) {
+        if self.shape(self.obj(o).shape).proto == proto {
+            return;
+        }
+        self.before_change(o);
         self.ic_changed(o);
         if let Some(p) = proto.as_obj() {
-            self.obj_mut(p).is_proto = true;
+            self.obj_mut(p).marks |= MARK_PROTO;
         }
         self.make_dict(o);
         let sid = self.obj(o).shape;
@@ -1523,7 +1644,7 @@ impl Heap {
     /// a dictionary shape, the change gives it a new shape, thus the entries for the old shape do not match.
     fn ic_changed(&mut self, o: ObjId) {
         let obj = self.obj(o);
-        if obj.is_proto || self.shape(obj.shape).ic_cached {
+        if obj.marks & MARK_PROTO != 0 || self.shape(obj.shape).ic_cached {
             self.new_epoch();
         }
     }
@@ -1537,8 +1658,18 @@ impl Heap {
     /// Add a property that is not in the shape yet. For an accessor, `value` is the getter and `value2` is the setter.
     pub fn add_prop(&mut self, o: ObjId, key: PropKey, flags: u8, value: Value, value2: Value) {
         // A new property of a prototype can hide a property that a cache found farther on the chain.
-        if self.obj(o).is_proto {
-            self.new_epoch();
+        if self.obj(o).marks != 0 {
+            self.before_change(o);
+            if self.obj(o).marks & MARK_KEPT != 0 {
+                // Trusted code decides with the kept copy, and the object itself can have the property.
+                if self.lookup(o, key).is_some() {
+                    return self.change_prop(o, key, flags, value, value2);
+                }
+                self.change_kept(o, key, Some((flags, value, value2)));
+            }
+            if self.obj(o).marks & MARK_PROTO != 0 {
+                self.new_epoch();
+            }
         }
         let sid = self.obj(o).shape;
         let shape = self.shape(sid);
@@ -1584,6 +1715,10 @@ impl Heap {
 
     /// Delete a property from the shape.
     pub fn remove_prop(&mut self, o: ObjId, key: PropKey) {
+        if self.obj(o).marks & (MARK_GUARD | MARK_KEPT) != 0 {
+            self.before_change(o);
+            self.change_kept(o, key, None);
+        }
         self.ic_changed(o);
         self.make_dict(o);
         let sid = self.obj(o).shape;
@@ -1602,6 +1737,15 @@ impl Heap {
 
     /// Change the attributes and value of an existing property. Also use it to change between data and accessor.
     pub fn change_prop(&mut self, o: ObjId, key: PropKey, flags: u8, value: Value, value2: Value) {
+        if self.obj(o).marks & (MARK_GUARD | MARK_KEPT) != 0 {
+            self.before_change(o);
+            if self.obj(o).marks & MARK_KEPT != 0 {
+                if self.lookup(o, key).is_none() {
+                    return self.add_prop(o, key, flags, value, value2);
+                }
+                self.change_kept(o, key, Some((flags, value, value2)));
+            }
+        }
         let (slot, old) = self.lookup(o, key).expect("change a property that does not exist");
         if old == flags {
             let obj = self.obj_mut(o);
@@ -1869,6 +2013,9 @@ impl Heap {
             t.see_realm(*id);
         }
         t.work.push(shape.proto);
+        if obj.marks & MARK_KEPT != 0 {
+            t.work.push(Value::obj(self.kept[&o.0]));
+        }
         t.work.extend(obj.slots.iter().filter(|v| v.is_heap()));
         // The symbols that are property keys. All objects of one shape have the same keys. Thus one look at
         // each shape is sufficient.

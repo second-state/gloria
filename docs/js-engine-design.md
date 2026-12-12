@@ -357,6 +357,65 @@ pub struct HostHooks {                          // HostHooks::NONE has no hooks
 - The engine has no table from a host pointer to its object. The host keeps the `Value` of a node in the host data
   of the nodes that refer to it, or in a handle.
 
+## 2c. Trusted code and guarded objects
+
+A host writes a part of its bindings in JavaScript. That code runs in the realm of the scripts of the page, and it
+uses the same built-in objects. Without a rule, a script changes `Array.prototype.push` or `Promise.prototype.then`,
+and the code of the host then calls the function of the script with its internal values. The engine has a rule,
+so the host does not have to keep a copy of each built-in function (the bindings of `gloria` call a method in 1742
+places, and they have 125 `for...of` loops and 102 spreads).
+
+The code is in `heap.rs` (`view`, `before_change`, `keep`, `change_kept`, `guard_realm`), `ic.rs`, `ops.rs`, and
+`interp.rs` (`sync_trust`). The tests are `crates/gloria-js/tests/trusted.rs` and
+`crates/gloria/tests/bindings_hardening.rs`.
+
+- **Trusted code** is a script that the host compiles with `Vm::eval_trusted_script`. Each function of that script
+  is trusted code (`FunctionProto::trusted`). Text that trusted code gives to `eval` or to `Function` is not trusted.
+- **A guarded object** is an object that existed when the host called `Vm::guard_realm` (`MARK_GUARD`). The host
+  calls it one time for each realm, after its bindings made their objects and before the first script of a page.
+- **The kept copy.** Code that is not trusted changes a property or the prototype of a guarded object for the first
+  time. Before the change, the engine makes a hidden object with the shape, the slots, and the prototype of the
+  guarded object (`Heap::keep`, `MARK_KEPT`). The guarded object gets a dictionary shape of its own, and the inline
+  caches start a new epoch.
+- **The mode.** `Heap::trusted` is true while the innermost function of the interpreter is trusted code. A native
+  function runs in the mode of its caller. Without a frame, and while a run is suspended, the mode is not trusted.
+- **What trusted code reads.** In the trusted mode, a read of an own property, of the prototype, or of the own keys
+  of an object with a kept copy uses the kept copy (`Heap::view`). Thus trusted code, and the native functions that
+  it calls, see each guarded object as it was. The inline caches record the kept copy as the holder.
+  A script that is not trusted sees its changes, as the standards say.
+- **What trusted code writes.** A change by trusted code goes to the object and to the kept copy (`change_kept`).
+- **Global names.** Trusted code does not read the lexical declarations (`let`, `const`, `class`) of scripts that
+  are not trusted. A global name is a property of the global object (a guarded object) for it.
+- **Index properties.** Trusted code does not find an index property on a guarded object in a prototype chain
+  (`hidden_element`): a script cannot put `Array.prototype[0]` under a hole of a list of the host.
+- **Promises.** A resolve function, and the job of a thenable, keep the mode of the code that made them. Thus the
+  read of `then` for a promise of trusted code does not find an accessor that a script put on `Object.prototype`,
+  also when a job calls the resolve function.
+- **The boundary hook** (`Vm::set_boundary_hook`, `request_boundary`, `take_boundary`). A native function of the
+  host asks for a call of the hook. The engine calls the hook when control goes back to code that is not trusted:
+  after the native function that such code called, and before the next instruction of such a function. The page
+  uses it for the reactions of custom elements, so a callback of a script never runs in an algorithm of the tree.
+
+The cost: one byte of each object (it was padding), one test of that byte in the slow paths of the property
+operations, and one test of the mode at a write through an inline cache. `docs/performance.md` has the times.
+
+The limits. A host must know them:
+
+- The kept copy has the properties and the prototype. It does not have the array elements, the `extensible` flag,
+  the private names, or the internal data of an object (the entries of a `Map`, the bytes of a buffer).
+  A script that changes such data of a guarded object changes it for trusted code also. Thus trusted code must
+  not keep a secret or a decision in a guarded `Map` or array that a script can reach.
+- Only the objects of the time of `guard_realm` are guarded. An object that a script makes or gets later (an
+  instance of a class of the host, a subclass) is not guarded: the script can give it own properties, and trusted
+  code that reads a property of such an object reads the property of the script. Trusted code must read internal
+  state from private names, from a `WeakMap`, or from host data, not from public properties.
+- `instanceof` and a brand check with a public property tell nothing about an object of a script.
+- Trusted code does not see a property that a script added to `Object.prototype`. The standards say that a
+  dictionary read sees it. This is a difference on purpose: the read of a field that a caller did not set must not
+  run code of a script in an internal algorithm.
+- A callback of a script that trusted code calls runs in the mode that is not trusted. What the callback changes
+  in a list or a record of the host that it can reach is the task of the host.
+
 ## 3. Object shapes and inline caches
 
 Object:

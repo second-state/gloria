@@ -12,7 +12,7 @@ pub(crate) type Cap = (Value, Value, Value);
 
 pub enum Job {
     Reaction { reaction: PromiseReaction, arg: Value },
-    Thenable { promise: Value, thenable: Value, then: Value },
+    Thenable { promise: Value, thenable: Value, then: Value, trusted: bool },
     /// The cleanup job of a FinalizationRegistry.
     Cleanup { registry: ObjId },
 }
@@ -24,7 +24,7 @@ impl Job {
                 reaction.trace(out);
                 out.push(*arg);
             }
-            Job::Thenable { promise, thenable, then } => out.extend([*promise, *thenable, *then]),
+            Job::Thenable { promise, thenable, then, .. } => out.extend([*promise, *thenable, *then]),
             Job::Cleanup { registry } => out.push(Value::obj(*registry)),
         }
     }
@@ -167,7 +167,8 @@ pub(crate) fn resolve_promise(vm: &mut Vm, p: ObjId, resolution: Value) -> JsRes
         settle(vm, p, 1, resolution);
         return Ok(());
     }
-    vm.jobs.push_back(Job::Thenable { promise: Value::obj(p), thenable: resolution, then });
+    let trusted = vm.heap.trusted;
+    vm.jobs.push_back(Job::Thenable { promise: Value::obj(p), thenable: resolution, then, trusted });
     Ok(())
 }
 
@@ -177,7 +178,13 @@ fn resolve_fn(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         return Ok(Value::UNDEFINED);
     }
     vm.cell_set(d[1], Value::TRUE);
-    resolve_promise(vm, d[0].as_obj().unwrap(), arg(args, 0))?;
+    // The resolve function of a promise of trusted code reads `then` as trusted code does it, also when a job
+    // calls it: a script must not answer the read from a built-in prototype (docs/js-engine-design.md, section 2c).
+    let was = vm.heap.trusted;
+    vm.heap.trusted = was || d[2] == Value::TRUE;
+    let done = resolve_promise(vm, d[0].as_obj().unwrap(), arg(args, 0));
+    vm.heap.trusted = was;
+    done?;
     Ok(Value::UNDEFINED)
 }
 
@@ -193,7 +200,8 @@ fn reject_fn(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn create_resolving_functions(vm: &mut Vm, p: ObjId) -> (Value, Value) {
     let flag = vm.new_cell(Value::FALSE);
-    let res = vm.make_native_closure("", 1, resolve_fn, vec![Value::obj(p), flag]);
+    let trusted = Value::bool(vm.heap.trusted);
+    let res = vm.make_native_closure("", 1, resolve_fn, vec![Value::obj(p), flag, trusted]);
     let rej = vm.make_native_closure("", 1, reject_fn, vec![Value::obj(p), flag]);
     (res, rej)
 }
@@ -280,8 +288,11 @@ fn run_job(vm: &mut Vm, job: Job) -> JsResult<()> {
             };
             finish_reaction(vm, reaction.cap, r)?;
         }
-        Job::Thenable { promise, thenable, then } => {
+        Job::Thenable { promise, thenable, then, trusted } => {
+            // The resolve function of the job has the mode of the code that resolved the promise.
+            let was = std::mem::replace(&mut vm.heap.trusted, trusted);
             let (res, rej) = create_resolving_functions(vm, promise.as_obj().unwrap());
+            vm.heap.trusted = was;
             if let Err(e) = vm.call(then, thenable, &[res, rej]) {
                 if vm.fatal.is_none() {
                     let _ = vm.call(rej, Value::UNDEFINED, &[e]);
