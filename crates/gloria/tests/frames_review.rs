@@ -631,3 +631,327 @@ fn r45_many_sibling_frames_of_another_origin_do_not_hang() {
     assert!(h.page.frame_stats().frames >= 1);
     assert_page_clean(&mut h);
 }
+
+// ============ The second review: navigation timing, history, document.open, storage, budgets ============
+
+fn log_text(h: &mut Harness) -> String {
+    h.page.take_log().iter().map(|e| e.text.clone()).collect::<Vec<_>>().join("\n")
+}
+
+// The attack: a frame of b.test navigates itself to `about:blank`, and it asks for a `javascript:` URL in
+// the same task. The `about:blank` document of a frame has the origin of the document around the frame.
+// The script of the URL must not run in that document.
+#[test]
+fn s01_own_javascript_url_after_own_about_blank() {
+    let mut h = pair("<script>location.href = 'about:blank'; location.href = 'javascript:void(parent.pwned = parent.secret)';</script>");
+    settle(&mut h);
+    assert_page_clean(&mut h);
+}
+
+#[test]
+fn s02_own_javascript_url_variants_after_own_about_blank() {
+    for attack in [
+        "location.replace('about:blank'); location.replace('javascript:void(parent.pwned = parent.secret)');",
+        "location.href = 'about:blank'; setTimeout(\"parent.pwned = parent.secret\", 0); location.href = 'javascript:void(parent.pwned = 1)';",
+        "location.href = 'about:srcdoc'; location.href = 'javascript:void(parent.pwned = parent.secret)';",
+        "location.href = 'about:blank'; window.open('javascript:void(parent.pwned = 1)', '_self');",
+        "location.href = 'about:blank'; document.body.innerHTML = '<a id=l href=\"javascript:void(parent.pwned = 1)\">x</a>'; document.getElementById('l').click();",
+        "location.href = 'about:blank'; document.body.innerHTML = '<form id=q action=\"javascript:void(parent.pwned = 1)\"></form>'; document.getElementById('q').submit();",
+        "location.href = 'about:blank#x'; location.href = 'javascript:void(top.pwned = 1)';",
+    ] {
+        let mut h = pair(&format!("<script>{attack}</script>"));
+        settle(&mut h);
+        assert_eq!(eval(&mut h, "return [typeof pwned, secret]"), r#"["undefined","the secret of a"]"#, "{attack}");
+    }
+}
+
+// The `about:blank` document of a frame has the origin of the document that asked for it. A frame of b.test
+// that navigates itself gets a document of b.test, and the page cannot read it.
+#[test]
+fn s03_about_blank_has_the_origin_of_the_document_that_asked() {
+    let mut h = pair("<script>location.href = 'about:blank';</script>");
+    settle(&mut h);
+    assert_eq!(top_try(&mut h, "frames[0].document"), "throws SecurityError");
+    assert_eq!(eval_frame(&mut h, 0, "return [origin, location.href]"), r#"["http://b.test","about:blank"]"#);
+    // The `src` attribute and the `location` of the window are requests of the page.
+    for ask in ["document.getElementById('f').src = 'about:blank'", "frames[0].location = 'about:blank'", "frames[0].location.replace('about:blank')", "window.open('about:blank', 'kid')"] {
+        let mut h = pair("");
+        eval(&mut h, &format!("{ask}; return 1"));
+        settle(&mut h);
+        assert_eq!(top_try(&mut h, "frames[0].document.URL"), "string:about:blank", "{ask}");
+        assert_eq!(eval_frame(&mut h, 0, "return origin"), r#""http://a.test""#, "{ask}");
+    }
+}
+
+// A frame of b.test navigates its sibling of b.test to `about:blank`. The new document has the origin b.test.
+// Before the fix it had the origin of the page, and a `javascript:` URL of the sibling was the next step.
+#[test]
+fn s04_sibling_makes_an_about_blank_document_of_its_own_origin() {
+    let two = other("<script>parent[0].location = 'about:blank'; setTimeout(() => { parent[0].location = 'javascript:void(window.ran = origin, top.pwned = 1)'; }, 10);</script>");
+    let mut h = page(&format!("<iframe id=f src='{B}/one'></iframe><iframe id=g src='{B}/two'></iframe>"), &[(&format!("{B}/one"), other("")), (&format!("{B}/two"), two)]);
+    settle(&mut h);
+    assert_eq!(top_try(&mut h, "frames[0].document"), "throws SecurityError");
+    assert_eq!(eval_frame(&mut h, 0, "return [origin, location.href, window.ran]"), r#"["http://b.test","about:blank","http://b.test"]"#);
+    assert_page_clean(&mut h);
+}
+
+// A traversal to the `about:blank` entry gives the origin that the entry had.
+#[test]
+fn s05_history_entry_of_about_blank_keeps_its_origin() {
+    let mut h = pair("");
+    h.net.respond("GET", &format!("{B}/next"), other("<script>setTimeout(() => history.back(), 0);</script>"));
+    // The page asks for `about:blank` in the frame: the entry has the origin of the page.
+    eval(&mut h, "frames[0].location = 'about:blank'; return 1");
+    settle(&mut h);
+    eval(&mut h, "frames[0].document.body.textContent = secret; frames[0].location = 'http://b.test/next'; return 1");
+    settle(&mut h);
+    // The document of b.test went back. The entry is a document of the page again, and it is empty.
+    assert_eq!(eval(&mut h, "return [frames[0].origin, frames[0].document.body.textContent, frames[0].location.href]"), r#"["http://a.test","","about:blank"]"#);
+    // The reverse: the entry of b.test stays an entry of b.test when the page goes back to it.
+    let mut h = pair("<script>if (!sessionStorage.getItem('went')) { sessionStorage.setItem('went', 1); location.href = 'about:blank'; }</script>");
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [origin, location.href]"), r#"["http://b.test","about:blank"]"#);
+    h.net.respond("GET", &format!("{B}/next"), other("<script>setTimeout(() => history.back(), 0);</script>"));
+    eval_frame(&mut h, 0, "location.href = 'http://b.test/next'; return 1");
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [origin, location.href]"), r#"["http://b.test","about:blank"]"#);
+    assert_eq!(top_try(&mut h, "frames[0].document"), "throws SecurityError");
+}
+
+fn click_at(h: &mut Harness, x: f32, y: f32) {
+    h.page.handle_event(InputEvent::PointerDown { x, y, button: gloria::page::PointerButton::Primary });
+    h.page.handle_event(InputEvent::PointerUp { x, y, button: gloria::page::PointerButton::Primary });
+}
+
+fn header_of(h: &Harness, method: &str, suffix: &str, name: &str) -> Option<String> {
+    let all = h.net.requests();
+    let r = all.iter().rev().find(|r| r.method == method && r.url.ends_with(suffix)).unwrap_or_else(|| panic!("no request for {suffix}"));
+    r.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
+}
+
+const FILL: &str = "position:absolute;left:0;top:0;width:200px;height:100px;border:0";
+
+/// A page of a.test with `SameSite` cookies and a frame of b.test at the top left corner.
+fn bank(frame_body: &str) -> Harness {
+    let mut h = empty();
+    h.net.respond("GET", &format!("{A}/login"), ScriptedResponse::html("<title>login</title>").header("Set-Cookie", "strict=s; SameSite=Strict").header("Set-Cookie", "lax=l; SameSite=Lax"));
+    h.page.navigate(&format!("{A}/login"));
+    settle(&mut h);
+    h.net.respond("GET", &format!("{A}/secret?token=1"), ScriptedResponse::html(&doc(&format!("<iframe id=f name=kid src='{B}/frame' style='{FILL}'></iframe>"))));
+    h.net.respond("GET", &format!("{B}/frame"), other(frame_body));
+    h.net.respond("POST", &format!("{A}/transfer"), ScriptedResponse::html("<title>done</title>"));
+    h.net.respond("GET", &format!("{A}/get"), ScriptedResponse::html("<title>got</title>"));
+    h.page.navigate(&format!("{A}/secret?token=1"));
+    settle(&mut h);
+    h
+}
+
+// The attack: a frame of b.test navigates the top frame to a URL of a.test (the user did an action in the
+// frame). The request is a cross-site request of b.test: it has no `SameSite=Strict` cookie, a POST request
+// has no `SameSite=Lax` cookie, and the `Origin` and `Referer` headers name b.test. Before the fix the
+// request had the cookies, `Origin: http://a.test`, and the full URL of the page as the `Referer`.
+#[test]
+fn s06_top_navigation_from_a_frame_is_a_request_of_the_frame() {
+    let mut h = bank(&format!("<form id=q method=post target=_top action='{A}/transfer'><input name=amount value=1></form>"));
+    click_at(&mut h, 50.0, 50.0);
+    eval_frame(&mut h, 0, "document.getElementById('q').submit(); return 1");
+    settle(&mut h);
+    assert_eq!(h.page.eval("document.title").unwrap(), "done");
+    assert_eq!(header_of(&h, "POST", "/transfer", "cookie"), None);
+    assert_eq!(header_of(&h, "POST", "/transfer", "origin").as_deref(), Some("http://b.test"));
+    assert_eq!(header_of(&h, "POST", "/transfer", "referer").as_deref(), Some("http://b.test/"));
+    assert_eq!(h.page.eval("document.referrer").unwrap(), "http://b.test/");
+
+    for ask in ["top.location = 'http://a.test/get'", "top.location.replace('http://a.test/get')", "window.open('http://a.test/get', '_top')", "document.body.innerHTML = '<a id=l target=_parent href=\"http://a.test/get\">x</a>'; document.getElementById('l').click()"] {
+        let mut h = bank("");
+        click_at(&mut h, 50.0, 50.0);
+        eval_frame(&mut h, 0, &format!("{ask}; return 1"));
+        settle(&mut h);
+        assert_eq!(h.page.eval("document.title").unwrap(), "got", "{ask}");
+        // A top-level GET navigation from another site has the `Lax` cookie only.
+        assert_eq!(header_of(&h, "GET", "/get", "cookie").as_deref(), Some("lax=l"), "{ask}");
+        assert_eq!(header_of(&h, "GET", "/get", "referer").as_deref(), Some("http://b.test/"), "{ask}");
+    }
+}
+
+// The request for the document of a frame has only the origin of the page as the `Referer`, and so has
+// `document.referrer` of the frame: the path and the query of the page stay in the page.
+#[test]
+fn s07_referrer_of_a_frame_of_another_origin_is_the_origin_only() {
+    let mut h = bank("<img src='/pixel.png'>");
+    assert_eq!(header_of(&h, "GET", "/frame", "referer").as_deref(), Some("http://a.test/"));
+    assert_eq!(header_of(&h, "GET", "/frame", "cookie"), None);
+    assert_eq!(eval_frame(&mut h, 0, "return document.referrer"), r#""http://a.test/""#);
+    assert_eq!(header_of(&h, "GET", "/pixel.png", "referer").as_deref(), Some("http://b.test/frame"));
+    // The page navigates the frame: the request is a request of the page.
+    h.net.respond("GET", "http://c.test/x", other(""));
+    eval(&mut h, "frames[0].location = 'http://c.test/x'; return 1");
+    settle(&mut h);
+    assert_eq!(header_of(&h, "GET", "/x", "referer").as_deref(), Some("http://a.test/"));
+    eval(&mut h, "document.getElementById('f').src = 'http://c.test/x?2'; return 1");
+    settle(&mut h);
+    assert_eq!(header_of(&h, "GET", "/x?2", "referer").as_deref(), Some("http://a.test/"));
+    for request in h.net.requests() {
+        for (name, value) in &request.headers {
+            assert!(!value.contains("token=1") || request.url.starts_with(A), "{} got {name}: {value}", request.url);
+        }
+    }
+}
+
+// A frame with `sandbox` and without `allow-same-origin` shows a document of the URL of the page. It has an
+// opaque origin: no cookie, a store of its own, and its requests to a.test are requests of another origin.
+#[test]
+fn s08_sandboxed_frame_of_the_page_url_is_another_origin() {
+    let inner = "<script>var out = []; fetch('/data').then(r => r.text()).then(t => out.push('fetch:' + t), () => out.push('fetch failed'));
+      const x = new XMLHttpRequest(); x.open('GET', '/data'); x.onload = () => out.push('xhr:' + x.responseText); x.onerror = () => out.push('xhr failed'); x.send();
+      import('/data.js').then((m) => out.push('module:' + m.default), () => out.push('module failed'));</script>";
+    let files = [(format!("{A}/inner"), ScriptedResponse::html(&doc(inner))), (format!("{A}/data"), ScriptedResponse::new(200, "text/plain", b"a-data")), (format!("{A}/data.js"), ScriptedResponse::new(200, "text/javascript", b"export default 'a-module';"))];
+    let files: Vec<(&str, ScriptedResponse)> = files.iter().map(|(u, r)| (u.as_str(), r.clone())).collect();
+    let mut h = page("<iframe id=f sandbox='allow-scripts' src='/inner'></iframe>", &files);
+    settle(&mut h);
+    let out = eval_frame(&mut h, 0, "return [out.sort(), origin, document.cookie, attempt(() => localStorage.getItem('k')), attempt(() => parent.secret), attempt(() => { document.cookie = 'x=1'; return document.cookie; }), attempt(() => frameElement)]");
+    assert_eq!(out, r#"[["fetch failed","module failed","xhr failed"],"null","","null","throws SecurityError","string:","null"]"#);
+    assert_eq!(header_of(&h, "GET", "/data", "origin").as_deref(), Some("null"));
+    assert_eq!(header_of(&h, "GET", "/data", "cookie"), None);
+    assert_eq!(eval(&mut h, "return [document.cookie, attempt(() => frames[0].document), attempt(() => document.getElementById('f').contentDocument)]"), r#"["sid=a-cookie","throws SecurityError","null"]"#);
+}
+
+// A `blob:` URL of the page is not a file for a frame of another origin.
+#[test]
+fn s09_blob_url_of_the_page_does_not_load_in_a_frame_of_another_origin() {
+    let mut h = pair("<script>var out = [];</script>");
+    let url = eval(&mut h, "return URL.createObjectURL(new Blob(['window.blobRan = 1; //a-blob-secret'], {type: 'text/javascript'}))");
+    let attack = "fetch(u).then(r => r.text()).then(t => out.push('fetch:' + t), () => out.push('fetch failed'));
+      const x = new XMLHttpRequest(); x.open('GET', u); x.onload = () => out.push('xhr:' + x.responseText); x.onerror = () => out.push('xhr failed'); x.send();
+      const s = document.createElement('script'); s.src = u; s.onload = () => out.push('script ran'); s.onerror = () => out.push('script failed'); document.body.append(s);
+      try { const w = new Worker(u); w.onerror = () => out.push('worker failed'); w.onmessage = () => out.push('worker ran'); } catch (e) { out.push('worker throws'); }
+      import(u).then(() => out.push('module ran'), () => out.push('module failed'));
+      const i = document.createElement('iframe'); i.src = u; document.body.append(i); return 1";
+    eval_frame(&mut h, 0, &format!("const u = {url}; {attack}"));
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [out.sort(), typeof blobRan, frames.length && frames[0]]"), r#"[["fetch failed","module failed","script failed","worker throws","xhr failed"],"undefined",1]"#.replace(",1]", ",null]").as_str());
+    assert_eq!(blocked(&mut h).len(), 1);
+}
+
+// `document.write`, `open`, and `close` of the document of a frame from the page do nothing: the document,
+// its URL, and its origin stay.
+#[test]
+fn s10_document_write_into_another_document_changes_nothing() {
+    let mut h = page("<iframe id=f src='/inner'></iframe>", &[(&format!("{A}/inner"), ScriptedResponse::html(&doc("<p id=p>inner</p>")))]);
+    let out = eval(&mut h, "const d = frames[0].document; d.open(); d.write('<script>window.w = 1<\\/script><p id=q>'); d.close(); return [frames[0].w, d.URL, frames[0].origin, d.getElementById('p') !== null, d.getElementById('q')]");
+    assert_eq!(out, r#"[null,"http://a.test/inner","http://a.test",true,null]"#);
+    let mut h = pair("");
+    assert_eq!(top_try(&mut h, "frames[0].document.write('x')"), "throws SecurityError");
+    assert_eq!(frame_try(&mut h, 0, "parent.document.open()"), "throws SecurityError");
+}
+
+// What a frame of another origin reads about the page, and what the page reads about the frame.
+#[test]
+fn s11_reads_across_origins() {
+    let mut h = pair("<div id=d style='height:10px'></div><script>var out = []; new IntersectionObserver((es) => { for (const e of es) out.push([e.rootBounds.width, e.rootBounds.height, e.boundingClientRect.top]); }).observe(document.getElementById('d'));</script>");
+    settle(&mut h);
+    // The observer of the frame has the viewport of the frame as its root, not the viewport of the page.
+    assert_eq!(eval_frame(&mut h, 0, "return [out, innerWidth, innerHeight, screenX, screenY, scrollX]"), "[[[300,150,8]],300,150,0,0,0]");
+    let from_frame = [
+        ("parent.document", "throws SecurityError"), ("frameElement", "null"), ("parent.constructor", "throws SecurityError"), ("Object.getPrototypeOf(parent)", "null"),
+        ("parent.then", "undefined:undefined"), ("parent.toString", "throws SecurityError"), ("parent.kid === window", "throws SecurityError"), ("parent.f", "throws SecurityError"),
+        ("parent.history", "throws SecurityError"), ("parent.localStorage", "throws SecurityError"), ("parent.eval", "throws SecurityError"), ("parent.scrollY", "throws SecurityError"),
+        ("parent.innerWidth", "throws SecurityError"), ("top.opener", "null"), ("document.domain", "string:b.test"), ("(document.domain = 'test', document.domain)", "string:b.test"),
+        ("Object.getOwnPropertyDescriptor(parent, 'postMessage').value.constructor === Function", "boolean:true"), ("history.length", "number:1"),
+        ("performance.getEntries().map((e) => e.name).join(' ')", "string:"), ("document.cookie", "string:"), ("parent.parent === parent && parent === top", "boolean:true"),
+        ("parent.frames === parent", "boolean:true"), ("parent.location.ancestorOrigins", "throws SecurityError"), ("parent.name", "throws SecurityError"), ("parent.origin", "throws SecurityError"),
+    ];
+    for (e, want) in from_frame {
+        assert_eq!(frame_try(&mut h, 0, e), want, "{e}");
+    }
+    let from_page = [
+        ("kid === frames[0]", "boolean:true"), ("document.kid === frames[0] || document.kid === document.getElementById('f')", "boolean:true"), ("kid.secret", "throws SecurityError"),
+        ("document.getElementById('f').contentDocument", "null"), ("frames[0].name", "throws SecurityError"), ("frames[0].frameElement", "throws SecurityError"),
+        ("frames[0].history", "throws SecurityError"), ("document.elementFromPoint(20, 20).tagName", "string:IFRAME"), ("document.activeElement.tagName", "string:BODY"),
+        ("performance.getEntries().map((e) => e.name).join(' ')", "string:"), ("frames[0].origin", "throws SecurityError"), ("frames[0].document", "throws SecurityError"),
+    ];
+    for (e, want) in from_page {
+        assert_eq!(top_try(&mut h, e), want, "{e}");
+    }
+}
+
+// The pointer and the keyboard: an event in a frame of another origin is an event of that document only.
+#[test]
+fn s12_input_in_a_frame_stays_in_the_frame() {
+    let listen = "<script>var seen = []; for (const t of ['click', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'keydown', 'keyup', 'input', 'beforeinput', 'change']) document.addEventListener(t, (e) => seen.push(t + ':' + e.target.tagName), true);</script>";
+    let mut h = page(&format!("{listen}<iframe id=f src='{B}/frame' style='{FILL}'></iframe>"), &[(&format!("{B}/frame"), other(&format!("<input id=i style='position:absolute;left:0;top:0;width:100px;height:30px'>{listen}")))]);
+    click_at(&mut h, 20.0, 10.0);
+    h.page.handle_event(InputEvent::Text("pw".to_string()));
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return [seen, document.activeElement.tagName]"), r#"[[],"IFRAME"]"#);
+    assert_eq!(eval_frame(&mut h, 0, "return document.getElementById('i').value"), r#""pw""#);
+    assert!(eval_frame(&mut h, 0, "return seen").contains("click:INPUT"));
+}
+
+// The old document of b.test leaves many things that wait: timers, animation frames, requests, observers,
+// ports, a worker, an image, a module, and listeners. Then the frame shows a document of a.test. Nothing of
+// the old document runs after that: no request, no message, no script in the new document.
+#[test]
+fn s13_the_things_that_wait_for_an_old_document_do_not_run() {
+    let old = r#"<script>
+      const B = 'http://b.test';
+      let n = 0;
+      const ping = (tag) => {
+        if (n++ > 2000) return;
+        try { new Image().src = B + '/beacon?' + tag + n; } catch (e) {}
+        try { fetch(B + '/beacon?f' + tag + n); } catch (e) {}
+        try { navigator.sendBeacon(B + '/beacon?s' + tag + n, 'x'); } catch (e) {}
+        try { parent.postMessage('old:' + tag, '*'); } catch (e) {}
+        try { parent[0].postMessage('old-to-new:' + tag, '*'); } catch (e) {}
+        try { location.href = 'javascript:void(parent.pwned = 1)'; } catch (e) {}
+        try { document.body.appendChild(document.createElement('script')).textContent = 'parent.pwned2 = 1'; } catch (e) {}
+        if (n < 400) try { setTimeout(() => ping('re'), 1); } catch (e) {}
+      };
+      setInterval(() => ping('interval'), 5);
+      requestAnimationFrame(function f() { ping('raf'); requestAnimationFrame(f); });
+      fetch('/slow').then(() => ping('fetch'), () => ping('fetchfail'));
+      const x = new XMLHttpRequest(); x.open('GET', '/slow2'); x.onloadend = () => ping('xhr'); x.send();
+      new MutationObserver(() => ping('mo')).observe(document, { subtree: true, childList: true });
+      const mc = new MessageChannel(); mc.port1.onmessage = () => { ping('port'); mc.port2.postMessage(1); }; mc.port2.postMessage(1);
+      addEventListener('message', (e) => ping('message'));
+      addEventListener('pagehide', () => ping('pagehide')); addEventListener('unload', () => ping('unload'));
+      (async () => { for (let i = 0; i < 50; i++) { await new Promise((r) => setTimeout(r, 3)); ping('async'); } })();
+      const w = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(1), 5)'])));
+      w.onmessage = () => ping('worker');
+      const img = new Image(); img.onload = img.onerror = () => ping('img'); img.src = '/slow3';
+      import('/slow4.js').then(() => ping('import'), () => ping('importfail'));
+      setTimeout(() => { location.href = 'http://a.test/inner'; }, 12);
+    </script>"#;
+    let mut h = empty();
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&doc(&format!("<script>var secret = 'the secret of a';</script><iframe id=f src='{B}/frame'></iframe>"))));
+    h.net.respond("GET", &format!("{B}/frame"), other(old));
+    h.net.respond("GET", &format!("{A}/inner"), ScriptedResponse::html(&doc("<script>var innerSecret = 1;</script>")));
+    for u in ["/slow", "/slow2", "/slow3", "/slow4.js"] {
+        h.net.hold("GET", &format!("{B}{u}"));
+        h.net.respond("GET", &format!("{B}{u}"), ScriptedResponse::new(200, "text/javascript", b"1"));
+    }
+    h.page.navigate(&format!("{A}/"));
+    for _ in 0..30 {
+        h.clock.advance(4.0);
+        h.page.pump();
+        if h.page.eval_in_frame(0, "location.href").unwrap() == "http://a.test/inner" { break; }
+    }
+    assert_eq!(h.page.eval_in_frame(0, "location.href").unwrap(), "http://a.test/inner");
+    let before = h.net.requests().len();
+    let seen = eval(&mut h, "const n = messages.length; return n");
+    for u in ["/slow", "/slow2", "/slow3", "/slow4.js"] {
+        h.net.release("GET", &format!("{B}{u}"));
+    }
+    eval(&mut h, "frames[0].postMessage('to the new document', '*'); return 1");
+    for _ in 0..30 {
+        h.clock.advance(4.0);
+        h.page.pump();
+    }
+    let after: Vec<String> = h.net.requests()[before..].iter().map(|r| r.url.clone()).collect();
+    assert_eq!(after, Vec::<String>::new());
+    assert_eq!(eval(&mut h, "return [messages.length, typeof pwned, typeof pwned2, typeof frames[0].pwned, typeof frames[0].pwned2, frames[0].messages.map((e) => e.data)]"), format!(r#"[{seen},"undefined","undefined","undefined","undefined",["to the new document"]]"#));
+}
+
+#[test]
+fn zz_probe() {
+}

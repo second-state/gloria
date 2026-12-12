@@ -584,6 +584,29 @@ pub(crate) struct CrossMessage {
 
 /// One `iframe` element of a document that a frame shows, and its frame. The frame of the page (the top frame)
 /// has the id 0 and no record.
+/// A navigation that waits until the page handles no event (`Page::run_later`).
+pub(crate) struct Later {
+    /// The frame that navigates.
+    pub(crate) frame: u32,
+    pub(crate) request: NavRequest,
+    pub(crate) kind: NavKind,
+    /// The document that asked.
+    pub(crate) asker: Asker,
+    /// True if the document that asked is the document of the frame that navigates.
+    pub(crate) own: bool,
+}
+
+/// The identity of a document that asked for a navigation.
+pub(crate) struct Asker {
+    pub(crate) doc: u64,
+    pub(crate) origin: DocOrigin,
+    /// The URL that gives the origin (`Core::origin_url`).
+    pub(crate) origin_url: String,
+    /// The URL of the document for the `Referer` header, the `Origin` header, and the `SameSite` rule of the
+    /// request. A document with an `about:` URL gives the URL of its parent.
+    pub(crate) url: String,
+}
+
 pub(crate) struct FrameRec {
     pub id: u32,
     /// The id of the frame whose document has the element.
@@ -1977,7 +2000,14 @@ pub struct Page {
     pub(crate) busy: u32,
     /// The navigations that wait, with the id of their frame.
     /// The last item is the origin of the document that asked for a `javascript:` URL in another frame.
-    pub(crate) later: Vec<(u32, NavRequest, NavKind, Option<DocOrigin>)>,
+    pub(crate) later: Vec<Later>,
+    /// The document that asked for the navigation to an `about:` URL that runs now in a frame: its origin and
+    /// the URL that gives the origin. The new document gets this origin (`frames::doc_identity`). `None`: the
+    /// attributes of the `iframe` element asked, and the document gets the origin of the document around it.
+    pub(crate) about_asker: Option<(DocOrigin, String)>,
+    /// The URL of the document that asked for the navigation that starts now (`Asker::url`). `None`: the
+    /// current document asked.
+    pub(crate) nav_initiator: Option<String>,
     /// The id of the frame whose state is in `input` and `nav` now, and whose document is `dom.document()`.
     pub(crate) frame: u32,
     /// The frames that the page left with `enter_frame`: the id, the realm, and the number of events at that time.
@@ -2144,6 +2174,8 @@ impl Page {
             workers_gc_seen: 0,
             busy: 0,
             later: Vec::new(),
+            about_asker: None,
+            nav_initiator: None,
             frame: 0,
             frame_stack: Vec::new(),
             sides: HashMap::new(),
@@ -2600,22 +2632,45 @@ impl Page {
         if self.busy == 0 {
             return false;
         }
-        self.later.push((self.frame, request.clone(), kind, None));
+        // The document around the frame asked (`Page::load_frame`), or the document of the frame.
+        let (asker, own) = match (self.about_asker.clone(), self.nav_initiator.clone()) {
+            (Some((origin, origin_url)), Some(url)) => (Asker { doc: 0, origin, origin_url, url }, false),
+            _ => (self.asker(), true),
+        };
+        self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
         true
+    }
+
+    /// The identity of the current document as the document that asks for a navigation.
+    pub(crate) fn asker(&self) -> Asker {
+        let url = match &self.c.fallback_base {
+            Some(base) if self.c.url.starts_with("about:") => base.clone(),
+            _ => self.c.url.clone(),
+        };
+        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url }
     }
 
     fn run_later(&mut self) {
         if self.busy == 0 && self.frame_stack.is_empty() && self.worker.is_none() {
-            for (frame, request, kind, script_origin) in std::mem::take(&mut self.later) {
-                // The frame can have a new document since the request (its navigation ended in the same
-                // `pump`). The script of a `javascript:` URL runs only in a document of the origin that asked.
-                if let Some(origin) = script_origin {
-                    if !self.peek(frame, |c| c.origin.same(&origin)).unwrap_or(false) {
-                        self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
-                        continue;
-                    }
+            for Later { frame, request, kind, asker, own } in std::mem::take(&mut self.later) {
+                // The frame can have a new document since the request: an earlier navigation of this list, or a
+                // navigation that ended in the same `pump`. A document that went away navigates nothing.
+                if own && self.shown_document(frame).map(|d| d.0) != Some(asker.doc) {
+                    self.c.log(LogLevel::Warn, format!("The page did not navigate to {}: the document that asked went away.", request.url));
+                    continue;
                 }
+                // The script of a `javascript:` URL runs only in a document of the origin that asked.
+                if Url::parse(&request.url, None).is_ok_and(|u| u.scheme() == "javascript") && !self.shown_document(frame).is_some_and(|d| d.1.same(&asker.origin)) {
+                    self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
+                    continue;
+                }
+                // The document of an `about:` URL gets the origin of the document that asked.
+                self.about_asker = Some((asker.origin, asker.origin_url));
+                // The request has the `Referer`, the `Origin`, and the `SameSite` context of the document that asked.
+                self.nav_initiator = Some(asker.url);
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
+                self.about_asker = None;
+                self.nav_initiator = None;
             }
         }
     }
