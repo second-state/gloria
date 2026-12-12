@@ -1078,7 +1078,128 @@ pub struct ComputedStyle {
     pub decor_color: Color,
 }
 
+/// The part of `bytes` that one owner of a shared value counts.
+fn part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
+    bytes / Rc::strong_count(owner)
+}
+
+fn layers_bytes<T>(layers: &Layers<T>) -> usize {
+    part(&layers.0, std::mem::size_of_val(&*layers.0))
+}
+
+fn images_bytes(layers: &Layers<BgImage>) -> usize {
+    let urls: usize = layers.0.iter().map(image_bytes).sum();
+    part(&layers.0, std::mem::size_of_val(&*layers.0) + urls)
+}
+
+fn image_bytes(image: &BgImage) -> usize {
+    match image {
+        BgImage::Url(url) => url.capacity(),
+        // The style sheet owns the gradient.
+        _ => 0,
+    }
+}
+
+fn tracks_bytes(list: &[crate::css::grid::TrackEntry<LP>]) -> usize {
+    use crate::css::grid::TrackEntry;
+    let names = |names: &Vec<String>| names.iter().map(|n| std::mem::size_of::<String>() + n.capacity()).sum::<usize>();
+    let inner: usize = list
+        .iter()
+        .map(|entry| match entry {
+            TrackEntry::Names(n) => names(n),
+            // The parser does not accept a `repeat()` in a `repeat()`, so this call does not recurse again.
+            TrackEntry::Repeat { entries, .. } => tracks_bytes(entries),
+            TrackEntry::NameRepeat(sets) => sets.iter().map(|n| std::mem::size_of::<Vec<String>>() + names(n)).sum(),
+            _ => 0,
+        })
+        .sum();
+    std::mem::size_of_val(list) + inner
+}
+
 impl ComputedStyle {
+    /// The bytes of the lists and of the strings that this style owns, as an estimate. The layout limit of the
+    /// page counts them (`layout::meter`). A value that more than one style has (an inherited value, an initial
+    /// value) counts as one part for each owner. A style sheet controls the size of each list, and the cascade
+    /// makes a copy of most lists for each element.
+    pub fn list_bytes(&self) -> usize {
+        let line = |l: &GridLine| match l {
+            GridLine::Ident(s) | GridLine::Line(_, Some(s)) | GridLine::Span(_, Some(s)) => s.capacity(),
+            _ => 0,
+        };
+        let counters = |l: &CounterList| part(l, l.iter().map(|(n, _)| std::mem::size_of::<(String, i32)>() + n.capacity()).sum());
+        let svg = |v: &SvgValue| v.0.as_ref().map_or(0, |s| part(s, s.len()));
+        let content = match &self.content {
+            Content::Items(items) => {
+                let text: usize = items
+                    .iter()
+                    .map(|i| match i {
+                        ContentItem::Text(a) | ContentItem::Image(a) | ContentItem::Counter(a, _) => a.capacity(),
+                        ContentItem::Attr(a, b) | ContentItem::Counters(a, b, _) => a.capacity() + b.capacity(),
+                        _ => 0,
+                    })
+                    .sum();
+                part(items, std::mem::size_of_val(&**items) + text)
+            }
+            _ => 0,
+        };
+        let quotes = match &self.quotes {
+            Quotes::Pairs(p) => part(p, p.iter().map(|(a, b)| std::mem::size_of::<(String, String)>() + a.capacity() + b.capacity()).sum()),
+            _ => 0,
+        };
+        let clip = match &self.clip_path {
+            ClipPath::Polygon(points, _) => std::mem::size_of_val(points.as_slice()),
+            _ => 0,
+        };
+        let areas = &self.grid_template_areas;
+        images_bytes(&self.background_image)
+            + layers_bytes(&self.background_position)
+            + layers_bytes(&self.background_size)
+            + layers_bytes(&self.background_repeat)
+            + layers_bytes(&self.background_origin)
+            + layers_bytes(&self.background_clip)
+            + layers_bytes(&self.background_attachment)
+            + images_bytes(&self.mask_image)
+            + layers_bytes(&self.mask_position)
+            + layers_bytes(&self.mask_size)
+            + layers_bytes(&self.mask_repeat)
+            + part(&self.grid_template_columns, tracks_bytes(&self.grid_template_columns))
+            + part(&self.grid_template_rows, tracks_bytes(&self.grid_template_rows))
+            + part(areas, areas.areas.iter().map(|a| std::mem::size_of::<crate::css::grid::Area>() + a.name.capacity()).sum())
+            + part(&self.grid_auto_columns, std::mem::size_of_val(&*self.grid_auto_columns))
+            + part(&self.grid_auto_rows, std::mem::size_of_val(&*self.grid_auto_rows))
+            + line(&self.grid_row_start)
+            + line(&self.grid_row_end)
+            + line(&self.grid_column_start)
+            + line(&self.grid_column_end)
+            + part(&self.box_shadow, std::mem::size_of_val(&*self.box_shadow))
+            + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
+            + clip
+            + part(&self.transform, std::mem::size_of_val(&*self.transform))
+            + content
+            + counters(&self.counter_reset)
+            + counters(&self.counter_increment)
+            + counters(&self.counter_set)
+            + layers_bytes(&self.transition_property)
+            + layers_bytes(&self.transition_duration)
+            + layers_bytes(&self.transition_delay)
+            + layers_bytes(&self.transition_timing_function)
+            + layers_bytes(&self.animation_name)
+            + layers_bytes(&self.animation_duration)
+            + layers_bytes(&self.animation_delay)
+            + layers_bytes(&self.animation_timing_function)
+            + layers_bytes(&self.animation_iteration_count)
+            + layers_bytes(&self.animation_direction)
+            + layers_bytes(&self.animation_fill_mode)
+            + layers_bytes(&self.animation_play_state)
+            + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
+            + image_bytes(&self.list_style_image)
+            + quotes
+            + svg(&self.fill)
+            + svg(&self.stroke)
+            + svg(&self.stroke_dasharray)
+            + part(&self.custom, self.custom.iter().map(|(k, v)| 2 * std::mem::size_of::<String>() + k.capacity() + v.capacity()).sum())
+    }
+
     /// The initial value of each property. The lists of the result are shared with each other result on the
     /// thread: the function allocates nothing after the first call.
     pub fn initial() -> ComputedStyle {

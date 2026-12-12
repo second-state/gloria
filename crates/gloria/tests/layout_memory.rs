@@ -2,7 +2,7 @@
 //! trusted cannot make the styles, the fragment trees, and the display lists of the documents larger than the
 //! limit of the host.
 //!
-//! One `p` element with text needs approximately 6 KiB: two computed styles and three fragments. The limit of
+//! One `p` element with text needs approximately 5 KiB: two computed styles and three fragments. The limit of
 //! the tests is 1 MiB, so a document with 400 such elements is too large, and a document with 20 is not.
 
 mod common;
@@ -76,7 +76,10 @@ fn the_default_is_a_limit_and_a_page_counts_its_layout() {
     let more = h.page.layout_memory().0;
     assert!(more > held + 50 * 4096, "{held} {more}");
     eval(&mut h, "document.body.innerHTML = '<p>one</p><p>two</p>'; 0");
-    assert_eq!(h.page.layout_memory().0, held);
+    // A list that styles share counts as one part for each owner, and the nodes that the heap did not free
+    // are owners too. Thus the number is not exactly the first number.
+    let back = h.page.layout_memory().0;
+    assert!(back.abs_diff(held) < 1024, "{held} {back}");
     assert_eq!(ends(&mut h), [""; 0]);
 }
 
@@ -107,6 +110,39 @@ fn long_text_is_too_large() {
     too_large("document.body.appendChild(document.createTextNode('hello world '.repeat(100000)));");
     too_large("document.body.textContent = 'helloworld'.repeat(120000);");
     too_large("document.body.style.whiteSpace = 'pre'; document.body.textContent = 'hello world\\n'.repeat(30000);");
+}
+
+#[test]
+fn a_long_word_that_breaks_between_its_characters_does_not_fill_the_table_of_the_widths() {
+    // Each line measures the rest of the word. The table of the widths does not keep these long texts.
+    let mut h = limited();
+    eval(&mut h, "document.body.style.overflowWrap = 'anywhere'; document.body.textContent = 'x'.repeat(40000); 0");
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert_ne!(eval(&mut h, "document.body.getBoundingClientRect().height"), "0");
+    let (_, peak) = h.page.layout_memory();
+    assert!(peak <= LIMIT, "{peak}");
+}
+
+#[test]
+fn the_lists_of_a_style_count_for_each_element() {
+    // The cascade makes a copy of each list for each element. 100 elements are small without the lists.
+    const SHEET: &str = "function sheet(text) { const s = document.createElement('style'); s.textContent = text; document.head.appendChild(s); }";
+    const FEW: &str = "let s = ''; for (let i = 0; i < 100; i++) s += '<p>x</p>'; document.body.innerHTML = s;";
+    let big = "const big = 'abcdefghij'.repeat(4000);";
+    let mut h = limited();
+    eval(&mut h, &format!("{FEW} 0"));
+    assert_eq!(ends(&mut h), [""; 0]);
+    for rule in [
+        "'p { box-shadow: ' + Array.from({ length: 2000 }, (_, i) => i + 'px 0 red').join(',') + ' }'",
+        "'p { text-shadow: ' + Array.from({ length: 2000 }, (_, i) => i + 'px 0 red').join(',') + ' }'",
+        "'p { background-image: url(data:image/png,' + big + ') }'",
+        "'p::before { content: \\'' + big + '\\' }'",
+        "':root { --a: ' + big + ' } p { --b: 1 }'",
+        "'p { font-family: ' + big + ' }'",
+        "'p { grid-template-columns: ' + '1px '.repeat(4000) + ' }'",
+    ] {
+        too_large(&format!("{SHEET} {big} sheet({rule}); {FEW}"));
+    }
 }
 
 #[test]

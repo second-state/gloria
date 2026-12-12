@@ -66,6 +66,8 @@ pub struct LayoutCx<'a> {
     fonts: HashMap<(usize, u16, bool), FontId>,
     metrics: HashMap<(FontId, u32), FontMetrics>,
     widths: HashMap<(FontId, u32), HashMap<String, f32>>,
+    /// The bytes of `widths` that the layout pass counts (`meter`).
+    widths_bytes: usize,
     intrinsic: HashMap<*const LayoutBox, (f32, f32)>,
     /// The results of `collapses_through` and of `top_margin_chain` for a box and the width of its containing
     /// block. Without them, the time for nested blocks grows with the third power of the depth.
@@ -106,6 +108,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         fonts: HashMap::new(),
         metrics: HashMap::new(),
         widths: HashMap::new(),
+        widths_bytes: 0,
         intrinsic: HashMap::new(),
         through: Default::default(),
         top_margins: Default::default(),
@@ -147,6 +150,8 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
     let icb = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     cx.resolve_abs(0, &mut view, icb, true);
     view.compute_overflow();
+    // The table of the widths goes away with this function.
+    meter::sub(cx.widths_bytes);
     view
 }
 
@@ -190,15 +195,24 @@ impl<'a> LayoutCx<'a> {
             return 0.0;
         }
         let font = self.font(style);
-        let cache = self.widths.entry((font, style.font_size.to_bits())).or_default();
-        let base = match cache.get(text) {
-            Some(w) => *w,
-            None => {
-                let w = self.text.measure(font, style.font_size, text);
-                // The table of the widths lives to the end of the pass.
-                meter::add(text.len() + std::mem::size_of::<(String, f32)>() + meter::BLOCK);
-                cache.insert(text.to_string(), w);
-                w
+        // The table keeps the widths of words. A long text does not come again, and the parts of a long word
+        // that breaks between its characters would fill the table with copies of the word.
+        const LONGEST: usize = 256;
+        let base = if text.len() > LONGEST {
+            self.text.measure(font, style.font_size, text)
+        } else {
+            let cache = self.widths.entry((font, style.font_size.to_bits())).or_default();
+            match cache.get(text) {
+                Some(w) => *w,
+                None => {
+                    let w = self.text.measure(font, style.font_size, text);
+                    // The table of the widths lives to the end of the pass.
+                    let bytes = text.len() + std::mem::size_of::<(String, f32)>() + meter::BLOCK;
+                    meter::add(bytes);
+                    self.widths_bytes += bytes;
+                    cache.insert(text.to_string(), w);
+                    w
+                }
             }
         };
         let mut extra = 0.0;

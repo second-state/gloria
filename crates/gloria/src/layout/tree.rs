@@ -663,8 +663,9 @@ impl Builder<'_> {
         // The page keeps the styles of the element and of its pseudo-elements with the results of the pass.
         const PSEUDOS: [Pseudo; Pseudo::COUNT] =
             [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
-        let pseudos = PSEUDOS.iter().filter(|p| dom.pseudo_style(node, **p).is_some()).count();
-        super::meter::add((1 + pseudos) * super::meter::STYLE);
+        let pseudos: usize =
+            PSEUDOS.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| super::meter::STYLE + s.list_bytes()).sum();
+        super::meter::add(super::meter::STYLE + style.list_bytes() + pseudos);
         if style.display == Display::None {
             return Start::Done(Vec::new());
         }
