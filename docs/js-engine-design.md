@@ -165,6 +165,14 @@ and the threshold of the items is not more than that amount. Thus a heap that is
 at the rate of a heap without a limit. A script that allocates large buffers and drops them gets a
 collection before it reaches the limit (`a_collection_is_due_after_an_amount_of_bytes`).
 
+A collection marks all live items, so its time grows with the heap. The amount that makes a collection due is
+thus not less than one half of the bytes of the heap after the last collection (`GROWTH_PART`), in units of 128
+bytes: the garbage between two collections is at most one half of the heap, and the time of the collector for
+each allocated byte does not grow with the heap. The amount is not less than the constant amount
+(`GC_THRESHOLD`), and with a limit it is not more than one half of the free part. The stress mode keeps its
+amount (`the_number_of_collections_does_not_grow_with_the_heap`; the measurement is in `docs/performance.md`,
+"The collections of a large heap").
+
 The mark phase needs little memory of its own. The elements of a long array go into the work list in parts of
 4096, and a collection of the young items takes the older items as roots in parts of 4096 slots.
 
