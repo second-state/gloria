@@ -1948,6 +1948,7 @@ impl Page {
 A large part of the bindings is JavaScript (`crates/gloria/src/js/*.js`, 353 KB). It runs in the realm of the
 scripts of the page. Two rules keep a script out of it. The tests are `tests/bindings_hardening.rs`,
 `tests/hardening_frames.rs`, `tests/hardening_net_dom.rs`, and `tests/hardening_workers.rs`.
+`tests/trusted_review.rs` has the attack tests of an independent review.
 
 **Rule 1: the bindings do not see what a script changes in the objects of the start.** The page compiles each
 file of the bindings as trusted code (`Vm::eval_trusted_script`), and it guards each object of the realm after the
@@ -1985,6 +1986,16 @@ What rule 1 does not cover (the author of a binding must know it):
   a native function that called one checks its nodes again.
 - The bindings do not see a property that a script added to `Object.prototype`. In a browser, a dictionary read
   of a binding sees it. This difference is on purpose.
+- A function of the bindings that writes a public property of `this` or of an argument checks the object
+  first (`node(this)` in `dom.js`). An instruction of trusted code writes to the kept copy also: without the
+  check, `CharacterData.prototype.appendData.call(Object.prototype, 'x')` gave each object a `data` property
+  for the bindings. The last test of `tests/trusted_review.rs` calls each function with a guarded object as
+  `this` and as an argument.
+- A native function that the bindings call does not write to a kept copy (js-engine-design.md, section 2c,
+  "What a native function writes"). The bindings change a guarded object with an assignment.
+- The named properties of a document, of a form, and of a collection do not show for the bindings
+  (`node_get_own` and `named_shows` in `js/collections.rs`): an `img` with the name `createTextNode` is
+  `document.createTextNode` for a script, and it is not the function that `append` calls.
 
 **Custom element reactions run at the boundary.** A reaction (`connectedCallback`, `disconnectedCallback`,
 `adoptedCallback`, `attributeChangedCallback`) does not run in the algorithm of the tree that caused it. The
