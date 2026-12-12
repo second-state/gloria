@@ -153,6 +153,33 @@ fn no_function_of_the_bindings_changes_a_guarded_object_of_a_script() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// Open: the difference on purpose ("the bindings do not see a property that a script added to
+/// `Object.prototype`") also changes the conversions of the values of a script, and it is not the same in each
+/// function. A function of Rust reads the view of the script, and a function of the bindings reads the kept
+/// copy. The standards say the left side of each line. The fix needs a decision: the conversion of a value of
+/// a script (`String(v)`, the read of a member of a dictionary, the iterator of a sequence) in the mode that
+/// is not trusted.
+#[test]
+#[ignore = "a design decision: the conversions of the values of a script in the bindings do not see the changes of the script"]
+fn the_conversions_of_the_bindings_see_what_a_script_changed() {
+    let mut h = page("<p>text</p>");
+    // `toString` of `Object.prototype`: `textContent` (Rust) uses it, `append` and `title` (bindings) do not.
+    assert_eq!(
+        eval(&mut h, "(() => { const old = Object.prototype.toString; Object.prototype.toString = () => 'mine'; const d = document.createElement('div'); d.textContent = {}; d.append({}); d.title = {}; const u = new URLSearchParams({ a: {} }).get('a'); Object.prototype.toString = old; return d.textContent + ' ' + d.title + ' ' + u; })()"),
+        "minemine mine mine"
+    );
+    // A member of a dictionary that `Object.prototype` has: `Event` (Rust) reads it, `CustomEvent` and `Request` do not.
+    assert_eq!(
+        eval(&mut h, "(() => { Object.prototype.bubbles = true; Object.prototype.detail = 7; Object.prototype.method = 'POST'; const r = [new Event('x', {}).bubbles, new CustomEvent('x', {}).detail, new Request('/data', {}).method]; delete Object.prototype.bubbles; delete Object.prototype.detail; delete Object.prototype.method; return r.join(' '); })()"),
+        "true 7 POST"
+    );
+    // A callback interface: `handleEvent` (Rust) is read from `Object.prototype`, `acceptNode` (bindings) is not.
+    assert_eq!(
+        eval(&mut h, "(() => { let n = 0; Object.prototype.handleEvent = () => { n++; }; Object.prototype.acceptNode = () => { n++; return 1; }; const d = document.createElement('div'); d.addEventListener('x', {}); d.dispatchEvent(new Event('x')); try { document.createTreeWalker(document.body, 1, {}).nextNode(); } catch {} delete Object.prototype.handleEvent; delete Object.prototype.acceptNode; return n; })()"),
+        "2"
+    );
+}
+
 const FUZZ: &str = r#"
 (() => {
   const ES = new Set(['Object','Function','Array','String','Number','Boolean','Symbol','BigInt','Math','JSON','Reflect','Promise','Proxy','Map','Set','WeakMap','WeakSet','WeakRef','FinalizationRegistry','Date','RegExp','Error','EvalError','RangeError','ReferenceError','SyntaxError','TypeError','URIError','AggregateError','SuppressedError','ArrayBuffer','SharedArrayBuffer','DataView','Atomics','Intl','Temporal','Iterator','DisposableStack','AsyncDisposableStack','ShadowRealm','eval','parseInt','parseFloat','isNaN','isFinite','decodeURI','decodeURIComponent','encodeURI','encodeURIComponent','escape','unescape','Int8Array','Uint8Array','Uint8ClampedArray','Int16Array','Uint16Array','Int32Array','Uint32Array','Float16Array','Float32Array','Float64Array','BigInt64Array','BigUint64Array','globalThis']);

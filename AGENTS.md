@@ -188,8 +188,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     back to a script. A native function that called a script checks its nodes again.
   - A new list of Rust that holds text of a script needs a limit (the console log and the script errors have
     one: `page::LOG_BYTES`, `LOG_LINE_BYTES`).
+  - A native function does not write to a kept copy, also when the bindings call it (`Heap::through`). The
+    bindings change a guarded object with an assignment, not with `Object.defineProperty` or `Object.assign`.
+  - A member that writes a public property of `this` or of an argument checks the object first (`node(this)`):
+    a script can give it `Object.prototype`. The last test of `tests/trusted_review.rs` gives each function a
+    guarded object.
+  - The named properties of a document, a form, and a collection do not show for the bindings.
   `tests/hardening_frames.rs`, `tests/hardening_net_dom.rs`, and `tests/hardening_workers.rs` have the attack
-  tests of three independent reviews.
+  tests of three independent reviews. `tests/trusted_review.rs` and `crates/gloria-js/tests/trusted_review.rs`
+  have the attack tests of a review of the mechanism.
 - Dedicated workers are done (`docs/browser-design.md`, section 9, "Workers"; `crates/gloria/src/worker.rs`,
   `js/worker.rs`, `js/worker.js`, `js/scope.js`; tests: `tests/worker_*.rs`, `crates/gloria-ref/pages/worker.html`).
   A worker is an engine of its own on the thread of the page: `Page::pump` runs its tasks (`Page::run_workers`),

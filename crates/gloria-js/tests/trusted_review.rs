@@ -200,3 +200,26 @@ fn each_way_to_change_a_guarded_object_keeps_the_value_of_the_start() {
         }
     }
 }
+
+/// Inline caches: a cache of trusted code and a cache of a script for the same guarded object and the same
+/// shapes. Each side reads its own view after each change of the other side.
+#[test]
+fn the_inline_caches_of_the_two_modes_do_not_mix() {
+    let mut e = engine("globalThis.table = { n: 1 }; globalThis.shared = { n: 1 }; globalThis.limit = 1;
+        globalThis.hot = (o) => { let s = 0; for (let i = 0; i < 50; i++) s += o.n + table.n + [].concat.length + limit; return s; };
+        globalThis.bump = () => { for (let i = 0; i < 50; i++) { table.n = table.n + 1; limit = limit + 1; } return table.n; };");
+    run(&mut e, "var mine = (o) => { let s = 0; for (let i = 0; i < 50; i++) s += o.n + table.n + [].concat.length + limit; return s; }; 0");
+    // Both caches are full for the same objects.
+    assert_eq!(run(&mut e, "hot(shared) + ' ' + mine(shared)"), "200 200");
+    // The script changes the objects: its cache follows, and the cache of trusted code reads the kept copy.
+    run(&mut e, "table.n = 10; Object.defineProperty(Array.prototype.concat, 'length', { value: 10 }); limit = 10; 0");
+    assert_eq!(run(&mut e, "hot(shared) + ' ' + mine(shared)"), "200 1550");
+    // Trusted code changes the objects with its cache for the write: both views get the change.
+    assert_eq!(run(&mut e, "bump() + ' ' + hot(shared) + ' ' + mine(shared)"), "51 5200 5650");
+    // The script writes through its cache again.
+    run(&mut e, "for (let i = 0; i < 50; i++) { table.n = i; limit = i; } 0");
+    assert_eq!(run(&mut e, "hot(shared) + ' ' + mine(shared)"), "5200 5450");
+    // An object that is not guarded has one view.
+    run(&mut e, "var own = { n: 5 }; 0");
+    assert_eq!(run(&mut e, "hot(own) + ' ' + mine(own)"), "5400 5650");
+}
