@@ -1256,11 +1256,11 @@ impl<'h> Compiler<'h> {
         self.heap.charge(bytes);
         self.origin.source_bytes.get_or_init(|| {
             self.heap.charge(self.source.len());
-            crate::bytecode::CodeBytes::new(&self.heap.code_bytes, self.source.len())
+            self.heap.count_code(self.source.len())
         });
         FunctionProto {
             bytes,
-            _counted: crate::bytecode::CodeBytes::new(&self.heap.code_bytes, bytes),
+            _counted: self.heap.count_code(bytes),
             referrer: self.heap.referrer,
             trusted: self.heap.compile_trusted,
             code,

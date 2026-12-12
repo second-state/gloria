@@ -360,19 +360,27 @@ pub struct FunctionProto {
 #[derive(Debug)]
 pub struct CodeBytes {
     counter: Rc<std::cell::Cell<usize>>,
+    /// The counter of the guest account, if a guest realm compiled the code (`Heap::count_code`).
+    guest: Option<Rc<std::cell::Cell<usize>>>,
     bytes: usize,
 }
 
 impl CodeBytes {
-    pub(crate) fn new(counter: &Rc<std::cell::Cell<usize>>, bytes: usize) -> CodeBytes {
+    pub(crate) fn new(counter: &Rc<std::cell::Cell<usize>>, guest: Option<&Rc<std::cell::Cell<usize>>>, bytes: usize) -> CodeBytes {
         counter.set(counter.get() + bytes);
-        CodeBytes { counter: counter.clone(), bytes }
+        if let Some(g) = guest {
+            g.set(g.get() + bytes);
+        }
+        CodeBytes { counter: counter.clone(), guest: guest.cloned(), bytes }
     }
 }
 
 impl Drop for CodeBytes {
     fn drop(&mut self) {
         self.counter.set(self.counter.get() - self.bytes);
+        if let Some(g) = &self.guest {
+            g.set(g.get() - self.bytes);
+        }
     }
 }
 

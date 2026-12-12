@@ -468,6 +468,7 @@ impl Vm {
             self.modules.loader = loader;
             self.realms[from as usize] = Some(old);
             self.heap.realm_id = to;
+            self.heap.enter_realm_account(to);
             if let Some(hooks) = self.realm_hooks {
                 (hooks.entered)(self, from, to);
             }
@@ -513,6 +514,13 @@ impl Vm {
     /// Make a new realm with its own global object and built-in objects. The current realm does not change.
     /// The well-known symbols, the symbol registry, the property names, and the shapes are the same in all realms.
     pub fn create_realm(&mut self) -> JsResult<u16> {
+        let guest = self.heap.realm_is_guest(self.heap.realm_id);
+        self.create_realm_in(guest)
+    }
+
+    /// The same, and the new realm is a guest realm if `guest` is true (`set_guest_heap_limit`). The built-in
+    /// objects of the realm count for its account.
+    pub fn create_realm_in(&mut self, guest: bool) -> JsResult<u16> {
         let id = match self.free_realms.pop() {
             Some(id) => id,
             None if self.realms.len() >= u16::MAX as usize => return self.range_err("Too many realms"),
@@ -522,9 +530,12 @@ impl Vm {
             }
         };
         let from = self.heap.realm_id;
+        self.heap.set_realm_guest(id, guest);
         self.heap.realm_id = id;
+        self.heap.enter_realm_account(id);
         let realm = crate::builtins::bootstrap(&mut self.heap, Some(&self.realm));
         self.heap.realm_id = from;
+        self.heap.enter_realm_account(from);
         self.realms[id as usize] = Some(ParkedRealm { realm, global_lex: HashMap::new(), regexp_legacy: Default::default(), modules: Default::default() });
         let from = self.enter_realm(id);
         // The install code runs JavaScript. A collection must not occur before the realm is complete.
@@ -675,6 +686,35 @@ impl Vm {
     /// Set the heap limit in bytes. 0 means no limit. See docs/js-engine-design.md, section 2b.
     pub fn set_heap_limit(&mut self, bytes: usize) {
         self.heap.set_limit(bytes);
+    }
+
+    /// Set the limit of the guest realms in bytes: the realms that `create_realm_in(true)` made hold at most
+    /// this part of the heap limit together. 0 means no limit. See docs/js-engine-design.md, section 2b,
+    /// "The guest part".
+    pub fn set_guest_heap_limit(&mut self, bytes: usize) {
+        self.heap.set_guest_part(bytes);
+    }
+
+    /// The bytes that the guest realms hold now. The number is exact after a full collection.
+    pub fn guest_heap_bytes(&self) -> usize {
+        self.heap.guest_bytes()
+    }
+
+    /// The largest value of `guest_heap_bytes` that a collection or this function saw.
+    pub fn guest_heap_bytes_peak(&self) -> usize {
+        self.heap.guest_bytes_peak()
+    }
+
+    /// The bytes that the guest realms can get before they hold their limit and the largest extra part that
+    /// the heap gives after an `OutOfMemory`. Without a limit, the number is very large. A host that puts
+    /// memory into the heap outside of a task (`note_host_bytes`) asks before it does that.
+    pub fn guest_heap_room(&self) -> usize {
+        self.heap.guest_room()
+    }
+
+    /// The realm is a guest realm.
+    pub fn realm_is_guest(&self, realm: u16) -> bool {
+        self.heap.realm_is_guest(realm)
     }
 
     /// The bytes that the heap holds now. The number is exact after a collection. Between two collections it
@@ -1347,12 +1387,21 @@ impl Vm {
         let freed = if self.native_depth == 0 {
             // A full collection frees a realm that has no live object. Thus the roots have only the realms that
             // are in use, and the mark phase asks for the roots of each other realm that it finds.
+            // The roots of the realms that are in use (the current realm, and the realms that `enter_realm`
+            // left) also come from that question: then the mark phase knows the realm of each of them.
             let roots = self.roots(extra, false);
+            let mut in_use = self.realm_stack.clone();
+            in_use.push(self.heap.realm_id);
             // A template object lives as long as its realm.
             let templates: Vec<((u32, u32), u16, Value)> = self.templates.iter().map(|(k, v)| (*k, self.heap.obj(v.as_obj().unwrap()).realm, *v)).collect();
-            let realms = &self.realms;
-            let (freed, seen) = self.heap.collect_realms(roots, &mut |id, work| {
-                if let Some(Some(p)) = realms.get(id as usize) {
+            let (realms, current) = (&self.realms, (&self.realm, &self.global_lex, &self.modules));
+            let current_id = self.heap.realm_id;
+            let (freed, seen) = self.heap.collect_realms(roots, &in_use, &mut |id, work| {
+                if id == current_id {
+                    current.0.trace(work);
+                    work.extend(current.1.values().map(|(v, _)| *v));
+                    current.2.trace(work);
+                } else if let Some(Some(p)) = realms.get(id as usize) {
                     p.trace(work);
                 }
                 work.extend(templates.iter().filter(|t| t.1 == id).map(|t| t.2));
@@ -1366,6 +1415,7 @@ impl Vm {
             for id in 0..self.realms.len() {
                 if self.realms[id].is_some() && !seen(id as u16) {
                     self.realms[id] = None;
+                    self.heap.set_realm_guest(id as u16, false);
                     self.free_realms.push(id as u16);
                     self.intl.fallback_symbols.remove(&(id as u16));
                     if let Some(hooks) = self.realm_hooks {
@@ -1444,20 +1494,20 @@ impl Vm {
                 roots.push(Value::cell(*c));
             }
         }
-        self.realm.trace(&mut roots);
+        if all_realms {
+            self.realm.trace(&mut roots);
+            roots.extend(self.global_lex.values().map(|(v, _)| *v));
+            self.modules.trace(&mut roots);
+        }
         roots.extend(self.kept_alive.values().copied());
         self.handles.trace(&mut roots);
         roots.extend(self.intl.symbols().map(Value::sym));
-        roots.extend(self.global_lex.values().map(|(v, _)| *v));
-        for (id, p) in self.realms.iter().enumerate() {
-            if let Some(p) = p.as_ref().filter(|_| all_realms || self.realm_stack.contains(&(id as u16))) {
+        if all_realms {
+            for p in self.realms.iter().flatten() {
                 p.trace(&mut roots);
             }
-        }
-        if all_realms {
             roots.extend(self.templates.values().copied());
         }
-        self.modules.trace(&mut roots);
         self.events.trace(&mut roots);
         for j in &self.jobs {
             j.trace(&mut roots);

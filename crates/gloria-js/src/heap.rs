@@ -419,6 +419,8 @@ pub trait HostObject: Any {
 /// The work list for marking.
 pub struct Tracer {
     pub(crate) work: Vec<Value>,
+    /// The work list of the account that the mark phase does not examine now (`Heap::guest_realms`).
+    parked: Vec<Value>,
     /// The arrays with many elements, and the index of the next element that goes into the work list. The
     /// work list gets `LONG_PART` elements in one step. Thus an array with millions of elements does not make
     /// a work list of the same size: a collection must not need much memory when the heap is full.
@@ -738,6 +740,39 @@ const ROPE_MIN: usize = 24;
 /// The last value of `Heap::epoch`. See `Heap::new_epoch`.
 pub const IC_EPOCH_END: u32 = u32::MAX;
 
+/// The guest account of a heap. Each realm is a realm of the host account or of the guest account
+/// (`Heap::set_realm_guest`), and the realms of the guest account together hold at most `part` bytes.
+/// The heap has no owner for each item. It knows the bytes of the guest account in two ways:
+/// - Each full collection calculates them. An object has its realm. A string, a BigInt, a symbol, and a cell
+///   belong to the account of the object that the mark phase found them from.
+/// - Between two full collections, each byte that `Heap::bytes` grows by while a guest realm is current
+///   is a byte of the guest account.
+#[derive(Default)]
+struct Guest {
+    /// The limit of the guest account in bytes. `usize::MAX` means no limit.
+    part: usize,
+    /// For each realm id: the realm is a guest realm.
+    realms: Vec<bool>,
+    /// The current realm is a guest realm.
+    current: bool,
+    /// The bytes of the guest account when `Heap::bytes` was `at`.
+    bytes: usize,
+    /// See `bytes`. While the guest account is current, the bytes above this value are bytes of the guest.
+    at: usize,
+    /// The value of `Heap::allocated` when the guest account became current. A collection of the young
+    /// items with a younger mark frees only items of the guest account.
+    from: usize,
+    /// The bytes that no collection frees and that a guest realm made: shapes, interned property names, and
+    /// registered symbols.
+    fixed: usize,
+    /// The part of `Heap::code_bytes` that a guest realm compiled.
+    code: Rc<Cell<usize>>,
+    /// The value of `Heap::grace` for the account that is not current.
+    other_grace: usize,
+    /// The largest value of the bytes of the guest account that `Heap::guest_bytes_peak` or a collection saw.
+    peak: Cell<usize>,
+}
+
 pub struct Heap {
     pub objects: Arena<Object>,
     pub strings: Arena<JsString>,
@@ -772,6 +807,10 @@ pub struct Heap {
     pub(crate) limit: usize,
     /// See `start_grace`.
     grace: usize,
+    /// The limit that the host set (`set_limit`). `limit` is less while the guest account is current.
+    host_limit: usize,
+    /// The accounts of the heap (docs/js-engine-design.md, section 2b, "The guest part").
+    guest: Guest,
     /// The bytes of the code that lives: the functions that the compiler made, and the source text of each
     /// compilation (`bytecode::CodeBytes`).
     pub(crate) code_bytes: Rc<Cell<usize>>,
@@ -958,7 +997,125 @@ impl Heap {
     /// The same for bytes that no collection frees.
     fn charge_fixed(&mut self, n: usize) {
         self.fixed_bytes += n;
+        self.note_guest_fixed(n);
         self.charge(n);
+    }
+
+    /// `n` bytes that stay until the heap goes away belong to the account that is current.
+    #[inline]
+    pub(crate) fn note_guest_fixed(&mut self, n: usize) {
+        if self.guest.current {
+            self.guest.fixed += n;
+        }
+    }
+
+    // ---- The guest account ----
+
+    /// Set the limit of the guest account in bytes. 0 means no limit. The limit has an effect only with a
+    /// heap limit (`set_limit`).
+    pub fn set_guest_part(&mut self, bytes: usize) {
+        self.guest.part = if bytes == 0 { usize::MAX } else { bytes };
+        self.apply_limit();
+        self.tune();
+    }
+
+    /// Put a realm into the guest account, or into the host account. Do this before the realm has objects:
+    /// a full collection counts each object for the account that its realm has at that time.
+    pub fn set_realm_guest(&mut self, realm: u16, guest: bool) {
+        let i = realm as usize;
+        if i >= self.guest.realms.len() {
+            if !guest {
+                return;
+            }
+            self.guest.realms.resize(i + 1, false);
+        }
+        self.guest.realms[i] = guest;
+        if realm == self.realm_id {
+            self.enter_account(guest);
+        }
+    }
+
+    /// The realm is a guest realm.
+    #[inline]
+    pub fn realm_is_guest(&self, realm: u16) -> bool {
+        self.guest.realms.get(realm as usize).copied().unwrap_or(false)
+    }
+
+    /// The account of the realm `realm` becomes the current account. The VM calls this when the current
+    /// realm changes.
+    #[inline]
+    pub(crate) fn enter_realm_account(&mut self, realm: u16) {
+        let guest = self.realm_is_guest(realm);
+        if guest != self.guest.current {
+            self.enter_account(guest);
+        }
+    }
+
+    /// Make the guest account or the host account current. Return the account that was current.
+    pub(crate) fn enter_account(&mut self, guest: bool) -> bool {
+        let was = self.guest.current;
+        if was != guest {
+            // The bytes that the heap grew by belong to the account that was current.
+            self.guest.bytes = self.guest_bytes();
+            self.guest.at = self.bytes.get();
+            self.guest.from = self.allocated.get();
+            self.guest.current = guest;
+            std::mem::swap(&mut self.grace, &mut self.guest.other_grace);
+            if self.host_limit != usize::MAX {
+                self.apply_limit();
+                self.tune();
+                // The account holds more than its limit and its extra part: the first safepoint collects,
+                // and it ends the task if the collection does not help. Without this, each task makes the
+                // memory of one native function before the next collection is due.
+                if self.over_limit() {
+                    self.make_due();
+                }
+            }
+        }
+        was
+    }
+
+    /// The bytes that the guest account can get before it holds its limit and the largest extra part
+    /// (`start_grace`). Without a limit, the number is very large. The host uses it for memory that it puts
+    /// into the heap outside of a task (`Vm::note_host_bytes`).
+    pub fn guest_room(&self) -> usize {
+        if self.host_limit == usize::MAX || self.guest.part == usize::MAX {
+            return usize::MAX;
+        }
+        (self.guest.part + self.guest.part / 4).saturating_sub(self.guest_bytes())
+    }
+
+    /// The bytes that the guest account holds now. The number is exact after a full collection. Between two
+    /// collections it also has the garbage of the guest realms.
+    pub fn guest_bytes(&self) -> usize {
+        let more = if self.guest.current { self.bytes.get().saturating_sub(self.guest.at) } else { 0 };
+        self.guest.bytes + more
+    }
+
+    /// The largest value of `guest_bytes` that a collection or this function saw.
+    pub fn guest_bytes_peak(&self) -> usize {
+        self.guest.peak.set(self.guest.peak.get().max(self.guest_bytes()));
+        self.guest.peak.get()
+    }
+
+    /// Set `limit` for the account that is current. For the guest account, the limit is the number of bytes
+    /// of the heap at which the guest account holds its part.
+    fn apply_limit(&mut self) {
+        self.limit = self.host_limit;
+        let guest = self.guest.current && self.host_limit != usize::MAX && self.guest.part != usize::MAX;
+        // One string holds a part of the limit of its account.
+        let most = if guest { self.host_limit.min(self.guest.part) } else { self.host_limit };
+        self.max_str_len = if most == usize::MAX { MAX_STR_LEN } else { (most / STR_PART / 2).min(MAX_STR_LEN) };
+        if guest {
+            // The guest account can hold more than its part (the extra part of `start_grace`): then the
+            // limit is below the bytes of the heap.
+            self.limit = self.host_limit.min(self.bytes.get().saturating_add(self.guest.part).saturating_sub(self.guest_bytes()));
+        }
+    }
+
+    /// A counter for `bytes` bytes of code that the current realm compiled (`bytecode::CodeBytes`).
+    pub(crate) fn count_code(&self, bytes: usize) -> crate::bytecode::CodeBytes {
+        crate::bytecode::CodeBytes::new(&self.code_bytes, self.guest.current.then_some(&self.guest.code), bytes)
     }
 
     /// The bytes that the heap holds now (see `bytes`).
@@ -980,13 +1137,13 @@ impl Heap {
 
     /// The heap limit in bytes, or `None`.
     pub fn limit(&self) -> Option<usize> {
-        (self.limit != usize::MAX).then_some(self.limit)
+        (self.host_limit != usize::MAX).then_some(self.host_limit)
     }
 
     /// Set the heap limit. 0 means no limit.
     pub fn set_limit(&mut self, bytes: usize) {
-        self.limit = if bytes == 0 { usize::MAX } else { bytes };
-        self.max_str_len = if bytes == 0 { MAX_STR_LEN } else { (bytes / STR_PART / 2).min(MAX_STR_LEN) };
+        self.host_limit = if bytes == 0 { usize::MAX } else { bytes };
+        self.apply_limit();
         self.gc_threshold = self.base_threshold;
         self.tune();
     }
@@ -1016,7 +1173,10 @@ impl Heap {
     /// collection leaves the reserve free below the limit. An allocation that throws a RangeError does not use it.
     pub(crate) fn start_grace(&mut self) {
         if self.limit != usize::MAX {
-            self.grace = self.grace.max((self.bytes.get().saturating_sub(self.limit) + self.reserve()).min(self.limit / 4));
+            // The extra part of the guest account is a part of its own limit: the guest must not get the
+            // memory of the host account in this way.
+            let most = if self.guest.current && self.guest.part != usize::MAX { self.guest.part / 4 } else { self.limit / 4 };
+            self.grace = self.grace.max((self.bytes.get().saturating_sub(self.limit) + self.reserve()).min(most));
         }
     }
 
@@ -1027,7 +1187,12 @@ impl Heap {
         let before = self.slot_bytes();
         let any = self.objects.release_empty() | self.strings.release_empty() | self.cells.release_empty() | self.bigints.release_empty() | self.symbols.release_empty();
         if any {
-            self.bytes.set(self.bytes.get() - (before - self.slot_bytes()));
+            let freed = before - self.slot_bytes();
+            self.bytes.set(self.bytes.get() - freed);
+            // The heap does not know which account filled the blocks: the guest account keeps its count
+            // until the next full collection.
+            self.guest.at = self.guest.at.saturating_sub(freed);
+            self.apply_limit();
             self.tune();
         }
     }
@@ -1080,6 +1245,8 @@ impl Heap {
             allocated: Cell::new(0),
             bytes: Cell::new(0),
             grace: 0,
+            host_limit: usize::MAX,
+            guest: Guest { part: usize::MAX, ..Guest::default() },
             code_bytes: Rc::new(Cell::new(0)),
             soft: Cell::new(usize::MAX),
             bytes_part: Cell::new(0),
@@ -1199,6 +1366,8 @@ impl Heap {
         let sid = StrId(self.strings.alloc(JsString { data: data.clone().into(), rope: Default::default(), len: s.len(), key: Some(key) }));
         // The string is in the string area, and each collection counts it there. The table entry stays.
         self.bytes.set(self.bytes.get() + Arena::<JsString>::SLOT + BLOCK + s.len() * 2);
+        // No collection frees the string of an interned name: it counts for the account that made it.
+        self.note_guest_fixed(Arena::<JsString>::SLOT + BLOCK + s.len() * 2);
         self.charge_fixed(ATOM_BYTES);
         self.atom_strs.push(sid);
         self.atoms.insert(data, a);
@@ -1791,15 +1960,16 @@ impl Heap {
 
     /// Mark and sweep. `roots` are the roots that the caller collected. Return the number of items collected.
     pub fn collect(&mut self, roots: Vec<Value>) -> usize {
-        self.collect_from(roots, None, &mut |_, _| {}).0
+        self.collect_from(roots, None, &[], &mut |_, _| {}).0
     }
 
     /// The same, for a heap with realms that can go away. The roots do not contain the built-in objects of a
     /// realm that is not in use. When the mark phase finds the first object of a realm, it calls `realm_roots`
     /// with the id of the realm, and the function adds the roots of that realm.
+    /// `in_use` has the realms that are live without an object: the mark phase asks for their roots too.
     /// The second result says, for each realm id, if the mark phase found the realm.
-    pub fn collect_realms(&mut self, roots: Vec<Value>, realm_roots: &mut dyn FnMut(u16, &mut Vec<Value>)) -> (usize, Vec<bool>) {
-        self.collect_from(roots, None, realm_roots)
+    pub fn collect_realms(&mut self, roots: Vec<Value>, in_use: &[u16], realm_roots: &mut dyn FnMut(u16, &mut Vec<Value>)) -> (usize, Vec<bool>) {
+        self.collect_from(roots, None, in_use, realm_roots)
     }
 
     /// The current point in the order of allocation.
@@ -1826,14 +1996,26 @@ impl Heap {
     /// Mark and sweep, but free only items that were allocated after `mark`. All older items stay, also when no
     /// root refers to them: Rust code that started before the mark can hold them in local variables.
     pub fn collect_young(&mut self, roots: Vec<Value>, mark: GcMark) -> usize {
-        self.collect_from(roots, Some(mark), &mut |_, _| {}).0
+        self.collect_from(roots, Some(mark), &[], &mut |_, _| {}).0
     }
 
-    fn collect_from(&mut self, roots: Vec<Value>, mark: Option<GcMark>, realm_roots: &mut dyn FnMut(u16, &mut Vec<Value>)) -> (usize, Vec<bool>) {
+    fn collect_from(&mut self, roots: Vec<Value>, mark: Option<GcMark>, in_use: &[u16], realm_roots: &mut dyn FnMut(u16, &mut Vec<Value>)) -> (usize, Vec<bool>) {
         self.peak_bytes.set(self.peak_bytes.get().max(self.bytes.get()));
-        let mut tracer = Tracer { work: roots, long: Vec::new(), weak: Vec::new(), weak_refs: Vec::new(), shapes_seen: vec![false; self.shapes.len()], realms_seen: Vec::new(), new_realms: Vec::new() };
+        let mut tracer = Tracer { work: roots, parked: Vec::new(), long: Vec::new(), weak: Vec::new(), weak_refs: Vec::new(), shapes_seen: vec![false; self.shapes.len()], realms_seen: Vec::new(), new_realms: Vec::new() };
+        for id in in_use {
+            tracer.see_realm(*id);
+        }
         // The bytes of the blocks that the live items own. The mark phase adds each live item one time.
         let mut live_bytes = 0usize;
+        // A full collection of a heap with guest realms examines the two accounts one after the other:
+        // `guest` is true while the work list has the values of the guest account. `live_bytes` and `slots`
+        // count for the account of the work list, and `other_live` and `other_slots` keep the numbers of
+        // the other account.
+        // An object goes to the work list of the account of its realm. Each other value stays in the work
+        // list of the object that refers to it. The roots start in the host account.
+        let accounts = mark.is_none() && self.guest.realms.contains(&true);
+        let (mut guest, mut other_live, mut slots, mut other_slots) = (false, 0usize, 0usize, 0usize);
+        let before = self.bytes.get();
         self.objects.begin(mark.map(|m| m.objects), false, |_, _| {});
         self.cells.begin(mark.map(|m| m.cells), false, |_, _| {});
         // The positions of `Arena::next_old` in the objects and in the cells. A full collection has no old item.
@@ -1855,14 +2037,18 @@ impl Heap {
         loop {
             while let Some(v) = tracer.work.pop() {
                 if let Some(o) = v.as_obj() {
-                    if self.objects.mark(o.0) {
+                    if accounts && !self.objects.is_marked(o.0) && self.objects.slot(o.0).is_some_and(|ob| self.realm_is_guest(ob.realm) != guest) {
+                        tracer.parked.push(v);
+                    } else if self.objects.mark(o.0) {
                         live_bytes += self.trace_object(o, &mut tracer);
+                        slots += Arena::<Object>::SLOT;
                     }
                 } else if let Some(s) = v.as_str() {
                     // A rope refers to its two parts.
                     if self.strings.mark(s.0) {
                         let st = self.strings.get(s.0);
                         live_bytes += string_bytes(st);
+                        slots += Arena::<JsString>::SLOT;
                         if let Some((l, r)) = st.rope.get() {
                             tracer.work.extend([Value::str(l), Value::str(r)]);
                         }
@@ -1870,14 +2056,17 @@ impl Heap {
                 } else if let Some(b) = v.as_big() {
                     if self.bigints.mark(b.0) {
                         live_bytes += bigint_bytes(self.bigints.get(b.0));
+                        slots += Arena::<Rc<BigInt>>::SLOT;
                     }
                 } else if let Some(c) = v.as_cell() {
                     if self.cells.mark(c.0) {
                         tracer.work.push(*self.cells.get(c.0));
+                        slots += Arena::<Value>::SLOT;
                     }
                 } else if let Some(s) = v.as_sym() {
                     if self.symbols.mark(s.0) {
                         live_bytes += symbol_bytes(&self.symbols.get(s.0).description);
+                        slots += Arena::<SymbolData>::SLOT;
                     }
                 }
             }
@@ -1895,7 +2084,8 @@ impl Heap {
                 }
                 continue;
             }
-            // The next part of a long array.
+            // The next part of a long array. The array is an object of the account that the loop examines
+            // now: the other account gets its turn only when this list is empty.
             if let Some((o, at)) = tracer.long.pop() {
                 if let ObjectKind::Array(a) = &self.obj(o).kind {
                     let end = (at + LONG_PART).min(a.elems.len());
@@ -1908,23 +2098,41 @@ impl Heap {
             }
             // Ephemerons: the value of a weak entry is live only if its key is live.
             // A value that becomes live can make more keys live. Thus repeat until nothing changes.
+            // The value goes to the work list of the account of the WeakMap.
             for o in &tracer.weak {
-                if let ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) = &self.obj(*o).kind {
+                let ob = self.obj(*o);
+                if let ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) = &ob.kind {
+                    let list = if accounts && self.realm_is_guest(ob.realm) != guest { &mut tracer.parked } else { &mut tracer.work };
                     for (k, v) in m.iter() {
                         if self.is_marked(k) && !self.is_marked(v) {
-                            tracer.work.push(v);
+                            list.push(v);
                         }
                     }
                 }
             }
             // An object of a realm makes the built-in objects and the declarations of that realm live.
             for id in std::mem::take(&mut tracer.new_realms) {
-                realm_roots(id, &mut tracer.work);
+                let list = if accounts && self.realm_is_guest(id) != guest { &mut tracer.parked } else { &mut tracer.work };
+                realm_roots(id, list);
             }
-            if tracer.work.is_empty() {
+            if !tracer.work.is_empty() {
+                continue;
+            }
+            if tracer.parked.is_empty() {
                 break;
             }
+            // The turn of the other account.
+            std::mem::swap(&mut tracer.work, &mut tracer.parked);
+            std::mem::swap(&mut live_bytes, &mut other_live);
+            std::mem::swap(&mut slots, &mut other_slots);
+            guest = !guest;
         }
+        let guest_live = match (accounts, guest) {
+            (false, _) => 0,
+            (true, true) => live_bytes + slots,
+            (true, false) => other_live + other_slots,
+        };
+        live_bytes += other_live;
         // Remove the weak entries whose key is not live.
         let Heap { objects, strings, bigints, symbols, finalize_ready, .. } = self;
         let Arena { chunks, marks, .. } = objects;
@@ -1985,6 +2193,26 @@ impl Heap {
         self.allocated.set(mark.map_or(0, |m| m.allocated));
         self.bytes.set(live_bytes + self.slot_bytes() + self.fixed_bytes + self.extra_bytes + self.code_bytes.get());
         self.bytes_part.set(0);
+        let after = self.bytes.get();
+        match mark {
+            // A full collection: the count of the guest account is exact again.
+            None => {
+                self.guest.peak.set(self.guest.peak.get().max(self.guest_bytes()));
+                self.guest.bytes = guest_live + self.guest.fixed + self.guest.code.get();
+                self.guest.at = after;
+                self.guest.from = 0;
+            }
+            // The collection freed only items that the guest account made after it became current: the
+            // count of the guest account becomes smaller with `bytes`.
+            Some(m) if self.guest.current && m.allocated >= self.guest.from => self.guest.at = self.guest.at.min(after),
+            // The collection can have freed items of the other account: the guest account keeps its count.
+            Some(_) => {
+                self.guest.bytes += if self.guest.current { before.saturating_sub(self.guest.at) } else { 0 };
+                self.guest.at = after;
+                self.guest.from = usize::MAX;
+            }
+        }
+        self.apply_limit();
         self.tune();
         self.gc_count += 1;
         (freed, tracer.realms_seen)
