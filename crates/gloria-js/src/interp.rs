@@ -2971,12 +2971,12 @@ impl Vm {
                         reg!(val + 1) = Value::int(r);
                     }
 
-                    Instr::ImportCall { dst, spec, has_options, phase, referrer } => {
+                    Instr::ImportCall { dst, spec, has_options, phase } => {
                         let s = reg!(spec);
                         let o = if has_options { Some(reg!(spec + 1)) } else { None };
-                        reg!(dst) = tri!(crate::module::import_call(self, referrer, s, o, phase));
+                        reg!(dst) = tri!(crate::module::import_call(self, &proto.referrer, s, o, phase));
                     }
-                    Instr::ImportMeta { dst, module } => reg!(dst) = tri!(crate::module::import_meta(self, module)),
+                    Instr::ImportMeta { dst } => reg!(dst) = tri!(crate::module::import_meta(self, &proto.referrer)),
 
                     Instr::PushHandler { target, dst } => self.handlers.push(Handler { frame: fi, pc: target, dst }),
                     Instr::PopHandler => {

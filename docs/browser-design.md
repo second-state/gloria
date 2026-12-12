@@ -2102,7 +2102,7 @@ of the frames whose origin is not the origin of the document of the page) hold a
 limit together, as for the other budgets. The document of the page and the documents of its origin have the
 heap limit minus what the foreign documents hold. The number follows `Page::set_heap_limit`; the host has no
 other setter. `Page::heap_memory()` gives `foreign_bytes`, `foreign_peak`, and `foreign_limit`.
-The tests are `s18` and `s26` to `s32` of `crates/gloria/tests/frames_review.rs`.
+The tests are `s18` and `s26` to `s34` of `crates/gloria/tests/frames_review.rs`.
 
 - **How.** The realm of a foreign document is a guest realm of the engine (`dom::create_frame_realm`,
   `Vm::create_realm_in`; `docs/js-engine-design.md`, section 2b, "The guest part"). The origin of a document
@@ -2161,14 +2161,15 @@ What the part does not stop:
 
 - The memory of one native function ("The slack" in the design of the engine). The count has it, and the next
   task of a foreign document does not start.
-- A URL of a document is a property name in the heap (the name of its scripts), and no collection frees a
-  property name. A frame that changes its fragment to a long text keeps that memory in its part until the
-  page navigates: the frame in the table above runs no task again.
-- No collection frees a shape or a property name (`docs/js-engine-design.md`, section 7), and each realm
-  makes shapes for its built-in objects. They stay in the count of the foreign documents after the frame went
-  away. Measured: a page that added and removed 30 frames of another origin, one after the other, had
-  20.6 MiB in the count of the foreign documents with no frame (the number did not grow with 10 more frames),
-  and its heap had 44 MiB. A host with a small heap limit sees this as less room for the next frame.
+- No collection frees a property name (`docs/js-engine-design.md`, section 7). The names that a foreign
+  document made stay in the count of the foreign documents after the frame went away.
+- A full collection frees the shapes of a document that went away (`docs/js-engine-design.md`, section 3, "The
+  collection of shapes"). Before, they stayed in the count of the foreign documents: the 20 frames of another
+  origin that `s34` adds and removes left 13.0 MB, and each navigation of a foreign frame left 73 KB. Now the
+  count goes back to its value before the frames (`s34`).
+- The URL of a document is the name of its scripts in the engine. Before, the name was an interned property
+  name, and a frame that changed its fragment 2000 times kept 2.3 MB more in its part (`s33`). Now the name
+  is a string of the code that the collection frees with the code.
 - A document of the origin of the page that a foreign document loads in a frame. Its values count for the
   page. The foreign document selects the URL, and it runs no script in it.
 - The memory outside of the heap (the table above), which has its own limits.

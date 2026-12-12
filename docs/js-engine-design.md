@@ -49,7 +49,8 @@ Reasons:
   A safepoint is a function call or a backward jump in the interpreter, the end of an interpreter run that
   Rust code started, or a call of `Vm::safepoint` in a native function.
 - Roots: the register stack, the call frames, the global object, the table of built-in objects.
-- The interned property names and the shapes are not collected now (see section 7).
+- The interned property names are not collected now (see section 7). A full collection frees the shapes that
+  no live object uses (section 3, "The collection of shapes").
 
 ### Weak references and symbols
 
@@ -66,9 +67,8 @@ Reasons:
 - The GC clears the WeakRef objects and the FinalizationRegistry cells with the same marks.
 - **Symbols** are in a heap area and are collected. The roots are the well-known symbols and the registered
   symbols (`Symbol.for`). An object keeps the symbols that are its property keys (the mark phase looks at each
-  shape one time) and the private names of its private elements. A shape is not collected: a transition for a
-  dead symbol can stay in the shape tree. This is correct, because a new symbol with the same index gets a shape
-  that says the same as a new shape.
+  shape one time) and the private names of its private elements. A shape that a live object uses keeps the
+  symbols of its keys. A full collection frees each other shape and the transition to it (section 3).
 - `$262.gc()` of the test host asks for a collection (`Vm::request_gc`), because a native function cannot collect.
   The next safepoint of the interpreter collects the young items. A full collection follows when no native
   function is active (between jobs, or at the next safepoint of the script). `Engine::gc` is a full collection.
@@ -142,7 +142,8 @@ of the allocator for each block (the count adds an estimate of 16 bytes for each
 | Closures and environments | The slot of the closure, its list of cells, and the slot of each cell |
 | Generators and async functions that wait | The registers and the arguments of the frame that is saved |
 | The register stack, the arguments of the active calls, the job queue | The capacity |
-| Property names and shapes | Their size. No collection frees them (section 7), so these bytes stay until the heap goes away |
+| Property names | Their size. No collection frees them (section 7), so these bytes stay until the heap goes away |
+| Shapes | Their size, from the time the heap makes them until a full collection finds no live object that uses them (section 3) |
 | Host data | `HostObject::heap_size()`. The default is 0. The host calls `Vm::note_host_bytes` when data becomes larger; without the call, the next collection finds the new size |
 | Memory of the host that is not in the heap | `Vm::set_external_bytes` |
 
@@ -248,10 +249,11 @@ items of the guest account, and the count of the guest account becomes smaller b
 the count of the guest account stays until the next full collection. Thus the count is never less than the
 truth, and it can be more than the truth between two full collections.
 
-Three kinds of bytes stay until the heap goes away or have no item: the shapes, the interned property names
-with their strings, and the registered symbols count for the account that was current when they were made
-(`Guest::fixed`), and the bytes of code count for the account that compiled the code (`CodeBytes` has the
-counter of the guest account).
+The mark phase does not count three kinds of bytes: the shapes, the interned property names with their strings,
+and the registered symbols. They count for the account that was current when they were made (`Guest::fixed`).
+A full collection that frees a shape takes its bytes from that account (`Heap::sweep_shapes`); the names and
+the registered symbols stay until the heap goes away. The bytes of code count for the account that compiled
+the code (`CodeBytes` has the counter of the guest account).
 
 A host that starts a call for a guest realm asks `Vm::guest_heap_full()` first. The heap limit ends a call
 only at a safepoint of the interpreter after a collection is due, and the Rust code of the host can put memory
@@ -524,6 +526,34 @@ Inline cache:
 - Hit: the shape of the object is equal to the recorded shape. The instruction reads `slots[slot]` directly. Miss: the instruction uses the slow path and then updates the cache.
 - First step: monomorphic caches for own data properties. Then hits on the prototype chain (method calls). Then polymorphic caches (2 to 4 shapes).
 - The baseline JIT compiles the cache check to machine code: "compare the shape, read the slot". The address of the cache cell is a constant in the code.
+
+### The collection of shapes
+
+Each realm makes a tree of shapes for its built-in objects, and a page makes a realm for each document. Before
+the shapes were collected, a frame of another origin that navigated left 73 KB of shapes in the heap for each
+navigation, and 20 frames that the page added and removed left 13 MB in the count of the foreign documents
+(`docs/browser-design.md`, section 9, "The part of the foreign documents"). A collection of the shapes frees
+this memory. The other choice was to move the bytes of a dead guest realm to the host account. That choice is
+not correct: the memory stays, so a frame that navigates itself again and again fills the heap of the page.
+
+- **Mark.** The mark phase marks the shape of each live object and each shape on its parent chain
+  (`Tracer::shapes_seen`; it walked the chain before for the symbols of the keys).
+- **Sweep.** After the mark phase of a full collection, `Heap::sweep_shapes` frees each other shape: it removes
+  the transition from a live parent and the entry of `roots_by_proto`, it takes the bytes of the shape from the
+  count and from the account that made it, and it puts the id into a free list. `push_shape` uses a free id
+  again. A dictionary shape of a dead object goes into the same list (`free_dicts` is for the collections of
+  the young items). A collection of the young items does not free shapes: it does not mark the shapes of the
+  old objects. A transition from a live shape to a shape that went away makes a new shape the next time.
+- **The inline caches.** An entry for an own data property of a shape that is not a dictionary shape depended
+  only on the shape, so it was always valid. A free id can now go to a shape with other properties. Such an
+  entry thus records `Heap::shape_era`, and a collection that frees a shape that is not a dictionary shape
+  starts a new era. The other entries record `Heap::epoch`, and each collection starts a new epoch. A hit
+  compares the recorded number with the two numbers. The numbers of the eras are `IC_ERA` and more, and the
+  epochs are less, so one field holds both. After the era `u32::MAX`, no collection frees a shape.
+- **The cost.** The sweep reads each shape one time. A collection that frees a shape makes the entries of the
+  own properties miss one time. Measured with `cargo run --release -p gloria-js --example bench` (the median of
+  3 runs for each of the two binaries, 25 programs): the sum of the times was 1975.0 ms before and 1994.1 ms
+  after (+1.0 %). The sums of the 3 runs of one binary differed by up to 1.5 %.
 
 ## 4. Bytecode
 
@@ -893,9 +923,8 @@ Not now. This section says what the design keeps ready for it.
 
 ## 7. Not done
 
-- Interned property names and shapes are not collected. An object with a dictionary shape uses a shape of an
-  object that died, if there is one. The heap limit counts these bytes (section 2b): a script that makes property
-  names without end comes to the limit, and its memory stays until the heap goes away. A shape with more than
+- Interned property names are not collected. The heap limit counts these bytes (section 2b): a script that makes
+  property names without end comes to the limit, and its memory stays until the heap goes away. A shape with more than
   8 properties has a lookup table of all its properties, so an object that gets its properties one at a time
   leaves tables whose total size grows with the square of the number of properties (up to 64 properties).
 - String concatenation copies the full string. There are no ropes.

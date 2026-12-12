@@ -124,7 +124,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `GLORIA_GC_STRESS=1` makes each safepoint collect. Test262, `intl402`, and `cargo test` pass with it
   (`tests/engine.rs` needs minutes; use `--release`).
 - WeakMap and WeakSet are ephemeron tables. WeakRef and FinalizationRegistry are weak. Symbols are collected.
-  Interned property names and shapes are not collected.
+  Interned property names are not collected. A full collection frees the shapes that no live object uses.
 - The interface for host objects is done (`docs/js-engine-design.md`, section 2a; `crates/gloria-js/src/host.rs`;
   the example is `crates/gloria-js/tests/host.rs`): host data in the heap with `trace`, host classes, host state,
   handles, and hooks for calculated properties. No host uses it yet. `Object.defineProperty` has no hook.

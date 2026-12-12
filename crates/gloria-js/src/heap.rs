@@ -733,12 +733,33 @@ pub struct Shape {
     pub(crate) has_index: bool,
 }
 
+impl Shape {
+    /// The value in the place of a shape that a collection freed.
+    fn free() -> Shape {
+        Shape { parent: None, proto: Value::NULL, key: PropKey::Index(0), flags: 0, slot: 0, slot_count: 0, len: 0, transitions: FastMap::default(), table: None, dict: None, ic_cached: false, has_index: false }
+    }
+}
+
+/// The bytes of a shape in the count: the shape, an estimate for its entry in the transitions of its parent,
+/// and its lookup table. The dictionary of a dictionary shape counts for its object.
+fn shape_bytes(s: &Shape) -> usize {
+    std::mem::size_of::<Shape>() + 2 * TABLE_ENTRY + s.table.as_ref().map_or(0, |t| t.capacity() * TABLE_ENTRY)
+}
+
 const TABLE_MIN: u32 = 8;
 pub(crate) const DICT_MIN: u32 = 64;
 /// The smallest length of a rope. A shorter result of a concatenation is a copy.
 const ROPE_MIN: usize = 24;
-/// The last value of `Heap::epoch`. See `Heap::new_epoch`.
-pub const IC_EPOCH_END: u32 = u32::MAX;
+/// The last value of `Heap::epoch`. See `Heap::new_epoch`. The values from `IC_ERA` up are the values of
+/// `Heap::shape_era`, so that a cache entry cannot take an era for an epoch.
+pub const IC_EPOCH_END: u32 = IC_ERA - 1;
+/// The bit of the values of `Heap::shape_era` after the first collection that freed a shape.
+pub const IC_ERA: u32 = 1 << 31;
+
+/// A bit of `Heap::shape_info`: the bytes of the shape count for the guest account.
+const SHAPE_GUEST: u8 = 1;
+/// A bit of `Heap::shape_info`: the id of the shape is in `Heap::free_shapes`.
+const SHAPE_FREE: u8 = 2;
 
 /// The guest account of a heap. Each realm is a realm of the host account or of the guest account
 /// (`Heap::set_realm_guest`), and the realms of the guest account together hold at most `part` bytes.
@@ -762,8 +783,9 @@ struct Guest {
     /// The value of `Heap::allocated` when the guest account became current. A collection of the young
     /// items with a younger mark frees only items of the guest account.
     from: usize,
-    /// The bytes that no collection frees and that a guest realm made: shapes, interned property names, and
-    /// registered symbols.
+    /// The bytes that a guest realm made and that only a full collection can free: shapes (a full collection
+    /// frees the shapes that no live object uses), interned property names, and registered symbols (no
+    /// collection frees them).
     fixed: usize,
     /// The part of `Heap::code_bytes` that a guest realm compiled.
     code: Rc<Cell<usize>>,
@@ -784,6 +806,15 @@ pub struct Heap {
     pub shapes: Vec<Shape>,
     /// The dictionary shapes whose object the GC freed. `make_dict` uses them again.
     free_dicts: Vec<ShapeId>,
+    /// The ids of the shapes that a full collection freed (`sweep_shapes`). `push_shape` uses them again.
+    free_shapes: Vec<ShapeId>,
+    /// For each shape: the bits `SHAPE_GUEST` and `SHAPE_FREE`.
+    shape_info: Vec<u8>,
+    /// The era of the shape ids: a cache entry that depends only on the shape of the receiver records it
+    /// (`ic.rs`). A collection that frees a shape starts a new era, because `push_shape` can give its id to a
+    /// shape with other properties. It is 0 until the first such collection, then `IC_ERA` and more.
+    /// After the era `u32::MAX`, no collection frees a shape.
+    pub shape_era: u32,
     roots_by_proto: FastMap<u64, ShapeId>,
     atoms: HashMap<Rc<[u16]>, Atom>,
     atom_strs: Vec<StrId>,
@@ -798,7 +829,8 @@ pub struct Heap {
     bytes: Cell<usize>,
     /// The bytes below 1 unit that `charge` did not add to `allocated` yet.
     bytes_part: Cell<usize>,
-    /// The part of `bytes` that no collection frees: the shapes and the interned property names.
+    /// The part of `bytes` that the mark phase does not count: the shapes (a full collection frees the shapes
+    /// that no live object uses) and the interned property names (no collection frees them).
     fixed_bytes: usize,
     /// The part of `bytes` that is not in the heap areas: the register stack of the VM, and the memory that a
     /// host reports with `Vm::set_external_bytes`.
@@ -831,7 +863,9 @@ pub struct Heap {
     /// The VM takes them and queues a job for each.
     pub finalize_ready: Vec<ObjId>,
     /// The name of the script or module that the compiler compiles now. `import()` and `import.meta` record it.
-    pub referrer: Atom,
+    /// It is not an interned name: a host names each script with the URL of its document, and no collection
+    /// frees an interned name.
+    pub referrer: Rc<str>,
     /// Where the source text that the compiler compiles now is in its file: the lines before it, the UTF-16
     /// code units before it in its first line, and whether it is the text of an `eval`.
     pub origin: (u32, u32, bool),
@@ -1257,6 +1291,9 @@ impl Heap {
             bigints: Arena::new(),
             shapes: Vec::new(),
             free_dicts: Vec::new(),
+            free_shapes: Vec::new(),
+            shape_info: Vec::new(),
+            shape_era: 0,
             roots_by_proto: FastMap::default(),
             atoms: HashMap::new(),
             atom_strs: Vec::new(),
@@ -1280,7 +1317,7 @@ impl Heap {
             gc_threshold: stress_interval().map_or(GC_THRESHOLD, |n| n - 1),
             gc_count: 0,
             finalize_ready: Vec::new(),
-            referrer: Atom(0),
+            referrer: Rc::from(""),
             origin: (0, 0, false),
             realm_id: 0,
             has_html_dda: false,
@@ -1291,7 +1328,6 @@ impl Heap {
             kept: FastMap::default(),
             char_strs: Vec::new(),
         };
-        heap.referrer = heap.atom("");
         for c in 0..128 {
             let a = heap.atom_u16(&[c]);
             heap.char_strs.push(heap.atom_value(a));
@@ -1516,11 +1552,67 @@ impl Heap {
     }
 
     fn push_shape(&mut self, s: Shape) -> ShapeId {
-        // A shape stays until the heap goes away. The dictionary of a dictionary shape belongs to its object.
-        let table = s.table.as_ref().map_or(0, |t| t.capacity() * TABLE_ENTRY);
-        self.charge_fixed(std::mem::size_of::<Shape>() + 2 * TABLE_ENTRY + table);
-        self.shapes.push(s);
-        ShapeId((self.shapes.len() - 1) as u32)
+        // A shape stays until a full collection finds no live object that uses it (`sweep_shapes`). The
+        // dictionary of a dictionary shape belongs to its object.
+        self.charge_fixed(shape_bytes(&s));
+        let info = if self.guest.current { SHAPE_GUEST } else { 0 };
+        match self.free_shapes.pop() {
+            Some(id) => {
+                self.shapes[id.0 as usize] = s;
+                self.shape_info[id.0 as usize] = info;
+                id
+            }
+            None => {
+                self.shapes.push(s);
+                self.shape_info.push(info);
+                ShapeId((self.shapes.len() - 1) as u32)
+            }
+        }
+    }
+
+    /// After the mark phase of a full collection: free each shape that no live object uses. `seen` has the
+    /// shapes of the live objects and the shapes on their parent chains (`trace_object`). A shape that only a
+    /// transition of a live shape or `roots_by_proto` holds goes away from there. Its bytes go away from the
+    /// account that made it. A cache entry can hold the id (`ic.rs`): a new era makes each such entry invalid.
+    fn sweep_shapes(&mut self, seen: &[bool]) {
+        if self.shape_era == u32::MAX {
+            return;
+        }
+        // Each dictionary shape of `free_dicts` belongs to a dead object: the loop below frees it.
+        self.free_dicts.clear();
+        let mut freed = false;
+        for i in 0..seen.len() {
+            if seen[i] || self.shape_info[i] & SHAPE_FREE != 0 {
+                continue;
+            }
+            let id = ShapeId(i as u32);
+            let s = std::mem::replace(&mut self.shapes[i], Shape::free());
+            let bytes = shape_bytes(&s);
+            self.fixed_bytes -= bytes;
+            if self.shape_info[i] & SHAPE_GUEST != 0 {
+                self.guest.fixed -= bytes;
+            }
+            self.shape_info[i] = SHAPE_FREE;
+            self.free_shapes.push(id);
+            if s.dict.is_some() {
+                continue;
+            }
+            freed = true;
+            match s.parent {
+                Some(p) if seen[p.0 as usize] => {
+                    self.shapes[p.0 as usize].transitions.remove(&(s.key, s.flags));
+                }
+                Some(_) => {}
+                None => {
+                    if self.roots_by_proto.get(&s.proto.bits()) == Some(&id) {
+                        self.roots_by_proto.remove(&s.proto.bits());
+                    }
+                }
+            }
+        }
+        if freed {
+            self.shape_era = if self.shape_era == 0 { IC_ERA } else { self.shape_era + 1 };
+        }
     }
 
     #[inline]
@@ -2209,6 +2301,9 @@ impl Heap {
             + self.cells.sweep(mark.map(|m| m.cells), |_| {})
             + self.bigints.sweep(mark.map(|m| m.bigints), |_| {})
             + self.symbols.sweep(mark.map(|m| m.symbols), |_| {});
+        if mark.is_none() {
+            self.sweep_shapes(&tracer.shapes_seen);
+        }
         // The collection did not examine the items that are older than the mark. They stay in the count.
         self.allocated.set(mark.map_or(0, |m| m.allocated));
         self.bytes.set(live_bytes + self.slot_bytes() + self.fixed_bytes + self.extra_bytes + self.code_bytes.get());

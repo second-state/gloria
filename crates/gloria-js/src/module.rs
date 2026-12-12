@@ -295,8 +295,7 @@ fn new_record(name: Rc<str>) -> Record {
 
 /// Compile a parsed module and add its record. An error means "not implemented".
 pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str, origin: (u32, u32)) -> JsResult<usize> {
-    let old = vm.heap.referrer;
-    vm.heap.referrer = vm.heap.atom(name);
+    let old = std::mem::replace(&mut vm.heap.referrer, Rc::from(name));
     let old_origin = std::mem::replace(&mut vm.heap.origin, (origin.0, origin.1, false));
     let compiled = compile_module(&mut vm.heap, module, Rc::from(source));
     vm.heap.referrer = old;
@@ -403,8 +402,7 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
     let module = match parse_module(&source) {
         Ok(m) => m,
         Err(ParseError::Syntax { message, pos, .. }) => {
-            let file = vm.heap.atom(&name);
-            return Err(vm.syntax_error_at(&format!("{name}: {message}"), &source, pos, Some((file, 0, 0))));
+            return Err(vm.syntax_error_at(&format!("{name}: {message}"), &source, pos, Some((Rc::from(name.as_str()), 0, 0))));
         }
         Err(ParseError::Unsupported(what)) => return vm.unsupported(&what),
     };
@@ -466,8 +464,7 @@ impl Vm {
         let module = match parse_module(source) {
             Ok(m) => m,
             Err(ParseError::Syntax { message, pos, .. }) => {
-                let file = self.heap.atom(name);
-                return Err(self.syntax_error_at(&message, source, pos, Some((file, line, column))));
+                return Err(self.syntax_error_at(&message, source, pos, Some((Rc::from(name), line, column))));
             }
             Err(ParseError::Unsupported(what)) => return self.unsupported(&what),
         };
@@ -1101,7 +1098,7 @@ macro_rules! reject_on_error {
 }
 
 /// `import(specifier, options)`. `referrer` is the name of the script or module that contains the call.
-pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Option<Value>, phase: ImportPhase) -> JsResult<Value> {
+pub fn import_call(vm: &mut Vm, referrer: &str, specifier: Value, options: Option<Value>, phase: ImportPhase) -> JsResult<Value> {
     let p = new_promise(vm);
     let spec = reject_on_error!(vm, p, vm.to_rust_string(specifier));
     let mut attributes: Vec<(Name, Name)> = Vec::new();
@@ -1144,7 +1141,7 @@ pub fn import_call(vm: &mut Vm, referrer: Atom, specifier: Value, options: Optio
             attributes.sort();
         }
     }
-    let referrer = vm.heap.atom_to_rust(referrer);
+    let referrer = referrer.to_string();
     match reject_on_error!(vm, p, load_module(vm, &spec, &attributes, &referrer)) {
         Some(m) => import_loaded(vm, m, p, phase)?,
         None => vm.modules.waiting.push(Waiting::Import { specifier: spec, attributes, referrer, promise: p, phase }),
@@ -1251,15 +1248,15 @@ fn on_dynamic_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 /// Set `heap.referrer` to the name of the script or module of the function that runs now, and return the old value.
 /// The caller compiles the code of an `eval` or a `Function` call, then puts the old value back.
 /// Thus an `import()` in that code has the same referrer as the code that made it.
-pub fn enter_active_referrer(vm: &mut Vm) -> Atom {
-    let active = vm.frames.last().map_or(vm.heap.referrer, |f| f.proto.referrer);
+pub fn enter_active_referrer(vm: &mut Vm) -> Rc<str> {
+    let active = vm.frames.last().map_or_else(|| vm.heap.referrer.clone(), |f| f.proto.referrer.clone());
     std::mem::replace(&mut vm.heap.referrer, active)
 }
 
 /// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties:
 /// the host adds them in its hook (`Vm::set_import_meta_hook`), which runs one time for each module.
-pub fn import_meta(vm: &mut Vm, module: Atom) -> JsResult<Value> {
-    let name: Rc<str> = vm.heap.atom_to_rust(module).into();
+pub fn import_meta(vm: &mut Vm, module: &str) -> JsResult<Value> {
+    let name: Rc<str> = module.into();
     let Some(&m) = vm.modules.by_name.get(&(name.clone(), ModuleType::JavaScript)) else {
         return vm.unsupported("import.meta outside a module record");
     };
