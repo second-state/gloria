@@ -3100,7 +3100,9 @@ impl Page {
     /// The CORS check for the file of a module script (Fetch Standard, section 4.9, with the credentials mode
     /// `same-origin`). A classic script has no such check. A file that does not come from a server has no check.
     fn module_cors_ok(&self, url: &str, headers: &[(String, String)]) -> bool {
-        let (Ok(document), Ok(file)) = (Url::parse(self.c.origin_url(), None), Url::parse(url, None)) else { return true };
+        // A URL that the page cannot read gives no origin: the check fails.
+        let Ok(file) = Url::parse(url, None) else { return false };
+        let Ok(document) = Url::parse(self.c.origin_url(), None) else { return true };
         if !matches!(file.scheme(), "http" | "https") || document.origin().same_origin(&file.origin()) {
             return true;
         }
@@ -3200,16 +3202,19 @@ impl Page {
                         Some(Pending::Script(index)) => self.c.scripts.get(*index).is_some_and(|s| s.module),
                         _ => false,
                     };
-                    // A font file is a request in CORS mode, as a module is.
-                    let font_url = match self.c.loads.get(&id) {
-                        Some(load) if matches!(load.what, Pending::Font(_)) => Some(if url.is_empty() { load.fetch_url.clone() } else { url.clone() }),
-                        _ => None,
+                    // A response without a URL has the URL of the request. The CORS check needs that URL: without
+                    // it, the check does not see that the file is of another origin.
+                    let from = match self.c.loads.get(&id) {
+                        Some(load) if url.is_empty() => load.fetch_url.clone(),
+                        _ => url.clone(),
                     };
-                    let status = if is_module && !self.module_cors_ok(&url, &headers) {
-                        self.c.log(LogLevel::Error, format!("The module {url} is from another origin, and its response does not allow this origin."));
+                    // A font file is a request in CORS mode, as a module is.
+                    let is_font = self.c.loads.get(&id).is_some_and(|load| matches!(load.what, Pending::Font(_)));
+                    let status = if is_module && !self.module_cors_ok(&from, &headers) {
+                        self.c.log(LogLevel::Error, format!("The module {from} is from another origin, and its response does not allow this origin."));
                         403
-                    } else if font_url.as_ref().is_some_and(|u| !self.module_cors_ok(u, &headers)) {
-                        self.c.log(LogLevel::Error, format!("The font {} is from another origin, and its response does not allow this origin.", font_url.unwrap_or_default()));
+                    } else if is_font && !self.module_cors_ok(&from, &headers) {
+                        self.c.log(LogLevel::Error, format!("The font {from} is from another origin, and its response does not allow this origin."));
                         403
                     } else {
                         status

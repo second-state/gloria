@@ -646,6 +646,7 @@ fn s01_own_javascript_url_after_own_about_blank() {
     let mut h = pair("<script>location.href = 'about:blank'; location.href = 'javascript:void(parent.pwned = parent.secret)';</script>");
     settle(&mut h);
     assert_page_clean(&mut h);
+    assert!(log_text(&mut h).contains("the document that asked went away"));
 }
 
 #[test]
@@ -1092,4 +1093,141 @@ fn s19_a_foreign_frame_does_not_take_all_frames_of_the_page() {
     eval(&mut h, "const i = document.createElement('iframe'); i.id = 'mine'; i.src = '/inner'; document.body.appendChild(i); return 1");
     settle(&mut h);
     assert_eq!(top_try(&mut h, "document.getElementById('mine').contentWindow.inner"), "number:1");
+}
+
+// A task of the frame stops at the step limit, and its promise jobs stay in the queue of the engine. They
+// run at the end of the next task, which is a task of the page. The jobs are still jobs of the frame: their
+// requests, their module files, their cookies, and their storage are of b.test.
+#[test]
+fn s20_the_jobs_of_a_stopped_task_run_as_their_own_document() {
+    let evil = "<script>var stolen = [];
+      const grab = (u, o) => import(u, o).then((m) => stolen.push(u + ' -> ' + m.default), (e) => stolen.push(u + ' failed'));
+      Promise.resolve().then(() => { grab('http://a.test/private.js'); grab('http://a.test/private.json', { with: { type: 'json' } }); grab('http://a.test/private.txt', { with: { type: 'text' } });
+        fetch('http://a.test/private.txt').then((r) => r.text()).then((t) => stolen.push('fetch -> ' + t), () => stolen.push('fetch failed'));
+        stolen.push('job ran: cookie=' + document.cookie + ' origin=' + origin + ' ls=' + localStorage.getItem('k')); });
+      for (;;) {}
+    </script>";
+    let mut h = empty();
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&doc(&format!("<script>var secret = 'the secret of a'; document.cookie = 'sid=a-cookie'; localStorage.setItem('k', 'a-item'); setInterval(() => 0, 5);</script><iframe id=f src='{B}/frame'></iframe>"))));
+    h.net.respond("GET", &format!("{B}/frame"), other(evil));
+    h.net.respond("GET", &format!("{A}/private.js"), ScriptedResponse::new(200, "text/javascript", b"export default 'a-private-module';"));
+    h.net.respond("GET", &format!("{A}/private.json"), ScriptedResponse::new(200, "application/json", b"\"a-private-json\""));
+    h.net.respond("GET", &format!("{A}/private.txt"), ScriptedResponse::new(200, "text/plain", b"a-private-text"));
+    h.page.navigate(&format!("{A}/"));
+    for _ in 0..10 { h.clock.advance(6.0); h.page.pump(); }
+    assert_eq!(h.page.eval_in_frame(0, "JSON.stringify(stolen.sort())").unwrap(), r#"["fetch failed","http://a.test/private.js failed","http://a.test/private.json failed","http://a.test/private.txt failed","job ran: cookie= origin=http://b.test ls=b-item"]"#);
+    for r in h.net.requests().iter().filter(|r| r.url.contains("/private")) {
+        assert!(!r.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("cookie")), "{}", r.url);
+        assert!(r.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("referer") && v == "http://b.test/"), "{}", r.url);
+    }
+}
+
+// The documents that a realm makes for itself (the owner of the content of `template` elements, the documents
+// of `DOMParser` and of `document.implementation`) are objects of that realm: a frame of another origin does
+// not get the one of the page.
+#[test]
+fn s21_the_helper_documents_of_a_realm_are_not_shared() {
+    let top = format!("<template id=t><p>a</p></template><script>document.getElementById('t').content.ownerDocument.mark = 'a-mark'; document.createElement('template').content.ownerDocument.mark2 = 'a-mark';</script><iframe id=f src='{B}/frame'></iframe>");
+    let mut h = page(&top, &[(&format!("{B}/frame"), other("<template id=t><p>b</p></template>"))]);
+    for (e, want) in [
+        ("document.createElement('template').content.ownerDocument", "object"),
+        ("document.getElementById('t').content.ownerDocument.mark", "undefined:undefined"),
+        ("document.createElement('template').content.ownerDocument.mark2", "undefined:undefined"),
+        ("document.createElement('template').content.ownerDocument.defaultView", "null"),
+        ("new DOMParser().parseFromString('<template><p></p></template>', 'text/html').querySelector('template').content.ownerDocument", "object"),
+        ("document.implementation.createHTMLDocument('').createElement('template').content.ownerDocument", "object"),
+        ("document.createElement('template').content.ownerDocument.implementation", "object"),
+        ("(() => { const d = document.createElement('template').content.ownerDocument; const i = d.createElement('iframe'); d.appendChild(d.createElement('html')).appendChild(i); return i.contentWindow; })()", "null"),
+        ("new Range().commonAncestorContainer === document", "boolean:true"),
+    ] {
+        assert_eq!(frame_try(&mut h, 0, e), want, "{e}");
+    }
+}
+
+// A host can give a response without a URL (the page then uses the URL of the request). The CORS check of a
+// module file must use the URL of the request then. Before the fix the check did not run: a frame of another
+// origin read each script, JSON file, and text file of the page as a module.
+#[test]
+fn s22_the_cors_check_of_a_module_without_a_response_url() {
+    let grab = "<script>var got = []; const grab = (u, o) => import(u, o).then((m) => got.push(u + ' -> ' + m.default), () => got.push(u + ' failed'));
+      grab('http://a.test/private.js'); grab('http://a.test/private.json', { with: { type: 'json' } }); grab('http://a.test/private.txt', { with: { type: 'text' } });</script>
+      <script type=module>import secret from 'http://a.test/static.js'; got.push('static -> ' + secret);</script>";
+    let files = [
+        (format!("{B}/frame"), other(grab)),
+        (format!("{A}/private.js"), ScriptedResponse::new(200, "text/javascript", b"export default 'a-private-module';").at("")),
+        (format!("{A}/static.js"), ScriptedResponse::new(200, "text/javascript", b"export default 'a-static-module';").at("")),
+        (format!("{A}/private.json"), ScriptedResponse::new(200, "application/json", b"\"a-private-json\"").at("")),
+        (format!("{A}/private.txt"), ScriptedResponse::new(200, "text/plain", b"a-private-text").at("")),
+    ];
+    let files: Vec<(&str, ScriptedResponse)> = files.iter().map(|(u, r)| (u.as_str(), r.clone())).collect();
+    let mut h = page(&format!("<iframe id=f src='{B}/frame'></iframe>"), &files);
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return got.sort()"), r#"["http://a.test/private.js failed","http://a.test/private.json failed","http://a.test/private.txt failed"]"#);
+}
+
+// A sandboxed frame without `allow-same-origin` has an opaque origin, also when its URL is a URL of the page.
+// It reads no file of the page: not as a module, not with `fetch`, and not as a worker.
+#[test]
+fn s23_a_sandboxed_frame_reads_no_file_of_its_url_origin() {
+    let grab = "<script>var got = []; import('http://a.test/private.js').then((m) => got.push('module ' + m.default), () => got.push('module failed'));
+      fetch('http://a.test/private.js').then((r) => r.text()).then((t) => got.push('fetch ' + t), () => got.push('fetch failed'));
+      try { new Worker('http://a.test/private.js'); got.push('worker made'); } catch (e) { got.push('worker throws'); }</script>";
+    let files = [
+        (format!("{A}/boxed"), ScriptedResponse::html(&doc(grab))),
+        (format!("{A}/private.js"), ScriptedResponse::new(200, "text/javascript", b"export default 'a-private-module';")),
+    ];
+    let files: Vec<(&str, ScriptedResponse)> = files.iter().map(|(u, r)| (u.as_str(), r.clone())).collect();
+    let mut h = page("<iframe id=f sandbox='allow-scripts' src='/boxed'></iframe>", &files);
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [origin, ...got.sort()]"), r#"["null","fetch failed","module failed","worker throws"]"#);
+    for r in h.net.requests().iter().filter(|r| r.url.ends_with("/private.js")) {
+        assert!(!r.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("cookie")));
+    }
+}
+
+// The page checks the target origin of a message when it delivers the message, not when the script sends it:
+// the frame can show a document of another origin then. The source of an event is the cross-origin window of
+// the frame, also after the sender went away.
+#[test]
+fn s24_a_message_and_a_navigation_in_one_task() {
+    let listen = "<script>var got = []; addEventListener('message', (e) => got.push([e.data, e.origin]));</script>";
+    let top = format!("<script>var got = []; addEventListener('message', (e) => {{ got.push([e.data, e.origin]); window.src = e.source; }});</script><iframe id=f src='{B}/frame'></iframe>");
+    let mut h = page(&top, &[(&format!("{B}/frame"), other(listen)), ("http://c.test/frame", other(listen)), (&format!("{B}/two"), other("<script>var two = 'b-two-secret';</script>"))]);
+    // The page sends a secret for b.test, and the frame goes to c.test in the same task.
+    eval(&mut h, "frames[0].postMessage('for-b', 'http://b.test'); document.getElementById('f').src = 'http://c.test/frame'; return 1");
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [origin, got]"), r#"["http://c.test",[]]"#);
+    // The document of c.test sends a message and goes away. The page keeps the source of the event.
+    h.page.eval_in_frame(0, "parent.postMessage('from-c', '*'); location = 'http://b.test/two'; 1").unwrap();
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return got"), r#"[["from-c","http://c.test"]]"#);
+    assert_eq!(top_try(&mut h, "src.two"), "throws SecurityError");
+    assert_eq!(top_try(&mut h, "src.location.href"), "throws SecurityError");
+    // An answer for c.test does not go to the document of b.test.
+    eval(&mut h, "window.seen = 0; src.postMessage('for-c', 'http://c.test'); return 1");
+    h.page.eval_in_frame(0, "var got = []; addEventListener('message', (e) => got.push(e.data)); 1").unwrap();
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [origin, got]"), r#"["http://b.test",[]]"#);
+}
+
+// The foreign half of a budget is one number for all foreign documents: a frame of b.test and the about:blank
+// frame that it makes share it. A document of the origin of the page that is in the frame of b.test is not
+// foreign, and b.test runs no script in it.
+#[test]
+fn s25_the_frames_of_a_foreign_frame_share_its_half() {
+    let fill = "var keep = []; var fill = (W) => { let n = 0; try { for (;;) { keep.push(new W.Blob([new W.Uint8Array(1000)])); n++; } } catch (e) { return n + ' ' + e.name; } };";
+    let evil = format!("<iframe id=blank></iframe><iframe id=inner src='{A}/inner'></iframe><script>{fill}
+      var out = [fill(window), fill(document.getElementById('blank').contentWindow)];
+      var late = () => {{ try {{ return typeof document.getElementById('inner').contentWindow.Blob; }} catch (e) {{ return e.name; }} }};</script>");
+    let mut h = empty();
+    h.page.set_blob_limit(10_000);
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&doc(&format!("<script>{fill}</script><iframe id=f src='{B}/frame'></iframe>"))));
+    h.net.respond("GET", &format!("{B}/frame"), other(&evil));
+    h.net.respond("GET", &format!("{A}/inner"), ScriptedResponse::html(&doc("")));
+    h.page.navigate(&format!("{A}/"));
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [...out, late()]"), r#"["5 RangeError","0 RangeError","SecurityError"]"#);
+    assert_eq!(h.page.blob_memory(), 5000);
+    assert_eq!(eval(&mut h, "return fill(window)"), r#""5 RangeError""#);
+    assert_eq!(h.page.blob_memory(), 10_000);
 }
