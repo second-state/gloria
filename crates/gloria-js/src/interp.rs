@@ -928,7 +928,10 @@ impl Vm {
         }
         self.native_depth += 1;
         self.new_target = new_target;
+        // A change that a native function makes does not go to a kept copy (`Heap::through`).
+        let through = std::mem::replace(&mut self.heap.through, false);
         let r = func(self, this, args);
+        self.heap.through = through;
         self.native_depth -= 1;
         // The native function returns to code that is not trusted.
         if self.boundary_due && !self.heap.trusted {
@@ -961,11 +964,12 @@ impl Vm {
         self.boundary_due = false;
         if let Some(hook) = self.boundary_hook {
             // The hook runs scripts as a native function does.
-            let trusted = self.heap.trusted;
+            let (trusted, through) = (self.heap.trusted, std::mem::replace(&mut self.heap.through, false));
             self.native_depth += 1;
             hook(self);
             self.native_depth -= 1;
             self.heap.trusted = trusted;
+            self.heap.through = through;
         }
     }
 
@@ -1030,17 +1034,22 @@ impl Vm {
     /// (docs/js-engine-design.md, section 2c). A suspended run has frames, but none of its code runs.
     pub(crate) fn sync_trust(&mut self) {
         self.heap.trusted = !self.slice.suspended && self.frames.last().is_some_and(|f| f.proto.trusted);
+        self.heap.through = false;
     }
 
     pub(crate) fn run_nested(&mut self) -> JsResult<Value> {
+        // The Rust code that called is an instruction of a function (a getter that it calls) or a native function.
+        let through = self.heap.through;
         if self.too_deep() {
             self.frames.pop();
             self.sync_trust();
+            self.heap.through = through && self.heap.trusted;
             return self.range_err("Maximum call stack size exceeded");
         }
         if self.slice.suspended {
             self.frames.pop();
             self.sync_trust();
+            self.heap.through = through && self.heap.trusted;
             return self.refuse_run();
         }
         self.native_depth += 1;
@@ -1049,6 +1058,7 @@ impl Vm {
         self.gc_marks.push(mark);
         self.heap.set_gc_base(Some(mark));
         let r = self.run();
+        self.heap.through = through && self.heap.trusted;
         self.run_depth = run_depth;
         self.safe_native = usize::MAX;
         // The Rust code that gets the result can hold all values that are live after this point.
@@ -1756,9 +1766,11 @@ impl Vm {
             let proto = self.frames[fi].proto.clone();
             // Each change of the top frame comes here before the next instruction runs.
             self.heap.trusted = proto.trusted;
+            self.heap.through = proto.trusted;
             if self.boundary_due && !proto.trusted {
                 self.at_boundary();
                 self.heap.trusted = false;
+                self.heap.through = false;
             }
             let base = self.frames[fi].base;
             let mut pc = self.frames[fi].pc;
