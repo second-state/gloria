@@ -929,8 +929,14 @@
 
   // ---- Location ----
 
-  // The page navigates after the current task (`Page::navigate_with`).
-  const go = (url, replace = false) => $.page('navigate', String(url), replace);
+  // The page navigates after the current task (`Page::navigate_with`). A URL that does not parse is a
+  // SyntaxError (HTML Standard, `Location`). A document whose base URL is not a URL (the path of a local file)
+  // gives the text to the page.
+  const go = (url, replace = false) => {
+    const text = String(url);
+    if ($.url(text) === null && $.url('') !== null) fail('SyntaxError', 'The URL is not valid');
+    $.page('navigate', text, replace);
+  };
   class Location {
     constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
     assign(url) { go(url); }

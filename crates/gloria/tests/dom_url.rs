@@ -157,3 +157,30 @@ fn blob_file_and_file_reader_hold_bytes() {
         r#"[5,"text/plain","abcde","bc","a/b",5,"n.txt",6,"text/x",5,true,"abcde!",["abcde",2,["loadstart","progress"]],"data:text/plain;base64,YWJjZGU=",5,1,2,null,"[object File]",2]"#
     );
 }
+
+// A URL that is longer than 2 MiB (`MAX_URL_LEN`, the limit of Chromium) is not a URL for the page: each
+// operation fails as for a URL that does not parse, and nothing goes to the network or into the history.
+// Before the limit, `new URL` gave the URL, and `pushState` and `location` kept 2 MiB in the history.
+#[test]
+fn a_url_that_is_longer_than_2_mib_is_not_a_url() {
+    let mut h = page();
+    h.page.eval("var long = 'http://portal.test/?' + 'a'.repeat(2 << 20); var caught = (f) => { try { f(); return 'ok'; } catch (e) { return e.name; } }; 0").unwrap();
+    let out = js(
+        &mut h,
+        "const xhr = new XMLHttpRequest();
+         return [caught(() => new URL(long)), URL.canParse(long), URL.canParse(long.slice(0, (2 << 20) - 64)), caught(() => new URL('#' + 'b'.repeat(2 << 20), location.href)),
+                 new URL('data:text/plain,' + 'a'.repeat(3 << 20)).href.length, caught(() => new Request(long)), caught(() => xhr.open('GET', long)),
+                 caught(() => history.pushState(null, '', long)), caught(() => history.replaceState(null, '', '#' + 'b'.repeat(2 << 20))),
+                 caught(() => { location.href = long; }), caught(() => location.assign(long)), caught(() => { location.hash = 'b'.repeat(2 << 20); }),
+                 caught(() => new Worker(long)), history.length, location.href];",
+    );
+    assert_eq!(out, r#"["TypeError",false,true,"TypeError",3145744,"TypeError","SyntaxError","SecurityError","SecurityError","SyntaxError","SyntaxError","SyntaxError","SyntaxError",1,"http://portal.test/"]"#);
+    assert_eq!(run(&mut h, "try { await fetch(long); return 'fetched'; } catch (e) { return e.name; }"), r#""TypeError""#);
+    // A link and a frame: the link does not navigate, and the frame shows `about:blank`.
+    h.page.eval("const a = document.createElement('a'); a.href = long; document.body.appendChild(a).click(); const f = document.createElement('iframe'); f.src = long; document.body.appendChild(f); 0").unwrap();
+    h.settle();
+    assert_eq!(js(&mut h, "return [location.href, history.length, document.querySelector('iframe').contentWindow.location.href]"), r#"["http://portal.test/",1,"about:blank"]"#);
+    assert!(h.net.requests().iter().all(|r| r.url.len() < 1 << 20), "a request with a long URL went to the network");
+    // A URL below the limit works.
+    assert_eq!(js(&mut h, "history.pushState(null, '', long.slice(0, 1 << 20)); return location.href.length"), "1048576");
+}

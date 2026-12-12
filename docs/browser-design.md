@@ -2095,6 +2095,7 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 | The messages that wait, and the data of `blob:` URLs | `Page::set_message_limit`, `Page::set_blob_limit` ("The memory of messages and of Blob objects") |
 | The state of the compression streams | Its own limit (section 6, "DEFLATE and the compression streams") |
 | The style sheets and the names of elements and attributes | None |
+| The URL of each document and of each entry of the session history | 2 MiB for one URL ("The length of a URL" below); no limit for the number of entries |
 | The temporary data of a native function, and the free blocks that the system allocator keeps | `docs/js-engine-design.md`, section 2b, "The slack" |
 
 **The part of the foreign documents.** The foreign documents of a page (`frames::foreign_core`: the documents
@@ -2153,7 +2154,7 @@ the page got a RangeError for a buffer of 8 MiB. Now, after 8 tasks of the frame
 | `ShadowRealm` objects (5 MiB each, made in one native function) | 101 MiB | Yes |
 | Buffers of 1 MiB (the script gets a RangeError) | 79 MiB | Yes |
 | The same in an `about:blank` frame or with a frame of a third origin in the frame | 94 MiB to 96 MiB | Yes |
-| `location.hash` with 4 MiB of text, 20 times in each task | 108 MiB (172 MiB before the rule for the start of a task) | Yes |
+| `location.hash` with 4 MiB of text, 20 times in each task (measured before the limit of a URL; now each is a `SyntaxError`) | 108 MiB (172 MiB before the rule for the start of a task) | Yes |
 | Messages of 1 MiB to the page, 400 in each task; the listener of the page keeps nothing | 19 MiB; the heap of the page had 69 MiB at most | Yes |
 | The same, and the listener of the page keeps each message | 5 MiB; the page fills its own part | No: the page holds the values |
 
@@ -2176,6 +2177,27 @@ What the part does not stop:
 
 A host on a small device also sets a limit of the operating system for its process: the limits of the page do
 not bound each kind of memory, as the table shows.
+
+### The length of a URL
+
+A URL has at most 2 MiB (`net::url::MAX_URL_LEN`, the limit of Chromium). The page keeps the URL of each
+document and of each history entry, and a script controls its length. The URL parser checks the length: a URL
+that is longer is failure (`ParseError::TooLong`), so each operation fails as the standard says for a URL that
+does not parse. A `data:` URL has no limit, because an image can be a long `data:` URL
+(`toDataURL`). Two other places check the length of a text that does not go through the parser (the path of a
+local file of the reference backend, a `data:` URL): `Page::navigate_with` and the network of the page
+(`SharedNetwork::start`). The test is `a_url_that_is_longer_than_2_mib_is_not_a_url` in
+`crates/gloria/tests/dom_url.rs`.
+
+| A URL longer than 2 MiB in | Result |
+|---|---|
+| `new URL`, `URL.canParse`, `new Request`, `fetch`, `new Worker` | `TypeError`, `false`, `TypeError`, a rejected promise with a `TypeError`, a `SyntaxError` DOMException |
+| `XMLHttpRequest.prototype.open` | A `SyntaxError` DOMException |
+| `history.pushState`, `history.replaceState` | A `SecurityError` DOMException |
+| `location.href`, `location.assign`, `location.replace`, `location.hash`, and the other setters | A `SyntaxError` DOMException (a document whose base URL is not a URL gives the text to the navigation, which does nothing) |
+| A link, a form, `window.open` of a frame, the navigation of a frame | The navigation does nothing |
+| The `src` attribute of a frame | The frame shows `about:blank` |
+| A request of the page (an image, a style sheet, a script) | A network error; the host does not get the request |
 
 ### The layout limit
 

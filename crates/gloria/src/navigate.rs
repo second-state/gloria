@@ -12,8 +12,8 @@ use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
 use crate::net::cookie::{CookieJar, RequestContext};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
 use crate::net::http;
-use crate::net::url::{percent_decode_to_string, Url};
-use crate::page::{Core, Load, Page, Pending};
+use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
+use crate::page::{Core, Load, LogLevel, Page, Pending};
 
 /// What the page tells the host. `Page::take_events` returns the events in the order in which they occurred.
 #[derive(Clone, Debug, PartialEq)]
@@ -673,6 +673,12 @@ impl Page {
     }
 
     pub(crate) fn navigate_with(&mut self, request: NavRequest, kind: NavKind) {
+        // The URL parser refuses a URL that is longer than the limit. A text that is not a URL (the path of a
+        // local file) and a `data:` URL do not go through that check.
+        if request.url.len() > MAX_URL_LEN {
+            self.c.log(LogLevel::Warn, "The page did not navigate: the URL is longer than 2 MiB.".to_string());
+            return;
+        }
         let url = request.url.clone();
         let scheme = Url::parse(&url, None).ok().map(|u| u.scheme().to_string());
         match scheme.as_deref() {

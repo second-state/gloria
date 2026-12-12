@@ -18,7 +18,7 @@ use crate::html::DocumentParser;
 use crate::input::InputState;
 use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
-use crate::net::url::Url;
+use crate::net::url::{Url, MAX_URL_LEN};
 use crate::page::{Core, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
@@ -703,6 +703,11 @@ impl Page {
             Some(s) if !s.trim().is_empty() => resolve(&self.c.base_url, s.trim()),
             _ => "about:blank".to_string(),
         };
+        // A URL that does not parse gives `about:blank` (HTML Standard, "shared attribute processing steps").
+        // A text that is not a URL (the path of a local file) has the limit of a URL here.
+        if target.len() > MAX_URL_LEN {
+            target = "about:blank".to_string();
+        }
         if srcdoc.is_some() {
             target = "about:srcdoc".to_string();
         }
