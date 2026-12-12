@@ -1953,7 +1953,8 @@ The first test of `tests/bindings_hardening.rs` keeps the rule for new code: it 
 place of each function and each accessor of the built-in objects and the interfaces (and an accessor on
 `Object.prototype` for each identifier of the files of the bindings), it runs a broad set of operations, and it
 fails if a function of the bindings called one of them. Without the guard, the test reports 99 functions.
-Add the operations of a new binding to `OPERATIONS` of that test.
+Add the operations of a new binding to `OPERATIONS` of that test. The last test of the file does the same in the
+global scope of a worker (`WORKER_OPERATIONS`).
 
 **Rule 2: a native function does not trust a value from the bindings for a decision of security.** The identity
 of the caller comes from `page::Core`, not from an argument (`Hub::owned`, `Hub::accept`, `End::claim`,

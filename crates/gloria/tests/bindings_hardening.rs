@@ -88,6 +88,7 @@ var hits = '';
   };
   // The objects: each constructor of the window with its prototype, each object of the window, the window
   // and its prototypes, and the built-in objects that have no name.
+  const window = globalThis, document = globalThis.document;
   for (const k of ownKeys(window)) {
     const d = getDesc(window, k);
     if (!d || !('value' in d)) continue;
@@ -100,7 +101,7 @@ var hits = '';
     }
   }
   add(window, 'window');
-  add(document, 'document');
+  if (document) add(document, 'document');
   for (const [o, name] of [
     [protoOf([][Symbol.iterator]()), 'ArrayIterator'], [protoOf(new Map()[Symbol.iterator]()), 'MapIterator'],
     [protoOf(new Set()[Symbol.iterator]()), 'SetIterator'], [protoOf(''[Symbol.iterator]()), 'StringIterator'],
@@ -142,6 +143,41 @@ var hits = '';
     });
   }
 })();
+"#;
+
+/// The operations of a worker. The worker sends `hits` and `out` to its owner at the end.
+const WORKER_OPERATIONS: &str = r#"
+var out = [];
+var say = (line) => { out[out.length] = line; };
+var D = (o) => { o.__proto__ = null; return o; };
+onmessage = async (e) => {
+  try {
+    say('message ' + e.data.list.length + ' ' + e.ports.length);
+    e.ports[0].postMessage({ back: [1, 2] });
+    const r = await fetch('/data');
+    say('fetch ' + (await r.text()));
+    const clone = structuredClone({ list: [1, { deep: true }], map: new Map([[1, 2]]), bytes: new Uint8Array([1, 2]) });
+    say('clone ' + clone.list[1].deep + ' ' + clone.map.get(1) + ' ' + clone.bytes[1]);
+    const channel = new MessageChannel();
+    const got = new Promise((resolve) => { channel.port1.onmessage = (m) => resolve(m.data.x); });
+    channel.port2.postMessage({ x: 5 });
+    say('port ' + (await got));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    say('blob ' + (await new Blob(['hello']).slice(1, 3).text()));
+    const stream = new ReadableStream(D({ start(c) { c.enqueue('a'); c.close(); } }));
+    say('read ' + (await stream.getReader().read()).value);
+    const packed = new Blob(['zzzzzzzzzz']).stream().pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'));
+    say('gzip ' + (await new Response(packed).text()));
+    const url = new URL('/p?a=1', location.href);
+    say('url ' + url.searchParams.get('a') + ' ' + new TextDecoder().decode(new TextEncoder().encode('t')) + ' ' + crypto.getRandomValues(new Uint8Array(4)).length + ' ' + (performance.now() >= 0));
+    const headers = new Headers([['X-A', '1']]);
+    say('headers ' + headers.get('x-a') + ' ' + btoa('a'));
+    console.log('line', { a: 1 });
+  } catch (error) {
+    say('ERROR ' + error + ' ' + error.stack);
+  }
+  postMessage(D({ hits, out }));
+};
 "#;
 
 /// The names of the properties that the text of the bindings reads or writes, and the first array indexes.
@@ -507,4 +543,31 @@ fn a_script_sees_its_own_changes_of_the_built_in_objects() {
     // The bindings work after the changes: the setter of the title makes an element and inserts it with the
     // functions of the start. The script has no `appendChild` on an HTML element now.
     assert_eq!(eval(&mut h, "document.title = 'made'; document.title + document.getElementsByTagName('title').length + typeof document.body.appendChild"), "made1undefined");
+}
+
+/// The sweep of the first test in the global scope of a worker: a script of a worker is not trusted either.
+#[test]
+fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
+    let run = |sweep: bool| {
+        let mut h = empty();
+        let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = '';".to_string() };
+        h.net.respond("GET", &format!("{A}/w.js"), ScriptedResponse::new(200, "text/javascript", format!("{sweep_text}\n{WORKER_OPERATIONS}").as_bytes()));
+        serve(&mut h, "");
+        eval(&mut h, "var result = null; var w = new Worker('/w.js'); var c = new MessageChannel(); w.onmessage = (e) => { result = e.data; }; w.onerror = (e) => { result = { hits: 'error ' + e.message, out: [] }; }; w.postMessage({ list: [1, 2, 3] }, [c.port1]); 0");
+        settle(&mut h);
+        settle(&mut h);
+        (eval(&mut h, "String(result && result.hits)"), eval(&mut h, "result ? result.out.join('\\n') : ''"))
+    };
+    let (hits, plain) = run(false);
+    assert_eq!(hits, "");
+    assert!(!plain.contains("ERROR"), "{plain}");
+    for line in ["message 3 1", "fetch the data", "port 5", "gzip zzzzzzzzzz", "read a", "blob el"] {
+        assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
+    }
+    let (hits, swept) = run(true);
+    let mut list: Vec<&str> = hits.split(' ').filter(|w| !w.is_empty()).collect();
+    list.sort_unstable();
+    list.dedup();
+    assert!(list.is_empty(), "the bindings of the worker called {} functions that the worker can change: {}", list.len(), list.join(" "));
+    assert_eq!(plain, swept, "the operations give the same lines with the changed functions");
 }

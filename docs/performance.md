@@ -284,6 +284,62 @@ ended at the time limit after the change and not before it.
 The memory of a process changed too. A script that keeps 2 000 000 small objects had a resident size of
 301 MiB before the count (commit `b1723a3`) and 315 MiB after it.
 
+## The cost of trusted code and guarded objects
+
+The engine knows trusted code and guarded objects (docs/js-engine-design.md, section 2c). Before is commit
+`14fa539`, and after is commit `ce233d4`. The benchmark programs have no trusted code and no guarded object, so
+the table shows the cost of the tests in the interpreter: the mode of the innermost function at each change of
+the frame, and the marks of the object at each write through an inline cache. Each side ran 3 times with
+`--runs 5`, one after the other in turns; the table shows the best run of each side in milliseconds.
+Measured on 2026-12-12:
+
+| Program | Before | After | Change |
+|---|---:|---:|---:|
+| `alloc` | 80.2 | 81.8 | +2.0 % |
+| `array-dense` | 43.1 | 41.3 | -4.0 % |
+| `array-push-pop` | 38.9 | 39.0 | +0.3 % |
+| `array-sort` | 86.0 | 85.9 | -0.1 % |
+| `build-string` | 34.7 | 34.1 | -1.7 % |
+| `classes` | 62.8 | 64.4 | +2.6 % |
+| `closures` | 85.8 | 92.8 | +8.2 % |
+| `fib` | 35.4 | 35.6 | +0.7 % |
+| `generators` | 76.5 | 75.9 | -0.8 % |
+| `json` | 73.8 | 75.5 | +2.3 % |
+| `map-set` | 77.7 | 77.3 | -0.5 % |
+| `method-calls` | 61.5 | 66.2 | +7.7 % |
+| `mixed-constraints` | 168.7 | 182.2 | +8.0 % |
+| `mixed-nbody` | 92.0 | 93.8 | +1.9 % |
+| `mixed-raytrace` | 55.5 | 58.8 | +5.9 % |
+| `mixed-scheduler` | 282.6 | 303.1 | +7.3 % |
+| `mixed-tokenizer` | 127.3 | 134.0 | +5.2 % |
+| `num-double` | 34.1 | 34.4 | +0.7 % |
+| `num-int` | 66.3 | 69.3 | +4.4 % |
+| `prop-access` | 43.4 | 46.4 | +6.7 % |
+| `regexp` | 145.2 | 145.6 | +0.2 % |
+| `string-charcode` | 51.7 | 52.8 | +2.1 % |
+| `string-concat` | 52.7 | 50.7 | -3.7 % |
+| `string-split-join` | 25.7 | 26.0 | +1.1 % |
+| `try-catch` | 31.8 | 33.7 | +6.2 % |
+| Sum | 1933.4 | 2000.5 | +3.5 % |
+
+The programs with many calls and many property writes lose the most. A build without the two tests at the change
+of the frame gave 90.0 ms for `closures` and 63.6 ms for `method-calls`: approximately one half of the cost is there.
+
+The page (`cargo run --release -p gloria-ref --example update_time`, and `--example worker_time`), before and after:
+
+| Measurement | Before | After |
+|---|---:|---:|
+| `article.html`, full update | 385 µs and 361 µs (two runs) | 405 µs |
+| `login.html`, full update | 361 µs and 352 µs | 348 µs |
+| The generated page, full update | 36.5 ms and 38.4 ms | 31.9 ms |
+| The generated page, hover | 3.99 ms and 4.03 ms | 3.82 ms |
+| The start of a page (`worker_time`, "page") | 37.2 ms | 37.7 ms |
+| The start of a worker | 8.9 ms | 8.9 ms |
+| A long task of a worker, in one call | 687 ms | 691 ms |
+
+The differences of the page are in the range of two runs of the same build. `guard_realm` reads each object of
+the realm one time (23189 heap items for a page).
+
 ## The update of a page after a small change
 
 2026-12-11. Apple M2 Ultra, rustc 1.98.0.
