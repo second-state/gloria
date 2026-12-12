@@ -204,6 +204,9 @@ pub struct DocumentData {
     details_toggles: Vec<(NodeId, bool)>,
     /// The sheets of `document.adoptedStyleSheets`: the media query and the text of each sheet.
     adopted: Vec<(Rc<str>, Rc<str>)>,
+    /// The elements of the tree of the document that have an `id` attribute, by the id (`set_tree_flags`,
+    /// `id_changed`). The nodes are not roots: each one is in the tree of the document.
+    ids: std::collections::HashMap<String, Vec<NodeId>>,
 }
 
 /// The data of a shadow root.
@@ -339,6 +342,10 @@ pub struct Node {
     next: Option<NodeId>,
     /// The owner document. It is `None` for the document.
     document: Option<NodeId>,
+    /// True if the root of the node is a document, and for a document (`set_tree_flags`).
+    in_doc: bool,
+    /// True if the shadow-including root of the node is a document, and for a document.
+    connected: bool,
     data: NodeData,
     style: Option<Rc<ComputedStyle>>,
     pseudo_styles: [Option<Rc<ComputedStyle>>; Pseudo::COUNT],
@@ -375,7 +382,10 @@ impl Node {
                     + e.sheet_rules.as_ref().map_or(0, |(a, b)| text(a) + text(b))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
             }
-            NodeData::Document(_) => std::mem::size_of::<DocumentData>() + BLOCK,
+            NodeData::Document(d) => {
+                let ids: usize = d.ids.iter().map(|(id, list)| ID_ENTRY_BYTES + id.capacity() + list.capacity() * std::mem::size_of::<NodeId>()).sum();
+                std::mem::size_of::<DocumentData>() + BLOCK + ids
+            }
             NodeData::Fragment(Some(s)) => std::mem::size_of::<ShadowData>() + BLOCK + s.slots.capacity() * std::mem::size_of::<NodeId>(),
             NodeData::Fragment(None) => 0,
         };
@@ -483,6 +493,13 @@ pub struct DomState {
     version: u64,
     /// The number of changes of the version that changed only the state of an element (`set_state`).
     state_changes: u64,
+    /// The number of insertions and removals of nodes.
+    structure_version: u64,
+    /// A number that grows when the named elements of a document can be different (`names_after_move`).
+    names_version: u64,
+    /// True after the first element that can give a document a named property. While it is false, an
+    /// insertion does not look for such an element in the tree that comes.
+    has_named: bool,
     /// The number of nodes that exist.
     live: Rc<Cell<usize>>,
     /// True after the first shadow root of the heap. While it is false, no function looks for shadow trees.
@@ -514,6 +531,7 @@ impl DocumentData {
             slot_signals: Vec::new(),
             details_toggles: Vec::new(),
             adopted: Vec::new(),
+            ids: std::collections::HashMap::new(),
         }
     }
 }
@@ -525,7 +543,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, live, has_shadow: false, node_proto, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, node_proto, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -639,6 +657,9 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
     };
     let live = s.live.clone();
     live.set(live.get() + 1);
+    if matches!(&data, NodeData::Element(e) if gives_name(e)) {
+        state_mut(vm).has_named = true;
+    }
     let node = Node {
         parent: None,
         first_child: None,
@@ -646,6 +667,8 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
         prev: None,
         next: None,
         document,
+        in_doc: matches!(data, NodeData::Document(_)),
+        connected: matches!(data, NodeData::Document(_)),
         data,
         style: None,
         pseudo_styles: Default::default(),
@@ -702,6 +725,167 @@ fn push_change(vm: &mut Vm, change: Change) {
     match &mut d.changes {
         Some(list) if list.len() < MAX_CHANGES => list.push(change),
         changes => *changes = None,
+    }
+}
+
+/// Sets the flags `in_doc` and `connected` of `n` and of the nodes below it, the shadow trees included, and
+/// keeps the table of the ids of the document. A caller calls this function after it changed the parent of `n`.
+/// All nodes of one tree have the same flags, so the function does nothing if `n` has the flags already: an
+/// insertion into a tree that is not in a document, and a node without children, need no walk.
+fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
+    {
+        let node = node(vm, n);
+        if node.in_doc == in_doc && node.connected == connected {
+            return;
+        }
+    }
+    let mut stack = vec![(n, in_doc)];
+    while let Some((x, in_doc)) = stack.pop() {
+        let node = node_mut(vm, x);
+        let was = std::mem::replace(&mut node.in_doc, in_doc);
+        node.connected = connected;
+        let mut cur = node.first_child;
+        let document = node.document;
+        let (id, shadow) = match &node.data {
+            NodeData::Element(e) => (if was != in_doc { e.id.clone() } else { None }, e.shadow_root),
+            _ => (None, None),
+        };
+        if let (Some(id), Some(document)) = (id, document) {
+            index_id(vm, document, x, &id, in_doc);
+        }
+        while let Some(c) = cur {
+            stack.push((c, in_doc));
+            cur = node_mut(vm, c).next;
+        }
+        // The root of a shadow tree is not a document.
+        stack.extend(shadow.map(|s| (s, false)));
+    }
+}
+
+/// The shadow-including root of `n`, if `n` is not deep in its tree. A debug build compares the flag
+/// `connected` with it; the limit keeps the time of the comparison constant.
+fn near_root(vm: &Vm, n: NodeId) -> Option<NodeId> {
+    let mut cur = n;
+    for _ in 0..64 {
+        match vm.composed_parent(cur) {
+            Some(p) => cur = p,
+            None => return Some(cur),
+        }
+    }
+    None
+}
+
+/// Puts the element `n` with the id `id` into the table of the ids of `document`, or takes it out.
+fn index_id(vm: &mut Vm, document: NodeId, n: NodeId, id: &str, add: bool) {
+    let NodeData::Document(d) = &mut node_mut(vm, document).data else { return };
+    if add {
+        let grown = match d.ids.get_mut(id) {
+            Some(list) => {
+                list.push(n);
+                std::mem::size_of::<NodeId>()
+            }
+            None => {
+                d.ids.insert(id.to_string(), vec![n]);
+                ID_ENTRY_BYTES + id.len()
+            }
+        };
+        vm.note_host_bytes(grown);
+    } else if let Some(list) = d.ids.get_mut(id) {
+        list.retain(|x| *x != n);
+        if list.is_empty() {
+            d.ids.remove(id);
+        }
+    }
+}
+
+/// The estimate of the bytes of one entry of the table of the ids, without the text of the id.
+const ID_ENTRY_BYTES: usize = 64;
+
+/// The `id` attribute of `n` was `old`. The table of the ids of the document gets the new id.
+fn id_changed(vm: &mut Vm, n: NodeId, old: Option<String>) {
+    let node = node(vm, n);
+    let (true, Some(document), NodeData::Element(e)) = (node.in_doc, node.document, &node.data) else { return };
+    if e.id == old {
+        return;
+    }
+    let new = e.id.clone();
+    if let Some(old) = old {
+        index_id(vm, document, n, &old, false);
+    }
+    if let Some(new) = new {
+        index_id(vm, document, n, &new, true);
+    }
+}
+
+/// Compares the flags of the nodes of the current document and the table of its ids with a walk of the tree.
+/// `Page::check_incremental` calls this function.
+pub(crate) fn check_tree_tables(vm: &Vm) -> Result<(), String> {
+    let document = state(vm).document;
+    let mut ids: std::collections::HashMap<String, Vec<NodeId>> = std::collections::HashMap::new();
+    let mut stack = vec![(document, true)];
+    while let Some((n, in_doc)) = stack.pop() {
+        let node = node(vm, n);
+        if node.in_doc != in_doc || !node.connected {
+            return Err(format!("the node {n:?} has the flags in_doc {} and connected {}; the tree says {in_doc} and true", node.in_doc, node.connected));
+        }
+        if let NodeData::Element(e) = &node.data {
+            if let (true, Some(id)) = (in_doc, &e.id) {
+                ids.entry(id.clone()).or_default().push(n);
+            }
+            stack.extend(e.shadow_root.map(|s| (s, false)));
+        }
+        stack.extend(vm.children(n).map(|c| (c, in_doc)));
+    }
+    let table = &vm.doc_data(document).ids;
+    let sorted = |list: &Vec<NodeId>| {
+        let mut list: Vec<u32> = list.iter().map(|n| n.0).collect();
+        list.sort_unstable();
+        list
+    };
+    if table.len() != ids.len() || ids.iter().any(|(id, list)| table.get(id).map(sorted) != Some(sorted(list))) {
+        return Err(format!("the table of the ids has {} ids; the tree has {}", table.len(), ids.len()));
+    }
+    Ok(())
+}
+
+/// The elements whose `name` attribute is a named property of their document (HTML Standard, "Named access on
+/// the Document object").
+pub(crate) const NAMED_ELEMENTS: [&str; 5] = ["form", "img", "embed", "iframe", "object"];
+
+fn can_give_name(e: &ElementData) -> bool {
+    e.name.ns == html5ever::ns!(html) && NAMED_ELEMENTS.contains(&&*e.name.local)
+}
+
+/// True if the element gives its document a named property.
+fn gives_name(e: &ElementData) -> bool {
+    can_give_name(e) && e.attr("name").is_some_and(|v| !v.is_empty())
+}
+
+/// The node `n` came into a tree or went out of a tree. The version of the names grows if the tree of `n` has
+/// an element that gives a name. The usual node has no children, and the answer needs no walk.
+fn names_after_move(vm: &mut Vm, n: NodeId) {
+    if !state(vm).has_named {
+        return;
+    }
+    let found = match &node(vm, n).data {
+        NodeData::Element(e) if gives_name(e) => true,
+        _ if node(vm, n).first_child.is_none() => false,
+        _ => {
+            // The shadow trees are not included: an element of a shadow tree gives no name to the document.
+            let mut found = false;
+            let mut cur = node(vm, n).first_child;
+            while let Some(c) = cur {
+                if matches!(&node(vm, c).data, NodeData::Element(e) if gives_name(e)) {
+                    found = true;
+                    break;
+                }
+                cur = vm.next_in_tree(n, c, false);
+            }
+            found
+        }
+    };
+    if found {
+        state_mut(vm).names_version += 1;
     }
 }
 
@@ -970,6 +1154,18 @@ pub trait DomTree {
         state(self.vm()).version
     }
 
+    /// A number that grows with each insertion and each removal of a node. A change of an attribute, of a
+    /// text, or of a state does not change it.
+    fn structure_version(&self) -> u64 {
+        state(self.vm()).structure_version
+    }
+
+    /// A number that grows when the set of the elements that give a document a named property can be
+    /// different: such an element came into a tree, went out of a tree, or its `name` attribute changed.
+    fn names_version(&self) -> u64 {
+        state(self.vm()).names_version
+    }
+
     /// The number of nodes that exist in the heap: the nodes that the GC did not collect.
     fn live_nodes(&self) -> usize {
         state(self.vm()).live.get()
@@ -1092,15 +1288,40 @@ pub trait DomTree {
     /// True if the node is in a document that a page shows. The steps of the page for a node that comes into a
     /// document use this function: a script runs, an image loads.
     fn is_connected(&self, n: NodeId) -> bool {
-        match &node(self.vm(), self.composed_root(n)).data {
-            NodeData::Document(d) => d.shown,
-            _ => false,
-        }
+        // A node that is connected has the document of its shadow-including root as its owner document.
+        let connected = node(self.vm(), n).connected && self.doc_data(self.document_of(n)).shown;
+        debug_assert!(near_root(self.vm(), n).is_none_or(|root| connected == matches!(&node(self.vm(), root).data, NodeData::Document(d) if d.shown)));
+        connected
     }
 
     /// True if the shadow-including root of the node is a document: the `isConnected` of the DOM Standard.
     fn in_document(&self, n: NodeId) -> bool {
-        self.kind(self.composed_root(n)) == NodeKind::Document
+        let connected = node(self.vm(), n).connected;
+        debug_assert!(near_root(self.vm(), n).is_none_or(|root| connected == (self.kind(root) == NodeKind::Document)));
+        connected
+    }
+
+    /// The first element in the tree of `root` that has the id `id`. For a document, the function reads the
+    /// table of the ids: it does not walk the tree.
+    fn element_by_id(&self, root: NodeId, id: &str) -> Option<NodeId> {
+        let has_id = |n: NodeId| self.element(n).is_some_and(|e| e.id() == Some(id));
+        if let NodeData::Document(d) = &node(self.vm(), root).data {
+            match d.ids.get(id).map(Vec::as_slice) {
+                None => return None,
+                // The usual document has one element with an id.
+                Some([n]) if has_id(*n) && node(self.vm(), *n).in_doc && self.document_of(*n) == root => return Some(*n),
+                // The first one in tree order is the answer: the walk finds it.
+                Some(_) => {}
+            }
+        }
+        let mut cur = self.first_child(root);
+        while let Some(n) = cur {
+            if has_id(n) {
+                return Some(n);
+            }
+            cur = self.next_in_tree(root, n, false);
+        }
+        None
     }
 
     // Shadow trees and the flat tree (docs/browser-design.md, section 3, "Shadow trees").
@@ -1291,6 +1512,7 @@ pub trait DomTree {
         if let Some(e) = self.element_mut(host) {
             e.shadow_root = Some(root);
         }
+        node_mut(self.vm_mut(), root).connected = node(self.vm(), host).connected;
         state_mut(self.vm_mut()).has_shadow = true;
         // The children of the host are not in the flat tree now.
         note(self.vm_mut(), Change::Flat(host));
@@ -1898,6 +2120,10 @@ pub trait DomTree {
             None => node_mut(vm, parent).last_child = Some(child),
         }
         note(vm, Change::Insert { parent, child });
+        state_mut(vm).structure_version += 1;
+        let (in_doc, connected) = (node(vm, parent).in_doc, node(vm, parent).connected);
+        set_tree_flags(vm, child, in_doc, connected);
+        names_after_move(vm, child);
         if state(vm).has_shadow {
             slots_after_insert(vm, parent, child);
         }
@@ -1945,7 +2171,10 @@ pub trait DomTree {
         node.prev = None;
         node.next = None;
         let element = matches!(node.data, NodeData::Element(_));
+        set_tree_flags(vm, n, false, false);
         note(vm, Change::Remove { parent, element });
+        state_mut(vm).structure_version += 1;
+        names_after_move(vm, n);
         if state(vm).has_shadow {
             slots_after_remove(vm, parent, n);
         }
@@ -1954,6 +2183,7 @@ pub trait DomTree {
     fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
             let local = LocalName::from(name);
+            let old_id = if name == "id" { e.id.take() } else { None };
             let old = match e.attrs.iter_mut().find(|a| a.name.ns.is_empty() && a.name.local == local) {
                 Some(a) => Some(std::mem::replace(&mut a.value, value.to_string())),
                 None => {
@@ -1964,8 +2194,17 @@ pub trait DomTree {
             e.refresh();
             let details = matches!(name, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
             let was_open = old.is_some();
+            let named = name == "name" && can_give_name(e);
             self.vm_mut().note_host_bytes(value.len() + if old.is_none() { std::mem::size_of::<Attr>() + 16 } else { 0 });
             note(self.vm_mut(), Change::Attr { node: n, name: local, old });
+            if named {
+                let s = state_mut(self.vm_mut());
+                s.has_named = true;
+                s.names_version += 1;
+            }
+            if name == "id" {
+                id_changed(self.vm_mut(), n, old_id);
+            }
             if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
                 slots_after_attr(self.vm_mut(), n, name);
             }
@@ -1984,9 +2223,17 @@ pub trait DomTree {
             if let Some(at) = e.attrs.iter().position(|a| a.name.ns.is_empty() && &*a.name.local == name) {
                 let old = e.attrs.remove(at);
                 e.attrs.retain(|a| !(a.name.ns.is_empty() && &*a.name.local == name));
+                let old_id = if name == "id" { e.id.take() } else { None };
                 e.refresh();
                 let details = name == "open" && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
+                let named = name == "name" && can_give_name(e);
                 note(self.vm_mut(), Change::Attr { node: n, name: old.name.local, old: Some(old.value) });
+                if named {
+                    state_mut(self.vm_mut()).names_version += 1;
+                }
+                if name == "id" {
+                    id_changed(self.vm_mut(), n, old_id);
+                }
                 if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
                     slots_after_attr(self.vm_mut(), n, name);
                 }
@@ -2005,13 +2252,21 @@ pub trait DomTree {
     /// Adds the attributes that the element does not have. The HTML parser uses this function.
     fn add_attrs_if_missing(&mut self, n: NodeId, attrs: Vec<Attr>) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            let old_id = e.id.take();
             for a in attrs {
                 if !e.attrs.iter().any(|x| x.name == a.name) {
                     e.attrs.push(a);
                 }
             }
             e.refresh();
+            let named = gives_name(e);
             touch(self.vm_mut(), n);
+            id_changed(self.vm_mut(), n, old_id);
+            if named {
+                let s = state_mut(self.vm_mut());
+                s.has_named = true;
+                s.names_version += 1;
+            }
         }
     }
 

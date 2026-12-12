@@ -861,6 +861,10 @@ pub struct Heap {
 /// A collection becomes due after this allocated amount. An object counts as 2, a box counts as 1.
 pub const GC_THRESHOLD: usize = 200_000;
 
+/// A collection becomes due after an allocated amount of this part of the bytes of the heap, if that is more
+/// than `GC_THRESHOLD`: the garbage between two collections is at most one half of the heap.
+const GROWTH_PART: usize = 2;
+
 /// The stress mode of the GC, for tests: the environment variable `GLORIA_GC_STRESS=N` makes a collection due
 /// after each allocated amount of N. With `N = 1`, each safepoint that follows an allocation collects.
 /// `Engine::set_gc_stress` does the same for one engine.
@@ -1225,12 +1229,23 @@ impl Heap {
             self.grace = 0;
         }
         self.soft.set(usize::MAX);
+        // A collection marks all live items, so its time grows with the heap. The amount that makes the next
+        // collection due grows with the heap too: the time of the collector for each allocated byte does not
+        // grow with the heap. The stress mode and a test that sets a smaller threshold keep their amount.
+        let amount = if self.base_threshold == GC_THRESHOLD {
+            GC_THRESHOLD.max((self.bytes.get() / GROWTH_PART) >> UNIT_SHIFT)
+        } else {
+            self.base_threshold
+        };
+        if self.base_threshold == GC_THRESHOLD && self.gc_threshold >= GC_THRESHOLD {
+            self.gc_threshold = amount;
+        }
         if self.limit != usize::MAX {
             let free = self.limit.saturating_sub(self.bytes.get());
             let part = (free / 2).max(self.reserve() / 2);
             self.soft.set(self.bytes.get() + part);
             // The slot of a new item is not in the count before the next collection. An item is 1 or 2 units.
-            self.gc_threshold = self.base_threshold.min(part >> UNIT_SHIFT);
+            self.gc_threshold = amount.min(part >> UNIT_SHIFT);
         }
     }
 

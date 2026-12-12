@@ -530,3 +530,138 @@ The interpreter runs 220 000 000 steps of this loop in one second. The slices ha
 shows: the differences of the time of the task are in the noise. The default slice is 1 000 000 steps, so that a
 call of `pump` with one long worker stays shorter than one frame of 16 ms on a machine that is three times slower.
 The default budget of a whole task is 10 000 000 000 steps: 45 s of this loop on this machine.
+
+## The DOM tree in a loop of a script
+
+2026-12-12. Apple M2 Ultra, rustc 1.98.0. Other programs used the machine during the measurements, so the
+times are the smallest of three runs.
+
+A script reads and changes the tree in a loop. Each operation of the loop must have a time that does not grow
+with the size of the document. The program for the measurement is a page with one script: the script makes the
+nodes, then it runs the loop between two reads of `Date.now()`. `gloria-ref PAGE --eval "String(T)"` prints the
+time. Each loop ran for `N`, `2 N`, and `4 N`; the exponent is `log4(time(4 N) / time(N))`: 1 is linear, 2 is
+quadratic. Before is commit `f03db28`. The times are in milliseconds.
+
+| The loop | N | Before: N, 2 N, 4 N | Exponent | After: N, 2 N, 4 N | Exponent |
+|---|---:|---|---:|---|---:|
+| `b.appendChild(document.createElement('div'))` | 8000 | 1083, 4341, 23305 | 2.2 | 6, 13, 27 | 1.1 |
+| `b.appendChild(t.cloneNode(false))` | 8000 | 5, 10, 20 | 1.0 | 5, 10, 21 | 1.0 |
+| `b.appendChild(fragment)` with N children | 8000 | 1, 2, 5 | 1.2 | 1, 2, 4 | 1.0 |
+| `b.insertBefore(node, b.firstChild)` | 8000 | 6, 12, 25 | 1.0 | 6, 12, 24 | 1.0 |
+| `while (b.lastChild) b.removeChild(b.lastChild)` | 8000 | 2, 5, 9 | 1.1 | 4, 8, 18 | 1.1 |
+| `while (b.firstChild) b.removeChild(b.firstChild)` | 8000 | 2, 4, 9 | 1.1 | 3, 7, 15 | 1.2 |
+| `node.remove()` for each child | 8000 | 3, 6, 13 | 1.1 | 4, 9, 19 | 1.1 |
+| `b.replaceChildren()` with N children | 8000 | 1171, 4317, 19510 | 2.0 | 4, 7, 21 | 1.2 |
+| `b.innerHTML = text` with N elements | 8000 | 8, 15, 32 | 1.0 | 8, 17, 36 | 1.1 |
+| `b.textContent = 'x'` with N children | 8000 | 1, 1, 1 | | 1, 2, 6 | |
+| `node.textContent = text` for each child | 8000 | 3, 7, 17 | 1.3 | 3, 7, 18 | 1.3 |
+| `b.cloneNode(true)` with N children | 8000 | 2, 4, 12 | 1.3 | 2, 4, 13 | 1.4 |
+| A change, then `b.querySelector('#x0')` (the first child) | 2000 | 59, 219, 887 | 2.0 | 1, 3, 7 | 1.4 |
+| `b.children[i]` for each `i` below `b.children.length` | 2000 | 172, 696, 2959 | 2.1 | 0.6, 1.3, 2.7 | 1.1 |
+| `b.childNodes[i]` for each `i` | 2000 | 75, 296, 1310 | 2.1 | 0.6, 1.2, 2.3 | 1.0 |
+| A walk with `nextSibling`, then with `previousSibling` | 2000 | 1, 2, 2 | | 0.7, 1.5, 2.9 | 1.1 |
+| A change, then `getElementById` of the last child | 2000 | 78, 311, 1228 | 2.0 | 1.6, 3.1, 6.4 | 1.0 |
+| `appendChild` of an element with an id, then `getElementById` | 2000 | 37, 137, 531 | 1.9 | 3.3, 6.9, 15 | 1.1 |
+| `cur = cur.appendChild(node)`: each node is one level deeper | 1000 | 7, 28, 113 | 2.0 | 0.6, 1.3, 2.8 | 1.1 |
+| 2000 times `appendChild` at the depth N | 1000 | 29, 55, 106 | (1.0 in the depth) | below 1 | (0) |
+| `setAttribute` for each child | 2000 | 1, 1, 3 | | 0.8, 1.8, 2.8 | 0.9 |
+| `node.style.color = 'red'` for each child | 2000 | 2, 4, 7 | 0.9 | 1.8, 3.6, 6.5 | 0.9 |
+| `b.contains(node)` for each child | 2000 | below 1 | | 0.1, 0.3, 0.5 | 1.0 |
+| `appendChild` with a `MutationObserver` | 2000 | 8, 15, 32 | 1.0 | 9, 18, 45 | 1.2 |
+| `appendChild`, then `b.children.length` and `list.length` | 2000 | 170, 685, 2678 | 2.0 | 48, 202, 785 | 2.0 |
+| A change, then `b.querySelectorAll('div').length` (N / 50 times) | 2000 | 2, 11, 44 | 2.2 | 2, 11, 40 | 2.2 |
+
+The values of the column "After" with a fraction are from a run with 16 times the nodes, divided by 16: the
+clock of the script has a resolution of one millisecond.
+
+The causes, and what changed (`docs/browser-design.md`, section 3, "The tables of the tree"):
+
+1. A read of a property of the document (`document.createElement`, `document.body`) asks first for an element
+   with that name. The list of the names was made again after each change of the tree: one walk of the document
+   for each read. The list now has its own version.
+2. `list[i]` and `list.length` of a live collection walked the tree for each read, and a read of `length`
+   searched all nodes for an element with the id `length`. A collection now keeps its nodes for one version of
+   the tree. `replaceChildren` was quadratic because the bindings read `childNodes` with an iterator.
+3. `getElementById` walked the document to the element. A document now has a table of its ids.
+   `querySelector` made the list of all descendants before it tested the first one.
+4. `appendChild` walked from the parent to the root two times: for the check that the new child does not
+   contain the parent, and for the question "is the parent in a document". A child without children needs no
+   check, and each node has a flag for the answer to the question.
+
+A removal is slower than before (0.25 us to 0.5 us for one node with an id): it takes the id out of the table.
+
+Two loops stay quadratic, as in a usual browser. A read of `length` of a live collection after each change of
+the tree walks the collection again (it is 3.4 times faster than before, because the walk does not search a
+name). `querySelectorAll` makes a list of all matches for each call.
+
+A script that makes a deep tree and puts a tree with children into the deepest element again and again reads
+the ancestors of the parent for each insertion. The walk counts as steps of the task: 3 steps for one
+ancestor, because the read of one ancestor needs 14 ns and one step of the interpreter needs 4.5 ns. With a
+step budget of 20 000 000 steps, the task of
+`the_step_budget_ends_a_script_that_moves_a_tree_into_a_deep_tree` ends after 0.13 s, and with the default
+budget of 200 000 000 steps the same script ends after 0.95 s. On the commit before, the task of the test ran
+more than 15 minutes, and the measurement stopped it.
+
+The script `for (;;) { d = document.createElement('div'); cur.appendChild(d); cur = d; }` appends a node
+without children, so it has no walk now: it ends at the heap limit of the page (512 MiB) after 2.8 s. On the
+commit before, it did not end in 300 s (`gloria-ref --time-limit 60`: the limit of real time applies only
+between two tasks).
+
+The tests are `crates/gloria/tests/dom_time.rs`: each one compares the time of `N` operations with the time of
+`4 N` operations. The five time tests fail on the commit before.
+
+## The collections of a large heap
+
+2026-12-12. Apple M2 Ultra, rustc 1.98.0. The page is the saved page `ustc-login` of the acceptance run
+(`docs/acceptance.md`) at a width of 480: `gloria-ref --replay DIR --width 480 --height 800 --settle 3000
+--time-limit 60 --events`. Other programs used the machine during the measurements.
+
+The saved page has no answers for its POST requests, so its configuration does not load. Its framework then
+reports the same `TypeError` again in each change detection: about 100 errors for each call of `Page::pump`,
+and about 3000 calls for the settle time of 3 s. The load is thus a loop of a script that allocates. It does not use the
+operations of the section above.
+
+The profile of 10 s of the load (`sample`, the commit `f03db28`):
+
+| Part | Samples |
+|---|---:|
+| The collector (`Heap::collect_from`) | 38.9 % |
+| The network of the page (the requests and the URLs of the script) | 6.4 % |
+| Style, layout, and paint | below 0.1 % |
+| The interpreter and the native functions of the script (the rest) | 54 % |
+
+The heap of the page holds 241 MB after a collection: 136 MB are the compiled code of the scripts, 51 MB are
+the slots of the items, and 31 MB are the blocks of the live objects. A collection was due after a constant
+amount of allocation, so the page collected each 14 MB of garbage and marked the full heap each time.
+The amount is now not less than one half of the bytes of the heap (`docs/js-engine-design.md`, "When a
+collection is due"). A temporary counter in `Heap::collect_from` gave these numbers for one load:
+
+| | Before | After |
+|---|---:|---:|
+| Collections | 929 | 219 |
+| Time in the collector | 21.1 s | 7.2 s |
+| Mean time of one collection | 23 ms | 33 ms |
+| Peak of the heap | 259 MB | 349 MB |
+| Calls of `Page::pump` | 2574 (the limit of 60 s ended the load) | 2990 (the full settle time), after 54 s |
+
+The garbage between two collections is larger, so the peak of the heap is larger. A host with a heap limit
+keeps the old rule: the amount is not more than one half of the free part of the limit.
+
+The load of five saved pages with the same command, three runs each, before (commit `f03db28`) and after the
+changes of this section and of the section above. The runs of the two programs alternate. Times are the real
+time of the process in seconds; the peak is the peak of the heap of the page.
+
+| Page, width | Before | After | Peak before | Peak after |
+|---|---|---|---:|---:|
+| `ustc-login`, 480 | 60.2, 60.2, 60.2 (the limit of 60 s; 2292, 2287, 2431 calls of `pump`) | 57.1, 56.7, 54.2 (2990 calls) | 257 MB | 349 MB |
+| `ustc-login`, 1280 | 33.4, 33.4, 33.6 | 24.1, 24.6, 24.7 | 250 MB | 340 MB |
+| `mdn-article`, 480 | 9.0, 8.2, 8.7 | 5.7, 5.3, 5.6 | 349 MB | 437 MB |
+| `zhihu-login`, 480 | 4.1, 4.0, 3.9 | 3.6, 3.7, 3.7 | 323 MB | 411 MB |
+| `sina-news`, 480 | 5.0, 5.0, 4.9 | 3.8, 3.9, 3.8 | 178 MB | 211 MB |
+
+The load of `ustc-login` at 480 was at the limit of real time before. Its time for one call of `pump` went from
+26 ms to 19 ms. The machine ran other programs: a load of this page that had the machine for itself was
+reported as about 40 s before, and that number was not measured again.
+
+The next costs of this page: the collector marks the full heap in each collection (the engine has no young
+generation), and the page formats and prints 100 errors with their stacks in each call of `pump`.

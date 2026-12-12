@@ -280,3 +280,23 @@ fn a_weak_ref_to_a_symbol_and_a_weak_map_with_a_symbol_key() {
     e.gc();
     assert_eq!(eval(&mut e, "[String(w.deref()), wm.get(keep)].join()"), "undefined,1");
 }
+
+#[test]
+fn the_number_of_collections_does_not_grow_with_the_heap() {
+    // A collection marks all live items. With an amount between two collections that does not grow with the
+    // heap, a script with a large heap gives most of its time to the collector.
+    let garbage = "for (var i = 0; i < 3000000; i++) ({ i: i }); 0";
+    let mut small = Engine::new();
+    small.set_gc_stress(0);
+    small.eval_script(garbage).unwrap();
+    let mut large = Engine::new();
+    large.set_gc_stress(0);
+    large.eval_script("var keep = []; for (var i = 0; i < 2000000; i++) keep.push({ i: i, s: 'x' + i }); 0").unwrap();
+    let (before, live) = (large.gc_count(), large.heap_bytes());
+    large.eval_script(garbage).unwrap();
+    let count = large.gc_count() - before;
+    assert!(count > 0, "no collection with a large heap");
+    assert!(count * 3 <= small.gc_count(), "collections: {count} with a large heap, {} with a small heap", small.gc_count());
+    // The garbage between two collections is at most one half of the heap.
+    assert!(large.heap_bytes_peak() < live + live / 2 + (16 << 20), "live: {live}, peak: {}", large.heap_bytes_peak());
+}

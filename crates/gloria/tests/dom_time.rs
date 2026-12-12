@@ -1,0 +1,232 @@
+//! The time of the operations of the DOM tree that a script does in a loop (docs/performance.md, "The DOM
+//! tree"). Each operation must have a time for one call that does not grow with the size of the document. A test
+//! runs a loop of N operations and a loop of 4 N operations on a document with 4 times the nodes, and it
+//! compares the two times: a linear loop needs 4 times the time, a quadratic loop needs 16 times.
+//!
+//! The second part of the file has the tests of the tables that make the operations fast: the tables must give
+//! the same answers as a walk of the tree.
+
+mod common;
+
+use common::{harness, Harness};
+use std::time::{Duration, Instant};
+
+/// The quotient of the two times that a test accepts. A linear loop has 4, a quadratic loop has 16.
+const QUOTIENT: u32 = 8;
+/// A time that the comparison adds: the times of a short loop are not exact.
+const SLACK: Duration = Duration::from_millis(10);
+
+/// `GLORIA_GC_STRESS` is set: each safepoint collects, and the time of a collection grows with the heap. The time
+/// of each loop is then quadratic, so the tests run the loops and do not compare the times.
+fn stress() -> bool {
+    std::env::var_os("GLORIA_GC_STRESS").is_some()
+}
+
+fn page() -> Harness {
+    harness("<!doctype html><body></body>")
+}
+
+/// The time of `body` after `setup`, with the number `n` in the variable `N`. The smallest time of three runs.
+fn time(n: usize, setup: &str, body: &str) -> Duration {
+    let runs = if stress() { 1 } else { 3 };
+    (0..runs)
+        .map(|_| {
+            let mut h = page();
+            h.page.eval(&format!("var N = {n}; var b = document.body; {setup}; 0")).unwrap_or_else(|e| panic!("{setup}: {e}"));
+            let start = Instant::now();
+            h.page.eval(&format!("{body}; 0")).unwrap_or_else(|e| panic!("{body}: {e}"));
+            start.elapsed()
+        })
+        .min()
+        .expect("a run")
+}
+
+/// The loop `body` is linear in `N`.
+fn linear(n: usize, setup: &str, body: &str) {
+    // The stress mode makes each loop slow: a small number shows that the script is correct.
+    let n = if stress() { 50 } else { n };
+    let small = time(n, setup, body);
+    let large = time(4 * n, setup, body);
+    if !stress() {
+        assert!(large < small * QUOTIENT + SLACK, "{body}\n{n} operations: {small:?}, {} operations: {large:?}", 4 * n);
+    }
+}
+
+/// Makes `N` `div` elements with the ids `x0`, `x1`, ... in the body.
+const FILL: &str = "var t0 = document.createElement('div'); for (var i = 0; i < N; i++) { var e = t0.cloneNode(false); e.id = 'x' + i; b.appendChild(e); }";
+
+#[test]
+fn a_read_of_a_property_of_the_document_does_not_walk_the_document() {
+    linear(3000, "", "for (var i = 0; i < N; i++) b.appendChild(document.createElement('div'))");
+    // The document has a form with a name: the table of the names is not empty.
+    linear(3000, "b.innerHTML = '<form name=login></form>'", "for (var i = 0; i < N; i++) b.appendChild(document.createElement('div'))");
+    // Each row comes into the document with children.
+    linear(
+        2000,
+        "b.innerHTML = '<form name=login></form>'",
+        "for (var i = 0; i < N; i++) { var r = document.createElement('p'); r.appendChild(document.createElement('b')); b.appendChild(r); }",
+    );
+}
+
+#[test]
+fn the_insertions_and_the_removals_are_linear() {
+    let clone = "var t = document.createElement('div')";
+    linear(4000, clone, "for (var i = 0; i < N; i++) b.appendChild(t.cloneNode(false))");
+    linear(4000, clone, "for (var i = 0; i < N; i++) b.insertBefore(t.cloneNode(false), b.firstChild)");
+    linear(4000, FILL, "while (b.lastChild) b.removeChild(b.lastChild)");
+    linear(4000, FILL, "while (b.firstChild) b.firstChild.remove()");
+    linear(4000, FILL, "b.replaceChildren()");
+    linear(4000, FILL, "b.textContent = 'x'");
+    linear(4000, FILL, "var c = b.cloneNode(true)");
+    linear(2000, "var s = ''; for (var i = 0; i < N; i++) s += '<div>a</div>'", "b.innerHTML = s");
+}
+
+#[test]
+fn a_loop_over_a_live_collection_is_linear() {
+    linear(3000, &format!("{FILL}; var c = b.children"), "var s = 0; for (var i = 0; i < c.length; i++) s += c[i].nodeType");
+    linear(3000, &format!("{FILL}; var c = b.childNodes"), "var s = 0; for (var i = 0; i < c.length; i++) s += c[i].nodeType");
+    linear(3000, &format!("{FILL}; var c = document.getElementsByTagName('div')"), "var s = 0; for (var i = 0; i < c.length; i++) s += c[i].nodeType");
+    // A change of an attribute in the loop does not make the collection of a tag name walk the tree again.
+    linear(3000, &format!("{FILL}; var c = document.getElementsByTagName('div')"), "for (var i = 0; i < c.length; i++) c[i].title = 't'");
+    linear(3000, &format!("{FILL}; var c = b.children"), "for (var i = 0; i < c.length; i++) c[i].style.color = 'red'");
+    // The first node of a collection after a change of the tree.
+    linear(3000, &format!("{FILL}; var c = b.children"), "while (c[0]) c[0].remove()");
+    linear(3000, FILL, "var s = 0; for (var e = b.firstChild; e; e = e.nextSibling) s++; for (var e = b.lastChild; e; e = e.previousSibling) s++");
+}
+
+#[test]
+fn a_search_after_a_change_does_not_walk_the_document() {
+    let ids = format!("{FILL}; var f = b.firstChild");
+    linear(3000, &ids, "for (var i = 0; i < N; i++) { f.title = 'c' + i; if (document.getElementById('x' + (N - 1)) !== b.lastChild) throw new Error('id'); }");
+    linear(
+        3000,
+        "var t = document.createElement('div')",
+        "for (var i = 0; i < N; i++) { var e = t.cloneNode(false); e.id = 'y' + i; b.appendChild(e); if (document.getElementById('y' + i) !== e) throw new Error('id'); }",
+    );
+    // `querySelector` stops at the first element that matches.
+    linear(3000, &ids, "for (var i = 0; i < N; i++) { f.className = 'c' + i; if (b.querySelector('div') !== f) throw new Error('first'); }");
+}
+
+#[test]
+fn an_insertion_into_a_deep_tree_does_not_walk_the_ancestors() {
+    let clone = "var t = document.createElement('div'); var cur = b";
+    linear(3000, clone, "for (var i = 0; i < N; i++) cur = cur.appendChild(t.cloneNode(false))");
+    let deep = format!("{clone}; for (var i = 0; i < N; i++) cur = cur.appendChild(t.cloneNode(false))");
+    // The number of insertions is the same for the two depths: the times are almost the same.
+    let body = "for (var i = 0; i < 3000; i++) cur.appendChild(t.cloneNode(false)); if (!cur.isConnected) throw new Error('connected')";
+    let (small, large) = (time(if stress() { 50 } else { 2000 }, &deep, body), time(if stress() { 200 } else { 8000 }, &deep, body));
+    if !stress() {
+        assert!(large < small * 3 + SLACK, "3000 insertions at the depth 2000: {small:?}, at the depth 8000: {large:?}");
+    }
+}
+
+/// A script that puts a tree into the deepest element again and again reads the ancestors for the check of the
+/// DOM Standard. The walk counts as steps, so the step budget ends the task.
+#[test]
+fn the_step_budget_ends_a_script_that_moves_a_tree_into_a_deep_tree() {
+    let mut h = page();
+    h.page.set_step_budget(20_000_000);
+    let start = Instant::now();
+    let result = h.page.eval(
+        "var t = document.createElement('div'); var cur = document.body;
+         for (;;) { var d = t.cloneNode(false); d.appendChild(t.cloneNode(false)); cur.appendChild(d); cur = d; }",
+    );
+    assert_eq!(result, Err("the task stopped".to_string()));
+    assert!(start.elapsed() < Duration::from_secs(60), "the task ended after {:?}", start.elapsed());
+}
+
+fn eval(h: &mut Harness, code: &str) -> String {
+    h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
+}
+
+#[test]
+fn a_live_collection_follows_each_change() {
+    let mut h = harness("<!doctype html><body><p id=a class=k>a</p><p id=b>b</p><div id=d><p id=c>c</p></div></body>");
+    assert_eq!(
+        eval(
+            &mut h,
+            "const body = document.body, d = document.getElementById('d');
+             const ps = document.getElementsByTagName('p'), kids = body.children, nodes = d.childNodes;
+             const ks = document.getElementsByClassName('k'), named = document.getElementsByName('n'), links = document.links;
+             const out = [];
+             const state = () => out.push([ps.length, kids.length, nodes.length, ks.length, named.length, links.length, ps[0] && ps[0].id, ps[ps.length - 1] && ps[ps.length - 1].id]);
+             state();
+             // A read of one index, then a change, then a read of a larger index.
+             const first = ps[0]; d.appendChild(document.createElement('p')).id = 'e'; out.push([first.id, ps[3].id, ps[4]]);
+             state();
+             body.insertBefore(document.createElement('p'), body.firstChild).id = 'z'; out.push([ps[0].id, kids[0].id]);
+             state();
+             document.getElementById('b').className = 'k x'; out.push(ks[1].id);
+             document.getElementById('a').className = ''; out.push([ks.length, ks[0].id]);
+             document.getElementById('c').setAttribute('name', 'n'); out.push([named.length, named[0].id]);
+             const a = body.appendChild(document.createElement('a')); out.push(links.length); a.href = '/x'; out.push([links.length, links[0] === a]);
+             d.remove(); state();
+             out.push([nodes.length, nodes[0].id]);
+             d.textContent = ''; out.push([nodes.length, nodes[0]]);
+             body.replaceChildren(); state();
+             return out;"
+        ),
+        r#"[[3,3,1,1,0,0,"a","c"],["a","e",null],[4,3,2,1,0,0,"a","e"],["z","z"],[5,4,2,1,0,0,"z","e"],"b",[1,"b"],[1,"c"],0,[1,true],[3,4,2,1,0,1,"z","b"],[2,"c"],[0,null],[0,0,0,0,0,0,null,null]]"#
+    );
+}
+
+#[test]
+fn get_element_by_id_follows_the_tree_and_the_attribute() {
+    let mut h = harness("<!doctype html><body><p id=a>1</p><div id=d><p id=a>2</p><span id=s></span></div></body>");
+    assert_eq!(
+        eval(
+            &mut h,
+            "const id = (x) => { const e = document.getElementById(x); return e && e.textContent; };
+             const out = [id('a'), id('s'), id('none')];
+             const first = document.body.firstChild, d = document.getElementById('d'), s = document.getElementById('s');
+             first.remove(); out.push(id('a'));                 // The second element with the id is the first one now.
+             document.body.appendChild(first); out.push(id('a'));  // The tree order decides, not the order of the insertions.
+             d.remove(); out.push(id('a'), id('s'), id('d'));    // The tree that went has no element of the document.
+             s.id = 't'; document.body.appendChild(d); out.push(id('s'), id('t') === '', id('d') !== null);
+             s.removeAttribute('id'); out.push(id('t'));
+             s.setAttribute('id', 'u'); out.push(id('u') === '');
+             // An element that is not in the document is not found; a fragment searches its own tree.
+             const f = document.createDocumentFragment(), p = document.createElement('p'); p.id = 'f'; p.textContent = 'f'; f.appendChild(p);
+             out.push(id('f'), f.getElementById('f').textContent);
+             document.body.appendChild(f); out.push(id('f'), f.getElementById('f'));
+             // Another document has its own table.
+             const other = document.implementation.createHTMLDocument('');
+             other.body.appendChild(p); out.push(id('f'), other.getElementById('f').textContent, other.getElementById('a'));
+             document.body.appendChild(other.body.firstChild); out.push(id('f'), other.getElementById('f'));
+             // An element of a shadow tree is not an element of the document.
+             const host = document.body.appendChild(document.createElement('div')), root = host.attachShadow({ mode: 'open' });
+             root.innerHTML = '<i id=sh>sh</i>'; out.push(id('sh'), root.getElementById('sh').textContent);
+             // A tree that comes with ids below its root.
+             const box = document.createElement('div'); box.innerHTML = '<b id=deep><i id=deeper>x</i></b>';
+             out.push(id('deeper')); document.body.appendChild(box); out.push(id('deep'), id('deeper'));
+             document.body.innerHTML = ''; out.push(id('deep'), id('a'), id('u'));
+             return out;"
+        ),
+        r#"["1","","null","2","2","1",null,null,null,true,true,null,true,null,"f","f",null,null,"f",null,"f",null,null,"sh",null,"x","x",null,null,null]"#
+            .replace("\"null\"", "null")
+    );
+}
+
+#[test]
+fn a_named_property_of_the_document_follows_the_tree() {
+    let mut h = harness("<!doctype html><body><p id=p></p></body>");
+    assert_eq!(
+        eval(
+            &mut h,
+            "const out = [typeof document.login];
+             const form = document.createElement('form'); form.setAttribute('name', 'login');
+             out.push(typeof document.login);                         // The form is not in the document.
+             const box = document.createElement('div'); box.appendChild(form);
+             document.body.appendChild(box); out.push(document.login === form);   // The form came below another node.
+             form.setAttribute('name', 'other'); out.push(typeof document.login, document.other === form);
+             form.removeAttribute('name'); out.push(typeof document.other);
+             form.setAttribute('name', 'login'); box.remove(); out.push(typeof document.login);
+             document.body.appendChild(box); out.push(document.login === form);
+             const img = document.body.appendChild(document.createElement('img')); img.setAttribute('name', 'pic'); out.push(document.pic === img);
+             document.body.innerHTML = '<img name=late>'; out.push(typeof document.login, typeof document.pic, document.late === document.body.firstChild);
+             out.push(typeof document.createElement);
+             return out;"
+        ),
+        r#"["undefined","undefined",true,"undefined",true,"undefined","undefined",true,true,"undefined","undefined",true,"function"]"#
+    );
+}
