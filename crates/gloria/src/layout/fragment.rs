@@ -10,6 +10,8 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// One fragment. `rect` is the border box. Its position is relative to the border box of the parent fragment.
+// `non_exhaustive` stops only the code of other crates. The private field stops the other modules of this crate too.
+#[allow(clippy::manual_non_exhaustive)]
 #[derive(Debug)]
 pub struct Fragment {
     pub rect: Rect,

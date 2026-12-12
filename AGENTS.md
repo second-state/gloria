@@ -110,9 +110,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   which ends the call with `EngineError::OutOfMemory` above the limit. `OutOfMemory` is not a JavaScript error:
   no `catch` and no `finally` runs. The page sets the limits (`Page::set_heap_limit`, 512 MiB;
   `Page::set_worker_heap_limit`, 256 MiB), reports `PageEvent::OutOfMemory`, and counts the nodes of the DOM tree
-  (`docs/browser-design.md`, section 9, "The heap limit"; `crates/gloria/tests/heap_limit.rs`). The memory of the
-  layout is not in the limit. The Test262 runner has `--heap-limit BYTES` (off by default), and `gloria-ref` has
+  (`docs/browser-design.md`, section 9, "The heap limit"; `crates/gloria/tests/heap_limit.rs`). The Test262 runner has `--heap-limit BYTES` (off by default), and `gloria-ref` has
   `--heap-limit MIB`; the record of `--events` has the line `heap`.
+- The styles and the layout of the documents of a page have a memory limit (`Page::set_layout_limit`, 256 MiB;
+  `Page::layout_memory`; `crates/gloria/src/layout/meter.rs`; `docs/browser-design.md`, section 9, "The layout
+  limit"; tests: `crates/gloria/tests/layout_memory.rs`). A pass of the cascade or of the layout counts the bytes
+  that it makes in a meter of the thread; above the limit the pass stops (`meter::over()`), the document shows
+  nothing, and the host gets `PageEvent::OutOfMemory`. The foreign documents get one half. A new structure
+  that a pass makes for each element, box, word, or display item must add its bytes to the meter (`meter::add`;
+  `meter::sub` when it goes away in the pass), and a new loop over such items must stop when `meter::over()`
+  is true. A new list or string of `ComputedStyle` must be in `ComputedStyle::list_bytes`. `gloria-ref` has
+  `--layout-limit MIB`; the record of `--events` has the line `layout`.
 - `GLORIA_GC_STRESS=1` makes each safepoint collect. Test262, `intl402`, and `cargo test` pass with it
   (`tests/engine.rs` needs minutes; use `--release`).
 - WeakMap and WeakSet are ephemeron tables. WeakRef and FinalizationRegistry are weak. Symbols are collected.

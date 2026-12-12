@@ -18,7 +18,7 @@ pub const DEFAULT_BLOB_BYTES: usize = 256 << 20;
 
 /// The largest number of bytes of the results of the layout of the documents of a page, if the host sets no
 /// other number (`Page::set_layout_limit`).
-pub const DEFAULT_LAYOUT_BYTES: usize = 512 << 20;
+pub const DEFAULT_LAYOUT_BYTES: usize = 256 << 20;
 
 /// The memory of one kind of one page: the bytes that the page holds now, and the limit.
 ///

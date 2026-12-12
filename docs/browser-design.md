@@ -1808,7 +1808,7 @@ pub enum PageEvent {
     FrameBlocked { url: String, reason: String },                // a frame did not load a document (section 9, "Frames")
     UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
     ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
-    OutOfMemory { url: String },                                 // a task ended at the heap limit of the page
+    OutOfMemory { url: String },                                 // a task ended at the heap limit, or a document is above the layout limit
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
 }
@@ -1853,6 +1853,8 @@ impl Page {
     pub fn message_memory(&self) -> usize;
     pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects and `blob:` URLs; the default is 256 MiB
     pub fn blob_memory(&self) -> usize;
+    pub fn set_layout_limit(&mut self, bytes: usize);             // styles, fragment trees, display lists; the default is 256 MiB
+    pub fn layout_memory(&self) -> (usize, usize);                // the bytes now, and the largest value
     pub fn memory_peaks(&self) -> (usize, usize);                 // the largest values of the two numbers
     pub fn take_log(&mut self) -> Vec<LogEntry>;                  // the console, and the errors of the page
     pub fn eval(&mut self, source: &str) -> Result<String, String>;
@@ -1967,7 +1969,8 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 
 | Memory | Its limit |
 |---|---|
-| The box tree, the fragment tree, the display list, and the text that the host shaped | None. Measured: a document with 100 000 `p` elements that a script made needs 127 MiB of heap and 1.4 GiB of resident memory, and 0.16 GiB with `display: none` on the body. A script that adds elements without end, with a heap limit of 256 MiB, ended with `OutOfMemory` at 2.9 GiB of resident memory |
+| The computed styles, the box tree, the fragment tree, and the display list | `Page::set_layout_limit` ("The layout limit" below) |
+| The text that the host shaped, and the glyphs that it keeps | None in the page: the host owns this memory |
 | The bitmaps of the canvases | `Page::set_canvas_limit` |
 | Decoded images | 64 * 1024 * 1024 pixels for one image; no limit for the sum |
 | The bodies of responses, and the cache of the files of modules | None |
@@ -1981,8 +1984,140 @@ value, so the rule of the canvases ("the foreign documents hold at most one half
 frame of another origin can fill the heap of the page. The result is the result for the document itself: the
 tasks end, and the host gets `OutOfMemory`.
 
-A host on a small device also sets a limit of the operating system for its process: the heap limit does not
-bound the memory of the layout.
+A host on a small device also sets a limit of the operating system for its process: the limits of the page do
+not bound each kind of memory, as the table shows.
+
+### The layout limit
+
+A script controls how many elements a document has, and one node of the DOM tree gives more bytes of style and
+of layout than it has bytes in the heap. So the heap limit alone does not bound the memory of a page. Measured
+before this limit, with `gloria-ref` on macOS (the resident memory after each stage, for a document with
+100 000 `p` elements that a script made; the heap had 1.1 KiB for each element):
+
+| Stage | Resident memory for each `p` element |
+|---|---|
+| The computed style of the element (2128 bytes; the system allocator gives 2560) | 2.6 KiB |
+| The box tree, with the computed style of the text box | 3.2 KiB |
+| The fragment tree | 0.7 KiB |
+| The display list | 0.15 KiB |
+
+The page also had the results of two passes in memory at the same time: the old fragment tree kept the old
+styles while the cascade made the new styles. A script that added `p` elements without end, with a heap limit
+of 256 MiB, ended at 3.5 GiB of resident memory. The table at the end of this section has the other cases.
+
+The code is `crates/gloria/src/layout/meter.rs`, `budget.rs`, and `Core::update_layout` in `page.rs`. The tests
+are `crates/gloria/tests/layout_memory.rs`.
+
+- **One limit for the documents.** `Page::set_layout_limit(bytes)`; the default is
+  `budget::DEFAULT_LAYOUT_BYTES` (256 MiB). `Page::layout_memory()` gives the bytes that the results hold now
+  and their largest value. The limit is a `budget::Budget`, as for the canvases, the messages, and the Blob
+  objects: the document of the page and the documents of its frames have the limit together, and each document
+  owns a `Charge` for its results.
+- **What counts.** The computed styles of the elements and of their pseudo-elements; the styles that the tree
+  builder makes for the boxes without an element (`tree::Derived`: one for each text box); the boxes; the
+  fragments with their text; the units of the inline layout (one for each word and each space); the table of
+  the widths of words; the copies of fragments that `layout_box` keeps; the display items with their text and
+  their gradient stops.
+- **A pass counts what it makes.** The meter is a value of the thread, as the stack limit is: the page starts it
+  before a pass of the cascade or of the layout, and stops it after the pass. The cascade adds each style that
+  it makes. A box and a fragment add their bytes when the pass makes them (`LayoutBox::new`, `Fragment::new`)
+  and subtract them when the pass drops them (`Drop`). Thus the number is the bytes that exist, not the bytes
+  that the pass allocated: a flex item that has two layouts does not count two times. The limit of a pass is
+  the room that the budget has. At the end of a layout pass the box tree and the tables are gone, and the
+  number is the bytes of the results: the document owns a `Charge` of that size.
+- **Above the limit the pass stops.** `meter::over()` is true from then on. The cascade makes no more styles,
+  the tree builder makes no more boxes, `layout_box` makes an empty fragment, and the inline layout makes no
+  more units and no more lines. So the rest of the pass needs little time and little memory. The display list
+  has the same rule: the builder counts its items at each fragment and at each row of background tiles
+  (`Builder::full`), and it stops.
+- **One tree at a time.** The page drops the old fragment tree before a pass of the cascade for the full
+  document and before each layout pass. Before this rule, the peak was two times the results.
+- **The document above the limit shows nothing.** The page drops the results of the pass. The document has no
+  fragment tree: its display list is empty, each node has no box, and a script reads zero for each rectangle.
+  The console log gets an error line, and the host gets `PageEvent::OutOfMemory { url }` with the URL of the
+  document. The event comes one time when the state starts, not for each pass. The scripts continue: the heap
+  is not full.
+- **The page tries again after a change.** A change of the document, of a style sheet, or of the viewport
+  starts a new pass in the next `Page::pump`, and that pass computes all styles. If the document fits, the
+  page shows it. A script that reads the layout in the same task gets no new pass: a loop that adds elements
+  and reads `offsetHeight` would start a pass of the size of the limit for each read.
+- **The foreign documents hold at most one half** (`frames::foreign_core`), as for the other budgets. A frame
+  of another origin above its half shows nothing, and the document of the page keeps its layout.
+- **The copies of a display list.** The list of a frame is in the list of each frame around it, and the frame
+  of the parent keeps one more copy. A document that has `d` frames around it counts its own items
+  `2 * d + 1` times, and no document counts the items of another document (`paint::build::build_within`).
+  Thus a foreign frame pays for all copies of its items.
+- **The heap has a part of the styles too.** `dom::Node::owned_bytes` counts the style of a node divided by the
+  number of the owners of the style object. The cascade does not ask the heap: the heap count has the garbage
+  between two collections, and a page with much garbage would lose its layout.
+- **The default comes from a measurement.** The largest value of `Page::layout_memory` in the acceptance run (`docs/acceptance.md`; 40 pages at two
+  widths) is 107 MiB (mdn-article); the next is 20 MiB (wikipedia-article), and a login page has 0.1 MiB to
+  6 MiB. The default is 2.4 times the largest value. The times of `update_time` (`docs/performance.md`) did
+  not change: the differences between the medians of five runs before and after are below the differences
+  between two runs.
+
+What the count does not have, and why the resident memory is above the sum of the limits:
+
+- The count is an estimate from the sizes of the types. The system allocator rounds up (a computed style: 2128
+  bytes to 2560 on macOS), keeps free blocks, and a list keeps room for elements that it does not have.
+- The lists of the cascade for one element (the declarations that match), and the lists of the layout for one
+  container (the flex items, the tracks of a grid, the cells of a table). Their size follows the number of
+  the children, which the boxes bound.
+- The old and the new style of each element that a partial pass of the cascade changes, until the fragment
+  tree gets the new styles.
+- The segments of one part of a text (`inline::TEXT_PART`, 64 KiB) before they become units.
+- The display items of the text controls and of the list of a `select`.
+- The decoded images (no limit for the sum), the drawings of SVG (`svg::inline::MAX_STORE_PIXELS`), and the
+  bitmaps of the canvases (`Page::set_canvas_limit`).
+- The values that a computed style shares with the style sheet or makes for one element: a list of shadows,
+  the tracks of a grid, the layers of a background.
+
+**Measured.** `gloria-ref --heap-limit 256 --layout-limit 256`, 480 x 800, macOS, the largest resident memory
+of the process (`/usr/bin/time -l`). Each script runs a loop without an end, so the first limit ends it.
+"Before" is the commit before this limit, with `--heap-limit 256`.
+
+| The script, in a loop without an end | Before, MiB | After, MiB |
+|---|---|---|
+| `innerHTML` with 500 `p` elements for each new `div` | 3572 | 636 |
+| `appendChild` of `p` elements with text | 3611 | 635 |
+| `cloneNode(true)` of a `div` with 500 `p` elements | 3469 | 636 |
+| `div` elements without content | 2721 | 632 |
+| `p` elements with `::before` and `::after` | 12832 | 629 |
+| List items with markers | 5042 | 640 |
+| `span` elements in one block | 3510 | 639 |
+| `span` elements, one in the other | 3434 | 636 |
+| One text node that the script makes two times longer | 2952 | 383 |
+| The same, one word, with `overflow-wrap: anywhere` (the script ends with a RangeError) | 6011 | 205 |
+| `textContent` of one `p` that the script makes two times longer | 1515 | 383 |
+| Tables with 20 rows of 50 cells | 3665 | 638 |
+| Tables with one row of 1000 cells | 3672 | 636 |
+| Grid containers with items | 3683 | 638 |
+| Flex containers with items | 3682 | 635 |
+| Flex containers, one in the other | 3803 | 635 |
+| `input` elements | 6634 | 630 |
+| `img` elements | 2029 | 642 |
+| `svg` elements | 2065 | 634 |
+| `svg` elements with a large size | 1989 | 753 |
+| `canvas` elements | 2877 | 631 |
+| Elements with shadow trees | 2353 | 629 |
+| `p` elements in a frame of another origin (`sandbox`) | 3502 | 470 |
+| `p` elements in a frame of the same origin | 3483 | 634 |
+| Documents of `DOMParser` (they have no layout) | 299 | 299 |
+| `p` elements, and a read of `offsetHeight` after each 500 | 2294 | 744 |
+| 2000 `p` elements in each task of a timer | 2654 | 685 |
+| Boxes with a background of tiles of 1 pixel | 92477 | 680 |
+| `p` elements, and a rule with 2000 shadows for the box and for the text | 133732 | 571 |
+| `p` elements with a custom property, and 200 000 characters in a custom property of the root | 88919 | 576 |
+| `p` elements, and a rule with 200 000 characters in `font-family` | 66082 | 730 |
+| `p` elements, and a rule with a `data:` URL of 200 000 characters in `background-image` | no end in 240 s | 575 |
+| `p` elements, and a rule with 200 000 characters in `content` of `::before` | no end in 240 s | 741 |
+
+In each row of the column "After" but two, the host got `PageEvent::OutOfMemory`. The row of the long word ends
+with a RangeError for the string. The row of the timer has a heap peak of 284 MiB: the limit of the heap is
+soft between two tasks. The process starts at 135 MiB for an empty page with the fonts of the system, and the
+heap at its limit holds 256 MiB, so the layout and the allocator have the rest. A loop that puts each new
+`div` into the last `div` has no row: the time for each `appendChild` grows with the depth, and the process
+had 79 MiB after 40 seconds.
 
 ### Frames (`<iframe>`)
 
