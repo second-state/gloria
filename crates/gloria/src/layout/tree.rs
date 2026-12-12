@@ -107,7 +107,7 @@ pub enum BoxKind {
     Marker(Marker),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct LayoutBox {
     pub style: Rc<ComputedStyle>,
     pub node: Option<NodeId>,
@@ -121,6 +121,7 @@ pub struct LayoutBox {
 impl Drop for LayoutBox {
     /// Free the descendants with a list of work, not with recursion (see `Fragment`).
     fn drop(&mut self) {
+        super::meter::sub(self.own_bytes());
         let mut work = std::mem::take(&mut self.children);
         while let Some(mut b) = work.pop() {
             work.append(&mut b.children);
@@ -130,7 +131,15 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1) }
+        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1) };
+        // The layout pass that runs counts the bytes of its boxes (`super::meter`).
+        super::meter::add(b.own_bytes());
+        b
+    }
+
+    /// The bytes of the box without its children: its place in the list of its parent, and its text.
+    fn own_bytes(&self) -> usize {
+        std::mem::size_of::<LayoutBox>() + if let BoxKind::Text(t) = &self.kind { t.capacity() } else { 0 }
     }
 
     /// True for a box that takes part in an inline formatting context.
@@ -608,6 +617,8 @@ impl Builder<'_> {
     /// Makes the style of a box without an element from the style `from`, and records it for `patch_styles`.
     fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>) -> Rc<ComputedStyle> {
         let style = Rc::new(Derived::make(from, display, &marker));
+        // The page keeps the style and its record with the fragment tree.
+        super::meter::add(std::mem::size_of::<ComputedStyle>() + std::mem::size_of::<Derived>() + super::meter::BLOCK);
         self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker });
         style
     }
@@ -630,7 +641,8 @@ impl Builder<'_> {
     /// the next level starts, and the box that is in work is in the heap.
     fn element(&self, node: NodeId) -> Vec<LayoutBox> {
         // The stack is low (`gloria_js::guard`): the element and its descendants get no box.
-        if crate::guard::stack_low() {
+        // The same if the layout pass holds more than its limit (`super::meter`).
+        if crate::guard::stack_low() || super::meter::over() {
             return Vec::new();
         }
         match self.open_element(node) {
@@ -648,6 +660,11 @@ impl Builder<'_> {
     fn open_element(&self, node: NodeId) -> Start {
         let dom = self.dom;
         let Some(style) = dom.style(node).cloned() else { return Start::Done(Vec::new()) };
+        // The page keeps the styles of the element and of its pseudo-elements with the results of the pass.
+        const PSEUDOS: [Pseudo; Pseudo::COUNT] =
+            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
+        let pseudos = PSEUDOS.iter().filter(|p| dom.pseudo_style(node, **p).is_some()).count();
+        super::meter::add((1 + pseudos) * super::meter::STYLE);
         if style.display == Display::None {
             return Start::Done(Vec::new());
         }
@@ -807,6 +824,9 @@ impl Builder<'_> {
         let order = if dom.is_html(node, "details") { Some(self.details_children(node, style, &mut out)) } else { None };
         let flat = if order.is_none() { Some(dom.flat_children(node)) } else { None };
         for c in order.into_iter().flatten().chain(flat.into_iter().flatten()) {
+            if super::meter::over() {
+                break;
+            }
             match dom.kind(c) {
                 NodeKind::Element => out.extend(self.element(c)),
                 NodeKind::Text => {

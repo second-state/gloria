@@ -11,6 +11,7 @@
 //! `--time-limit S` stops the load and the timers after S seconds of real time. `--events` prints a record of the
 //! load for `scripts/acceptance.py`: one line for each fact, with a tab between the fields.
 //! `--heap-limit MIB` sets the heap limit of the page and of each worker, in MiB (`Page::set_heap_limit`).
+//! `--layout-limit MIB` sets the layout limit of the page, in MiB (`Page::set_layout_limit`).
 //!
 //! `cargo run -p gloria-ref -- --replay acceptance-pages/NAME --settle 3000 --events --out page.png`
 
@@ -22,7 +23,7 @@ use std::time::Instant;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
+const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
     let mut replay = None;
     let (mut settle_ms, mut time_limit, mut events) = (0.0f32, 0.0f32, false);
     let mut heap_limit = None;
+    let mut layout_limit = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = |name: &str| -> Option<f32> {
@@ -68,6 +70,10 @@ fn main() -> ExitCode {
             },
             "--heap-limit" => match number("--heap-limit") {
                 Some(v) => heap_limit = Some((v as usize) << 20),
+                None => return ExitCode::FAILURE,
+            },
+            "--layout-limit" => match number("--layout-limit") {
+                Some(v) => layout_limit = Some((v as usize) << 20),
                 None => return ExitCode::FAILURE,
             },
             "--replay" => replay = args.next(),
@@ -129,6 +135,9 @@ fn main() -> ExitCode {
     if let Some(bytes) = heap_limit {
         page.set_heap_limit(bytes);
         page.set_worker_heap_limit(bytes);
+    }
+    if let Some(bytes) = layout_limit {
+        page.set_layout_limit(bytes);
     }
     let mut setup = gloria_ref::engine_setup();
     let engine_clock = clock.clone();
@@ -285,6 +294,9 @@ impl Record {
         // The bytes of the heap of the documents: now, and the largest value. Then the same for the workers.
         let heap = page.heap_memory();
         self.line(&["heap", &heap.bytes.to_string(), &heap.peak.to_string(), &heap.worker_bytes.to_string(), &heap.worker_peak.to_string()]);
+        // The bytes of the results of the layout of the documents: now, and the largest value.
+        let (layout, layout_peak) = page.layout_memory();
+        self.line(&["layout", &layout.to_string(), &layout_peak.to_string()]);
         let size = page.content_size();
         self.line(&["content-size", &size.width.to_string(), &size.height.to_string()]);
         self.line(&["title", page.title()]);

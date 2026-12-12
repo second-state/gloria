@@ -7,6 +7,7 @@ pub mod fragment;
 pub mod grid;
 pub mod inline;
 pub mod linebreak;
+pub(crate) mod meter;
 pub mod sticky;
 pub mod table;
 pub mod tree;
@@ -194,6 +195,8 @@ impl<'a> LayoutCx<'a> {
             Some(w) => *w,
             None => {
                 let w = self.text.measure(font, style.font_size, text);
+                // The table of the widths lives to the end of the pass.
+                meter::add(text.len() + std::mem::size_of::<(String, f32)>() + meter::BLOCK);
                 cache.insert(text.to_string(), w);
                 w
             }
@@ -564,7 +567,8 @@ impl<'a> LayoutCx<'a> {
     /// The fragment is at (0, 0). `forced_height` is a content-box height that the caller decided (stretch).
     pub fn layout_box(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
         // The stack is low (`gloria_js::guard`): the box is empty.
-        if crate::guard::stack_low() {
+        // The same if the pass holds more than its limit (`meter`): the page does not use the result.
+        if crate::guard::stack_low() || meter::over() {
             let dims = self.dims(&b.style, cb.width);
             return self.make_box(b, GSize::new(content_w, forced_height.unwrap_or(0.0)), &dims, "block");
         }
@@ -863,12 +867,18 @@ impl<'a> LayoutCx<'a> {
     }
 }
 
-/// Sets the layout slot of each node from the fragment tree.
-pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
+/// Empties the layout slot of each node: no node has a box.
+pub(crate) fn clear_rects(dom: &mut crate::dom::Dom) {
     use crate::dom::DomTree;
     for n in dom.composed_descendants(dom.document()) {
         dom.set_layout_rect(n, None);
     }
+}
+
+/// Sets the layout slot of each node from the fragment tree.
+pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
+    use crate::dom::DomTree;
+    clear_rects(dom);
     fn walk(dom: &mut crate::dom::Dom, f: &Fragment, ox: f32, oy: f32) {
         if crate::guard::stack_low() {
             return;

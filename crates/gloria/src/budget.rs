@@ -16,6 +16,10 @@ pub const DEFAULT_MESSAGE_BYTES: usize = 128 << 20;
 /// number (`Page::set_blob_limit`).
 pub const DEFAULT_BLOB_BYTES: usize = 256 << 20;
 
+/// The largest number of bytes of the results of the layout of the documents of a page, if the host sets no
+/// other number (`Page::set_layout_limit`).
+pub const DEFAULT_LAYOUT_BYTES: usize = 512 << 20;
+
 /// The memory of one kind of one page: the bytes that the page holds now, and the limit.
 ///
 /// A document whose origin is not the origin of the document of the page is a foreign document. All foreign
@@ -63,6 +67,16 @@ impl Budget {
         self.limit.get() / 2
     }
 
+    /// The number of bytes that a document can take now. `foreign` is true for a foreign document.
+    pub fn room(&self, foreign: bool) -> usize {
+        let room = self.limit().saturating_sub(self.get());
+        if foreign {
+            room.min(self.foreign_limit().saturating_sub(self.foreign()))
+        } else {
+            room
+        }
+    }
+
     /// Sets the limit. It is at most the largest limit of the budget. Memory that the page holds already stays.
     pub fn set_limit(&self, bytes: usize) {
         self.limit.set(bytes.min(self.max));
@@ -98,6 +112,13 @@ impl Charge {
         held.held.set(held.get().saturating_add(bytes));
         held.peak.set(held.peak.get().max(held.get()));
         Charge { held: held.clone(), bytes, foreign }
+    }
+}
+
+impl Charge {
+    /// The number of bytes of the part.
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 }
 

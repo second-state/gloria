@@ -646,9 +646,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let flush = |pending: &mut Option<Pending>, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, shift: f32| {
         if let Some(p) = pending.take() {
             let run = &runs[p.run];
-            let frag = Fragment {
-                rect: Rect::new(p.x, baseline - shift - run.metrics.ascent, p.width, run.metrics.ascent + run.metrics.descent),
-                kind: FragKind::Text(Box::new(TextFrag {
+            let frag = Fragment::new(
+                Rect::new(p.x, baseline - shift - run.metrics.ascent, p.width, run.metrics.ascent + run.metrics.descent),
+                FragKind::Text(Box::new(TextFrag {
                     text: p.text,
                     style: run.style.clone(),
                     node: run.node,
@@ -656,8 +656,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     ascent: run.metrics.ascent,
                     justify,
                 })),
-                children: Vec::new(),
-            };
+                Vec::new(),
+            );
             match frames.last_mut() {
                 Some(f) => f.children.push(frag),
                 None => line_children.push(frag),
@@ -825,9 +825,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         let width = cx.measure(style, ELLIPSIS);
         let mut first = true;
         if let Some(end) = cut_line(cx, &mut line_children, right - width, &mut first) {
-            line_children.push(Fragment {
-                rect: Rect::new(end, baseline - strut.ascent, width, strut.ascent + strut.descent),
-                kind: FragKind::Text(Box::new(TextFrag {
+            line_children.push(Fragment::new(
+                Rect::new(end, baseline - strut.ascent, width, strut.ascent + strut.descent),
+                FragKind::Text(Box::new(TextFrag {
                     text: ELLIPSIS.to_string(),
                     style: b.style.clone(),
                     node: None,
@@ -835,14 +835,14 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     ascent: strut.ascent,
                     justify: 0.0,
                 })),
-                children: Vec::new(),
-            });
+                Vec::new(),
+            ));
         }
     }
 
     let line_width = if container_width.is_finite() { container_width } else { content_width };
     let fragment =
-        Fragment { rect: Rect::new(0.0, y, line_width, line_height), kind: FragKind::Line, children: line_children };
+        Fragment::new(Rect::new(0.0, y, line_width, line_height), FragKind::Line, line_children);
     Some(Line { fragment, baseline, content_width })
 }
 
