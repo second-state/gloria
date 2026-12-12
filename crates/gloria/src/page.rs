@@ -3554,6 +3554,12 @@ impl Page {
         self.c.layout_held.set_limit(bytes);
     }
 
+    /// The number of bytes that the states of the compression streams of the page hold now: a constant for
+    /// each stream, and the input that a `DecompressionStream` did not read (`js::compression::MAX_CODEC_BYTES`).
+    pub fn stream_memory(&self) -> usize {
+        self.c.codec_held.get()
+    }
+
     /// The number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the page hold now.
     pub fn blob_memory(&self) -> usize {
         self.c.blob_held.get()

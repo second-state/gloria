@@ -7,7 +7,6 @@ mod common;
 use common::{empty, Harness};
 use gloria::host::ScriptedResponse;
 use gloria::navigate::PageEvent;
-use gloria::page::InputEvent;
 
 const A: &str = "http://a.test";
 const B: &str = "http://b.test";

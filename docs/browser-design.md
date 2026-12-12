@@ -235,6 +235,12 @@ Three groups of functions of `DomTree` give the other views:
 | The composed tree: each tree with the shadow trees of its hosts | `composed_parent`, `composed_root`, `composed_contains`, `composed_descendants`, `shadow_root`, `shadow_host` | `isConnected`, `getRootNode({composed})`, the search for style sheets, frames, and custom elements, the reactions, the path of an event |
 | The flat tree: the children of a host are the children of its shadow root, and the children of a slot are its assigned nodes or its fallback content | `flat_children`, `flat_parent`, `flat_parent_element`, `flat_descendants`, `assigned_slot`, `assigned_nodes` | Style inheritance, the box tree, the hit test, the hover chain, the Tab order, `autofocus`, `innerText`, the scroll containers of an element |
 
+`innerText` of a shadow host runs on the children of the host in the node tree, with the boxes that the flat tree
+gives them (`js/window.rs`, `inner_text`). A child in a slot gives its text; a line break is between two children
+whose slots are in different blocks. A child without a slot has no box and gives nothing. The text of the shadow
+tree, with the fallback content of a slot, is never in the result: a script must not read a closed shadow tree
+through its host. An element that the page does not show gives its text content.
+
 - **Slot assignment.** The DOM tree assigns the slots when a change can alter them: a child of a host comes or
   goes, a `slot` attribute or the `name` of a slot changes, a slot comes into or goes out of a shadow tree, and
   `slot.assign()`. Each element and each text node keeps its slot, and each slot keeps its nodes. A change of an
@@ -1855,6 +1861,7 @@ impl Page {
     pub fn message_memory(&self) -> usize;
     pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects and `blob:` URLs; the default is 256 MiB
     pub fn blob_memory(&self) -> usize;
+    pub fn stream_memory(&self) -> usize;                         // the states of the compression streams
     pub fn set_layout_limit(&mut self, bytes: usize);             // styles, fragment trees, display lists; the default is 256 MiB
     pub fn layout_memory(&self) -> (usize, usize);                // the bytes now, and the largest value
     pub fn memory_peaks(&self) -> (usize, usize);                 // the largest values of the two numbers

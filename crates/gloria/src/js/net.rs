@@ -773,3 +773,34 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         vm.method(internal, name, *length, *func);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::list;
+    use gloria_js::{Engine, EngineError};
+
+    /// A list of the bindings with a false length of 4294967295 reaches a native function. The bindings are
+    /// trusted code, so a script of a page cannot make such a list any more; the native function still does
+    /// not trust the length. The task ends at the step budget, before the loop, and Rust makes no list.
+    #[test]
+    fn a_list_with_a_false_length_ends_at_the_step_budget() {
+        let mut e = Engine::new();
+        e.set_step_limit(1_000_000);
+        let start = std::time::Instant::now();
+        let vm = e.vm();
+        let v = vm.eval_trusted_script("({ 0: 1, 1: 2, length: 4294967295 })", "").map_err(|_| "the script failed").unwrap();
+        let steps = vm.steps;
+        let result = list(vm, v);
+        assert!(result.is_err());
+        assert!(matches!(vm.fatal, Some(EngineError::StepLimit)), "the task did not end at the step budget");
+        // The length is paid in one step count: no element was read.
+        assert_eq!(vm.steps, steps + 4294967295);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        // A list with a true length gives its elements.
+        let mut e = Engine::new();
+        e.set_step_limit(1_000_000);
+        let vm = e.vm();
+        let v = vm.eval_trusted_script("[1, 2, 3]", "").map_err(|_| "the script failed").unwrap();
+        assert_eq!(list(vm, v).map(|l| l.len()).map_err(|_| "the list failed"), Ok(3));
+    }
+}

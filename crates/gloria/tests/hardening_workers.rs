@@ -1,63 +1,26 @@
 //! Workers, message ports, Blob objects, the structured clone, streams, compression, and the limits of a page:
 //! the attack tests of a security review. Each test states the safe behavior.
 //!
-//! A test with the comment `DEFECT` fails now: the comment has the attack, the severity, and the root cause.
+//! A test with the comment `DEFECT` failed before the fix: the comment has the attack, the severity, and the root cause.
 //! A test without that comment is an attack that the code resists.
 //!
 //! The review looked for defects that a mechanism against changed built-in objects does not repair: memory of
 //! Rust that a script fills and that no limit counts, work of a native function that the step budget does not
 //! count, and a task in slices that stops in the middle of a sequence of the bindings.
 //!
-//! The tests of memory count the bytes that the thread of the test holds (`live`). The allocator of this test
-//! program counts each allocation of the thread, so the number has the memory of Rust that is not in the heap
-//! of the engine.
+//! The tests of memory read the counts of the page (`Page::stream_memory`, `Page::memory_peaks`,
+//! `Page::heap_memory`) and the capacity of the text that the page gives to the host.
 
 mod common;
 mod workers;
 
 use common::Harness;
 use gloria::host::Clock;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use gloria::navigate::PageEvent;
 use std::time::{Duration, Instant};
 use workers::{errors, json, run};
 
-/// The allocator of the system, with a count of the bytes that each thread holds.
-struct Counting;
-
-thread_local! {
-    static LIVE: Cell<isize> = const { Cell::new(0) };
-}
-
-fn count(change: isize) {
-    // The value is not there while the thread ends.
-    let _ = LIVE.try_with(|c| c.set(c.get() + change));
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size() as isize);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        count(-(layout.size() as isize));
-        unsafe { System.dealloc(p, layout) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count(size as isize - layout.size() as isize);
-        unsafe { System.realloc(p, layout, size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-/// The bytes that this thread holds now.
-fn live() -> isize {
-    LIVE.with(|c| c.get())
-}
-
-const MIB: isize = 1 << 20;
+const MIB: usize = 1 << 20;
 
 /// The heap limit of the pages of the memory tests.
 const HEAP: usize = 64 << 20;
@@ -132,27 +95,32 @@ fn assert_linear(what: &str, small: Duration, large: Duration) {
 #[test]
 fn the_input_of_a_decompression_stream_counts_in_a_limit() {
     let mut h = small_page();
-    let before = live();
     // A raw DEFLATE stream of stored blocks: 5 bytes of header and 65535 bytes of data in each block.
     ev(
         &mut h,
         "const size = 65540 * 64; globalThis.data = new Uint8Array(size);
          for (let at = 0; at < size; at += 65540) { data[at + 1] = 255; data[at + 2] = 255; }
-         globalThis.keep = []; globalThis.reads = 0;
+         globalThis.keep = []; globalThis.reads = 0; globalThis.refused = 0;
          globalThis.timer = setInterval(() => {
            const d = new DecompressionStream('deflate-raw');
            const w = d.writable.getWriter();
-           w.write(data).catch(() => {});
+           w.write(data).catch((e) => { if (e instanceof RangeError) refused++; });
            d.readable.getReader().read().then(() => { reads++; }, () => {});
            keep.push(d, w);
            if (keep.length === 160) clearInterval(timer);
          }, 0); 0",
     );
-    pumps(&mut h, 100);
+    // The count of the page has the input that waits in each decompressor: it grows above the constant of the
+    // 80 states, and it stays in the limit of 64 MiB. The stream refuses the chunks that do not fit.
+    let mut most = 0;
+    for _ in 0..100 {
+        pumps(&mut h, 1);
+        most = most.max(h.page.stream_memory());
+    }
     assert_eq!(ev(&mut h, "keep.length"), "160");
-    let grew = (live() - before) / MIB;
-    // The heap of the page holds at most 64 MiB, and the states of the streams hold at most 64 MiB.
-    assert!(grew < 160, "80 streams that nobody reads hold {grew} MiB; the heap limit is 64 MiB and the limit of the stream states is 64 MiB");
+    assert!(most > 32 * MIB, "the count of the stream states has no input: {most} bytes for 80 streams with 4 MiB each");
+    assert!(most <= 64 * MIB, "the streams hold {most} bytes; the limit of the stream states is 64 MiB");
+    assert_ne!(ev(&mut h, "refused"), "0", "no write was refused");
 }
 
 /// DEFECT. Severity: high.
@@ -167,12 +135,14 @@ fn the_input_of_a_decompression_stream_counts_in_a_limit() {
 #[test]
 fn the_console_log_has_a_limit() {
     let mut h = small_page();
-    let before = live();
     ev(&mut h, "globalThis.line = 'x'.repeat(1 << 20); globalThis.tasks = 0; globalThis.timer = setInterval(() => { for (let i = 0; i < 16; i++) console.log(line); if (++tasks === 20) clearInterval(timer); }, 0); 0");
     pumps(&mut h, 30);
     assert_eq!(ev(&mut h, "tasks"), "20");
-    let grew = (live() - before) / MIB;
-    assert!(grew < 160, "the console log of a page with a heap limit of 64 MiB holds {grew} MiB");
+    // The buffers of the lines that wait for the host: 320 lines of 1 MiB came.
+    let log = h.page.take_log();
+    let held: usize = log.iter().map(|l| l.text.capacity()).sum();
+    assert!(held <= gloria::page::LOG_BYTES + gloria::page::LOG_LINE_BYTES + 1024, "the console log holds {held} bytes in {} lines", log.len());
+    assert!(log.iter().all(|l| l.text.len() <= gloria::page::LOG_LINE_BYTES + 64));
 }
 
 /// DEFECT. Severity: high.
@@ -186,12 +156,21 @@ fn the_console_log_has_a_limit() {
 #[test]
 fn the_script_errors_that_wait_for_the_host_have_a_limit() {
     let mut h = small_page();
-    let before = live();
     ev(&mut h, "globalThis.text = 'x'.repeat(1 << 20); globalThis.tasks = 0; globalThis.timer = setInterval(() => { for (let i = 0; i < 16; i++) reportError(text); if (++tasks === 10) clearInterval(timer); }, 0); 0");
     pumps(&mut h, 20);
     assert_eq!(ev(&mut h, "tasks"), "10");
-    let grew = (live() - before) / MIB;
-    assert!(grew < 160, "the script errors of a page with a heap limit of 64 MiB hold {grew} MiB");
+    // The buffers of the events and of the lines that wait for the host: 160 errors of 1 MiB came.
+    let mut held = 0;
+    let mut count = 0;
+    for event in h.page.take_events() {
+        if let PageEvent::ScriptError { message, url, stack, .. } = event {
+            count += 1;
+            held += message.capacity() + url.capacity() + stack.map_or(0, |s| s.capacity());
+        }
+    }
+    held += h.page.take_log().iter().map(|l| l.text.capacity()).sum::<usize>();
+    assert_eq!(count, 160);
+    assert!(held < 32 * MIB, "the script errors that wait hold {held} bytes");
 }
 
 /// DEFECT. Severity: medium.
@@ -209,11 +188,17 @@ fn the_script_errors_that_wait_for_the_host_have_a_limit() {
 #[test]
 fn the_names_of_workers_count_in_a_limit() {
     let mut h = small_page();
-    let before = live();
     let out = ev(&mut h, "{ const name = 'x'.repeat(4 << 20); for (let i = 0; i < 60; i++) new Worker('/never.js', { name }).terminate(); 'done' }");
-    let grew = (live() - before) / MIB;
     assert_eq!(out, "done");
-    assert!(grew < 160, "60 workers that ended hold {grew} MiB of names in one task; the heap limit is 64 MiB");
+    // The name counts in the budget of the messages while the worker lives, and `terminate()` gives it back:
+    // the peak has one name, not 60.
+    let (peak, _) = h.page.memory_peaks();
+    assert!(peak >= 4 * MIB, "the name of a worker does not count: the peak is {peak} bytes");
+    assert!(peak < 16 * MIB, "60 workers that ended hold {peak} bytes of names in one task");
+    assert_eq!(h.page.message_memory(), 0);
+    // A worker that lives keeps its name in the count.
+    ev(&mut h, "globalThis.kept = new Worker('/never.js', { name: 'y'.repeat(4 << 20) }); 0");
+    assert!(h.page.message_memory() >= 4 * MIB);
 }
 
 // ---- Work that the step budget does not count ----
@@ -368,13 +353,16 @@ fn a_sparse_array_with_the_largest_length_makes_no_large_list() {
     let mut h = workers::page(&[("/echo.js", "onmessage = (e) => postMessage(e.data);")]);
     ev(&mut h, "globalThis.back = null; globalThis.w = new Worker('/echo.js'); w.onmessage = (e) => { back = e.data; }; 0");
     run(&mut h);
-    let before = live();
+    let before = h.page.heap_memory();
     let start = Instant::now();
     ev(&mut h, "{ const a = []; a[4294967294] = 'last'; w.postMessage(a); 0 }");
     run(&mut h);
     assert_eq!(ev(&mut h, "[back.length, back[4294967294], Object.keys(back).length].join()"), "4294967295,last,1");
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
-    assert!((live() - before) / MIB < 16, "{} MiB", (live() - before) / MIB);
+    // A list with one place for each index has 32 GiB: the heaps and the messages stayed small.
+    let after = h.page.heap_memory();
+    assert!(after.peak < before.peak + 16 * MIB && after.worker_peak < before.worker_peak + 16 * MIB, "{before:?} {after:?}");
+    assert!(h.page.memory_peaks().0 < 16 * MIB);
 }
 
 // ---- The internal functions ----
