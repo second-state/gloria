@@ -75,8 +75,9 @@ fn is_parent_kind(vm: &Vm, n: NodeId) -> bool {
     matches!(vm.kind(n), NodeKind::Document | NodeKind::Fragment | NodeKind::Element)
 }
 
-/// The number of ancestors that a native function reads for one step of the task.
-pub(crate) const ANCESTORS_PER_STEP: u64 = 4;
+/// The steps of the task for one ancestor that a native function reads. The read of a node needs the time of
+/// about 3 steps of the interpreter (`docs/performance.md`, "The DOM tree in a loop of a script").
+pub(crate) const ANCESTOR_STEPS: u64 = 3;
 
 /// Counts the ancestors of `n` as steps of the task. A native function that walks from a node to its root
 /// calls this function: the time of the walk grows with the depth of the tree, and a script controls the depth.
@@ -87,7 +88,7 @@ pub(crate) fn count_ancestors(vm: &mut Vm, n: NodeId) -> JsResult<()> {
         levels += 1;
         cur = vm.composed_parent(c);
     }
-    vm.tick(levels / ANCESTORS_PER_STEP)
+    vm.tick(levels * ANCESTOR_STEPS)
 }
 
 /// `DomTree::contains`, with the walk counted as steps of the task.
@@ -101,7 +102,7 @@ pub(crate) fn contains_counted(vm: &mut Vm, n: NodeId, other: NodeId) -> JsResul
         levels += 1;
         cur = vm.parent(c);
     }
-    vm.tick(levels / ANCESTORS_PER_STEP)?;
+    vm.tick(levels * ANCESTOR_STEPS)?;
     Ok(cur.is_some())
 }
 
