@@ -1035,6 +1035,8 @@ fn symbol_for(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         return Ok(Value::sym(*s));
     }
     let s = vm.heap.new_symbol(Some(k.clone()));
+    // A registered symbol stays until the heap goes away.
+    vm.heap.note_guest_fixed(32 + k.len() * 2);
     vm.heap.symbol_registry.insert(k, s);
     Ok(Value::sym(s))
 }

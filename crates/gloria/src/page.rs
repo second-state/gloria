@@ -768,6 +768,13 @@ pub struct HeapMemory {
     pub peak: usize,
     /// The heap limit of the documents (`Page::set_heap_limit`). 0 means no limit.
     pub limit: usize,
+    /// The part of `bytes` that the foreign documents hold: the documents of the frames whose origin is not
+    /// the origin of the document of the page. The number is exact after a collection of the full heap.
+    pub foreign_bytes: usize,
+    /// The largest value of `foreign_bytes` since the page made the heap.
+    pub foreign_peak: usize,
+    /// The foreign documents hold at most this number of bytes together: one half of `limit`.
+    pub foreign_limit: usize,
     /// The heaps of the workers hold this number of bytes together now.
     pub worker_bytes: usize,
     /// The largest value that the heap of one worker had. The workers that ended are not in this number.
@@ -1622,7 +1629,7 @@ impl Core {
             // runs after it, so the old results go away first.
             self.drop_layout();
             self.animator.sync(self.hosts.clock.now());
-            crate::layout::meter::begin(self.layout_held.room(foreign));
+            crate::layout::meter::begin(self.style_room(dom, foreign));
             rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
             if self.styles_refused(dom, foreign) {
                 return;
@@ -1631,7 +1638,7 @@ impl Core {
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.hosts.clock.now());
-            crate::layout::meter::begin(self.layout_held.room(foreign));
+            crate::layout::meter::begin(self.style_room(dom, foreign));
             let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
             if self.styles_refused(dom, foreign) {
                 return;
@@ -1699,6 +1706,19 @@ impl Core {
         }
     }
 
+    /// The bytes that a pass of the cascade can make. The nodes own their computed styles, and a node is in
+    /// the heap: the styles of a foreign document must also fit in the part of the heap that the foreign
+    /// documents have ("The heap limit" in the design). No task runs in the cascade, so the heap limit cannot
+    /// stop it.
+    fn style_room(&self, dom: &Dom, foreign: bool) -> usize {
+        let room = self.layout_held.room(foreign);
+        if foreign {
+            room.min(dom.guest_heap_room())
+        } else {
+            room
+        }
+    }
+
     /// Ends the count of a pass of the cascade. The new styles are in the budget with the results of the last
     /// layout. Returns true if the styles needed more memory than the layout limit: then the page refused the pass.
     fn styles_refused(&mut self, dom: &mut Dom, foreign: bool) -> bool {
@@ -1708,6 +1728,11 @@ impl Core {
             return true;
         }
         if bytes != 0 {
+            if foreign {
+                // The heap finds the size of a node at its next collection. Tell it now: the styles of
+                // the next pass must fit in the part of the foreign documents with the styles of this pass.
+                dom.note_host_bytes(bytes);
+            }
             let old = self.layout_charge.take().map_or(0, |c| c.bytes());
             self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, old + bytes, foreign));
         }
@@ -2249,9 +2274,15 @@ impl Page {
     ///
     /// The limit is not exact. The heap can pass it by the memory that one native function makes before the
     /// next check. A host on a small device also sets a limit of the operating system for its process.
+    ///
+    /// The foreign documents (the documents of the frames whose origin is not the origin of the document of
+    /// the page) hold at most one half of the limit together. A task of a foreign document that needs more
+    /// ends in the same way, and the document of the page keeps the other half.
     pub fn set_heap_limit(&mut self, bytes: usize) {
         self.heap_limit = bytes;
-        self.dom.engine().set_heap_limit(bytes);
+        let engine = self.dom.engine();
+        engine.set_heap_limit(bytes);
+        engine.vm().set_guest_heap_limit(bytes / 2);
     }
 
     /// Sets the heap limit of each worker of the page, in bytes. The default is `DEFAULT_WORKER_HEAP_LIMIT`.
@@ -2269,7 +2300,8 @@ impl Page {
     pub fn heap_memory(&mut self) -> HeapMemory {
         let (worker_bytes, worker_peak) = self.workers.iter_mut().map(|w| w.heap_memory()).fold((0, 0), |(b, p), (wb, wp)| (b + wb, p.max(wp)));
         let engine = self.dom.engine();
-        HeapMemory { bytes: engine.heap_bytes(), peak: engine.heap_bytes_peak(), limit: self.heap_limit, worker_bytes, worker_peak, worker_limit: self.worker_heap_limit }
+        let (foreign_bytes, foreign_peak) = (engine.vm_ref().guest_heap_bytes(), engine.vm_ref().guest_heap_bytes_peak());
+        HeapMemory { bytes: engine.heap_bytes(), peak: engine.heap_bytes_peak(), limit: self.heap_limit, foreign_bytes, foreign_peak, foreign_limit: self.heap_limit / 2, worker_bytes, worker_peak, worker_limit: self.worker_heap_limit }
     }
 
     /// Sets the largest number of frames (`iframe` elements with a document) of the page. The default is 32.
@@ -2298,7 +2330,9 @@ impl Page {
         held
     }
 
-    pub(crate) fn lend(&mut self) {
+    /// Makes the nodes that the page holds outside of the heap roots of the collector, until the end of the
+    /// next task.
+    fn pin_held_nodes(&mut self) {
         // The nodes are in the heap of the page. The heap of a worker has no node.
         if self.worker.is_none() {
             let mut held = self.held_nodes();
@@ -2306,6 +2340,10 @@ impl Page {
             held.extend(self.other_held_nodes());
             self.dom.document_data_mut().pinned.extend(held);
         }
+    }
+
+    pub(crate) fn lend(&mut self) {
+        self.pin_held_nodes();
         self.c.history_length = self.nav.entries.len();
         self.c.module_files.borrow_mut().current = self.c.doc_id;
         let core = self.c.0.take().expect("the page holds its state: a task does not start in a task");
@@ -2331,6 +2369,17 @@ impl Page {
     }
 
     fn run_task<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static, whole: bool) -> Option<T> {
+        // The foreign documents hold their part of the heap and its extra part: a task of a foreign document
+        // ends before it starts ("The heap limit" in the design). The heap limit ends a task only at a
+        // safepoint of the interpreter, and the Rust code of a task can put memory into the heap before that.
+        if self.worker.is_none() && self.heap_limit != 0 && self.dom.guest_heap_room() == 0 && crate::frames::foreign_core(&self.dom, &self.c) {
+            // The question can collect, as the task can.
+            self.pin_held_nodes();
+            if self.dom.guest_heap_full() {
+                self.task_error(Some(EngineError::OutOfMemory));
+                return None;
+            }
+        }
         let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
         let slot = out.clone();
         self.c.task = Some(Box::new(move |vm| {
@@ -4133,6 +4182,8 @@ fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64
     // The bindings are not a part of what a page can make: the limit starts after them, but it counts them.
     if heap_limit != 0 {
         engine.set_heap_limit(heap_limit);
+        // The realms of the foreign documents are the guest realms of the engine (`dom::create_frame_realm`).
+        engine.vm().set_guest_heap_limit(heap_limit / 2);
     }
     engine
 }

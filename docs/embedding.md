@@ -886,6 +886,8 @@ limit for each of them, as it has for the canvases:
 | The messages that wait: `postMessage` to a worker, to its owner, to a message port in another heap, and to a window of another origin | 128 MiB | `Page::set_message_limit(bytes)` | `Page::message_memory()` | `postMessage` throws `QuotaExceededError`; a message for a window of another origin does not go, and the log gets a `Warn` line |
 | The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
 | The styles, the fragment trees, and the display lists of the documents | 256 MiB | `Page::set_layout_limit(bytes)` | `Page::layout_memory()` | The document shows nothing, and the host gets `PageEvent::OutOfMemory` ("The layout limit", below) |
+| The states of the compression streams (`CompressionStream`, `DecompressionStream`) | 64 MiB | No setter | `Page::stream_memory()` | The constructor throws a `RangeError` |
+| The heap of the documents | 512 MiB | `Page::set_heap_limit(bytes)` | `Page::heap_memory()` | A `RangeError`, or the task ends and the host gets `PageEvent::OutOfMemory` ("The heap limit", below) |
 
 The frames whose origin is not the origin of the page, and their workers, get at most one half of each number
 together. A limit that the host makes smaller frees nothing: the page keeps what it holds, and it takes no more.
@@ -921,6 +923,14 @@ frames together). The default is `gloria::page::DEFAULT_HEAP_LIMIT` (512 MiB). `
 is the limit of each worker; the default is `DEFAULT_WORKER_HEAP_LIMIT` (256 MiB). 0 means no limit. The limits
 stay for the documents of later navigations. `Page::heap_memory()` gives the bytes now, the largest value
 since the navigation, and the limits; read it to select the numbers for a device.
+
+The frames whose origin is not the origin of the page hold at most one half of the heap limit together
+(`HeapMemory::foreign_limit`; `foreign_bytes` and `foreign_peak` are their bytes). A frame that fills its half
+gets the RangeError, or its task ends and the host gets `PageEvent::OutOfMemory` with the URL of the frame;
+the document of the page keeps its memory and runs its tasks. After such an end the frames can hold one eighth
+of the limit more, and above that the page starts no task of such a frame: the frame runs again when the page
+removes memory of the frames (it removes a frame or navigates it). The realm of each frame needs 5 MiB, so a
+heap limit below 32 MiB leaves little for a frame of another origin.
 
 - An ArrayBuffer, a typed array, or a string that does not fit throws a RangeError in the script.
 - Each other allocation that does not fit ends the task. The script cannot catch this end. The host gets

@@ -585,8 +585,10 @@ pub(crate) fn sync_page(vm: &mut Vm, core: &mut crate::page::Core) {
 
 /// Makes a realm with an empty document for a frame. The document is not a root: the caller keeps it in a handle
 /// until the bindings of the realm keep it. Returns the id of the realm and the document.
-pub(crate) fn create_frame_realm(vm: &mut Vm, core: Box<crate::page::FrameCore>) -> Option<(u16, NodeId)> {
-    let realm = vm.create_realm().ok()?;
+/// `foreign`: the document is a foreign document (`frames::foreign_core`). Its realm is a guest realm of the
+/// engine: the heap counts its values for the part of the foreign documents ("The heap limit" in the design).
+pub(crate) fn create_frame_realm(vm: &mut Vm, core: Box<crate::page::FrameCore>, foreign: bool) -> Option<(u16, NodeId)> {
+    let realm = vm.create_realm_in(foreign).ok()?;
     let from = vm.enter_realm(realm);
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;

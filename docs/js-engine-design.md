@@ -118,7 +118,8 @@ Later direction: a generational GC. Objects do not move. Thus the first step is 
 
 A script that is not trusted controls how much memory the heap holds. Thus the heap counts its bytes, and a
 host can set a limit (`Engine::set_heap_limit(bytes)`, `Vm::set_heap_limit`). An engine has no limit until the
-host sets one. `Engine::heap_bytes()` is the count now, and `Engine::heap_bytes_peak()` is its largest value.
+host sets one. A host that has realms of an owner that it does not trust gives them a part of the limit
+("The guest part"). `Engine::heap_bytes()` is the count now, and `Engine::heap_bytes_peak()` is its largest value.
 The tests are `tests/heap_bytes.rs` and `tests/heap_limit.rs`.
 
 ### What the count has
@@ -199,6 +200,69 @@ The mark phase needs little memory of its own. The elements of a long array go i
 A block that grows (the elements of an array, the property values, the entries of a Map) grows to twice its
 size. If a block of 64 KiB or more does not fit below the limit after that step, it grows by one sixteenth
 (`heap::grow_vec`): the count passes the limit by a small step.
+
+### The guest part
+
+One heap can have realms of more than one owner: a page puts the documents of all its frames into one heap,
+and a frame of another origin is not trusted by the page. Thus the heap has two accounts, the host account and
+the guest account. Each realm is a realm of one account: `Vm::create_realm_in(guest)` sets it, and
+`Vm::create_realm` gives the new realm the account of the current realm. The guest realms hold at most
+`Vm::set_guest_heap_limit(bytes)` together. The host account has no limit of its own: it has the heap limit
+minus the bytes of the guest account. Without a heap limit, the guest limit has no effect.
+`Vm::guest_heap_bytes()` is the count of the guest account. The tests are `tests/heap_guest.rs`.
+
+The heap has no owner for each item, and an allocation does no work for the accounts. The heap knows the bytes
+of the guest account in two ways:
+
+- **Between two full collections, the bytes that the heap grows by while a guest realm is current are
+  bytes of the guest account.** The VM tells the heap the account when the current realm changes
+  (`Heap::enter_account`). While the guest account is current, the heap limit in effect (`Heap::limit`) is the
+  number of bytes of the heap at which the guest account holds its limit, so each check of the heap limit is
+  a check of the guest limit, and "What happens at the limit" applies without a change: a RangeError, or the
+  end of the call with `OutOfMemory`. The extra part after an `OutOfMemory` is one quarter of the guest limit
+  at most, and each account has its own extra part. One string of a guest realm holds at most one sixteenth
+  of the guest limit in code units.
+- **A full collection calculates the count of the guest account again.** An object has the id of its realm
+  (the field used padding before the accounts existed, so an object has the same size). A string, a BigInt, a
+  symbol, and the box of a variable have no realm: they belong to the account of the object that the mark
+  phase found them from. The mark phase has one work list for each account. It examines one account until
+  that work list is empty; an object of the other account goes to the other work list. The roots of a realm
+  (its built-in objects, its global declarations, its modules) go to the work list of its account, and the
+  values of a WeakMap go to the work list of the account of the WeakMap. The other roots (the register
+  stack, the handles of the host, the job queue) start in the host account, so a string that only such a
+  root holds counts for the host account. The count has the slot of each item and the bytes that the item
+  owns. The cost is one comparison for each object that the mark phase reaches, and only in a heap with a
+  guest realm.
+
+A collection of the young items does not calculate the accounts: it marks the old strings without a look at
+their owners. If its mark is younger than the time when the guest account became current, it freed only
+items of the guest account, and the count of the guest account becomes smaller by the freed bytes. If not,
+the count of the guest account stays until the next full collection. Thus the count is never less than the
+truth, and it can be more than the truth between two full collections.
+
+Three kinds of bytes stay until the heap goes away or have no item: the shapes, the interned property names
+with their strings, and the registered symbols count for the account that was current when they were made
+(`Guest::fixed`), and the bytes of code count for the account that compiled the code (`CodeBytes` has the
+counter of the guest account).
+
+A host that starts a call for a guest realm asks `Vm::guest_heap_full()` first. The heap limit ends a call
+only at a safepoint of the interpreter after a collection is due, and the Rust code of the host can put memory
+into the heap before that. The function is true when the guest account holds its limit and the largest extra
+part; it collects first if the count can have garbage and no native function runs.
+
+The cost, measured with `cargo run --release -p gloria-js --example bench` (the median of 3 runs for each of
+the two binaries, 25 programs, no guest realm): the sum of the times was 2018.3 ms before the accounts and
+2014.2 ms with them. The difference (0.2 %) is less than the difference between two runs of one binary
+(1.4 %). An object has the same size as before.
+
+What the guest limit does not stop:
+
+- The memory that one native function makes before its next check ("The slack" below). The count has it, and
+  the guest account is above its limit then.
+- The memory that the host puts into a host object outside of a call (`HostObject::heap_size`). The host asks
+  `Vm::guest_heap_room()` before it makes such memory for a guest realm.
+- A realm of the host account that keeps values for a guest realm (the data of a message that a listener
+  keeps). These values are values of the host account.
 
 ### The slack
 
