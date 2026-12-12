@@ -1,0 +1,309 @@
+//! The layout limit of a page (docs/browser-design.md, section 9, "The layout limit"): a script that is not
+//! trusted cannot make the styles, the fragment trees, and the display lists of the documents larger than the
+//! limit of the host.
+//!
+//! One `p` element with text needs approximately 5 KiB: two computed styles and three fragments. The limit of
+//! the tests is 1 MiB, so a document with 400 such elements is too large, and a document with 20 is not.
+
+mod common;
+
+use common::{empty, harness, Harness};
+use gloria::budget::DEFAULT_LAYOUT_BYTES;
+use gloria::host::ScriptedResponse;
+use gloria::navigate::PageEvent;
+use gloria::page::LogLevel;
+
+const LIMIT: usize = 1 << 20;
+const A: &str = "http://a.test";
+const B: &str = "http://b.test";
+
+/// `fill(n)` adds `n` paragraphs to the body.
+const FILL: &str = "function fill(n) { let s = ''; for (let i = 0; i < n; i++) s += '<p>hello world</p>'; document.body.insertAdjacentHTML('beforeend', s); }";
+
+fn limited() -> Harness {
+    let mut h = harness("<!doctype html><title>t</title><body></body>");
+    h.page.set_layout_limit(LIMIT);
+    h
+}
+
+fn eval(h: &mut Harness, code: &str) -> String {
+    let out = h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"));
+    h.settle();
+    out
+}
+
+/// The URLs of the `PageEvent::OutOfMemory` that the host got.
+fn ends(h: &mut Harness) -> Vec<String> {
+    h.page.take_events().into_iter().filter_map(|e| if let PageEvent::OutOfMemory { url } = e { Some(url) } else { None }).collect()
+}
+
+/// The number of lines of the console log that say that the page does not show a document.
+fn lines(h: &mut Harness) -> usize {
+    h.page.take_log().into_iter().filter(|l| l.level == LogLevel::Error && l.text.contains("more memory than the layout limit of the page")).count()
+}
+
+const WIDTH: &str = "document.body.getBoundingClientRect().width";
+
+/// The script makes a document whose layout is too large: the host gets the event one time, the document
+/// shows nothing, no node has a box, and the page held no more than the limit. Then a script makes the
+/// document small, and the page shows it.
+fn too_large(script: &str) {
+    let mut h = limited();
+    eval(&mut h, script);
+    assert_eq!(ends(&mut h), ["http://portal.test/"], "{script}");
+    assert_eq!(lines(&mut h), 1, "{script}");
+    assert!(h.page.display_list().items.is_empty(), "{script}");
+    assert_eq!(eval(&mut h, WIDTH), "0", "{script}");
+    let (held, peak) = h.page.layout_memory();
+    assert!(held <= peak && peak <= LIMIT, "{script}: the page held {held} bytes, and the peak is {peak}");
+    // The state stays, and the host gets no second event for it.
+    h.settle();
+    assert_eq!(ends(&mut h), [""; 0], "{script}");
+    eval(&mut h, "for (const s of document.querySelectorAll('style')) s.remove(); document.body.removeAttribute('style'); document.body.innerHTML = '<p id=p>text</p>'; 0");
+    assert_eq!(eval(&mut h, "document.getElementById('p').getBoundingClientRect().width > 0"), "true", "{script}");
+    assert!(!h.page.display_list().items.is_empty(), "{script}");
+    assert_eq!(ends(&mut h), [""; 0], "{script}");
+    assert!(h.page.layout_memory().0 > 0, "{script}");
+}
+
+#[test]
+fn the_default_is_a_limit_and_a_page_counts_its_layout() {
+    let mut h = harness("<!doctype html><body><p>one</p><p>two</p></body>");
+    let (held, peak) = h.page.layout_memory();
+    assert!(held > 2 * std::mem::size_of::<gloria::style::ComputedStyle>() && held <= peak && peak < DEFAULT_LAYOUT_BYTES, "{held} {peak}");
+    // More content holds more bytes, and the bytes go back when the content goes away.
+    eval(&mut h, &format!("{FILL} fill(50)"));
+    let more = h.page.layout_memory().0;
+    assert!(more > held + 50 * 4096, "{held} {more}");
+    eval(&mut h, "document.body.innerHTML = '<p>one</p><p>two</p>'; 0");
+    // A list that styles share counts as one part for each owner, and the nodes that the heap did not free
+    // are owners too. Thus the number is not exactly the first number.
+    let back = h.page.layout_memory().0;
+    assert!(back.abs_diff(held) < 1024, "{held} {back}");
+    assert_eq!(ends(&mut h), [""; 0]);
+}
+
+#[test]
+fn a_document_below_the_limit_shows() {
+    let mut h = limited();
+    eval(&mut h, &format!("{FILL} fill(20)"));
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert_eq!(eval(&mut h, "document.querySelectorAll('p')[19].getBoundingClientRect().width > 0"), "true");
+    let (held, _) = h.page.layout_memory();
+    assert!(held > 20 * 4096 && held < LIMIT, "{held}");
+}
+
+#[test]
+fn many_elements_of_one_script_are_too_large() {
+    too_large(&format!("{FILL} fill(400)"));
+    too_large("for (let i = 0; i < 400; i++) { const p = document.createElement('p'); p.appendChild(document.createTextNode('hello world')); document.body.appendChild(p); }");
+    too_large("document.body.innerHTML = '<div><p>a<b>b</b><i>c</i></p></div>'; for (let i = 0; i < 8; i++) document.body.appendChild(document.body.cloneNode(true));");
+    too_large("for (let i = 0; i < 800; i++) document.body.appendChild(document.createElement('div'));");
+    too_large("for (let i = 0; i < 800; i++) { const s = document.createElement('span'); s.textContent = 'x'; document.body.appendChild(s); }");
+    too_large("let s = ''; for (let i = 0; i < 500; i++) s += '<span>x'; document.body.innerHTML = s;");
+    too_large("for (let i = 0; i < 400; i++) { const h = document.createElement('div'); document.body.appendChild(h); h.attachShadow({ mode: 'open' }).innerHTML = '<p>hello <slot></slot></p>'; }");
+}
+
+#[test]
+fn long_text_is_too_large() {
+    // The fragments of the lines have a copy of the text.
+    too_large("document.body.appendChild(document.createTextNode('hello world '.repeat(100000)));");
+    too_large("document.body.textContent = 'helloworld'.repeat(120000);");
+    too_large("document.body.style.whiteSpace = 'pre'; document.body.textContent = 'hello world\\n'.repeat(30000);");
+}
+
+#[test]
+fn a_long_word_that_breaks_between_its_characters_does_not_fill_the_table_of_the_widths() {
+    // Each line measures the rest of the word. The table of the widths does not keep these long texts.
+    let mut h = limited();
+    eval(&mut h, "document.body.style.overflowWrap = 'anywhere'; document.body.textContent = 'x'.repeat(40000); 0");
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert_ne!(eval(&mut h, "document.body.getBoundingClientRect().height"), "0");
+    let (_, peak) = h.page.layout_memory();
+    assert!(peak <= LIMIT, "{peak}");
+}
+
+#[test]
+fn the_lists_of_a_style_count_for_each_element() {
+    // The cascade makes a copy of each list for each element. 100 elements are small without the lists.
+    const SHEET: &str = "function sheet(text) { const s = document.createElement('style'); s.textContent = text; document.head.appendChild(s); }";
+    const FEW: &str = "let s = ''; for (let i = 0; i < 100; i++) s += '<p>x</p>'; document.body.innerHTML = s;";
+    let big = "const big = 'abcdefghij'.repeat(4000);";
+    let mut h = limited();
+    eval(&mut h, &format!("{FEW} 0"));
+    assert_eq!(ends(&mut h), [""; 0]);
+    for rule in [
+        "'p { box-shadow: ' + Array.from({ length: 2000 }, (_, i) => i + 'px 0 red').join(',') + ' }'",
+        "'p { text-shadow: ' + Array.from({ length: 2000 }, (_, i) => i + 'px 0 red').join(',') + ' }'",
+        "'p { background-image: url(data:image/png,' + big + ') }'",
+        "'p::before { content: \\'' + big + '\\' }'",
+        "':root { --a: ' + big + ' } p { --b: 1 }'",
+        "'p { font-family: ' + big + ' }'",
+        "'p { grid-template-columns: ' + '1px '.repeat(4000) + ' }'",
+    ] {
+        too_large(&format!("{SHEET} {big} sheet({rule}); {FEW}"));
+    }
+}
+
+#[test]
+fn tables_grids_and_flex_containers_are_too_large() {
+    too_large("let s = '<table>'; for (let r = 0; r < 20; r++) { s += '<tr>'; for (let c = 0; c < 30; c++) s += '<td>x</td>'; s += '</tr>'; } document.body.innerHTML = s + '</table>';");
+    too_large("let s = '<table><tr>'; for (let c = 0; c < 600; c++) s += '<td>x</td>'; document.body.innerHTML = s + '</tr></table>';");
+    too_large("let s = '<div style=\"display:grid;grid-template-columns:repeat(20,1fr)\">'; for (let i = 0; i < 600; i++) s += '<div>x</div>'; document.body.innerHTML = s + '</div>';");
+    too_large("let s = '<div style=\"display:flex;flex-wrap:wrap\">'; for (let i = 0; i < 600; i++) s += '<div>x</div>'; document.body.innerHTML = s + '</div>';");
+    // Flex containers in flex containers: the layout keeps a copy of the result of each level.
+    too_large("let g = document.body; for (let i = 0; i < 300; i++) { const c = document.createElement('div'); c.style.display = 'flex'; c.appendChild(document.createTextNode('x')); g.appendChild(c); g = c; }");
+}
+
+#[test]
+fn replaced_elements_and_controls_are_too_large() {
+    too_large("for (let i = 0; i < 800; i++) document.body.appendChild(document.createElement('img'));");
+    too_large("let s = ''; for (let i = 0; i < 800; i++) s += '<svg width=10 height=10><rect width=5 height=5 fill=red></rect></svg>'; document.body.innerHTML = s;");
+    too_large("for (let i = 0; i < 800; i++) document.body.appendChild(document.createElement('canvas'));");
+    too_large("for (let i = 0; i < 800; i++) document.body.appendChild(document.createElement('input'));");
+}
+
+#[test]
+fn styles_without_boxes_and_generated_content_are_too_large() {
+    // An element with `display: none` has a computed style and no box.
+    too_large("for (let i = 0; i < 800; i++) { const d = document.createElement('div'); d.style.display = 'none'; document.body.appendChild(d); }");
+    too_large("const st = document.createElement('style'); st.textContent = 'p::before{content:\"hello\"} p::after{content:\"world\"}'; document.head.appendChild(st); let s = ''; for (let i = 0; i < 200; i++) s += '<p></p>'; document.body.innerHTML = s;");
+    too_large("let s = '<ol>'; for (let i = 0; i < 300; i++) s += '<li>x</li>'; document.body.innerHTML = s + '</ol>';");
+}
+
+#[test]
+fn a_display_list_with_many_tiles_is_too_large() {
+    // The layout of 20 boxes is small. Each box has thousands of tiles of its background, and each tile is one item.
+    let mut h = limited();
+    eval(&mut h, "for (let i = 0; i < 20; i++) { const d = document.createElement('div'); d.style.cssText = 'height:100px;background:linear-gradient(red,blue) 0 0/1px 1px'; document.body.appendChild(d); }");
+    assert_eq!(ends(&mut h), ["http://portal.test/"]);
+    assert_eq!(lines(&mut h), 1);
+    assert!(h.page.display_list().items.is_empty());
+    let (held, peak) = h.page.layout_memory();
+    assert!(held > 0 && peak <= LIMIT, "{held} {peak}");
+    // The boxes exist: only the list is too large.
+    assert_eq!(eval(&mut h, "document.body.firstChild.getBoundingClientRect().height"), "100");
+    // An animation frame without a change gives no second event.
+    h.settle();
+    assert_eq!(ends(&mut h), [""; 0]);
+    eval(&mut h, "document.body.innerHTML = '<p>text</p>'; 0");
+    assert!(!h.page.display_list().items.is_empty());
+    assert_eq!(ends(&mut h), [""; 0]);
+    // One box with the tiles is below the limit.
+    eval(&mut h, "document.body.innerHTML = '<div style=\"height:100px;background:linear-gradient(red,blue) 0 0/1px 1px\"></div>'; 0");
+    assert!(h.page.display_list().items.len() >= 3000);
+    assert_eq!(ends(&mut h), [""; 0]);
+}
+
+#[test]
+fn a_script_that_reads_the_layout_in_a_loop_gets_one_pass_after_the_refusal() {
+    let mut h = limited();
+    let out = eval(&mut h, &format!("{FILL} const seen = []; for (let i = 0; i < 40; i++) {{ fill(25); seen.push(document.body.offsetHeight > 0); }} seen.lastIndexOf(true) + ',' + seen.indexOf(false)"));
+    // The reads give a height while the document is below the limit, and zero after that.
+    let (last_good, first_bad) = out.split_once(',').unwrap();
+    let (last_good, first_bad): (i32, i32) = (last_good.parse().unwrap(), first_bad.parse().unwrap());
+    assert!(last_good >= 2 && first_bad == last_good + 1 && first_bad < 20, "{out}");
+    assert_eq!(ends(&mut h), ["http://portal.test/"]);
+    assert_eq!(lines(&mut h), 1);
+}
+
+#[test]
+fn the_page_tries_again_after_each_change_and_reports_each_new_refusal() {
+    let mut h = limited();
+    eval(&mut h, &format!("{FILL} fill(400)"));
+    assert_eq!(ends(&mut h).len(), 1);
+    // A change that keeps the document large: the page tries, and the state is the same.
+    eval(&mut h, "fill(1)");
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert_eq!(eval(&mut h, WIDTH), "0");
+    // The document becomes small, then large again.
+    eval(&mut h, "document.body.innerHTML = ''; fill(10)");
+    assert_eq!(eval(&mut h, WIDTH), "384");
+    assert_eq!(ends(&mut h), [""; 0]);
+    eval(&mut h, "fill(400)");
+    assert_eq!(ends(&mut h).len(), 1);
+    assert_eq!(eval(&mut h, WIDTH), "0");
+}
+
+#[test]
+fn a_timer_that_adds_elements_without_end_stays_below_the_limit() {
+    let mut h = limited();
+    eval(&mut h, &format!("{FILL} setInterval(() => fill(50), 10); 0"));
+    for _ in 0..30 {
+        h.clock.advance(10.0);
+        h.settle();
+        let (held, peak) = h.page.layout_memory();
+        assert!(held <= LIMIT && peak <= LIMIT, "{held} {peak}");
+    }
+    assert_eq!(ends(&mut h).len(), 1);
+    assert_eq!(eval(&mut h, "document.querySelectorAll('p').length >= 1500"), "true");
+}
+
+#[test]
+fn a_new_document_starts_with_no_layout_memory() {
+    let mut h = limited();
+    eval(&mut h, &format!("{FILL} fill(400)"));
+    assert_eq!(ends(&mut h).len(), 1);
+    h.page.load_html("<!doctype html><body><p id=p>new</p></body>", "http://portal.test/next");
+    h.settle();
+    assert!(h.rect("p").width > 0.0);
+    let (held, _) = h.page.layout_memory();
+    assert!(held > 0 && held < 64 * 1024, "{held}");
+    assert_eq!(ends(&mut h), [""; 0]);
+}
+
+/// A page at `http://a.test/` with a frame of each origin. The limit is 1 MiB.
+fn framed(src: &str) -> Harness {
+    let mut h = empty();
+    h.page.set_layout_limit(LIMIT);
+    let document = |body: &str| ScriptedResponse::html(&format!("<!doctype html><body><script>{FILL}</script>{body}</body>"));
+    h.net.respond("GET", &format!("{A}/"), document(&format!("<p id=top>top</p><iframe src='{src}'></iframe>")));
+    h.net.respond("GET", &format!("{A}/frame"), document(""));
+    h.net.respond("GET", &format!("{B}/frame"), document(""));
+    h.page.navigate(&format!("{A}/"));
+    for _ in 0..6 {
+        h.clock.advance(20.0);
+        h.settle();
+    }
+    h
+}
+
+fn eval_frame(h: &mut Harness, code: &str) -> String {
+    let out = h.page.eval_in_frame(0, code).unwrap_or_else(|e| panic!("{code}: {e}"));
+    h.settle();
+    out
+}
+
+#[test]
+fn a_foreign_frame_holds_at_most_one_half_and_the_page_keeps_its_layout() {
+    // 120 paragraphs need more than one half of the limit, and less than the limit.
+    let mut h = framed(&format!("{B}/frame"));
+    eval_frame(&mut h, "fill(120)");
+    assert_eq!(ends(&mut h), [format!("{B}/frame")]);
+    assert_eq!(eval_frame(&mut h, WIDTH), "0");
+    // The document of the page has its boxes, and it can add content.
+    assert_eq!(eval(&mut h, "document.getElementById('top').getBoundingClientRect().width > 0"), "true");
+    eval(&mut h, "fill(60)");
+    assert_eq!(eval(&mut h, "document.querySelectorAll('p')[60].getBoundingClientRect().width > 0"), "true");
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert!(h.page.layout_memory().1 <= LIMIT);
+    // A frame of the origin of the page has no such part.
+    let mut h = framed(&format!("{A}/frame"));
+    eval_frame(&mut h, "fill(120)");
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert_eq!(eval_frame(&mut h, "document.querySelectorAll('p')[119].getBoundingClientRect().width > 0"), "true");
+}
+
+#[test]
+fn a_foreign_frame_at_its_limit_does_not_take_the_memory_of_the_page() {
+    let mut h = framed(&format!("{B}/frame"));
+    // The frame fills its half in steps: each step is a new pass.
+    for _ in 0..12 {
+        eval_frame(&mut h, "fill(10)");
+    }
+    assert_eq!(ends(&mut h).len(), 1);
+    // The page has the other half.
+    eval(&mut h, "fill(60)");
+    assert_eq!(eval(&mut h, "document.querySelectorAll('p')[60].getBoundingClientRect().width > 0"), "true");
+    assert_eq!(ends(&mut h), [""; 0]);
+}

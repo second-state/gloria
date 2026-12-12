@@ -153,7 +153,11 @@ fn doc_facts(vm: &Vm, core: &Core, id: u32) -> Option<(DocOrigin, String, bool)>
 /// (`crate::canvas::Budget`): a frame shows it or showed it, and its origin is not the origin of the document
 /// of the page. A document with a sandboxed origin and a document that the page unloaded are foreign documents.
 pub(crate) fn foreign_document(vm: &Vm) -> bool {
-    let Some(core) = dom::state(vm).page.as_deref() else { return false };
+    dom::state(vm).page.as_deref().is_some_and(|core| foreign_core(vm, core))
+}
+
+/// The answer of `foreign_document` for the document whose state is `core`.
+pub(crate) fn foreign_core(vm: &Vm, core: &Core) -> bool {
     core.frame_id != 0 && !doc_facts(vm, core, 0).is_some_and(|f| f.0.same(&core.origin))
 }
 

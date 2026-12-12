@@ -405,9 +405,9 @@ impl<'a> LayoutCx<'a> {
                 Marker::Text(text) => {
                     let w = self.measure(style, text);
                     let gap = style.font_size * 0.3;
-                    Fragment {
-                        rect: Rect::new(ox - w - gap, baseline - m.ascent, w, m.ascent + m.descent),
-                        kind: FragKind::Text(Box::new(TextFrag {
+                    Fragment::new(
+                        Rect::new(ox - w - gap, baseline - m.ascent, w, m.ascent + m.descent),
+                        FragKind::Text(Box::new(TextFrag {
                             text: text.clone(),
                             style: style.clone(),
                             node: None,
@@ -415,8 +415,8 @@ impl<'a> LayoutCx<'a> {
                             ascent: m.ascent,
                             justify: 0.0,
                         })),
-                        children: Vec::new(),
-                    }
+                        Vec::new(),
+                    )
                 }
                 Marker::Image(info) => {
                     let (w, h) = (info.width as f32, info.height as f32);

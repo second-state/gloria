@@ -19,7 +19,7 @@ use crate::layout::fragment::{self, Fragment};
 use crate::layout::tree::{self, ElementImage, ImageInfo, Resources};
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::Url;
-use crate::paint::build::{build, PaintInput};
+use crate::paint::build::{build_within, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
 use crate::style::Cursor;
 use gloria_js::heap::WEC;
@@ -682,6 +682,10 @@ frame_core! {
     canvas_seen: u64 = 0,
     fragment: Option<Fragment> = None,
     derived: Vec<tree::Derived> = Vec::new(),
+    layout_charge: Option<crate::budget::Charge> = None,
+    list_charge: Option<crate::budget::Charge> = None,
+    layout_refused: bool = false,
+    list_refused: bool = false,
     list: DisplayList = DisplayList::default(),
     content: Size = Size::default(),
     has_sticky: bool = false,
@@ -888,6 +892,12 @@ pub(crate) struct Core {
     pub(crate) fragment: Option<Fragment>,
     /// The styles of the fragments without an element (`tree::Derived`).
     derived: Vec<tree::Derived>,
+    /// The bytes of `fragment` and `derived`, and the bytes of `list`, in the budget of the layout.
+    layout_charge: Option<crate::budget::Charge>,
+    list_charge: Option<crate::budget::Charge>,
+    /// True if the last layout pass, or the last display list, needed more memory than the layout limit.
+    layout_refused: bool,
+    list_refused: bool,
     pub(crate) list: DisplayList,
     pub(crate) content: Size,
     /// True if the fragment tree has a box with `position: sticky`.
@@ -941,6 +951,14 @@ pub(crate) struct Core {
     pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
     /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
     pub(crate) blob_held: Rc<crate::budget::Budget>,
+    /// The number of bytes that the results of the layout of the documents hold (`Page::set_layout_limit`): the
+    /// fragment trees with their styles, and the display lists.
+    pub(crate) layout_held: Rc<crate::budget::Budget>,
+    /// True while `Page::update` runs: a layout pass that the page refused can run again. A native function
+    /// that reads the layout in the same task does not start the pass again.
+    pub(crate) layout_retry: bool,
+    /// The URLs of the documents whose layout the page refused, for `PageEvent::OutOfMemory`.
+    pub(crate) layout_ends: Vec<String>,
     /// The numbers of bytes over which the page asks the collector to run (`crate::budget::much_memory`): for
     /// all Blob objects, and for the Blob objects of the foreign documents.
     pub(crate) blob_collect_over: (usize, usize),
@@ -1557,15 +1575,39 @@ impl Core {
         }
         // The cascade gives each element with a transition or an animation to the animator.
         let mut styled: Vec<NodeId> = Vec::new();
+        if self.layout_refused {
+            // The page refused the last pass. A new pass starts only after a change, and only in the next
+            // `Page::update`: a script that reads the layout in a loop does not start a pass for each read.
+            let change = self.style_dirty || self.layout_dirty || !roots.is_empty();
+            if change {
+                // The styles are not complete: the pass computes all of them.
+                self.style_dirty = true;
+            }
+            if !change || !self.layout_retry {
+                return;
+            }
+        }
+        let foreign = crate::frames::foreign_core(dom, self);
         if self.style_dirty {
             self.style_dirty = false;
+            // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
+            // runs after it, so the old results go away first.
+            self.drop_layout();
             self.animator.sync(self.hosts.clock.now());
+            crate::layout::meter::begin(self.layout_held.room(foreign));
             rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
+            if self.styles_refused(dom, foreign) {
+                return;
+            }
             styled = dom.composed_descendants(dom.document());
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.hosts.clock.now());
+            crate::layout::meter::begin(self.layout_held.room(foreign));
             let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
+            if self.styles_refused(dom, foreign) {
+                return;
+            }
             styled = changed.iter().map(|c| c.node).collect();
             // Layout runs only if a new style can give a different box tree or a different fragment tree.
             let pairs: Option<Vec<_>> = changed
@@ -1598,11 +1640,25 @@ impl Core {
                 break;
             }
             self.layout_dirty = false;
+            // The old results go away first: the memory holds one fragment tree at a time.
+            self.drop_layout();
+            crate::layout::meter::begin(self.layout_held.room(foreign));
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device() };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
+            let fragment = root.as_ref().map(|root| crate::layout::layout_document(root, self.hosts.text.as_mut(), size));
+            // The box tree goes away before the count ends: the count is then the bytes of the results.
+            drop(root);
+            let (bytes, over) = crate::layout::meter::end();
+            if over {
+                drop((fragment, derived));
+                self.refuse_layout(dom);
+                break;
+            }
+            self.layout_refused = false;
+            self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, bytes, foreign));
             self.derived = derived.unwrap_or_default();
-            self.fragment = root.map(|root| crate::layout::layout_document(&root, self.hosts.text.as_mut(), size));
+            self.fragment = fragment;
             if let Some(f) = &self.fragment {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
                 crate::layout::store_rects(dom, f);
@@ -1612,6 +1668,60 @@ impl Core {
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.paint_dirty = true;
             self.load_used_fonts();
+        }
+    }
+
+    /// Ends the count of a pass of the cascade. The new styles are in the budget with the results of the last
+    /// layout. Returns true if the styles needed more memory than the layout limit: then the page refused the pass.
+    fn styles_refused(&mut self, dom: &mut Dom, foreign: bool) -> bool {
+        let (bytes, over) = crate::layout::meter::end();
+        if over {
+            self.refuse_layout(dom);
+            return true;
+        }
+        if bytes != 0 {
+            let old = self.layout_charge.take().map_or(0, |c| c.bytes());
+            self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, old + bytes, foreign));
+        }
+        false
+    }
+
+    /// The styles or the layout of the document needed more memory than the layout limit: the document shows
+    /// nothing, and each node has no box (docs/browser-design.md, section 9, "The layout limit"). The page
+    /// tries again after the next change of the document, and that pass computes all styles.
+    fn refuse_layout(&mut self, dom: &mut Dom) {
+        self.drop_layout();
+        self.style_dirty = false;
+        self.layout_dirty = false;
+        if !self.layout_refused {
+            crate::layout::clear_rects(dom);
+            self.has_sticky = false;
+            self.measure_content();
+            self.scroll_to(self.scroll.x, self.scroll.y);
+            self.paint_dirty = true;
+        }
+        self.refuse(true);
+    }
+
+    /// Frees the results of the last layout pass, and gives their bytes back to the budget.
+    pub(crate) fn drop_layout(&mut self) {
+        self.fragment = None;
+        self.derived = Vec::new();
+        self.layout_charge = None;
+    }
+
+    /// Records that the layout (`layout` true) or the display list of the document needed more memory than
+    /// the layout limit of the page. The host gets one `PageEvent::OutOfMemory` when the state starts.
+    pub(crate) fn refuse(&mut self, layout: bool) {
+        let first = !self.layout_refused && !self.list_refused;
+        if layout {
+            self.layout_refused = true;
+        } else {
+            self.list_refused = true;
+        }
+        if first {
+            self.log(LogLevel::Error, "The layout of the document needed more memory than the layout limit of the page. The page does not show the document.".to_string());
+            self.layout_ends.push(self.url.clone());
         }
     }
 
@@ -1956,6 +2066,10 @@ impl Page {
             canvas_collect_over_foreign: crate::canvas::MAX_PAGE_BYTES / 4,
             fragment: None,
             derived: Vec::new(),
+            layout_charge: None,
+            list_charge: None,
+            layout_refused: false,
+            list_refused: false,
             list: DisplayList::default(),
             content: Size::default(),
             has_sticky: false,
@@ -1989,6 +2103,9 @@ impl Page {
             fetches: HashMap::new(),
             blobs: HashMap::new(),
             blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
+            layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
+            layout_retry: false,
+            layout_ends: Vec::new(),
             blob_collect_over: (crate::budget::DEFAULT_BLOB_BYTES / 2, crate::budget::DEFAULT_BLOB_BYTES / 4),
             module_files: Rc::default(),
             online: true,
@@ -2567,7 +2684,9 @@ impl Page {
         core.fonts = Default::default();
         core.hosts.text.set_faces(core.fonts.loaded());
         core.scroll = Point::default();
-        core.fragment = None;
+        core.drop_layout();
+        core.layout_refused = false;
+        core.list_refused = false;
         core.seen_tree = None;
         core.control_items.clear();
         core.animator = Default::default();
@@ -3248,7 +3367,9 @@ impl Page {
     /// Runs the stages that are not current. Returns true if the display list changed.
     pub(crate) fn update(&mut self) -> bool {
         let old_title = self.c.title.clone();
+        self.c.layout_retry = true;
         self.c.update_layout(&mut self.dom);
+        self.c.layout_retry = false;
         self.flush_requests();
         if old_title != self.c.title {
             self.events.push(PageEvent::TitleChanged { title: self.c.title.clone() });
@@ -3270,6 +3391,14 @@ impl Page {
         self.c.control_items = self.paint_controls();
         let frames = self.child_lists();
         let top = self.frame == 0;
+        // The items of this document are in the list of this frame, in the copy that the frame of the parent
+        // keeps, and in the lists of the frames around it with their copies. The document counts all of them.
+        let around = std::iter::successors(self.c.frames.iter().find(|f| f.id == self.frame), |f| self.c.frames.iter().find(|p| p.id == f.parent)).count();
+        let copies = 2 * around + 1;
+        let foreign = crate::frames::foreign_core(&self.dom, &self.c);
+        self.c.list_charge = None;
+        let room = self.c.layout_held.room(foreign) / copies;
+        let mut refused = false;
         let core = &mut *self.c;
         core.svgs.get_mut().begin(std::mem::take(&mut core.free_images), core.images.len() as u32);
         core.list = match &core.fragment {
@@ -3301,15 +3430,32 @@ impl Page {
                     frames: &frames,
                     scrollbars: core.scrollbars,
                 };
-                let mut list = build(f, &input);
-                // The canvas of a frame has no color of its own: the document around the frame shows through it.
-                if !top && !crate::paint::build::has_canvas_color(f, &self.dom) {
-                    list.background = Color::TRANSPARENT;
+                match build_within(f, &input, room) {
+                    Some((mut list, bytes)) => {
+                        core.list_charge = Some(crate::budget::Charge::force(&core.layout_held, bytes * copies, foreign));
+                        // The canvas of a frame has no color of its own: the document around the frame shows through it.
+                        if !top && !crate::paint::build::has_canvas_color(f, &self.dom) {
+                            list.background = Color::TRANSPARENT;
+                        }
+                        list
+                    }
+                    // The list needs more memory than the layout limit: the document shows nothing.
+                    None => {
+                        refused = true;
+                        DisplayList::default()
+                    }
                 }
-                list
             }
             None => DisplayList::default(),
         };
+        if refused {
+            self.c.refuse(false);
+        } else {
+            self.c.list_refused = false;
+        }
+        for url in std::mem::take(&mut self.c.layout_ends) {
+            self.events.push(PageEvent::OutOfMemory { url });
+        }
         // The paint asked for drawings of SVG documents: the store draws the new ones now.
         let core = &mut *self.c;
         core.free_images = core.svgs.get_mut().draw(&mut core.images);
@@ -3388,6 +3534,24 @@ impl Page {
     /// workers, hold at most one half of the number (`crate::budget::Budget`).
     pub fn set_message_limit(&mut self, bytes: usize) {
         self.c.workers.memory.set_limit(bytes);
+    }
+
+    /// The number of bytes that the results of the layout of the documents of the page hold now, and the
+    /// largest value of this number since the host made the page: the fragment trees, the styles of the boxes
+    /// without an element, and the display lists. A host reads the numbers on its device to select its limit.
+    pub fn layout_memory(&self) -> (usize, usize) {
+        (self.c.layout_held.get(), self.c.layout_held.peak())
+    }
+
+    /// Sets the largest number of bytes that the layout of the documents of the page holds: the box trees and
+    /// the tables of a layout pass while it runs, the fragment trees, and the display lists. The default is
+    /// `crate::budget::DEFAULT_LAYOUT_BYTES`. A script controls the number of the boxes of a document, so a host
+    /// on a small device sets a number that fits its memory. A document whose layout needs more shows nothing,
+    /// its nodes have no boxes, and the host gets `PageEvent::OutOfMemory` one time. The page tries again
+    /// after the next change of the document. The documents whose origin is not the origin of the document of
+    /// the page hold at most one half of the number (`crate::budget::Budget`).
+    pub fn set_layout_limit(&mut self, bytes: usize) {
+        self.c.layout_held.set_limit(bytes);
     }
 
     /// The number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the page hold now.

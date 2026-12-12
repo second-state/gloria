@@ -10,18 +10,22 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// One fragment. `rect` is the border box. Its position is relative to the border box of the parent fragment.
+// `non_exhaustive` stops only the code of other crates. The private field stops the other modules of this crate too.
+#[allow(clippy::manual_non_exhaustive)]
 #[derive(Debug)]
 pub struct Fragment {
     pub rect: Rect,
     pub kind: FragKind,
     pub children: Vec<Fragment>,
+    /// Only `Fragment::new` makes a fragment: it counts the bytes of the fragment (`super::meter`).
+    _counted: (),
 }
 
 impl Clone for Fragment {
     /// Copy the descendants with a list of work, not with recursion. Layout copies a result that it kept when
     /// the stack is almost full, and that result can have more levels than the free stack has room for.
     fn clone(&self) -> Fragment {
-        let start = |f: &Fragment| Fragment { rect: f.rect, kind: f.kind.clone(), children: Vec::with_capacity(f.children.len()) };
+        let start = |f: &Fragment| Fragment::new(f.rect, f.kind.clone(), Vec::with_capacity(f.children.len()));
         // The fragments on the way from `self` to the fragment in work: the source, the copy, and the number
         // of children that the copy has.
         let mut path = vec![(self, start(self))];
@@ -45,6 +49,7 @@ impl Drop for Fragment {
     /// Free the descendants with a list of work, not with recursion: a later task can free a deep tree when
     /// the stack is almost full.
     fn drop(&mut self) {
+        super::meter::sub(self.own_bytes());
         let mut work = std::mem::take(&mut self.children);
         while let Some(mut f) = work.pop() {
             work.append(&mut f.children);
@@ -113,8 +118,26 @@ pub struct TextFrag {
 }
 
 impl Fragment {
+    /// Makes a fragment, and counts its bytes in the layout pass that runs (`super::meter`).
+    pub fn new(rect: Rect, kind: FragKind, children: Vec<Fragment>) -> Fragment {
+        let f = Fragment { rect, kind, children, _counted: () };
+        super::meter::add(f.own_bytes());
+        f
+    }
+
     pub fn new_box(rect: Rect, frag: BoxFrag) -> Fragment {
-        Fragment { rect, kind: FragKind::Box(Box::new(frag)), children: Vec::new() }
+        Fragment::new(rect, FragKind::Box(Box::new(frag)), Vec::new())
+    }
+
+    /// The bytes of the fragment without its children: its place in the list of its parent, and its data.
+    fn own_bytes(&self) -> usize {
+        use super::meter::BLOCK;
+        std::mem::size_of::<Fragment>()
+            + match &self.kind {
+                FragKind::Box(_) => std::mem::size_of::<BoxFrag>() + BLOCK,
+                FragKind::Line => 0,
+                FragKind::Text(t) => std::mem::size_of::<TextFrag>() + 2 * BLOCK + t.text.capacity(),
+            }
     }
 
     /// The position of the fragment in the border box of its parent, with the offset of `position: sticky`.
@@ -261,10 +284,10 @@ mod clone_tests {
     #[test]
     fn a_copy_of_a_deep_tree_does_not_recurse() {
         let run = || {
-            let leaf = |x: f32| Fragment { rect: Rect { x, y: 0.0, width: 1.0, height: 1.0 }, kind: FragKind::Line, children: Vec::new() };
+            let leaf = |x: f32| Fragment::new(Rect { x, y: 0.0, width: 1.0, height: 1.0 }, FragKind::Line, Vec::new());
             let mut tree = leaf(0.0);
             for level in 1..200_000 {
-                tree = Fragment { rect: tree.rect, kind: FragKind::Line, children: vec![leaf(level as f32), tree, leaf(-1.0)] };
+                tree = Fragment::new(tree.rect, FragKind::Line, vec![leaf(level as f32), tree, leaf(-1.0)]);
             }
             let copy = tree.clone();
             let (mut f, mut levels) = (&copy, 1);

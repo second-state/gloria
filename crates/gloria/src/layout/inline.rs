@@ -57,7 +57,14 @@ struct Collector<'a, 'c> {
     available: f32,
     /// True if the lines of the block container can wrap.
     parent_wraps: bool,
+    /// The bytes of `units` that the layout pass counts (`super::meter`).
+    bytes: usize,
 }
+
+/// The largest number of bytes of a text that `Collector::text` splits into units in one step. A text of a
+/// script can have many megabytes, and its units need many times its size: between two steps, the collector
+/// reads if the layout pass is above its limit.
+const TEXT_PART: usize = 64 * 1024;
 
 fn space_mode(ws: WhiteSpace) -> SpaceMode {
     match ws {
@@ -70,29 +77,47 @@ fn space_mode(ws: WhiteSpace) -> SpaceMode {
 }
 
 impl<'a> Collector<'a, '_> {
+    /// Adds a unit, and counts its bytes in the layout pass.
+    fn push(&mut self, unit: Unit<'a>) {
+        let text = match &unit {
+            Unit::Word { text, .. } | Unit::Space { text, .. } => text.capacity().max(super::meter::BLOCK),
+            _ => 0,
+        };
+        // The list has room for two times its units after it grows, and it has its old place and its new
+        // place in memory while it grows.
+        let bytes = 2 * std::mem::size_of::<Unit>() + text;
+        super::meter::add(bytes);
+        self.bytes += bytes;
+        self.units.push(unit);
+    }
+
     fn collect(&mut self, children: &'a [LayoutBox]) {
         for c in children {
+            // The pass is above its limit: the page does not use the result.
+            if super::meter::over() {
+                return;
+            }
             match &c.kind {
                 BoxKind::Text(text) => self.text(c, text),
                 BoxKind::Br => {
-                    self.units.push(Unit::Newline(c.style.clear));
+                    self.push(Unit::Newline(c.style.clear));
                     self.state = SegState { after_space: true, last_char: None, space_wraps: None };
                 }
                 BoxKind::Marker(_) => {}
-                _ if c.is_out_of_flow() => self.units.push(Unit::Abs(c)),
-                _ if c.is_floating() => self.units.push(Unit::Float(c)),
+                _ if c.is_out_of_flow() => self.push(Unit::Abs(c)),
+                _ if c.is_floating() => self.push(Unit::Float(c)),
                 BoxKind::Inline => {
                     let k = self.boxes.len();
                     let dims = self.cx.dims(&c.style, self.cb.width);
                     let metrics = self.cx.metrics(&c.style);
                     let line_height = self.cx.line_height(&c.style);
                     self.boxes.push(IBox { b: c, dims, metrics, line_height });
-                    self.units.push(Unit::Open(k));
+                    self.push(Unit::Open(k));
                     // When the stack is low (`gloria_js::guard`), the inline box is empty.
                     if !crate::guard::stack_low() {
                         self.collect(&c.children);
                     }
-                    self.units.push(Unit::Close(k));
+                    self.push(Unit::Close(k));
                 }
                 _ => {
                     // An atomic inline: an inline-block, a replaced element, an inline table, an inline flex container.
@@ -101,7 +126,7 @@ impl<'a> Collector<'a, '_> {
                     let frag = self.cx.layout_shrink(c, self.cb, self.available);
                     let end = self.cx.abs.len();
                     let wrap = space_mode(c.style.white_space).wrap || self.parent_wraps;
-                    self.units.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end) });
+                    self.push(Unit::Atomic { b: c, frag: Some(frag), dims, break_before: wrap, abs: (start, end) });
                     self.state = SegState { after_space: false, last_char: None, space_wraps: None };
                 }
             }
@@ -112,30 +137,47 @@ impl<'a> Collector<'a, '_> {
         let style = &c.style;
         let mode = space_mode(style.white_space);
         let break_all = style.word_break == WordBreak::BreakAll;
-        let segs = segments(text, mode, break_all, &mut self.state);
-        if segs.is_empty() {
-            return;
-        }
-        let run = self.runs.len();
-        self.runs.push(Run {
-            style: style.clone(),
-            node: c.node,
-            font: self.cx.font(style),
-            metrics: self.cx.metrics(style),
-            break_anywhere: mode.wrap
-                && (style.overflow_wrap == OverflowWrap::Anywhere || style.word_break != WordBreak::Normal),
-        });
-        for seg in segs {
-            match seg.kind {
-                SegKind::Word => {
-                    let width = self.cx.measure(style, &seg.text);
-                    self.units.push(Unit::Word { text: seg.text, width, run, break_before: seg.break_before });
+        let mut run = None;
+        let mut rest = text;
+        while !rest.is_empty() && !super::meter::over() {
+            // A long text goes in parts. A part can end in a word: the two parts of the word are two units
+            // with no break between them, so the lines are the same.
+            let mut cut = rest.len().min(TEXT_PART);
+            while !rest.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let (part, tail) = rest.split_at(cut);
+            rest = tail;
+            let segs = segments(part, mode, break_all, &mut self.state);
+            if segs.is_empty() {
+                continue;
+            }
+            let run = match run {
+                Some(run) => run,
+                None => {
+                    self.runs.push(Run {
+                        style: style.clone(),
+                        node: c.node,
+                        font: self.cx.font(style),
+                        metrics: self.cx.metrics(style),
+                        break_anywhere: mode.wrap
+                            && (style.overflow_wrap == OverflowWrap::Anywhere || style.word_break != WordBreak::Normal),
+                    });
+                    *run.insert(self.runs.len() - 1)
                 }
-                SegKind::Space => {
-                    let width = self.cx.measure(style, &seg.text);
-                    self.units.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse });
+            };
+            for seg in segs {
+                match seg.kind {
+                    SegKind::Word => {
+                        let width = self.cx.measure(style, &seg.text);
+                        self.push(Unit::Word { text: seg.text, width, run, break_before: seg.break_before });
+                    }
+                    SegKind::Space => {
+                        let width = self.cx.measure(style, &seg.text);
+                        self.push(Unit::Space { text: seg.text, width, run, collapsible: mode.collapse });
+                    }
+                    SegKind::Newline => self.push(Unit::Newline(Clear::None)),
                 }
-                SegKind::Newline => self.units.push(Unit::Newline(Clear::None)),
             }
         }
     }
@@ -181,7 +223,7 @@ pub fn layout_inline<'a>(
 ) -> Flow {
     let cb = Cb { width: if width.is_finite() { width } else { 0.0 }, height: cb_height };
     let parent_wraps = space_mode(b.style.white_space).wrap;
-    let (mut units, runs, boxes) = {
+    let (mut units, runs, boxes, unit_bytes) = {
         let mut col = Collector {
             cx,
             units: Vec::new(),
@@ -191,9 +233,10 @@ pub fn layout_inline<'a>(
             cb,
             available: width,
             parent_wraps,
+            bytes: 0,
         };
         col.collect(&b.children);
-        (col.units, col.runs, col.boxes)
+        (col.units, col.runs, col.boxes, col.bytes)
     };
 
     let style = &b.style;
@@ -206,7 +249,8 @@ pub fn layout_inline<'a>(
     let mut open: Vec<usize> = Vec::new();
     let mut first_line = true;
 
-    while i < units.len() {
+    // The loop stops if the pass is above its limit: the page does not use the result.
+    while i < units.len() && !super::meter::over() {
         // The space between the floats for this line.
         let band = |floats: &FloatCtx, y: f32| -> (f32, f32) {
             if !width.is_finite() {
@@ -399,6 +443,8 @@ pub fn layout_inline<'a>(
         }
     }
     flow.height = y;
+    // The units go away with this function.
+    super::meter::sub(unit_bytes);
     flow
 }
 
@@ -646,9 +692,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let flush = |pending: &mut Option<Pending>, frames: &mut Vec<OpenFrag>, line_children: &mut Vec<Fragment>, shift: f32| {
         if let Some(p) = pending.take() {
             let run = &runs[p.run];
-            let frag = Fragment {
-                rect: Rect::new(p.x, baseline - shift - run.metrics.ascent, p.width, run.metrics.ascent + run.metrics.descent),
-                kind: FragKind::Text(Box::new(TextFrag {
+            let frag = Fragment::new(
+                Rect::new(p.x, baseline - shift - run.metrics.ascent, p.width, run.metrics.ascent + run.metrics.descent),
+                FragKind::Text(Box::new(TextFrag {
                     text: p.text,
                     style: run.style.clone(),
                     node: run.node,
@@ -656,8 +702,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     ascent: run.metrics.ascent,
                     justify,
                 })),
-                children: Vec::new(),
-            };
+                Vec::new(),
+            );
             match frames.last_mut() {
                 Some(f) => f.children.push(frag),
                 None => line_children.push(frag),
@@ -825,9 +871,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         let width = cx.measure(style, ELLIPSIS);
         let mut first = true;
         if let Some(end) = cut_line(cx, &mut line_children, right - width, &mut first) {
-            line_children.push(Fragment {
-                rect: Rect::new(end, baseline - strut.ascent, width, strut.ascent + strut.descent),
-                kind: FragKind::Text(Box::new(TextFrag {
+            line_children.push(Fragment::new(
+                Rect::new(end, baseline - strut.ascent, width, strut.ascent + strut.descent),
+                FragKind::Text(Box::new(TextFrag {
                     text: ELLIPSIS.to_string(),
                     style: b.style.clone(),
                     node: None,
@@ -835,14 +881,14 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     ascent: strut.ascent,
                     justify: 0.0,
                 })),
-                children: Vec::new(),
-            });
+                Vec::new(),
+            ));
         }
     }
 
     let line_width = if container_width.is_finite() { container_width } else { content_width };
     let fragment =
-        Fragment { rect: Rect::new(0.0, y, line_width, line_height), kind: FragKind::Line, children: line_children };
+        Fragment::new(Rect::new(0.0, y, line_width, line_height), FragKind::Line, line_children);
     Some(Line { fragment, baseline, content_width })
 }
 
