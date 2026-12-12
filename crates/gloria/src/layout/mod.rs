@@ -7,6 +7,7 @@ pub mod fragment;
 pub mod grid;
 pub mod inline;
 pub mod linebreak;
+pub(crate) mod meter;
 pub mod sticky;
 pub mod table;
 pub mod tree;
@@ -65,6 +66,8 @@ pub struct LayoutCx<'a> {
     fonts: HashMap<(usize, u16, bool), FontId>,
     metrics: HashMap<(FontId, u32), FontMetrics>,
     widths: HashMap<(FontId, u32), HashMap<String, f32>>,
+    /// The bytes of `widths` that the layout pass counts (`meter`).
+    widths_bytes: usize,
     intrinsic: HashMap<*const LayoutBox, (f32, f32)>,
     /// The results of `collapses_through` and of `top_margin_chain` for a box and the width of its containing
     /// block. Without them, the time for nested blocks grows with the third power of the depth.
@@ -105,6 +108,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         fonts: HashMap::new(),
         metrics: HashMap::new(),
         widths: HashMap::new(),
+        widths_bytes: 0,
         intrinsic: HashMap::new(),
         through: Default::default(),
         top_margins: Default::default(),
@@ -146,6 +150,8 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
     let icb = Rect::new(0.0, 0.0, viewport.width, viewport.height);
     cx.resolve_abs(0, &mut view, icb, true);
     view.compute_overflow();
+    // The table of the widths goes away with this function.
+    meter::sub(cx.widths_bytes);
     view
 }
 
@@ -189,13 +195,24 @@ impl<'a> LayoutCx<'a> {
             return 0.0;
         }
         let font = self.font(style);
-        let cache = self.widths.entry((font, style.font_size.to_bits())).or_default();
-        let base = match cache.get(text) {
-            Some(w) => *w,
-            None => {
-                let w = self.text.measure(font, style.font_size, text);
-                cache.insert(text.to_string(), w);
-                w
+        // The table keeps the widths of words. A long text does not come again, and the parts of a long word
+        // that breaks between its characters would fill the table with copies of the word.
+        const LONGEST: usize = 256;
+        let base = if text.len() > LONGEST {
+            self.text.measure(font, style.font_size, text)
+        } else {
+            let cache = self.widths.entry((font, style.font_size.to_bits())).or_default();
+            match cache.get(text) {
+                Some(w) => *w,
+                None => {
+                    let w = self.text.measure(font, style.font_size, text);
+                    // The table of the widths lives to the end of the pass.
+                    let bytes = text.len() + std::mem::size_of::<(String, f32)>() + meter::BLOCK;
+                    meter::add(bytes);
+                    self.widths_bytes += bytes;
+                    cache.insert(text.to_string(), w);
+                    w
+                }
             }
         };
         let mut extra = 0.0;
@@ -564,7 +581,8 @@ impl<'a> LayoutCx<'a> {
     /// The fragment is at (0, 0). `forced_height` is a content-box height that the caller decided (stretch).
     pub fn layout_box(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
         // The stack is low (`gloria_js::guard`): the box is empty.
-        if crate::guard::stack_low() {
+        // The same if the pass holds more than its limit (`meter`): the page does not use the result.
+        if crate::guard::stack_low() || meter::over() {
             let dims = self.dims(&b.style, cb.width);
             return self.make_box(b, GSize::new(content_w, forced_height.unwrap_or(0.0)), &dims, "block");
         }
@@ -863,12 +881,18 @@ impl<'a> LayoutCx<'a> {
     }
 }
 
-/// Sets the layout slot of each node from the fragment tree.
-pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
+/// Empties the layout slot of each node: no node has a box.
+pub(crate) fn clear_rects(dom: &mut crate::dom::Dom) {
     use crate::dom::DomTree;
     for n in dom.composed_descendants(dom.document()) {
         dom.set_layout_rect(n, None);
     }
+}
+
+/// Sets the layout slot of each node from the fragment tree.
+pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
+    use crate::dom::DomTree;
+    clear_rects(dom);
     fn walk(dom: &mut crate::dom::Dom, f: &Fragment, ox: f32, oy: f32) {
         if crate::guard::stack_low() {
             return;

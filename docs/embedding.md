@@ -714,7 +714,7 @@ impl Page {
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
 | `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), or the response forbids a frame (`X-Frame-Options`, `frame-ancestors`). The frame is an empty box. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
 | `ScriptError { message, url, line, column, stack }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the file that has the code. `line` and `column` start at 1; the line of an inline script and of an event handler attribute is a line of the document. They are `None` when the engine does not know the position (a promise that was rejected with a value that is not an Error object). `stack` is the text of `error.stack`: the message, then one line for each call (`    at name (url:line:column)`). | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
-| `OutOfMemory { url }` | A task of a script needed more memory than the heap limit of the page, and the page stopped the task. `url` is the document of the task. The script cannot catch this end. | The page runs its next task, but the documents keep their memory, and the next task can end in the same way. Navigate away, or close the view, if the page must not stay in this state. |
+| `OutOfMemory { url }` | A task of a script needed more memory than the heap limit of the page, and the page stopped the task. `url` is the document of the task. The script cannot catch this end. Or the styles and the layout of the document `url` needed more memory than the layout limit, and the page does not show that document ("The layout limit", below). | The page runs its next task, but the documents keep their memory, and the next task can end in the same way. Navigate away, or close the view, if the page must not stay in this state. |
 | `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
 | `StorageChanged { origin }` | A script changed `localStorage` of this origin. | Save `Page::storage()` (section 8). |
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder (`replacement`, `x-user-defined`). The page read it as windows-1252. GBK, Big5, Shift_JIS, and the other encodings of the Encoding Standard have a decoder. | Nothing. |
@@ -878,13 +878,14 @@ is 64. With 0, the page starts no worker. A worker above the limit does not star
 `error` event, and the log gets an `Error` line. An error that no code of the worker and no
 listener of its owner handles is a `PageEvent::ScriptError`; its `url` is the script of the worker.
 
-**The memory of messages and of Blob objects.** A script controls two more kinds of memory, and the page has a
+**The memory of messages and of Blob objects.** A script controls more kinds of memory, and the page has a
 limit for each of them, as it has for the canvases:
 
 | | The default | The host sets | The host reads | Above the limit |
 |---|---|---|---|---|
 | The messages that wait: `postMessage` to a worker, to its owner, to a message port in another heap, and to a window of another origin | 128 MiB | `Page::set_message_limit(bytes)` | `Page::message_memory()` | `postMessage` throws `QuotaExceededError`; a message for a window of another origin does not go, and the log gets a `Warn` line |
 | The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
+| The styles, the fragment trees, and the display lists of the documents | 256 MiB | `Page::set_layout_limit(bytes)` | `Page::layout_memory()` | The document shows nothing, and the host gets `PageEvent::OutOfMemory` ("The layout limit", below) |
 
 The frames whose origin is not the origin of the page, and their workers, get at most one half of each number
 together. A limit that the host makes smaller frees nothing: the page keeps what it holds, and it takes no more.
@@ -928,17 +929,36 @@ since the navigation, and the limits; read it to select the numbers for a device
 - The largest pages of the acceptance run need 333 MiB of heap, and a login page needs 5 MiB to 100 MiB. With a
   small limit, a large page of the web ends its tasks: select the limit for the pages that the device must show.
 
+**The layout limit.** A script controls how many elements a document has, and each element needs more memory
+for its style and its layout than it needs in the heap. So the styles, the fragment trees, and the display
+lists of the documents of a page have a limit of their own. `Page::set_layout_limit(bytes)` sets it; the
+default is `gloria::budget::DEFAULT_LAYOUT_BYTES` (256 MiB). `Page::layout_memory()` gives the bytes now and
+the largest value. The frames whose origin is not the origin of the page get at most one half together.
+
+- A document above the limit shows nothing: its display list is empty, and its nodes have no box. The host gets
+  `PageEvent::OutOfMemory` with the URL of the document one time, and the log gets an `Error` line. The scripts
+  of the document continue.
+- The page tries again after the next change of the document, of a style sheet, or of the viewport. A document
+  that became small shows again.
+- A frame above its part shows nothing, and the documents around it keep their layout.
+- The count is an estimate from the sizes of the types. The text that the `TextHost` shaped is the memory of
+  the host: the page does not count it.
+- The largest page of the acceptance run needs 107 MiB, the next needs 20 MiB, and a login page needs 0.1 MiB to
+  6 MiB.
+
 Advice for a small device:
 
 1. Set the heap limit and the worker heap limit to numbers that fit the memory of the device. The memory of
    all workers is the worker limit (`set_worker_limit`) times the worker heap limit.
-2. Set the canvas limit (`set_canvas_limit`): the bitmaps of the canvases are not in the heap.
+2. Set the canvas limit (`set_canvas_limit`) and the layout limit (`set_layout_limit`): the bitmaps of the
+   canvases and the layout of the documents are not in the heap.
 3. Keep a limit of the operating system for the process (a memory cgroup, `RLIMIT_AS`, or the limit of the
-   system for an application). The heap limit does not cover all memory of a page: the layout of a document
-   with very many elements, the decoded images, and the bodies of responses are outside it, and the system
-   allocator keeps free blocks. Measured on macOS with a limit of 256 MiB: scripts that fill the heap with
-   small objects ended at a resident size of 0.26 GiB to 0.70 GiB, and a script that adds elements to the
-   document without end ended at 2.9 GiB (`docs/browser-design.md`, section 9, "The heap limit").
+   system for an application). The limits of the page do not cover all memory of a page: the decoded images, the
+   bodies of responses, and the text that the host shaped are outside them, and the system allocator keeps
+   free blocks. Measured on macOS with a heap limit of 256 MiB and a layout limit of 256 MiB: scripts that
+   fill the heap with small objects ended at a resident size of 0.26 GiB to 0.70 GiB, and scripts that add
+   elements to the document without end ended at 0.47 GiB to 0.75 GiB (`docs/browser-design.md`, section 9,
+   "The heap limit" and "The layout limit").
 4. Handle `OutOfMemory`: show an error view, or navigate away.
 
 **The stack.** Input that nests deep does not overflow the stack of the thread. Each recursive function of the
@@ -997,6 +1017,7 @@ of the network. A problem arrives as data:
 | A script throws | `LogEntry` with `LogLevel::Error`, and the `error` event of the window |
 | A script uses too many steps | `LogEntry` with `LogLevel::Error` |
 | A script needs more memory than the heap limit | A RangeError in the script, or `PageEvent::OutOfMemory` and a `LogEntry` with `LogLevel::Error` ("The heap limit", above) |
+| The styles and the layout of a document need more memory than the layout limit | The document shows nothing; `PageEvent::OutOfMemory` and a `LogEntry` with `LogLevel::Error` ("The layout limit", above) |
 | Input that nests deeper than the stack permits | A JavaScript error, or a part of the page that is not rendered ("The stack", above) |
 | A feature that is not implemented | The script gets a JavaScript error, or the declaration of CSS is ignored (browser-design.md, section 12) |
 
@@ -1047,7 +1068,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
 | `NavSettings` | Fields will come. |
-| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `memory_peaks`, `eval`, `gc` | Expected to change. |
+| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `set_layout_limit`, `layout_memory`, `memory_peaks`, `eval`, `gc` | Expected to change. |
 | `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |
 | The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
 | The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |

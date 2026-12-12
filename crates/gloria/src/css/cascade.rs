@@ -454,6 +454,11 @@ impl<'a> Cx<'a> {
         parent_display: Option<Display>,
         all: bool,
     ) {
+        // The styles of this pass need more memory than the layout limit (`crate::layout::meter`): the pass
+        // stops, and the page does not use its result.
+        if crate::layout::meter::over() {
+            return;
+        }
         let Some((style, all)) = self.style_self(dom, node, parent, parent_display, all) else {
             return;
         };
@@ -528,6 +533,11 @@ impl<'a> Cx<'a> {
         };
         let changed = !old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &style));
         if changed {
+            // A pass for the full document counts each style. A partial pass counts the styles that are an
+            // addition: the page counted the other styles before.
+            if self.partial.is_none() || old.is_none() {
+                crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
+            }
             dom.set_style(node, Some(style.clone()));
             // All lengths in `rem` read the font size of the root element.
             if is_root && old.as_ref().is_none_or(|o| o.font_size != style.font_size) {
@@ -585,6 +595,9 @@ impl<'a> Cx<'a> {
                         _ => slot = Some(Rc::new(ps)),
                     }
                 }
+            }
+            if let Some(ps) = slot.as_ref().filter(|_| self.partial.is_none() || dom.pseudo_style(node, pseudo).is_none()) {
+                crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes());
             }
             if self.partial.is_none() {
                 dom.set_pseudo_style(node, pseudo, slot);

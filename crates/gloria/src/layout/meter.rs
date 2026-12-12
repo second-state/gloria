@@ -1,0 +1,104 @@
+//! The count of the bytes that one pass of the style or of the layout holds (docs/browser-design.md, section 9,
+//! "The layout limit").
+//!
+//! A script controls how many boxes a document has, and one node of the DOM tree gives more bytes of style and
+//! of layout than it has bytes in the heap. The page starts the meter before a pass and stops it after the
+//! pass. The cascade adds the bytes of each computed style that it makes. Each box and each fragment adds its
+//! bytes when the pass makes it and subtracts them when the pass drops it. If the pass holds more than its
+//! limit, `over` is true from then on: the cascade makes no more styles, the tree builder makes no more boxes,
+//! and `layout_box` makes empty fragments, so the pass ends quickly with little more memory.
+//!
+//! The meter is a value of the thread, as the stack limit is (`crate::guard`): the functions that make a box
+//! or a fragment are many, and a pass has no value that all of them get. One thread runs one pass at a time.
+//! Outside of a pass the functions do nothing.
+
+use std::cell::Cell;
+
+/// The estimate for one block of the system allocator.
+pub(crate) const BLOCK: usize = 16;
+
+/// The bytes of one computed style.
+pub(crate) const STYLE: usize = std::mem::size_of::<crate::style::ComputedStyle>() + BLOCK;
+
+#[derive(Clone, Copy)]
+struct State {
+    active: bool,
+    held: usize,
+    limit: usize,
+    over: bool,
+}
+
+thread_local! {
+    static STATE: Cell<State> = const { Cell::new(State { active: false, held: 0, limit: 0, over: false }) };
+}
+
+/// Starts the count of a pass that can hold `limit` bytes.
+pub(crate) fn begin(limit: usize) {
+    STATE.with(|s| s.set(State { active: true, held: 0, limit, over: false }));
+}
+
+/// Stops the count. Returns the number of bytes that the results of the pass hold, and true if the pass held
+/// more than its limit at some time.
+pub(crate) fn end() -> (usize, bool) {
+    STATE.with(|s| {
+        let state = s.get();
+        s.set(State { active: false, held: 0, limit: 0, over: false });
+        (state.held, state.over)
+    })
+}
+
+/// A value with `bytes` bytes exists now.
+#[inline]
+pub(crate) fn add(bytes: usize) {
+    STATE.with(|s| {
+        let mut state = s.get();
+        if state.active {
+            state.held = state.held.saturating_add(bytes);
+            state.over |= state.held > state.limit;
+            s.set(state);
+        }
+    });
+}
+
+/// A value with `bytes` bytes went away.
+#[inline]
+pub(crate) fn sub(bytes: usize) {
+    STATE.with(|s| {
+        let mut state = s.get();
+        if state.active {
+            state.held = state.held.saturating_sub(bytes);
+            s.set(state);
+        }
+    });
+}
+
+/// True if the pass held more than its limit at some time. The result of such a pass is not used.
+#[inline]
+pub(crate) fn over() -> bool {
+    STATE.with(|s| s.get().over)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pass_counts_what_exists_and_keeps_the_fact_that_it_was_over() {
+        // Outside of a pass the count does nothing.
+        add(100);
+        assert!(!over());
+        begin(1000);
+        add(600);
+        sub(200);
+        add(600);
+        assert!(!over());
+        add(1);
+        assert!(over());
+        sub(900);
+        assert_eq!(end(), (101, true));
+        // The fact goes away with the next pass.
+        begin(10);
+        assert_eq!(end(), (0, false));
+        assert!(!over());
+    }
+}

@@ -61,6 +61,11 @@ struct Builder<'a> {
     hit: Option<HitState>,
     /// The color of the mask that `image_item` makes from an SVG file, while a `mask-image` paints.
     mask: Option<[u8; 4]>,
+    /// The largest number of bytes of the items of this document (`build_within`).
+    room: usize,
+    /// The number of bytes of the first `seen` items, without the items of the child frames.
+    bytes: usize,
+    seen: usize,
 }
 
 /// The state of a hit test. The builder walks the fragments in paint order, so the last fragment that
@@ -92,7 +97,7 @@ impl HitState {
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> Vec<&'f Fragment> {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None };
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0 };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
     if let Some(target) = b.hit.and_then(|h| h.found) {
@@ -162,9 +167,31 @@ pub fn invert(m: [f32; 6]) -> Option<[f32; 6]> {
 
 /// Builds the display list of a page. `root` is the fragment of the viewport.
 pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
-    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None };
+    build_within(root, input, usize::MAX).map_or_else(DisplayList::default, |r| r.0)
+}
+
+/// Builds the display list of a document whose items can have `room` bytes. The items of the child frames are
+/// copies, and they do not count: each document counts its own items (docs/browser-design.md, section 9, "The
+/// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
+/// bytes. The builder stops soon after it knows this.
+pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
+    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0 };
     b.context(root, Point::default(), true);
-    DisplayList { items: b.items, background: canvas_color(root, input.dom) }
+    if b.full() {
+        return None;
+    }
+    Some((DisplayList { items: b.items, background: canvas_color(root, input.dom) }, b.bytes))
+}
+
+/// The bytes of one display item.
+fn item_bytes(item: &DisplayItem) -> usize {
+    std::mem::size_of::<DisplayItem>()
+        + match item {
+            DisplayItem::Text { text, .. } => text.capacity(),
+            DisplayItem::Gradient { gradient, .. } => std::mem::size_of_val(gradient.stops.as_slice()),
+            DisplayItem::PushClipPolygon { points, .. } => std::mem::size_of_val(points.as_slice()),
+            _ => 0,
+        }
 }
 
 /// True if the root element or `body` gives the canvas a background color.
@@ -267,6 +294,17 @@ pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
 }
 
 impl<'a> Builder<'a> {
+    /// True if the items of the document have more bytes than the builder can make. The walk of the fragments
+    /// asks at each fragment, and it stops then.
+    fn full(&mut self) -> bool {
+        // The builder can take its last items away again (an empty group): then the count is too large by
+        // their bytes.
+        self.seen = self.seen.min(self.items.len());
+        self.bytes += self.items[self.seen..].iter().map(item_bytes).sum::<usize>();
+        self.seen = self.items.len();
+        self.bytes > self.room
+    }
+
     fn push_clip(&mut self, rect: Rect, radii: Radii) {
         if let Some(h) = &mut self.hit {
             let inside = h.points.last().copied().flatten().is_some_and(|p| rounded_contains(&rect, &radii, p));
@@ -375,7 +413,8 @@ impl<'a> Builder<'a> {
     /// `off` is the page position of the origin of the parent fragment.
     fn context(&mut self, f: &Fragment, off: Point, real: bool) {
         // The stack is low (`gloria_js::guard`): the fragment and its descendants are not painted.
-        if crate::guard::stack_low() {
+        // The same if the list is full.
+        if crate::guard::stack_low() || self.full() {
             return;
         }
         let o = f.origin();
@@ -504,7 +543,7 @@ impl<'a> Builder<'a> {
 
     /// Paints the children of `f` for one phase. `pos` is the page position of `f`.
     fn children(&mut self, f: &Fragment, pos: Point, phase: Phase) {
-        if crate::guard::stack_low() {
+        if crate::guard::stack_low() || self.full() {
             return;
         }
         if let Some((b, items)) = f.as_box().and_then(|b| Some((b, self.input.controls.get(&b.node?)?))) {
@@ -864,7 +903,10 @@ impl<'a> Builder<'a> {
                         self.items.push(DisplayItem::Rect { rect: content_box, color: list.background, radii: Radii::default() });
                     }
                     self.items.push(DisplayItem::PushTransform { matrix: [1.0, 0.0, 0.0, 1.0, content_box.x, content_box.y] });
+                    // The document of the frame counted these items: this list has a copy.
+                    self.full();
                     self.items.extend(list.items.iter().cloned());
+                    self.seen = self.items.len();
                     self.items.push(DisplayItem::PopTransform);
                     self.items.push(DisplayItem::PopClip);
                 }
@@ -1186,6 +1228,9 @@ impl<'a> Builder<'a> {
             self.push_clip(clip, clip_radii);
         }
         for row in 0..rows {
+            if self.full() {
+                break;
+            }
             for column in 0..columns {
                 let rect = tile(column, row);
                 match source {
