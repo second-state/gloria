@@ -19,7 +19,7 @@ use crate::input::InputState;
 use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::Url;
-use crate::page::{Core, CrossMessage, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
+use crate::page::{Core, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
 use std::rc::Rc;
@@ -64,11 +64,13 @@ impl Core {
         }
     }
 
-    /// True if a URL has the origin of the document. `history.pushState` uses it.
+    /// True if a URL has the origin of the document. `history.pushState` uses it. A URL with an opaque origin
+    /// (`about:blank`, `file:`, `data:`) can differ from the URL of the document only in the fragment.
     pub(crate) fn url_has_own_origin(&self, url: &str) -> bool {
         // A document with a sandboxed origin can change the path of its URL also.
         match (Url::parse(&self.url, None), Url::parse(url, None)) {
-            (Ok(mine), Ok(u)) => !u.origin().is_opaque() && u.origin().same_origin(&mine.origin()),
+            (Ok(mine), Ok(u)) if !u.origin().is_opaque() => u.origin().same_origin(&mine.origin()),
+            (Ok(_), Ok(_)) => without_fragment(&self.url) == without_fragment(url),
             _ => false,
         }
     }
@@ -186,11 +188,17 @@ pub(crate) fn frame_window(vm: &mut Vm, id: u32) -> JsResult<Value> {
 
 /// The identity of a new document of a frame: its id, its origin, the URL that gives the origin if it is not
 /// the URL of the document, and its third-party state.
-fn doc_identity(core: &mut Core, at: usize, url: &str) -> (u64, DocOrigin, Option<String>, bool) {
+fn doc_identity(core: &mut Core, at: usize, url: &str, asker: Option<(DocOrigin, String)>) -> (u64, DocOrigin, Option<String>, bool) {
     let id = core.new_doc_id();
     let rec = &core.frames[at];
     let (mut origin, mut source) = if url.starts_with("about:") {
-        (rec.parent_origin.clone(), Some(rec.parent_origin_url.clone()))
+        // The document that asked for the navigation gives the origin (HTML Standard, "determining the origin").
+        // A document of another origin that navigates a frame to `about:blank` must not get a document with
+        // the origin of the document around the frame.
+        match asker {
+            Some((origin, url)) => (origin, Some(url)),
+            None => (rec.parent_origin.clone(), Some(rec.parent_origin_url.clone())),
+        }
     } else {
         (DocOrigin::of_url(url, id), None)
     };
@@ -285,6 +293,12 @@ fn define_window_properties(vm: &mut Vm, core: &Core, frame: u32) {
     vm.leave_realm(from);
 }
 
+/// The number of the frames that can load a document: all of them, or only the foreign frames. A frame that
+/// never loads a document has a record and no realm, so it does not count.
+fn live(frames: &[FrameRec], foreign: bool) -> usize {
+    frames.iter().filter(|f| f.never.is_none() && (f.foreign || !foreign)).count()
+}
+
 /// Finds the record of an `iframe` element, or makes it. The element must be in the document of a frame.
 pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Option<usize> {
     if !vm.is_html(element, "iframe") || !vm.is_connected(element) {
@@ -300,19 +314,23 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
         None => (1, Sandbox::default()),
     };
     let sandbox = Sandbox::parse(vm.attr(element, "sandbox"), inherited);
+    let (parent_origin, parent_origin_url, parent_third_party) = doc_facts(vm, core, parent)?;
+    // A frame that a foreign document makes is a foreign frame (`foreign_document`). The foreign frames are at
+    // most one half of the frames of the page: a frame of another origin must not take the frames that the
+    // page needs.
+    let foreign = parent != 0 && !doc_facts(vm, core, 0).is_some_and(|top| top.0.same(&parent_origin));
     let never = if depth > MAX_FRAME_DEPTH {
         Some("the frame has too many frames around it")
-    } else if core.frames.len() >= core.max_frames {
+    } else if live(&core.frames, false) >= core.max_frames || (foreign && live(&core.frames, true) >= core.max_frames / 2) {
         Some("the page has too many frames")
     } else {
         None
     };
-    let (parent_origin, parent_origin_url, parent_third_party) = doc_facts(vm, core, parent)?;
     let id = core.next_frame_id;
     core.next_frame_id += 1;
     let element_root = vm.root(element.value());
     let name = vm.attr(element, "name").unwrap_or("").to_string();
-    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, sandbox, never, parent_origin, parent_origin_url, parent_third_party });
+    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, sandbox, never, foreign, parent_origin, parent_origin_url, parent_third_party });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }
@@ -365,7 +383,7 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
         return None;
     }
     let (id, parent, sandbox) = (rec.id, rec.parent, rec.sandbox);
-    let (doc_id, origin, origin_source, third_party) = doc_identity(core, at, "about:blank");
+    let (doc_id, origin, origin_source, third_party) = doc_identity(core, at, "about:blank", None);
     // The base URL of the document is the base URL of its parent.
     let base = if core.frame_id == parent {
         core.base_url.clone()
@@ -561,6 +579,14 @@ impl Page {
         dom::state(&self.dom).frames.get(&realm).map(|e| f(&e.core))
     }
 
+    /// The identity and the origin of the document that a frame shows, also of the current frame.
+    pub(crate) fn shown_document(&self, id: u32) -> Option<(u64, DocOrigin)> {
+        if id == self.frame {
+            return Some((self.c.doc_id, self.c.origin.clone()));
+        }
+        self.peek(id, |c| (c.doc_id, c.origin.clone())).filter(|_| self.c.realm_of(id).is_some())
+    }
+
     fn frame_url(&self, id: u32) -> String {
         if id == self.frame {
             self.c.url.clone()
@@ -711,7 +737,13 @@ impl Page {
             // The frame shows its first document already.
             None if target == "about:blank" && (first || fresh) => self.frame_loaded.push(id),
             None => {
+                // The document of the element asked: an `about:` document gets its origin.
+                let me = self.asker();
+                self.about_asker = Some((me.origin, me.origin_url));
+                self.nav_initiator = Some(me.url);
                 self.in_frame(id, move |page| page.navigate_with(NavRequest::get(&target), NavKind::New));
+                self.about_asker = None;
+                self.nav_initiator = None;
             }
         }
     }
@@ -744,7 +776,7 @@ impl Page {
         self.repaint.push(self.c.frames[at].parent);
         self.frame_lists.remove(&id);
         self.sides.remove(&id);
-        self.later.retain(|l| l.0 != id);
+        self.later.retain(|l| l.frame != id);
         let Some(realm) = self.c.frames[at].realm.take() else { return };
         if let Some(root) = self.c.frames[at].global_root.take() {
             self.dom.unroot(root);
@@ -779,10 +811,11 @@ impl Page {
             self.destroy_frame(child);
         }
         let Some(at) = self.c.frames.iter().position(|f| f.id == id).or(Some(at)) else { return };
+        let asker = self.about_asker.take();
         let old_realm = self.c.realm;
         let mut old = FrameCore { dead: true, frame_id: id, ..Default::default() };
         self.c.swap_frame(&mut old);
-        let (doc_id, origin, origin_source, third_party) = doc_identity(&mut self.c, at, url);
+        let (doc_id, origin, origin_source, third_party) = doc_identity(&mut self.c, at, url, asker);
         let new_core = FrameCore {
             frame_id: id,
             url: url.to_string(),
@@ -948,7 +981,6 @@ impl Page {
             self.c.log(LogLevel::Warn, format!("The page did not navigate a frame to {}: {reason}.", request.url));
             return;
         }
-        let mut script_origin = None;
         if Url::parse(&request.url, None).is_ok_and(|u| u.scheme() == "javascript") {
             let same = self.peek(id, |c| c.origin.same(&self.c.origin)).unwrap_or(false);
             if !same {
@@ -956,13 +988,12 @@ impl Page {
                 return;
             }
             // The script runs later (`Page::run_later`), and the check runs again then.
-            script_origin = Some(self.c.origin.clone());
         }
         // A frame that shows nothing gets its first document again, so that it can navigate.
         if let Some(at) = self.c.frames.iter().position(|f| f.id == id && f.realm.is_none()) {
             ensure_initial_realm(&mut self.dom, &mut self.c, at, true);
         }
-        self.later.push((id, request, kind, script_origin));
+        self.later.push(Later { frame: id, request, kind, asker: self.asker(), own: false });
     }
 
     /// Starts a navigation in the frame that a target names. A target that names no frame (`_blank`, or a name

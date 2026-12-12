@@ -1441,7 +1441,8 @@ Brotli compressor, and the two classes take the same formats.
 - The states of the streams of one page hold at most 64 MiB (`MAX_CODEC_BYTES`; a compressor counts as 600 KiB
   and a decompressor as 200 KiB, and the input that a decompressor did not read counts with its bytes). The
   constructor throws a RangeError above that, and a write to a `DecompressionStream` whose bytes do not fit makes
-  the stream fail with a RangeError. A stream that ended or failed
+  the stream fail with a RangeError. The foreign documents (`frames::foreign_document`) hold at most one half
+  of the limit, so a frame of another origin cannot take the streams of the page. A stream that ended or failed
   holds nothing, and a stream that no script holds is garbage: the constructor asks for a collection each time
   the states grow into the next eighth of the limit, and when the limit stops it.
 - The compressor gives no chunk for a part of the data that does not complete a block. The standard does not
@@ -2210,9 +2211,13 @@ the bindings (`prelude.js` and the other files of a realm) is not a part of the 
 change the built-in objects that it uses.
 
 Each document has an origin (`page::DocOrigin`, in `Core.origin`): the scheme, the host, and the port of its URL,
-or an opaque origin. An opaque origin is the same as no other origin. `about:blank` and `srcdoc` take the origin
-of the document that has the `iframe` element. A `sandbox` attribute without `allow-same-origin` gives a new
-opaque origin.
+or an opaque origin. An opaque origin is the same as no other origin. `srcdoc` and the first `about:blank`
+document take the origin of the document that has the `iframe` element. An `about:` document that a navigation
+makes takes the origin of the document that asked for the navigation (`Page::about_asker`): the document of
+the element for `src`, the document of the script for `location`, a link, a form, and `window.open`. Its
+history entry keeps that origin (`HistoryEntry::about_origin`), and a traversal to the entry makes a document
+of that origin. Thus a document of another origin cannot make a document with the origin of the document
+around its frame. A `sandbox` attribute without `allow-same-origin` gives a new opaque origin.
 
 Two functions make the decisions (`frames.rs`):
 
@@ -2284,7 +2289,7 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `the URL of the document does not parse` | `frame_url_allowed` |
 | `a frame does not show a document with this scheme` | `frame_url_allowed`: `data:`, `blob:`, `file:`, and the others |
 | `the frame has too many frames around it` | the depth limit, 8 (`MAX_FRAME_DEPTH`) |
-| `the page has too many frames` | the limit for one page: 32 (`DEFAULT_FRAMES`), or the number that the host set (`Page::set_frame_limit`, at most 256) |
+| `the page has too many frames` | the limit for one page: 32 (`DEFAULT_FRAMES`), or the number that the host set (`Page::set_frame_limit`, at most 256). The frames that foreign documents make (`frames::foreign_document`) are at most one half of the limit |
 | `the frame would show the document of a frame around it` | a frame whose URL is the URL of one of its ancestors |
 | `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
 | `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |
@@ -2296,6 +2301,27 @@ that frame. It navigates the top frame if it has the origin of the page, or if t
 frame not more than 5 seconds before (`ACTIVATION_MS`; a pointer event or a key event that the page routed into
 the frame). A refused navigation is a warning in the console log; the frames stay as they are. A `javascript:`
 URL for the window of another origin does not run.
+
+**A navigation that waits** (`page::Later`, `Page::run_later`). A navigation to a `javascript:`, `about:`, or
+`data:` URL, and each navigation of another frame, waits until the page handles no event. The record names the
+frame, and it names the document that asked (`page::Asker`: the id of the document, its origin, and its URL).
+The frame can show another document when the navigation runs. Thus:
+
+- A document that went away navigates nothing: a navigation that a document asked for in its own frame runs
+  only if the frame still shows that document.
+- The script of a `javascript:` URL runs only if the document of the frame has the origin of the document that
+  asked.
+- The request of the navigation is a request of the document that asked (`Page::nav_initiator`): the `Referer`
+  header, the `Origin` header, and the `SameSite` rule for the cookies use the URL of that document. A frame of
+  another site that navigates the top frame sends a cross-site request. The URL of an `about:` document for
+  this is the URL that gives its origin, not its base URL: a `base` element sets the base URL to each URL.
+
+**The URL of a document and the session history.** The cookies, the storage, and the requests of a document
+use its URL (`Core::origin_url`). Thus each change of the URL keeps the origin: `history.pushState` (the native
+function checks it for each frame), a navigation to a fragment, and a traversal in one document
+(`Page::traverse` checks it). `Page::commit` changes the session history before the first script of the new
+document runs. If not, a script of the parser that calls `history.back()` acts on the entries of the old
+document, and the new document gets the URL and the state of an entry of the old document.
 
 More rules:
 

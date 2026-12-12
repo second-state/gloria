@@ -584,6 +584,29 @@ pub(crate) struct CrossMessage {
 
 /// One `iframe` element of a document that a frame shows, and its frame. The frame of the page (the top frame)
 /// has the id 0 and no record.
+/// A navigation that waits until the page handles no event (`Page::run_later`).
+pub(crate) struct Later {
+    /// The frame that navigates.
+    pub(crate) frame: u32,
+    pub(crate) request: NavRequest,
+    pub(crate) kind: NavKind,
+    /// The document that asked.
+    pub(crate) asker: Asker,
+    /// True if the document that asked is the document of the frame that navigates.
+    pub(crate) own: bool,
+}
+
+/// The identity of a document that asked for a navigation.
+pub(crate) struct Asker {
+    pub(crate) doc: u64,
+    pub(crate) origin: DocOrigin,
+    /// The URL that gives the origin (`Core::origin_url`).
+    pub(crate) origin_url: String,
+    /// The URL of the document for the `Referer` header, the `Origin` header, and the `SameSite` rule of the
+    /// request. A document with an `about:` URL gives the URL that gives its origin.
+    pub(crate) url: String,
+}
+
 pub(crate) struct FrameRec {
     pub id: u32,
     /// The id of the frame whose document has the element.
@@ -603,6 +626,9 @@ pub(crate) struct FrameRec {
     pub sandbox: Sandbox,
     /// Why the frame never loads a document: it is too deep, or the page has too many frames.
     pub(crate) never: Option<&'static str>,
+    /// True if a foreign document has the element (`frames::foreign_document`). The foreign frames are at most
+    /// one half of the frames of a page.
+    pub(crate) foreign: bool,
     /// The origin of the document that has the element, and the URL that gives that origin. A document with the
     /// URL `about:blank` or `about:srcdoc` takes them. The document of the parent does not change while the
     /// record exists.
@@ -884,6 +910,8 @@ pub(crate) struct Core {
     pub(crate) canvas_held: Rc<crate::canvas::Budget>,
     /// The memory that the states of the compression streams of the page hold (`js::compression`).
     pub(crate) codec_held: Rc<std::cell::Cell<usize>>,
+    /// The part of `codec_held` that the foreign documents hold.
+    pub(crate) codec_foreign: Rc<std::cell::Cell<usize>>,
     /// The number of bytes of the canvases over which the page asks the collector to run
     /// (`crate::js::canvas::collect_if_much_memory`).
     pub(crate) canvas_collect_over: usize,
@@ -1977,7 +2005,14 @@ pub struct Page {
     pub(crate) busy: u32,
     /// The navigations that wait, with the id of their frame.
     /// The last item is the origin of the document that asked for a `javascript:` URL in another frame.
-    pub(crate) later: Vec<(u32, NavRequest, NavKind, Option<DocOrigin>)>,
+    pub(crate) later: Vec<Later>,
+    /// The document that asked for the navigation to an `about:` URL that runs now in a frame: its origin and
+    /// the URL that gives the origin. The new document gets this origin (`frames::doc_identity`). `None`: the
+    /// attributes of the `iframe` element asked, and the document gets the origin of the document around it.
+    pub(crate) about_asker: Option<(DocOrigin, String)>,
+    /// The URL of the document that asked for the navigation that starts now (`Asker::url`). `None`: the
+    /// current document asked.
+    pub(crate) nav_initiator: Option<String>,
     /// The id of the frame whose state is in `input` and `nav` now, and whose document is `dom.document()`.
     pub(crate) frame: u32,
     /// The frames that the page left with `enter_frame`: the id, the realm, and the number of events at that time.
@@ -2062,6 +2097,7 @@ impl Page {
             canvas_epoch: 0,
             canvas_held: Rc::new(crate::canvas::budget()),
             codec_held: Rc::default(),
+            codec_foreign: Rc::default(),
             canvas_collect_over: crate::canvas::MAX_PAGE_BYTES / 2,
             canvas_collect_over_foreign: crate::canvas::MAX_PAGE_BYTES / 4,
             fragment: None,
@@ -2144,6 +2180,8 @@ impl Page {
             workers_gc_seen: 0,
             busy: 0,
             later: Vec::new(),
+            about_asker: None,
+            nav_initiator: None,
             frame: 0,
             frame_stack: Vec::new(),
             sides: HashMap::new(),
@@ -2600,22 +2638,43 @@ impl Page {
         if self.busy == 0 {
             return false;
         }
-        self.later.push((self.frame, request.clone(), kind, None));
+        // The document around the frame asked (`Page::load_frame`), or the document of the frame.
+        let (asker, own) = match (self.about_asker.clone(), self.nav_initiator.clone()) {
+            (Some((origin, origin_url)), Some(url)) => (Asker { doc: 0, origin, origin_url, url }, false),
+            _ => (self.asker(), true),
+        };
+        self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
         true
+    }
+
+    /// The identity of the current document as the document that asks for a navigation.
+    pub(crate) fn asker(&self) -> Asker {
+        // The base URL of a document is not its identity: a `base` element sets it to each URL.
+        let url = if self.c.url.starts_with("about:") { self.c.origin_url().to_string() } else { self.c.url.clone() };
+        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url }
     }
 
     fn run_later(&mut self) {
         if self.busy == 0 && self.frame_stack.is_empty() && self.worker.is_none() {
-            for (frame, request, kind, script_origin) in std::mem::take(&mut self.later) {
-                // The frame can have a new document since the request (its navigation ended in the same
-                // `pump`). The script of a `javascript:` URL runs only in a document of the origin that asked.
-                if let Some(origin) = script_origin {
-                    if !self.peek(frame, |c| c.origin.same(&origin)).unwrap_or(false) {
-                        self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
-                        continue;
-                    }
+            for Later { frame, request, kind, asker, own } in std::mem::take(&mut self.later) {
+                // The frame can have a new document since the request: an earlier navigation of this list, or a
+                // navigation that ended in the same `pump`. A document that went away navigates nothing.
+                if own && self.shown_document(frame).map(|d| d.0) != Some(asker.doc) {
+                    self.c.log(LogLevel::Warn, format!("The page did not navigate to {}: the document that asked went away.", request.url));
+                    continue;
                 }
+                // The script of a `javascript:` URL runs only in a document of the origin that asked.
+                if Url::parse(&request.url, None).is_ok_and(|u| u.scheme() == "javascript") && !self.shown_document(frame).is_some_and(|d| d.1.same(&asker.origin)) {
+                    self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
+                    continue;
+                }
+                // The document of an `about:` URL gets the origin of the document that asked.
+                self.about_asker = Some((asker.origin, asker.origin_url));
+                // The request has the `Referer`, the `Origin`, and the `SameSite` context of the document that asked.
+                self.nav_initiator = Some(asker.url);
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
+                self.about_asker = None;
+                self.nav_initiator = None;
             }
         }
     }
@@ -3041,6 +3100,7 @@ impl Page {
     /// The CORS check for the file of a module script (Fetch Standard, section 4.9, with the credentials mode
     /// `same-origin`). A classic script has no such check. A file that does not come from a server has no check.
     fn module_cors_ok(&self, url: &str, headers: &[(String, String)]) -> bool {
+        // A URL that does not parse is a path of a file of the host: it has no check.
         let (Ok(document), Ok(file)) = (Url::parse(self.c.origin_url(), None), Url::parse(url, None)) else { return true };
         if !matches!(file.scheme(), "http" | "https") || document.origin().same_origin(&file.origin()) {
             return true;
@@ -3141,16 +3201,19 @@ impl Page {
                         Some(Pending::Script(index)) => self.c.scripts.get(*index).is_some_and(|s| s.module),
                         _ => false,
                     };
-                    // A font file is a request in CORS mode, as a module is.
-                    let font_url = match self.c.loads.get(&id) {
-                        Some(load) if matches!(load.what, Pending::Font(_)) => Some(if url.is_empty() { load.fetch_url.clone() } else { url.clone() }),
-                        _ => None,
+                    // A response without a URL has the URL of the request. The CORS check needs that URL: without
+                    // it, the check does not see that the file is of another origin.
+                    let from = match self.c.loads.get(&id) {
+                        Some(load) if url.is_empty() => load.fetch_url.clone(),
+                        _ => url.clone(),
                     };
-                    let status = if is_module && !self.module_cors_ok(&url, &headers) {
-                        self.c.log(LogLevel::Error, format!("The module {url} is from another origin, and its response does not allow this origin."));
+                    // A font file is a request in CORS mode, as a module is.
+                    let is_font = self.c.loads.get(&id).is_some_and(|load| matches!(load.what, Pending::Font(_)));
+                    let status = if is_module && !self.module_cors_ok(&from, &headers) {
+                        self.c.log(LogLevel::Error, format!("The module {from} is from another origin, and its response does not allow this origin."));
                         403
-                    } else if font_url.as_ref().is_some_and(|u| !self.module_cors_ok(u, &headers)) {
-                        self.c.log(LogLevel::Error, format!("The font {} is from another origin, and its response does not allow this origin.", font_url.unwrap_or_default()));
+                    } else if is_font && !self.module_cors_ok(&from, &headers) {
+                        self.c.log(LogLevel::Error, format!("The font {from} is from another origin, and its response does not allow this origin."));
                         403
                     } else {
                         status

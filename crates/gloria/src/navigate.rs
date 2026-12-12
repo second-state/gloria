@@ -141,6 +141,9 @@ pub(crate) struct HistoryEntry {
     pub state: Option<String>,
     /// `document.referrer` of the document of the entry.
     pub referrer: String,
+    /// For an `about:` document of a frame: its origin and the URL that gives the origin. A traversal to the
+    /// entry makes a document with this origin, so the state of the entry stays with the origin that wrote it.
+    pub about_origin: Option<(crate::page::DocOrigin, String)>,
 }
 
 pub(crate) struct NavState {
@@ -554,7 +557,8 @@ impl Page {
 
     fn traverse(&mut self, index: usize) {
         let entry = self.nav.entries[index].clone();
-        if entry.document == self.nav.document && self.nav.entries[self.nav.index].document == entry.document {
+        // One more guard: the document gets the URL of the entry, and its cookies come from its URL.
+        if entry.document == self.nav.document && self.nav.entries[self.nav.index].document == entry.document && self.c.url_has_own_origin(&entry.url) {
             // The entry is another fragment of the document that the page shows.
             self.save_scroll();
             let old_url = self.c.url.clone();
@@ -605,7 +609,8 @@ impl Page {
         } else {
             let scroll = self.c.scroll;
             self.nav.entries.truncate(self.nav.index + 1);
-            self.nav.entries.push(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer });
+            let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
+            self.nav.entries.push(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer, about_origin });
             self.nav.index = self.nav.entries.len() - 1;
         }
         self.c.nav_state = state;
@@ -703,7 +708,8 @@ impl Page {
             let document = self.nav.document;
             let old_url = self.c.url.clone();
             let referrer = self.c.referrer.clone();
-            let entry = HistoryEntry { url: url.clone(), scroll: Point::default(), document, state: None, referrer };
+            let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
+            let entry = HistoryEntry { url: url.clone(), scroll: Point::default(), document, state: None, referrer, about_origin };
             // A navigation to the URL of the document makes no new entry.
             if kind == NavKind::Replace || old_url == url {
                 self.nav.entries[self.nav.index] = entry;
@@ -743,16 +749,21 @@ impl Page {
         self.cancel_navigation();
         self.events.push(PageEvent::NavigationStarted { url: url.clone() });
         // A document with the URL `about:blank` or `about:srcdoc` sends the URL of its parent as the referrer.
-        let initiator = match &self.c.fallback_base {
-            Some(base) if self.c.url.starts_with("about:") => base.clone(),
-            _ => self.c.url.clone(),
-        };
+        // Another document can ask for the navigation (`Page::run_later`, `Page::load_frame`): the request is
+        // a request of that document.
+        let initiator = self.nav_initiator.take().unwrap_or_else(|| self.asker().url);
         let mut pending = PendingNav { id: RequestId(0), kind, request, initiator, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new() };
         match scheme.as_deref() {
             Some("about") => {
                 pending.status = 200;
                 pending.headers.push(("content-type".to_string(), "text/html;charset=utf-8".to_string()));
+                // Without a document that asked from outside (`Page::run_later`), this document asked.
+                if self.frame != 0 && self.about_asker.is_none() {
+                    let me = self.asker();
+                    self.about_asker = Some((me.origin, me.origin_url));
+                }
                 self.document_done(pending);
+                self.about_asker = None;
             }
             Some("data") => {
                 match Url::parse(&url, None).ok().and_then(|u| http::process_data_url(&u)) {
@@ -1129,11 +1140,17 @@ impl Page {
             Some(entry) => (entry.state.clone().filter(|_| state_stays(&entry.url, url)), entry.referrer.clone()),
             None => (None, next_referrer),
         };
+        // An `about:` document of a history entry of a frame gets the origin that the entry had.
+        if let Some(origin) = old_entry.and_then(|e| e.about_origin.clone()) {
+            self.about_asker = Some(origin);
+        }
         self.c.nav_state = state.clone();
         self.c.referrer = referrer.clone();
         self.c.encoding = self.c.next_encoding.take().unwrap_or("UTF-8");
-        self.install_document(html, url);
-        self.input.autofocus = true;
+        // The session history changes before the first script of the new document runs. A script of the
+        // parser can call `history.back()` or `history.pushState`: with the entries of the old document as
+        // the current entries, the new document would get the URL and the state of an entry of the old
+        // document, which can have another origin.
         self.nav.document += 1;
         let document = self.nav.document;
         self.nav.restore_scroll = None;
@@ -1142,28 +1159,43 @@ impl Page {
                 self.nav.index = index;
                 self.nav.entries[index].document = document;
                 self.nav.entries[index].url = url.to_string();
+                self.nav.entries[index].about_origin = None;
                 self.nav.restore_scroll = Some(self.nav.entries[index].scroll);
             }
             NavKind::Reload if !self.nav.entries.is_empty() => {
                 let entry = &mut self.nav.entries[self.nav.index];
                 entry.document = document;
                 entry.url = url.to_string();
+                entry.about_origin = None;
                 self.nav.restore_scroll = Some(old_scroll);
             }
             NavKind::Replace if !self.nav.entries.is_empty() => {
-                self.nav.entries[self.nav.index] = HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer };
+                self.nav.entries[self.nav.index] = HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None };
             }
             _ => {
                 if !self.nav.entries.is_empty() {
                     self.nav.entries.truncate(self.nav.index + 1);
                 }
-                self.nav.entries.push(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer });
+                self.nav.entries.push(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None });
                 self.nav.index = self.nav.entries.len() - 1;
             }
         }
+        self.install_document(html, url);
+        self.about_asker = None;
+        if self.frame != 0 && url.starts_with("about:") {
+            let origin = (self.c.origin.clone(), self.c.origin_url().to_string());
+            for entry in self.nav.entries.iter_mut().filter(|e| e.document == document) {
+                entry.about_origin = Some(origin.clone());
+            }
+        }
+        self.input.autofocus = true;
         self.events.push(PageEvent::NavigationCommitted { url: url.to_string(), status });
         if old_url != url {
             self.events.push(PageEvent::UrlChanged { url: url.to_string() });
+        }
+        // A script of the parser changed the URL (`history.pushState`): the host gets the URL of the document now.
+        if self.nav.document == document && self.c.url != url {
+            self.events.push(PageEvent::UrlChanged { url: self.c.url.clone() });
         }
         if old_title != self.c.title {
             self.events.push(PageEvent::TitleChanged { title: self.c.title.clone() });

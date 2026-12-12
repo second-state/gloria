@@ -24,9 +24,10 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             let state = opt_string(vm, arg(args, 1))?;
             let url = string(vm, arg(args, 2))?;
             let replace = vm.to_boolean(arg(args, 3));
-            // The prelude checked the URL. For the document of a frame, this is one more guard: the new URL
-            // must have the origin of the document.
-            if let Some(c) = core(vm).filter(|c| c.frame_id == 0 || c.url_has_own_origin(&url)) {
+            // The prelude checked the URL. This is one more guard: the new URL must have the origin of the
+            // document. The cookies and the requests of a document use its URL, so a URL of another origin
+            // would give the document the cookies of that origin.
+            if let Some(c) = core(vm).filter(|c| c.url_has_own_origin(&url)) {
                 if c.base_url == c.url {
                     c.base_url = url.clone();
                 }
