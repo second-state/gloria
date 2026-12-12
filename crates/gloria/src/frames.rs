@@ -338,7 +338,9 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
 /// Makes a realm with an empty document and the bindings for the frame of a record. The current realm does not
 /// change. The state of the page must not be in the VM (see `js::with_core`).
 fn make_realm(vm: &mut Vm, core: &mut Core, at: usize, new_core: FrameCore) -> Option<u16> {
-    let (realm, document) = dom::create_frame_realm(vm, Box::new(new_core))?;
+    // The same answer as `foreign_core` gives for the new document. The origin of a document does not change.
+    let foreign = !doc_facts(vm, core, 0).is_some_and(|top| top.0.same(&new_core.origin));
+    let (realm, document) = dom::create_frame_realm(vm, Box::new(new_core), foreign)?;
     // The document has no owner in the heap until the bindings keep it.
     let document_root = vm.root(document.value());
     let global_root = vm.realm_global(realm).map(|g| vm.root(Value::obj(g)));

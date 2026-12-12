@@ -771,6 +771,8 @@ struct Guest {
     other_grace: usize,
     /// The largest value of the bytes of the guest account that `Heap::guest_bytes_peak` or a collection saw.
     peak: Cell<usize>,
+    /// The guest account did not change since the last full collection: `bytes` is exact.
+    exact: bool,
 }
 
 pub struct Heap {
@@ -1056,6 +1058,9 @@ impl Heap {
         let was = self.guest.current;
         if was != guest {
             // The bytes that the heap grew by belong to the account that was current.
+            if was && self.bytes.get() != self.guest.at {
+                self.guest.exact = false;
+            }
             self.guest.bytes = self.guest_bytes();
             self.guest.at = self.bytes.get();
             self.guest.from = self.allocated.get();
@@ -1064,12 +1069,6 @@ impl Heap {
             if self.host_limit != usize::MAX {
                 self.apply_limit();
                 self.tune();
-                // The account holds more than its limit and its extra part: the first safepoint collects,
-                // and it ends the task if the collection does not help. Without this, each task makes the
-                // memory of one native function before the next collection is due.
-                if self.over_limit() {
-                    self.make_due();
-                }
             }
         }
         was
@@ -1090,6 +1089,12 @@ impl Heap {
     pub fn guest_bytes(&self) -> usize {
         let more = if self.guest.current { self.bytes.get().saturating_sub(self.guest.at) } else { 0 };
         self.guest.bytes + more
+    }
+
+    /// The count of the guest account is the count of the last full collection: the guest account did not
+    /// change after it.
+    pub(crate) fn guest_exact(&self) -> bool {
+        self.guest.exact && !(self.guest.current && self.bytes.get() != self.guest.at)
     }
 
     /// The largest value of `guest_bytes` that a collection or this function saw.
@@ -2201,15 +2206,20 @@ impl Heap {
                 self.guest.bytes = guest_live + self.guest.fixed + self.guest.code.get();
                 self.guest.at = after;
                 self.guest.from = 0;
+                self.guest.exact = true;
             }
             // The collection freed only items that the guest account made after it became current: the
             // count of the guest account becomes smaller with `bytes`.
-            Some(m) if self.guest.current && m.allocated >= self.guest.from => self.guest.at = self.guest.at.min(after),
+            Some(m) if self.guest.current && m.allocated >= self.guest.from => {
+                self.guest.at = self.guest.at.min(after);
+                self.guest.exact = false;
+            }
             // The collection can have freed items of the other account: the guest account keeps its count.
             Some(_) => {
                 self.guest.bytes += if self.guest.current { before.saturating_sub(self.guest.at) } else { 0 };
                 self.guest.at = after;
                 self.guest.from = usize::MAX;
+                self.guest.exact &= !self.guest.current;
             }
         }
         self.apply_limit();

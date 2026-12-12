@@ -245,14 +245,20 @@ with their strings, and the registered symbols count for the account that was cu
 (`Guest::fixed`), and the bytes of code count for the account that compiled the code (`CodeBytes` has the
 counter of the guest account).
 
-When a guest realm becomes current and the guest account holds more than its limit and its extra part, a
-collection is due at once, and the first safepoint ends the call. Without this rule, each call makes the memory
-of one native function before the next collection is due.
+A host that starts a call for a guest realm asks `Vm::guest_heap_full()` first. The heap limit ends a call
+only at a safepoint of the interpreter after a collection is due, and the Rust code of the host can put memory
+into the heap before that. The function is true when the guest account holds its limit and the largest extra
+part; it collects first if the count can have garbage and no native function runs.
+
+The cost, measured with `cargo run --release -p gloria-js --example bench` (the median of 3 runs for each of
+the two binaries, 25 programs, no guest realm): the sum of the times was 2018.3 ms before the accounts and
+2014.2 ms with them. The difference (0.2 %) is less than the difference between two runs of one binary
+(1.4 %). An object has the same size as before.
 
 What the guest limit does not stop:
 
 - The memory that one native function makes before its next check ("The slack" below). The count has it, and
-  the guest account is above its limit then: each later call of a guest realm ends at its first safepoint.
+  the guest account is above its limit then.
 - The memory that the host puts into a host object outside of a call (`HostObject::heap_size`). The host asks
   `Vm::guest_heap_room()` before it makes such memory for a guest realm.
 - A realm of the host account that keeps values for a guest realm (the data of a message that a listener

@@ -85,6 +85,12 @@ fn pair(frame_body: &str) -> Harness {
     page(&format!("<iframe id=f name=kid src='{B}/frame'></iframe>"), &[(&format!("{B}/frame"), other(frame_body))])
 }
 
+/// `GLORIA_GC_STRESS` is set: each safepoint collects, and a script that fills a heap needs hours. The tests
+/// that fill a heap do nothing then; `s30` is the test of the part of the foreign documents for this mode.
+fn gc_stress() -> bool {
+    std::env::var_os("GLORIA_GC_STRESS").is_some()
+}
+
 fn blocked(h: &mut Harness) -> Vec<(String, String)> {
     h.page.take_events().into_iter().filter_map(|e| if let PageEvent::FrameBlocked { url, reason } = e { Some((url, reason)) } else { None }).collect()
 }
@@ -1053,14 +1059,16 @@ fn s17_a_foreign_frame_does_not_take_all_compression_streams() {
     assert!(h.page.stream_memory() <= gloria::js::compression::MAX_CODEC_BYTES / 2, "{}", h.page.stream_memory());
 }
 
-// The heap of a page has one limit for all its documents: it has no part for the foreign documents. A frame
-// of another origin fills the heap, and the page cannot make a large buffer after that. Measured with a
-// limit of 160 MiB (release build): the heap of the page and one empty frame is 11.8 MB; the frame fills the
-// heap to 176 MB in 5 tasks; each task ends with `PageEvent::OutOfMemory` for the URL of the frame; a small
-// script of the page runs, and `new Uint8Array(8 << 20)` of the page throws a RangeError.
+// The heap of a page has one limit for all its documents, and the foreign documents hold at most one half of
+// it (docs/browser-design.md, section 9, "The heap limit"). A frame of another origin fills its part, and the
+// page makes a large buffer after that. Measured before the heap had a part for the foreign documents, with a
+// limit of 160 MiB (release build): the frame filled the heap to 176 MB in 5 tasks, and
+// `new Uint8Array(8 << 20)` of the page threw a RangeError. Now the frame holds 94 MiB after 8 tasks.
 #[test]
-#[ignore = "open: the heap has no part for the foreign documents; the fix is a design decision (a part of the heap limit for each origin)"]
 fn s18_a_foreign_frame_fills_the_heap_of_the_page() {
+    if gc_stress() {
+        return;
+    }
     let mut h = empty();
     h.page.set_heap_limit(160 << 20);
     h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&doc(&format!("<script>var secret = 1;</script><iframe id=f src='{B}/frame'></iframe>"))));
@@ -1230,4 +1238,269 @@ fn s25_the_frames_of_a_foreign_frame_share_its_half() {
     assert_eq!(h.page.blob_memory(), 5000);
     assert_eq!(eval(&mut h, "return fill(window)"), r#""5 RangeError""#);
     assert_eq!(h.page.blob_memory(), 10_000);
+}
+
+// ============ The part of the heap of the foreign documents ============
+
+const MIB: usize = 1 << 20;
+/// The heap limit of the tests below. The foreign documents get one half, and one quarter of the half more
+/// after a task ended at the limit.
+const HEAP: usize = 64 * MIB;
+/// The count of the foreign documents can pass `HEAP * 5 / 8` by the memory that a script makes between two
+/// collections (1 MiB), by one step of a block that grows, and by the memory of one native function.
+const HEAP_SLACK: usize = 6 * MIB;
+
+/// A document without the tools of `doc`: its `message` listener keeps each event.
+fn plain(body: &str) -> ScriptedResponse {
+    ScriptedResponse::html(&format!("<!doctype html><title>doc</title><body>{body}</body>"))
+}
+
+/// The page at a.test with a frame of b.test, and a heap limit of `HEAP`.
+fn heap_pair(top: &str, frame: &str) -> Harness {
+    let mut h = empty();
+    h.page.set_heap_limit(HEAP);
+    h.net.respond("GET", &format!("{A}/"), plain(&format!("{top}<iframe id=f src='{B}/frame'></iframe>")));
+    h.net.respond("GET", &format!("{B}/frame"), plain(frame));
+    h.net.respond("GET", &format!("{A}/inner"), plain("<script>var inner = 1;</script>"));
+    h.net.respond("GET", "http://c.test/c", plain(""));
+    h.page.navigate(&format!("{A}/"));
+    settle(&mut h);
+    h
+}
+
+/// Runs a script in a frame, then 6 rounds of the timers. Returns the URL of each `PageEvent::OutOfMemory`.
+fn attack(h: &mut Harness, frame: usize, script: &str) -> Vec<String> {
+    let _ = h.page.eval_in_frame(frame, &format!("{script}; 1"));
+    for _ in 0..6 {
+        h.clock.advance(5.0);
+        h.page.pump();
+    }
+    h.page.take_events().into_iter().filter_map(|e| if let PageEvent::OutOfMemory { url } = e { Some(url) } else { None }).collect()
+}
+
+/// The foreign documents stayed in their part, and the document of the page has its memory: a small script,
+/// a buffer of 8 MiB, and 20 000 objects.
+fn assert_page_has_its_heap(h: &mut Harness, what: &str) {
+    let heap = h.page.heap_memory();
+    assert_eq!(heap.foreign_limit, HEAP / 2);
+    assert!(heap.foreign_peak <= HEAP * 5 / 8 + HEAP_SLACK, "{what}: the foreign documents held {} bytes", heap.foreign_peak);
+    assert!(heap.peak <= HEAP, "{what}: {heap:?}");
+    assert_eq!(h.page.eval("[1, 2, 3].map((x) => x * 2).join()").as_deref(), Ok("2,4,6"), "{what}");
+    assert_eq!(h.page.eval("var mine = new Uint8Array(8 << 20); mine.length").as_deref(), Ok("8388608"), "{what}");
+    assert_eq!(h.page.eval("var list = []; for (let i = 0; i < 20000; i++) list.push({ i }); list.length").as_deref(), Ok("20000"), "{what}");
+    assert_eq!(h.page.eval("mine = list = undefined; document.body.appendChild(document.createElement('p')).tagName").as_deref(), Ok("P"), "{what}");
+    assert!(!h.page.take_events().iter().any(|e| matches!(e, PageEvent::OutOfMemory { .. })), "{what}: a task of the page ended");
+}
+
+/// A timer of the frame that runs `body` again and again. `hold` keeps the values.
+fn each_tick(body: &str) -> String {
+    format!("var hold = []; setInterval(() => {{ {body} }}, 1)")
+}
+
+// A frame of another origin makes each kind of value without end. Each task of the frame ends at the part
+// of the foreign documents, the count of the foreign documents is the same after a full collection, and the
+// page has its memory. Measured with a limit of 160 MiB (the part is 80 MiB, and 100 MiB with the extra
+// part): the foreign documents held 92 MiB to 101 MiB at the end of each of these attacks.
+#[test]
+fn s26_each_kind_of_value_of_a_foreign_frame_is_in_its_part() {
+    if gc_stress() {
+        return;
+    }
+    let attacks = [
+        ("arrays", each_tick("for (;;) hold.push(new Array(4096).fill(1.5));")),
+        ("objects", each_tick("for (;;) hold.push({ a: 1 });")),
+        ("strings", each_tick("for (let i = 0; ; i++) hold.push('s' + i + hold.length);")),
+        // Only a closure of a timer holds the values: no global variable of the frame refers to them.
+        ("a closure of a timer", "setInterval((() => { const hidden = []; return () => { for (;;) hidden.push([1, 2, 3, 4]); }; })(), 1)".to_string()),
+        ("nodes", each_tick("for (;;) { const d = document.createElement('div'); d.setAttribute('data-x', 'y'.repeat(1000) + hold.length); d.textContent = 'z'.repeat(500); hold.push(d); }")),
+        ("innerHTML", each_tick("for (;;) { const d = document.createElement('div'); d.innerHTML = '<p a=b>text</p>'.repeat(2000); hold.push(d); }")),
+        ("documents", each_tick("for (;;) hold.push(new DOMParser().parseFromString('<p a=b>text</p>'.repeat(2000), 'text/html'));")),
+        ("property names", each_tick("const o = {}; hold.push(o); for (let i = 0; ; i++) o['name of a property ' + i + '_' + hold.length] = 1;")),
+        ("registered symbols", each_tick("for (let i = 0; ; i++) Symbol.for('registered ' + i + '_' + hold.length++);")),
+        ("code", each_tick("for (;;) hold.push(new Function('return ' + hold.length + ' + ' + '1+'.repeat(300) + '1'));")),
+        ("shapes", each_tick("for (let i = 0; ; i++) { const o = {}; o['a' + (i % 50)] = 1; o['b' + (i % 7)] = 2; o['c' + hold.length] = 3; hold.push(o); }")),
+        ("a Map", each_tick("const m = new Map(); hold.push(m); for (let i = 0; ; i++) m.set('k' + i + hold.length, i);")),
+        ("a WeakMap", each_tick("const w = new WeakMap(); hold.push(w); for (;;) { const k = {}; hold.push(k); w.set(k, 'v'.repeat(3000) + hold.length); }")),
+        ("generators", each_tick("for (;;) { const g = (function* () { const big = new Array(4096).fill(1.5); yield 1; yield big; })(); g.next(); hold.push(g); }")),
+        ("listeners", each_tick("for (;;) { const big = new Array(4096).fill(1.5); document.body.addEventListener('click', () => big.length); }")),
+        ("a ShadowRealm", each_tick("const r = new ShadowRealm(); hold.push(r); r.evaluate('var keep = []; for (;;) keep.push([1, 2, 3, 4]);');")),
+        ("realms", each_tick("for (;;) hold.push(new ShadowRealm());")),
+    ];
+    for (what, script) in attacks {
+        let mut h = heap_pair("", "");
+        let ends = attack(&mut h, 0, &script);
+        // A task that makes a long string ends with a RangeError of the script, not at the limit.
+        assert!(!ends.is_empty() && ends.iter().all(|u| u == "http://b.test/frame"), "{what}: {ends:?}");
+        let before = h.page.heap_memory().foreign_bytes;
+        assert!(before > HEAP / 2 - 4 * MIB, "{what}: the foreign documents hold {before}");
+        assert_page_has_its_heap(&mut h, what);
+        // The values are values of the frame for a full collection also.
+        h.page.gc();
+        let after = h.page.heap_memory().foreign_bytes;
+        assert!(after > HEAP / 2 - 6 * MIB && after <= HEAP * 5 / 8 + HEAP_SLACK, "{what}: the foreign documents hold {after} after a collection");
+        assert_page_has_its_heap(&mut h, what);
+    }
+}
+
+// The styles of the elements of a document are in the heap count of its nodes, and no task runs in the
+// cascade. A frame that adds elements without end must not get the other half of the heap in this way: the
+// page does not make the styles of a foreign document that do not fit in the part, and the frame shows
+// nothing. Measured before this rule, with a limit of 160 MiB: the foreign documents held 131 MiB.
+#[test]
+fn s27_the_styles_of_a_foreign_document_are_in_its_part() {
+    if gc_stress() {
+        return;
+    }
+    for element in ["const d = mk('div'); d.textContent = 'z'.repeat(2000); box.appendChild(d);", "box.appendChild(mk('p'));"] {
+        let mut h = heap_pair("", "");
+        let ends = attack(&mut h, 0, &each_tick(&format!("const mk = document.createElement.bind(document); const box = mk('div'); document.body.appendChild(box); for (;;) {{ {element} }}")));
+        assert!(ends.len() >= 5 && ends.iter().all(|u| u == "http://b.test/frame"), "{element}: {ends:?}");
+        h.page.gc();
+        assert_page_has_its_heap(&mut h, element);
+    }
+}
+
+// The frames that a foreign frame makes are foreign too, and all foreign documents have one part together:
+// an `about:blank` frame, a frame of a third origin, and a sandboxed frame of the page do not get a part
+// each. A document of the origin of the page in the foreign frame is not foreign.
+#[test]
+fn s28_nested_foreign_frames_have_one_part_together() {
+    if gc_stress() {
+        return;
+    }
+    let fill = "var hold = []; setInterval(() => { for (;;) hold.push(new Array(4096).fill(1.5)); }, 1)";
+    // The frame of b.test fills, then its `about:blank` frame and its frame of c.test fill.
+    let mut h = heap_pair("", "<iframe id=blank></iframe><iframe id=c src='http://c.test/c'></iframe>");
+    assert_eq!(h.page.frame_stats().frames, 3);
+    let mut ends = Vec::new();
+    for frame in 0..3 {
+        ends.extend(attack(&mut h, frame, fill));
+    }
+    ends.sort();
+    ends.dedup();
+    assert_eq!(ends, ["about:blank", "http://b.test/frame", "http://c.test/c"]);
+    assert_page_has_its_heap(&mut h, "three foreign frames");
+    // A sandboxed frame of the page has an origin of its own: it is foreign.
+    let mut h = heap_pair("<iframe id=box sandbox='allow-scripts' srcdoc='<p>sandbox</p>'></iframe>", "");
+    let ends = attack(&mut h, 0, fill);
+    assert!(ends.len() >= 5, "{ends:?}");
+    let ends = attack(&mut h, 1, fill);
+    assert!(ends.len() >= 5, "{ends:?}");
+    assert_page_has_its_heap(&mut h, "a sandboxed frame and a foreign frame");
+    // A frame with the origin of the page is not foreign: its values count for the page.
+    let mut h = heap_pair("<iframe id=own src='/inner'></iframe>", "");
+    assert_eq!(h.page.eval_in_frame(0, "var mine = new Uint8Array(36 << 20); origin").as_deref(), Ok("http://a.test"));
+    let heap = h.page.heap_memory();
+    assert!(heap.foreign_bytes < 8 * MIB && heap.bytes > 36 * MIB, "{heap:?}");
+    // The frame of b.test has what the page left: 64 MiB minus the heap of the page.
+    assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(24 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
+    assert_eq!(h.page.eval_in_frame(1, "var some = new Uint8Array(4 << 20); origin").as_deref(), Ok("http://b.test"));
+}
+
+// A foreign frame tries to make the realm of the page hold its bytes. A message for the page goes as text in
+// the queue of the messages, which has its own limit with a half for the foreign documents; the page makes the
+// value of one message at a time, and the value is garbage after the listener. The name of the window, the
+// fragment of the URL, and the text of a timer do not go into the realm of the page.
+#[test]
+fn s29_a_foreign_frame_does_not_fill_the_realm_of_the_page() {
+    if gc_stress() {
+        return;
+    }
+    let mut h = heap_pair("<script>var seen = 0; addEventListener('message', (e) => { seen += e.data.length; });</script>", "");
+    h.page.set_message_limit(16 * MIB);
+    let ends = attack(&mut h, 0, &each_tick("const s = 'm'.repeat(1 << 20); for (let i = 0; i < 64; i++) parent.postMessage(s + i, '*');"));
+    assert_eq!(ends, Vec::<String>::new());
+    assert!(h.page.message_memory() <= 8 * MIB, "{}", h.page.message_memory());
+    assert!(eval(&mut h, "return seen").parse::<usize>().unwrap() > 4 * MIB);
+    let heap = h.page.heap_memory();
+    // The page had the values of the messages of one round of its tasks: 8 MiB of text are 16 MiB of strings.
+    assert!(heap.peak <= 48 * MIB, "{heap:?}");
+    assert_page_has_its_heap(&mut h, "messages");
+    // Values that the frame gives to the browser: they count for the frame, or they are not in the heap.
+    for (what, script) in [
+        ("window.name", each_tick("for (let i = 0; i < 100; i++) { window.name = 'n'.repeat(1 << 20) + i; hold.push(window.name); }")),
+        ("the text of timers", "for (let i = 0; i < 100; i++) { try { setTimeout('/*' + 'x'.repeat(1 << 20) + i + '*/', 1e9); } catch (e) {} }".to_string()),
+        ("location.hash", each_tick("for (let i = 0; i < 20; i++) location.hash = 'n'.repeat(1 << 20) + i + '_' + hold.length++;")),
+        ("promise jobs", "const f = () => { const big = new Array(4096).fill(1.5); Promise.resolve().then(() => big.length); }; setInterval(() => { for (;;) f(); }, 1)".to_string()),
+        ("a sort that keeps the values of its callback", each_tick("const a = new Array(100000).fill(0).map((_, i) => i); for (;;) a.sort((x, y) => { hold.push([x]); return y - x; });")),
+    ] {
+        let mut h = heap_pair("", "");
+        attack(&mut h, 0, &script);
+        assert_page_has_its_heap(&mut h, what);
+    }
+}
+
+// The test of the part for a run with `GLORIA_GC_STRESS`: buffers need few steps. A buffer that does not fit
+// in the part of the foreign documents is a RangeError in the frame, the page makes the same buffer, and the
+// frame gets its part back when it drops its buffers.
+#[test]
+fn s30_a_buffer_of_a_foreign_frame_that_does_not_fit_in_its_part_is_a_range_error() {
+    let mut h = heap_pair("", "");
+    assert_eq!(h.page.eval_in_frame(0, "try { new ArrayBuffer(40 << 20); 'made' } catch (e) { e.name + ': ' + e.message }").as_deref(), Ok("RangeError: Array buffer allocation failed"));
+    assert_eq!(h.page.eval_in_frame(0, "var hold = []; var stop = ''; try { for (;;) hold.push(new ArrayBuffer(4 << 20)); } catch (e) { stop = e.name; } stop + ' ' + hold.length").as_deref(), Ok("RangeError 6"));
+    let heap = h.page.heap_memory();
+    assert!(heap.foreign_bytes > 24 * MIB && heap.foreign_bytes <= HEAP / 2, "{heap:?}");
+    assert_eq!(h.page.eval("var mine = new ArrayBuffer(16 << 20); mine.byteLength").as_deref(), Ok("16777216"));
+    assert_eq!(h.page.eval_in_frame(0, "hold.length = 0; 1").as_deref(), Ok("1"));
+    h.page.gc();
+    assert!(h.page.heap_memory().foreign_bytes < 8 * MIB, "{:?}", h.page.heap_memory());
+    assert_eq!(h.page.eval_in_frame(0, "hold.push(new ArrayBuffer(8 << 20)); hold.length").as_deref(), Ok("1"));
+    assert!(h.page.take_events().iter().all(|e| !matches!(e, PageEvent::OutOfMemory { .. })));
+}
+
+// A frame that dropped its values after its tasks ended at the limit works again, and a frame that keeps
+// them runs no task: the page does not start a task of a foreign document while the foreign documents hold
+// more than their part and its extra part.
+#[test]
+fn s31_a_foreign_frame_at_its_part_gets_its_heap_back_when_it_drops_its_values() {
+    if gc_stress() {
+        return;
+    }
+    let mut h = heap_pair("", "");
+    let ends = attack(&mut h, 0, "var hold = []; var timer = setInterval(() => { for (;;) hold.push(new Array(4096).fill(1.5)); }, 1)");
+    assert!(ends.len() >= 5, "{ends:?}");
+    assert_eq!(h.page.eval_in_frame(0, "clearInterval(timer); hold = null; 'dropped'").as_deref(), Ok("dropped"));
+    h.page.gc();
+    assert!(h.page.heap_memory().foreign_bytes < 8 * MIB, "{:?}", h.page.heap_memory());
+    assert_eq!(h.page.eval_in_frame(0, "var again = new Uint8Array(16 << 20); document.body.appendChild(document.createElement('p')).tagName").as_deref(), Ok("P"));
+    assert!(h.page.take_events().iter().all(|e| !matches!(e, PageEvent::OutOfMemory { .. })));
+    // The page removes a frame that is full: the heap of the foreign documents is empty again.
+    let mut h = heap_pair("", "");
+    attack(&mut h, 0, "var hold = []; setInterval(() => { for (;;) hold.push(new Array(4096).fill(1.5)); }, 1)");
+    eval(&mut h, "document.getElementById('f').remove(); return 1");
+    settle(&mut h);
+    h.page.gc();
+    // The property names and the shapes that the frame made stay.
+    assert!(h.page.heap_memory().foreign_bytes < 4 * MIB, "{:?}", h.page.heap_memory());
+}
+
+// The workers of a foreign frame have heaps of their own, so they take nothing from the heap of the page.
+// Their number is at most one half of the worker limit, and each has the heap limit of a worker.
+#[test]
+fn s32_the_workers_of_a_foreign_frame_do_not_take_the_heap_of_the_page() {
+    if gc_stress() {
+        return;
+    }
+    let mut h = empty();
+    h.page.set_heap_limit(HEAP);
+    h.page.set_worker_heap_limit(8 * MIB);
+    h.page.set_worker_limit(4);
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&doc(&format!("<iframe id=f src='{B}/frame'></iframe>"))));
+    h.net.respond("GET", &format!("{B}/frame"), other("<script>var made = 0, failed = 0; for (let i = 0; i < 6; i++) { try { const w = new Worker('/fill.js'); w.onerror = (e) => { failed++; e.preventDefault(); }; made++; } catch (e) {} }</script>"));
+    h.net.respond("GET", &format!("{B}/fill.js"), ScriptedResponse::new(200, "text/javascript", b"var hold = []; for (;;) hold.push(new Array(4096).fill(1.5));"));
+    h.net.respond("GET", &format!("{A}/own.js"), ScriptedResponse::new(200, "text/javascript", b"postMessage(new Uint8Array(1 << 20).length);"));
+    h.page.navigate(&format!("{A}/"));
+    for _ in 0..40 {
+        h.clock.advance(20.0);
+        h.settle();
+    }
+    // Each `Worker` object gets an `error` event: two workers end at their heap limit, and the page does not
+    // start the other four.
+    assert_eq!(eval_frame(&mut h, 0, "return [made, failed]"), "[6,6]");
+    let heap = h.page.heap_memory();
+    assert!(heap.worker_peak > 4 * MIB && heap.worker_peak <= 8 * MIB + 3 * MIB && heap.worker_bytes <= 2 * (8 * MIB + 3 * MIB), "{heap:?}");
+    assert_page_has_its_heap(&mut h, "workers");
+    eval(&mut h, "window.got = 0; new Worker('/own.js').onmessage = (e) => { got = e.data; }; return 1");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return got"), "1048576");
 }

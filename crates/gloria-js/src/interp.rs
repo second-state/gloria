@@ -712,6 +712,20 @@ impl Vm {
         self.heap.guest_room()
     }
 
+    /// The guest realms hold their limit and the largest extra part: `guest_heap_room` is 0. If the count can
+    /// have garbage and no native function runs, the function collects first. A host asks before it starts a
+    /// call for a guest realm: a call makes the memory of its first native function before the heap limit
+    /// can end it.
+    pub fn guest_heap_full(&mut self) -> bool {
+        if self.heap.guest_room() != 0 {
+            return false;
+        }
+        if self.native_depth == 0 && !self.heap.guest_exact() {
+            self.gc_with(&[]);
+        }
+        self.heap.guest_room() == 0
+    }
+
     /// The realm is a guest realm.
     pub fn realm_is_guest(&self, realm: u16) -> bool {
         self.heap.realm_is_guest(realm)

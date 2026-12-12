@@ -165,7 +165,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`page::Asker`), not only the id of the frame: the frame can show a document of another origin when the thing
   runs. The cookies and the requests of a document use its URL, so each new place that changes `Core.url` must
   keep the origin (`Core::url_has_own_origin`). `tests/frames_review.rs` has the attack tests of two independent
-  reviews; the test `s18` there is open (the heap has no part for the foreign documents).
+  reviews.
+  The foreign documents hold at most one half of the heap limit (`docs/browser-design.md`, section 9, "The heap
+  limit", "The part of the foreign documents"; tests `s18`, `s26` to `s32`). The realm of a foreign document is
+  a guest realm of the engine (`docs/js-engine-design.md`, section 2b, "The guest part"; `tests/heap_guest.rs`):
+  the heap counts the bytes that it grows by while a guest realm is current, and a full collection calculates
+  the count again from the realm of each object. Rust code that makes values for a foreign document must run
+  with the realm of that document as the current realm. Rust code that puts memory into nodes outside of a
+  task asks `Vm::guest_heap_room` first (`Core::style_room`). A new root of the collector that is a string
+  and that a script controls counts for the page: give it an object of its realm as its owner.
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host
   gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has only `digest` (`js/digest.rs`).
   `tests/dom_globals.rs` lists each usual global: it is implemented, or it is not defined on purpose. Keep the list

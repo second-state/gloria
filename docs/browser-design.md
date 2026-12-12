@@ -1856,7 +1856,7 @@ impl Page {
     pub fn set_step_budget(&mut self, steps: u64);                // for one task; 0 is no limit
     pub fn set_heap_limit(&mut self, bytes: usize);               // the heap of the documents; 0 is no limit
     pub fn set_worker_heap_limit(&mut self, bytes: usize);        // the heap of each worker; 0 is no limit
-    pub fn heap_memory(&mut self) -> HeapMemory;                  // the bytes now, the peak, and the limits
+    pub fn heap_memory(&mut self) -> HeapMemory;                  // the bytes now, the peak, the limits, and the part of the foreign documents
     pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
     pub fn set_message_limit(&mut self, bytes: usize);            // the messages that wait; the default is 128 MiB
     pub fn message_memory(&self) -> usize;
@@ -2016,6 +2016,7 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 - **One limit for the documents.** `Page::set_heap_limit(bytes)`; the default is `DEFAULT_HEAP_LIMIT` (512 MiB).
   The document of the page, the documents of its frames, and the documents that a script makes are in one heap,
   so they have the limit together. A navigation makes a new heap: the count starts again, and the limit stays.
+- **The foreign documents hold at most one half** ("The part of the foreign documents" below).
 - **One limit for each worker.** `Page::set_worker_heap_limit(bytes)`; the default is
   `DEFAULT_WORKER_HEAP_LIMIT` (256 MiB). Each worker has its own heap. The workers of a page hold at most the
   number of workers (`Page::set_worker_limit`, 8 by default) times this limit.
@@ -2057,10 +2058,76 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 | The style sheets and the names of elements and attributes | None |
 | The temporary data of a native function, and the free blocks that the system allocator keeps | `docs/js-engine-design.md`, section 2b, "The slack" |
 
-The frames of other origins do not have a part of their own: the heap does not know which document made a
-value, so the rule of the canvases ("the foreign documents hold at most one half") is not implemented here. A
-frame of another origin can fill the heap of the page. The result is the result for the document itself: the
-tasks end, and the host gets `OutOfMemory`.
+**The part of the foreign documents.** The foreign documents of a page (`frames::foreign_core`: the documents
+of the frames whose origin is not the origin of the document of the page) hold at most one half of the heap
+limit together, as for the other budgets. The document of the page and the documents of its origin have the
+heap limit minus what the foreign documents hold. The number follows `Page::set_heap_limit`; the host has no
+other setter. `Page::heap_memory()` gives `foreign_bytes`, `foreign_peak`, and `foreign_limit`.
+The tests are `s18` and `s26` to `s32` of `crates/gloria/tests/frames_review.rs`.
+
+- **How.** The realm of a foreign document is a guest realm of the engine (`dom::create_frame_realm`,
+  `Vm::create_realm_in`; `docs/js-engine-design.md`, section 2b, "The guest part"). The origin of a document
+  does not change, and each new document of a frame has a new realm, so the page decides one time for each
+  realm. The heap has no owner for each value: it counts the bytes that it grows by while a guest realm is
+  current, and each full collection calculates the count again from the realm of each object.
+- **What is charged to whom.** A value counts for the document whose realm is current when the value is made:
+  the values of its scripts, its nodes (also the nodes that the parser makes, and the nodes of a document of
+  `DOMParser`), its code, its property names, and the realm of each `ShadowRealm` that it makes. The realm of
+  a frame with its built-in objects and its bindings is 5 MiB, and it counts for the document of the frame.
+  A frame that a foreign document makes is foreign if its document is foreign: an `about:blank` frame, a frame
+  of a third origin, and a sandboxed frame are; a frame that shows a document of the origin of the page is
+  not, and the foreign document runs no script in it.
+- **At the limit** the result is the result for the heap limit, for the foreign document only: a RangeError
+  for a buffer or a string, and the end of the task with `PageEvent::OutOfMemory { url }` for each other
+  allocation. The extra part after such an end is one quarter of the part, so the foreign documents hold at
+  most five eighths of the heap limit, and the documents of the origin of the page keep three eighths.
+- **A task of a foreign document does not start** while the foreign documents hold five eighths of the limit
+  (`Page::run_task`, `Vm::guest_heap_full`). The page collects first if the count can have garbage. The host
+  gets `OutOfMemory` for the task. The reason: the heap limit ends a task at a safepoint of the interpreter,
+  and the Rust code of a task puts memory into the heap before that. Without this rule each task of a frame
+  added the memory of one native function. A frame in this state runs no script, so it cannot drop its
+  values: the page removes the frame or navigates it, and the next collection frees the realm.
+- **The styles.** A node owns its computed styles, and no task runs in the cascade. The cascade of a foreign
+  document makes at most the styles that fit in the part (`Core::style_room`), and it tells the heap the
+  bytes of the styles that it made. A foreign document whose styles do not fit shows nothing, as a document
+  above the layout limit does ("The layout limit"). The count of the heap has the garbage of the foreign
+  documents between two collections, so a foreign document that holds almost all of its part can lose its
+  layout until the next change; the documents of the origin of the page do not have this rule.
+- **Messages.** A message from a foreign document goes as text (`Page::deliver_messages`), and the text is in
+  the budget of the messages, which has its own half for the foreign documents. The page makes the value of a
+  message in the realm of the document that gets it, so the value counts for that document. It is garbage
+  after the listeners, unless a listener keeps it: a page that keeps each message of a frame fills its own
+  part. A host with a small heap limit also sets a small message limit.
+- **Workers.** A worker has a heap of its own with the heap limit of a worker, so the workers of a foreign
+  document take nothing from the heap of the documents. Their number is at most one half of the worker limit.
+
+Measured with a limit of 160 MiB (the part is 80 MiB, and 100 MiB with the extra part), a page with one frame
+of another origin, release build. Before the part existed, the frame filled the heap to 176 MB in 5 tasks, and
+the page got a RangeError for a buffer of 8 MiB. Now, after 8 tasks of the frame that make values without end:
+
+| The frame makes | The foreign documents hold at the end | The page then makes a buffer of 32 MiB and 100 000 objects |
+|---|---|---|
+| Arrays, objects, strings, closures, generators, listeners, entries of a Map or of a WeakMap, promise jobs | 94 MiB to 96 MiB | Yes |
+| Nodes that are not in the document, `innerHTML`, documents of `DOMParser` | 81 MiB to 92 MiB | Yes |
+| Elements in the document (the styles count) | 100 MiB to 102 MiB (131 MiB before the rule for the styles) | Yes |
+| Property names, registered symbols, shapes, code of `new Function` | 92 MiB to 99 MiB | Yes |
+| `ShadowRealm` objects (5 MiB each, made in one native function) | 101 MiB | Yes |
+| Buffers of 1 MiB (the script gets a RangeError) | 79 MiB | Yes |
+| The same in an `about:blank` frame or with a frame of a third origin in the frame | 94 MiB to 96 MiB | Yes |
+| `location.hash` with 4 MiB of text, 20 times in each task | 108 MiB (172 MiB before the rule for the start of a task) | Yes |
+| Messages of 1 MiB to the page, 400 in each task; the listener of the page keeps nothing | 19 MiB; the heap of the page had 69 MiB at most | Yes |
+| The same, and the listener of the page keeps each message | 5 MiB; the page fills its own part | No: the page holds the values |
+
+What the part does not stop:
+
+- The memory of one native function ("The slack" in the design of the engine). The count has it, and the next
+  task of a foreign document does not start.
+- A URL of a document is a property name in the heap (the name of its scripts), and no collection frees a
+  property name. A frame that changes its fragment to a long text keeps that memory in its part until the
+  page navigates: the frame in the table above runs no task again.
+- A document of the origin of the page that a foreign document loads in a frame. Its values count for the
+  page. The foreign document selects the URL, and it runs no script in it.
+- The memory outside of the heap (the table above), which has its own limits.
 
 A host on a small device also sets a limit of the operating system for its process: the limits of the page do
 not bound each kind of memory, as the table shows.
@@ -2127,7 +2194,9 @@ are `crates/gloria/tests/layout_memory.rs`.
   Thus a foreign frame pays for all copies of its items.
 - **The heap has a part of the styles too.** `dom::Node::owned_bytes` counts the style of a node divided by the
   number of the owners of the style object. The cascade does not ask the heap: the heap count has the garbage
-  between two collections, and a page with much garbage would lose its layout.
+  between two collections, and a page with much garbage would lose its layout. The cascade of a foreign
+  document is the exception: its styles must fit in the part of the heap of the foreign documents
+  ("The heap limit", "The part of the foreign documents").
 - **The default comes from a measurement.** The largest value of `Page::layout_memory` in the acceptance run (`docs/acceptance.md`; 40 pages at two
   widths) is 107 MiB (mdn-article); the next is 20 MiB (wikipedia-article), and a login page has 0.1 MiB to
   6 MiB. The default is 2.4 times the largest value. The times of `update_time` (`docs/performance.md`) did
