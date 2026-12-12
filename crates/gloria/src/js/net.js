@@ -115,7 +115,8 @@
   // The parts that `$.urlParse` gives, in its order.
   const HREF = 0, PROTOCOL = 1, USERNAME = 2, PASSWORD = 3, SEARCH = 8, HASH = 9, ORIGIN = 10;
   const urlParts = ['href', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
-  let blobBytes, isBlob;
+  // `blobType` reads the type that the constructor made valid: the `type` property of an object is a value of the page.
+  let blobBytes, blobType, isBlob;
   class URL {
     #p;
     #params = null;
@@ -128,7 +129,7 @@
     static parse(url, base) { return URL.canParse(url, base) ? new URL(url, base) : null; }
     static createObjectURL(blob) {
       if (!isBlob(blob)) throw new TypeError('The argument is not a Blob');
-      return $.blob('create', exact(blobBytes(blob)), blob.type);
+      return $.blob('create', exact(blobBytes(blob)), blobType(blob));
     }
     static revokeObjectURL(url) { $.blob('revoke', String(url)); }
     #set(p) {
@@ -212,6 +213,7 @@
     static #is(v) { return v !== null && typeof v === 'object' && #bytes in v; }
     static {
       blobBytes = (b) => b.#bytes;
+      blobType = (b) => b.#type;
       isBlob = (v) => Blob.#is(v);
     }
   }
@@ -300,12 +302,12 @@
     readAsArrayBuffer(blob) { this.#read(blob, (bytes) => bytes.slice().buffer); }
     readAsText(blob, encoding) {
       this.#read(blob, (bytes) => {
-        const fromType = ($.mime(blob.type) || [])[1];
+        const fromType = ($.mime(blobType(blob)) || [])[1];
         const name = (encoding !== undefined && $.decoderName(String(encoding))) || (fromType && $.decoderName(fromType)) || 'utf-8';
         return $.textDecode(exact(bytes), name, false, false);
       });
     }
-    readAsDataURL(blob) { this.#read(blob, (bytes) => `data:${blob.type || 'application/octet-stream'};base64,${base64(bytes)}`); }
+    readAsDataURL(blob) { this.#read(blob, (bytes) => `data:${blobType(blob) || 'application/octet-stream'};base64,${base64(bytes)}`); }
     readAsBinaryString(blob) {
       this.#read(blob, (bytes) => {
         let out = '';
@@ -407,7 +409,7 @@
   const entryValue = (value, fileName) => {
     if (!isBlob(value)) return usv(value);
     if (isFile(value) && fileName === undefined) return value;
-    return new File([value], fileName === undefined ? 'blob' : fileName, { type: value.type, lastModified: isFile(value) ? value.lastModified : undefined });
+    return new File([value], fileName === undefined ? 'blob' : fileName, { type: blobType(value), lastModified: isFile(value) ? value.lastModified : undefined });
   };
   class FormData {
     #list = [];
@@ -449,7 +451,7 @@
   tag(FormData, 'FormData');
   expose('FormData', FormData);
   // The entries of a FormData in the form that Rust reads.
-  const nativeEntries = (data) => formList(data).map(([name, value]) => (typeof value === 'string' ? [name, value] : [name, value.name, value.type, exact(blobBytes(value))]));
+  const nativeEntries = (data) => formList(data).map(([name, value]) => (typeof value === 'string' ? [name, value] : [name, value.name, blobType(value), exact(blobBytes(value))]));
   const formDataFrom = (entries) => {
     const data = new FormData();
     for (const e of entries) formList(data).push(e.length === 2 ? e : [e[0], new File([e[3]], e[1], { type: e[2] })]);
@@ -577,7 +579,7 @@
   // The bytes and the content type of a body value.
   const extractBody = (value) => {
     if (typeof value === 'string') return [utf8(usv(value)), 'text/plain;charset=UTF-8'];
-    if (isBlob(value)) return [blobBytes(value), value.type || null];
+    if (isBlob(value)) return [blobBytes(value), blobType(value) || null];
     if (isParams(value)) return [utf8(value.toString()), 'application/x-www-form-urlencoded;charset=UTF-8'];
     if (isFormData(value)) {
       const [boundary, bytes] = $.multipartEncode(nativeEntries(value));
@@ -1001,7 +1003,8 @@
       } else {
         tainting = 'cors';
       }
-      if (scheme !== 'http:' && scheme !== 'https:' && scheme !== 'file:') return failWith(`The page cannot load '${url}'`);
+      // Only a document of a local file reads a local file: a document of the web must not learn which files exist.
+      if (scheme !== 'http:' && scheme !== 'https:' && !(scheme === 'file:' && Boolean(doc) && doc[PROTOCOL] === 'file:')) return failWith(`The page cannot load '${url}'`);
       const cors = tainting === 'cors';
       const credentials = include || (req.credentials === 'same-origin' && tainting === 'basic');
       const sent = headers.map((h) => [h[0], h[1]]);

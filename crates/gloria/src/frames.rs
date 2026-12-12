@@ -556,7 +556,7 @@ impl Page {
     }
 
     /// Reads the state of a frame.
-    fn peek<T>(&self, id: u32, f: impl FnOnce(&FrameCore) -> T) -> Option<T> {
+    pub(crate) fn peek<T>(&self, id: u32, f: impl FnOnce(&FrameCore) -> T) -> Option<T> {
         let realm = self.c.realm_of(id)?;
         dom::state(&self.dom).frames.get(&realm).map(|e| f(&e.core))
     }
@@ -948,18 +948,21 @@ impl Page {
             self.c.log(LogLevel::Warn, format!("The page did not navigate a frame to {}: {reason}.", request.url));
             return;
         }
+        let mut script_origin = None;
         if Url::parse(&request.url, None).is_ok_and(|u| u.scheme() == "javascript") {
             let same = self.peek(id, |c| c.origin.same(&self.c.origin)).unwrap_or(false);
             if !same {
                 self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
                 return;
             }
+            // The script runs later (`Page::run_later`), and the check runs again then.
+            script_origin = Some(self.c.origin.clone());
         }
         // A frame that shows nothing gets its first document again, so that it can navigate.
         if let Some(at) = self.c.frames.iter().position(|f| f.id == id && f.realm.is_none()) {
             ensure_initial_realm(&mut self.dom, &mut self.c, at, true);
         }
-        self.later.push((id, request, kind));
+        self.later.push((id, request, kind, script_origin));
     }
 
     /// Starts a navigation in the frame that a target names. A target that names no frame (`_blank`, or a name

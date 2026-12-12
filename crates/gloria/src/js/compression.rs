@@ -35,6 +35,8 @@ struct Codec {
     /// The memory of the states of the page, and the part of this state.
     held: Rc<Cell<usize>>,
     cost: usize,
+    /// The bytes of the input that the decompressor did not read. They are a part of `cost`.
+    input: usize,
 }
 
 impl Codec {
@@ -42,6 +44,16 @@ impl Codec {
         self.kind = Kind::Closed;
         self.held.set(self.held.get().saturating_sub(self.cost));
         self.cost = 0;
+        self.input = 0;
+    }
+
+    /// Counts the input that the decompressor holds now.
+    fn count_input(&mut self) {
+        let Kind::Decompress(d) = &self.kind else { return };
+        let now = d.unread();
+        self.held.set((self.held.get() + now).saturating_sub(self.input));
+        self.cost = (self.cost + now).saturating_sub(self.input);
+        self.input = now;
     }
 }
 
@@ -84,7 +96,7 @@ fn codec(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     held.set(held.get() + cost);
     let kind = if compress { Kind::Compress(Box::new(Compressor::new(format))) } else { Kind::Decompress(Box::new(Decompressor::new(format))) };
     let proto = vm.realm.object_proto;
-    Ok(Value::obj(vm.new_host_object(proto, Box::new(Codec { kind, held, cost }))))
+    Ok(Value::obj(vm.new_host_object(proto, Box::new(Codec { kind, held, cost, input: 0 }))))
 }
 
 fn state(vm: &mut Vm, v: Value) -> JsResult<&mut Codec> {
@@ -128,10 +140,17 @@ fn compress_end(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn decompress_push(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let data = vm.array_buffer_bytes(arg(args, 1)).unwrap_or_default();
     vm.tick((data.len() / 64) as u64 + 1)?;
-    match &mut state(vm, arg(args, 0))?.kind {
+    let s = state(vm, arg(args, 0))?;
+    // The input that waits is memory of the page: it counts in the limit of the states.
+    if s.held.get() + data.len() > MAX_CODEC_BYTES {
+        s.close();
+        return vm.range_err("The compression streams hold too much data that no script read");
+    }
+    match &mut s.kind {
         Kind::Decompress(d) => d.push(&data),
         _ => return vm.type_err("The stream is closed"),
     }
+    s.count_input();
     Ok(Value::UNDEFINED)
 }
 
@@ -147,6 +166,7 @@ fn decompress_pull(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if result.is_err() {
         s.close();
     }
+    s.count_input();
     vm.tick((work / DECOMPRESS_BYTES_PER_STEP) as u64 + 1)?;
     match result {
         Ok(Pull::Input) if out.is_empty() => Ok(Value::NULL),

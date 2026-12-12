@@ -829,23 +829,24 @@ fn the_blob_urls_of_a_worker_that_ended_hold_nothing() {
     assert_eq!((stats.live, stats.engines, h.page.blob_memory()), (0, 0, 0));
 }
 
-/// The bindings give their lists to native functions, and a script can replace `Array.prototype.push` under
-/// them. A list with a length of 4294967295 must not keep a native function in a loop, and it must not make a
-/// list of that length in Rust.
+/// The bindings give their lists to native functions. A script replaces `Array.prototype.push`, to give a list
+/// a length of 4294967295. The bindings are trusted code: they call the `push` of the start, so the function
+/// of the script does not see the list, and the message arrives (docs/browser-design.md, section 9, "The
+/// bindings are trusted code"). Before that rule, the false length kept a native function in a loop until the
+/// step budget.
 #[test]
-fn a_list_of_the_bindings_with_a_false_length_ends_at_the_step_budget() {
-    let trap = "const push = Array.prototype.push; Array.prototype.push = function (...a) { if (a[0] instanceof ArrayBuffer) { this.length = 4294967295; return 0; } return push.apply(this, a); };";
-    let mut h = workers::page(&[("/w.js", &format!("onmessage = (e) => {{ {trap} try {{ postMessage(new ArrayBuffer(1)); }} finally {{ Array.prototype.push = push; }} }};"))]);
+fn a_changed_push_does_not_give_a_list_of_the_bindings_a_false_length() {
+    let trap = "const push = Array.prototype.push; Array.prototype.push = function (...a) { if (a[0] instanceof ArrayBuffer) { globalThis.trapped = true; this.length = 4294967295; return 0; } return push.apply(this, a); };";
+    let mut h = workers::page(&[("/w.js", &format!("onmessage = (e) => {{ {trap} try {{ postMessage(new ArrayBuffer(1)); }} finally {{ Array.prototype.push = push; }} postMessage(typeof trapped); }};"))]);
     let start = std::time::Instant::now();
-    ev(&mut h, "globalThis.w = new Worker('/w.js'); globalThis.seen = []; w.onerror = (e) => { seen.push(e.message); e.preventDefault(); }; w.postMessage(0); 0");
-    assert_eq!(json(&mut h, "seen.length"), "1");
-    assert!(json(&mut h, "seen[0]").contains("more steps than the budget"));
-    // The same in the page: the task ends, and the page works.
+    ev(&mut h, "globalThis.w = new Worker('/w.js'); globalThis.seen = []; globalThis.got = []; w.onerror = (e) => { seen.push(e.message); e.preventDefault(); }; w.onmessage = (e) => got.push(typeof e.data === 'string' ? e.data : e.data.byteLength); w.postMessage(0); 0");
+    assert_eq!(json(&mut h, "[seen.length, got]"), r#"[0,[1,"undefined"]]"#);
+    // The same in the page.
     h.page.eval(&format!("setTimeout(() => {{ {trap} try {{ w.postMessage(new ArrayBuffer(1)); }} finally {{ Array.prototype.push = push; }} }}, 0); 0")).unwrap();
     pumps(&mut h, 2);
     assert!(start.elapsed().as_secs() < 10, "the two tasks took {:?}", start.elapsed());
-    assert!(errors(&mut h).iter().any(|l| l.contains("more steps than the budget")));
-    assert_eq!(ev(&mut h, "1 + 1"), "2");
+    assert!(!errors(&mut h).iter().any(|l| l.contains("more steps than the budget")));
+    assert_eq!(json(&mut h, "[typeof trapped, seen.length, got]"), r#"["undefined",0,[1,"undefined",1,"undefined"]]"#);
 }
 
 /// A host can follow redirects itself: the response then has the last URL (`ScriptedResponse::at`). The page

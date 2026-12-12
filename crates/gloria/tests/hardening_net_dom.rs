@@ -1,0 +1,296 @@
+//! Attack tests of a security review of the bindings for the network, the storage, the session history, custom
+//! elements, shadow trees, and the DOM tree.
+//!
+//! Each test states the safe behavior. A test with the comment "DEFECT" fails now: the comment gives the attack,
+//! the severity, and the root cause. A test with the comment "Resisted" passes: the attack does not work.
+
+mod common;
+
+use common::{empty, harness, Harness, ORIGIN};
+use gloria::host::ScriptedResponse;
+use std::time::Duration;
+
+/// Runs the body of an async function in the page. The result is the JSON text of the value that the function
+/// returns, or `ERROR name: message`.
+fn run(h: &mut Harness, body: &str) -> String {
+    let code = format!(
+        "globalThis.__r = 'pending'; (async () => {{ {body} }})().then((v) => {{ __r = JSON.stringify(v); }}, (e) => {{ __r = 'ERROR ' + (e && e.name) + ': ' + (e && e.message); }}); 0"
+    );
+    h.page.eval(&code).unwrap_or_else(|e| panic!("{body}: {e}"));
+    h.settle();
+    h.page.eval("String(__r)").unwrap()
+}
+
+fn page() -> Harness {
+    let h = harness("<!doctype html><title>t</title><body></body>");
+    h.net.take_requests();
+    h
+}
+
+/// The header values of all requests that have a CR or an LF.
+fn split_headers(h: &Harness) -> Vec<(String, String)> {
+    h.net.take_requests().into_iter().flat_map(|r| r.headers).filter(|(n, v)| n.contains(['\r', '\n']) || v.contains(['\r', '\n'])).collect()
+}
+
+// A custom element whose `disconnectedCallback` runs the function `globalThis.once` one time.
+const ONCE: &str = "class A extends HTMLElement { disconnectedCallback() { const f = globalThis.once; globalThis.once = null; if (f) f(this); } } customElements.define('x-a', A);
+    const a = document.createElement('x-a'); document.body.appendChild(a);";
+
+// ---- The network ----
+
+// DEFECT. Attack: a script gives a Blob an own property `type` with a CR LF and sends the Blob with a synchronous
+// or asynchronous `XMLHttpRequest`. The host gets a header value with a line break. A host that writes HTTP/1.1
+// sends a second header line that the script selected (`Cookie`, `Host`, `Content-Length`: request smuggling).
+// No change of a prototype is necessary.
+// Severity: high.
+// Root cause: `src/js/net.js:580` (`extractBody` reads the public property `value.type`, not the private field),
+// `src/js/net.js:1254` (`send` pushes the type without `headerValue`), and `src/js/net.rs:137` (`net_start` does
+// not examine the names and the values of the headers).
+#[test]
+fn a_blob_does_not_put_a_line_break_into_a_header_of_xhr() {
+    let mut h = page();
+    h.net.respond("POST", &format!("{ORIGIN}/x"), ScriptedResponse::new(200, "text/plain", b"ok"));
+    let out = run(
+        &mut h,
+        "const b = new Blob(['a'], { type: 'text/plain' }); Object.defineProperty(b, 'type', { value: 'text/plain\\r\\nCookie: admin=1' });
+         const x = new XMLHttpRequest(); x.open('POST', '/x', false);
+         try { x.send(b); return 'sent'; } catch (e) { return e.name; }",
+    );
+    assert_eq!(split_headers(&h), [], "the script got: {out}");
+}
+
+// DEFECT. The same attack with `navigator.sendBeacon`.
+// Severity: high.
+// Root cause: `src/js/net.js:580` and `src/js/net.js:1445` (`sendBeacon` pushes the type without `headerValue`).
+#[test]
+fn a_blob_does_not_put_a_line_break_into_a_header_of_a_beacon() {
+    let mut h = page();
+    h.net.respond("POST", &format!("{ORIGIN}/x"), ScriptedResponse::new(200, "text/plain", b"ok"));
+    let out = run(
+        &mut h,
+        "const b = new Blob(['a'], { type: 'text/plain' }); Object.defineProperty(b, 'type', { value: 'text/plain\\r\\nCookie: admin=1' });
+         try { return navigator.sendBeacon('/x', b); } catch (e) { return e.name; }",
+    );
+    assert_eq!(split_headers(&h), [], "the script got: {out}");
+}
+
+// Resisted. `fetch` gives the type of the Blob to a `Headers` object, and that object examines the value.
+#[test]
+fn a_blob_does_not_put_a_line_break_into_a_header_of_fetch() {
+    let mut h = page();
+    h.net.respond("POST", &format!("{ORIGIN}/x"), ScriptedResponse::new(200, "text/plain", b"ok"));
+    let out = run(
+        &mut h,
+        "const b = new Blob(['a'], { type: 'text/plain' }); Object.defineProperty(b, 'type', { value: 'text/plain\\r\\nCookie: admin=1' });
+         try { await fetch('/x', { method: 'POST', body: b }); return 'sent'; } catch (e) { return e.name; }",
+    );
+    assert_eq!(split_headers(&h), [], "the script got: {out}");
+}
+
+// DEFECT. Attack: a document of an HTTP origin calls `fetch('file:///etc/passwd', { mode: 'no-cors' })`. The host
+// gets a request for a local file. The response is opaque, but `fetch` resolves for a file that exists and
+// rejects for a file that does not: the page learns which files the device has. The host also opens each path
+// that the page names (a device file, a path of a network file system).
+// Severity: high.
+// Root cause: `src/js/net.js:1004` (the scheme `file:` is permitted for each document when the mode is
+// `no-cors`), and `src/js/net.rs:137` (`net_start` has no check of the scheme against the origin of the document).
+#[test]
+fn a_document_of_the_web_does_not_request_a_local_file() {
+    let mut h = page();
+    h.net.respond("GET", "file:///etc/passwd", ScriptedResponse::new(200, "text/plain", b"root:x:0:0"));
+    let out = run(
+        &mut h,
+        "const probe = async (u) => { try { return (await fetch(u, { mode: 'no-cors' })).type; } catch (e) { return 'fail'; } };
+         return [await probe('file:///etc/passwd'), await probe('file:///none')];",
+    );
+    let files: Vec<String> = h.net.take_requests().into_iter().map(|r| r.url).filter(|u| u.starts_with("file:")).collect();
+    assert_eq!(files, Vec::<String>::new(), "the script got: {out}");
+}
+
+// Resisted. A getter of `init.signal` that gives a different value on each read does not put a value that is not
+// an AbortSignal into a request.
+#[test]
+fn a_signal_that_changes_between_two_reads_is_not_accepted() {
+    let mut h = page();
+    let out = run(
+        &mut h,
+        "let n = 0; const c = new AbortController();
+         const init = { get signal() { return n++ === 0 ? c.signal : { aborted: false, addEventListener() {}, reason: 1 }; } };
+         try { new Request('/x', init); return 'made ' + n; } catch (e) { return e.name; }",
+    );
+    assert!(out == "\"TypeError\"" || out == "\"made 1\"", "{out}");
+}
+
+// ---- The DOM tree and custom elements ----
+
+// DEFECT. Attack: `parent.insertBefore(node, reference)` removes `node` from its old parent. The
+// `disconnectedCallback` of `node` runs in that removal, and it removes `reference` from `parent`. The insertion
+// continues with the old reference. The tree is then not consistent: `parent.childNodes` has a node whose parent
+// is not `parent`, and a child of `parent` is not in the list. Each algorithm of Rust that walks siblings can
+// then leave its tree.
+// Severity: high.
+// Root cause: `src/js/node.rs:137` to `154` (`insert` calls `check_insert`, then `remove_node`, which runs a
+// script, then `vm.insert_before` without a second check), and `src/dom.rs:1873` (`insert_before` does not
+// examine that `before` is a child of `parent`).
+#[test]
+fn a_callback_in_an_insertion_does_not_break_the_list_of_children() {
+    let mut h = page();
+    let out = run(
+        &mut h,
+        &format!(
+            "{ONCE} const p = document.createElement('div'), i = document.createElement('i'), b = document.createElement('b'); p.append(i, b);
+             globalThis.once = () => b.remove();
+             try {{ p.insertBefore(a, b); }} catch (e) {{ return 'threw'; }}
+             const kids = [...p.childNodes];
+             return kids.every((n) => n.parentNode === p) && kids.includes(i) && p.firstChild === kids[0] && p.lastChild === kids[kids.length - 1] ? 'consistent' : kids.map((n) => n.localName + (n.parentNode === p ? '' : '(other parent)')).join(',') + ' last=' + p.lastChild.localName;"
+        ),
+    );
+    assert!(out == "\"consistent\"" || out == "\"threw\"", "{out}");
+}
+
+// DEFECT. Attack: `parent.appendChild(node)` removes `node` from the document. The `disconnectedCallback` of
+// `node` appends `parent` to `node`. The insertion continues, and the tree has a cycle: each node is the parent
+// of the other. The call does not return: Rust walks the parents without an end. The step budget of the page
+// does not stop it, because no script runs. The thread of the host stops for all time.
+// Severity: critical (a page stops the host; the cycle is also a state that no walker of the tree expects).
+// Root cause: `src/js/node.rs:137` to `154`: the check for a cycle (`check_insert`) is before `remove_node`, and
+// `remove_node` runs a script.
+#[test]
+fn a_callback_in_an_insertion_does_not_make_a_cycle() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // The page is in a thread: the test must end when the page does not.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let mut h = page();
+            let out = run(
+                &mut h,
+                &format!(
+                    "{ONCE} const d = document.createElement('div'); globalThis.once = (self) => self.appendChild(d);
+                     try {{ d.appendChild(a); }} catch (e) {{ return 'threw'; }}
+                     return a.parentNode === d && d.parentNode === a ? 'cycle' : 'tree';"
+                ),
+            );
+            let _ = tx.send(out);
+        })
+        .unwrap();
+    let out = rx.recv_timeout(Duration::from_secs(20)).expect("the insertion did not return in 20 seconds");
+    assert!(out == "\"tree\"" || out == "\"threw\"", "{out}");
+}
+
+// DEFECT. Attack: `other.adoptNode(node)` removes `node` from the document. The `disconnectedCallback` of `node`
+// puts the node back into the document. The adoption continues: the node is a child of the body of the page, and
+// its owner document is the other document. The data of a node that depends on its document (the base URL, the
+// images, the style sheets, the fonts) then comes from the wrong document.
+// Severity: medium.
+// Root cause: `src/js/documents.rs:77` and `78` (`adopt_node` calls `remove_node`, which runs a script, then
+// `vm.adopt` without a check that the node has no parent).
+#[test]
+fn a_callback_in_an_adoption_does_not_give_a_child_another_owner_document() {
+    let mut h = page();
+    let out = run(
+        &mut h,
+        &format!(
+            "{ONCE} globalThis.once = (self) => document.body.appendChild(self);
+             const o = document.implementation.createHTMLDocument('');
+             try {{ o.adoptNode(a); }} catch (e) {{ return 'threw'; }}
+             return a.parentNode === null || a.ownerDocument === a.parentNode.ownerDocument ? 'consistent' : 'a child of the page with the owner document of the script';"
+        ),
+    );
+    assert!(out == "\"consistent\"" || out == "\"threw\"", "{out}");
+}
+
+// Resisted. An event that a script dispatches at a shadow root with `composed` goes to the document one time,
+// and the engine does not panic.
+#[test]
+fn an_event_at_a_shadow_root_goes_to_the_document_one_time() {
+    let mut h = page();
+    let out = run(
+        &mut h,
+        "const host = document.createElement('div'); document.body.appendChild(host); const root = host.attachShadow({ mode: 'closed' });
+         let n = 0, target = null; document.addEventListener('x', (e) => { n++; target = e.target; });
+         root.dispatchEvent(new Event('x', { composed: true, bubbles: true })); return [n, target === host];",
+    );
+    assert_eq!(out, "[1,true]");
+}
+
+// DEFECT. Attack: a script of the page reads `host.innerText` (or `outerText`) of a host whose shadow tree has
+// the mode `closed`. The result has the text of the shadow tree. `textContent` does not.
+// Severity: low (the mode `closed` is not a security boundary of the web, but the bindings hide the tree in each
+// other place).
+// Root cause: `src/js/window.rs:282` (`inner_text` walks `vm.flat_children`, the flat tree, for each element).
+#[test]
+fn inner_text_does_not_give_the_text_of_a_closed_shadow_tree() {
+    let mut h = page();
+    let out = run(
+        &mut h,
+        "const host = document.createElement('div'); document.body.appendChild(host);
+         host.attachShadow({ mode: 'closed' }).innerHTML = '<p>secret</p>'; return [host.innerText, host.outerText, host.textContent];",
+    );
+    assert_eq!(out, r#"["","",""]"#);
+}
+
+// DEFECT (an example of a changed prototype; the engine mechanism against such changes must stop it).
+// Attack: the page replaces `Node.prototype.getRootNode`. The bindings call it by name on the slot of a closed
+// shadow tree, so the function of the page gets the slot as `this`, and from the slot the closed shadow root.
+// Severity: low.
+// Root cause: `src/js/shadow.js:34` (`slotOf` calls `slot.getRootNode()` through the prototype).
+#[test]
+fn a_changed_prototype_does_not_give_the_slot_of_a_closed_shadow_tree() {
+    let mut h = page();
+    let out = run(
+        &mut h,
+        "const host = document.createElement('div'), child = document.createElement('span'); host.appendChild(child); document.body.appendChild(host);
+         host.attachShadow({ mode: 'closed' }).innerHTML = '<slot></slot><p>secret</p>';
+         const real = Node.prototype.getRootNode; let leak = null;
+         Node.prototype.getRootNode = function (o) { if (this.localName === 'slot') leak = this; return real.call(this, o); };
+         const slot = child.assignedSlot; Node.prototype.getRootNode = real;
+         return [slot === null, leak === null ? null : leak.parentNode.textContent];",
+    );
+    assert_eq!(out, "[true,null]");
+}
+
+// ---- The session history and the storage ----
+
+// DEFECT. Attack: a document of `portal.test` keeps a secret in the state of a history entry (`pushState`).
+// Later the server of the URL of that entry answers with a redirect to another origin (an open redirect, or a
+// network that an attacker controls). The user goes back. The document of the other origin reads the state of
+// the first origin from `history.state`.
+// Severity: medium.
+// Root cause: `src/navigate.rs:1120` (`self.c.nav_state = state.clone()`: a traversal gives the state of the
+// entry to the new document also when the last URL of the redirects has another origin).
+#[test]
+fn a_redirect_to_another_origin_does_not_get_the_state_of_the_history_entry() {
+    let mut h = empty();
+    h.net.respond("GET", &format!("{ORIGIN}/app"), ScriptedResponse::html("<!doctype html><body>app</body>"));
+    h.net.respond("GET", &format!("{ORIGIN}/other"), ScriptedResponse::html("<!doctype html><body>other</body>"));
+    h.page.navigate(&format!("{ORIGIN}/app"));
+    h.settle();
+    h.page.eval("history.pushState({ token: 'secret' }, '', '/app/two'); 0").unwrap();
+    h.settle();
+    h.page.navigate(&format!("{ORIGIN}/other"));
+    h.settle();
+    h.net.respond("GET", &format!("{ORIGIN}/app/two"), ScriptedResponse::redirect(302, "http://evil.test/x"));
+    h.net.respond("GET", "http://evil.test/x", ScriptedResponse::html("<!doctype html><body>evil</body>"));
+    h.page.go_back();
+    h.settle();
+    assert_eq!(h.page.eval("JSON.stringify([location.origin, history.state])").unwrap(), r#"["http://evil.test",null]"#);
+}
+
+// DEFECT. Attack: two documents with an opaque origin (two `data:` URLs from different senders, shown one after
+// the other as the document of the page) use `localStorage`. The second document reads the items of the first.
+// The host also gets the area with the key `null` and can keep it on disk.
+// Severity: medium.
+// Root cause: `src/js/state.rs:74` to `78` (`storage_origin` gives the key `"null"` to each opaque origin, and
+// `storage` uses it for the document of the page).
+#[test]
+fn two_documents_with_an_opaque_origin_do_not_share_a_storage_area() {
+    let mut h = empty();
+    h.page.load_html("<!doctype html><body>a</body>", "data:text/html,a");
+    h.settle();
+    let first = h.page.eval("try { localStorage.setItem('k', 'secret'); 'set' } catch (e) { e.name }").unwrap();
+    h.page.load_html("<!doctype html><body>b</body>", "data:text/html,b");
+    h.settle();
+    let second = h.page.eval("try { String(localStorage.getItem('k')) } catch (e) { e.name }").unwrap();
+    assert!(second == "null" || second == "SecurityError", "the first document: {first}; the second document read: {second}");
+}

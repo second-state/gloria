@@ -179,6 +179,8 @@ pub(crate) struct Rec {
     pub life: Life,
     pub module: bool,
     pub name: String,
+    /// The bytes of `name` in the budget of the messages: the name is text of a script that Rust holds.
+    name_charge: Option<Charge>,
     /// The facts of the owner at the time of the constructor: the worker gets its origin from them.
     pub owner_origin: DocOrigin,
     pub owner_origin_url: String,
@@ -269,6 +271,9 @@ impl Hub {
         if by.foreign && self.recs.iter().filter(|r| r.life != Life::Dead && r.foreign).count() >= self.limit / 2 {
             return Err(format!("The documents of other origins have {} workers. The page gives them no more.", self.limit / 2));
         }
+        let Some(name_charge) = Charge::take(&self.memory, name.len(), by.foreign) else {
+            return Err("The page has no memory for the name of the worker.".to_string());
+        };
         let id = self.next_id;
         self.next_id += 1;
         self.recs.push(Rec {
@@ -281,6 +286,7 @@ impl Hub {
             life: Life::Loading,
             module,
             name,
+            name_charge: Some(name_charge),
             owner_origin: by.origin,
             owner_origin_url: by.origin_url,
             owner_origin_has_source: by.origin_has_source,
@@ -376,6 +382,9 @@ impl Hub {
         let Some(r) = self.recs.iter_mut().find(|r| r.id == id) else { return };
         r.life = Life::Dead;
         r.script = None;
+        // The record stays until the next `pump`. It does not keep the text of the script.
+        r.name = String::new();
+        r.name_charge = None;
         let mut dropped = r.inbox.take();
         dropped.extend(r.outbox.take().into_iter().filter_map(|out| match out {
             Out::Message(m) => Some(m),
@@ -457,11 +466,13 @@ impl Hub {
     /// Closes the ends that no script can get. Such an end has no port object, and it is in no message that
     /// goes to a global scope: its port object left a global scope and went into no message, or the message
     /// with the end waits at an end that is lost also (a port that a script sent through its own channel).
-    pub(crate) fn sweep_ends(&mut self) {
+    /// `suspended` has the global scopes whose task is suspended: such a task can be between the call that took
+    /// a port object from its end and the call that sends the message, so its ends stay.
+    pub(crate) fn sweep_ends(&mut self, suspended: &[u64]) {
         if !self.ends.values().any(|e| e.home.is_none() && !e.closed) {
             return;
         }
-        let mut work: Vec<u32> = self.ends.iter().filter(|(_, e)| e.home.is_some()).map(|(n, _)| *n).collect();
+        let mut work: Vec<u32> = self.ends.iter().filter(|(_, e)| e.home.is_some() || e.sender.is_some_and(|doc| suspended.contains(&doc))).map(|(n, _)| *n).collect();
         for r in self.recs.iter().filter(|r| r.life != Life::Dead) {
             work.extend(r.inbox.items.iter().flat_map(|(m, ..)| m.ports.iter().copied()));
             work.extend(r.outbox.items.iter().flat_map(|(out, ..)| match out {
@@ -681,7 +692,7 @@ impl Page {
         {
             return Some(self.c.clock_now());
         }
-        self.workers.iter().flat_map(|w| w.core.timers.iter().map(|t| t.due)).reduce(f64::min)
+        self.workers.iter().flat_map(|w| w.core.timers.values().map(|t| t.due)).reduce(f64::min)
     }
 
     /// Ends all workers: the document of the page goes away.
@@ -711,7 +722,8 @@ impl Page {
         }
         self.give_worker_events();
         self.give_port_messages();
-        self.c.workers.sweep_ends();
+        let suspended: Vec<u64> = self.long_workers().into_iter().filter_map(|id| self.c.workers.rec(id).map(|r| r.doc_id)).collect();
+        self.c.workers.sweep_ends(&suspended);
         self.hold_workers();
         self.remove_dead_workers();
     }

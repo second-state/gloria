@@ -29,6 +29,11 @@ impl WebStorage {
         self.areas.iter().map(|(origin, items)| (origin.as_str(), items.as_slice()))
     }
 
+    /// Removes the areas of the documents with an opaque origin (the keys `null#...` of `js::state`).
+    pub(crate) fn drop_opaque(&mut self) {
+        self.areas.retain(|origin, _| !origin.starts_with("null#"));
+    }
+
     /// The items of one origin.
     pub fn items(&self, origin: &str) -> &[(String, String)] {
         self.areas.get(origin).map_or(&[], |items| items.as_slice())

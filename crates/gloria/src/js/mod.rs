@@ -29,6 +29,10 @@ use std::collections::HashMap;
 
 pub(crate) type R = JsResult<Value>;
 
+/// A native function that reads each byte of a buffer of a script counts one step for this number of bytes
+/// (`Vm::tick`): the step budget of a task stops a script that gives much work to Rust.
+pub(crate) const BYTES_PER_STEP: u64 = 64;
+
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
@@ -300,6 +304,16 @@ pub(crate) fn hook(vm: &mut Vm, name: &str, args: &[Value]) -> R {
     vm.call(f, Value::UNDEFINED, args)
 }
 
+/// The boundary hook of the engine: a function of the DOM is at its end, and a script of the page continues.
+/// The reactions of custom elements that the function made run now. They are scripts of the page, thus they
+/// do not run in the middle of an algorithm of the tree.
+pub(crate) fn boundary(vm: &mut Vm) {
+    if dom::state(vm).js.as_deref().is_some_and(|js| js.custom) {
+        // A reaction reports its own error. A fatal error of the engine stops the task.
+        let _ = hook(vm, "runReactions", &[]);
+    }
+}
+
 /// Fills `import.meta` of a module of the page: the prelude adds `url` and `resolve`.
 fn import_meta(vm: &mut Vm, meta: ObjId, module: &str) -> JsResult<()> {
     let url = vm.str(module);
@@ -484,6 +498,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);
+    vm.set_boundary_hook(Some(boundary));
     state::install_internal(vm, internal);
     let elements = ELEMENTS.iter().map(|(local, name)| (*local, protos[name])).collect();
     run_parts(vm, anchor, internal, protos, elements, trampoline, PARTS)
@@ -495,7 +510,7 @@ fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'stat
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
     // The text of the bindings has no name. Without this, it gets the name of the last script of the engine:
     // in a frame, that is the URL of another document, and `error.stack` shows it to the scripts of the frame.
-    let hooks = match vm.eval_script_at(PRELUDE, "", 0, 0).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
+    let hooks = match vm.eval_trusted_script(PRELUDE, "").and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
         Ok(h) => h.as_obj().ok_or("the prelude does not return an object")?,
         Err(e) => {
             let (name, message) = vm.error_info(e);
@@ -507,11 +522,13 @@ fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'stat
     let key = vm.key("shared");
     let shared = vm.get(hooks, key, Value::obj(hooks)).unwrap_or(Value::UNDEFINED);
     for (name, source) in parts {
-        let result = vm.eval_script_at(source, "", 0, 0).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
+        let result = vm.eval_trusted_script(source, "").and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
         if let Err(e) = result {
             let (error, message) = vm.error_info(e);
             return Err(format!("{name} failed: {error:?}: {message}"));
         }
     }
+    // From here, the bindings do not see what a script of the page changes in the objects that exist now.
+    vm.guard_realm();
     Ok(())
 }

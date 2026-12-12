@@ -171,6 +171,25 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.
   `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
+- The bindings are trusted code (`docs/browser-design.md`, section 9, "The bindings are trusted code";
+  `docs/js-engine-design.md`, section 2c; tests: `crates/gloria/tests/bindings_hardening.rs`,
+  `crates/gloria-js/tests/trusted.rs`). The page compiles the files of `js/*.js` with `Vm::eval_trusted_script`
+  and calls `Vm::guard_realm` after them: the bindings do not see what a script changes in the built-in objects,
+  in the interfaces, and in the global names. The rules for the author of a binding:
+  - Add the operations of a new binding to `OPERATIONS` of `tests/bindings_hardening.rs`. The first test of
+    that file fails if a function of the bindings calls a function that a page can change.
+  - An object that a script makes is not guarded. Read the internal state of an instance from a private name, from
+    a `WeakMap` of the bindings, or from host data, never from a public property (`blobType` in `net.js`).
+    `instanceof` is not a brand check.
+  - A native function does not trust an argument from the bindings for a decision of security: it reads the
+    identity of the caller from `page::Core`, and it checks a method, a header, a URL, and a size itself.
+  - A callback of a script must not run in an algorithm of the tree. A custom element reaction goes into the
+    queue (`hooks.customReaction`, `Vm::request_boundary`); the engine calls `js::boundary` when control goes
+    back to a script. A native function that called a script checks its nodes again.
+  - A new list of Rust that holds text of a script needs a limit (the console log and the script errors have
+    one: `page::LOG_BYTES`, `LOG_LINE_BYTES`).
+  `tests/hardening_frames.rs`, `tests/hardening_net_dom.rs`, and `tests/hardening_workers.rs` have the attack
+  tests of three independent reviews.
 - Dedicated workers are done (`docs/browser-design.md`, section 9, "Workers"; `crates/gloria/src/worker.rs`,
   `js/worker.rs`, `js/worker.js`, `js/scope.js`; tests: `tests/worker_*.rs`, `crates/gloria-ref/pages/worker.html`).
   A worker is an engine of its own on the thread of the page: `Page::pump` runs its tasks (`Page::run_workers`),

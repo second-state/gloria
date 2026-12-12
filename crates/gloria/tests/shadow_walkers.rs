@@ -48,7 +48,7 @@ fn observers_and_walkers_do_not_cross_a_shadow_root() {
     );
     assert_eq!(
         out,
-        r##"[["document:attributes:light","root:attributes:p","root:characterData:#text","root:childList:#document-fragment"],"light,lin","p,i,sin,lab,cross,slot,anchor,hr","light","changed text",true,"true:true","light","changed textinnercrossanchor","changed text\ninnercrosslightanchor"]"##
+        r##"[["document:attributes:light","root:attributes:p","root:characterData:#text","root:childList:#document-fragment"],"light,lin","p,i,sin,lab,cross,slot,anchor,hr","light","changed text",true,"true:true","light","changed textinnercrossanchor","light"]"##
     );
 }
 

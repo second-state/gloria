@@ -77,14 +77,16 @@ fn set_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let id = c.next_timer_id;
     c.next_timer_id += 1;
     let due = c.clock_now() + delay;
-    c.timers.push(Timer { id, due, repeat: repeat.then_some(delay), nesting });
+    c.timers.insert(id, Timer { id, due, repeat: repeat.then_some(delay), nesting });
     Ok(Value::num(id as f64))
 }
 
 fn clear_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let id = vm.to_number(arg(args, 0))?;
     if let Some(c) = core(vm) {
-        c.timers.retain(|t| t.id as f64 != id);
+        if id >= 0.0 && id <= u32::MAX as f64 && id.fract() == 0.0 {
+            c.timers.remove(&(id as u32));
+        }
     }
     Ok(Value::UNDEFINED)
 }
@@ -277,19 +279,77 @@ fn origin_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(vm.str(&url))
 }
 
-/// `$.innerText(node)`: the text of a node as the layout shows it. This version gives the text content without the
-/// text of `script` and `style` elements, and a line break after each block.
+/// `$.innerText(node)`: the text of a node as the layout shows it (HTML Standard, "rendered text collection
+/// steps"). The steps run on the children of the node in the node tree, with the boxes that the flat tree gives
+/// them:
+///
+/// - A child that has a box gives its text, and a block gives a line break before and after it.
+/// - A child of a shadow host that is in a slot is in the block of that slot: a change of the block between two
+///   children is a line break.
+/// - A child of a shadow host without a slot, and the fallback content of a slot with assigned nodes, have no
+///   box. They give nothing.
+/// - The text of a shadow tree is never in the result: a script must not read a closed shadow tree through its
+///   host.
+/// - An element that the page does not show gives its text content.
 fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    use crate::style::Display;
     let n = node_arg(vm, arg(args, 0))?;
     with_core(vm, |vm, c| c.update_layout(vm));
+    let block = |d: Display| !matches!(d, Display::Inline | Display::InlineBlock | Display::Contents);
+    // The page shows the element if it and each element around it in the flat tree has a box.
+    let mut shown = vm.is_connected(n);
+    let mut at = Some(n);
+    while let Some(e) = at.filter(|_| shown) {
+        shown = vm.style(e).is_some_and(|s| s.display != Display::None);
+        at = match vm.flat_parent(e) {
+            Some(p) if vm.is_element(p) => Some(p),
+            Some(_) => None,
+            None => {
+                shown &= vm.parent(e).is_none_or(|p| !vm.is_element(p));
+                None
+            }
+        };
+    }
+    if !shown {
+        let text = vm.text_content(n);
+        return Ok(vm.str(&text));
+    }
+    // The block of a child of a shadow host: the nearest block around its slot in the shadow tree, or the host.
+    fn block_of(vm: &Vm, host: NodeId, c: NodeId, block: &dyn Fn(Display) -> bool) -> NodeId {
+        let mut at = vm.flat_parent_element(c);
+        while let Some(e) = at.filter(|e| *e != host) {
+            if vm.style(e).is_some_and(|s| block(s.display)) {
+                return e;
+            }
+            at = vm.flat_parent_element(e);
+        }
+        host
+    }
+    fn line_break(out: &mut String) {
+        if !out.is_empty() && !out.ends_with('\n') {
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            out.push('\n');
+        }
+    }
     // The result is false when the tree is too deep for the stack (`gloria_js::guard`).
-    fn walk(vm: &Vm, n: NodeId, out: &mut String) -> bool {
-        use crate::style::Display;
+    fn walk(vm: &Vm, n: NodeId, out: &mut String, block: &dyn Fn(Display) -> bool) -> bool {
         if crate::guard::stack_low() {
             return false;
         }
-        // The text that the layout shows is the text of the flat tree.
-        for c in vm.flat_children(n) {
+        let host = vm.is_element(n) && vm.shadow_root(n).is_some();
+        let mut last_block = None;
+        // The children that have a box.
+        let children: Vec<NodeId> = vm.children(n).filter(|c| vm.flat_parent(*c).is_some()).collect();
+        for c in children {
+            if host && (vm.text(c).is_some() || vm.style(c).is_some_and(|s| s.display != Display::None)) {
+                let now = Some(block_of(vm, n, c, block));
+                if last_block.is_some() && last_block != now {
+                    line_break(out);
+                }
+                last_block = now;
+            }
             if let Some(t) = vm.text(c) {
                 let collapse = vm.flat_parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !matches!(s.white_space, crate::style::WhiteSpace::Pre | crate::style::WhiteSpace::PreWrap));
                 if collapse {
@@ -317,17 +377,14 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 if matches!(display, None | Some(Display::None)) {
                     continue;
                 }
-                let block = !matches!(display, Some(Display::Inline | Display::InlineBlock | Display::Contents));
-                if block && !out.is_empty() && !out.ends_with('\n') {
-                    while out.ends_with(' ') {
-                        out.pop();
-                    }
-                    out.push('\n');
+                let is_block = display.is_some_and(block);
+                if is_block {
+                    line_break(out);
                 }
-                if !walk(vm, c, out) {
+                if !walk(vm, c, out, block) {
                     return false;
                 }
-                if block && !out.ends_with('\n') {
+                if is_block && !out.ends_with('\n') {
                     while out.ends_with(' ') {
                         out.pop();
                     }
@@ -338,7 +395,7 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         true
     }
     let mut out = String::new();
-    if !walk(vm, n, &mut out) {
+    if !walk(vm, n, &mut out, &block) {
         return vm.range_err("Maximum call stack size exceeded");
     }
     let text = out.trim_end_matches(['\n', ' ']).to_string();

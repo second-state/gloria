@@ -106,7 +106,8 @@ impl Vm {
             }
             _ => {}
         }
-        let obj = self.heap.obj(o);
+        // Trusted code reads the kept copy of a guarded object (docs/js-engine-design.md, section 2c).
+        let obj = self.heap.obj(self.heap.view(o));
         let Some((slot, flags)) = self.heap.shape_lookup(obj.shape, key) else { return self.unshaped_own_prop(o, key) };
         Some(if flags & ACCESSOR != 0 {
             Prop::Accessor { get: obj.slots[slot as usize], set: obj.slots[slot as usize + 1], flags }
@@ -523,7 +524,8 @@ impl Vm {
             if self.is_proxy(cur) { return proxy::get(self, cur, key, receiver); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::get(self, cur, key, receiver)? { return Ok(r); } }
             self.namespace_key(cur, key)?;
-            match self.get_own_prop(cur, key) {
+            let own = if hops > 0 && self.hidden_element(cur, key) { None } else { self.get_own_prop(cur, key) };
+            match own {
                 Some(Prop::Data { value, .. }) => {
                     if value.is_empty() {
                         self.check_own(cur, key)?;
@@ -545,6 +547,16 @@ impl Vm {
             if hops & 1023 == 0 {
                 self.tick(1024)?;
             }
+        }
+    }
+
+    /// Trusted code reads an element through the prototype chain, and `cur` is a guarded array on the chain
+    /// (`Array.prototype`). The elements of an array are not in its kept copy, thus trusted code gets none.
+    #[inline]
+    fn hidden_element(&self, cur: ObjId, key: PropKey) -> bool {
+        self.heap.trusted && matches!(key, PropKey::Index(_)) && {
+            let obj = self.heap.obj(cur);
+            obj.marks & (MARK_GUARD | MARK_KEPT) != 0 && matches!(obj.kind, ObjectKind::Array(_))
         }
     }
 
@@ -605,6 +617,7 @@ impl Vm {
     pub fn set(&mut self, o: ObjId, key: PropKey, value: Value, receiver: Value) -> JsResult<bool> {
         let mut cur = o;
         let mut found_on = None;
+        let mut first = true;
         loop {
             if self.is_proxy(cur) { return proxy::set(self, cur, key, value, receiver); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::set(self, cur, key, value, receiver)? { return Ok(r); } }
@@ -612,7 +625,9 @@ impl Vm {
             if matches!(self.heap.obj(cur).kind, ObjectKind::Namespace { .. }) {
                 return Ok(false);
             }
-            match self.get_own_prop(cur, key) {
+            let own = if !first && self.hidden_element(cur, key) { None } else { self.get_own_prop(cur, key) };
+            first = false;
+            match own {
                 Some(Prop::Data { flags, .. }) => {
                     if flags & WRITABLE == 0 {
                         return Ok(false);
@@ -647,7 +662,7 @@ impl Vm {
                 self.heap.set_cell(c, value);
             }
             if let Some((slot, _)) = self.heap.lookup(r, key) {
-                self.heap.obj_mut(r).slots[slot as usize] = value;
+                self.heap.set_slot(r, key, slot, value);
                 return Ok(true);
             }
             // Array length and similar properties.
@@ -670,7 +685,7 @@ impl Vm {
         let ok = if let Some(o) = target.as_obj() {
             // Fast path: an own writable data property.
             let obj = self.heap.obj(o);
-            if !matches!(obj.kind, ObjectKind::Array(_) | ObjectKind::String(_) | ObjectKind::MappedArguments(_)) {
+            if obj.marks & (MARK_GUARD | MARK_KEPT) == 0 && !matches!(obj.kind, ObjectKind::Array(_) | ObjectKind::String(_) | ObjectKind::MappedArguments(_)) {
                 if let Some((slot, flags)) = self.heap.shape_lookup(obj.shape, key) {
                     if flags & (ACCESSOR | WRITABLE) == WRITABLE {
                         self.heap.obj_mut(o).slots[slot as usize] = value;
@@ -754,7 +769,7 @@ impl Vm {
             if self.is_proxy(cur) { return proxy::has(self, cur, key); }
             if self.is_typed_array(cur) { if let Some(r) = typedarray::has(self, cur, key)? { return Ok(r); } }
             self.namespace_key(cur, key)?;
-            if self.has_own(cur, key) {
+            if !(cur != o && self.hidden_element(cur, key)) && self.has_own(cur, key) {
                 return Ok(true);
             }
             match self.heap.proto_of(cur).as_obj() {
@@ -797,7 +812,7 @@ impl Vm {
             _ => {}
         }
         let dense = idx.len();
-        for (k, _) in self.heap.shape_keys(obj.shape) {
+        for (k, _) in self.heap.shape_keys(self.heap.obj(self.heap.view(o)).shape) {
             match k {
                 PropKey::Index(i) => idx.push(i),
                 PropKey::Atom(_) => strs.push(k),

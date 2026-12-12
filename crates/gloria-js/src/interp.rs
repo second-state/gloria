@@ -256,6 +256,11 @@ pub struct Vm {
     pub names: Names,
     pub(crate) stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
+    /// The next script that the compiler gets is trusted code (`Vm::eval_trusted_script`).
+    pub(crate) next_trusted: bool,
+    /// See `Vm::set_boundary_hook`.
+    boundary_hook: Option<fn(&mut Vm)>,
+    boundary_due: bool,
     handlers: Vec<Handler>,
     /// The number of native function layers that run now. When it is more than 0, a collection frees only
     /// items that are younger than the innermost mark in `gc_marks`.
@@ -392,6 +397,9 @@ impl Vm {
             names,
             stack: Vec::new(),
             frames: Vec::new(),
+            next_trusted: false,
+            boundary_hook: None,
+            boundary_due: false,
             handlers: Vec::new(),
             native_depth: 0,
             external_bytes: 0,
@@ -922,7 +930,43 @@ impl Vm {
         self.new_target = new_target;
         let r = func(self, this, args);
         self.native_depth -= 1;
+        // The native function returns to code that is not trusted.
+        if self.boundary_due && !self.heap.trusted {
+            self.at_boundary();
+        }
         r
+    }
+
+    /// Set the function that the engine calls at a boundary: the point where code that is not trusted
+    /// continues after trusted code or a native function asked for the call (`request_boundary`). A host uses
+    /// it for the work that must wait until its own algorithm is at its end, because the work runs scripts.
+    pub fn set_boundary_hook(&mut self, hook: Option<fn(&mut Vm)>) {
+        self.boundary_hook = hook;
+    }
+
+    /// Ask for one call of the boundary hook before the next instruction of code that is not trusted.
+    /// Without a function of a script on the stack, no boundary comes: the host does the work itself.
+    pub fn request_boundary(&mut self) {
+        self.boundary_due = true;
+    }
+
+    /// Take the request for the boundary hook: the host does the work now.
+    pub fn take_boundary(&mut self) -> bool {
+        std::mem::take(&mut self.boundary_due)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn at_boundary(&mut self) {
+        self.boundary_due = false;
+        if let Some(hook) = self.boundary_hook {
+            // The hook runs scripts as a native function does.
+            let trusted = self.heap.trusted;
+            self.native_depth += 1;
+            hook(self);
+            self.native_depth -= 1;
+            self.heap.trusted = trusted;
+        }
     }
 
     /// Call a JS function from Rust.
@@ -982,13 +1026,21 @@ impl Vm {
         r
     }
 
+    /// Rust code runs after a change of the frames: say if the innermost function is trusted code
+    /// (docs/js-engine-design.md, section 2c). A suspended run has frames, but none of its code runs.
+    pub(crate) fn sync_trust(&mut self) {
+        self.heap.trusted = !self.slice.suspended && self.frames.last().is_some_and(|f| f.proto.trusted);
+    }
+
     pub(crate) fn run_nested(&mut self) -> JsResult<Value> {
         if self.too_deep() {
             self.frames.pop();
+            self.sync_trust();
             return self.range_err("Maximum call stack size exceeded");
         }
         if self.slice.suspended {
             self.frames.pop();
+            self.sync_trust();
             return self.refuse_run();
         }
         self.native_depth += 1;
@@ -1682,6 +1734,7 @@ impl Vm {
         let mut pending = 0u64;
         let r = self.run_loop(entry, &mut pending);
         self.steps += pending;
+        self.sync_trust();
         r
     }
 
@@ -1701,6 +1754,12 @@ impl Vm {
         'outer: loop {
             let fi = self.frames.len() - 1;
             let proto = self.frames[fi].proto.clone();
+            // Each change of the top frame comes here before the next instruction runs.
+            self.heap.trusted = proto.trusted;
+            if self.boundary_due && !proto.trusted {
+                self.at_boundary();
+                self.heap.trusted = false;
+            }
             let base = self.frames[fi].base;
             let mut pc = self.frames[fi].pc;
             let code = &proto.code[..];
@@ -2151,7 +2210,7 @@ impl Vm {
                         }
                     }
                     Instr::HasGlobal { dst, name } => {
-                        let has = self.global_lex.contains_key(&name) || tri!(self.has_property(self.realm.global, PropKey::Atom(name)));
+                        let has = self.lex_has(name) || tri!(self.has_property(self.realm.global, PropKey::Atom(name)));
                         reg!(dst) = Value::bool(has);
                     }
                     Instr::SetGlobalChecked { name, src, had } => {
@@ -2163,7 +2222,7 @@ impl Vm {
                         tri!(self.set_global(name, v, true));
                     }
                     Instr::TypeofGlobal { dst, name } => {
-                        let exists = self.global_lex.contains_key(&name) || tri!(self.has_property(self.realm.global, PropKey::Atom(name)));
+                        let exists = self.lex_has(name) || tri!(self.has_property(self.realm.global, PropKey::Atom(name)));
                         reg!(dst) = if exists {
                             let v = tri!(self.get_global(name));
                             self.typeof_value(v)
@@ -2172,7 +2231,7 @@ impl Vm {
                         };
                     }
                     Instr::DeleteGlobal { dst, name } => {
-                        reg!(dst) = if self.global_lex.contains_key(&name) {
+                        reg!(dst) = if self.lex_has(name) {
                             Value::FALSE
                         } else {
                             Value::bool(tri!(self.delete(self.realm.global, PropKey::Atom(name))))
@@ -3426,7 +3485,23 @@ impl Vm {
 
     // ---- Globals ----
 
+    /// A global declaration (`let`, `const`, `class`) has this name, and the code that runs now sees it.
+    /// Trusted code does not see the global declarations: a script of a page can hide a built-in name with one.
+    #[inline]
+    fn lex_has(&self, name: Atom) -> bool {
+        !self.heap.trusted && self.global_lex.contains_key(&name)
+    }
+
     fn get_global(&mut self, name: Atom) -> JsResult<Value> {
+        if self.heap.trusted {
+            let g = self.realm.global;
+            let key = PropKey::Atom(name);
+            if !self.has_property(g, key)? {
+                let n = self.heap.atom_to_rust(name);
+                return self.throw(ErrorType::Reference, &format!("{n} is not defined"));
+            }
+            return self.get(g, key, Value::obj(g));
+        }
         if let Some((v, _)) = self.global_lex.get(&name) {
             if v.is_empty() {
                 let n = self.heap.atom_to_rust(name);
@@ -3449,7 +3524,7 @@ impl Vm {
     }
 
     fn set_global(&mut self, name: Atom, v: Value, strict: bool) -> JsResult<()> {
-        if let Some((cur, is_const)) = self.global_lex.get(&name).copied() {
+        if let Some((cur, is_const)) = self.global_lex.get(&name).copied().filter(|_| !self.heap.trusted) {
             if cur.is_empty() {
                 let n = self.heap.atom_to_rust(name);
                 return self.throw(ErrorType::Reference, &format!("Cannot access '{n}' before initialization"));

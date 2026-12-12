@@ -1262,6 +1262,7 @@ impl<'h> Compiler<'h> {
             bytes,
             _counted: crate::bytecode::CodeBytes::new(&self.heap.code_bytes, bytes),
             referrer: self.heap.referrer,
+            trusted: self.heap.compile_trusted,
             code,
             caches,
             nums: fs.nums,

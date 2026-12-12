@@ -129,7 +129,7 @@ fn slot_assign_sets_the_nodes_of_a_manual_slot() {
          log.push(error, host.innerText);
          return log;",
     );
-    assert_eq!(out, r##"["/","i,#text/",true,null,"#text/i,b","#text/","TypeError","text|"]"##);
+    assert_eq!(out, r##"["/","i,#text/",true,null,"#text/i,b","#text/","TypeError","text"]"##);
 }
 
 #[test]
@@ -146,13 +146,14 @@ fn the_layout_uses_the_flat_tree() {
          ];",
     );
     assert_eq!(out, r#"[true,true,false,false,true,"T\ntextI\nF","contents","",true,true]"#);
-    // The fallback content shows when the slot has no nodes.
+    // The fallback content shows when the slot has no nodes. It is text of the shadow tree: `innerText` of the
+    // host does not have it, and the child without a slot (`u`) has no box.
     let out = eval(
         &mut h,
         "$('i').remove(); host.childNodes[1].remove();
          const fb = $('fb').getBoundingClientRect();
          return [fb.height > 0, host.innerText, document.elementFromPoint(10, fb.top + 3) === host, root.elementFromPoint(10, fb.top + 3) === $('fb')];",
     );
-    assert_eq!(out, r#"[true,"T\nfallback\nF",true,true]"#);
+    assert_eq!(out, r#"[true,"T\nF",true,true]"#);
     h.page.check_incremental().unwrap();
 }

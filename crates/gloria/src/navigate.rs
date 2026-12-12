@@ -239,6 +239,16 @@ pub(crate) fn no_public_suffix(_: &str) -> bool {
     false
 }
 
+/// True if the document at `url` can read the state of a history entry that a document at `entry` wrote:
+/// the two have the same origin. Two URLs with an opaque origin must be equal up to the fragment.
+fn state_stays(entry: &str, url: &str) -> bool {
+    let bare = |u: &str| u.split('#').next().unwrap_or("").to_string();
+    match (Url::parse(entry, None), Url::parse(url, None)) {
+        (Ok(a), Ok(b)) => a.origin().same_origin(&b.origin()) || bare(entry) == bare(url),
+        _ => entry == url,
+    }
+}
+
 pub(crate) fn same_site(a: &Url, b: &Url) -> bool {
     a.origin().same_site(&b.origin(), &no_public_suffix)
 }
@@ -1114,7 +1124,9 @@ impl Page {
             _ => None,
         };
         let (state, referrer) = match old_entry {
-            Some(entry) => (entry.state.clone(), entry.referrer.clone()),
+            // A redirect can give the entry a document of another origin. That document does not get the state:
+            // a script of the first origin wrote it.
+            Some(entry) => (entry.state.clone().filter(|_| state_stays(&entry.url, url)), entry.referrer.clone()),
             None => (None, next_referrer),
         };
         self.c.nav_state = state.clone();
