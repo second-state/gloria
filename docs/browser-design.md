@@ -119,6 +119,7 @@ The node is the JavaScript object: there is no wrapper and no table from nodes t
   gives a child from another document the document of its new parent (`adopt`), so each tree has one owner.
 - `is_connected` is true for a node in a document that the page shows. The steps of the page use it: a script
   runs, an image loads. `in_document` is the `isConnected` of the DOM Standard: the root is a document.
+  The two functions read a flag of the node ("The tables of the tree"): they do not walk to the root.
 
 Rejected: a view `Dom<'a>` that borrows the VM. A read-only user (`Page::dom(&self)`, the hit test) and a user that
 changes the tree need two view types, and each native function must make a view first.
@@ -283,6 +284,44 @@ host data (one virtual call). Measured on 2026-12-11 with `cargo run --release -
 | `article.html` | 462 us | 521 us |
 | `chinese.html` | 351 us | 394 us |
 | `login.html` | 396 us | 437 us |
+
+### The tables of the tree
+
+A script reads the tree in a loop while it changes the tree. An operation that walks the document for each
+call makes such a loop quadratic. The tree keeps these tables, so that an operation has the cost that it has in
+a usual browser (the times are in `docs/performance.md`, "The DOM tree in a loop of a script"; the tests are
+`crates/gloria/tests/dom_time.rs`):
+
+- **The flags of a node.** `in_doc` is true if the root of the node is a document. `connected` is true if the
+  shadow-including root is a document. `insert_before`, `remove`, and `attach_shadow` keep them
+  (`dom::set_tree_flags`). All nodes of one tree have the same flags, so a change of the parent walks the tree
+  below the node only when the tree goes into a document or out of a document. `is_connected` and `in_document`
+  read the flag. A new place that changes the parent of a node must call `set_tree_flags`.
+- **The ids of a document.** `DocumentData::ids` has the elements of the tree of the document by their id.
+  `set_tree_flags` and the functions that change an attribute keep it. `element_by_id` reads the table. If
+  more than one element has the id, a walk finds the first one in tree order. The nodes of the table are not
+  roots: each one is in the tree of the document. `getElementById` of a fragment walks the fragment.
+- **The names of a document.** A read of `document.x` asks first for an element with the name `x`. The
+  bindings keep the list of the names for one `names_version`. The version grows only when a `form`, `img`,
+  `embed`, `iframe`, or `object` element with a name comes into a tree, goes out of a tree, or gets another
+  name (`dom::names_after_move`). An insertion of a tree looks for such an element only after the first one
+  exists in the heap.
+- **The nodes of a live collection.** A collection keeps the nodes that its last reads found
+  (`collections::Cache`): the first nodes in tree order, or all of them. A read of `list[i]` continues the
+  walk from the last node that the cache has, and `list.length` walks to the end. The cache is for one
+  `structure_version` (insertions and removals) or, for a collection that reads an attribute
+  (`getElementsByClassName`, `getElementsByName`, `links`, `form.elements`), for one `version`. The GC does
+  not trace the cache: at the same version, each node is in the tree of the root of the collection. A new
+  kind of collection that reads an attribute must use `version` in `collections::cache_version`.
+  A read of `list.length` after each change of the tree walks the collection again, as in a usual browser.
+- **The walks to the root.** `appendChild` reads the ancestors of the parent only when the new child has
+  children (the check that the child does not contain the parent). That walk, and the walks of `contains`,
+  `compareDocumentPosition`, `getRootNode`, and `closest`, count as steps of the task
+  (`node::count_ancestors`, 4 ancestors for one step): the step budget ends a script that makes them long.
+  A new native function that walks from a node to its root must count the walk.
+
+`Page::check_incremental` compares the flags and the table of the ids with a walk of the tree
+(`dom::check_tree_tables`).
 
 ## 4. HTML parsing
 

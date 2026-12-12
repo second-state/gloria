@@ -75,12 +75,46 @@ fn is_parent_kind(vm: &Vm, n: NodeId) -> bool {
     matches!(vm.kind(n), NodeKind::Document | NodeKind::Fragment | NodeKind::Element)
 }
 
+/// The number of ancestors that a native function reads for one step of the task.
+pub(crate) const ANCESTORS_PER_STEP: u64 = 4;
+
+/// Counts the ancestors of `n` as steps of the task. A native function that walks from a node to its root
+/// calls this function: the time of the walk grows with the depth of the tree, and a script controls the depth.
+pub(crate) fn count_ancestors(vm: &mut Vm, n: NodeId) -> JsResult<()> {
+    let mut levels = 0;
+    let mut cur = vm.composed_parent(n);
+    while let Some(c) = cur {
+        levels += 1;
+        cur = vm.composed_parent(c);
+    }
+    vm.tick(levels / ANCESTORS_PER_STEP)
+}
+
+/// `DomTree::contains`, with the walk counted as steps of the task.
+pub(crate) fn contains_counted(vm: &mut Vm, n: NodeId, other: NodeId) -> JsResult<bool> {
+    let mut levels = 0;
+    let mut cur = Some(other);
+    while let Some(c) = cur {
+        if c == n {
+            break;
+        }
+        levels += 1;
+        cur = vm.parent(c);
+    }
+    vm.tick(levels / ANCESTORS_PER_STEP)?;
+    Ok(cur.is_some())
+}
+
 /// The checks before an insertion ("ensure pre-insert validity").
 fn check_insert(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<NodeId>) -> JsResult<()> {
     if !is_parent_kind(vm, parent) {
         return dom_err(vm, "HierarchyRequestError", "This node cannot have children");
     }
-    if vm.contains(node, parent) {
+    // A node without children contains only itself: the usual insertion does not walk the ancestors of the
+    // parent. The walk for a node with children counts as steps of the task, so that the step budget ends a
+    // script that moves a tree into a deep tree again and again.
+    let contains = node == parent || (vm.first_child(node).is_some() && contains_counted(vm, node, parent)?);
+    if contains {
         return dom_err(vm, "HierarchyRequestError", "The new child contains the parent");
     }
     if child.is_some_and(|c| vm.parent(c) != Some(parent)) {
@@ -116,6 +150,11 @@ fn check_insert(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<NodeId>
 pub(crate) fn remove_node(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     let Some(parent) = vm.parent(node) else { return Ok(()) };
     let (prev, next) = (vm.prev_sibling(node), vm.next_sibling(node));
+    // The check of the focus walks from the element with the focus to its root. The count is before the
+    // removal: a task that ends here leaves the tree as it was.
+    if let Some(f) = vm.document_data().focus {
+        count_ancestors(vm, f)?;
+    }
     vm.remove(node);
     // A removed element cannot keep the focus.
     if let Some(f) = vm.document_data().focus {
@@ -433,7 +472,7 @@ fn replace_child(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if node != child {
         // The check runs for the tree without the old child, so a document can get a new root element.
         let next = if vm.next_sibling(child) == Some(node) { vm.next_sibling(node) } else { vm.next_sibling(child) };
-        if !is_parent_kind(vm, parent) || vm.contains(node, parent) {
+        if !is_parent_kind(vm, parent) || node == parent || (vm.first_child(node).is_some() && contains_counted(vm, node, parent)?) {
             return dom_err(vm, "HierarchyRequestError", "The new child contains the parent");
         }
         remove_node(vm, child)?;
@@ -454,7 +493,7 @@ fn clone_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn contains(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_node(vm, this)?;
     Ok(Value::bool(match opt_node_arg(vm, arg(args, 0))? {
-        Some(other) => vm.contains(n, other),
+        Some(other) => contains_counted(vm, n, other)?,
         None => false,
     }))
 }
@@ -494,6 +533,8 @@ pub(crate) fn precedes(vm: &Vm, a: NodeId, b: NodeId) -> bool {
 fn compare_document_position(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let a = this_node(vm, this)?;
     let b = node_arg(vm, arg(args, 0))?;
+    count_ancestors(vm, a)?;
+    count_ancestors(vm, b)?;
     let bits = if a == b {
         0
     } else if vm.root_of(a) != vm.root_of(b) {
@@ -548,6 +589,7 @@ fn get_root_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         }
         None => false,
     };
+    count_ancestors(vm, n)?;
     Ok(if composed { vm.composed_root(n) } else { vm.root_of(n) }.value())
 }
 
@@ -636,8 +678,15 @@ fn query_selector(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     let list = selectors_of(vm, &text)?;
     let mut matcher = Matcher::new();
-    let found = vm.descendants(root).into_iter().find(|n| vm.is_element(*n) && matches_any(vm, &mut matcher, &list, *n));
-    Ok(nv(found))
+    // The walk stops at the first element that matches.
+    let mut cur = vm.first_child(root);
+    while let Some(n) = cur {
+        if vm.is_element(n) && matches_any(vm, &mut matcher, &list, n) {
+            break;
+        }
+        cur = vm.next_in_tree(root, n, false);
+    }
+    Ok(nv(cur))
 }
 
 fn query_selector_all(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -666,6 +715,7 @@ fn closest(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     let list = selectors_of(vm, &text)?;
     let mut matcher = Matcher::new();
+    count_ancestors(vm, el)?;
     let mut cur = Some(el);
     while let Some(e) = cur {
         if matches_any(vm, &mut matcher, &list, e) {
@@ -679,8 +729,7 @@ fn closest(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn get_element_by_id(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let root = this_node(vm, this)?;
     let id = string(vm, arg(args, 0))?;
-    let found = vm.descendants(root).into_iter().find(|n| vm.element(*n).is_some_and(|e| e.id() == Some(id.as_str())));
-    Ok(nv(found))
+    Ok(nv(vm.element_by_id(root, &id)))
 }
 
 fn get_elements_by_tag_name(vm: &mut Vm, this: Value, args: &[Value]) -> R {

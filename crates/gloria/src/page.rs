@@ -3742,6 +3742,7 @@ impl Page {
             let part = |s: &str| s.chars().skip(s[..at].chars().count().saturating_sub(120)).take(240).collect::<String>();
             format!("{what} is different.\nincremental: {}\nfull:        {}", part(a), part(b))
         }
+        crate::dom::check_tree_tables(&self.dom)?;
         self.update();
         let dirty = self.c.dirty;
         let incremental = snapshot(self);

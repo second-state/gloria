@@ -6,7 +6,7 @@
 use super::node::{remove_attribute, set_attribute};
 use super::{arg, define, js, js_mut, nv, opt_str, string, this_el, with_core, R};
 use crate::css::properties::{canonical_name, parse_property_text, shorthand, Prop as CssProp};
-use crate::dom::{DomTree, NodeId, NodeKind};
+use crate::dom::{self, DomTree, NodeId, NodeKind};
 use crate::style::{ComputedStyle, LineHeight, Size};
 use gloria_js::heap::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use gloria_js::{HostHooks, HostObject, JsResult, ObjId, Prop, PropKey, Tracer, Value, Vm};
@@ -51,9 +51,33 @@ pub(crate) enum Kind {
 pub(crate) struct Collection {
     root: Value,
     kind: Kind,
+    cache: Cache,
+}
+
+/// The nodes of a live collection that the last reads found: the first nodes of the collection in tree order,
+/// or all of them. A script reads `list.length` and `list[i]` in a loop, and each read must not walk the tree.
+///
+/// The cache is valid only while the version of the tree is `version`. The GC does not trace `list`: while the
+/// version is the same, each node is in the tree of the root, and the root keeps it. After a change, no code
+/// reads the list, so a node that went out of the tree is free for the GC.
+struct Cache {
+    /// `DomTree::structure_version` or `DomTree::version` at the time of the walk (`cache_version`).
+    version: u64,
+    list: Vec<Value>,
+    /// True if `list` has all nodes of the collection.
+    done: bool,
+}
+
+impl Cache {
+    fn new() -> Cache {
+        Cache { version: u64::MAX, list: Vec::new(), done: false }
+    }
 }
 
 impl HostObject for Collection {
+    fn heap_size(&self) -> usize {
+        self.cache.list.capacity() * std::mem::size_of::<Value>()
+    }
     fn trace(&self, tracer: &mut Tracer) {
         tracer.mark(self.root);
         if let Kind::Static(list) = &self.kind {
@@ -91,7 +115,7 @@ pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
         Kind::Style | Kind::Computed => "CSSStyleDeclaration",
     };
     let proto = js(vm).proto(name);
-    Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind })))
+    Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind, cache: Cache::new() })))
 }
 
 /// The collection of a node that is the same object at each read (`childNodes`, `classList`, `style`).
@@ -115,28 +139,61 @@ fn root_node(vm: &Vm, c: &Collection) -> Option<NodeId> {
 
 const LISTED: &[&str] = &["button", "fieldset", "input", "object", "output", "select", "textarea"];
 
-/// The nodes of a collection of nodes.
-fn nodes(vm: &Vm, o: ObjId) -> Vec<Value> {
-    let Some(c) = data(vm, o) else { return Vec::new() };
-    if let Kind::Static(list) = &c.kind {
-        return list.clone();
+/// How a live collection finds its nodes.
+enum Walk {
+    /// The children of the root, in order.
+    Children,
+    /// The descendants of the root, in tree order.
+    Descendants,
+    /// The collection has no simple order in the tree: `all_nodes` makes the full list.
+    Full,
+}
+
+fn walk_of(kind: &Kind) -> Walk {
+    match kind {
+        Kind::ChildNodes | Kind::Children | Kind::ChildTags(_) => Walk::Children,
+        Kind::Tag(_) | Kind::Class(_) | Kind::Name(_) | Kind::Tags(..) | Kind::Options => Walk::Descendants,
+        _ => Walk::Full,
     }
-    let Some(root) = root_node(vm, c) else { return Vec::new() };
-    let all = |f: &dyn Fn(NodeId) -> bool| -> Vec<Value> {
-        vm.descendants(root).into_iter().filter(|n| vm.is_element(*n) && f(*n)).map(NodeId::value).collect()
-    };
-    match &c.kind {
-        Kind::ChildNodes => vm.children(root).map(NodeId::value).collect(),
-        Kind::Children => vm.children(root).filter(|n| vm.is_element(*n)).map(NodeId::value).collect(),
+}
+
+/// The version that the cache of a collection compares. The nodes of most collections change only with an
+/// insertion or a removal: an element keeps its name. The other collections read attributes.
+fn cache_version(vm: &Vm, kind: &Kind) -> u64 {
+    match kind {
+        Kind::ChildNodes | Kind::Children | Kind::Tag(_) | Kind::Tags(_, false) | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => {
+            vm.structure_version()
+        }
+        _ => vm.version(),
+    }
+}
+
+/// True if the node `n` below the root of the collection is in the collection (`Walk::Children` and
+/// `Walk::Descendants`).
+fn in_collection(vm: &Vm, kind: &Kind, n: NodeId) -> bool {
+    if let Kind::ChildNodes = kind {
+        return true;
+    }
+    let Some(e) = vm.element(n) else { return false };
+    match kind {
+        Kind::Children => true,
         Kind::Tag(name) => {
-            let lower = name.to_ascii_lowercase();
-            all(&|n| name == "*" || vm.local_name(n).is_some_and(|l| **l == *lower || **l == **name))
+            // The name of the element is the name of the collection, or that name in lower case.
+            let local = &*e.name.local;
+            name == "*" || local == name || (local.len() == name.len() && local.bytes().zip(name.bytes()).all(|(l, n)| l == n.to_ascii_lowercase()))
         }
-        Kind::Class(names) => {
-            all(&|n| !names.is_empty() && names.iter().all(|c| vm.element(n).is_some_and(|e| e.classes().iter().any(|x| x == c))))
-        }
-        Kind::Name(name) => all(&|n| vm.attr(n, "name") == Some(name.as_str())),
-        Kind::Tags(tags, href) => all(&|n| tags.iter().any(|t| vm.is_html(n, t)) && (!href || vm.has_attr(n, "href"))),
+        Kind::Class(names) => !names.is_empty() && names.iter().all(|c| e.classes().iter().any(|x| x == c)),
+        Kind::Name(name) => e.attr("name") == Some(name.as_str()),
+        Kind::Tags(tags, href) => tags.iter().any(|t| e.is_html(t)) && (!href || e.attr("href").is_some()),
+        Kind::Options => e.is_html("option"),
+        Kind::ChildTags(tags) => tags.iter().any(|t| e.is_html(t)),
+        _ => false,
+    }
+}
+
+/// All nodes of a collection that is `Walk::Full`.
+fn all_nodes(vm: &Vm, kind: &Kind, root: NodeId) -> Vec<Value> {
+    match kind {
         Kind::FormElements => {
             // The controls of the form can be outside of the form element (the `form` attribute).
             let top = vm.root_of(root);
@@ -149,8 +206,6 @@ fn nodes(vm: &Vm, o: ObjId) -> Vec<Value> {
                 .map(NodeId::value)
                 .collect()
         }
-        Kind::Options => all(&|n| vm.is_html(n, "option")),
-        Kind::ChildTags(tags) => vm.children(root).filter(|n| tags.iter().any(|t| vm.is_html(*n, t))).map(NodeId::value).collect(),
         Kind::TableRows => {
             let rows = |section: NodeId| vm.children(section).filter(|n| vm.is_html(*n, "tr")).collect::<Vec<_>>();
             let sections = |name: &str| vm.children(root).filter(|n| vm.is_html(*n, name)).flat_map(rows).collect::<Vec<_>>();
@@ -158,6 +213,89 @@ fn nodes(vm: &Vm, o: ObjId) -> Vec<Value> {
             sections("thead").into_iter().chain(body).chain(sections("tfoot")).map(NodeId::value).collect()
         }
         _ => Vec::new(),
+    }
+}
+
+/// Makes the cache of a live collection current, and long enough for a read. With `want`, the walk stops when
+/// the cache has the node with that index: `list[0]` after a change of the tree does not walk all of the tree.
+/// Without `want`, the cache gets all nodes.
+fn fill(vm: &mut Vm, o: ObjId, want: Option<usize>) {
+    let Some(c) = data(vm, o) else { return };
+    if matches!(c.kind, Kind::Static(_)) {
+        return;
+    }
+    let version = cache_version(vm, &c.kind);
+    let fresh = c.cache.version != version;
+    let have = if fresh { 0 } else { c.cache.list.len() };
+    if !fresh && (c.cache.done || want.is_some_and(|w| w < have)) {
+        return;
+    }
+    let enough = |count: usize| want.is_some_and(|w| w < count);
+    let mut add: Vec<Value> = Vec::new();
+    let mut done = true;
+    if let Some(root) = root_node(vm, c) {
+        let last = if fresh { None } else { c.cache.list.last().and_then(|v| NodeId::from_value(vm, *v)) };
+        let walk = walk_of(&c.kind);
+        let next = |n: Option<NodeId>| match (&walk, n) {
+            (Walk::Children, None) => vm.first_child(root),
+            (Walk::Children, Some(n)) => vm.next_sibling(n),
+            (_, None) => vm.next_in_tree(root, root, false),
+            (_, Some(n)) => vm.next_in_tree(root, n, false),
+        };
+        match walk {
+            Walk::Full => add = all_nodes(vm, &c.kind, root),
+            _ => {
+                let mut cur = next(last);
+                while let Some(n) = cur {
+                    if in_collection(vm, &c.kind, n) {
+                        add.push(n.value());
+                        if enough(have + add.len()) {
+                            done = false;
+                            break;
+                        }
+                    }
+                    cur = next(Some(n));
+                }
+            }
+        }
+    }
+    let grown = add.len() * std::mem::size_of::<Value>();
+    let c = vm.host_data_mut::<Collection>(Value::obj(o)).expect("a collection");
+    if fresh {
+        c.cache.list.clear();
+        c.cache.version = version;
+    }
+    c.cache.list.extend(add);
+    c.cache.done = done;
+    vm.note_host_bytes(grown);
+}
+
+/// The nodes of a collection of nodes.
+fn nodes(vm: &mut Vm, o: ObjId) -> Vec<Value> {
+    fill(vm, o, None);
+    match data(vm, o) {
+        Some(Collection { kind: Kind::Static(list), .. }) => list.clone(),
+        Some(c) => c.cache.list.clone(),
+        None => Vec::new(),
+    }
+}
+
+/// The number of the nodes of a collection of nodes.
+fn count(vm: &mut Vm, o: ObjId) -> usize {
+    fill(vm, o, None);
+    match data(vm, o) {
+        Some(Collection { kind: Kind::Static(list), .. }) => list.len(),
+        Some(c) => c.cache.list.len(),
+        None => 0,
+    }
+}
+
+/// The node of a collection of nodes with the index `i`.
+fn node_at(vm: &mut Vm, o: ObjId, i: usize) -> Option<Value> {
+    fill(vm, o, Some(i));
+    match data(vm, o)? {
+        Collection { kind: Kind::Static(list), .. } => list.get(i).copied(),
+        c => c.cache.list.get(i).copied(),
     }
 }
 
@@ -544,11 +682,16 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             read_only(vm.str(&v))
         }
         (Kind::Style | Kind::Computed, _) => None,
-        (_, PropKey::Index(i)) => read_only(*nodes(vm, o).get(i as usize)?),
+        (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
         (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
-            let found = named(vm, &nodes(vm, o), &name)?;
-            named_shows(vm, o, key).then_some(Prop::Data { value: found, flags: CONFIGURABLE })
+            // The check of the prototypes is first: a read of `length` must not search the nodes.
+            if !named_shows(vm, o, key) {
+                return None;
+            }
+            let list = nodes(vm, o);
+            let found = named(vm, &list, &name)?;
+            Some(Prop::Data { value: found, flags: CONFIGURABLE })
         }
         _ => None,
     }
@@ -622,7 +765,7 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
             return names.iter().map(|n| vm.key(n)).collect();
         }
         Kind::Style | Kind::Computed => 0,
-        _ => nodes(vm, o).len(),
+        _ => count(vm, o),
     };
     (0..count as u32).map(PropKey::Index).collect()
 }
@@ -641,13 +784,15 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
     let name = key_name(vm, key)?;
     let n = NodeId(o.0);
     let found = if vm.kind(n) == NodeKind::Document {
-        // The names of the document change only with the tree. Most reads of a property find no name.
+        // Most reads of a property find no name. The table changes only when an element that gives a name
+        // comes, goes, or gets another name (`DomTree::names_version`): a script that builds a tree reads
+        // `document.createElement` for each node, and that read must not walk the document.
         // The table is for the document of the page. Another document is small: the search reads its tree.
-        let version = vm.version();
+        let version = vm.names_version();
         if n == vm.document() && js(vm).names.0 != version {
             let mut names = Vec::new();
             for d in vm.descendants(n) {
-                if ["form", "img", "embed", "iframe", "object"].iter().any(|t| vm.is_html(d, t)) {
+                if dom::NAMED_ELEMENTS.iter().any(|t| vm.is_html(d, t)) {
                     if let Some(v) = vm.attr(d, "name").filter(|v| !v.is_empty()) {
                         names.push(v.to_string());
                     }
@@ -660,7 +805,7 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         }
         vm.descendants(n)
             .into_iter()
-            .find(|d| ["form", "img", "embed", "iframe", "object"].iter().any(|t| vm.is_html(*d, t)) && vm.attr(*d, "name") == Some(name.as_str()))?
+            .find(|d| dom::NAMED_ELEMENTS.iter().any(|t| vm.is_html(*d, t)) && vm.attr(*d, "name") == Some(name.as_str()))?
     } else {
         let top = vm.root_of(n);
         crate::forms::owned_by(vm, top, Some(n)).into_iter().find(|d| {
@@ -685,7 +830,7 @@ fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         Kind::Attrs => attr_names(vm, c).len(),
         Kind::Style => root_node(vm, c).map_or(0, |el| inline_decls(vm, el).len()),
         Kind::Dataset | Kind::Computed => 0,
-        _ => nodes(vm, o).len(),
+        _ => count(vm, o),
     };
     Ok(Value::int(n as i32))
 }
@@ -715,7 +860,8 @@ fn named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         let root = c.root;
         return Ok(if attr_names(vm, c).contains(&name) { attr_object(vm, root, &name) } else { Value::NULL });
     }
-    Ok(named(vm, &nodes(vm, o), &name).unwrap_or(Value::NULL))
+    let list = nodes(vm, o);
+    Ok(named(vm, &list, &name).unwrap_or(Value::NULL))
 }
 
 /// `$.owner(collection, kind)`: the element of a token list, of a style object, or of a list of options.
