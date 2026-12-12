@@ -231,6 +231,59 @@ The update of a page (`update_time`, the next section) did not change with the s
 numbers changed by less than 2.5 %, `login.html` `full` was 3.8 % faster, and `spinner.html` `class` was 3.9 %
 slower (76 and 79 microseconds).
 
+## The cost of the count of the heap bytes and of the heap limit
+
+The heap counts its bytes at each allocation and at each growth of a block, and a host can set a heap limit
+(docs/js-engine-design.md, section 2b). Before is commit `a61ff74`, and after is the merge of the heap limit
+into it. The runner has the option `--heap-limit <BYTES>`; the last two columns are the run with a limit of
+512 MiB, compared with before. Each side ran 4 times with `--runs 5`, one after the other in turns; the table
+shows the best run of each side in milliseconds. Measured on 2026-12-12:
+
+| Program | Before | After, no limit | Change | After, limit 512 MiB | Change |
+|---|---:|---:|---:|---:|---:|
+| `alloc` | 71.5 | 74.6 | +4.3 % | 74.7 | +4.4 % |
+| `array-dense` | 40.9 | 40.9 | -0.0 % | 40.7 | -0.4 % |
+| `array-push-pop` | 35.8 | 36.5 | +2.0 % | 36.5 | +1.9 % |
+| `array-sort` | 77.5 | 83.4 | +7.7 % | 79.8 | +3.0 % |
+| `build-string` | 32.8 | 32.9 | +0.2 % | 34.1 | +4.2 % |
+| `classes` | 54.8 | 58.5 | +6.8 % | 60.8 | +10.9 % |
+| `closures` | 84.2 | 81.3 | -3.4 % | 81.4 | -3.4 % |
+| `fib` | 33.3 | 33.3 | +0.1 % | 33.5 | +0.8 % |
+| `generators` | 71.1 | 74.2 | +4.4 % | 71.7 | +0.8 % |
+| `json` | 74.9 | 71.3 | -4.8 % | 69.2 | -7.6 % |
+| `map-set` | 70.2 | 75.0 | +6.7 % | 75.2 | +7.0 % |
+| `method-calls` | 60.6 | 59.7 | -1.5 % | 59.9 | -1.3 % |
+| `mixed-constraints` | 161.4 | 163.8 | +1.5 % | 163.4 | +1.2 % |
+| `mixed-nbody` | 91.6 | 89.9 | -1.9 % | 89.9 | -1.8 % |
+| `mixed-raytrace` | 53.8 | 53.7 | -0.3 % | 53.8 | -0.1 % |
+| `mixed-scheduler` | 285.9 | 277.1 | -3.1 % | 276.7 | -3.2 % |
+| `mixed-tokenizer` | 116.8 | 118.3 | +1.3 % | 122.1 | +4.5 % |
+| `num-double` | 32.6 | 32.5 | -0.3 % | 32.5 | -0.2 % |
+| `num-int` | 65.2 | 63.1 | -3.3 % | 63.1 | -3.2 % |
+| `prop-access` | 42.4 | 43.4 | +2.4 % | 41.7 | -1.7 % |
+| `regexp` | 132.1 | 138.1 | +4.6 % | 136.8 | +3.6 % |
+| `string-charcode` | 50.6 | 49.7 | -1.8 % | 49.9 | -1.4 % |
+| `string-concat` | 47.7 | 50.3 | +5.3 % | 50.2 | +5.2 % |
+| `string-split-join` | 24.3 | 24.1 | -0.7 % | 24.2 | -0.5 % |
+| `try-catch` | 30.2 | 31.6 | +4.8 % | 30.6 | +1.5 % |
+| Total | 1842.2 | 1857.1 | +0.8 % | 1852.1 | +0.5 % |
+
+The sum is 0.8 % more without a limit and 0.5 % more with a limit. The programs that allocate many objects
+(`classes`, `map-set`, `alloc`) are 4 % to 7 % slower without a limit, and `classes` is 11 % slower with a
+limit: each object adds its size to the count, and the areas of the heap keep their slots in blocks of 1024.
+Two runs of the same binary differ by 3 % to 4 % on this machine, so a change below that is not a result.
+
+A page with a large heap pays in its collections. The saved page `ustc-login` at a width of 480 (a heap of
+250 MiB, 700 collections) loaded in 39.7 s before and in 41.7 s to 42.6 s after (`gloria-ref --replay`, one
+process, `--settle 2000`). The time in the collections was 12.7 s before and 14.1 s after: the mark phase adds
+the size of each live item. In the acceptance run, the sum of the load times of the 80 loads was 62.6 s before
+and 63.9 s after (2.0 % more); the pages with the largest heaps were 5 % to 8 % slower (`mdn-article`,
+`sina-news`). `ustc-login` at a width of 480 needs the 60 s of the run with 6 loads at the same time: it
+ended at the time limit after the change and not before it.
+
+The memory of a process changed too. A script that keeps 2 000 000 small objects had a resident size of
+301 MiB before the count (commit `b1723a3`) and 315 MiB after it.
+
 ## The update of a page after a small change
 
 2026-12-11. Apple M2 Ultra, rustc 1.98.0.

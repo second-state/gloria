@@ -382,6 +382,7 @@ fn string_concat(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let mut out = this_str(vm, this)?.to_vec();
     for a in args {
         out.extend_from_slice(&vm.to_u16(*a)?);
+        vm.check_str_len(out.len())?;
     }
     Ok(vm.heap.str_from_u16(&out))
 }
@@ -398,6 +399,7 @@ fn string_repeat(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     if s.len() as f64 * n > (1 << 29) as f64 {
         return vm.range_err("Invalid string length");
     }
+    vm.check_str_build(s.len() * n as usize)?;
     vm.tick((s.len() as f64 * n / 16.0) as u64)?;
     Ok(vm.heap.str_from_u16(&s.repeat(n as usize)))
 }
@@ -415,15 +417,16 @@ fn pad(vm: &mut Vm, this: Value, args: &[Value], at_start: bool) -> JsResult<Val
     if max > (1 << 29) as f64 {
         return vm.range_err("Invalid string length");
     }
+    vm.check_str_build(max as usize)?;
     let need = max as usize - s.len();
-    let fill: Vec<u16> = filler.iter().cycle().take(need).copied().collect();
+    let fill = filler.iter().cycle().take(need).copied();
     let mut out = Vec::with_capacity(max as usize);
     if at_start {
-        out.extend_from_slice(&fill);
+        out.extend(fill);
         out.extend_from_slice(&s);
     } else {
         out.extend_from_slice(&s);
-        out.extend_from_slice(&fill);
+        out.extend(fill);
     }
     Ok(vm.heap.str_from_u16(&out))
 }
@@ -456,12 +459,14 @@ fn string_split(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let mut parts = Vec::new();
     if sep.is_empty() {
         for c in s.iter().take(limit as usize) {
+            vm.tick(1)?;
             parts.push(vm.heap.str_from_u16(&[*c]));
         }
         return Ok(Value::obj(vm.new_array(parts)));
     }
     let mut start = 0;
     while let Some(i) = find_sub(&s, &sep, start) {
+        vm.tick(1)?;
         parts.push(vm.heap.str_from_u16(&s[start..i]));
         if parts.len() as u32 >= limit {
             return Ok(Value::obj(vm.new_array(parts)));
@@ -558,12 +563,15 @@ fn replace_impl(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> JsResult
     let mut out = Vec::new();
     let mut start = 0;
     let mut search_from = 0;
+    // One string for all calls of the function: a copy for each match is memory that no collection frees
+    // before this function returns.
+    let whole = if rep_fn { vm.heap.str_from_u16(&s) } else { Value::UNDEFINED };
     while let Some(pos) = find_sub(&s, &pat, search_from) {
         vm.tick(8)?;
         out.extend_from_slice(&s[start..pos]);
+        vm.check_str_len(out.len())?;
         if rep_fn {
             let m = vm.heap.str_from_u16(&pat);
-            let whole = vm.heap.str_from_u16(&s);
             let r = vm.call(rep, Value::UNDEFINED, &[m, Value::num(pos as f64), whole])?;
             out.extend_from_slice(&vm.to_u16(r)?);
         } else {

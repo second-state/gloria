@@ -138,7 +138,7 @@ impl Vm {
     fn push_call(&mut self, f: crate::value::ObjId, this: Value, args: &[Value]) -> JsResult<()> {
         let base = self.stack_top();
         if self.stack.len() < base + args.len() {
-            self.stack.resize(base + args.len() + 64, Value::UNDEFINED);
+            self.grow_stack(base + args.len())?;
         }
         self.stack[base..base + args.len()].copy_from_slice(args);
         self.push_frame(f, this, Value::UNDEFINED, base, args.len(), 0, true, false)
@@ -258,7 +258,10 @@ impl Vm {
             }
             // Between two jobs. No script runs: the WeakRef targets of the last job are not kept any more.
             self.clear_kept_objects();
-            self.maybe_gc();
+            if self.maybe_gc() {
+                // The heap is full after the collection: `fatal` has the error.
+                return Err(Value::EMPTY);
+            }
             if self.jobs.is_empty() {
                 return Ok(RunState::Done(Value::UNDEFINED));
             }

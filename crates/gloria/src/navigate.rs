@@ -51,6 +51,10 @@ pub enum PageEvent {
     /// (a promise that was rejected with a value that is not an Error object). `stack` is the text of
     /// `error.stack`: the message, then one line for each call.
     ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
+    /// A task of a script needed more memory than the heap limit of the page (`Page::set_heap_limit`), and the
+    /// page stopped the task. The script cannot catch this end. The console log has a line. `url` is the URL
+    /// of the document of the task. The memory that the documents hold stays: the host can navigate away.
+    OutOfMemory { url: String },
     /// A script called `window.close()`. The host decides whether it closes the view.
     CloseRequest,
     /// A script changed `localStorage` of this origin. The host saves `Page::storage()`.

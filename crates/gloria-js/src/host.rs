@@ -106,6 +106,13 @@ impl Vm {
         self.heap.alloc_object(Value::obj(proto), ObjectKind::Host(data))
     }
 
+    /// The data of a host object became larger by `bytes` (see `HostObject::heap_size`). The heap counts the
+    /// bytes now, and a collection becomes due earlier. Without this call, the heap finds the new size at its
+    /// next collection. No call is necessary when the data becomes smaller.
+    pub fn note_host_bytes(&mut self, bytes: usize) {
+        self.heap.charge(bytes);
+    }
+
     /// The host data of `v`, if `v` is a host object with data of the type `T`.
     pub fn host_data<T: HostObject>(&self, v: Value) -> Option<&T> {
         match &self.heap.obj(v.as_obj()?).kind {

@@ -345,6 +345,32 @@ pub struct FunctionProto {
     pub positions: Box<[u8]>,
     /// Where `source` is in its file. All functions of one compilation share it.
     pub origin: Rc<Origin>,
+    /// The bytes that this function holds, without `source` and without the functions in `protos`.
+    pub bytes: usize,
+    /// The heap counts `bytes` while this function lives.
+    pub(crate) _counted: CodeBytes,
+}
+
+/// Bytes of code in the count of a heap (`Heap::code_bytes`). The count has them from `new` to the drop of
+/// this value. The mark phase does not read the code of each closure for the count: that read was one cache
+/// miss for each closure.
+#[derive(Debug)]
+pub struct CodeBytes {
+    counter: Rc<std::cell::Cell<usize>>,
+    bytes: usize,
+}
+
+impl CodeBytes {
+    pub(crate) fn new(counter: &Rc<std::cell::Cell<usize>>, bytes: usize) -> CodeBytes {
+        counter.set(counter.get() + bytes);
+        CodeBytes { counter: counter.clone(), bytes }
+    }
+}
+
+impl Drop for CodeBytes {
+    fn drop(&mut self) {
+        self.counter.set(self.counter.get() - self.bytes);
+    }
 }
 
 /// Where the source text of one compilation is in its file.
@@ -363,6 +389,8 @@ pub struct Origin {
     /// needs it: a file that a tool made small has one line of many thousand characters, and a page can read
     /// the stack of an error many times.
     units: std::cell::OnceCell<Box<[u32]>>,
+    /// The heap counts the bytes of the source text one time, while a function of the compilation lives.
+    pub(crate) source_bytes: std::cell::OnceCell<CodeBytes>,
 }
 
 /// The number of bytes of the source text for one item of `Origin::units`.
@@ -376,7 +404,7 @@ fn utf16_units(bytes: &[u8]) -> u32 {
 
 impl Origin {
     pub fn new(line: u32, column: u32, is_eval: bool) -> Origin {
-        Origin { line, column, is_eval, line_starts: Default::default(), units: Default::default() }
+        Origin { line, column, is_eval, line_starts: Default::default(), units: Default::default(), source_bytes: Default::default() }
     }
 
     /// The line and the column of the byte `offset` of `source`. Both start at 1. The column counts UTF-16 code units.

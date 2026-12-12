@@ -117,12 +117,19 @@ pub type Captures = Vec<Option<(usize, usize)>>;
 /// A compiled regular expression.
 #[derive(Debug)]
 pub struct Regex {
+    /// The bytes of the program and of the names.
+    bytes: usize,
     program: compiler::Program,
     names: Vec<(String, usize)>,
     flags: Flags,
 }
 
 impl Regex {
+    /// The bytes of the program.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub fn new(pattern: &[u16], flags: Flags) -> Result<Regex, RegexError> {
         if flags.unicode && flags.unicode_sets {
             return Err(RegexError::Syntax("the flags u and v are not permitted together".into()));
@@ -131,7 +138,8 @@ impl Regex {
         let Some(program) = compiler::compile(&parsed, flags.unicode || flags.unicode_sets) else {
             return Err(RegexError::Unsupported(parser::TOO_DEEP.into()));
         };
-        Ok(Regex { program, names: parsed.names, flags })
+        let bytes = program.bytes() + parsed.names.iter().map(|n| n.0.len() + 32).sum::<usize>() + std::mem::size_of::<Regex>();
+        Ok(Regex { bytes, program, names: parsed.names, flags })
     }
 
     pub fn flags(&self) -> &Flags {

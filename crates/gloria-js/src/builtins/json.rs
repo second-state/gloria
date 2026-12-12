@@ -29,6 +29,9 @@ struct Parser<'a> {
     src: &'a [u16],
     pos: usize,
     depth: usize,
+    /// A reviver function reads the records of the parts of each value. Without a reviver, the parser does
+    /// not keep them: a record is larger than the value that it describes.
+    records: bool,
 }
 
 fn is_digit(c: Option<u16>) -> bool {
@@ -151,6 +154,10 @@ impl Parser<'_> {
         let start = self.pos;
         let mut elements = Vec::new();
         let mut entries: Vec<(PropKey, Record)> = Vec::new();
+        if self.records {
+            // The records are not in the heap. The heap limit counts them until the next collection.
+            vm.heap.charge(std::mem::size_of::<Record>() + 16);
+        }
         let value = match self.peek() {
             Some(0x6E) => self.literal(vm, "null", Value::NULL)?,
             Some(0x74) => self.literal(vm, "true", Value::TRUE)?,
@@ -163,11 +170,16 @@ impl Parser<'_> {
                 self.enter(vm)?;
                 self.pos += 1;
                 self.skip_ws();
+                let mut values = Vec::new();
                 if self.peek() == Some(0x5D) {
                     self.pos += 1;
                 } else {
                     loop {
-                        elements.push(self.value(vm)?);
+                        let rec = self.value(vm)?;
+                        values.push(rec.value);
+                        if self.records {
+                            elements.push(rec);
+                        }
                         self.skip_ws();
                         match self.peek() {
                             Some(0x2C) => self.pos += 1,
@@ -180,7 +192,7 @@ impl Parser<'_> {
                     }
                 }
                 self.depth -= 1;
-                Value::obj(vm.new_array(elements.iter().map(|r| r.value).collect()))
+                Value::obj(vm.new_array(values))
             }
             Some(0x7B) => {
                 self.enter(vm)?;
@@ -205,8 +217,10 @@ impl Parser<'_> {
                         let rec = self.value(vm)?;
                         // A name that occurs again replaces the value. The property keeps its first position.
                         vm.define_data(o, key, rec.value, WEC)?;
-                        entries.retain(|(k, _)| *k != key);
-                        entries.push((key, rec));
+                        if self.records {
+                            entries.retain(|(k, _)| *k != key);
+                            entries.push((key, rec));
+                        }
                         self.skip_ws();
                         match self.peek() {
                             Some(0x2C) => self.pos += 1,
@@ -306,7 +320,7 @@ fn internalize(vm: &mut Vm, src: &[u16], holder: ObjId, key: PropKey, reviver: V
 
 /// Parse a JSON text. A JSON module uses this.
 pub(crate) fn parse_text(vm: &mut Vm, src: &[u16]) -> JsResult<Value> {
-    let mut p = Parser { src, pos: 0, depth: 0 };
+    let mut p = Parser { src, pos: 0, depth: 0, records: false };
     let rec = p.value(vm)?;
     p.skip_ws();
     if p.pos != src.len() {
@@ -317,14 +331,14 @@ pub(crate) fn parse_text(vm: &mut Vm, src: &[u16]) -> JsResult<Value> {
 
 fn json_parse(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let src = vm.to_u16(arg(args, 0))?;
-    let mut p = Parser { src: &src, pos: 0, depth: 0 };
+    let reviver = arg(args, 1);
+    let mut p = Parser { src: &src, pos: 0, depth: 0, records: vm.is_callable(reviver) };
     let rec = p.value(vm)?;
     p.skip_ws();
     if p.pos != src.len() {
         return p.fail(vm);
     }
-    let reviver = arg(args, 1);
-    if !vm.is_callable(reviver) {
+    if !p.records {
         return Ok(rec.value);
     }
     let root = vm.new_object();
@@ -386,6 +400,8 @@ fn key_units(vm: &mut Vm, key: PropKey) -> Vec<u16> {
 /// SerializeJSONProperty. It appends the text to `st.out`. It returns false when the value has no JSON text.
 fn serialize_property(vm: &mut Vm, st: &mut State, holder: ObjId, key: PropKey) -> JsResult<bool> {
     vm.tick(1)?;
+    // The text grows with each value. A text that is longer than a string can be stops here.
+    vm.check_str_len(st.out.len())?;
     let mut value = vm.get(holder, key, Value::obj(holder))?;
     if value.is_object() || value.is_bigint() {
         let k = PropKey::Atom(vm.names.to_json);

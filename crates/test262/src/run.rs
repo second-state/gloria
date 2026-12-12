@@ -100,6 +100,7 @@ pub enum Kind {
     Thrown,
     Unsupported,
     StepLimit,
+    OutOfMemory,
     Panic,
     NegativeNoError,
     NegativeWrongError,
@@ -115,6 +116,7 @@ impl Kind {
             Kind::Thrown => "runtime error",
             Kind::Unsupported => "not implemented",
             Kind::StepLimit => "step limit exceeded",
+            Kind::OutOfMemory => "heap limit exceeded",
             Kind::Panic => "panic",
             Kind::NegativeNoError => "negative test did not throw",
             Kind::NegativeWrongError => "negative test threw the wrong error",
@@ -152,6 +154,7 @@ fn from_error(error: &EngineError) -> Fail {
         EngineError::Thrown { .. } => Kind::Thrown,
         EngineError::Unsupported(_) => Kind::Unsupported,
         EngineError::StepLimit => Kind::StepLimit,
+        EngineError::OutOfMemory => Kind::OutOfMemory,
         EngineError::Suspended => Kind::Harness,
     };
     Fail::new(kind, error.to_string())
@@ -171,7 +174,7 @@ fn judge_negative(negative: &Negative, result: Result<String, EngineError>) -> R
                 && name.as_deref() == Some(negative.type_name.as_str())
         }
         // "Not implemented" and the step limit are not JS errors. Keep the original category.
-        EngineError::Unsupported(_) | EngineError::StepLimit | EngineError::Suspended => return Err(from_error(&error)),
+        EngineError::Unsupported(_) | EngineError::StepLimit | EngineError::OutOfMemory | EngineError::Suspended => return Err(from_error(&error)),
     };
     if matched {
         Ok(())

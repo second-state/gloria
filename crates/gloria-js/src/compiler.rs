@@ -1241,7 +1241,26 @@ impl<'h> Compiler<'h> {
         let name = self.atom(name.unwrap_or(""));
         let mut code = fs.code;
         let caches = crate::ic::new_caches(self.assign_caches(&mut code));
+        let positions = crate::bytecode::encode_positions(&fs.positions);
+        let bytes = std::mem::size_of::<FunctionProto>()
+            + code.capacity() * std::mem::size_of::<Instr>()
+            + caches.len() * std::mem::size_of::<crate::ic::IcEntry>()
+            + fs.nums.capacity() * 8
+            + fs.bigints.iter().map(|b| 32 + b.len() * 4).sum::<usize>()
+            + fs.regexps.iter().map(|r| std::mem::size_of_val(r) + r.bytes()).sum::<usize>()
+            + fs.protos.capacity() * 8
+            + fs.upvals.capacity() * std::mem::size_of::<UpvalDesc>()
+            + fs.eval_sites.capacity() * 64
+            + positions.len();
+        // A script can compile code without end (`eval`, `Function`). The count has the code while it lives.
+        self.heap.charge(bytes);
+        self.origin.source_bytes.get_or_init(|| {
+            self.heap.charge(self.source.len());
+            crate::bytecode::CodeBytes::new(&self.heap.code_bytes, self.source.len())
+        });
         FunctionProto {
+            bytes,
+            _counted: crate::bytecode::CodeBytes::new(&self.heap.code_bytes, bytes),
             referrer: self.heap.referrer,
             code,
             caches,
@@ -1267,7 +1286,7 @@ impl<'h> Compiler<'h> {
             ntemplates: fs.ntemplates,
             id: NEXT_PROTO_ID.fetch_add(1, Ordering::Relaxed),
             eval_sites: fs.eval_sites,
-            positions: crate::bytecode::encode_positions(&fs.positions),
+            positions,
             origin: self.origin.clone(),
         }
     }

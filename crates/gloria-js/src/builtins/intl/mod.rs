@@ -86,6 +86,19 @@ pub enum IntlData {
     DateTimeFormat(Box<Rc<datetimeformat::DateTimeFormat>>),
 }
 
+impl IntlData {
+    /// An estimate of the bytes of the internal slots. A service object holds short lists and short strings.
+    pub fn bytes(&self) -> usize {
+        match self {
+            IntlData::Locale(_) => 256,
+            IntlData::Segments(_) => 64,
+            // Many DateTimeFormat objects can share one format.
+            IntlData::DateTimeFormat(_) => 512,
+            _ => 512,
+        }
+    }
+}
+
 pub(crate) fn arg(args: &[Value], i: usize) -> Value {
     args.get(i).copied().unwrap_or(Value::UNDEFINED)
 }

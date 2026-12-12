@@ -130,7 +130,12 @@ impl Heap {
                     return false;
                 }
                 ob.shape = ShapeId(e.aux);
+                let before = ob.slots.capacity();
                 ob.slots.push(v);
+                let grown = ob.slots.capacity() - before;
+                if grown != 0 {
+                    self.charge(grown * 8);
+                }
                 return true;
             }
         }

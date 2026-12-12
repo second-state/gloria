@@ -10,6 +10,7 @@
 //! does not use the network. `--settle MS` moves the clock from timer to timer for MS milliseconds after the load.
 //! `--time-limit S` stops the load and the timers after S seconds of real time. `--events` prints a record of the
 //! load for `scripts/acceptance.py`: one line for each fact, with a tab between the fields.
+//! `--heap-limit MIB` sets the heap limit of the page and of each worker, in MiB (`Page::set_heap_limit`).
 //!
 //! `cargo run -p gloria-ref -- --replay acceptance-pages/NAME --settle 3000 --events --out page.png`
 
@@ -21,7 +22,7 @@ use std::time::Instant;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
+const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
@@ -34,6 +35,7 @@ fn main() -> ExitCode {
     let mut fonts: Vec<String> = Vec::new();
     let mut replay = None;
     let (mut settle_ms, mut time_limit, mut events) = (0.0f32, 0.0f32, false);
+    let mut heap_limit = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = |name: &str| -> Option<f32> {
@@ -62,6 +64,10 @@ fn main() -> ExitCode {
             },
             "--time-limit" => match number("--time-limit") {
                 Some(v) => time_limit = v,
+                None => return ExitCode::FAILURE,
+            },
+            "--heap-limit" => match number("--heap-limit") {
+                Some(v) => heap_limit = Some((v as usize) << 20),
                 None => return ExitCode::FAILURE,
             },
             "--replay" => replay = args.next(),
@@ -120,6 +126,10 @@ fn main() -> ExitCode {
     };
     let hosts = Hosts::new(Box::new(text.clone()), network, Box::new(clock.clone()), entropy);
     let mut page = Page::new(hosts, Viewport { width, height, device_pixel_ratio: scale });
+    if let Some(bytes) = heap_limit {
+        page.set_heap_limit(bytes);
+        page.set_worker_heap_limit(bytes);
+    }
     let mut setup = gloria_ref::engine_setup();
     let engine_clock = clock.clone();
     page.set_engine_setup(Box::new(move |engine| {
@@ -150,7 +160,7 @@ fn main() -> ExitCode {
         page.pump();
     }
     record.drain(&mut page);
-    record.end(&page);
+    record.end(&mut page);
     if log {
         for line in gloria_ref::log_lines(&mut page) {
             println!("{line}");
@@ -251,6 +261,7 @@ impl Record {
                 PageEvent::NavigationStarted { url } => self.line(&["navigation", &url]),
                 PageEvent::OpenUrlRequest { url } => self.line(&["open-url", &url]),
                 PageEvent::FrameBlocked { url, reason } => self.line(&["frame-blocked", &url, &reason]),
+                PageEvent::OutOfMemory { url } => self.line(&["out-of-memory", &url]),
                 _ => {}
             }
         }
@@ -270,7 +281,10 @@ impl Record {
         }
     }
 
-    fn end(&self, page: &Page) {
+    fn end(&self, page: &mut Page) {
+        // The bytes of the heap of the documents: now, and the largest value. Then the same for the workers.
+        let heap = page.heap_memory();
+        self.line(&["heap", &heap.bytes.to_string(), &heap.peak.to_string(), &heap.worker_bytes.to_string(), &heap.worker_peak.to_string()]);
         let size = page.content_size();
         self.line(&["content-size", &size.width.to_string(), &size.height.to_string()]);
         self.line(&["title", page.title()]);

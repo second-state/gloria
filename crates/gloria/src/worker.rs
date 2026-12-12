@@ -611,6 +611,15 @@ impl WorkerVm {
             engine.set_step_limit(steps);
         }
     }
+    pub(crate) fn set_heap_limit(&mut self, bytes: usize) {
+        if let Some(engine) = &mut self.engine {
+            engine.set_heap_limit(bytes);
+        }
+    }
+    /// The bytes that the heap of the worker holds now, and the largest value of that number.
+    pub(crate) fn heap_memory(&mut self) -> (usize, usize) {
+        self.engine.as_mut().map_or((0, 0), |e| (e.heap_bytes(), e.heap_bytes_peak()))
+    }
 }
 
 impl Page {
@@ -779,7 +788,7 @@ impl Page {
         } else {
             (r.owner_origin.clone(), Some(r.owner_origin_url.clone()))
         };
-        let mut engine = crate::page::new_worker_engine(&mut self.c, &mut self.engine_setup, self.step_budget);
+        let mut engine = crate::page::new_worker_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.worker_heap_limit);
         engine.set_script_origin(&url, 0, 0);
         let trampoline = js::js(engine.vm()).trampoline;
         let core = FrameCore {

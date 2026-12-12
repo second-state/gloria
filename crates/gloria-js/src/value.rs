@@ -166,6 +166,12 @@ impl Value {
             None
         }
     }
+    /// The value refers to an item of the heap: an object, a string, a symbol, a BigInt, or a box.
+    #[inline]
+    pub fn is_heap(self) -> bool {
+        let tag = self.tag();
+        tag >= TAG_OBJ || (tag == TAG_SPECIAL && self.0 & CELL_BIT != 0)
+    }
     #[inline]
     pub fn as_obj(self) -> Option<ObjId> {
         if self.is_object() {

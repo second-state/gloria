@@ -714,6 +714,7 @@ impl Page {
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
 | `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), or the response forbids a frame (`X-Frame-Options`, `frame-ancestors`). The frame is an empty box. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
 | `ScriptError { message, url, line, column, stack }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the file that has the code. `line` and `column` start at 1; the line of an inline script and of an event handler attribute is a line of the document. They are `None` when the engine does not know the position (a promise that was rejected with a value that is not an Error object). `stack` is the text of `error.stack`: the message, then one line for each call (`    at name (url:line:column)`). | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
+| `OutOfMemory { url }` | A task of a script needed more memory than the heap limit of the page, and the page stopped the task. `url` is the document of the task. The script cannot catch this end. | The page runs its next task, but the documents keep their memory, and the next task can end in the same way. Navigate away, or close the view, if the page must not stay in this state. |
 | `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
 | `StorageChanged { origin }` | A script changed `localStorage` of this origin. | Save `Page::storage()` (section 8). |
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder (`replacement`, `x-user-defined`). The page read it as windows-1252. GBK, Big5, Shift_JIS, and the other encodings of the Encoding Standard have a decoder. | Nothing. |
@@ -910,10 +911,35 @@ of the page.
 **Memory.** Each document has its own engine with its own heap. A navigation drops the engine of the old
 document with all its objects, timers, and listeners. The engine collects garbage on its own while scripts run.
 `Page::gc()` collects now and returns the number of items that it freed; a host does not need it. There is no limit
-for the size of the heap or of a response: a script that keeps ArrayBuffer objects or strings takes memory until
-the operating system stops the process (`docs/browser-design.md`, section 9, "The heap has no limit", has the
-measurements). Give the process of the page a memory limit of the operating system. A decoded image has at most 64 * 1024 * 1024 pixels (256 MB); the
+for the size of a response. A decoded image has at most 64 * 1024 * 1024 pixels (256 MB); the
 decoder of a WebP picture needs at most 1.5 bytes for each pixel more while it works.
+
+**The heap limit.** A script controls how much memory the heap holds, so the heap has a limit.
+`Page::set_heap_limit(bytes)` is the limit of the heap of the documents (the document of the page and its
+frames together). The default is `gloria::page::DEFAULT_HEAP_LIMIT` (512 MiB). `Page::set_worker_heap_limit(bytes)`
+is the limit of each worker; the default is `DEFAULT_WORKER_HEAP_LIMIT` (256 MiB). 0 means no limit. The limits
+stay for the documents of later navigations. `Page::heap_memory()` gives the bytes now, the largest value
+since the navigation, and the limits; read it to select the numbers for a device.
+
+- An ArrayBuffer, a typed array, or a string that does not fit throws a RangeError in the script.
+- Each other allocation that does not fit ends the task. The script cannot catch this end. The host gets
+  `PageEvent::OutOfMemory`, and the log gets an `Error` line. For a task of a worker, the `Worker` object of the
+  owner gets an `error` event.
+- The largest pages of the acceptance run need 333 MiB of heap, and a login page needs 5 MiB to 100 MiB. With a
+  small limit, a large page of the web ends its tasks: select the limit for the pages that the device must show.
+
+Advice for a small device:
+
+1. Set the heap limit and the worker heap limit to numbers that fit the memory of the device. The memory of
+   all workers is the worker limit (`set_worker_limit`) times the worker heap limit.
+2. Set the canvas limit (`set_canvas_limit`): the bitmaps of the canvases are not in the heap.
+3. Keep a limit of the operating system for the process (a memory cgroup, `RLIMIT_AS`, or the limit of the
+   system for an application). The heap limit does not cover all memory of a page: the layout of a document
+   with very many elements, the decoded images, and the bodies of responses are outside it, and the system
+   allocator keeps free blocks. Measured on macOS with a limit of 256 MiB: scripts that fill the heap with
+   small objects ended at a resident size of 0.26 GiB to 0.70 GiB, and a script that adds elements to the
+   document without end ended at 2.9 GiB (`docs/browser-design.md`, section 9, "The heap limit").
+4. Handle `OutOfMemory`: show an error view, or navigate away.
 
 **The stack.** Input that nests deep does not overflow the stack of the thread. Each recursive function of the
 engine and of the page compares the address of the stack with a limit (`gloria::guard`, which is
@@ -970,6 +996,7 @@ of the network. A problem arrives as data:
 | A sub-resource fails | A `script` element gets an `error` event; an image shows its `alt` text; a style sheet is not applied |
 | A script throws | `LogEntry` with `LogLevel::Error`, and the `error` event of the window |
 | A script uses too many steps | `LogEntry` with `LogLevel::Error` |
+| A script needs more memory than the heap limit | A RangeError in the script, or `PageEvent::OutOfMemory` and a `LogEntry` with `LogLevel::Error` ("The heap limit", above) |
 | Input that nests deeper than the stack permits | A JavaScript error, or a part of the page that is not rendered ("The stack", above) |
 | A feature that is not implemented | The script gets a JavaScript error, or the declaration of CSS is ignored (browser-design.md, section 12) |
 

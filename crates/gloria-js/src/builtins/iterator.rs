@@ -94,6 +94,11 @@ impl IterHelperData {
         }
     }
 
+    /// The bytes of the lists.
+    pub fn bytes(&self) -> usize {
+        self.list.capacity() * std::mem::size_of::<Rec>() + self.open.capacity() + self.padding.capacity() * 8 + self.keys.as_ref().map_or(0, |k| k.capacity() * 8)
+    }
+
     pub fn trace(&self, out: &mut Vec<Value>) {
         out.extend([self.iter, self.next, self.func]);
         if let Some((i, n)) = self.inner {

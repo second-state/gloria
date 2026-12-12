@@ -39,9 +39,13 @@ Reasons:
 
 ## 2. Heap and GC
 
-- The heap has areas: objects, strings, BigInts, and the boxes of closure variables. Each area is an array. A reference is an index into the array.
+- The heap has areas: objects, strings, BigInts, symbols, and the boxes of closure variables. A reference is the
+  index of a slot in its area. An area keeps its slots in blocks of 1024 slots. A full collection frees a block
+  that has no item, and the next allocation uses the free slot with the lowest index: the memory of an area
+  becomes small again after many items died.
 - There is only one GC. It is mark and sweep. It does not move objects. A swept cell goes to a free list. The next allocation uses the free list first.
 - When the GC runs: after the allocated amount is more than a threshold, the GC runs at a **safepoint**.
+  The amount counts the heap items and the bytes of the large blocks (section 2b).
   A safepoint is a function call or a backward jump in the interpreter, the end of an interpreter run that
   Rust code started, or a call of `Vm::safepoint` in a native function.
 - Roots: the register stack, the call frames, the global object, the table of built-in objects.
@@ -109,6 +113,126 @@ function holds. It uses the order of allocation.
   process (`reference to a collected slot`). `tests/gc.rs` has a native function that loses a value on purpose.
 
 Later direction: a generational GC. Objects do not move. Thus the first step is "sticky mark bits", which does not change references.
+
+## 2b. The count of the bytes, and the heap limit
+
+A script that is not trusted controls how much memory the heap holds. Thus the heap counts its bytes, and a
+host can set a limit (`Engine::set_heap_limit(bytes)`, `Vm::set_heap_limit`). An engine has no limit until the
+host sets one. `Engine::heap_bytes()` is the count now, and `Engine::heap_bytes_peak()` is its largest value.
+The tests are `tests/heap_bytes.rs` and `tests/heap_limit.rs`.
+
+### What the count has
+
+The count is the sum of the sizes that the engine asks the system allocator for. It does not have the header
+of the allocator for each block (the count adds an estimate of 16 bytes for each small block).
+
+| Memory | How it is counted |
+|---|---|
+| The slots of the areas (objects, strings, cells, BigInts, symbols) | Each block of 1024 slots that has memory, with one mark byte for each slot |
+| ArrayBuffer and SharedArrayBuffer | The length now. A buffer that can grow counts its current length |
+| Typed arrays and DataView | The slot of the object. The bytes belong to the buffer |
+| Strings | The code units of a flat string. A rope counts its slot; its parts count their code units. A rope that became flat counts the new text, and the parts stay until no value refers to them |
+| Arrays | The capacity of the block of the elements |
+| Objects | The capacity of the block of the property values. A dictionary object also counts its table and its list of keys |
+| Map, Set, WeakMap, WeakSet | The capacity of the entries and of the buckets |
+| BigInt | The digits |
+| RegExp | The program, the names of the groups, and the source text |
+| Functions | The bytecode, the constants, the position table, and the cache cells of each function that the compiler made, from the compilation until the function goes away (`bytecode::CodeBytes`). The source text of a compilation counts one time for all its functions. The mark phase does not read the code |
+| Closures and environments | The slot of the closure, its list of cells, and the slot of each cell |
+| Generators and async functions that wait | The registers and the arguments of the frame that is saved |
+| The register stack, the arguments of the active calls, the job queue | The capacity |
+| Property names and shapes | Their size. No collection frees them (section 7), so these bytes stay until the heap goes away |
+| Host data | `HostObject::heap_size()`. The default is 0. The host calls `Vm::note_host_bytes` when data becomes larger; without the call, the next collection finds the new size |
+| Memory of the host that is not in the heap | `Vm::set_external_bytes` |
+
+The heap adds to the count at each allocation and at each growth of a block. **Each collection calculates the
+count again** from the live items: the mark phase adds the size of each item that it reaches. Thus the count has
+no error that grows with time, and code that makes a block smaller does not report it. After a full collection
+with no live value of a script, the count is the same as before the script, to the byte (`tests/heap_bytes.rs`
+checks this for each kind, also with `GLORIA_GC_STRESS=1`).
+
+Not in the count: the free list and the list of young items of each area (4 bytes for each item), the work list
+of the mark phase, the tables of the realms and of Intl, the module records, and the temporary data of a native
+function (the list in "The slack").
+
+### When a collection is due
+
+One heap item adds 1 or 2 to the allocated amount, and 128 bytes of a block add 1. Without a limit, only a block
+of 1024 bytes or more adds to the amount: the rate of the collections for small objects is the same as before
+the count existed. With a limit, a collection is also due when the count of the bytes grew by one half of the free
+part of the limit since the last collection (not less than one thirty-second of the limit, 1 MiB at most),
+and the threshold of the items is not more than that amount. Thus a heap that is not near its limit collects
+at the rate of a heap without a limit. A script that allocates large buffers and drops them gets a
+collection before it reaches the limit (`a_collection_is_due_after_an_amount_of_bytes`).
+
+The mark phase needs little memory of its own. The elements of a long array go into the work list in parts of
+4096, and a collection of the young items takes the older items as roots in parts of 4096 slots.
+
+### What happens at the limit
+
+1. **An allocation whose size comes from the script throws a RangeError** when it does not fit: an ArrayBuffer, a
+   SharedArrayBuffer, a typed array (`Array buffer allocation failed`), `resize`, `grow`, `transfer`, and a
+   string (`Invalid string length`: `repeat`, `padStart`, `padEnd`, `join`, `+`, `concat`, a template, `replace`,
+   `replaceAll`, `JSON.stringify`). The messages are the messages for the limits that existed before
+   (1 GiB for a buffer, 2^29 code units for a string). Before the error, the engine collects if a collection is
+   safe at that point: at an instruction of the interpreter, and in a native function that the interpreter
+   called directly (`Vm::make_room`). With a limit, one string has at most one sixteenth of the limit in code
+   units (one eighth in bytes), because many operations hold the string and a copy of it.
+   The register stack that does not fit gives `RangeError: Maximum call stack size exceeded`.
+   The collection before the error counts as steps: 2 steps for each live item of the heap. A script that
+   catches the error and asks again comes to the step limit, and the time of its collections has a bound.
+   If the heap is above the limit without the block, the next safepoint ends the call (item 2).
+2. **Each other allocation is small, and it does not fail.** The count goes above the limit by a small amount.
+   The next safepoint of the interpreter collects. If the heap is above the limit after the collection, the call
+   ends with `EngineError::OutOfMemory`. `Vm::tick`, which each long loop of a native function calls, ends the
+   call in the same way when the count is above the limit.
+3. `OutOfMemory` is not a JavaScript error. It uses the path of the step limit (`Vm::fatal`): no `catch` block and
+   no `finally` block runs, and the engine is in a correct state for the next call.
+   A run that can suspend (section 5b) ends in the same way in each of its slices: the run is not suspended
+   after the error, and the jobs that wait go away. The frames of a suspended run are roots, so they count.
+4. The values that the script made are live after the call, and the heap is full. The next call must drop
+   them, and it needs memory for that (a call, an event object). Thus the heap gets an extra part after an
+   `OutOfMemory`: the bytes above the limit at that time and the reserve (one sixteenth of the limit, 2 MiB at
+   most), one quarter of the limit at most. The extra part ends when a collection leaves the reserve free.
+   A RangeError of item 1 does not use the extra part.
+
+A block that grows (the elements of an array, the property values, the entries of a Map) grows to twice its
+size. If a block of 64 KiB or more does not fit below the limit after that step, it grows by one sixteenth
+(`heap::grow_vec`): the count passes the limit by a small step.
+
+### The slack
+
+The limit is not exact. These are the reasons, with the largest amount for each:
+
+- **Between two checks.** A script allocates the threshold amount between two collections (1 MiB at most near
+  the limit), and one native function allocates before its next `tick`.
+- **A hash table that grows.** The table of a dictionary object and the buckets of a Map grow to twice their
+  size in one step, and the engine does not control the step. The count can pass the limit by the size of the
+  table: the largest measured value is one quarter of the limit (`Object.assign` to an object with 2^20
+  properties, with a limit of 32 MiB).
+- **Garbage inside a native function.** While a native function runs, a collection frees only the items that
+  are younger than the innermost interpreter run (section 2, "Collections while a native function runs").
+  Garbage that is older stays in the count until the function returns. Thus a script can get a RangeError or an
+  `OutOfMemory` while the heap has garbage that a full collection can free. A page runs each task in a native
+  function, but the garbage of a task is younger than its interpreter run, so this case needs a callback from
+  a native function that makes garbage in each call (`sort`, `forEach`).
+- **The slots of an area.** A block of slots that has one live item counts as a full block.
+- **Temporary data of native functions.** It is not in the count while the function runs. The large ones:
+  `repeat`, `padStart`, and `padEnd` build the result in a vector and copy it into the string (twice the
+  result; the check before the build asks for both). `join`, `replace`, `replaceAll`, `concat`, and
+  `JSON.stringify` build the result in a vector that the check reads after each part: one result, one eighth of
+  the limit at most. To make a rope flat needs the flat text while the parts are live: one string. `JSON.parse`
+  and `eval` hold the source text and the syntax tree. `structuredClone` (in the page) holds the serialized
+  form. `Object.keys`, `Object.assign`, and the spread of an object hold the list of the keys (16 bytes for
+  each key). `Array.prototype.sort` holds a copy of the elements. A match of a regular expression holds the
+  backtrack stack: the step budget of the matcher limits it, and an engine without a step limit has no limit
+  for it. The syntax tree and the bytecode of a script exist together while the compiler runs.
+- **The system allocator.** The count has no fragmentation and no free blocks that the allocator keeps. Measured
+  on macOS with `gloria-ref` and a limit of 256 MiB, for the scripts that fill the heap with objects, entries
+  of a Map, properties, and the values of `JSON.parse`: the resident memory at the end was 261 MiB to 316 MiB
+  when the allocator did not keep free large blocks (`MallocLargeCache=0`). With the default of the allocator
+  it was 299 MiB to 701 MiB: the process kept the old blocks of the table of the Map that grew. A host on a small device also sets a
+  limit of the operating system for its process.
 
 ## 2a. The interface for host objects
 
@@ -628,7 +752,11 @@ Not now. This section says what the design keeps ready for it.
 
 ## 7. Not done
 
-- Interned property names and shapes are not collected. Each object with a dictionary shape adds one shape.
+- Interned property names and shapes are not collected. An object with a dictionary shape uses a shape of an
+  object that died, if there is one. The heap limit counts these bytes (section 2b): a script that makes property
+  names without end comes to the limit, and its memory stays until the heap goes away. A shape with more than
+  8 properties has a lookup table of all its properties, so an object that gets its properties one at a time
+  leaves tables whose total size grows with the square of the number of properties (up to 64 properties).
 - String concatenation copies the full string. There are no ropes.
 - Temporal: the Chinese and Dangi calendars outside of the years of their tables.
 - ArrayBuffer, typed arrays, DataView, and Atomics are implemented.

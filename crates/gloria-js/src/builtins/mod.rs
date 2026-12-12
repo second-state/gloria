@@ -513,6 +513,7 @@ fn object_get_own_property_descriptors(vm: &mut Vm, _this: Value, args: &[Value]
     let out = vm.new_object();
     for k in vm.own_property_keys(o)? {
         vm.check_own(o, k)?;
+        vm.tick(1)?;
         if let Some(p) = vm.get_own_property(o, k)? {
             let d = vm.from_prop(p);
             vm.define_data(out, k, d, WEC)?;
@@ -525,6 +526,7 @@ fn keys_array(vm: &mut Vm, o: ObjId, strings: bool) -> JsResult<Value> {
     let mut out = Vec::new();
     for k in vm.own_property_keys(o)? {
         if matches!(k, PropKey::Symbol(_)) != strings {
+            vm.tick(1)?;
             out.push(vm.heap.key_to_value(k));
         }
     }
@@ -554,6 +556,7 @@ fn enumerable_own(vm: &mut Vm, v: Value, kind: u8) -> JsResult<Value> {
         if p.flags() & ENUMERABLE == 0 {
             continue;
         }
+        vm.tick(1)?;
         let kv = vm.heap.key_to_value(k);
         match kind {
             0 => out.push(kv),
@@ -585,6 +588,7 @@ fn object_assign(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
         }
         let from = vm.to_object(*src)?;
         for k in vm.own_property_keys(from)? {
+            vm.tick(1)?;
             if let Some(p) = vm.get_own_property(from, k)? {
                 if p.flags() & ENUMERABLE != 0 {
                     let v = vm.get(from, k, Value::obj(from))?;
@@ -1150,7 +1154,11 @@ fn reflect_prevent_extensions(vm: &mut Vm, _this: Value, args: &[Value]) -> JsRe
 
 fn reflect_own_keys(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let o = reflect_target(vm, arg(args, 0))?;
-    let keys: Vec<Value> = vm.own_property_keys(o)?.into_iter().map(|k| vm.heap.key_to_value(k)).collect();
+    let mut keys = Vec::new();
+    for k in vm.own_property_keys(o)? {
+        vm.tick(1)?;
+        keys.push(vm.heap.key_to_value(k));
+    }
     Ok(Value::obj(vm.new_array(keys)))
 }
 

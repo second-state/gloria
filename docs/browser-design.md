@@ -1808,6 +1808,7 @@ pub enum PageEvent {
     FrameBlocked { url: String, reason: String },                // a frame did not load a document (section 9, "Frames")
     UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
     ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
+    OutOfMemory { url: String },                                 // a task ended at the heap limit of the page
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
 }
@@ -1844,6 +1845,9 @@ impl Page {
     pub fn set_engine_setup(&mut self, setup: Box<dyn FnMut(&mut gloria_js::Engine)>);
     pub fn set_dialogs(&mut self, dialogs: Box<dyn Dialogs>);     // alert, confirm, prompt
     pub fn set_step_budget(&mut self, steps: u64);                // for one task; 0 is no limit
+    pub fn set_heap_limit(&mut self, bytes: usize);               // the heap of the documents; 0 is no limit
+    pub fn set_worker_heap_limit(&mut self, bytes: usize);        // the heap of each worker; 0 is no limit
+    pub fn heap_memory(&mut self) -> HeapMemory;                  // the bytes now, the peak, and the limits
     pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
     pub fn set_message_limit(&mut self, bytes: usize);            // the messages that wait; the default is 128 MiB
     pub fn message_memory(&self) -> usize;
@@ -1922,6 +1926,63 @@ impl Page {
   makes has the URL of the document and lines that start at 1.
 - **A new document** gets a new engine with a new global object. The timers, the listeners, and all objects of the old
   document go away with the old engine.
+
+### The heap limit
+
+A script of a page is not trusted, and it controls how much memory the heap holds. The engine counts the bytes
+of its heap and stops at a limit (`docs/js-engine-design.md`, section 2b). The page sets the limit of each engine
+that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
+
+- **One limit for the documents.** `Page::set_heap_limit(bytes)`; the default is `DEFAULT_HEAP_LIMIT` (512 MiB).
+  The document of the page, the documents of its frames, and the documents that a script makes are in one heap,
+  so they have the limit together. A navigation makes a new heap: the count starts again, and the limit stays.
+- **One limit for each worker.** `Page::set_worker_heap_limit(bytes)`; the default is
+  `DEFAULT_WORKER_HEAP_LIMIT` (256 MiB). Each worker has its own heap. The workers of a page hold at most the
+  number of workers (`Page::set_worker_limit`, 8 by default) times this limit.
+- **The defaults come from a measurement.** The largest heap of a saved page of the acceptance run was 333 MiB
+  (`mdn-article`), and the largest heap of a worker was 46 MiB (`bbc-news`); `docs/acceptance.md` says how to
+  run the pages, and the summary has the peak of each page. The default of the page is approximately 1.5 times
+  its number. The default of a worker is larger than its number needs: a Blob object of 50 MiB that a worker
+  makes from a typed array needs 150 MiB of heap while the constructor runs (the typed array, the copy, and
+  the bytes of the Blob object), and the limit of the Blob objects is 256 MiB. A host on a small device sets smaller numbers: then a large page of the web ends its tasks.
+- **The nodes count.** A node is host data in the heap (`dom::Node::owned_bytes`): its text, its attributes, its
+  listeners, and its part of its computed styles. The DOM tree tells the heap when a text or an attribute
+  becomes larger (`Vm::note_host_bytes`), and each collection calculates the size again.
+- **At the limit.** An ArrayBuffer, a typed array, or a string that does not fit throws a RangeError, as it
+  does for the limits of the standard. Each other allocation ends the task. The script cannot catch this end.
+  The host gets `PageEvent::OutOfMemory { url }` (the URL of the document of the task), the console log gets
+  an error line, and the page runs its next task. A task of a worker that ends in this way gives the `Worker`
+  object of the owner an `error` event, as a task that is longer than the step budget does; the page does not
+  get `OutOfMemory` for a worker.
+  A task of a worker that runs in slices has a budget of 10 000 000 000 steps ("Workers"), so the heap limit is
+  the limit that stops a worker that keeps memory: the task ends in the slice that fills the heap.
+- **Why a new event.** `ScriptError` is an error of a script that a handler of the page can cancel, and the page
+  continues correctly after it. A task that ended at the limit left the documents with their memory: the next
+  task can end in the same way, and the page cannot repair this. The host must know the difference: it can
+  navigate away, or close the view.
+- **After the end** the values of the script are live. The engine gives the heap a small extra part, so that
+  the next task can drop them. A page that does not drop them ends each task that allocates.
+
+**Not in the limit.** The limit is for the heap of the engine. These parts of a page are not in it:
+
+| Memory | Its limit |
+|---|---|
+| The box tree, the fragment tree, the display list, and the text that the host shaped | None. Measured: a document with 100 000 `p` elements that a script made needs 127 MiB of heap and 1.4 GiB of resident memory, and 0.16 GiB with `display: none` on the body. A script that adds elements without end, with a heap limit of 256 MiB, ended with `OutOfMemory` at 2.9 GiB of resident memory |
+| The bitmaps of the canvases | `Page::set_canvas_limit` |
+| Decoded images | 64 * 1024 * 1024 pixels for one image; no limit for the sum |
+| The bodies of responses, and the cache of the files of modules | None |
+| The messages that wait, and the data of `blob:` URLs | `Page::set_message_limit`, `Page::set_blob_limit` ("The memory of messages and of Blob objects") |
+| The state of the compression streams | Its own limit (section 6, "DEFLATE and the compression streams") |
+| The style sheets and the names of elements and attributes | None |
+| The temporary data of a native function, and the free blocks that the system allocator keeps | `docs/js-engine-design.md`, section 2b, "The slack" |
+
+The frames of other origins do not have a part of their own: the heap does not know which document made a
+value, so the rule of the canvases ("the foreign documents hold at most one half") is not implemented here. A
+frame of another origin can fill the heap of the page. The result is the result for the document itself: the
+tasks end, and the host gets `OutOfMemory`.
+
+A host on a small device also sets a limit of the operating system for its process: the heap limit does not
+bound the memory of the layout.
 
 ### Frames (`<iframe>`)
 
@@ -2343,7 +2404,7 @@ What the two budgets do not count:
   the built-in functions under them can make the count too small. It gets nothing from that: the bytes are in an
   ArrayBuffer of the heap, and a script can make such a buffer without a Blob object. The bytes of a `blob:` URL
   are in Rust, and Rust counts them.
-- The heap of an engine has no limit (see below).
+- The heap of an engine: it has its own limit ("The heap limit" below).
 
 The rules:
 
@@ -2372,23 +2433,9 @@ the two numbers of `Page::memory_peaks`. The defaults are more than 250 times th
 messages is two full queues of one receiver, and 256 MiB of Blob objects is the limit of the canvases.
 The tests are `crates/gloria/tests/memory_limits.rs`.
 
-**The heap has no limit.** The engine has no limit for the bytes of a heap (`gloria-js` has no such number). The
-limits that exist are for one object and for one task: an ArrayBuffer has at most 1 GiB, a string has at most
-2^29 code units, and a task has the step budget. Measured with `gloria-ref` in a release build on the machine of
-the other measurements (192 GiB of memory; a watchdog stopped the process at 12 GiB of resident memory or after
-100 s):
-
-| The script | What stopped it | Memory at that time |
-|---|---|---|
-| `for (;;) a.push(new ArrayBuffer(64 << 20))` in one task | Nothing in 100 s. The bytes are zero pages that the system did not give yet | 8.9 TiB of virtual memory, 2.2 GiB resident |
-| `for (;;) a.push(new Uint8Array(64 << 20).fill(1))` in one task | The step budget (`fill` counts its work) | 1.5 GiB resident |
-| The same, 8 buffers in each call of a `setInterval` timer | Nothing: the watchdog | 12 GiB resident |
-| `for (;;) { s += s; keep.push(s); }` | `RangeError: Invalid string length` at 2^29 code units | 2 MiB resident: the strings share their parts |
-| `for (;;) { const t = 'x'.repeat(1 << 26) + i; t.charCodeAt(5); keep.push(t); }` in one task | The step budget | 5.9 GiB resident |
-
-Thus a hostile page takes the memory of the process with ArrayBuffer objects or strings, and the two budgets of
-this section do not stop that. A host on a small device must give the process of the page a limit of the
-operating system until the engine has a limit for the heap.
+**The heap.** The two budgets of this section do not count the heap of an engine: an ArrayBuffer, a string, or
+an object that a script keeps. The heap has its own limit ("The heap limit" below), and that section has the
+measurements of scripts that fill the heap.
 
 **Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `OffscreenCanvas`, `BroadcastChannel`,
 `FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
