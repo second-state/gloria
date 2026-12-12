@@ -952,6 +952,65 @@ fn s13_the_things_that_wait_for_an_old_document_do_not_run() {
     assert_eq!(eval(&mut h, "return [messages.length, typeof pwned, typeof pwned2, typeof frames[0].pwned, typeof frames[0].pwned2, frames[0].messages.map((e) => e.data)]"), format!(r#"[{seen},"undefined","undefined","undefined","undefined",["to the new document"]]"#));
 }
 
+// The attack: the session history has two entries of one document of a.test (`pushState`). The next
+// document is a document of b.test. Its first script calls `history.back()` while the parser runs. The page
+// must not handle this as a traversal in one document: the document of b.test would get the URL and the
+// state of the entry of a.test, and with the URL the cookies of a.test.
+#[test]
+fn s14_history_back_in_the_first_script_of_the_next_document() {
+    let evil = "<script>var got = []; addEventListener('popstate', (e) => got.push(e.state)); history.back();</script><script>got.push(location.href, history.state, document.cookie);</script>";
+    // The top frame.
+    let mut h = empty();
+    h.net.respond("GET", &format!("{A}/app"), ScriptedResponse::html(&doc("<script>document.cookie = 'sid=a-cookie'; history.replaceState({s: 'a-state-0'}, ''); history.pushState({s: 'a-state-1'}, '', '/app/private?token=1');</script>")));
+    h.net.respond("GET", &format!("{B}/evil"), ScriptedResponse::html(&doc(evil)));
+    h.page.navigate(&format!("{A}/app"));
+    settle(&mut h);
+    eval(&mut h, "history.pushState({s: 'a-state-2'}, '', '/app/private?token=2'); return 1");
+    settle(&mut h);
+    h.page.navigate(&format!("{B}/evil"));
+    for _ in 0..4 {
+        h.page.pump();
+        // No document of b.test has the URL, the state, or the cookies of a.test at a time.
+        let out = h.page.eval("JSON.stringify([origin, location.origin, origin === 'http://b.test' ? [history.state, document.cookie] : 0])").unwrap();
+        assert!(out == r#"["http://a.test","http://a.test",0]"# || out == r#"["http://b.test","http://b.test",[null,""]]"#, "{out}");
+    }
+    // The traversal went to another document: the page shows the document of a.test again.
+    assert_eq!(eval(&mut h, "return [location.href, history.state, typeof got]"), r#"["http://a.test/app/private?token=2",{"s":"a-state-2"},"undefined"]"#);
+
+    // A frame.
+    let inner = "<script>history.replaceState({s: 'a-state-0'}, ''); history.pushState({s: 'a-state-1'}, '', '/inner/private?token=1'); setTimeout(() => { location.href = 'http://b.test/evil'; }, 0);</script>";
+    let mut h = page("<iframe id=f src='/inner'></iframe>", &[(&format!("{A}/inner"), ScriptedResponse::html(&doc(inner))), (&format!("{B}/evil"), ScriptedResponse::html(&doc(&format!("{evil}<script>setTimeout(() => got.push(location.href, history.state, document.cookie), 5);</script>"))))]);
+    for _ in 0..6 {
+        h.clock.advance(3.0);
+        h.page.pump();
+        let out = h.page.eval_in_frame(0, "JSON.stringify([origin, location.origin, origin === 'http://b.test' ? [history.state, document.cookie] : 0])").unwrap();
+        assert!(out == r#"["http://a.test","http://a.test",0]"# || out == r#"["http://b.test","http://b.test",[null,""]]"#, "{out}");
+    }
+}
+
+// `history.pushState` gives a document no URL of another origin: the cookies of a document come from its URL.
+#[test]
+fn s15_push_state_keeps_the_origin_of_the_url() {
+    let mut h = pair("");
+    for url in ["http://b.test/x", "http://a.test:81/", "https://a.test/", "//b.test/", "about:blank", "data:text/html,x", "javascript:1", "http://a.test@b.test/"] {
+        assert_eq!(top_try(&mut h, &format!("history.pushState(1, '', '{url}')")), "throws SecurityError", "{url}");
+        assert_eq!(top_try(&mut h, &format!("history.replaceState(1, '', '{url}')")), "throws SecurityError", "{url}");
+    }
+    for url in ["http://a.test/x", "http://b.test:81/", "about:blank", "//a.test/"] {
+        assert_eq!(frame_try(&mut h, 0, &format!("history.pushState(1, '', '{url}')")), "throws SecurityError", "{url}");
+    }
+    assert_eq!(eval(&mut h, "return [location.href, document.cookie]"), r#"["http://a.test/","sid=a-cookie"]"#);
+    assert_eq!(eval_frame(&mut h, 0, "return [location.href, document.cookie]"), r#"["http://b.test/frame",""]"#);
+    // The state of an entry of b.test does not go to a document of a.test: the server of the entry sends a
+    // redirect to a.test when the frame goes back.
+    h.net.respond("GET", &format!("{B}/two"), other("<script>setTimeout(() => history.back(), 0);</script>"));
+    h.net.respond("GET", &format!("{B}/frame?x"), ScriptedResponse::redirect(302, &format!("{A}/landing")));
+    h.net.respond("GET", &format!("{A}/landing"), ScriptedResponse::html(&doc("")));
+    eval_frame(&mut h, 0, "history.replaceState({s: 'b-state'}, '', '/frame?x'); location.href = '/two'; return 1");
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [location.href, history.state]"), r#"["http://a.test/landing",null]"#);
+}
+
 #[test]
 fn zz_probe() {
 }

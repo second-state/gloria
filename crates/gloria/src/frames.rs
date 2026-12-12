@@ -64,11 +64,13 @@ impl Core {
         }
     }
 
-    /// True if a URL has the origin of the document. `history.pushState` uses it.
+    /// True if a URL has the origin of the document. `history.pushState` uses it. A URL with an opaque origin
+    /// (`about:blank`, `file:`, `data:`) can differ from the URL of the document only in the fragment.
     pub(crate) fn url_has_own_origin(&self, url: &str) -> bool {
         // A document with a sandboxed origin can change the path of its URL also.
         match (Url::parse(&self.url, None), Url::parse(url, None)) {
-            (Ok(mine), Ok(u)) => !u.origin().is_opaque() && u.origin().same_origin(&mine.origin()),
+            (Ok(mine), Ok(u)) if !u.origin().is_opaque() => u.origin().same_origin(&mine.origin()),
+            (Ok(_), Ok(_)) => without_fragment(&self.url) == without_fragment(url),
             _ => false,
         }
     }
