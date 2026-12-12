@@ -295,7 +295,8 @@ fn new_record(name: Rc<str>) -> Record {
 
 /// Compile a parsed module and add its record. An error means "not implemented".
 pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str, origin: (u32, u32)) -> JsResult<usize> {
-    let old = std::mem::replace(&mut vm.heap.referrer, Rc::from(name));
+    let referrer = vm.heap.script_name(name);
+    let old = std::mem::replace(&mut vm.heap.referrer, referrer);
     let old_origin = std::mem::replace(&mut vm.heap.origin, (origin.0, origin.1, false));
     let compiled = compile_module(&mut vm.heap, module, Rc::from(source));
     vm.heap.referrer = old;
@@ -402,7 +403,8 @@ fn load_module(vm: &mut Vm, specifier: &str, attributes: &[(Name, Name)], referr
     let module = match parse_module(&source) {
         Ok(m) => m,
         Err(ParseError::Syntax { message, pos, .. }) => {
-            return Err(vm.syntax_error_at(&format!("{name}: {message}"), &source, pos, Some((Rc::from(name.as_str()), 0, 0))));
+            let site = vm.heap.script_name(&name);
+            return Err(vm.syntax_error_at(&format!("{name}: {message}"), &source, pos, Some((site, 0, 0))));
         }
         Err(ParseError::Unsupported(what)) => return vm.unsupported(&what),
     };
@@ -464,7 +466,8 @@ impl Vm {
         let module = match parse_module(source) {
             Ok(m) => m,
             Err(ParseError::Syntax { message, pos, .. }) => {
-                return Err(self.syntax_error_at(&message, source, pos, Some((Rc::from(name), line, column))));
+                let site = self.heap.script_name(name);
+                return Err(self.syntax_error_at(&message, source, pos, Some((site, line, column))));
             }
             Err(ParseError::Unsupported(what)) => return self.unsupported(&what),
         };

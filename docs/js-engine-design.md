@@ -144,6 +144,7 @@ of the allocator for each block (the count adds an estimate of 16 bytes for each
 | The register stack, the arguments of the active calls, the job queue | The capacity |
 | Property names | Their size. No collection frees them (section 7), so these bytes stay until the heap goes away |
 | Shapes | Their size, from the time the heap makes them until a full collection finds no live object that uses them (section 3) |
+| The names of scripts | The text of each name one time: all code and errors with one name share one string (`Heap::script_name`). A full collection frees a name that no code and no error keeps. A host names each script with the URL of its document, and a script controls that URL |
 | Host data | `HostObject::heap_size()`. The default is 0. The host calls `Vm::note_host_bytes` when data becomes larger; without the call, the next collection finds the new size |
 | Memory of the host that is not in the heap | `Vm::set_external_bytes` |
 
@@ -249,10 +250,11 @@ items of the guest account, and the count of the guest account becomes smaller b
 the count of the guest account stays until the next full collection. Thus the count is never less than the
 truth, and it can be more than the truth between two full collections.
 
-The mark phase does not count three kinds of bytes: the shapes, the interned property names with their strings,
-and the registered symbols. They count for the account that was current when they were made (`Guest::fixed`).
-A full collection that frees a shape takes its bytes from that account (`Heap::sweep_shapes`); the names and
-the registered symbols stay until the heap goes away. The bytes of code count for the account that compiled
+The mark phase does not count four kinds of bytes: the shapes, the names of scripts, the interned property names
+with their strings, and the registered symbols. They count for the account that was current when they were made
+(`Guest::fixed`). A full collection that frees a shape or the name of a script takes its bytes from that account
+(`Heap::sweep_shapes`, `Heap::sweep_script_names`); the property names and the registered symbols stay until the
+heap goes away. The bytes of code count for the account that compiled
 the code (`CodeBytes` has the counter of the guest account).
 
 A host that starts a call for a guest realm asks `Vm::guest_heap_full()` first. The heap limit ends a call

@@ -746,6 +746,12 @@ fn shape_bytes(s: &Shape) -> usize {
     std::mem::size_of::<Shape>() + 2 * TABLE_ENTRY + s.table.as_ref().map_or(0, |t| t.capacity() * TABLE_ENTRY)
 }
 
+/// The bytes of the name of a script in the count: the text, the counters of the `Rc`, and the entry of
+/// `Heap::script_names`.
+fn name_bytes(n: &str) -> usize {
+    n.len() + 16 + 24
+}
+
 const TABLE_MIN: u32 = 8;
 pub(crate) const DICT_MIN: u32 = 64;
 /// The smallest length of a rope. A shorter result of a concatenation is a copy.
@@ -784,8 +790,8 @@ struct Guest {
     /// items with a younger mark frees only items of the guest account.
     from: usize,
     /// The bytes that a guest realm made and that only a full collection can free: shapes (a full collection
-    /// frees the shapes that no live object uses), interned property names, and registered symbols (no
-    /// collection frees them).
+    /// frees the shapes that no live object uses), the names of scripts (`Heap::script_name`), interned
+    /// property names, and registered symbols (no collection frees them).
     fixed: usize,
     /// The part of `Heap::code_bytes` that a guest realm compiled.
     code: Rc<Cell<usize>>,
@@ -810,6 +816,8 @@ pub struct Heap {
     free_shapes: Vec<ShapeId>,
     /// For each shape: the bits `SHAPE_GUEST` and `SHAPE_FREE`.
     shape_info: Vec<u8>,
+    /// The names of the scripts (`Heap::script_name`), with `true` if the guest account made the name.
+    script_names: HashMap<Rc<str>, bool>,
     /// The era of the shape ids: a cache entry that depends only on the shape of the receiver records it
     /// (`ic.rs`). A collection that frees a shape starts a new era, because `push_shape` can give its id to a
     /// shape with other properties. It is 0 until the first such collection, then `IC_ERA` and more.
@@ -830,7 +838,8 @@ pub struct Heap {
     /// The bytes below 1 unit that `charge` did not add to `allocated` yet.
     bytes_part: Cell<usize>,
     /// The part of `bytes` that the mark phase does not count: the shapes (a full collection frees the shapes
-    /// that no live object uses) and the interned property names (no collection frees them).
+    /// that no live object uses), the names of scripts, and the interned property names (no collection frees
+    /// them).
     fixed_bytes: usize,
     /// The part of `bytes` that is not in the heap areas: the register stack of the VM, and the memory that a
     /// host reports with `Vm::set_external_bytes`.
@@ -864,7 +873,7 @@ pub struct Heap {
     pub finalize_ready: Vec<ObjId>,
     /// The name of the script or module that the compiler compiles now. `import()` and `import.meta` record it.
     /// It is not an interned name: a host names each script with the URL of its document, and no collection
-    /// frees an interned name.
+    /// frees an interned name. `Heap::script_name` makes it.
     pub referrer: Rc<str>,
     /// Where the source text that the compiler compiles now is in its file: the lines before it, the UTF-16
     /// code units before it in its first line, and whether it is the text of an `eval`.
@@ -1293,6 +1302,7 @@ impl Heap {
             free_dicts: Vec::new(),
             free_shapes: Vec::new(),
             shape_info: Vec::new(),
+            script_names: HashMap::new(),
             shape_era: 0,
             roots_by_proto: FastMap::default(),
             atoms: HashMap::new(),
@@ -1568,6 +1578,35 @@ impl Heap {
                 ShapeId((self.shapes.len() - 1) as u32)
             }
         }
+    }
+
+    /// The name of a script (`FunctionProto::referrer`, the file of `ErrorData::site`). A host names each
+    /// script with the URL of its document, and a script controls that URL. Thus all scripts with one name
+    /// share one string, and the count has its bytes until a full collection finds no code and no error that
+    /// keeps it (`sweep_script_names`).
+    pub fn script_name(&mut self, name: &str) -> Rc<str> {
+        if let Some((n, _)) = self.script_names.get_key_value(name) {
+            return n.clone();
+        }
+        let n: Rc<str> = Rc::from(name);
+        self.charge_fixed(name_bytes(&n));
+        self.script_names.insert(n.clone(), self.guest.current);
+        n
+    }
+
+    /// In a full collection, after the sweep of the objects: free the names of the scripts that only the
+    /// table keeps.
+    fn sweep_script_names(&mut self) {
+        let (mut host, mut guest) = (0, 0);
+        self.script_names.retain(|n, is_guest| {
+            if Rc::strong_count(n) > 1 {
+                return true;
+            }
+            *if *is_guest { &mut guest } else { &mut host } += name_bytes(n);
+            false
+        });
+        self.fixed_bytes -= host + guest;
+        self.guest.fixed -= guest;
     }
 
     /// After the mark phase of a full collection: free each shape that no live object uses. `seen` has the
@@ -2303,6 +2342,7 @@ impl Heap {
             + self.symbols.sweep(mark.map(|m| m.symbols), |_| {});
         if mark.is_none() {
             self.sweep_shapes(&tracer.shapes_seen);
+            self.sweep_script_names();
         }
         // The collection did not examine the items that are older than the mark. They stay in the count.
         self.allocated.set(mark.map_or(0, |m| m.allocated));

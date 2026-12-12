@@ -215,7 +215,8 @@ impl Vm {
     /// its first line. The positions of errors and `error.stack` use these values. A SyntaxError of the text
     /// is a thrown SyntaxError object with the position (`Vm::error_report`).
     pub fn eval_script_at(&mut self, src: &str, name: &str, line: u32, column: u32) -> JsResult<Value> {
-        self.eval_source_at(src, Vec::new(), false, Some((Rc::from(name), line, column)))
+        let name = self.heap.script_name(name);
+        self.eval_source_at(src, Vec::new(), false, Some((name, line, column)))
     }
 
     /// `eval_script_at` for a script of the bindings of the host. The script and each function in it are

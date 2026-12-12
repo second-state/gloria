@@ -183,6 +183,29 @@ fn the_name_of_a_script_does_not_stay() {
     assert!(e.heap_bytes() < before + 16 * 1024, "{} bytes stayed", e.heap_bytes() - before);
 }
 
+// The scripts with one name share one copy of the name, and the count has each name that code keeps. Before,
+// each call of `eval_script_at` made a copy that the count did not have: 100 scripts that a page named with a
+// URL of 2 MiB kept 205 MB, and the count grew by 427 KB (`shape_review_page.rs`, `r13`).
+#[test]
+fn the_names_that_code_keeps_are_in_the_count() {
+    let mut e = Engine::new();
+    e.eval_script("var keep = []; 0").unwrap();
+    e.gc();
+    let before = e.heap_bytes();
+    let long = "x".repeat(1 << 20);
+    for i in 0..10 {
+        e.vm().eval_script_at("keep.push(function () {}); 0", &format!("http://a.test/{long}"), 0, 0).unwrap();
+        e.vm().eval_script_at("keep.push(function () {}); 0", &format!("http://b.test/{i}{long}"), 0, 0).unwrap();
+    }
+    e.gc();
+    let with = e.heap_bytes() - before;
+    // One copy of the first name and 10 names of the second kind.
+    assert!((11 << 20..12 << 20).contains(&with), "{with} bytes");
+    e.eval_script("keep = null; 0").unwrap();
+    e.gc();
+    assert!(e.heap_bytes() < before + 16 * 1024, "{} bytes stayed", e.heap_bytes() - before);
+}
+
 // The shapes of the built-in objects of a realm go away with the realm. Before, no collection freed a shape:
 // these 20 realms left 11.5 MB of their 16.6 MB in the count.
 #[test]

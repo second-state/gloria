@@ -351,7 +351,7 @@ impl Engine {
     /// before the text in its first line. The positions of errors and `error.stack` use these values.
     /// A host sets them for a script that is a part of a file (an inline script of an HTML document).
     pub fn set_script_origin(&mut self, name: &str, line: u32, column: u32) {
-        self.vm.heap.referrer = std::rc::Rc::from(name);
+        self.vm.heap.referrer = self.vm.heap.script_name(name);
         self.vm.heap.origin = (line, column, false);
     }
 
