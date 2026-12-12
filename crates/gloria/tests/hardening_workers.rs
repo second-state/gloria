@@ -106,6 +106,11 @@ fn timed(h: &mut Harness, code: &str) -> Duration {
 /// Fails if the time of a script grows more than linearly: `large` is the time for 4 times the input of `small`.
 /// A linear function gives a ratio of 4, and a quadratic function gives 16.
 fn assert_linear(what: &str, small: Duration, large: Duration) {
+    // With `GLORIA_GC_STRESS`, each safepoint collects, and a collection reads each object of the script: the
+    // time of each script then grows with the square of its objects, and it tells nothing about the function.
+    if std::env::var_os("GLORIA_GC_STRESS").is_some() {
+        return;
+    }
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
     assert!(large < Duration::from_millis(300) || ratio < 8.0, "{what}: 4 times the input needs {ratio:.1} times the time ({small:?} and {large:?})");
 }
