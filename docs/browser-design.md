@@ -2125,6 +2125,11 @@ What the part does not stop:
 - A URL of a document is a property name in the heap (the name of its scripts), and no collection frees a
   property name. A frame that changes its fragment to a long text keeps that memory in its part until the
   page navigates: the frame in the table above runs no task again.
+- No collection frees a shape or a property name (`docs/js-engine-design.md`, section 7), and each realm
+  makes shapes for its built-in objects. They stay in the count of the foreign documents after the frame went
+  away. Measured: a page that added and removed 30 frames of another origin, one after the other, had
+  20.6 MiB in the count of the foreign documents with no frame (the number did not grow with 10 more frames),
+  and its heap had 44 MiB. A host with a small heap limit sees this as less room for the next frame.
 - A document of the origin of the page that a foreign document loads in a frame. Its values count for the
   page. The foreign document selects the URL, and it runs no script in it.
 - The memory outside of the heap (the table above), which has its own limits.
