@@ -77,14 +77,16 @@ fn set_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let id = c.next_timer_id;
     c.next_timer_id += 1;
     let due = c.clock_now() + delay;
-    c.timers.push(Timer { id, due, repeat: repeat.then_some(delay), nesting });
+    c.timers.insert(id, Timer { id, due, repeat: repeat.then_some(delay), nesting });
     Ok(Value::num(id as f64))
 }
 
 fn clear_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let id = vm.to_number(arg(args, 0))?;
     if let Some(c) = core(vm) {
-        c.timers.retain(|t| t.id as f64 != id);
+        if id >= 0.0 && id <= u32::MAX as f64 && id.fract() == 0.0 {
+            c.timers.remove(&(id as u32));
+        }
     }
     Ok(Value::UNDEFINED)
 }
@@ -288,8 +290,12 @@ fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         if crate::guard::stack_low() {
             return false;
         }
-        // The text that the layout shows is the text of the flat tree.
-        for c in vm.flat_children(n) {
+        // The children of the node that the page shows (HTML Standard, "rendered text collection steps").
+        // The text of a shadow tree is not text of its host: a script must not read a closed shadow tree
+        // through its host. A child of a host without a slot, and the fallback content of a slot with
+        // assigned nodes, make no box.
+        let children: Vec<NodeId> = vm.children(n).filter(|c| vm.flat_parent(*c).is_some()).collect();
+        for c in children {
             if let Some(t) = vm.text(c) {
                 let collapse = vm.flat_parent_element(c).and_then(|p| vm.style(p)).is_none_or(|s| !matches!(s.white_space, crate::style::WhiteSpace::Pre | crate::style::WhiteSpace::PreWrap));
                 if collapse {

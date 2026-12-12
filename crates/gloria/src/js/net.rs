@@ -141,7 +141,20 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let body = buffer_bytes(vm, arg(args, 3));
     let credentials = vm.to_boolean(arg(args, 4));
     let referrer = string(vm, arg(args, 5))?;
+    // `net.js` makes these checks before the call. Rust makes them again: the host must not get a request line
+    // or a header that a script built with a line break, and a document of the web must not read a local file.
+    let headers_ok = headers.iter().all(|(n, v)| http::is_header_name(n) && !v.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r')));
+    if !http::is_method(&method) || http::is_forbidden_method(&method) || !headers_ok {
+        return vm.type_err("The method or a header of the request is not valid");
+    }
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
+    let scheme_ok = match Url::parse(&target, None) {
+        Ok(u) => matches!(u.scheme(), "http" | "https") || (u.scheme() == "file" && c.origin_url().starts_with("file:")),
+        Err(_) => false,
+    };
+    if !scheme_ok {
+        return vm.type_err("The page cannot load this URL");
+    }
     for (name, value) in c.common_headers("*/*") {
         if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
             headers.push((name, value));
@@ -321,6 +334,7 @@ fn decoder_name(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// give `null`.
 fn text_decode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let bytes = buffer_bytes(vm, arg(args, 0));
+    vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
     let label = string(vm, arg(args, 1))?;
     let (fatal, keep_bom) = (vm.to_boolean(arg(args, 2)), vm.to_boolean(arg(args, 3)));
     let found = match encoding::encoding_for_label(&label) {
@@ -510,6 +524,10 @@ fn disposition_parameter(header: &str, name: &str) -> Option<String> {
 
 /// Reads a `multipart/form-data` body (RFC 7578). The result is `None` for a body that has no end mark.
 pub(crate) fn decode_multipart(body: &[u8], boundary: &str) -> Option<Vec<Entry>> {
+    // RFC 2046, section 5.1.1: a boundary has 1 to 70 characters. The limit keeps the search linear.
+    if boundary.is_empty() || boundary.len() > 70 {
+        return None;
+    }
     let mark = format!("--{boundary}").into_bytes();
     let mut entries = Vec::new();
     let mut at = find(body, &mark, 0)? + mark.len();
@@ -549,6 +567,7 @@ pub(crate) fn decode_multipart(body: &[u8], boundary: &str) -> Option<Vec<Entry>
 fn multipart_decode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let body = buffer_bytes(vm, arg(args, 0));
     let boundary = string(vm, arg(args, 1))?;
+    vm.tick(body.len() as u64 / super::BYTES_PER_STEP)?;
     match decode_multipart(&body, &boundary) {
         Some(entries) => entry_values(vm, &entries),
         None => Ok(Value::NULL),

@@ -1433,7 +1433,9 @@ Brotli compressor, and the two classes take the same formats.
 - The work counts as steps of the task: one step for each byte that the compressor reads, and one step for each
   4 bytes that the decompressor reads or makes. A script that reads a bomb in a loop stops at the step budget.
 - The states of the streams of one page hold at most 64 MiB (`MAX_CODEC_BYTES`; a compressor counts as 600 KiB
-  and a decompressor as 200 KiB). The constructor throws a RangeError above that. A stream that ended or failed
+  and a decompressor as 200 KiB, and the input that a decompressor did not read counts with its bytes). The
+  constructor throws a RangeError above that, and a write to a `DecompressionStream` whose bytes do not fit makes
+  the stream fail with a RangeError. A stream that ended or failed
   holds nothing, and a stream that no script holds is garbage: the constructor asks for a collection each time
   the states grow into the next eighth of the limit, and when the limit stops it.
 - The compressor gives no chunk for a part of the data that does not complete a block. The standard does not
@@ -1926,6 +1928,62 @@ impl Page {
   makes has the URL of the document and lines that start at 1.
 - **A new document** gets a new engine with a new global object. The timers, the listeners, and all objects of the old
   document go away with the old engine.
+- **The console log and the script errors have limits.** A line of the console log, and the message, the URL, and
+  the stack of a script error, have at most 64 KiB (`page::LOG_LINE_BYTES`); the end of a longer text goes away, and
+  the text says how many bytes. The lines that wait for `take_log` hold at most 8 MiB and 100 000 lines
+  (`LOG_BYTES`, `LOG_LINES`): above that, the oldest half goes away, and one line says how many. The host gets at
+  most 256 `PageEvent::ScriptError` for one task. The tests are `tests/hardening_workers.rs`.
+
+### The bindings are trusted code
+
+A large part of the bindings is JavaScript (`crates/gloria/src/js/*.js`, 353 KB). It runs in the realm of the
+scripts of the page. Two rules keep a script out of it. The tests are `tests/bindings_hardening.rs`,
+`tests/hardening_frames.rs`, `tests/hardening_net_dom.rs`, and `tests/hardening_workers.rs`.
+
+**Rule 1: the bindings do not see what a script changes in the objects of the start.** The page compiles each
+file of the bindings as trusted code (`Vm::eval_trusted_script`), and it guards each object of the realm after the
+last file (`Vm::guard_realm` in `js::run_parts`). js-engine-design.md, section 2c, has the mechanism. The effect:
+
+- A method, an accessor, or a constructor that a script replaced, removed, or added on a built-in object, on an
+  interface, or on the window is for the scripts only. The bindings call the function of the start.
+- A lexical declaration of a script (`let Promise`) does not hide a global name for the bindings.
+- A script sees its own changes, as the standards say.
+
+The first test of `tests/bindings_hardening.rs` keeps the rule for new code: it puts a reporting function in the
+place of each function and each accessor of the built-in objects and the interfaces (and an accessor on
+`Object.prototype` for each identifier of the files of the bindings), it runs a broad set of operations, and it
+fails if a function of the bindings called one of them. Without the guard, the test reports 99 functions.
+Add the operations of a new binding to `OPERATIONS` of that test.
+
+**Rule 2: a native function does not trust a value from the bindings for a decision of security.** The identity
+of the caller comes from `page::Core`, not from an argument (`Hub::owned`, `Hub::accept`, `End::claim`,
+`frames::can_read`). `$.netStart` checks the method, the header names, the header values, and the scheme of the
+URL itself (`js/net.rs`): a request never has a line break in a header, and a document of the web never requests
+a `file:` URL.
+
+What rule 1 does not cover (the author of a binding must know it):
+
+- An object that a script makes or gets is not guarded: an instance of an interface, a subclass, a dictionary.
+  A script can give it an own property with each name. Thus the bindings read internal state of an instance from
+  a private name or from a `WeakMap` of the bindings, never from a public property (`blobType` in `net.js` is the
+  model: `blob.type` of a `Blob` with an own `type` property is text of the script).
+- `x instanceof Blob` tells nothing about `x`. Use a brand check with a private name (`#x in o`) or the host data.
+- The data of a guarded `Map`, `Set`, or array that a script can reach is not kept. No list of the bindings that
+  holds a decision is reachable from a script.
+- A callback of a script (a listener, a `then` function of a thenable of the script, a getter of a dictionary of
+  the script, a custom element reaction) runs where the standard says. The tree can be different after it:
+  a native function that called one checks its nodes again.
+- The bindings do not see a property that a script added to `Object.prototype`. In a browser, a dictionary read
+  of a binding sees it. This difference is on purpose.
+
+**Custom element reactions run at the boundary.** A reaction (`connectedCallback`, `disconnectedCallback`,
+`adoptedCallback`, `attributeChangedCallback`) does not run in the algorithm of the tree that caused it. The
+native function records it (`hooks.customReaction` puts it in a queue, and the function calls
+`Vm::request_boundary`), and the engine calls `js::boundary` when control goes back to a script: after the
+native function that the script called, or before the next instruction of the script if a function of the
+bindings made the change. `Page::run_task` runs what is left at the end of a task. This is the
+`[CEReactions]` rule of the HTML Standard. Before, a `disconnectedCallback` ran in the middle of `insertBefore`
+and moved the reference node, and the tree got a cycle.
 
 ### The heap limit
 
@@ -2024,7 +2082,7 @@ Each path between two documents uses them:
 | `Function.prototype.caller`, `arguments.callee`, `error.stack` | no function of the other realm calls a function of this realm; script text without a file has the URL of its own document as its name |
 | Module files, import maps | each document has its own table (`AllModuleFiles`) |
 | `blob:` URLs | only a document of the origin that made the URL reads it |
-| `localStorage`, `sessionStorage` | the key is the origin of the document; a document with an opaque origin has a store of its own that the page does not save |
+| `localStorage`, `sessionStorage` | the key is the origin of the document; a document with an opaque origin has a store of its own that the page does not save. This is also true for the document of the page (a `data:` URL, for example): its store goes away at the next navigation. The documents of local files share one store |
 | Cookies | the URL of the document; a frame of another site is a cross-site context for `SameSite` |
 | `fetch`, `XMLHttpRequest`, the `Referer` and `Origin` headers | the origin and the URL of the document of the frame |
 | Pointer and key events, the focus, the selection, hit tests | an event goes to one document; the document around a frame sees the `iframe` element only |
@@ -2319,6 +2377,7 @@ a line. For a worker of a worker, the error goes to the outer worker first.
 | The workers of the foreign documents together | One half of the limit of the page. A document is foreign if a frame shows it and its origin is not the origin of the document of the page (`frames::foreign_document`); its workers are foreign also | The same |
 | The messages that wait for one receiver (a worker, an owner, or a port of a pipe) | 1024 messages and 64 MiB (`MAX_QUEUE`, `MAX_QUEUE_BYTES`) | `postMessage` throws `QuotaExceededError` |
 | The messages that wait in all queues of the page | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`), or the number of `Page::set_message_limit`. The foreign documents and their workers together get one half | The same |
+| The name of a worker (`new Worker(url, { name })`) | Its bytes count in the budget of the messages while the worker lives | The constructor gives a worker that fails with an `error` event |
 | The message ports between two heaps | 512 pipes (`MAX_ENDS` is 1024 ends). The foreign documents and their workers together make at most 256 | `postMessage` throws `DataCloneError` |
 | The steps of one task of a `message` event of the global scope | 10 000 000 000 (`worker_task::DEFAULT_TASK`), or the number of `Page::set_worker_budget` | The task ends with an `error` event (see above) |
 | The steps of each other task, and of a part of a task that cannot suspend | The step budget of the page | The same |

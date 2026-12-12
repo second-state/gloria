@@ -1382,3 +1382,63 @@ fn attack_66_a_message_is_large_or_deep_or_there_are_many() {
     settle(&mut h);
     assert!(eval(&mut h, "return messages.length").parse::<u32>().unwrap() <= 1024);
 }
+
+/// Puts a function that looks at each value in the place of each function and each accessor of each built-in
+/// object and each interface of the realm. `got` gets 'LEAK' for an object of another realm.
+const SPY_ALL: &str = "const got = [], apply = Reflect.apply, construct = Reflect.construct, ownKeys = Reflect.ownKeys, getDesc = Object.getOwnPropertyDescriptor, define = Object.defineProperty, protoOf = Object.getPrototypeOf;
+   let busy = false;
+   const spy = (v) => { if (busy) return; busy = true; try { if (foreign(v)) got[got.length] = 'LEAK'; } finally { busy = false; } };
+   const wrap = (f) => { const w = function (...a) { spy(this); for (let i = 0; i < a.length; i++) spy(a[i]); const r = new.target ? construct(f, a, new.target === w ? f : new.target) : apply(f, this, a); spy(r); return r; }; return w; };
+   const seen = new Set(), work = [];
+   const add = (o) => { if (o !== null && (typeof o === 'object' || typeof o === 'function') && !seen.has(o) && !foreign(o)) { seen.add(o); work[work.length] = o; } };
+   for (const k of ownKeys(window)) { const d = getDesc(window, k); if (!d || !('value' in d) || k === 'foreign' || k === 'attempt') continue; if (typeof d.value === 'function') { add(d.value); if (getDesc(d.value, 'prototype')) add(d.value.prototype); } else if (d.value !== window && d.value !== document && k !== 'messages') add(d.value); }
+   add(protoOf([][Symbol.iterator]())); add(protoOf(new Map()[Symbol.iterator]())); add(protoOf(new Set()[Symbol.iterator]())); add(protoOf(Int8Array)); add(protoOf(Int8Array).prototype);
+   const changes = [];
+   for (let i = 0; i < work.length; i++) for (const k of ownKeys(work[i])) { const d = getDesc(work[i], k); if (!d.configurable || k === 'constructor') continue; if (typeof d.value === 'function') changes[changes.length] = [work[i], k, { __proto__: null, value: wrap(d.value), writable: d.writable, enumerable: d.enumerable, configurable: true }]; else if (d.get || d.set) changes[changes.length] = [work[i], k, { __proto__: null, get: d.get && wrap(d.get), set: d.set && wrap(d.set), enumerable: d.enumerable, configurable: true }]; }
+   for (let i = 0; i < changes.length; i++) define(changes[i][0], changes[i][1], changes[i][2]);
+   for (const k of ['value', 'get', 'set', 'then', 'data', 'source', 'origin', 'ports', 'window', 'frame', 'id', 'document']) if (!getDesc(Object.prototype, k)) define(Object.prototype, k, { __proto__: null, get() { spy(this); return undefined; }, set(v) { spy(v); }, configurable: true });";
+
+#[test]
+fn attack_67_the_page_changes_each_built_in_function_before_it_reads_a_window() {
+    // Attack 52 with each function of the realm, not a list: no function of the page gets an object of the frame
+    // while the bindings make the window of the frame, send a message, and read the frame element.
+    let mut h = pair("<script>addEventListener('message', (e) => e.source.postMessage({ echo: e.data }, '*'));</script>");
+    let out = eval(
+        &mut h,
+        &format!(
+            "{SPY_ALL}
+             const f = document.getElementById('f');
+             const tries = [() => f.contentWindow, () => f.contentWindow.document, () => frames[0].postMessage({{ a: [1] }}, '*'), () => frames[0].location, () => frames[0].top, () => frames[0].parent, () => frames[0][0], () => frames.kid, () => window[0].length, () => ownKeys(frames[0]), () => f.contentDocument, () => frames[0].location.href, () => f.getSVGDocument && f.getSVGDocument(), () => frames[0].frameElement, () => structuredClone(frames[0])];
+             for (let i = 0; i < tries.length; i++) {{ try {{ spy(tries[i]()); }} catch (e) {{ spy(e); }} }}
+             window.gotList = got;
+             return got;"
+        ),
+    );
+    assert_eq!(out, "[]");
+    // The answer of the frame comes through the changed functions: the event and its source are of the page.
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return [gotList.length, messages.length, messages.length ? foreign(messages[0].source) : null]"), "[0,1,false]");
+}
+
+#[test]
+fn attack_68_the_frame_changes_each_built_in_function_before_it_reads_the_page() {
+    // The same from the document of the other origin: it changes each function of its realm, then it reads the
+    // windows around it and gets a message of the page.
+    let mut h = pair("");
+    let out = eval_frame(
+        &mut h,
+        0,
+        &format!(
+            "{SPY_ALL}
+             const tries = [() => parent, () => top, () => parent.document, () => top.secret, () => parent.location, () => parent.location.href, () => parent.frames[0], () => parent[0].secret, () => frameElement, () => parent.postMessage({{ b: 1 }}, '*'), () => ownKeys(parent), () => top.kid, () => parent.length, () => parent.localStorage, () => structuredClone(parent), () => parent.frames];
+             for (let i = 0; i < tries.length; i++) {{ try {{ spy(tries[i]()); }} catch (e) {{ spy(e); }} }}
+             window.gotList = got;
+             return got;"
+        ),
+    );
+    assert_eq!(out, "[]");
+    eval(&mut h, "frames[0].postMessage({ secret: 'no', list: [1, 2] }, '*')");
+    settle(&mut h);
+    assert_eq!(eval_frame(&mut h, 0, "return [gotList.length, messages.length, messages.length ? foreign(messages[0].source) || foreign(messages[0].data) || foreign(messages[0].data.list) : null]"), "[0,1,false]");
+    assert_page_clean(&mut h);
+}

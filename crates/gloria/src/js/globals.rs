@@ -22,7 +22,7 @@ fn script_error(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             if c.worker_id == 0 {
                 c.log(LogLevel::Error, if file.is_empty() { message.clone() } else { format!("{message} ({file})") });
             }
-            c.script_errors.push(crate::page::ScriptErrorInfo { message, url: file, line: None, column: None, stack });
+            c.push_script_error(crate::page::ScriptErrorInfo { message, url: file, line: None, column: None, stack });
         }
     }
     Ok(Value::UNDEFINED)
@@ -121,6 +121,8 @@ fn digest(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let name = string(vm, arg(args, 0))?;
     let Some(algorithm) = super::digest::Algorithm::from_name(&name) else { return Ok(Value::NULL) };
     let bytes = vm.array_buffer_bytes(arg(args, 1)).unwrap_or_default();
+    // The work counts as steps of the task: a script cannot make the page calculate without end.
+    vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP)?;
     vm.new_array_buffer(&super::digest::digest(algorithm, &bytes)).map(Value::obj)
 }
 

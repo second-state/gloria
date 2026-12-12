@@ -64,9 +64,9 @@ pub(crate) fn record(
     if observing {
         hook(vm, "mutation", &args)?;
     }
-    // The reactions of custom elements run before the function of the DOM returns to the script.
-    if custom {
-        hook(vm, "customReaction", &args)?;
+    // The reactions of custom elements wait until the function of the DOM returns to the script (`js::boundary`).
+    if custom && hook(vm, "customReaction", &args)? == Value::TRUE {
+        vm.request_boundary();
     }
     Ok(())
 }

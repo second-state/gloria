@@ -36,7 +36,7 @@ fn the_parser_makes_a_shadow_root_from_a_template() {
     );
     assert_eq!(
         out,
-        r#"[true,"open",true,true,true,true,1,null,"shadow ","9px",true,"shadow light",null,0,"closed",null,"template","i","<u>first</u>",1,"second","template",null,"<u>nested</u>",true]"#
+        r#"[true,"open",true,true,true,true,1,null,"shadow ","9px",true,"light",null,0,"",null,"template","i","<u>first</u>",1,"second","template",null,"<u>nested</u>",true]"#
     );
     h.page.check_incremental().unwrap();
 }
@@ -97,7 +97,7 @@ fn a_script_attaches_again_the_shadow_root_of_the_parser() {
     // The second root of the parser has the mode `closed`: `attachShadow` with the mode `open` is an error.
     assert_eq!(
         out,
-        r#"[[["a","from the parser","no error",0,true],["b",null,"NotSupportedError",-1,false]],"from the scriptlight","NotSupportedError"]"#
+        r#"[[["a","from the parser","no error",0,true],["b",null,"NotSupportedError",-1,false]],"light","NotSupportedError"]"#
     );
 }
 

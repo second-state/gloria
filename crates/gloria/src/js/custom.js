@@ -92,30 +92,42 @@
     return el;
   };
 
-  // A change of the tree (`node::record` of Rust).
+  // The reactions that wait (HTML Standard, "custom element reactions"). A change of the tree puts its reactions
+  // here. They run when the function of the DOM that made the change is at its end (`js::boundary` of Rust):
+  // a reaction is code of the page, and it must not run in the middle of an algorithm of the tree.
+  const reactions = [];
+  hooks.runReactions = () => {
+    while (reactions.length > 0) reactions.shift()();
+  };
+
+  // A change of the tree (`node::record` of Rust). The result is true if a reaction waits.
   hooks.customReaction = (kind, target, added, removed, prev, next, attr, old) => {
     if (kind === 'attributes') {
       const def = state.get(target);
-      if (def && def.observed.has(attr)) react(target, def.attributeChanged, [attr, old, getAttribute.call(target, attr), null]);
-      return;
+      if (def && def.observed.has(attr)) {
+        const args = [attr, old, getAttribute.call(target, attr), null];
+        reactions.push(() => react(target, def.attributeChanged, args));
+      }
+      return reactions.length > 0;
     }
     // The removed nodes were children of the target, and the added nodes are its children.
-    if (kind !== 'childList' || !shown(target)) return;
+    if (kind !== 'childList' || !shown(target)) return reactions.length > 0;
     for (const n of removed) {
       for (const el of elements(n)) {
         const def = state.get(el);
-        if (def) react(el, def.disconnected, []);
+        if (def) reactions.push(() => react(el, def.disconnected, []));
       }
     }
     for (const n of added) {
       for (const el of elements(n)) {
-        // A reaction of an element before this one can move this one out of the document.
-        if (!shown(el)) continue;
-        const def = state.get(el);
-        if (def) react(el, def.connected, []);
-        else upgrade(el);
+        reactions.push(() => {
+          const def = state.get(el);
+          if (def) react(el, def.connected, []);
+          else upgrade(el);
+        });
       }
     }
+    return reactions.length > 0;
   };
 
   // The elements that the parser made (`Page::upgrade_custom_elements`).

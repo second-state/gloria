@@ -1,0 +1,510 @@
+//! The bindings do not see what a script of a page changes in the built-in objects and in the interfaces
+//! (docs/browser-design.md, section 9, "The bindings are trusted code").
+//!
+//! The first test keeps the property for new code: it puts a function that reports each call in the place of
+//! each method and each accessor of each built-in object and each interface, and it runs a broad set of
+//! operations of the bindings. A binding that calls a function that a page can change makes a report.
+//! The other tests are attacks: each one states the safe behavior.
+
+mod common;
+
+use common::{empty, Harness};
+use gloria::host::ScriptedResponse;
+
+const A: &str = "http://a.test";
+
+fn settle(h: &mut Harness) {
+    for _ in 0..12 {
+        h.clock.advance(20.0);
+        h.settle();
+    }
+}
+
+fn page(body: &str) -> Harness {
+    let mut h = empty();
+    serve(&mut h, body);
+    h
+}
+
+fn serve(h: &mut Harness, body: &str) {
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><body>{body}</body>")));
+    h.net.respond("GET", &format!("{A}/data"), ScriptedResponse::new(200, "text/plain", b"the data"));
+    h.net.respond("GET", &format!("{A}/json"), ScriptedResponse::new(200, "application/json", b"{\"a\":[1,2,3]}"));
+    h.net.respond("POST", &format!("{A}/post"), ScriptedResponse::new(200, "text/plain", b"posted"));
+    h.net.respond("GET", &format!("{A}/worker.js"), ScriptedResponse::new(200, "text/javascript", b"onmessage = (e) => postMessage({ got: e.data, list: [1, 2] });"));
+    h.net.respond("GET", &format!("{A}/frame"), ScriptedResponse::html("<!doctype html><body><script>onmessage = (e) => e.source.postMessage({ echo: e.data }, '*');</script>"));
+    h.page.navigate(&format!("{A}/"));
+    settle(h);
+}
+
+fn eval(h: &mut Harness, code: &str) -> String {
+    h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"))
+}
+
+/// Puts a reporting function in the place of each function that a script can reach on the built-in objects,
+/// on the interfaces, and on the window. The names in `NAMES` get an accessor on `Object.prototype`.
+/// A call is a report (`hits`) if a function of the bindings makes it. The stack tells the caller: the scripts
+/// of the page have a URL, and the bindings have none. A call from a script of the page, from a native
+/// function that such a script called, or from a job of the engine is what the standards say.
+const SWEEP: &str = r#"
+var hits = '';
+(() => {
+  const apply = Reflect.apply, construct = Reflect.construct, ownKeys = Reflect.ownKeys;
+  const getDesc = Object.getOwnPropertyDescriptor, define = Object.defineProperty, protoOf = Object.getPrototypeOf;
+  const label = (k) => (typeof k === 'symbol' ? '@@' + k.description : k);
+  // The stack of `note` has the lines "Error", `note`, the reporting function, and the caller of that function.
+  // The line of a function of the bindings ends with "<anonymous>" or "<anonymous>)". The text is read by
+  // index: each method of a string is a reporting function now.
+  let busy = false;
+  const note = (name) => {
+    if (busy) return;
+    busy = true;
+    const stack = new Error().stack;
+    busy = false;
+    let line = 0, end = -1;
+    for (let i = 0; i < stack.length; i++) {
+      if (stack[i] !== '\n') continue;
+      if (line === 3) { end = i; break; }
+      line++;
+    }
+    if (line < 3) return;
+    if (end < 0) end = stack.length;
+    if (stack[end - 1] === ')') end--;
+    if (stack[end - 1] === '>') hits += name + ' ';
+  };
+  const wrap = (f, name) => {
+    const w = function (...a) {
+      note(name);
+      return new.target ? construct(f, a, new.target === w ? f : new.target) : apply(f, this, a);
+    };
+    return w;
+  };
+  const seen = new Set();
+  const work = [];
+  const add = (o, name) => {
+    if (o === null || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o)) return;
+    seen.add(o);
+    work.push([o, name]);
+  };
+  // The objects: each constructor of the window with its prototype, each object of the window, the window
+  // and its prototypes, and the built-in objects that have no name.
+  for (const k of ownKeys(window)) {
+    const d = getDesc(window, k);
+    if (!d || !('value' in d)) continue;
+    const v = d.value;
+    if (typeof v === 'function') {
+      add(v, label(k));
+      if (getDesc(v, 'prototype')) add(v.prototype, label(k) + '.prototype');
+    } else if (v !== window && v !== document) {
+      add(v, label(k));
+    }
+  }
+  add(window, 'window');
+  add(document, 'document');
+  for (const [o, name] of [
+    [protoOf([][Symbol.iterator]()), 'ArrayIterator'], [protoOf(new Map()[Symbol.iterator]()), 'MapIterator'],
+    [protoOf(new Set()[Symbol.iterator]()), 'SetIterator'], [protoOf(''[Symbol.iterator]()), 'StringIterator'],
+    [protoOf(protoOf([][Symbol.iterator]())), 'Iterator'], [protoOf(Int8Array), 'TypedArray'], [protoOf(Int8Array).prototype, 'TypedArray.prototype'],
+    [protoOf(function* () {}), 'GeneratorFunction'], [protoOf(function* () {}).prototype, 'Generator'],
+    [protoOf(async function () {}), 'AsyncFunction'], [protoOf(async function* () {}).prototype, 'AsyncGenerator'],
+    [protoOf(/a/[Symbol.matchAll]('a')), 'RegExpStringIterator'],
+  ]) add(o, name);
+  for (let i = 0; i < work.length; i++) {
+    let p = protoOf(work[i][0]);
+    while (p !== null && !seen.has(p)) {
+      add(p, work[i][1] + '.__proto__');
+      p = protoOf(p);
+    }
+  }
+  const changes = [];
+  for (const [o, name] of work) {
+    for (const k of ownKeys(o)) {
+      const d = getDesc(o, k);
+      if (!d.configurable) continue;
+      // The constructors keep their names: a script of a page reaches them only through the window.
+      if (k === 'constructor' || (o === window && typeof d.value === 'function' && getDesc(d.value, 'prototype'))) continue;
+      const id = name + '.' + label(k);
+      if (typeof d.value === 'function') changes.push([o, k, { __proto__: null, value: wrap(d.value, id), writable: d.writable, enumerable: d.enumerable, configurable: true }]);
+      else if (d.get || d.set) changes.push([o, k, { __proto__: null, get: d.get && wrap(d.get, 'get:' + id), set: d.set && wrap(d.set, 'set:' + id), enumerable: d.enumerable, configurable: true }]);
+    }
+  }
+  for (let i = 0; i < changes.length; i++) define(changes[i][0], changes[i][1], changes[i][2]);
+  // An accessor on `Object.prototype` for each name that the bindings use.
+  const names = NAMES;
+  for (let i = 0; i < names.length; i++) {
+    const k = names[i];
+    if (getDesc(Object.prototype, k)) continue;
+    define(Object.prototype, k, {
+      __proto__: null,
+      get() { note('get:Object.prototype.' + k); return undefined; },
+      set(v) { note('set:Object.prototype.' + k); define(this, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); },
+      configurable: true,
+    });
+  }
+})();
+"#;
+
+/// The names of the properties that the text of the bindings reads or writes, and the first array indexes.
+fn names() -> String {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/js");
+    let mut set = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "js") {
+            continue;
+        }
+        let text = std::fs::read_to_string(path).unwrap();
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let start = bytes[i].is_ascii_alphabetic() || bytes[i] == b'_';
+            if !start {
+                i += 1;
+                continue;
+            }
+            let from = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            set.insert(text[from..i].to_string());
+        }
+    }
+    for i in 0..10 {
+        set.insert(i.to_string());
+    }
+    let list: Vec<String> = set.into_iter().map(|n| format!("'{n}'")).collect();
+    format!("[{}]", list.join(","))
+}
+
+/// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
+/// An object that a native function reads as a dictionary has no prototype: the standards say that a
+/// native function reads `Object.prototype` there, and that is not a call from the bindings.
+const OPERATIONS: &str = r#"
+var out = [];
+var P = (f) => f;
+var say = (line) => { out[out.length] = line; };
+var D = (o) => { o.__proto__ = null; return o; };
+try {
+  // The DOM tree.
+  const div = document.createElement('div');
+  div.id = 'made';
+  div.innerHTML = '<p class="a b">text <b>bold</b></p><input name=q value=1>';
+  document.body.appendChild(div);
+  say('dom ' + div.querySelector('p').classList.contains('b') + ' ' + div.children.length + ' ' + document.getElementById('made').textContent);
+  div.firstChild.classList.add('c');
+  div.firstChild.dataset.key = 'v';
+  div.firstChild.style.color = 'red';
+  div.insertAdjacentHTML('beforeend', '<span>s</span>');
+  div.append('t', document.createElement('i'));
+  say('dom2 ' + div.childNodes.length + ' ' + getComputedStyle(div.firstChild).color + ' ' + div.firstChild.getBoundingClientRect().width);
+  // Events.
+  let events = '';
+  div.addEventListener('ping', P((e) => { events += e.type + e.detail.n; }), D({ once: true }));
+  div.dispatchEvent(new CustomEvent('ping', D({ detail: { n: 1 }, bubbles: true })));
+  div.onclick = P(() => { events += 'click'; });
+  div.click();
+  const ac = new AbortController();
+  ac.signal.addEventListener('abort', P(() => { events += 'abort'; }));
+  ac.abort();
+  say('events ' + events);
+  // Timers and microtasks.
+  setTimeout(P(() => say('timeout')), 0);
+  queueMicrotask(P(() => say('microtask')));
+  requestAnimationFrame(P(() => say('frame')));
+  // The structured clone.
+  const cycle = { list: [1, 2, { deep: true }], map: new Map([[1, { a: 1 }]]), set: new Set([1]), date: new Date(5), re: /x/g, bytes: new Uint8Array([1, 2, 3]), err: new RangeError('r') };
+  cycle.self = cycle;
+  const clone = structuredClone(cycle);
+  say('clone ' + (clone.self === clone) + ' ' + clone.list[2].deep + ' ' + clone.map.get(1).a + ' ' + clone.set.has(1) + ' ' + clone.date.getTime() + ' ' + clone.bytes[2] + ' ' + clone.err.message);
+  const buffer = new ArrayBuffer(8);
+  const moved = structuredClone(buffer, D({ transfer: [buffer] }));
+  say('transfer ' + moved.byteLength + ' ' + buffer.byteLength);
+  // Messages.
+  const channel = new MessageChannel();
+  channel.port1.onmessage = P((e) => say('port ' + e.data.x[1] + ' ' + e.ports.length));
+  const extra = new MessageChannel();
+  channel.port2.postMessage({ x: [1, 2] }, [extra.port1]);
+  addEventListener('message', P((e) => { if (e.data && e.data.self) say('window message ' + e.data.self + ' ' + e.origin); }));
+  postMessage({ self: 1 }, '*');
+  // URL.
+  const url = new URL('/p?a=1&b=2#h', location.href);
+  url.searchParams.append('c', '3');
+  let pairs = '';
+  for (const [k, v] of url.searchParams) pairs += k + v;
+  say('url ' + url.href + ' ' + pairs + ' ' + new URLSearchParams({ x: '1' }).toString());
+  // The network.
+  const headers = new Headers([['X-A', '1']]);
+  headers.append('x-b', '2');
+  let seen = '';
+  headers.forEach(P((v, k) => { seen += k + v; }));
+  say('headers ' + seen + ' ' + headers.get('x-a'));
+  fetch('/data').then(P((r) => r.text())).then(P((t) => say('fetch ' + t)));
+  fetch(new Request('/json', D({ headers: D({ accept: 'application/json' }) }))).then(P((r) => r.json())).then(P((j) => say('json ' + j.a.length)));
+  fetch('/post', D({ method: 'POST', body: new Blob(['a', new Uint8Array([98])], D({ type: 'text/plain' })) })).then(P((r) => r.arrayBuffer())).then(P((b) => say('post ' + b.byteLength)));
+  const form = new FormData();
+  form.append('k', 'v');
+  form.append('f', new File(['x'], 'n.txt'));
+  fetch('/post', D({ method: 'POST', body: form })).then(P((r) => r.blob())).then(P((b) => b.text())).then(P((t) => say('form ' + t)));
+  const xhr = new XMLHttpRequest();
+  xhr.open('GET', '/data');
+  xhr.setRequestHeader('X-C', '1');
+  xhr.onload = P(() => say('xhr ' + xhr.status + ' ' + xhr.responseText + ' ' + xhr.getAllResponseHeaders().length));
+  xhr.send();
+  const response = new Response('body', D({ status: 201, headers: D({ a: 'b' }) }));
+  response.clone().text().then(P((t) => say('response ' + t + ' ' + response.status + ' ' + response.headers.get('a'))));
+  // Blob objects and readers.
+  const blob = new Blob(['hello ', 'blob']);
+  blob.slice(1, 4).text().then(P((t) => say('blob ' + t + ' ' + blob.size)));
+  const blobUrl = URL.createObjectURL(blob);
+  fetch(blobUrl).then(P((r) => r.text())).then(P((t) => { say('blob url ' + t); URL.revokeObjectURL(blobUrl); }));
+  const reader = new FileReader();
+  reader.onload = P(() => say('reader ' + reader.result));
+  reader.readAsText(blob);
+  // Streams and compression.
+  const stream = new ReadableStream(D({ start: P((c) => { c.enqueue('a'); c.enqueue('b'); c.close(); }) }));
+  const [left, right] = stream.tee();
+  const through = left.pipeThrough(new TransformStream(D({ transform: P((chunk, c) => c.enqueue(chunk + chunk)) })));
+  const sink = [];
+  through.pipeTo(new WritableStream(D({ write: P((chunk) => { sink[sink.length] = chunk; }) }))).then(P(() => say('pipe ' + sink[0] + sink[1])));
+  const r2 = right.getReader();
+  r2.read().then(P((x) => say('read ' + x.value + ' ' + x.done)));
+  const packed = new Blob(['zzzzzzzzzz']).stream().pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'));
+  new Response(packed).text().then(P((t) => say('gzip ' + t)));
+  say('text ' + new TextDecoder().decode(new TextEncoder().encode('é')) + ' ' + btoa('a') + atob('YQ=='));
+  // Storage, cookies, and the session history.
+  localStorage.setItem('k', 'v');
+  sessionStorage.k2 = 'v2';
+  document.cookie = 'c=1';
+  history.pushState({ n: [1] }, '', '/pushed');
+  history.replaceState({ n: [2] }, '', '/replaced');
+  say('state ' + localStorage.getItem('k') + localStorage.length + sessionStorage.getItem('k2') + ' ' + document.cookie + ' ' + history.state.n[0] + ' ' + location.pathname);
+  // Custom elements and shadow trees.
+  let reactions = '';
+  customElements.define('x-one', class extends HTMLElement {
+    static get observedAttributes() { return ['a']; }
+    constructor() { super(); reactions += 'new '; }
+    connectedCallback() { reactions += 'in '; }
+    disconnectedCallback() { reactions += 'out '; }
+    attributeChangedCallback(name, was, now) { reactions += name + now + ' '; }
+  });
+  const one = document.createElement('x-one');
+  one.setAttribute('a', '1');
+  document.body.appendChild(one);
+  one.remove();
+  div.insertAdjacentHTML('beforeend', '<x-one a=2></x-one>');
+  customElements.whenDefined('x-one').then(P(() => say('defined')));
+  say('custom ' + reactions);
+  const host = document.createElement('div');
+  const root = host.attachShadow(D({ mode: 'open' }));
+  root.innerHTML = '<slot name=s></slot><style>:host { color: blue }</style>';
+  host.innerHTML = '<b slot=s>x</b>';
+  document.body.appendChild(host);
+  root.firstChild.addEventListener('slotchange', P(() => say('slotchange')));
+  host.appendChild(document.createElement('i')).slot = 's';
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('b { color: green }');
+  root.adoptedStyleSheets = [sheet];
+  say('shadow ' + root.firstChild.assignedNodes().length + ' ' + host.firstChild.assignedSlot.name + ' ' + host.shadowRoot.host.localName + ' ' + root.adoptedStyleSheets.length);
+  // The observers and the walkers.
+  new MutationObserver(P((records) => say('mutation ' + records.length + ' ' + records[0].type))).observe(div, D({ childList: true, attributes: true, subtree: true }));
+  div.setAttribute('title', 't');
+  new ResizeObserver(P((entries) => say('resize ' + entries.length))).observe(div);
+  new IntersectionObserver(P((entries) => say('intersection ' + entries.length))).observe(div);
+  const walker = document.createTreeWalker(div, NodeFilter.SHOW_ELEMENT);
+  let walked = 0;
+  while (walker.nextNode()) walked++;
+  const range = document.createRange();
+  range.selectNodeContents(div.firstChild);
+  say('walk ' + walked + ' ' + range.toString() + ' ' + getSelection().rangeCount);
+  // Documents.
+  const parsed = new DOMParser().parseFromString('<a><b/></a>', 'application/xml');
+  const made = document.implementation.createHTMLDocument('t');
+  say('documents ' + parsed.documentElement.localName + ' ' + made.title + ' ' + new XMLSerializer().serializeToString(parsed));
+  const template = document.createElement('template');
+  template.innerHTML = '<p>in</p>';
+  say('template ' + template.content.firstChild.localName + ' ' + document.importNode(template.content, true).childNodes.length);
+  // Canvas.
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 4;
+  const cx = canvas.getContext('2d');
+  cx.fillStyle = '#f00';
+  cx.fillRect(0, 0, 4, 4);
+  const gradient = cx.createLinearGradient(0, 0, 4, 0);
+  gradient.addColorStop(0, 'red');
+  cx.setLineDash([1, 2]);
+  const path = new Path2D('M0 0L4 4');
+  cx.stroke(path);
+  say('canvas ' + cx.getImageData(0, 0, 1, 1).data[0] + ' ' + canvas.toDataURL().length + ' ' + cx.getLineDash().length);
+  canvas.toBlob(P((b) => say('canvas blob ' + b.type)));
+  // The small globals.
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  crypto.subtle.digest('SHA-256', new Uint8Array([1])).then(P((d) => say('digest ' + d.byteLength)));
+  console.log('line %s', 'x', { a: [1] }, new Error('e'));
+  say('small ' + bytes.length + ' ' + crypto.randomUUID().length + ' ' + (performance.now() >= 0) + ' ' + matchMedia('(min-width: 1px)').matches + ' ' + navigator.userAgent.length + ' ' + CSS.supports('color', 'red'));
+  reportError(new Error('reported'));
+  // A worker and a frame.
+  const worker = new Worker('/worker.js');
+  worker.onmessage = P((e) => { say('worker ' + e.data.got.q + ' ' + e.data.list.length); worker.terminate(); });
+  worker.postMessage({ q: 7 });
+  const frame = document.createElement('iframe');
+  frame.src = '/frame';
+  frame.onload = P(() => frame.contentWindow.postMessage('to frame', '*'));
+  addEventListener('message', P((e) => { if (e.data && e.data.echo) say('frame ' + e.data.echo); }));
+  document.body.appendChild(frame);
+  // A form.
+  const f = document.createElement('form');
+  f.innerHTML = '<input name=a value=1 required><select name=s><option value=o selected>o</select><textarea name=t>x</textarea>';
+  document.body.appendChild(f);
+  say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(new FormData(f)).toString());
+} catch (e) {
+  say('ERROR ' + e + ' ' + e.stack);
+}
+"#;
+
+/// Runs the operations as a script file of the page, after the file of the sweep if `sweep` is true.
+fn operations(sweep: bool) -> (String, String) {
+    let mut h = empty();
+    let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = '';".to_string() };
+    h.net.respond("GET", &format!("{A}/sweep.js"), ScriptedResponse::new(200, "text/javascript", sweep_text.as_bytes()));
+    h.net.respond("GET", &format!("{A}/operations.js"), ScriptedResponse::new(200, "text/javascript", OPERATIONS.as_bytes()));
+    serve(&mut h, "<script src=/sweep.js></script><script src=/operations.js></script>");
+    settle(&mut h);
+    settle(&mut h);
+    let hits = eval(&mut h, "hits");
+    let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
+    (hits, out)
+}
+
+#[test]
+fn the_bindings_call_no_function_that_a_page_changed() {
+    let (_, plain) = operations(false);
+    assert!(!plain.contains("ERROR"), "{plain}");
+    for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "timeout", "mutation 1 attributes"] {
+        assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
+    }
+    let (hits, swept) = operations(true);
+    // The first words are sufficient to find the binding.
+    let mut list: Vec<&str> = hits.split(' ').filter(|w| !w.is_empty()).collect();
+    list.sort_unstable();
+    list.dedup();
+    assert!(list.is_empty(), "the bindings called {} functions that a page can change: {}", list.len(), list.join(" "));
+    let mut a: Vec<&str> = plain.lines().collect();
+    let mut b: Vec<&str> = swept.lines().collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    assert_eq!(a, b, "the operations give the same lines with the changed functions");
+}
+
+// ---- Attacks ----
+
+/// The start of each attack: `seen` gets each value that a changed function of a built-in object receives.
+const SPY: &str = "var seen = []; var spy = (name, x) => { seen[seen.length] = name + ':' + typeof x; };";
+
+/// The attack: a script replaces `Function.prototype.call`, `apply`, and `bind`. A binding that calls an internal
+/// function through one of them gives the function to the script (`$.netStart`, `$.blobHold`, `$.portRoom`).
+#[test]
+fn a_changed_function_method_does_not_get_an_internal_function() {
+    let mut h = page("");
+    eval(&mut h, SPY);
+    eval(&mut h, "for (const k of ['call', 'apply', 'bind']) { const was = Function.prototype[k]; Function.prototype[k] = function (...a) { spy(k, this); return Reflect.apply(was, this, a); }; } 0");
+    eval(&mut h, "var done = ''; fetch('/data').then((r) => r.text()).then((t) => { done += t; }); new Blob(['x']).text().then((t) => { done += t; }); const c = new MessageChannel(); c.port1.onmessage = (e) => { done += e.data; }; c.port2.postMessage('m'); structuredClone({ a: [1] }); document.body.appendChild(document.createElement('p')).click(); localStorage.setItem('a', 'b'); 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "done.length"), "10");
+    assert_eq!(eval(&mut h, "seen.length"), "0", "{}", eval(&mut h, "seen.join()"));
+}
+
+/// The attack: a script replaces the methods of `Array.prototype`, `Map.prototype`, and `Set.prototype`. The
+/// structured clone and the message ports keep their records in such objects: a method of the script gets
+/// the records, and it can change them (the number of an end of a pipe, the bytes of a message).
+#[test]
+fn a_changed_collection_method_does_not_get_the_records_of_a_message() {
+    let mut h = page("");
+    eval(&mut h, SPY);
+    eval(&mut h, "for (const [proto, name] of [[Array.prototype, 'Array'], [Map.prototype, 'Map'], [Set.prototype, 'Set'], [WeakMap.prototype, 'WeakMap']]) for (const k of Reflect.ownKeys(proto)) { const d = Object.getOwnPropertyDescriptor(proto, k); if (typeof d.value !== 'function' || k === 'constructor') continue; const was = d.value; proto[k] = function (...a) { spy(name + '.' + String(k), a[0]); return Reflect.apply(was, this, a); }; } seen.length = 0;");
+    eval(&mut h, "var got = ''; const c = new MessageChannel(); const d = new MessageChannel(); c.port1.onmessage = (e) => { got = e.data.list.length + ' ' + e.ports.length + ' ' + (e.data.self === e.data); }; const data = { list: [1, 2, 3] }; data.self = data; c.port2.postMessage(data, [d.port1]); 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "got"), "3 1 true");
+    assert_eq!(eval(&mut h, "seen.length"), "0", "{}", eval(&mut h, "seen.join()"));
+}
+
+/// The attack: a script puts its own functions in the place of the global constructors and namespaces that
+/// the bindings use, and it declares lexical variables with the names that have no property of the window.
+/// The bindings must use the objects of the start.
+#[test]
+fn a_changed_global_does_not_reach_the_bindings() {
+    let mut h = page("");
+    eval(&mut h, SPY);
+    eval(&mut h, "for (const k of ['Promise', 'Map', 'Set', 'WeakMap', 'Object', 'Reflect', 'Array', 'Symbol', 'String', 'Number', 'Error', 'TypeError', 'DOMException', 'Uint8Array', 'ArrayBuffer', 'JSON', 'Math', 'Event', 'Headers', 'Response', 'Blob', 'URL', 'TextDecoder', 'TextEncoder', 'ReadableStream']) { const was = globalThis[k]; globalThis[k] = typeof was === 'function' ? function (...a) { spy(k, a[0]); return new.target ? Reflect.construct(was, a) : was(...a); } : new Proxy(was, { get(t, name) { spy(k + '.' + String(name), t); return t[name]; } }); } 0");
+    eval(&mut h, "let $ = { netStart() { spy('$', 0); } }, S = $, hooks = $, undefined_ = 0; 0");
+    eval(&mut h, "var done = ''; fetch('/json').then((r) => r.json()).then((j) => { done += j.a.length; }); const x = new XMLHttpRequest(); x.open('GET', '/data'); x.onload = () => { done += x.responseText; }; x.send(); document.body.innerHTML = '<p>a</p>'; done += document.body.firstChild.textContent; setTimeout(() => { done += 't'; }, 0); 0");
+    settle(&mut h);
+    let mut done: Vec<char> = eval(&mut h, "done").chars().collect();
+    done.sort_unstable();
+    assert_eq!(done.into_iter().collect::<String>(), " 3aaadehttt");
+    assert_eq!(eval(&mut h, "seen.length"), "0", "{}", eval(&mut h, "seen.join()"));
+}
+
+/// The attack: an accessor on `Object.prototype` with the name of a field of an internal record. A binding
+/// that makes a record with `{}` and reads a field that it did not set calls the getter; a binding that sets
+/// the field calls the setter with the internal value.
+#[test]
+fn an_accessor_of_object_prototype_does_not_see_the_records_of_the_network() {
+    let mut h = page("");
+    eval(&mut h, SPY);
+    eval(&mut h, "for (const k of ['url', 'method', 'headers', 'body', 'status', 'type', 'mode', 'credentials', 'id', 'state', 'done', 'value', 'size', 'bytes', 'ports', 'data', 'origin', 'source', 'next', 'then', 'get', 'set', 'length', '0', '1']) Object.defineProperty(Object.prototype, k, { __proto__: null, get() { spy('get ' + k, this); }, set(v) { spy('set ' + k, v); }, configurable: true }); seen.length = 0;");
+    eval(&mut h, "var done = ''; var xhr = new XMLHttpRequest(); xhr.open('POST', '/post'); xhr.onload = function () { done += xhr.responseText; }; xhr.send('b'); var blob = new Blob(['hello']); var reader = new FileReader(); reader.onload = function () { done += reader.result; }; reader.readAsText(blob); 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "done.length"), "11");
+    assert_eq!(eval(&mut h, "seen.length"), "0", "{}", eval(&mut h, "seen.join()"));
+}
+
+/// The attack: a function of the page that the bindings call reads `caller` and `arguments` of itself and of
+/// the function above it, to get a function of the bindings.
+#[test]
+fn a_callback_does_not_get_the_function_of_the_bindings_that_called_it() {
+    let mut h = page("");
+    eval(&mut h, "var got = []; function listener() { let c; try { c = listener.caller; } catch (e) { c = null; } got[got.length] = c == null ? 'none' : typeof c; let a; try { a = arguments.callee.caller; } catch (e) { a = null; } got[got.length] = a == null ? 'none' : typeof a; } document.body.addEventListener('ping', listener); document.body.dispatchEvent(new Event('ping')); setTimeout(listener, 0); new MutationObserver(listener).observe(document.body, { attributes: true }); document.body.title = 't'; 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "got.join()"), "none,none,none,none,none,none");
+}
+
+/// The attack: the text of a function of the bindings names the internal objects. `toString` of an interface
+/// method, of a getter, and of a function that the bindings give to a callback must not give the source.
+#[test]
+fn the_text_of_a_function_of_the_bindings_is_native_code() {
+    let mut h = page("");
+    let text = eval(&mut h, "var fs = [fetch, Headers.prototype.get, Object.getOwnPropertyDescriptor(Response.prototype, 'status').get, structuredClone, MessagePort.prototype.postMessage, customElements.define, ReadableStream]; new ReadableStream({ start(c) { fs[fs.length] = c.enqueue; } }); new Promise((resolve) => { fs[fs.length] = resolve; }); var out = ''; for (var i = 0; i < fs.length; i++) out += Function.prototype.toString.call(fs[i]) + '\\n'; out");
+    assert!(!text.contains("$."), "{text}");
+    for line in text.lines() {
+        assert!(line.contains("[native code]"), "{line}");
+    }
+}
+
+/// The attack: a script gives an array with its own `constructor` and species, and with an iterator of its
+/// own, as the transfer list. The bindings must not make their lists with the constructor of the script, and
+/// the port must arrive one time.
+#[test]
+fn a_transfer_list_with_a_species_does_not_change_the_ports_of_a_message() {
+    let mut h = page("");
+    eval(&mut h, SPY);
+    eval(&mut h, "var got = ''; const c = new MessageChannel(); const d = new MessageChannel(); c.port1.onmessage = (e) => { got = e.ports.length + ' ' + (e.ports[0] instanceof MessagePort); }; const list = [d.port1]; class Mine extends Array { constructor(...a) { super(...a); spy('species', a[0]); } } list.constructor = { [Symbol.species]: Mine }; c.port2.postMessage(0, list); 0");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "got"), "1 true");
+    assert_eq!(eval(&mut h, "seen.length"), "0", "{}", eval(&mut h, "seen.join()"));
+}
+
+/// The attack: a script changes a built-in prototype, and then it reads what the bindings read. The change
+/// is for the scripts of the page only: the page sees its own function, as the standards say.
+#[test]
+fn a_script_sees_its_own_changes_of_the_built_in_objects() {
+    let mut h = page("");
+    assert_eq!(eval(&mut h, "Array.prototype.push = function () { return 'mine'; }; [].push(1)"), "mine");
+    assert_eq!(eval(&mut h, "Object.defineProperty(Node.prototype, 'firstChild', { get() { return 'mine'; }, configurable: true }); document.body.firstChild"), "mine");
+    assert_eq!(eval(&mut h, "delete Element.prototype.remove; typeof document.body.remove"), "undefined");
+    assert_eq!(eval(&mut h, "Object.setPrototypeOf(HTMLElement.prototype, null); document.body instanceof Element"), "false");
+    assert_eq!(eval(&mut h, "Object.prototype.extra = 1; '' + ({}).extra + Reflect.ownKeys(Object.prototype).includes('extra')"), "1true");
+    assert_eq!(eval(&mut h, "globalThis.fetch = 5; fetch"), "5");
+    // The bindings work after the changes: the setter of the title makes an element and inserts it with the
+    // functions of the start. The script has no `appendChild` on an HTML element now.
+    assert_eq!(eval(&mut h, "document.title = 'made'; document.title + document.getElementsByTagName('title').length + typeof document.body.appendChild"), "made1undefined");
+}

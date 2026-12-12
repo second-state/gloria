@@ -88,9 +88,10 @@ fn storage(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let key = if args.len() > 2 { string(vm, arg(args, 2))? } else { String::new() };
     let value = if args.len() > 3 { string(vm, arg(args, 3))? } else { String::new() };
     let Some(c) = core(vm) else { return Ok(Value::NULL) };
-    // A document of a frame with an opaque origin has a storage area of its own: no other document reads it.
+    // A document with an opaque origin has a storage area of its own: no other document reads it. The area goes
+    // away with the document of the page (`WebStorage::drop_opaque`). The documents of local files share one area.
     let origin = match &c.origin {
-        crate::page::DocOrigin::Opaque(id) if c.frame_id != 0 => format!("null#{id}"),
+        crate::page::DocOrigin::Opaque(id) if c.frame_id != 0 || !c.origin_url().starts_with("file:") => format!("null#{id}"),
         _ => storage_origin(c.origin_url()),
     };
     let own_area = origin.starts_with("null#");

@@ -695,7 +695,7 @@ frame_core! {
     scope_rules: Scopes = Scopes::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
-    timers: Vec<Timer> = Vec::new(),
+    timers: std::collections::BTreeMap<u32, Timer> = Default::default(),
     timer_nesting: u32 = 0,
     frame_requested: bool = false,
     time_origin: f64 = 0.0,
@@ -913,7 +913,10 @@ pub(crate) struct Core {
     pub(crate) scrollbars: bool,
     // Scripts.
     pub(crate) log: Vec<LogEntry>,
-    pub(crate) timers: Vec<Timer>,
+    /// The bytes of the text of `log`.
+    pub(crate) log_bytes: usize,
+    /// The timers, by id: a script clears a timer by its id, and a page can have many timers.
+    pub(crate) timers: std::collections::BTreeMap<u32, Timer>,
     pub(crate) next_timer_id: u32,
     /// The nesting level of the timer whose callback runs now.
     pub(crate) timer_nesting: u32,
@@ -1676,7 +1679,7 @@ impl Core {
     }
 
     pub(crate) fn log(&mut self, level: LogLevel, text: String) {
-        self.log.push(LogEntry { level, text, pos: None });
+        self.log_at(level, text, None);
     }
 
     /// Records an error of a script that no code of the page handled: a line of the console log, and an event
@@ -1694,11 +1697,58 @@ impl Core {
             Some(p) => (p.file, Some(p.line), Some(p.column)),
             None => (self.url.clone(), None, None),
         };
-        self.script_errors.push(ScriptErrorInfo { message, url, line, column, stack });
+        self.push_script_error(ScriptErrorInfo { message, url, line, column, stack });
     }
 
-    pub(crate) fn log_at(&mut self, level: LogLevel, text: String, pos: Option<gloria_js::SourcePos>) {
+    pub(crate) fn log_at(&mut self, level: LogLevel, mut text: String, pos: Option<gloria_js::SourcePos>) {
+        // The lines are text of a script that waits for the host: they have a limit. A long line loses its
+        // end. When the lines hold too much memory, the oldest half goes away, and one line tells the number.
+        cut_text(&mut text, LOG_LINE_BYTES);
+        self.log_bytes += text.len();
         self.log.push(LogEntry { level, text, pos });
+        if self.log_bytes > LOG_BYTES || self.log.len() > LOG_LINES {
+            let gone = self.log.len() / 2;
+            let was: usize = self.log.drain(..gone).map(|e| e.text.len()).sum();
+            self.log_bytes -= was;
+            let text = format!("The page removed {gone} old lines of the console log: the host did not take them.");
+            self.log_bytes += text.len();
+            self.log.insert(0, LogEntry { level: LogLevel::Warn, text, pos: None });
+        }
+    }
+
+    /// Adds the record of a script error for the host. The records that wait have a limit.
+    pub(crate) fn push_script_error(&mut self, mut info: ScriptErrorInfo) {
+        cut_text(&mut info.message, LOG_LINE_BYTES);
+        if let Some(stack) = &mut info.stack {
+            cut_text(stack, LOG_LINE_BYTES);
+        }
+        cut_text(&mut info.url, LOG_LINE_BYTES);
+        if self.script_errors.len() < SCRIPT_ERRORS {
+            self.script_errors.push(info);
+        }
+    }
+}
+
+/// The longest line of the console log, and the longest message and stack of a script error, in bytes.
+pub const LOG_LINE_BYTES: usize = 64 * 1024;
+/// The bytes and the number of the lines of the console log that wait for the host (`Page::take_log`).
+pub const LOG_BYTES: usize = 8 * 1024 * 1024;
+pub const LOG_LINES: usize = 100_000;
+/// The number of script errors of one task that the host gets as events.
+const SCRIPT_ERRORS: usize = 256;
+
+/// Cuts a text at `max` bytes, at the start of a character, and says how much is gone.
+fn cut_text(text: &mut String, max: usize) {
+    if text.len() > max {
+        let gone = text.len() - max;
+        let mut at = max;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        text.truncate(at);
+        text.push_str(&format!("... ({gone} bytes more)"));
+        // The buffer of the long text goes back.
+        text.shrink_to_fit();
     }
 }
 
@@ -1816,7 +1866,8 @@ pub struct Page {
     /// document at once (`about:`, `data:`, `javascript:`) waits until the count is zero.
     pub(crate) busy: u32,
     /// The navigations that wait, with the id of their frame.
-    pub(crate) later: Vec<(u32, NavRequest, NavKind)>,
+    /// The last item is the origin of the document that asked for a `javascript:` URL in another frame.
+    pub(crate) later: Vec<(u32, NavRequest, NavKind, Option<DocOrigin>)>,
     /// The id of the frame whose state is in `input` and `nav` now, and whose document is `dom.document()`.
     pub(crate) frame: u32,
     /// The frames that the page left with `enter_frame`: the id, the realm, and the number of events at that time.
@@ -1922,7 +1973,8 @@ impl Page {
             reduced_motion: false,
             scrollbars: true,
             log: Vec::new(),
-            timers: Vec::new(),
+            log_bytes: 0,
+            timers: Default::default(),
             next_timer_id: 1,
             timer_nesting: 0,
             frame_requested: false,
@@ -2075,6 +2127,7 @@ impl Page {
 
     /// Takes the lines of the console log.
     pub fn take_log(&mut self) -> Vec<LogEntry> {
+        self.c.log_bytes = 0;
         std::mem::take(&mut self.c.log)
     }
 
@@ -2128,6 +2181,10 @@ impl Page {
         self.c.task = Some(Box::new(move |vm| {
             let v = f(vm)?;
             *slot.borrow_mut() = Some(v);
+            // The reactions of custom elements for the changes that Rust code of the task made.
+            if vm.take_boundary() {
+                js::boundary(vm);
+            }
             if !whole {
                 return Ok(Value::UNDEFINED);
             }
@@ -2426,13 +2483,21 @@ impl Page {
         if self.busy == 0 {
             return false;
         }
-        self.later.push((self.frame, request.clone(), kind));
+        self.later.push((self.frame, request.clone(), kind, None));
         true
     }
 
     fn run_later(&mut self) {
         if self.busy == 0 && self.frame_stack.is_empty() && self.worker.is_none() {
-            for (frame, request, kind) in std::mem::take(&mut self.later) {
+            for (frame, request, kind, script_origin) in std::mem::take(&mut self.later) {
+                // The frame can have a new document since the request (its navigation ended in the same
+                // `pump`). The script of a `javascript:` URL runs only in a document of the origin that asked.
+                if let Some(origin) = script_origin {
+                    if !self.peek(frame, |c| c.origin.same(&origin)).unwrap_or(false) {
+                        self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
+                        continue;
+                    }
+                }
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
             }
         }
@@ -2471,6 +2536,9 @@ impl Page {
         self.frame_lists.clear();
         self.later.clear();
         let core = &mut *self.c;
+        // The documents with an opaque origin go away, and their storage areas with them.
+        core.storage.drop_opaque();
+        core.session_storage.drop_opaque();
         core.frames.clear();
         core.stale_images.clear();
         core.frames_version = None;
@@ -2930,7 +2998,7 @@ impl Page {
         core.free_images.append(&mut core.stale_images);
         let text_input_changed = self.update_text_input();
         let next_timer = self.min_over_frames(|page| {
-            let script_timer = if page.c.frame_requested { Some(page.c.clock_now()) } else { page.c.timers.iter().map(|t| t.due).reduce(f64::min) };
+            let script_timer = if page.c.frame_requested { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
             // While a transition or an animation runs, the page asks for the next frame.
             let effect_timer = page.c.animator.next_wake();
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
@@ -3098,16 +3166,15 @@ impl Page {
         let budget = self.step_budget;
         let mut steps = 0u64;
         let now = self.c.clock_now();
-        let mut due: Vec<(f64, u32)> = self.c.timers.iter().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
+        let mut due: Vec<(f64, u32)> = self.c.timers.values().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
         due.sort_by(|a, b| a.partial_cmp(b).expect("a time is a number"));
         for (_, id) in due {
             // An earlier callback can clear this timer.
             let core = &mut *self.c;
-            let Some(at) = core.timers.iter().position(|t| t.id == id) else { continue };
-            let nesting = core.timers[at].nesting;
-            match core.timers[at].repeat {
+            let Some(t) = core.timers.get_mut(&id) else { continue };
+            let nesting = t.nesting;
+            match t.repeat {
                 Some(interval) => {
-                    let t = &mut core.timers[at];
                     t.due = now + interval;
                     t.nesting += 1;
                     if t.nesting > 5 {
@@ -3115,7 +3182,7 @@ impl Page {
                     }
                 }
                 None => {
-                    core.timers.remove(at);
+                    core.timers.remove(&id);
                 }
             }
             core.timer_nesting = nesting;

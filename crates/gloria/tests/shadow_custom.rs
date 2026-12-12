@@ -53,7 +53,7 @@ fn the_constructor_attaches_a_shadow_root_during_the_parse_and_the_upgrade() {
     );
     assert_eq!(
         out,
-        r#"[["new outer early","new inner","inner connected true true","outer connected early"],["new outer late","new inner","inner connected true true","outer connected late"],"one","two",true,"onelight","twochild","4px","6px",0,true,true]"#
+        r#"[["new outer early","new inner","inner connected true true","outer connected early"],["new outer late","new inner","inner connected true true","outer connected late"],"one","two",true,"light","child","4px","6px",0,true,true]"#
     );
     h.page.check_incremental().unwrap();
 }
