@@ -1859,9 +1859,18 @@ impl Heap {
 
     /// The object that has the properties and the prototype of `o` for the code that runs now: the kept copy
     /// for trusted code, if `o` has one, and `o` itself for all other code.
-    #[inline]
+    #[inline(always)]
     pub fn view(&self, o: ObjId) -> ObjId {
-        if self.trusted && self.obj(o).marks & MARK_KEPT != 0 {
+        if self.trusted {
+            self.trusted_view(o)
+        } else {
+            o
+        }
+    }
+
+    #[inline(never)]
+    fn trusted_view(&self, o: ObjId) -> ObjId {
+        if self.obj(o).marks & MARK_KEPT != 0 {
             self.kept[&o.0]
         } else {
             o

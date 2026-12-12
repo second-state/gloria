@@ -84,6 +84,15 @@ fn guarded_write(marks: u8, trusted: bool) -> bool {
     marks & (MARK_GUARD | MARK_KEPT) != 0 && (marks & MARK_GUARD != 0 || trusted)
 }
 
+/// A write of a named property to an object with these marks does not go through a cache, for all code. The
+/// test does not read the mode of the code, thus the hit in the fast loop of the interpreter stays small.
+/// Code that is not trusted writes an object with a kept copy on the slow path too; such objects are few
+/// (docs/js-engine-design.md, section 2c).
+#[inline(always)]
+fn guarded_or_kept(marks: u8) -> bool {
+    marks & (MARK_GUARD | MARK_KEPT) != 0
+}
+
 /// Put an entry into the cell. The newest entry is first. The oldest entry drops out.
 fn store(cell: &[Cell<IcEntry>], e: IcEntry) {
     let mut prev = e;
@@ -123,12 +132,11 @@ impl Heap {
         let base = ic as usize * IC_WAYS;
         let Some(cell) = caches.get(base..base + IC_WAYS) else { return false };
         let (epoch, era) = (self.epoch, self.shape_era);
-        let trusted = self.trusted;
         let ob = self.obj_mut(id);
         for c in cell {
             let e = c.get();
             if e.shape == ob.shape.0 {
-                if (e.epoch != era && e.epoch != epoch) || is_exotic(&ob.kind) || guarded_write(ob.marks, trusted) {
+                if (e.epoch != era && e.epoch != epoch) || is_exotic(&ob.kind) || guarded_or_kept(ob.marks) {
                     return false;
                 }
                 if e.aux == NONE {
@@ -285,7 +293,7 @@ impl Vm {
         }
         let key = PropKey::Atom(name);
         let ob = self.heap.obj(o);
-        if is_exotic(&ob.kind) || guarded_write(ob.marks, self.heap.trusted) {
+        if is_exotic(&ob.kind) || guarded_or_kept(ob.marks) {
             return None;
         }
         let shape = ob.shape;

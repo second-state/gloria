@@ -483,7 +483,10 @@ The code is in `heap.rs` (`view`, `before_change`, `keep`, `change_kept`, `guard
   uses it for the reactions of custom elements, so a callback of a script never runs in an algorithm of the tree.
 
 The cost: one byte of each object (it was padding), one test of that byte in the slow paths of the property
-operations, and one test of the mode at a write through an inline cache. `docs/performance.md` has the times.
+operations and at a write through an inline cache, and the mode at each change of the frame. A write of a named
+property through a cache does not read the mode: no code writes a guarded object or an object with a kept copy
+through a cache (`ic.rs`, `guarded_or_kept`). Thus a script also writes a named property of an object with a kept
+copy on the slow path. `docs/performance.md` has the times.
 
 The limits. A host must know them:
 
