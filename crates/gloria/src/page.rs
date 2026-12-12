@@ -3100,9 +3100,8 @@ impl Page {
     /// The CORS check for the file of a module script (Fetch Standard, section 4.9, with the credentials mode
     /// `same-origin`). A classic script has no such check. A file that does not come from a server has no check.
     fn module_cors_ok(&self, url: &str, headers: &[(String, String)]) -> bool {
-        // A URL that the page cannot read gives no origin: the check fails.
-        let Ok(file) = Url::parse(url, None) else { return false };
-        let Ok(document) = Url::parse(self.c.origin_url(), None) else { return true };
+        // A URL that does not parse is a path of a file of the host: it has no check.
+        let (Ok(document), Ok(file)) = (Url::parse(self.c.origin_url(), None), Url::parse(url, None)) else { return true };
         if !matches!(file.scheme(), "http" | "https") || document.origin().same_origin(&file.origin()) {
             return true;
         }
