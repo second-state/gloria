@@ -145,14 +145,15 @@ fn the_layout_uses_the_flat_tree() {
            document.elementFromPoint(10, top($('b')) + 3) === $('b'), root.elementFromPoint(10, top($('b')) + 3) === $('b'),
          ];",
     );
-    assert_eq!(out, r#"[true,true,false,false,true,"TtextIF","contents","",true,true]"#);
-    // The fallback content shows when the slot has no nodes.
+    assert_eq!(out, r#"[true,true,false,false,true,"T\ntextI\nF","contents","",true,true]"#);
+    // The fallback content shows when the slot has no nodes. It is text of the shadow tree: `innerText` of the
+    // host does not have it, and the child without a slot (`u`) has no box.
     let out = eval(
         &mut h,
         "$('i').remove(); host.childNodes[1].remove();
          const fb = $('fb').getBoundingClientRect();
          return [fb.height > 0, host.innerText, document.elementFromPoint(10, fb.top + 3) === host, root.elementFromPoint(10, fb.top + 3) === $('fb')];",
     );
-    assert_eq!(out, r#"[true,"TF",true,true]"#);
+    assert_eq!(out, r#"[true,"T\nF",true,true]"#);
     h.page.check_incremental().unwrap();
 }
