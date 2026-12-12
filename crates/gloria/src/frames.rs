@@ -293,6 +293,12 @@ fn define_window_properties(vm: &mut Vm, core: &Core, frame: u32) {
     vm.leave_realm(from);
 }
 
+/// The number of the frames that can load a document: all of them, or only the foreign frames. A frame that
+/// never loads a document has a record and no realm, so it does not count.
+fn live(frames: &[FrameRec], foreign: bool) -> usize {
+    frames.iter().filter(|f| f.never.is_none() && (f.foreign || !foreign)).count()
+}
+
 /// Finds the record of an `iframe` element, or makes it. The element must be in the document of a frame.
 pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Option<usize> {
     if !vm.is_html(element, "iframe") || !vm.is_connected(element) {
@@ -308,19 +314,23 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
         None => (1, Sandbox::default()),
     };
     let sandbox = Sandbox::parse(vm.attr(element, "sandbox"), inherited);
+    let (parent_origin, parent_origin_url, parent_third_party) = doc_facts(vm, core, parent)?;
+    // A frame that a foreign document makes is a foreign frame (`foreign_document`). The foreign frames are at
+    // most one half of the frames of the page: a frame of another origin must not take the frames that the
+    // page needs.
+    let foreign = parent != 0 && !doc_facts(vm, core, 0).is_some_and(|top| top.0.same(&parent_origin));
     let never = if depth > MAX_FRAME_DEPTH {
         Some("the frame has too many frames around it")
-    } else if core.frames.len() >= core.max_frames {
+    } else if live(&core.frames, false) >= core.max_frames || (foreign && live(&core.frames, true) >= core.max_frames / 2) {
         Some("the page has too many frames")
     } else {
         None
     };
-    let (parent_origin, parent_origin_url, parent_third_party) = doc_facts(vm, core, parent)?;
     let id = core.next_frame_id;
     core.next_frame_id += 1;
     let element_root = vm.root(element.value());
     let name = vm.attr(element, "name").unwrap_or("").to_string();
-    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, sandbox, never, parent_origin, parent_origin_url, parent_third_party });
+    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, sandbox, never, foreign, parent_origin, parent_origin_url, parent_third_party });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }

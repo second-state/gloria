@@ -626,6 +626,9 @@ pub(crate) struct FrameRec {
     pub sandbox: Sandbox,
     /// Why the frame never loads a document: it is too deep, or the page has too many frames.
     pub(crate) never: Option<&'static str>,
+    /// True if a foreign document has the element (`frames::foreign_document`). The foreign frames are at most
+    /// one half of the frames of a page.
+    pub(crate) foreign: bool,
     /// The origin of the document that has the element, and the URL that gives that origin. A document with the
     /// URL `about:blank` or `about:srcdoc` takes them. The document of the parent does not change while the
     /// record exists.

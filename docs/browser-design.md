@@ -2278,7 +2278,7 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `the URL of the document does not parse` | `frame_url_allowed` |
 | `a frame does not show a document with this scheme` | `frame_url_allowed`: `data:`, `blob:`, `file:`, and the others |
 | `the frame has too many frames around it` | the depth limit, 8 (`MAX_FRAME_DEPTH`) |
-| `the page has too many frames` | the limit for one page: 32 (`DEFAULT_FRAMES`), or the number that the host set (`Page::set_frame_limit`, at most 256) |
+| `the page has too many frames` | the limit for one page: 32 (`DEFAULT_FRAMES`), or the number that the host set (`Page::set_frame_limit`, at most 256). The frames that foreign documents make (`frames::foreign_document`) are at most one half of the limit |
 | `the frame would show the document of a frame around it` | a frame whose URL is the URL of one of its ancestors |
 | `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
 | `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |

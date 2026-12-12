@@ -1076,3 +1076,20 @@ fn s18_a_foreign_frame_fills_the_heap_of_the_page() {
     assert_eq!(h.page.eval("[1, 2, 3].map((x) => x * 2).join()").as_deref(), Ok("2,4,6"));
     assert_eq!(h.page.eval("new Uint8Array(8 << 20).length").as_deref(), Ok("8388608"));
 }
+
+// The page has a limit for the number of its frames. The frames that foreign documents make are at most one
+// half of it: the page can still make a frame.
+#[test]
+fn s19_a_foreign_frame_does_not_take_all_frames_of_the_page() {
+    let mut h = empty();
+    h.page.set_frame_limit(8);
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&doc(&format!("<iframe id=f src='{B}/frame'></iframe>"))));
+    h.net.respond("GET", &format!("{B}/frame"), other("<script>for (let i = 0; i < 20; i++) document.body.appendChild(document.createElement('iframe'));</script>"));
+    h.net.respond("GET", &format!("{A}/inner"), ScriptedResponse::html(&doc("<script>var inner = 1;</script>")));
+    h.page.navigate(&format!("{A}/"));
+    settle(&mut h);
+    assert_eq!(h.page.frame_stats().frames, 5, "the frame of b.test and one half of the limit");
+    eval(&mut h, "const i = document.createElement('iframe'); i.id = 'mine'; i.src = '/inner'; document.body.appendChild(i); return 1");
+    settle(&mut h);
+    assert_eq!(top_try(&mut h, "document.getElementById('mine').contentWindow.inner"), "number:1");
+}
