@@ -1,7 +1,7 @@
 //! Attack tests of an independent review of trusted code and guarded objects
 //! (docs/js-engine-design.md, section 2c).
 
-use gloria_js::Engine;
+use gloria_js::{Engine, Value};
 
 /// An engine with the trusted script `host`, and with the guard on the objects of that time.
 fn engine(host: &str) -> Engine {
@@ -123,4 +123,80 @@ fn a_loop_of_changes_makes_one_kept_copy() {
     e.gc();
     let after = e.vm().heap.bytes();
     assert!(after < before + 64 * 1024, "the heap grew from {before} to {after} bytes");
+}
+
+/// A run that ends at the step limit in trusted code, and a run that suspends in trusted code: the Rust code
+/// of the host is not in the trusted mode after them.
+#[test]
+fn the_host_is_not_in_the_trusted_mode_after_a_run_that_stops_in_trusted_code() {
+    let mut e = engine("globalThis.spin = () => { for (;;) {} }; globalThis.count = (n) => { const a = []; for (let i = 0; i < n; i++) a.push(i); return a.length; };");
+    e.set_step_limit(10_000);
+    assert!(e.eval_script("spin()").is_err());
+    assert!(!e.vm().heap.trusted && !e.vm().heap.through);
+    e.set_step_limit(0);
+    // A change by the host between two slices makes a kept copy: the trusted function continues with `push`
+    // of the start.
+    e.set_slice_budget(1_000);
+    let mut state = e.eval_script_sliced("count(5000)").map_err(|_| "the run failed").unwrap();
+    assert!(matches!(state, gloria_js::RunState::Suspended));
+    assert!(!e.vm().heap.trusted && !e.vm().heap.through);
+    let vm = e.vm();
+    let array = vm.realm.global;
+    let key = vm.key("Array");
+    let ctor = vm.get(array, key, Value::obj(array)).ok().and_then(|v| v.as_obj()).unwrap();
+    let key = vm.key("prototype");
+    let proto = vm.get(ctor, key, Value::obj(ctor)).ok().and_then(|v| v.as_obj()).unwrap();
+    let key = vm.key("push");
+    vm.set(proto, key, Value::NULL, Value::obj(proto)).map_err(|_| "the write failed").unwrap();
+    while matches!(state, gloria_js::RunState::Suspended) {
+        state = e.resume().map_err(|_| "the run failed").unwrap();
+    }
+    let gloria_js::RunState::Done(v) = state else { unreachable!() };
+    assert_eq!(e.vm().to_rust_string(v).ok().as_deref(), Some("5000"));
+    e.set_slice_budget(0);
+    assert_eq!(run(&mut e, "String(Array.prototype.push)"), "null");
+}
+
+/// The other ways to change a guarded object: each one makes the kept copy.
+#[test]
+fn each_way_to_change_a_guarded_object_keeps_the_value_of_the_start() {
+    let host = "globalThis.table = { n: 1, get g() { return 'start'; } }; globalThis.Base = class { m() { return 'start'; } };
+        globalThis.probe = () => { const a = [3, 1, 2]; const it = a[Symbol.iterator](); const o = new Base();
+            return [table.n, table.g, table.added, Object.keys(table).join('+'), Object.getPrototypeOf(table) === Object.prototype, o.m(), typeof Map, typeof parseInt,
+                a.sort().join(''), it.next().value, [...a].length, `${a}`, a instanceof Array, String(Symbol.iterator in a), Object.prototype.toString.call(a), JSON.stringify({ a }),
+                typeof Promise.resolve(1).then, new Map([[1, 2]]).get(1), Reflect.ownKeys({ x: 1 }).length, (() => 1).call(), Math.max(1, 2), 'a'.concat('b')].join(' '); };";
+    let expect = "1 start  n+g true start function function 123 1 3 1,2,3 true true [object Array] {\"a\":[1,2,3]} function 2 1 1 2 ab";
+    let changes = [
+        "Object.defineProperty(table, 'n', { value: 2 }); Object.defineProperty(table, 'g', { get() { return 'mine'; } }); Object.defineProperty(table, 'added', { get() { return 'mine'; } });",
+        "Reflect.set(table, 'n', 2); Reflect.defineProperty(table, 'g', { value: 'mine' }); Reflect.set(table, 'added', 1); Reflect.setPrototypeOf(table, { added: 2 });",
+        "table.__proto__ = new Proxy({}, { get() { return 'mine'; }, has() { return true; } }); delete table.n; delete table.g;",
+        "delete table.n; table.n = 2; delete table.g; table.g = 'mine'; Object.assign(table, { added: 1, n: 3 });",
+        "Object.setPrototypeOf(Base.prototype, { m() { return 'mine'; } }); delete Base.prototype.m; Base.prototype.m = () => 'mine';",
+        "Object.setPrototypeOf(Base, function () { return {}; }); Object.defineProperty(Base, 'prototype', { value: { m() { return 'mine'; } } });",
+        "var Map = 1; function parseInt() { return 'mine'; } var Base = function () { return { m() { return 'mine'; } }; };",
+        "globalThis.Map = 1; Object.defineProperty(globalThis, 'parseInt', { get() { return 1; } }); Object.setPrototypeOf(globalThis, new Proxy({}, { get() { return 1; } }));",
+        "for (const s of [Symbol.iterator, Symbol.toPrimitive, Symbol.toStringTag, Symbol.hasInstance, Symbol.species, Symbol.asyncIterator, Symbol.unscopables]) { for (const o of [Array.prototype, Object.prototype, Function.prototype, Array, Promise, Symbol.prototype, String.prototype]) { try { Object.defineProperty(o, s, { get() { throw new Error('mine'); }, configurable: true }); } catch {} } }",
+        "for (const o of [Array.prototype, Object.prototype, Function.prototype, Promise.prototype, Map.prototype, String.prototype, Math, JSON, Reflect, Object, Promise, Object.getPrototypeOf([][Symbol.iterator]())]) { for (const k of Reflect.ownKeys(o)) { try { Object.defineProperty(o, k, { get() { throw new Error('mine'); }, set() { throw new Error('mine'); } }); } catch {} } }",
+        "for (const o of [Array.prototype, Object.prototype, Function.prototype, Promise.prototype, Map.prototype, String.prototype, Math, JSON, Reflect, Object, Promise, Object.getPrototypeOf([][Symbol.iterator]())]) { for (const k of Reflect.ownKeys(o)) { try { delete o[k]; } catch {} } }",
+        "for (const o of [Array.prototype, Function.prototype, Promise.prototype, Map.prototype, String.prototype, Object.getPrototypeOf([][Symbol.iterator]()), Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()))]) { try { Object.setPrototypeOf(o, new Proxy({}, { get() { throw new Error('mine'); } })); } catch {} }",
+        "Array.prototype.length = 3; Array.prototype[0] = 'mine'; Array.prototype[1] = 'mine'; Object.prototype[0] = 'mine'; Object.defineProperty(Object.prototype, 1, { get() { throw new Error('mine'); } });",
+        "Object.freeze(table); Object.seal(Base.prototype); Object.freeze(Array.prototype); Object.freeze(Object.prototype);",
+    ];
+    for change in changes {
+        let mut e = engine(host);
+        assert_eq!(run(&mut e, "probe()"), expect);
+        let _ = e.eval_script(&format!("{change} 0"));
+        assert_eq!(run(&mut e, "probe()"), expect, "{change}");
+        // The same change from a job, from `eval`, from a function of `Function`, and from another realm.
+        for (name, wrap) in [("a job", "Promise.resolve().then(() => { CHANGE });"), ("eval", "(0, eval)(TEXT);"), ("Function", "new Function(TEXT)();"), ("a ShadowRealm", "new ShadowRealm().evaluate('(f) => f()')(() => { CHANGE });")] {
+            if change.starts_with("var ") {
+                continue;
+            }
+            let mut e = engine(host);
+            let text = format!("{change:?}");
+            let _ = e.eval_script(&format!("{} 0", wrap.replace("CHANGE", change).replace("TEXT", &text)));
+            e.run_jobs().unwrap();
+            assert_eq!(run(&mut e, "probe()"), expect, "{name}: {change}");
+        }
+    }
 }
