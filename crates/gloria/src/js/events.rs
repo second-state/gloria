@@ -540,30 +540,13 @@ fn invoke(vm: &mut Vm, current: Value, event: Value, kind: &str, capture: Option
     });
     let is_window = current.as_obj() == Some(vm.realm.global);
     for l in listeners {
-        if l.removed.get() {
+        if !listener_starts(vm, &l, current, event) {
             continue;
         }
-        if l.once {
-            l.removed.set(true);
-            if let Some(d) = dom::js_data_mut(vm, current) {
-                d.listeners.retain(|x| !Rc::ptr_eq(&x.removed, &l.removed));
-            }
-        }
-        with_event(vm, event, |e| e.passive = l.passive);
-        let result = if l.handler {
-            call_handler(vm, &l, current, event, kind, is_window)
-        } else if vm.is_callable(l.callback) {
-            vm.call(l.callback, current, &[event]).map(|_| ())
-        } else {
-            let key = vm.key("handleEvent");
-            let o = l.callback.as_obj().expect("a listener is an object");
-            vm.get(o, key, l.callback).and_then(|f| {
-                if vm.is_callable(f) {
-                    vm.call(f, l.callback, &[event]).map(|_| ())
-                } else {
-                    vm.type_err("The listener has no function handleEvent")
-                }
-            })
+        let result = match listener_call(vm, &l, current, event, kind, is_window) {
+            Ok(Some(call)) => vm.call(call.f, call.this, &call.args).map(|v| call.result(vm, event, v)),
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
         };
         if let Err(e) = result {
             report(vm, e)?;
@@ -580,36 +563,183 @@ fn invoke(vm: &mut Vm, current: Value, event: Value, kind: &str, capture: Option
     Ok(())
 }
 
-fn call_handler(vm: &mut Vm, l: &Listener, current: Value, event: Value, kind: &str, is_window: bool) -> JsResult<()> {
-    // The handler can change between the copy of the list and this call.
-    let f = dom::js_data(vm, current)
-        .and_then(|d| d.listeners.iter().find(|x| Rc::ptr_eq(&x.removed, &l.removed)).map(|x| x.callback))
-        .unwrap_or(Value::NULL);
-    if !vm.is_callable(f) {
-        return Ok(());
+/// The work before the call of a listener of the copied list. False: the listener was removed.
+fn listener_starts(vm: &mut Vm, l: &Listener, current: Value, event: Value) -> bool {
+    if l.removed.get() {
+        return false;
     }
-    // `window.onerror` gets five arguments, and `true` cancels the event.
-    let special = is_window && kind == "error" && {
-        let key = vm.key("message");
-        vm.has_property(event.as_obj().expect("an event"), key)?
-    };
-    let result = if special {
-        let mut args = Vec::new();
-        for name in ["message", "filename", "lineno", "colno", "error"] {
-            let key = vm.key(name);
-            args.push(vm.get(event.as_obj().expect("an event"), key, event)?);
+    if l.once {
+        l.removed.set(true);
+        if let Some(d) = dom::js_data_mut(vm, current) {
+            d.listeners.retain(|x| !Rc::ptr_eq(&x.removed, &l.removed));
         }
-        vm.call(f, current, &args)?
-    } else {
-        vm.call(f, current, &[event])?
-    };
-    let cancel = if special { result == Value::TRUE } else { result == Value::FALSE };
-    if cancel {
-        with_event(vm, event, |e| {
-            if e.cancelable {
-                e.canceled = true;
+    }
+    with_event(vm, event, |e| e.passive = l.passive);
+    true
+}
+
+/// The call of one listener: the function, its `this`, and its arguments.
+pub(crate) struct ListenerCall {
+    pub f: Value,
+    pub this: Value,
+    pub args: Vec<Value>,
+    /// The result of an event handler that cancels the event.
+    cancel: Option<Value>,
+}
+
+impl ListenerCall {
+    /// The work after the call returned `result`.
+    fn result(&self, vm: &mut Vm, event: Value, result: Value) {
+        if self.cancel == Some(result) {
+            with_event(vm, event, |e| {
+                if e.cancelable {
+                    e.canceled = true;
+                }
+            });
+        }
+    }
+}
+
+/// Finds what the page calls for a listener. `None`: an event handler that has no function now.
+fn listener_call(vm: &mut Vm, l: &Listener, current: Value, event: Value, kind: &str, is_window: bool) -> JsResult<Option<ListenerCall>> {
+    if l.handler {
+        // The handler can change between the copy of the list and this call.
+        let f = dom::js_data(vm, current)
+            .and_then(|d| d.listeners.iter().find(|x| Rc::ptr_eq(&x.removed, &l.removed)).map(|x| x.callback))
+            .unwrap_or(Value::NULL);
+        if !vm.is_callable(f) {
+            return Ok(None);
+        }
+        // `window.onerror` gets five arguments, and `true` cancels the event.
+        let special = is_window && kind == "error" && {
+            let key = vm.key("message");
+            vm.has_property(event.as_obj().expect("an event"), key)?
+        };
+        let mut args = Vec::new();
+        if special {
+            for name in ["message", "filename", "lineno", "colno", "error"] {
+                let key = vm.key(name);
+                args.push(vm.get(event.as_obj().expect("an event"), key, event)?);
             }
-        });
+        } else {
+            args.push(event);
+        }
+        return Ok(Some(ListenerCall { f, this: current, args, cancel: Some(Value::bool(special)) }));
+    }
+    if vm.is_callable(l.callback) {
+        return Ok(Some(ListenerCall { f: l.callback, this: current, args: vec![event], cancel: None }));
+    }
+    let key = vm.key("handleEvent");
+    let o = l.callback.as_obj().expect("a listener is an object");
+    let f = vm.get(o, key, l.callback)?;
+    if !vm.is_callable(f) {
+        return vm.type_err("The listener has no function handleEvent");
+    }
+    Ok(Some(ListenerCall { f, this: l.callback, args: vec![event], cancel: None }))
+}
+
+// ---- A dispatch in steps ----
+
+/// The dispatch of an event at one target that is not a node, in steps: the page calls each listener itself.
+/// A task of a worker that can suspend uses it (`worker_task.rs`): the call of a listener is then a run of the
+/// engine that no native function is around. The listeners see the same event as with `dispatch`.
+pub(crate) struct Steps {
+    event: Value,
+    target: Value,
+    kind: Rc<str>,
+    listeners: Vec<Listener>,
+    next: usize,
+    /// The call that runs now.
+    call: Option<ListenerCall>,
+    /// The handle of an array with the event and the callbacks: they are roots between two steps. The caller
+    /// of `steps_begin` releases it after the dispatch.
+    pub held: gloria_js::Handle,
+}
+
+/// Starts the dispatch of `event` at `target`.
+pub(crate) fn steps_begin(vm: &mut Vm, target: Value, event: Value) -> JsResult<Steps> {
+    let kind = with_event(vm, event, |e| {
+        e.target = target;
+        e.related_now = e.related;
+        e.path = vec![target];
+        e.path_flags = vec![0];
+        e.dispatching = true;
+        e.stop = false;
+        e.stop_now = false;
+        e.kind.clone()
+    });
+    // The handler attribute becomes a listener before the list is copied.
+    if handler_source(vm, target, &kind).is_some() {
+        if let Err(e) = handler(vm, target, &kind) {
+            report(vm, e)?;
+        }
+    }
+    let listeners: Vec<Listener> = dom::js_data(vm, target).map(|d| d.listeners.iter().filter(|l| l.kind == kind).cloned().collect()).unwrap_or_default();
+    with_event(vm, event, |e| {
+        e.current = target;
+        e.phase = 2;
+    });
+    let mut values = vec![event, target];
+    values.extend(listeners.iter().map(|l| l.callback));
+    let held = Value::obj(vm.new_array(values));
+    let held = vm.root(held);
+    Ok(Steps { event, target, kind, listeners, next: 0, call: None, held })
+}
+
+/// The next call of the dispatch. `None`: the dispatch is at its end, and the event is not in a dispatch any more.
+pub(crate) fn steps_next(vm: &mut Vm, steps: &mut Steps) -> JsResult<Option<(Value, Value, Vec<Value>)>> {
+    let is_window = steps.target.as_obj() == Some(vm.realm.global);
+    while steps.next < steps.listeners.len() {
+        let l = steps.listeners[steps.next].clone();
+        steps.next += 1;
+        if !listener_starts(vm, &l, steps.target, steps.event) {
+            continue;
+        }
+        match listener_call(vm, &l, steps.target, steps.event, &steps.kind, is_window) {
+            Ok(Some(call)) => {
+                let out = (call.f, call.this, call.args.clone());
+                steps.call = Some(call);
+                return Ok(Some(out));
+            }
+            Ok(None) => steps_after(vm, steps, None)?,
+            Err(e) => steps_after(vm, steps, Some(e))?,
+        }
+    }
+    with_event(vm, steps.event, |e| {
+        e.phase = 0;
+        e.current = Value::NULL;
+        e.dispatching = false;
+        e.stop = false;
+        e.stop_now = false;
+        e.path.clear();
+        e.path_flags.clear();
+    });
+    Ok(None)
+}
+
+/// The call that `steps_next` gave ended with `result`.
+pub(crate) fn steps_done(vm: &mut Vm, steps: &mut Steps, result: JsResult<Value>) -> JsResult<()> {
+    let call = steps.call.take();
+    match result {
+        Ok(v) => {
+            if let Some(call) = call {
+                call.result(vm, steps.event, v);
+            }
+            steps_after(vm, steps, None)
+        }
+        Err(e) => steps_after(vm, steps, Some(e)),
+    }
+}
+
+fn steps_after(vm: &mut Vm, steps: &mut Steps, error: Option<Value>) -> JsResult<()> {
+    if let Some(e) = error {
+        report(vm, e)?;
+    }
+    if with_event(vm, steps.event, |e| {
+        e.passive = false;
+        e.stop_now
+    }) {
+        steps.next = steps.listeners.len();
     }
     Ok(())
 }

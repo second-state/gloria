@@ -95,6 +95,8 @@ impl Core {
     /// Stops the requests of a document that goes away, and keeps what the next document can use.
     pub(crate) fn release(&mut self, mut old: FrameCore) {
         self.module_files.borrow_mut().forget(old.doc_id);
+        // The `blob:` URLs of a global scope go away with it (File API, "Lifetime of blob URLs").
+        self.blobs.retain(|_, b| b.doc != old.doc_id);
         for id in old.loads.keys().chain(old.fetches.keys()) {
             self.hosts.network.cancel(*id);
         }

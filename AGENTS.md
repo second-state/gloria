@@ -89,6 +89,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Auto-accessors (`accessor x`) are done. Decorators are done in part: the engine parses all forms and calls each
   decorator with the value and a context object. A decorator that returns a replacement, `context.access`, and
   `context.addInitializer` give `Unsupported` (`builtins/decorators.rs`).
+- A run of the engine can suspend and continue (`crates/gloria-js/src/slice.rs`; `docs/js-engine-design.md`,
+  section 5b; tests: `tests/slice.rs`): `Vm::set_slice_budget`, `call_sliced`, `run_jobs_sliced`, `resume`,
+  `cancel_suspended`. Only the outermost run suspends, and only while no native function is in it. An async
+  function runs in the frame of its caller (`GenStart` and `Yield` in `interp.rs`), so it can suspend too.
+  `cargo run --release -p test262 -- --slice 37` runs each test in slices; the results must be the same.
 - Inline caches are implemented for named properties and global variables (`ic.rs`). The numbers are in `docs/performance.md`.
 - An error has a position (`docs/js-engine-design.md`, section 4a; `stack.rs`; `tests/positions.rs`): each function has
   a position table, an Error object records the active calls, `error.stack` has the format of V8, and
@@ -104,7 +109,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   calls `Vm::heap_room` or `Vm::check_str_len` (a RangeError); a long loop of a native function calls `Vm::tick`,
   which ends the call with `EngineError::OutOfMemory` above the limit. `OutOfMemory` is not a JavaScript error:
   no `catch` and no `finally` runs. The page sets the limits (`Page::set_heap_limit`, 512 MiB;
-  `Page::set_worker_heap_limit`, 128 MiB), reports `PageEvent::OutOfMemory`, and counts the nodes of the DOM tree
+  `Page::set_worker_heap_limit`, 256 MiB), reports `PageEvent::OutOfMemory`, and counts the nodes of the DOM tree
   (`docs/browser-design.md`, section 9, "The heap limit"; `crates/gloria/tests/heap_limit.rs`). The memory of the
   layout is not in the limit. The Test262 runner has `--heap-limit BYTES` (off by default), and `gloria-ref` has
   `--heap-limit MIB`; the record of `--events` has the line `heap`.
@@ -162,8 +167,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `js/worker.rs`, `js/worker.js`, `js/scope.js`; tests: `tests/worker_*.rs`, `crates/gloria-ref/pages/worker.html`).
   A worker is an engine of its own on the thread of the page: `Page::pump` runs its tasks (`Page::run_workers`),
   and `Page::in_worker` puts the engine of the worker in the place of the engine of the page for a task.
-  The engine cannot stop a task and continue it: a task of a worker that is longer than the step budget ends
-  with an `error` event at the `Worker` object, and the worker lives. A message is text and bytes; no value goes
+  The task of a `message` event of a worker runs in slices (`crates/gloria/src/worker_task.rs`,
+  `js::events::Steps`; tests: `tests/worker_long.rs`): `pump` runs one slice, the engine keeps the suspended
+  run, and `Pump::next_timer` is the current time until the task is at its end. `Page::set_worker_budget` sets
+  the steps of a slice and of a whole task; a task above its budget ends with an `error` event at the `Worker`
+  object, and the worker lives. The other tasks of a worker have the step budget of the page. A new entry into
+  the engine of a worker must wait while `WorkerVm::long` is active. A message is text and bytes; no value goes
   from one heap to another. A `MessagePort` that goes to another heap becomes an end of a pipe of the hub
   (`worker::End`; tests: `tests/worker_ports.rs`). The bindings of a worker are the parts that need no document (`prelude.js`, `net.js`,
   `common.js`; `S.dom` is false there) and the internal functions of the list `WORKER_INTERNAL` in `js/mod.rs`.
@@ -173,6 +182,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A new binding for a worker needs an attack test in `tests/worker_security.rs` and a name in the lists of
   `tests/worker_scope.rs`. `Page::set_worker_limit` sets the largest number of workers (default 8).
   `SharedWorker`, `ServiceWorker`, and `Worklet` are not defined.
+- A page has three budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
+  section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`): the canvases, the
+  messages that wait (`Page::set_message_limit`, default 128 MiB), and the Blob objects with the `blob:` URLs
+  (`Page::set_blob_limit`, default 256 MiB). The foreign documents and their workers get one half of each.
+  A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.
+  A `blob:` URL goes away with the global scope that made it (`Core::release`).
+  The heap has its own limit ("The heap limit" in the same section).
 - Deep input does not overflow the stack (`crates/gloria-js/src/guard.rs`; `docs/js-engine-design.md`, section 5a;
   `docs/browser-design.md`, section 2, "Input that nests deep"). Each recursive function compares the address of
   the stack with a limit of the thread. The host states its stack with `Page::set_stack_budget` or
@@ -277,7 +293,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   gives the work of the draw to the task as steps). A new loop over pixels counts its work in `Context::work`
   (`canvas::paint::Work`; the costs are in the design, "The work of a draw").
   The canvases of the documents whose origin is not the origin of the page hold at most one half of the memory
-  limit (`canvas::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
+  limit (`budget::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
   The limits are in the design (`tests/canvas_limits.rs`). `filter`, WebGL, `OffscreenCanvas`, and `ImageBitmap` are
   not implemented. The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
   `tests/canvas_review.rs` has the attack tests of an independent review.

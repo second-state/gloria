@@ -6,6 +6,7 @@ pub use gloria_js::guard;
 
 pub mod animate;
 pub mod brotli;
+pub mod budget;
 pub mod canvas;
 pub mod css;
 pub mod deflate;
@@ -30,5 +31,6 @@ pub mod style;
 pub mod svg;
 mod webp;
 pub mod worker;
+mod worker_task;
 pub mod woff2;
 pub mod xml;

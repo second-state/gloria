@@ -45,6 +45,54 @@ impl Host for Engine {
     }
 }
 
+/// An engine whose scripts and promise jobs run in slices (the option `--slice`). The host continues a suspended
+/// run at once. Thus a test gives the same result as without slices, if the engine suspends and continues correctly.
+pub struct Sliced(pub Engine);
+
+/// The number of times that a run of a `Sliced` host suspended, in all threads.
+pub static SUSPENSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Sliced {
+    fn finish(&mut self, mut state: Result<gloria_js::RunState, EngineError>) -> Result<gloria_js::Value, EngineError> {
+        loop {
+            match state? {
+                gloria_js::RunState::Done(v) => return Ok(v),
+                gloria_js::RunState::Suspended => {
+                    SUSPENSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    state = self.0.resume();
+                }
+            }
+        }
+    }
+}
+
+impl Host for Sliced {
+    fn eval_script(&mut self, source: &str) -> Result<String, EngineError> {
+        let state = self.0.eval_script_sliced(source);
+        let v = self.finish(state)?;
+        Ok(self.0.vm().to_rust_string(v).unwrap_or_else(|_| "<value>".into()))
+    }
+    fn eval_module(&mut self, source: &str, name: &str) -> Result<String, EngineError> {
+        // The evaluation of a module is native code: it does not suspend. Its jobs run in `Engine::eval_module`.
+        Engine::eval_module(&mut self.0, source, name)
+    }
+    fn set_script_name(&mut self, name: &str) {
+        Engine::set_script_name(&mut self.0, name)
+    }
+    fn run_jobs(&mut self) -> Result<(), EngineError> {
+        let state = self.0.run_jobs_sliced();
+        self.finish(state)?;
+        // The events of `Atomics.waitAsync` and the timers of the test host, and the jobs that they queue.
+        Engine::run_jobs(&mut self.0)
+    }
+    fn wait_for_event(&mut self, max: Duration) -> bool {
+        Engine::wait_for_event(&mut self.0, max)
+    }
+    fn take_output(&mut self) -> Vec<String> {
+        Engine::take_output(&mut self.0)
+    }
+}
+
 /// The categories of failure reasons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -107,6 +155,7 @@ fn from_error(error: &EngineError) -> Fail {
         EngineError::Unsupported(_) => Kind::Unsupported,
         EngineError::StepLimit => Kind::StepLimit,
         EngineError::OutOfMemory => Kind::OutOfMemory,
+        EngineError::Suspended => Kind::Harness,
     };
     Fail::new(kind, error.to_string())
 }
@@ -125,7 +174,7 @@ fn judge_negative(negative: &Negative, result: Result<String, EngineError>) -> R
                 && name.as_deref() == Some(negative.type_name.as_str())
         }
         // "Not implemented" and the step limit are not JS errors. Keep the original category.
-        EngineError::Unsupported(_) | EngineError::StepLimit | EngineError::OutOfMemory => return Err(from_error(&error)),
+        EngineError::Unsupported(_) | EngineError::StepLimit | EngineError::OutOfMemory | EngineError::Suspended => return Err(from_error(&error)),
     };
     if matched {
         Ok(())

@@ -1252,12 +1252,15 @@ impl<'h> Compiler<'h> {
             + fs.upvals.capacity() * std::mem::size_of::<UpvalDesc>()
             + fs.eval_sites.capacity() * 64
             + positions.len();
-        // A script can compile code without end (`eval`, `Function`). The next collection counts the code
-        // of the live functions again.
+        // A script can compile code without end (`eval`, `Function`). The count has the code while it lives.
         self.heap.charge(bytes);
+        self.origin.source_bytes.get_or_init(|| {
+            self.heap.charge(self.source.len());
+            crate::bytecode::CodeBytes::new(&self.heap.code_bytes, self.source.len())
+        });
         FunctionProto {
             bytes,
-            gc_stamp: Default::default(),
+            _counted: crate::bytecode::CodeBytes::new(&self.heap.code_bytes, bytes),
             referrer: self.heap.referrer,
             code,
             caches,

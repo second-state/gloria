@@ -185,6 +185,105 @@ The costs that all programs have:
   backward jump leaves the fast loop. This stops when the GC can run in a native function.
 
 
+## The cost of a run that can suspend
+
+A run of the engine can suspend and continue (docs/js-engine-design.md, section 5b). The step check of the
+interpreter compares the step count with one number, as before. An async function now runs in the frame of its
+caller. Before is commit `de3925f`, and after is commit `f9d68ac`. Each side ran 4 times with `--runs 5`, one
+after the other in turns; the table shows the best run of each side in milliseconds. Other programs ran on the
+machine in that time. Measured on 2026-12-12:
+
+| Program | Before | After | Change |
+|---|---:|---:|---:|
+| `alloc` | 74.5 | 74.4 | -0.1 % |
+| `array-dense` | 41.4 | 40.6 | -1.9 % |
+| `array-push-pop` | 36.9 | 36.8 | -0.3 % |
+| `array-sort` | 80.7 | 80.4 | -0.3 % |
+| `build-string` | 34.6 | 34.2 | -1.0 % |
+| `classes` | 56.1 | 56.7 | +1.1 % |
+| `closures` | 82.6 | 84.3 | +2.0 % |
+| `fib` | 33.7 | 33.8 | +0.4 % |
+| `generators` | 70.9 | 71.5 | +0.8 % |
+| `json` | 74.6 | 75.0 | +0.5 % |
+| `map-set` | 70.5 | 70.4 | -0.1 % |
+| `method-calls` | 60.3 | 60.9 | +0.9 % |
+| `mixed-constraints` | 159.5 | 161.2 | +1.1 % |
+| `mixed-nbody` | 90.5 | 91.8 | +1.5 % |
+| `mixed-raytrace` | 53.3 | 54.1 | +1.4 % |
+| `mixed-scheduler` | 279.9 | 284.0 | +1.4 % |
+| `mixed-tokenizer` | 120.8 | 120.2 | -0.5 % |
+| `num-double` | 34.1 | 33.5 | -1.6 % |
+| `num-int` | 68.6 | 67.8 | -1.2 % |
+| `prop-access` | 43.9 | 44.0 | +0.3 % |
+| `regexp` | 137.7 | 137.8 | +0.1 % |
+| `string-charcode` | 51.1 | 50.6 | -1.0 % |
+| `string-concat` | 47.6 | 47.6 | +0.0 % |
+| `string-split-join` | 25.2 | 25.1 | -0.3 % |
+| `try-catch` | 31.0 | 30.9 | -0.2 % |
+| Sum | 1859.9 | 1867.6 | +0.4 % |
+
+No program changed by more than 2 %. The first version of the change made `fib` 5 % slower: the code for the
+return of an async function was in the `Return` instruction. It is now in a function that is not inline
+(`gen_frame_return`).
+
+The update of a page (`update_time`, the next section) did not change with the slices of the tasks of a worker
+(commit `de3925f` against the commit of the slices, 9 runs of each side in turns, the best run): 21 of the 25
+numbers changed by less than 2.5 %, `login.html` `full` was 3.8 % faster, and `spinner.html` `class` was 3.9 %
+slower (76 and 79 microseconds).
+
+## The cost of the count of the heap bytes and of the heap limit
+
+The heap counts its bytes at each allocation and at each growth of a block, and a host can set a heap limit
+(docs/js-engine-design.md, section 2b). Before is commit `a61ff74`, and after is the merge of the heap limit
+into it. The runner has the option `--heap-limit <BYTES>`; the last two columns are the run with a limit of
+512 MiB, compared with before. Each side ran 4 times with `--runs 5`, one after the other in turns; the table
+shows the best run of each side in milliseconds. Measured on 2026-12-12:
+
+| Program | Before | After, no limit | Change | After, limit 512 MiB | Change |
+|---|---:|---:|---:|---:|---:|
+| `alloc` | 71.5 | 74.6 | +4.3 % | 74.7 | +4.4 % |
+| `array-dense` | 40.9 | 40.9 | -0.0 % | 40.7 | -0.4 % |
+| `array-push-pop` | 35.8 | 36.5 | +2.0 % | 36.5 | +1.9 % |
+| `array-sort` | 77.5 | 83.4 | +7.7 % | 79.8 | +3.0 % |
+| `build-string` | 32.8 | 32.9 | +0.2 % | 34.1 | +4.2 % |
+| `classes` | 54.8 | 58.5 | +6.8 % | 60.8 | +10.9 % |
+| `closures` | 84.2 | 81.3 | -3.4 % | 81.4 | -3.4 % |
+| `fib` | 33.3 | 33.3 | +0.1 % | 33.5 | +0.8 % |
+| `generators` | 71.1 | 74.2 | +4.4 % | 71.7 | +0.8 % |
+| `json` | 74.9 | 71.3 | -4.8 % | 69.2 | -7.6 % |
+| `map-set` | 70.2 | 75.0 | +6.7 % | 75.2 | +7.0 % |
+| `method-calls` | 60.6 | 59.7 | -1.5 % | 59.9 | -1.3 % |
+| `mixed-constraints` | 161.4 | 163.8 | +1.5 % | 163.4 | +1.2 % |
+| `mixed-nbody` | 91.6 | 89.9 | -1.9 % | 89.9 | -1.8 % |
+| `mixed-raytrace` | 53.8 | 53.7 | -0.3 % | 53.8 | -0.1 % |
+| `mixed-scheduler` | 285.9 | 277.1 | -3.1 % | 276.7 | -3.2 % |
+| `mixed-tokenizer` | 116.8 | 118.3 | +1.3 % | 122.1 | +4.5 % |
+| `num-double` | 32.6 | 32.5 | -0.3 % | 32.5 | -0.2 % |
+| `num-int` | 65.2 | 63.1 | -3.3 % | 63.1 | -3.2 % |
+| `prop-access` | 42.4 | 43.4 | +2.4 % | 41.7 | -1.7 % |
+| `regexp` | 132.1 | 138.1 | +4.6 % | 136.8 | +3.6 % |
+| `string-charcode` | 50.6 | 49.7 | -1.8 % | 49.9 | -1.4 % |
+| `string-concat` | 47.7 | 50.3 | +5.3 % | 50.2 | +5.2 % |
+| `string-split-join` | 24.3 | 24.1 | -0.7 % | 24.2 | -0.5 % |
+| `try-catch` | 30.2 | 31.6 | +4.8 % | 30.6 | +1.5 % |
+| Total | 1842.2 | 1857.1 | +0.8 % | 1852.1 | +0.5 % |
+
+The sum is 0.8 % more without a limit and 0.5 % more with a limit. The programs that allocate many objects
+(`classes`, `map-set`, `alloc`) are 4 % to 7 % slower without a limit, and `classes` is 11 % slower with a
+limit: each object adds its size to the count, and the areas of the heap keep their slots in blocks of 1024.
+Two runs of the same binary differ by 3 % to 4 % on this machine, so a change below that is not a result.
+
+A page with a large heap pays in its collections. The saved page `ustc-login` at a width of 480 (a heap of
+250 MiB, 700 collections) loaded in 39.7 s before and in 41.7 s to 42.6 s after (`gloria-ref --replay`, one
+process, `--settle 2000`). The time in the collections was 12.7 s before and 14.1 s after: the mark phase adds
+the size of each live item. In the acceptance run, the sum of the load times of the 80 loads was 62.6 s before
+and 63.9 s after (2.0 % more); the pages with the largest heaps were 5 % to 8 % slower (`mdn-article`,
+`sina-news`). `ustc-login` at a width of 480 needs the 60 s of the run with 6 loads at the same time: it
+ended at the time limit after the change and not before it.
+
+The memory of a process changed too. A script that keeps 2 000 000 small objects had a resident size of
+301 MiB before the count (commit `b1723a3`) and 315 MiB after it.
+
 ## The update of a page after a small change
 
 2026-12-11. Apple M2 Ultra, rustc 1.98.0.
@@ -351,10 +450,27 @@ it makes 40 workers from a `data:` URL, one after the other. Measured on 2026-12
 |---|---|
 | `Page::new` and an empty document (two engines) | 31 to 32 ms |
 | From `new Worker(url)` to the first message of the worker | 6.1 ms |
-| The heap of the engine of a worker after its script | 5470 items (the engine of the page: 22000) |
+| The heap of the engine of a worker after its script | 5501 items (the engine of the page: 22000) |
 | The resident set for one worker that lives (32 workers) | 2.4 MB |
 
 The page creation took 31.4 ms before the workers, so it did not change. Most of the start time of a worker is
 the compilation of the bindings (`prelude.js`, `net.js`, `common.js`): each engine compiles them again.
 The next cost to remove is that compilation: an engine that shares the compiled functions of another engine
 needs it one time for a process.
+
+### A long task of a worker
+
+The same program runs a proof of work in a worker: one `message` task that calculates 520 679 hashes of a short
+text (146 000 000 steps). The page has an empty document. Measured on 2026-12-12:
+
+| Slice (`Page::set_worker_budget`) | Time of the task | Calls of `pump` | Mean call | Longest call |
+|---|---|---|---|---|
+| No slices: the task runs in one call | 668 ms | 1 | 668 ms | 668 ms |
+| 250 000 steps | 653 ms | 580 | 1.13 ms | 3.36 ms |
+| 1 000 000 steps (the default) | 660 ms | 145 | 4.55 ms | 6.78 ms |
+| 8 000 000 steps | 676 ms | 19 | 35.6 ms | 40.4 ms |
+
+The interpreter runs 220 000 000 steps of this loop in one second. The slices have no cost that the measurement
+shows: the differences of the time of the task are in the noise. The default slice is 1 000 000 steps, so that a
+call of `pump` with one long worker stays shorter than one frame of 16 ms on a machine that is three times slower.
+The default budget of a whole task is 10 000 000 000 steps: 45 s of this loop on this machine.

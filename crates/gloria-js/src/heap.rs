@@ -547,6 +547,8 @@ pub struct GenState {
     /// The last value that was yielded is already a result object (`yield*`).
     /// The kind of the last yield: 0 yield, 1 yield of a result object, 2 await.
     pub yield_kind: u8,
+    /// The promise of the call, if this is the frame of an async function.
+    pub promise: Option<ObjId>,
 }
 
 #[derive(Clone, Copy)]
@@ -754,12 +756,15 @@ pub struct Heap {
     pub(crate) limit: usize,
     /// See `start_grace`.
     grace: usize,
+    /// The bytes of the code that lives: the functions that the compiler made, and the source text of each
+    /// compilation (`bytecode::CodeBytes`).
+    pub(crate) code_bytes: Rc<Cell<usize>>,
+    /// With a heap limit: the value of `bytes` at which a collection is due (`tune`). `usize::MAX` without.
+    soft: Cell<usize>,
     /// The largest number of code units of a string: `MAX_STR_LEN`, or less with a heap limit.
     pub(crate) max_str_len: usize,
     /// The value of `gc_threshold` without a heap limit (the stress mode changes it).
     base_threshold: usize,
-    /// A number for each collection. The mark phase counts a function prototype one time with it.
-    gc_stamp: u32,
     /// The part of `allocated` that the next collection of an interpreter safepoint cannot examine: the amount
     /// at the innermost mark of the VM. It is 0 if no native function runs.
     pub gc_base: usize,
@@ -896,17 +901,30 @@ impl Heap {
     /// The heap holds `n` more bytes: a new block, or a block that became larger. A collection becomes due
     /// after an amount of bytes, also when the number of new items is small.
     ///
-    /// Without a heap limit, only a large block adds to the amount: the units of the items pay for the small
-    /// blocks, as before the heap had a count of its bytes. With a limit, each block adds to the amount,
-    /// because a collection must be due before the bytes can reach the limit.
+    /// Only a large block adds to the amount: the units of the items pay for the small blocks, as before the
+    /// heap had a count of its bytes. With a limit, a collection is also due when the count passes `soft`,
+    /// because a collection must be due before the bytes can reach the limit. Thus the rate of the
+    /// collections with a limit is the rate without a limit while the heap is not near the limit.
     #[inline]
     pub fn charge(&self, n: usize) {
-        self.bytes.set(self.bytes.get() + n);
-        if n >= LARGE_BLOCK || self.limit != usize::MAX {
+        let bytes = self.bytes.get() + n;
+        self.bytes.set(bytes);
+        if n >= LARGE_BLOCK {
             let part = self.bytes_part.get() + n;
             self.allocated.set(self.allocated.get() + (part >> UNIT_SHIFT));
             self.bytes_part.set(part & ((1 << UNIT_SHIFT) - 1));
         }
+        if bytes > self.soft.get() {
+            self.make_due();
+        }
+    }
+
+    /// Make a collection due at the next safepoint.
+    #[cold]
+    pub(crate) fn make_due(&self) {
+        // One time for each collection: `tune` sets `soft` again.
+        self.soft.set(usize::MAX);
+        self.allocated.set(self.allocated.get() + self.gc_threshold + 1);
     }
 
     /// The same for bytes that no collection frees.
@@ -1008,10 +1026,13 @@ impl Heap {
         if self.grace != 0 && self.bytes.get() <= self.limit - self.reserve() {
             self.grace = 0;
         }
+        self.soft.set(usize::MAX);
         if self.limit != usize::MAX {
             let free = self.limit.saturating_sub(self.bytes.get());
-            let units = (free / 2).max(self.reserve() / 2) >> UNIT_SHIFT;
-            self.gc_threshold = self.base_threshold.min(units);
+            let part = (free / 2).max(self.reserve() / 2);
+            self.soft.set(self.bytes.get() + part);
+            // The slot of a new item is not in the count before the next collection. An item is 1 or 2 units.
+            self.gc_threshold = self.base_threshold.min(part >> UNIT_SHIFT);
         }
     }
 
@@ -1031,6 +1052,8 @@ impl Heap {
             allocated: Cell::new(0),
             bytes: Cell::new(0),
             grace: 0,
+            code_bytes: Rc::new(Cell::new(0)),
+            soft: Cell::new(usize::MAX),
             bytes_part: Cell::new(0),
             fixed_bytes: 0,
             extra_bytes: 0,
@@ -1038,7 +1061,6 @@ impl Heap {
             limit: usize::MAX,
             max_str_len: MAX_STR_LEN,
             base_threshold: stress_interval().map_or(GC_THRESHOLD, |n| n - 1),
-            gc_stamp: 0,
             gc_base: 0,
             gc_threshold: stress_interval().map_or(GC_THRESHOLD, |n| n - 1),
             gc_count: 0,
@@ -1658,7 +1680,6 @@ impl Heap {
 
     fn collect_from(&mut self, roots: Vec<Value>, mark: Option<GcMark>, realm_roots: &mut dyn FnMut(u16, &mut Vec<Value>)) -> (usize, Vec<bool>) {
         self.peak_bytes.set(self.peak_bytes.get().max(self.bytes.get()));
-        self.gc_stamp = self.gc_stamp.wrapping_add(1);
         let mut tracer = Tracer { work: roots, long: Vec::new(), weak: Vec::new(), weak_refs: Vec::new(), shapes_seen: vec![false; self.shapes.len()], realms_seen: Vec::new(), new_realms: Vec::new() };
         // The bytes of the blocks that the live items own. The mark phase adds each live item one time.
         let mut live_bytes = 0usize;
@@ -1811,7 +1832,7 @@ impl Heap {
             + self.symbols.sweep(mark.map(|m| m.symbols), |_| {});
         // The collection did not examine the items that are older than the mark. They stay in the count.
         self.allocated.set(mark.map_or(0, |m| m.allocated));
-        self.bytes.set(live_bytes + self.slot_bytes() + self.fixed_bytes + self.extra_bytes);
+        self.bytes.set(live_bytes + self.slot_bytes() + self.fixed_bytes + self.extra_bytes + self.code_bytes.get());
         self.bytes_part.set(0);
         self.tune();
         self.gc_count += 1;
@@ -1840,15 +1861,6 @@ impl Heap {
         let mut bytes = obj.slots.capacity() * 8 + obj.private.capacity() * std::mem::size_of::<(SymId, PrivateElement)>() + kind_bytes(&obj.kind);
         if let Some(d) = &shape.dict {
             bytes += d.bytes();
-        }
-        match &obj.kind {
-            ObjectKind::Closure(c) => bytes += self.proto_bytes(&c.proto),
-            ObjectKind::Generator(g) => {
-                if let Some(f) = &g.frame {
-                    bytes += self.proto_bytes(&f.proto);
-                }
-            }
-            _ => {}
         }
         // A function needs the state of its realm when a script calls it. All objects keep their realm, so that
         // the rule is simple: a realm lives as long as one of its objects.
@@ -1906,6 +1918,9 @@ impl Heap {
             ObjectKind::ForIn(st) => t.work.push(st.object),
             ObjectKind::ArrayIter { target, .. } | ObjectKind::StringIter { target, .. } => t.work.push(*target),
             ObjectKind::Generator(g) => {
+                if let Some(p) = g.promise {
+                    t.work.push(Value::obj(p));
+                }
                 if let Some(f) = &g.frame {
                     t.work.extend_from_slice(&f.regs);
                     t.work.extend_from_slice(&f.args);
@@ -1971,27 +1986,6 @@ impl Heap {
             | ObjectKind::ArrayBuffer(_)
             | ObjectKind::ModuleSource(_)
             | ObjectKind::Arguments => {}
-        }
-        bytes
-    }
-
-    /// The bytes of the code of a function, if this collection did not count the function yet. Many closures
-    /// share one function, and the functions of one compilation share the source text.
-    fn proto_bytes(&self, proto: &Rc<FunctionProto>) -> usize {
-        if proto.gc_stamp.get() == self.gc_stamp {
-            return 0;
-        }
-        let mut bytes = 0;
-        let mut todo: Vec<&Rc<FunctionProto>> = vec![proto];
-        while let Some(p) = todo.pop() {
-            if p.gc_stamp.replace(self.gc_stamp) == self.gc_stamp {
-                continue;
-            }
-            bytes += p.bytes;
-            if p.origin.gc_stamp.replace(self.gc_stamp) != self.gc_stamp {
-                bytes += p.source.len();
-            }
-            todo.extend(p.protos.iter());
         }
         bytes
     }

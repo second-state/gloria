@@ -106,7 +106,8 @@ Between two calls the host sleeps. The time to sleep is `next_timer - clock.now(
 
 - `next_timer` is the earliest of: a timer of a script, the caret of a text control (each 530 ms), a `Refresh`, and the next
   frame of a transition or an animation of CSS. A page that asked for an animation frame gives the current
-  time: call `pump` at the next frame of the display, not in a busy loop.
+  time: call `pump` at the next frame of the display, not in a busy loop. A page with a long task of a worker
+  gives the current time until the task is at its end (section 9): call `pump` again after the input events.
 - While a transition or an animation of CSS runs, `next_timer` is 16 ms after the time of the `pump`. Each such `pump`
   gives a new display list (`needs_paint` is true). When the last one ends, the page asks for no more frames. A host
   with a display that has its own frame signal can call `pump` at that signal while `next_timer` is that near.
@@ -874,9 +875,38 @@ own, and the page gives it the same engine setup. A worker needs about 6 ms to s
 lives (measured on the machine of the other measurements; a small device needs more time).
 `Page::set_worker_limit(workers)` limits the number of workers of a page. The default is 8, and the largest value
 is 64. With 0, the page starts no worker. A worker above the limit does not start: its `Worker` object gets an
-`error` event, and the log gets an `Error` line. A task of a worker has the step budget of the page. A task that
-uses more stops, and the worker continues with its next task. An error that no code of the worker and no
+`error` event, and the log gets an `Error` line. An error that no code of the worker and no
 listener of its owner handles is a `PageEvent::ScriptError`; its `url` is the script of the worker.
+
+**The memory of messages and of Blob objects.** A script controls two more kinds of memory, and the page has a
+limit for each of them, as it has for the canvases:
+
+| | The default | The host sets | The host reads | Above the limit |
+|---|---|---|---|---|
+| The messages that wait: `postMessage` to a worker, to its owner, to a message port in another heap, and to a window of another origin | 128 MiB | `Page::set_message_limit(bytes)` | `Page::message_memory()` | `postMessage` throws `QuotaExceededError`; a message for a window of another origin does not go, and the log gets a `Warn` line |
+| The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
+
+The frames whose origin is not the origin of the page, and their workers, get at most one half of each number
+together. A limit that the host makes smaller frees nothing: the page keeps what it holds, and it takes no more.
+`Page::memory_peaks()` gives the largest values of the two numbers since the host made the page.
+For a small device: the largest numbers of the 40 saved pages of the acceptance run are 0.4 MiB of messages and
+1.0 MiB of Blob objects, so small numbers break few pages. A page that makes a file for a download, or that sends an image to a worker,
+needs the size of that data two times (the object and its copy). Start with 8 MiB for the messages and 16 MiB for
+the Blob objects on a device with 256 MiB of memory, read `memory_peaks` with the pages that the device must
+show, and make the numbers larger if a page needs more.
+
+**A long task of a worker.** The task of a `message` event of a worker runs in slices: one call of `pump` runs
+at most one slice for each worker, and the next call continues the task. While a task is not at its end,
+`Pump::next_timer` is the current time, so a host that sleeps until `next_timer` calls `pump` again at once and
+needs no other code. A host that calls `pump` in a loop until the page has no work reads
+`Page::has_suspended_task()`. `Page::set_worker_budget(slice, task)` sets the steps of one slice (the default is
+1 000 000: about 5 ms on the machine of the measurements; a small device needs more time) and the steps of one
+whole task (the default is 10 000 000 000: about 45 s of work on that machine). A task that uses more than its
+budget stops, the `Worker` object gets an `error` event, and the worker continues with its next task. 0 means
+no limit for each number; with a slice of 0, a task does not suspend. Select the slice from the time that one
+call of `pump` can have on the device. The other tasks of a worker (its first script, a timer, a message of a
+`MessagePort`) and a part of a task that cannot suspend (a callback of a native function) have the step budget
+of the page.
 
 **Memory.** Each document has its own engine with its own heap. A navigation drops the engine of the old
 document with all its objects, timers, and listeners. The engine collects garbage on its own while scripts run.
@@ -887,7 +917,7 @@ decoder of a WebP picture needs at most 1.5 bytes for each pixel more while it w
 **The heap limit.** A script controls how much memory the heap holds, so the heap has a limit.
 `Page::set_heap_limit(bytes)` is the limit of the heap of the documents (the document of the page and its
 frames together). The default is `gloria::page::DEFAULT_HEAP_LIMIT` (512 MiB). `Page::set_worker_heap_limit(bytes)`
-is the limit of each worker; the default is `DEFAULT_WORKER_HEAP_LIMIT` (128 MiB). 0 means no limit. The limits
+is the limit of each worker; the default is `DEFAULT_WORKER_HEAP_LIMIT` (256 MiB). 0 means no limit. The limits
 stay for the documents of later navigations. `Page::heap_memory()` gives the bytes now, the largest value
 since the navigation, and the limits; read it to select the numbers for a device.
 
@@ -895,7 +925,7 @@ since the navigation, and the limits; read it to select the numbers for a device
 - Each other allocation that does not fit ends the task. The script cannot catch this end. The host gets
   `PageEvent::OutOfMemory`, and the log gets an `Error` line. For a task of a worker, the `Worker` object of the
   owner gets an `error` event.
-- The largest pages of the acceptance run need 321 MiB of heap, and a login page needs 5 MiB to 100 MiB. With a
+- The largest pages of the acceptance run need 333 MiB of heap, and a login page needs 5 MiB to 100 MiB. With a
   small limit, a large page of the web ends its tasks: select the limit for the pages that the device must show.
 
 Advice for a small device:
@@ -907,7 +937,7 @@ Advice for a small device:
    system for an application). The heap limit does not cover all memory of a page: the layout of a document
    with very many elements, the decoded images, and the bodies of responses are outside it, and the system
    allocator keeps free blocks. Measured on macOS with a limit of 256 MiB: scripts that fill the heap with
-   small objects ended at a resident size of 0.26 GiB to 0.39 GiB, and a script that adds elements to the
+   small objects ended at a resident size of 0.26 GiB to 0.70 GiB, and a script that adds elements to the
    document without end ended at 2.9 GiB (`docs/browser-design.md`, section 9, "The heap limit").
 4. Handle `OutOfMemory`: show an error view, or navigate away.
 
@@ -1017,7 +1047,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
 | `NavSettings` | Fields will come. |
-| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `eval`, `gc` | Expected to change. |
+| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `memory_peaks`, `eval`, `gc` | Expected to change. |
 | `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |
 | The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
 | The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |

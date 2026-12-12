@@ -194,3 +194,68 @@ fn a_worker_has_its_own_limit() {
     let heap = h.page.heap_memory();
     assert!(heap.worker_peak > 60 * MIB && heap.worker_peak <= 64 * MIB + SLACK, "{heap:?}");
 }
+
+/// A task of a worker that runs in slices (`Page::set_worker_budget`) ends at the heap limit of the worker. The
+/// budget of the steps of such a task is large, so only the heap limit stops it.
+#[test]
+fn a_task_of_a_worker_in_slices_ends_at_the_limit() {
+    if stress() {
+        return;
+    }
+    let mut h = page(&[("/w.js", "var keep = []; onmessage = (e) => { if (e.data === 'fill') { try { for (;;) keep.push({ x: 1 }); } finally { postMessage('finally'); } } if (e.data === 'drop') keep = []; postMessage('answer ' + e.data); };")]);
+    h.page.set_worker_heap_limit(16 * MIB);
+    h.page.set_step_budget(200_000);
+    h.page.set_worker_budget(10_000, 0);
+    eval(&mut h, &format!("{WATCH} var ticks = 0; setInterval(() => ticks++, 4); globalThis.w = watch(new Worker('/w.js')); 0"));
+    h.page.eval("w.postMessage('fill'); 0").unwrap();
+    let mut pumps = 0;
+    let mut suspended = 0;
+    while h.page.eval("out.length").unwrap() == "0" {
+        h.clock.advance(1.0);
+        h.page.pump();
+        pumps += 1;
+        suspended += h.page.has_suspended_task() as usize;
+        assert!(pumps < 100_000, "the task did not end");
+    }
+    // The task was suspended many times before its end, and the timers of the page ran between the slices.
+    assert!(suspended > 20, "the task was suspended after {suspended} of {pumps} calls of pump");
+    assert!(!h.page.has_suspended_task());
+    let ticks: usize = h.page.eval("ticks").unwrap().parse().unwrap();
+    assert!(ticks > 5, "{ticks} timer callbacks in {pumps} calls of pump");
+    // The owner gets one `error` event, and the `finally` block of the worker did not run.
+    assert_eq!(json(&mut h, "out"), r#"["error:ErrorEvent|A task of the worker needed more memory than the heap limit of a worker. The page stopped the task.|w.js|0|true"]"#);
+    let heap = h.page.heap_memory();
+    assert!(heap.worker_peak > 15 * MIB && heap.worker_peak <= 16 * MIB + SLACK, "{heap:?}");
+    assert_eq!(ends(&mut h), 0);
+    // The worker runs its next task, in slices too.
+    eval(&mut h, "out.length = 0; w.postMessage('drop'); 0");
+    assert_eq!(json(&mut h, "out"), r#"["message:\"answer drop\""]"#);
+}
+
+/// The owner ends a worker while its task is suspended and its heap is near the limit: the page drops the heap.
+#[test]
+fn a_worker_that_is_suspended_near_the_limit_goes_away() {
+    if stress() {
+        return;
+    }
+    let mut h = page(&[("/w.js", "var keep = []; onmessage = () => { for (;;) keep.push({ x: 1 }); };")]);
+    h.page.set_worker_heap_limit(16 * MIB);
+    h.page.set_step_budget(200_000);
+    h.page.set_worker_budget(50_000, 0);
+    eval(&mut h, &format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); 0"));
+    h.page.eval("w.postMessage(1); 0").unwrap();
+    let mut pumps = 0;
+    while h.page.heap_memory().worker_bytes < 8 * MIB {
+        h.clock.advance(1.0);
+        h.page.pump();
+        pumps += 1;
+        assert!(pumps < 100_000, "the heap of the worker did not grow");
+    }
+    assert!(h.page.has_suspended_task());
+    eval(&mut h, "w.terminate(); 0");
+    assert!(!h.page.has_suspended_task());
+    let heap = h.page.heap_memory();
+    assert_eq!(heap.worker_bytes, 0, "{heap:?}");
+    assert_eq!(json(&mut h, "out"), "[]");
+    assert_eq!(ends(&mut h), 0);
+}

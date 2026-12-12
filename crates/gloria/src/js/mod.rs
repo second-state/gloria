@@ -44,9 +44,9 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[("EventTarget", ""), ("WorkerGlobal
 const WORKER_INTERNAL: &[&str] = &[
     "handler", "setHandler", "setTrusted", "setTimer", "clearTimer", "now", "log", "url", "documentURL", "originURL", "netStart", "netCancel", "netWait",
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "http", "mime",
-    "multipartEncode", "multipartDecode", "blob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
+    "multipartEncode", "multipartDecode", "blob", "blobHold", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
-    "portPipe", "portHome", "portLeave", "portPost", "portClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
+    "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
 ];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.

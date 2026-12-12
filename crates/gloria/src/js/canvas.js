@@ -478,7 +478,16 @@
       if (typeof callback !== 'function') throw new TypeError('The callback of toBlob is not a function');
       // A canvas that is not origin-clean throws here, before the task.
       const png = $.canvasPng(this);
-      setTimer(false, () => callback.call(win, png === null ? null : new win.Blob([png], { type: 'image/png' })), 0, []);
+      setTimer(false, () => {
+        let blob = null;
+        // The callback gets `null` if the page has no memory for the Blob object.
+        try {
+          if (png !== null) blob = new win.Blob([png], { type: 'image/png' });
+        } catch {
+          blob = null;
+        }
+        callback.call(win, blob);
+      }, 0, []);
     },
   });
 })

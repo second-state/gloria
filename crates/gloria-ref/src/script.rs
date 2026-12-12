@@ -20,11 +20,17 @@ use gloria::page::{InputEvent, Page, PointerButton};
 
 use crate::{render_page, save_png, SharedText};
 
-/// Pumps a page until no request is open and the display list is current.
+/// Pumps a page until no request is open, the display list is current, and no task of a worker is suspended.
 pub fn settle(page: &mut Page) {
-    for _ in 0..64 {
+    let mut rounds = 0;
+    // A long task of a worker runs in slices: the page runs it to its end. The budget of a task ends it.
+    for _ in 0..1_000_000 {
         let pump = page.pump();
-        if !pump.loading && !pump.needs_paint {
+        if page.has_suspended_task() {
+            continue;
+        }
+        rounds += 1;
+        if rounds == 64 || (!pump.loading && !pump.needs_paint) {
             break;
         }
     }

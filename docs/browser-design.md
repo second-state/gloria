@@ -1247,7 +1247,9 @@ each frame comes to the limit.
 (`Page::image`); the limit of 256 MiB does not count it. Each draw of a canvas that shows copies the bitmap one time
 at the next paint.
 
-**The memory of frames.** The limit of 256 MiB is one number for all documents of a page (`canvas::Budget`). A
+**The memory of frames.** The limit of 256 MiB is one number for all documents of a page (`budget::Budget`; the
+messages and the Blob objects have a budget of the same type, see section 9, "The memory of messages and of Blob
+objects"). A
 document is a foreign document if a frame shows it and its origin is not the origin of the document of the page
 (`frames::foreign_document`). A document with a sandboxed origin is a foreign document. A document that the page
 unloaded is a foreign document also. The canvases of all foreign documents together hold at most one half of the
@@ -1847,6 +1849,11 @@ impl Page {
     pub fn set_worker_heap_limit(&mut self, bytes: usize);        // the heap of each worker; 0 is no limit
     pub fn heap_memory(&mut self) -> HeapMemory;                  // the bytes now, the peak, and the limits
     pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
+    pub fn set_message_limit(&mut self, bytes: usize);            // the messages that wait; the default is 128 MiB
+    pub fn message_memory(&self) -> usize;
+    pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects and `blob:` URLs; the default is 256 MiB
+    pub fn blob_memory(&self) -> usize;
+    pub fn memory_peaks(&self) -> (usize, usize);                 // the largest values of the two numbers
     pub fn take_log(&mut self) -> Vec<LogEntry>;                  // the console, and the errors of the page
     pub fn eval(&mut self, source: &str) -> Result<String, String>;
     pub fn dispatch_event(&mut self, target: NodeId, event: DomEvent) -> bool;
@@ -1930,12 +1937,14 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
   The document of the page, the documents of its frames, and the documents that a script makes are in one heap,
   so they have the limit together. A navigation makes a new heap: the count starts again, and the limit stays.
 - **One limit for each worker.** `Page::set_worker_heap_limit(bytes)`; the default is
-  `DEFAULT_WORKER_HEAP_LIMIT` (128 MiB). Each worker has its own heap. The workers of a page hold at most the
+  `DEFAULT_WORKER_HEAP_LIMIT` (256 MiB). Each worker has its own heap. The workers of a page hold at most the
   number of workers (`Page::set_worker_limit`, 8 by default) times this limit.
-- **The defaults come from a measurement.** The largest heap of a saved page of the acceptance run was 321 MiB
-  (`mdn-article`), and the largest heap of a worker was 48 MiB (`bbc-news`); `docs/acceptance.md` says how to
-  run the pages, and the summary has the peak of each page. The defaults are approximately 1.6 times and 2.7
-  times these numbers. A host on a small device sets smaller numbers: then a large page of the web ends its tasks.
+- **The defaults come from a measurement.** The largest heap of a saved page of the acceptance run was 333 MiB
+  (`mdn-article`), and the largest heap of a worker was 46 MiB (`bbc-news`); `docs/acceptance.md` says how to
+  run the pages, and the summary has the peak of each page. The default of the page is approximately 1.5 times
+  its number. The default of a worker is larger than its number needs: a Blob object of 50 MiB that a worker
+  makes from a typed array needs 150 MiB of heap while the constructor runs (the typed array, the copy, and
+  the bytes of the Blob object), and the limit of the Blob objects is 256 MiB. A host on a small device sets smaller numbers: then a large page of the web ends its tasks.
 - **The nodes count.** A node is host data in the heap (`dom::Node::owned_bytes`): its text, its attributes, its
   listeners, and its part of its computed styles. The DOM tree tells the heap when a text or an attribute
   becomes larger (`Vm::note_host_bytes`), and each collection calculates the size again.
@@ -1945,6 +1954,8 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
   an error line, and the page runs its next task. A task of a worker that ends in this way gives the `Worker`
   object of the owner an `error` event, as a task that is longer than the step budget does; the page does not
   get `OutOfMemory` for a worker.
+  A task of a worker that runs in slices has a budget of 10 000 000 000 steps ("Workers"), so the heap limit is
+  the limit that stops a worker that keeps memory: the task ends in the slice that fills the heap.
 - **Why a new event.** `ScriptError` is an error of a script that a handler of the page can cancel, and the page
   continues correctly after it. A task that ended at the limit left the documents with their memory: the next
   task can end in the same way, and the page cannot repair this. The host must know the difference: it can
@@ -1956,10 +1967,11 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 
 | Memory | Its limit |
 |---|---|
-| The box tree, the fragment tree, the display list, and the text that the host shaped | None. Measured: a document with 100 000 `p` elements that a script made needs 127 MiB of heap and 1.4 GiB of resident memory, and 0.16 GiB with `display: none` on the body |
+| The box tree, the fragment tree, the display list, and the text that the host shaped | None. Measured: a document with 100 000 `p` elements that a script made needs 127 MiB of heap and 1.4 GiB of resident memory, and 0.16 GiB with `display: none` on the body. A script that adds elements without end, with a heap limit of 256 MiB, ended with `OutOfMemory` at 2.9 GiB of resident memory |
 | The bitmaps of the canvases | `Page::set_canvas_limit` |
 | Decoded images | 64 * 1024 * 1024 pixels for one image; no limit for the sum |
-| The bodies of responses, the cache of the files of modules, the data of `blob:` URLs | None |
+| The bodies of responses, and the cache of the files of modules | None |
+| The messages that wait, and the data of `blob:` URLs | `Page::set_message_limit`, `Page::set_blob_limit` ("The memory of messages and of Blob objects") |
 | The state of the compression streams | Its own limit (section 6, "DEFLATE and the compression streams") |
 | The style sheets and the names of elements and attributes | None |
 | The temporary data of a native function, and the free blocks that the system allocator keeps | `docs/js-engine-design.md`, section 2b, "The slack" |
@@ -2030,7 +2042,9 @@ of the sender, and the target origin) into `Core.messages`. `Page::pump` gives e
 receiver in a task of its own (`Page::deliver_messages`). The page compares the target origin with the origin of
 the document that the frame shows at that time. `event.origin` comes from `Core.origin` of the sender, and
 `event.source` comes from `frame_window`: a script cannot forge the two. At most 1024 messages wait, and a
-message has at most 16 MiB; the page drops the others and writes a warning. An `ArrayBuffer` of the transfer list
+message has at most 16 MiB; the page drops the others and writes a warning. A message that waits is in the budget
+of the page for the messages ("The memory of messages and of Blob objects" below): the page drops a message that
+does not fit, with the same warning. An `ArrayBuffer` of the transfer list
 is detached in the sender. A `MessagePort` cannot go to another origin: `postMessage` throws a `DataCloneError`.
 
 **Which documents a frame loads.** `Core::frame_url_allowed` (`frames.rs`) is the one function that decides if a
@@ -2180,22 +2194,43 @@ documents and before the update of the style. Thus the host interfaces do not ch
 and the page stays single-threaded. The cost is that a worker does not make a page faster: a task of a worker
 keeps the page from its next task, as a task of the page does.
 
-**A task of a worker cannot stop and continue.** `gloria_js` has no interface that stops a script at a safepoint
-and continues it later. Thus a task of a worker has the step budget of a task of the page (`Page::set_step_budget`):
+**A long task of a worker runs in slices.** A worker often does its work in one long task (a proof of work, a
+hash). Such a task must not stop the page, and it must come to its end. Thus the task of a `message` event of the
+global scope of a worker runs in slices (`crates/gloria/src/worker_task.rs`; tests: `tests/worker_long.rs`):
 
-- A task that uses more steps ends. The `Worker` object of the owner gets an `error` event with the message
-  `A task of the worker used more steps than the budget of a task. The page stopped the task.`
-- The worker lives. It runs its next task, and its timers run.
-- In one `pump`, the page runs the timer tasks and the message tasks of one worker until their steps together
-  reach the budget of one task, or until 64 message tasks ran. The other timers and messages wait for the next
-  `pump`. A task that starts below the budget can use a full budget, so one worker uses less than two budgets
-  in one `pump`, and one budget more in the `pump` that runs its script.
+- One call of `pump` runs the message tasks of one worker for the steps of one slice
+  (`Page::set_worker_budget`; the default is 1 000 000 steps, about 5 ms on the machine of the measurements).
+  A task that needs more is suspended in the engine (`gloria_js::Vm::call_sliced`,
+  docs/js-engine-design.md, section 5b), and the next call of `pump` continues it. A slice is not longer than
+  the step budget of a task of the page.
+- While a task is suspended, `Pump::next_timer` is the current time: the host calls `pump` again without a
+  sleep. Between two slices the page runs its own tasks and one slice of each other worker.
+- While a task of a worker is suspended, the worker runs no other task: its timers, its other messages, the
+  events of its requests, the events of its own workers, and the messages of its ports wait in their queues.
+  The limits of the queues do not change.
+- One whole task has a budget (the default is 10 000 000 000 steps, about 45 s of work on the machine of the
+  measurements). A task that uses more ends: the `Worker` object of the owner gets an `error` event with the
+  message `A task of the worker used more steps than the budget of a task. The page stopped the task.`
+  The worker lives. It runs its next task, and its timers run.
+- The engine cannot suspend a run while a native function is in it: a callback of `map` or `sort`, a getter,
+  a trap of a proxy, `eval`, a listener that is a bound function. Such a part runs on to the next point where
+  the run can suspend. After the end of its slice it has the step budget of a task of the page
+  (`Page::set_step_budget`); a part that uses more ends the task with the same `error` event. Thus one call of
+  `pump` runs at most one slice and one step budget for each worker.
+- `terminate()`, a navigation, and the removal of the frame drop the engine of the worker with its suspended
+  task. `close()` in a task lets the task run to its end.
+- The timer tasks of one worker in one `pump` use at most the step budget of one task together, and their steps
+  count for the slice of that `pump`. The other timers wait for the next `pump`.
 
-This is a known difference from a browser, where a worker can calculate for a long time. A script that does a
-long calculation in one task must do it in parts. To stop and continue a task, the interpreter must save its
-state at a safepoint and return to the page; that is possible only while no native function is between two
-interpreter runs on the Rust stack (a callback of `sort`, a getter of a host object). The estimate is 150 to 300
-lines in `interp.rs`, a state for "suspended" in each caller of the interpreter, and the two full Test262 runs.
+The page dispatches the `message` event in steps (`js::events::Steps`): it calls each listener from the host
+side, then it runs the microtasks (`Vm::run_jobs_sliced`), then it reports the rejected promises. Thus the call
+of a listener is the outermost run of the engine, and the engine can suspend it. An async listener suspends
+also after an `await`, and the handler of a promise reaction suspends if it is a function of the script.
+
+Not in slices: the first script of a worker (also a module and its imports), the callback of a timer, the
+`message` event of a `MessagePort`, and the events of `fetch` and `XMLHttpRequest`. Each of these tasks has the
+step budget of a task of the page, and it ends with the same `error` event above that budget. A worker still
+does not make a page faster: all engines share one thread.
 
 **The parts.**
 
@@ -2271,7 +2306,7 @@ same heap after it became an end keeps its messages only while the first documen
 **Errors.** The `Worker` object of the owner gets an `error` event for: a script that did not load (a plain
 `Event`), an error or a rejected promise that no code of the worker handled (an `ErrorEvent` with the message,
 the URL, the line, and the column; `error` is `null`, because the object stays in the heap of the worker), and a
-task that was longer than the step budget. If no listener cancels the event, the owner reports the error as its
+task that was longer than its budget. If no listener cancels the event, the owner reports the error as its
 own: the host gets `PageEvent::ScriptError` with the URL of the script of the worker, and the console log gets
 a line. For a worker of a worker, the error goes to the outer worker first.
 
@@ -2283,12 +2318,15 @@ a line. For a worker of a worker, the error goes to the outer worker first.
 | A worker of a worker | One level (`MAX_WORKER_DEPTH`): a worker of a document makes workers, and those make none | The same |
 | The workers of the foreign documents together | One half of the limit of the page. A document is foreign if a frame shows it and its origin is not the origin of the document of the page (`frames::foreign_document`); its workers are foreign also | The same |
 | The messages that wait for one receiver (a worker, an owner, or a port of a pipe) | 1024 messages and 64 MiB (`MAX_QUEUE`, `MAX_QUEUE_BYTES`) | `postMessage` throws `QuotaExceededError` |
+| The messages that wait in all queues of the page | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`), or the number of `Page::set_message_limit`. The foreign documents and their workers together get one half | The same |
 | The message ports between two heaps | 512 pipes (`MAX_ENDS` is 1024 ends). The foreign documents and their workers together make at most 256 | `postMessage` throws `DataCloneError` |
-| The steps of one task | The step budget of the page | The task ends with an `error` event (see above) |
+| The steps of one task of a `message` event of the global scope | 10 000 000 000 (`worker_task::DEFAULT_TASK`), or the number of `Page::set_worker_budget` | The task ends with an `error` event (see above) |
+| The steps of each other task, and of a part of a task that cannot suspend | The step budget of the page | The same |
+| The steps of the message tasks of one worker in one `pump` | 1 000 000 (`worker_task::DEFAULT_SLICE`), or the number of `Page::set_worker_budget` | The task continues in the next `pump` |
 
 Measured in a release build on the machine of the other measurements
 (`cargo run --release -p gloria-ref --example worker_time`): 6.1 ms from the constructor to the first message
-of a worker with a `data:` URL, and 2.4 MB of memory for a worker that lives (5470 heap items; the engine of a
+of a worker with a `data:` URL, and 2.4 MB of memory for a worker that lives (5501 heap items; the engine of a
 page has 22000). Most of the start time is the compilation of the bindings: each engine compiles them again.
 Thus the default limit is small. A page creation takes the same time as before the workers (31 to 32 ms for the
 two engines of the measurement).
@@ -2332,17 +2370,78 @@ The URL of the script of a worker gives the worker its origin for requests. Thus
 origin of the owner also when the host followed a redirect (section 8, "The host interfaces").
 `tests/worker_review.rs` has the attack tests of an independent review. Its measurements (a release build, the
 machine of the other measurements, the default limits): 8 workers whose tasks do not end keep one `pump` for
-6.6 s when their scripts start, and for 3.2 s after that (0.4 s for one step budget). The memory of the
-messages that wait has no limit for the page as a whole: 8 workers and 16 ports with 60 MiB each held 1500 MiB,
-and the limits permit 64 MiB for each of 16 queues of workers and 1024 ends. The `blob:` URLs have no limit.
-One defect is open: a `postMessage` that throws at the limit of the pipes loses the ports of its transfer list.
+6.6 s when their scripts start, and for 3.2 s after that (0.4 s for one step budget). The review measured two
+kinds of memory without a limit for the page: 8 workers and 16 ports with 60 MiB in each queue held 1500 MiB, and
+a worker that made 4 `blob:` URLs of 50 MiB and ended left 401 MiB. The two budgets of the next paragraph are the
+answer, and the two measurements are tests with exact numbers now.
+
+**The memory of messages and of Blob objects.** A page has three budgets for memory that its scripts control
+(`crates/gloria/src/budget.rs`): the canvases (section 6, "Canvas"), the messages that wait, and the Blob objects
+with the `blob:` URLs. A `Budget` has the bytes that the page holds now and a limit. Each thing that holds bytes
+owns a `Charge`, and the bytes go back when the `Charge` drops. Thus the number of a budget is always the sum of
+the things that exist, and no code path gives bytes back by hand. The foreign documents and their workers
+together hold at most one half of each limit (`frames::foreign_document`, `worker::Rec::foreign`), so a frame of
+another origin cannot take the memory that the page needs.
+
+| | The messages that wait | Blob objects and `blob:` URLs |
+|---|---|---|
+| The default limit | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`) | 256 MiB (`budget::DEFAULT_BLOB_BYTES`) |
+| The host sets it | `Page::set_message_limit` | `Page::set_blob_limit` |
+| The host reads the bytes | `Page::message_memory` | `Page::blob_memory` |
+| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
+| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends; the page navigates | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
+| Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob` and `File` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
+| The side that pays | The sender: a worker and its owner are foreign together, and so are the two ends of a pipe | The global scope whose script made the object |
+
+What the two budgets do not count:
+
+- A message in the queue of a `MessagePort` whose other port is in the same heap, a message of `postMessage` to a
+  window of the same origin, and a message that a port object got and did not dispatch. These are objects of the
+  heap of the engine.
+- The bytes of a Blob object while a script reads them (`arrayBuffer()`, `FileReader`, a request body): the copy is an
+  ArrayBuffer of the heap.
+- The count of the bytes of a Blob object comes from the bindings, which are JavaScript. A script that replaces
+  the built-in functions under them can make the count too small. It gets nothing from that: the bytes are in an
+  ArrayBuffer of the heap, and a script can make such a buffer without a Blob object. The bytes of a `blob:` URL
+  are in Rust, and Rust counts them.
+- The heap of an engine: it has its own limit ("The heap limit" below).
+
+The rules:
+
+- A Blob object has its own copy of its bytes (a `Uint8Array` in a private field). `slice` copies. `createObjectURL`
+  copies the bytes into `Core.blobs`, so a URL and its Blob object count two times, which is what the page holds.
+- A Blob object keeps a host object with its `Charge` (`$.blobHold`, `js/net.rs`). The collector counts objects,
+  not bytes. Thus the page asks the collector to run when the Blob objects hold more than one half of the limit,
+  and again after each eighth of the limit more (`budget::much_memory`; the canvases have the same rule).
+  Without the request, a loop that makes and drops Blob objects comes to the limit.
+- A `blob:` URL belongs to the global scope whose script made it (`BlobUrl::doc`). `Core::release` removes the URLs
+  of a document of a frame when the frame shows another document or goes away, and the URLs of a worker when the
+  worker ends (File API, "Lifetime of blob URLs"). A navigation of the page removes all of them.
+- A port that goes to another heap takes the messages that it got and did not dispatch into the queue of its end
+  (`Hub::leave_end`). The budget counts them without a check, because the port left its global scope already. If
+  they are over the limit, the `postMessage` that moves the port throws `QuotaExceededError`, and the port closes.
+- `postMessage` asks for the pipes of the ports of its transfer list before `serialize` moves a port or detaches
+  an ArrayBuffer (`pipesReady` in `common.js`, `$.portRoom`). Thus a call that throws `DataCloneError` at the limit
+  of the pipes leaves each object with its owner. A call that throws `QuotaExceededError` does not: the page knows
+  the size of the message only after `serialize`, and the ports of that message close.
+
+The defaults: in the 80 loads of the acceptance run (`docs/acceptance.md`; 40 pages at two widths), 14 pages
+use one of the two kinds of memory. The largest numbers are 403 157 bytes of messages that wait (`zhihu-login`;
+then `douban-top250` with 254 743 and `bbc-news` with 123 730) and 1 012 482 bytes of Blob objects and `blob:`
+URLs (`bbc-news`; then `osm-login` with 974 661). The record of `gloria-ref --events` has the line `@memory` with
+the two numbers of `Page::memory_peaks`. The defaults are more than 250 times these numbers: 128 MiB of
+messages is two full queues of one receiver, and 256 MiB of Blob objects is the limit of the canvases.
+The tests are `crates/gloria/tests/memory_limits.rs`.
+
+**The heap.** The two budgets of this section do not count the heap of an engine: an ArrayBuffer, a string, or
+an object that a script keeps. The heap has its own limit ("The heap limit" below), and that section has the
+measurements of scripts that fill the heap.
 
 **Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `OffscreenCanvas`, `BroadcastChannel`,
 `FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
 (the message has a copy of the bytes), `worker-src`, the `Service-Worker-Allowed` and `Referrer-Policy` headers
 of the script, and the events `online`, `offline`, and `languagechange` in a worker (the handler attributes exist,
-and the page does not dispatch the events there). A `blob:` URL that a worker made lives until the document of
-the page goes away.
+and the page does not dispatch the events there).
 
 ## 10. The reference backend
 

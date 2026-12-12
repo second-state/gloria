@@ -70,7 +70,8 @@ pub struct Pump {
     /// True if the display list changed in this call.
     pub needs_paint: bool,
     /// The time of the next timer in milliseconds of the Clock. The host calls `pump` again at this time.
-    /// A page that asked for an animation frame gives the current time.
+    /// A page that asked for an animation frame gives the current time. A page with a task of a worker that is
+    /// suspended gives the current time also (`Page::set_worker_budget`).
     pub next_timer: Option<f64>,
     /// True if a request is not complete.
     pub loading: bool,
@@ -577,6 +578,8 @@ pub(crate) struct CrossMessage {
     /// The origin that the receiver must have. `None`: each origin (`*`).
     pub target_origin: Option<DocOrigin>,
     pub data: String,
+    /// The part of the budget of the page for the messages that wait (`worker::Hub::memory`).
+    pub _charge: crate::budget::Charge,
 }
 
 /// One `iframe` element of a document that a frame shows, and its frame. The frame of the page (the top frame)
@@ -723,7 +726,7 @@ pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
 pub const DEFAULT_HEAP_LIMIT: usize = 512 << 20;
 
 /// The default heap limit of one worker, in bytes (`Page::set_worker_heap_limit`).
-pub const DEFAULT_WORKER_HEAP_LIMIT: usize = 128 << 20;
+pub const DEFAULT_WORKER_HEAP_LIMIT: usize = 256 << 20;
 
 /// The memory of the heaps of a page (`Page::heap_memory`). The numbers are bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -931,8 +934,13 @@ pub(crate) struct Core {
     pub(crate) settings: crate::navigate::NavSettings,
     /// The requests of scripts (`fetch`, `XMLHttpRequest`). They are not in `loads`: the `load` event does not wait for them.
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
-    /// The `blob:` URLs of the document: the bytes and the MIME type.
-    pub(crate) blobs: HashMap<String, (Vec<u8>, String, DocOrigin)>,
+    /// The `blob:` URLs of the documents and of the workers of the page.
+    pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
+    /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
+    pub(crate) blob_held: Rc<crate::budget::Budget>,
+    /// The numbers of bytes over which the page asks the collector to run (`crate::budget::much_memory`): for
+    /// all Blob objects, and for the Blob objects of the foreign documents.
+    pub(crate) blob_collect_over: (usize, usize),
     pub(crate) module_files: Rc<RefCell<AllModuleFiles>>,
     /// `navigator.onLine`.
     pub(crate) online: bool,
@@ -1795,6 +1803,9 @@ pub struct Page {
     /// The heap limit of the documents, and the heap limit of one worker. 0 means no limit.
     pub(crate) heap_limit: usize,
     pub(crate) worker_heap_limit: usize,
+    /// The steps of one slice and of one whole task of a worker (`crate::worker_task`).
+    pub(crate) worker_slice: u64,
+    pub(crate) worker_task_budget: u64,
     /// The engines of the workers of the page (`crate::worker`).
     pub(crate) workers: Vec<crate::worker::WorkerVm>,
     /// The id of the worker that is the current context (`Page::in_worker`). `None`: a document is.
@@ -1888,7 +1899,7 @@ impl Page {
             tainted_images: HashSet::new(),
             canvas_seen: 0,
             canvas_epoch: 0,
-            canvas_held: Rc::default(),
+            canvas_held: Rc::new(crate::canvas::budget()),
             codec_held: Rc::default(),
             canvas_collect_over: crate::canvas::MAX_PAGE_BYTES / 2,
             canvas_collect_over_foreign: crate::canvas::MAX_PAGE_BYTES / 4,
@@ -1925,6 +1936,8 @@ impl Page {
             settings: crate::navigate::NavSettings::default(),
             fetches: HashMap::new(),
             blobs: HashMap::new(),
+            blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
+            blob_collect_over: (crate::budget::DEFAULT_BLOB_BYTES / 2, crate::budget::DEFAULT_BLOB_BYTES / 4),
             module_files: Rc::default(),
             online: true,
             referrer: String::new(),
@@ -1955,6 +1968,8 @@ impl Page {
             step_budget,
             heap_limit: DEFAULT_HEAP_LIMIT,
             worker_heap_limit: DEFAULT_WORKER_HEAP_LIMIT,
+            worker_slice: crate::worker_task::DEFAULT_SLICE,
+            worker_task_budget: crate::worker_task::DEFAULT_TASK,
             workers: Vec::new(),
             worker: None,
             workers_gc_seen: 0,
@@ -2075,7 +2090,7 @@ impl Page {
         held
     }
 
-    fn lend(&mut self) {
+    pub(crate) fn lend(&mut self) {
         // The nodes are in the heap of the page. The heap of a worker has no node.
         if self.worker.is_none() {
             let mut held = self.held_nodes();
@@ -2089,7 +2104,7 @@ impl Page {
         dom::state_mut(&mut self.dom).page = Some(core);
     }
 
-    fn take_back(&mut self) {
+    pub(crate) fn take_back(&mut self) {
         self.c.0 = dom::state_mut(&mut self.dom).page.take();
         dom::sync_page(&mut self.dom, &mut self.c);
     }
@@ -2098,11 +2113,24 @@ impl Page {
     /// the values that it holds. The microtasks run at the end of the task.
     /// Returns the result of the function, or `None` if the task stopped with an error.
     pub(crate) fn task<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static) -> Option<T> {
+        self.run_task(f, true)
+    }
+
+    /// Runs Rust code as a part of a task: the microtasks do not run after it, and the work after a task is not
+    /// done. A task of a worker that runs in slices is made of such parts (`crate::worker_task`).
+    pub(crate) fn task_part<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static) -> Option<T> {
+        self.run_task(f, false)
+    }
+
+    fn run_task<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static, whole: bool) -> Option<T> {
         let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
         let slot = out.clone();
         self.c.task = Some(Box::new(move |vm| {
             let v = f(vm)?;
             *slot.borrow_mut() = Some(v);
+            if !whole {
+                return Ok(Value::UNDEFINED);
+            }
             // The parser can change the nodes of a slot.
             js::shadow::slot_signals(vm)?;
             gloria_js::builtins::promise::run_jobs(vm)?;
@@ -2144,17 +2172,19 @@ impl Page {
         let result = self.dom.engine().call(trampoline, Value::UNDEFINED, &[]);
         self.take_back();
         self.task_error(result.err());
-        self.after_task();
+        if whole {
+            self.after_task();
+        }
         self.busy -= 1;
         let r = out.borrow_mut().take();
         r
     }
 
-    fn task_error(&mut self, error: Option<EngineError>) {
+    pub(crate) fn task_error(&mut self, error: Option<EngineError>) {
         let text = match error {
             None => return,
-            // The engine cannot stop a task and continue it later. The task of a worker that is too long ends
-            // here, and the `Worker` object of the owner gets an `error` event. The worker runs its next task.
+            // The task of a worker that used its budget ends here, and the `Worker` object of the owner gets an
+            // `error` event. The worker runs its next task. The budgets are in `crate::worker_task`.
             Some(EngineError::StepLimit) if self.worker.is_some() => {
                 let message = "A task of the worker used more steps than the budget of a task. The page stopped the task.".to_string();
                 let url = self.c.url.clone();
@@ -2187,7 +2217,7 @@ impl Page {
 
     /// The work after each task: the requests, the focus, the scripts that a script put into the document, and the
     /// things that the script asked the page to do.
-    fn after_task(&mut self) {
+    pub(crate) fn after_task(&mut self) {
         if let Some(worker) = self.worker {
             // The state of the nodes, of the focus, and of the frames belongs to the documents of the page.
             self.dom.document_data_mut().pinned.clear();
@@ -2853,7 +2883,7 @@ impl Page {
             if let Some(frame) = self.frame_of_request(id) {
                 self.in_frame(frame, move |page| page.net_event(id, event));
             } else if let Some(worker) = self.worker_of_request(id) {
-                self.in_worker(worker, move |page| page.net_event(id, event));
+                self.worker_net_event(worker, id, event);
             }
         }
         if std::mem::take(&mut self.modules_came) {
@@ -2912,7 +2942,7 @@ impl Page {
     }
 
     /// Handles one network event of a request of the current frame.
-    fn net_event(&mut self, id: RequestId, event: NetworkEvent) {
+    pub(crate) fn net_event(&mut self, id: RequestId, event: NetworkEvent) {
         {
             // Navigation sees each event first: it keeps the events of a document request, stores cookies, and
             // follows the redirects of sub-resources.
@@ -3270,6 +3300,41 @@ impl Page {
     /// (`crate::canvas::Budget`).
     pub fn set_canvas_limit(&mut self, bytes: usize) {
         self.c.canvas_held.set_limit(bytes);
+    }
+
+    /// The number of bytes of the messages that wait now: the messages for the workers, for the owners of the
+    /// workers, for the message ports whose other port is in another heap, and for the windows of other origins.
+    pub fn message_memory(&self) -> usize {
+        self.c.workers.memory.get()
+    }
+
+    /// The largest value of `message_memory` and of `blob_memory` since the host made the page. A host reads the
+    /// two numbers on its device to select its limits.
+    pub fn memory_peaks(&self) -> (usize, usize) {
+        (self.c.workers.memory.peak(), self.c.blob_held.peak())
+    }
+
+    /// Sets the largest number of bytes of the messages that wait. The default is
+    /// `crate::budget::DEFAULT_MESSAGE_BYTES`. A `postMessage` that needs more throws a `QuotaExceededError`; a
+    /// message for a window of another origin does not go, and the console log gets a line. The messages that
+    /// wait already stay. The documents whose origin is not the origin of the document of the page, and their
+    /// workers, hold at most one half of the number (`crate::budget::Budget`).
+    pub fn set_message_limit(&mut self, bytes: usize) {
+        self.c.workers.memory.set_limit(bytes);
+    }
+
+    /// The number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the page hold now.
+    pub fn blob_memory(&self) -> usize {
+        self.c.blob_held.get()
+    }
+
+    /// Sets the largest number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the
+    /// page hold. The default is `crate::budget::DEFAULT_BLOB_BYTES`. A script that needs more gets a
+    /// `RangeError`. Memory that the page holds already stays. The documents whose origin is not the origin of
+    /// the document of the page, and their workers, hold at most one half of the number
+    /// (`crate::budget::Budget`).
+    pub fn set_blob_limit(&mut self, bytes: usize) {
+        self.c.blob_held.set_limit(bytes);
     }
 
     pub fn image(&self, id: ImageId) -> Option<&Image> {

@@ -41,6 +41,27 @@ struct Handler {
     dst: Reg,
 }
 
+/// The `pc` of the handler that is the end of the frame of an async function. A value that no handler of the
+/// function catches stops there: it rejects the promise of the call.
+const ASYNC_END: u32 = u32::MAX;
+
+/// What `handle_throw` did with a thrown value.
+enum Unwound {
+    /// A handler has the value. The interpreter continues in the top frame.
+    Caught,
+    /// The run ends with this result.
+    Exit(JsResult<Value>),
+}
+
+/// What the interpreter does at a safepoint after the steps are more than `Vm::step_stop`.
+pub(crate) enum Over {
+    /// The step limit: the run ends with an error that a script cannot catch.
+    Stop,
+    /// The slice budget, in the run that can suspend: the run returns to the host and keeps its frames.
+    Suspend,
+    Go,
+}
+
 /// Common property names.
 pub struct Names {
     pub length: Atom,
@@ -267,7 +288,13 @@ pub struct Vm {
     /// The function of the host that fills `import.meta` (`set_import_meta_hook`).
     pub(crate) import_meta_hook: Option<crate::host::ImportMetaHook>,
     pub steps: u64,
-    pub step_limit: u64,
+    /// The step limit. 0 means no limit. Change it only with `set_step_limit`.
+    pub(crate) step_limit: u64,
+    /// A safepoint of the interpreter looks at the limits when `steps` is more than this value: the step limit,
+    /// or the end of the slice of a run that can suspend (`slice.rs`).
+    pub(crate) step_stop: u64,
+    /// The state of the runs that can suspend (`slice.rs`).
+    pub(crate) slice: crate::slice::SliceState,
     /// An error that JS cannot catch: step limit exceeded, or a feature that is not implemented.
     pub fatal: Option<EngineError>,
     /// Where the last value that no handler of a run caught left the script (see `stack.rs`).
@@ -381,6 +408,8 @@ impl Vm {
             import_meta_hook: None,
             steps: 0,
             step_limit: 0,
+            step_stop: u64::MAX,
+            slice: Default::default(),
             fatal: None,
             throw_site: None,
             random_state: [0x9E37_79B9_7F4A_7C15, 0x2545_F491_4F6C_DD1D],
@@ -682,8 +711,17 @@ impl Vm {
         self.native_depth -= native;
         self.gc_with(held);
         self.native_depth += native;
+        // The collection is work that the script asked for, and its time grows with the heap. It counts as
+        // steps: a script that asks for a block that does not fit, again and again, comes to the step limit.
+        let h = &self.heap;
+        let items = h.objects.live() + h.strings.live() + h.cells.live();
+        self.steps = self.steps.saturating_add(items as u64 * 2);
         if self.heap.no_room(bytes) {
             self.heap.release_empty_blocks();
+        }
+        if self.heap.over_limit() {
+            // The heap is full without the block. The next safepoint sees it and ends the task.
+            self.heap.make_due();
         }
     }
 
@@ -716,7 +754,7 @@ impl Vm {
     /// Make the register stack longer. A stack that does not fit below the heap limit is a RangeError.
     #[cold]
     #[inline(never)]
-    fn grow_stack(&mut self, len: usize) -> JsResult<()> {
+    pub(crate) fn grow_stack(&mut self, len: usize) -> JsResult<()> {
         let more = (len + 64).saturating_sub(self.stack.capacity()) * 8;
         if more != 0 && self.heap.no_room(more) {
             return self.range_err("Maximum call stack size exceeded");
@@ -786,14 +824,14 @@ impl Vm {
         f
     }
 
-    fn stack_top(&self) -> usize {
+    pub(crate) fn stack_top(&self) -> usize {
         self.frames.last().map(|f| f.base + f.proto.nregs as usize).unwrap_or(0)
     }
 
     /// Push the frame of a bytecode function. The arguments are already on the stack: `argc` slots that start at `base`.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    fn push_frame(&mut self, func: ObjId, this: Value, new_target: Value, base: usize, argc: usize, ret_dst: usize, is_entry: bool, is_construct: bool) -> JsResult<()> {
+    pub(crate) fn push_frame(&mut self, func: ObjId, this: Value, new_target: Value, base: usize, argc: usize, ret_dst: usize, is_entry: bool, is_construct: bool) -> JsResult<()> {
         let (proto, upvalues) = match &self.heap.obj(func).kind {
             ObjectKind::Closure(c) => (c.proto.clone(), c.upvalues.clone()),
             _ => unreachable!(),
@@ -930,6 +968,9 @@ impl Vm {
     /// Call a bytecode function without arguments. If no native function runs, the GC can run during the call.
     /// Thus the caller must not hold a value that is not a root.
     pub(crate) fn call_top(&mut self, f: ObjId) -> JsResult<Value> {
+        if self.slice.suspended {
+            return self.refuse_run();
+        }
         let from = self.enter_realm(self.heap.obj(f).realm);
         let base = self.stack_top();
         let r = match self.push_frame(f, Value::UNDEFINED, Value::UNDEFINED, base, 0, 0, true, false) {
@@ -941,10 +982,14 @@ impl Vm {
         r
     }
 
-    fn run_nested(&mut self) -> JsResult<Value> {
+    pub(crate) fn run_nested(&mut self) -> JsResult<Value> {
         if self.too_deep() {
             self.frames.pop();
             return self.range_err("Maximum call stack size exceeded");
+        }
+        if self.slice.suspended {
+            self.frames.pop();
+            return self.refuse_run();
         }
         self.native_depth += 1;
         let run_depth = std::mem::replace(&mut self.run_depth, self.native_depth);
@@ -1072,6 +1117,19 @@ impl Vm {
 
     /// Run a compiled program (a script or eval).
     pub fn run_program(&mut self, proto: Rc<FunctionProto>) -> JsResult<Value> {
+        if self.slice.suspended {
+            return self.refuse_run();
+        }
+        self.push_program(proto)?;
+        if self.native_depth > 0 {
+            self.run_nested()
+        } else {
+            self.run()
+        }
+    }
+
+    /// Push the frame of a compiled program.
+    pub(crate) fn push_program(&mut self, proto: Rc<FunctionProto>) -> JsResult<()> {
         self.check_global_declarations(&proto)?;
         let base = self.stack_top();
         let nregs = proto.nregs as usize;
@@ -1096,11 +1154,7 @@ impl Vm {
             is_construct: false,
             gen: None,
         });
-        if self.native_depth > 0 {
-            self.run_nested()
-        } else {
-            self.run()
-        }
+        Ok(())
     }
 
     /// A call of the form `eval(...)` in frame `fi`. If the called value is the built-in `eval`, this is a direct eval:
@@ -1347,6 +1401,7 @@ impl Vm {
             j.trace(&mut roots);
         }
         roots.extend(self.rejections.iter().map(|p| Value::obj(*p)));
+        self.slice.trace(&mut roots);
         // Clear the old values above the frame on the stack, so that garbage is not kept alive.
         let len = self.stack.len();
         self.stack[top.min(len)..].fill(Value::UNDEFINED);
@@ -1364,6 +1419,10 @@ impl Vm {
             handlers.push((h.pc, h.dst));
         }
         handlers.reverse();
+        // The end of the frame of an async function is not a handler of the function.
+        if handlers.first().is_some_and(|h| h.0 == ASYNC_END) {
+            handlers.remove(0);
+        }
         let f = self.frames.pop().unwrap();
         let regs = self.stack[f.base..f.base + f.proto.nregs as usize].to_vec();
         Box::new(SavedFrame { proto: f.proto, func: f.func, upvalues: f.upvalues, pc, this: f.this, new_target: f.new_target, args: f.args, regs, handlers, resume_dst })
@@ -1398,6 +1457,23 @@ impl Vm {
 
     /// Resume a suspended frame. The caller checked the status. Return (value, done, kind of yield).
     pub(crate) fn gen_resume_raw(&mut self, gen: ObjId, mode: i32, val: Value) -> JsResult<(Value, bool, u8)> {
+        self.gen_push(gen, mode, val, false)?;
+        // The generator object has the realm of its function.
+        let from = self.enter_realm(self.heap.obj(gen).realm);
+        let r = self.run_nested();
+        self.leave_realm(from);
+        let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
+        if g.status == GenStatus::Running {
+            g.status = GenStatus::Done;
+            return Ok((r?, true, 0));
+        }
+        let kind = g.yield_kind;
+        Ok((r?, false, kind))
+    }
+
+    /// Push the saved frame of a generator as the entry frame of a run. `val` and `mode` are the values that the
+    /// `yield` gets. With `async_end`, the frame is the frame of an async function.
+    pub(crate) fn gen_push(&mut self, gen: ObjId, mode: i32, val: Value, async_end: bool) -> JsResult<()> {
         let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
         if self.frames.len() >= MAX_FRAMES {
             return self.range_err("Maximum call stack size exceeded");
@@ -1415,6 +1491,9 @@ impl Vm {
             self.stack[base + d as usize + 1] = Value::int(mode);
         }
         let fi = self.frames.len();
+        if async_end {
+            self.handlers.push(Handler { frame: fi, pc: ASYNC_END, dst: 0 });
+        }
         for (pc, dst) in f.handlers {
             self.handlers.push(Handler { frame: fi, pc, dst });
         }
@@ -1432,17 +1511,49 @@ impl Vm {
             is_construct: false,
             gen: Some(gen),
         });
-        // The generator object has the realm of its function.
+        Ok(())
+    }
+
+    /// Continue an async function after an `await`: `mode` 0 gives `val` to the `await`, and `mode` 2 throws it.
+    /// The run ends at the next `await` or at the end of the function. An error is an error that a script cannot catch.
+    pub(crate) fn async_resume(&mut self, gen: ObjId, mode: i32, val: Value) -> JsResult<()> {
+        let pushed = if self.too_deep() { self.range_err("Maximum call stack size exceeded") } else { self.gen_push(gen, mode, val, true) };
+        if let Err(e) = pushed {
+            // The function cannot continue: its promise gets the error.
+            let p = self.async_done(gen);
+            crate::builtins::promise::settle(self, p, 2, e);
+            return Ok(());
+        }
         let from = self.enter_realm(self.heap.obj(gen).realm);
         let r = self.run_nested();
         self.leave_realm(from);
-        let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
-        if g.status == GenStatus::Running {
-            g.status = GenStatus::Done;
-            return Ok((r?, true, 0));
+        r.map(|_| ())
+    }
+
+    /// The frame `fi` of the generator object `gen` returned `v`, and it is not on the frame stack any more.
+    /// The result is the value for the caller. For an async function, `v` resolves the promise of the call,
+    /// and the caller gets the promise.
+    #[cold]
+    #[inline(never)]
+    fn gen_frame_return(&mut self, gen: ObjId, fi: usize, v: Value) -> JsResult<Value> {
+        let ObjectKind::Generator(g) = &self.heap.obj(gen).kind else { unreachable!() };
+        if g.promise.is_none() {
+            return Ok(v);
         }
-        let kind = g.yield_kind;
-        Ok((r?, false, kind))
+        while self.handlers.last().is_some_and(|h| h.frame >= fi) {
+            self.handlers.pop();
+        }
+        let p = self.async_done(gen);
+        crate::builtins::promise::resolve_promise(self, p, v)?;
+        Ok(Value::obj(p))
+    }
+
+    /// The frame of an async function ended. Return the promise of the call.
+    fn async_done(&mut self, gen: ObjId) -> ObjId {
+        let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
+        g.status = GenStatus::Done;
+        g.frame = None;
+        g.promise.expect("the frame of an async function has a promise")
     }
 
     /// The call half of `yield*` in an async generator. Return (value, 0) after a call, or (received, 2) if
@@ -1504,22 +1615,47 @@ impl Vm {
     // ---- Exceptions ----
 
     /// A value is thrown. Find a handler. If found, unwind the frame to it and return `Ok`. If not found, exit this `run`.
-    fn handle_throw(&mut self, v: Value, entry: usize) -> Result<(), Value> {
+    /// Drop the frames of a run from its entry frame on, as an error that no script can catch does.
+    pub(crate) fn drop_frames(&mut self, entry: usize) {
+        let fatal = self.fatal.replace(EngineError::Suspended);
+        let _ = self.handle_throw(Value::EMPTY, entry);
+        self.fatal = fatal;
+    }
+
+    fn handle_throw(&mut self, v: Value, entry: usize) -> Unwound {
         if self.fatal.is_none() {
             if let Some(h) = self.handlers.last() {
                 if h.frame >= entry {
                     let h = self.handlers.pop().unwrap();
+                    if h.pc == ASYNC_END {
+                        // No handler of the async function caught the value: the promise of the call is rejected.
+                        // The caller of the function gets the promise.
+                        self.frames.truncate(h.frame + 1);
+                        let f = self.frames.pop().unwrap();
+                        let p = self.async_done(f.gen.expect("an async frame has its generator object"));
+                        crate::builtins::promise::settle(self, p, 2, v);
+                        if f.is_entry {
+                            return Unwound::Exit(Ok(Value::obj(p)));
+                        }
+                        self.stack[f.ret_dst] = Value::obj(p);
+                        return Unwound::Caught;
+                    }
                     self.frames.truncate(h.frame + 1);
                     let f = &mut self.frames[h.frame];
                     f.pc = h.pc as usize;
                     let at = f.base + h.dst as usize;
                     self.stack[at] = v;
-                    return Ok(());
+                    return Unwound::Caught;
                 }
             }
         }
         while self.handlers.last().is_some_and(|h| h.frame >= entry) {
-            self.handlers.pop();
+            let h = self.handlers.pop().unwrap();
+            if h.pc == ASYNC_END {
+                if let Some(gen) = self.frames.get(h.frame).and_then(|f| f.gen) {
+                    self.async_done(gen);
+                }
+            }
         }
         // Record where the value left the script, for the report of a value that is not an Error object.
         // The same value at a smaller depth is the same throw on its way out: keep the first record.
@@ -1529,7 +1665,7 @@ impl Vm {
             }
         }
         self.frames.truncate(entry);
-        Err(v)
+        Unwound::Exit(Err(v))
     }
 
     // ---- Execution loop ----
@@ -1537,15 +1673,31 @@ impl Vm {
     fn run(&mut self) -> JsResult<Value> {
         // The loop counts its steps in a local variable. It adds them to `steps` at a backward jump, at a call,
         // and here. Thus the loop does not write to memory for each instruction.
+        self.run_from(self.frames.len() - 1)
+    }
+
+    /// Run the interpreter. The frame `entry` is the entry frame of the run: the top frame, or a frame below the
+    /// top frame when a suspended run continues.
+    pub(crate) fn run_from(&mut self, entry: usize) -> JsResult<Value> {
         let mut pending = 0u64;
-        let r = self.run_loop(&mut pending);
+        let r = self.run_loop(entry, &mut pending);
         self.steps += pending;
         r
     }
 
+    /// The steps are more than `step_stop` at a safepoint of the run with the entry frame `entry`.
+    #[cold]
+    #[inline(never)]
+    fn over_steps(&mut self, entry: usize) -> Over {
+        if self.step_limit != 0 && self.steps > self.step_limit {
+            self.fatal = Some(EngineError::StepLimit);
+            return Over::Stop;
+        }
+        self.slice_over(entry)
+    }
+
     #[inline(always)]
-    fn run_loop(&mut self, pending: &mut u64) -> JsResult<Value> {
-        let entry = self.frames.len() - 1;
+    fn run_loop(&mut self, entry: usize, pending: &mut u64) -> JsResult<Value> {
         'outer: loop {
             let fi = self.frames.len() - 1;
             let proto = self.frames[fi].proto.clone();
@@ -1558,8 +1710,8 @@ impl Vm {
                     let e = $e;
                     self.frames[fi].pc = pc;
                     match self.handle_throw(e, entry) {
-                        Ok(()) => continue 'outer,
-                        Err(v) => return Err(v),
+                        Unwound::Caught => continue 'outer,
+                        Unwound::Exit(r) => return r,
                     }
                 }};
             }
@@ -1571,14 +1723,23 @@ impl Vm {
                     }
                 };
             }
-            // Add the steps of the loop to the step count and stop the script at the step limit.
+            // Add the steps of the loop to the step count. Stop the script at the step limit. At the end of a
+            // slice, return to the host: the frame continues at `$resume`, and the steps of the instruction that
+            // runs again (`$again`) are not counted.
             macro_rules! count_steps {
-                () => {{
+                ($resume:expr, $again:expr) => {{
                     self.steps += *pending;
                     *pending = 0;
-                    if self.step_limit != 0 && self.steps > self.step_limit {
-                        self.fatal = Some(EngineError::StepLimit);
-                        throw!(Value::EMPTY);
+                    if self.steps > self.step_stop {
+                        match self.over_steps(entry) {
+                            Over::Stop => throw!(Value::EMPTY),
+                            Over::Suspend => {
+                                self.frames[fi].pc = $resume;
+                                self.steps -= $again;
+                                return Err(Value::EMPTY);
+                            }
+                            Over::Go => {}
+                        }
                     }
                 }};
             }
@@ -1671,7 +1832,7 @@ impl Vm {
                                     // script at the step limit and runs the GC.
                                     self.steps += *pending;
                                     *pending = 0;
-                                    if (self.step_limit != 0 && self.steps > self.step_limit) || heap.allocated.get() > heap.gc_threshold {
+                                    if self.steps > self.step_stop || heap.allocated.get() > heap.gc_threshold {
                                         break;
                                     }
                                 }
@@ -2125,7 +2286,7 @@ impl Vm {
 
                     Instr::Jmp { target } => {
                         if (target as usize) < pc {
-                            count_steps!();
+                            count_steps!(target as usize, 0);
                             if self.maybe_gc() {
                                 throw!(Value::EMPTY);
                             }
@@ -2135,7 +2296,7 @@ impl Vm {
                     Instr::JmpTrue { cond, target } => {
                         if self.to_boolean(reg!(cond)) {
                             if (target as usize) < pc {
-                                count_steps!();
+                                count_steps!(target as usize, 0);
                             }
                             pc = target as usize;
                         }
@@ -2143,7 +2304,7 @@ impl Vm {
                     Instr::JmpFalse { cond, target } => {
                         if !self.to_boolean(reg!(cond)) {
                             if (target as usize) < pc {
-                                count_steps!();
+                                count_steps!(target as usize, 0);
                             }
                             pc = target as usize;
                         }
@@ -2402,7 +2563,7 @@ impl Vm {
                         let this = reg!(b + 1);
                         let abs = base + b as usize + 2;
                         let argc = argc as usize;
-                        count_steps!();
+                        count_steps!(pc - 1, 1);
                         if self.maybe_gc() {
                             throw!(Value::EMPTY);
                         }
@@ -2415,9 +2576,12 @@ impl Vm {
                             Some((o, ObjectKind::Closure(_), true)) => {
                                 if proto.strict {
                                     if let Some(r) = self.tail_call(fi, pc, dst, o, this, abs, argc) {
-                                        match r.or_else(|e| self.handle_throw(e, entry)) {
+                                        match r {
                                             Ok(()) => continue 'outer,
-                                            Err(v) => return Err(v),
+                                            Err(e) => match self.handle_throw(e, entry) {
+                                                Unwound::Caught => continue 'outer,
+                                                Unwound::Exit(r) => return r,
+                                            },
                                         }
                                     }
                                 }
@@ -2454,7 +2618,7 @@ impl Vm {
                         let callee = reg!(b);
                         let abs = base + b as usize + 2;
                         let argc = argc as usize;
-                        count_steps!();
+                        count_steps!(pc - 1, 1);
                         if self.maybe_gc() {
                             throw!(Value::EMPTY);
                         }
@@ -2512,9 +2676,12 @@ impl Vm {
                         // A closure is not the built-in `eval`: this is an ordinary call.
                         if let (true, Some((o, ObjectKind::Closure(_)))) = (proto.strict, callee.as_obj().map(|o| (o, &self.heap.obj(o).kind))) {
                             if let Some(r) = self.tail_call(fi, pc, dst, o, this, abs, argc as usize) {
-                                match r.or_else(|e| self.handle_throw(e, entry)) {
+                                match r {
                                     Ok(()) => continue 'outer,
-                                    Err(v) => return Err(v),
+                                    Err(e) => match self.handle_throw(e, entry) {
+                                        Unwound::Caught => continue 'outer,
+                                        Unwound::Exit(r) => return r,
+                                    },
                                 }
                             }
                         }
@@ -2554,6 +2721,15 @@ impl Vm {
                         if f.is_construct && !v.is_object() {
                             v = f.this;
                         }
+                        if let Some(gen) = f.gen {
+                            match self.gen_frame_return(gen, fi, v) {
+                                Ok(x) => v = x,
+                                Err(e) => match self.handle_throw(e, entry) {
+                                    Unwound::Caught => continue 'outer,
+                                    Unwound::Exit(r) => return r,
+                                },
+                            }
+                        }
                         if f.is_entry {
                             return Ok(v);
                         }
@@ -2579,6 +2755,15 @@ impl Vm {
                         continue 'outer;
                     }
 
+                    Instr::GenStart if proto.is_async && !proto.is_generator => {
+                        // An async function runs in this frame to its first `await`. The frame has a generator
+                        // object from the start: it holds the promise of the call, and later the saved frame.
+                        let p = crate::builtins::promise::new_promise(self);
+                        let state = GenState { status: GenStatus::Running, frame: None, yield_kind: 2, promise: Some(p) };
+                        let g = self.heap.alloc_object(Value::obj(self.realm.generator_proto), ObjectKind::Generator(Box::new(state)));
+                        self.frames[fi].gen = Some(g);
+                        self.handlers.push(Handler { frame: fi, pc: ASYNC_END, dst: 0 });
+                    }
                     Instr::GenStart => {
                         let func = self.frames[fi].func.unwrap();
                         let p = if proto.is_generator { tri!(self.get(func, PropKey::Atom(self.names.prototype), Value::obj(func))) } else { Value::UNDEFINED };
@@ -2587,25 +2772,45 @@ impl Vm {
                         let is_entry = self.frames[fi].is_entry;
                         let ret_dst = self.frames[fi].ret_dst;
                         let saved = self.save_frame(pc, None);
-                        let g = self.heap.alloc_object(p, ObjectKind::Generator(Box::new(GenState { status: GenStatus::Start, frame: Some(saved), yield_kind: 0 })));
+                        let g = self.heap.alloc_object(p, ObjectKind::Generator(Box::new(GenState { status: GenStatus::Start, frame: Some(saved), yield_kind: 0, promise: None })));
                         let mut result = Value::obj(g);
-                        if proto.is_async && proto.is_generator {
+                        if proto.is_async {
                             result = crate::builtins::promise::new_async_generator(self, g, user_proto);
-                        } else if proto.is_async {
-                            // An async function: run it to the first `await` now. The caller gets the promise.
-                            match crate::builtins::promise::async_start(self, g) {
-                                Ok(p) => result = p,
-                                Err(e) => match self.handle_throw(e, entry) {
-                                    Ok(()) => continue 'outer,
-                                    Err(v) => return Err(v),
-                                },
-                            }
                         }
                         if is_entry {
                             return Ok(result);
                         }
                         self.stack[ret_dst] = result;
                         continue 'outer;
+                    }
+                    Instr::Yield { dst, src, .. } if proto.is_async && !proto.is_generator => {
+                        // An `await` of an async function. The frame goes into its generator object, a job
+                        // continues it (`async_resume`), and the caller of this run gets the promise of the call.
+                        let v = reg!(src);
+                        let c = crate::builtins::promise::promise_ctor_value(self);
+                        match crate::builtins::promise::promise_resolve(self, c, v) {
+                            Err(e) if self.fatal.is_some() => throw!(e),
+                            // The `await` continues at once with a throw of the error.
+                            Err(e) => {
+                                reg!(dst) = e;
+                                reg!(dst + 1) = Value::int(2);
+                            }
+                            Ok(awaited) => {
+                                let gen = self.frames[fi].gen.expect("an async frame has its generator object");
+                                let (is_entry, ret_dst) = (self.frames[fi].is_entry, self.frames[fi].ret_dst);
+                                let saved = self.save_frame(pc, Some(dst));
+                                let ObjectKind::Generator(g) = &mut self.heap.obj_mut(gen).kind else { unreachable!() };
+                                g.status = GenStatus::Yielded;
+                                g.frame = Some(saved);
+                                let p = Value::obj(g.promise.expect("the frame of an async function has a promise"));
+                                crate::builtins::promise::await_then(self, awaited.as_obj().unwrap(), gen);
+                                if is_entry {
+                                    return Ok(p);
+                                }
+                                self.stack[ret_dst] = p;
+                                continue 'outer;
+                            }
+                        }
                     }
                     Instr::Yield { dst, src, kind } => {
                         let v = reg!(src);

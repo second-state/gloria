@@ -1,0 +1,129 @@
+//! A limit for one kind of memory that the scripts of a page control.
+//!
+//! A page has three budgets: the memory of the canvases (`Page::set_canvas_limit`), the messages that wait
+//! (`Page::set_message_limit`), and the Blob objects with the `blob:` URLs (`Page::set_blob_limit`).
+//! Each thing that holds bytes owns a `Charge`. The bytes go back to the budget when the `Charge` drops, so the
+//! number of a budget is always the sum of the things that exist.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// The largest number of bytes of all messages of a page that wait, if the host sets no other number
+/// (`Page::set_message_limit`). The number is two times the limit of one receiver (`worker::MAX_QUEUE_BYTES`).
+pub const DEFAULT_MESSAGE_BYTES: usize = 128 << 20;
+
+/// The largest number of bytes of the Blob objects and of the `blob:` URLs of a page, if the host sets no other
+/// number (`Page::set_blob_limit`).
+pub const DEFAULT_BLOB_BYTES: usize = 256 << 20;
+
+/// The memory of one kind of one page: the bytes that the page holds now, and the limit.
+///
+/// A document whose origin is not the origin of the document of the page is a foreign document. All foreign
+/// documents and their workers together hold at most one half of the limit. Thus a frame of another origin
+/// cannot take the memory that the page needs.
+pub struct Budget {
+    held: Cell<usize>,
+    /// The part of `held` that the foreign documents hold.
+    foreign: Cell<usize>,
+    limit: Cell<usize>,
+    /// The largest limit that a host can set.
+    max: usize,
+    /// The largest value of `held` since the start.
+    peak: Cell<usize>,
+}
+
+impl Budget {
+    /// A budget with the limit `limit`. A host can set a limit of at most `max`.
+    pub fn new(limit: usize, max: usize) -> Budget {
+        Budget { held: Cell::new(0), foreign: Cell::new(0), limit: Cell::new(limit.min(max)), max, peak: Cell::new(0) }
+    }
+
+    /// The number of bytes that the page holds now.
+    pub fn get(&self) -> usize {
+        self.held.get()
+    }
+
+    /// The largest number of bytes that the page held at one time. A host reads it to select a limit.
+    pub fn peak(&self) -> usize {
+        self.peak.get()
+    }
+
+    /// The number of bytes that the foreign documents hold now.
+    pub fn foreign(&self) -> usize {
+        self.foreign.get()
+    }
+
+    /// The limit in bytes.
+    pub fn limit(&self) -> usize {
+        self.limit.get()
+    }
+
+    /// The limit in bytes for the foreign documents: one half of the limit.
+    pub fn foreign_limit(&self) -> usize {
+        self.limit.get() / 2
+    }
+
+    /// Sets the limit. It is at most the largest limit of the budget. Memory that the page holds already stays.
+    pub fn set_limit(&self, bytes: usize) {
+        self.limit.set(bytes.min(self.max));
+    }
+}
+
+/// A part of a budget. The part goes back when the value drops.
+pub struct Charge {
+    held: Rc<Budget>,
+    bytes: usize,
+    foreign: bool,
+}
+
+impl Charge {
+    /// Takes `bytes` from a budget. `foreign` is true for a foreign document: its bytes must also fit in the
+    /// part of the foreign documents. `None`: the page has no memory for the bytes.
+    pub fn take(held: &Rc<Budget>, bytes: usize, foreign: bool) -> Option<Charge> {
+        if held.get().saturating_add(bytes) > held.limit() {
+            return None;
+        }
+        if foreign && held.foreign().saturating_add(bytes) > held.foreign_limit() {
+            return None;
+        }
+        Some(Charge::force(held, bytes, foreign))
+    }
+
+    /// Counts `bytes` in a budget without a check of the limit. This is for bytes that the page holds already
+    /// in another place, and that it cannot refuse.
+    pub fn force(held: &Rc<Budget>, bytes: usize, foreign: bool) -> Charge {
+        if foreign {
+            held.foreign.set(held.foreign().saturating_add(bytes));
+        }
+        held.held.set(held.get().saturating_add(bytes));
+        held.peak.set(held.peak.get().max(held.get()));
+        Charge { held: held.clone(), bytes, foreign }
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.held.held.set(self.held.get().saturating_sub(self.bytes));
+        if self.foreign {
+            self.held.foreign.set(self.held.foreign().saturating_sub(self.bytes));
+        }
+    }
+}
+
+/// True if a budget holds more than the number `over`. The number then grows by one part of the limit, so the
+/// answer comes again only after the memory grew by one more part.
+///
+/// The collector counts objects, and one object can own many bytes of a budget. The bindings ask the collector to
+/// run when this function says true. Without the request, the objects that a script dropped keep their bytes.
+pub(crate) fn much_memory(held: usize, limit: usize, over: &mut usize) -> bool {
+    let step = limit / 8;
+    if held + step < *over {
+        // A collection freed memory.
+        *over = (held + step).max(limit / 2);
+    }
+    if held > *over {
+        *over = held + step;
+        return true;
+    }
+    false
+}

@@ -1,5 +1,5 @@
 //! The errors of a dedicated worker: a script that does not load, a syntax error, an error that no script of the
-//! worker handles, and a task that is longer than the step budget.
+//! worker handles, and a task that is longer than its budget.
 
 mod common;
 mod workers;
@@ -90,9 +90,11 @@ fn an_error_that_the_worker_handles_stays_in_the_worker() {
 }
 
 #[test]
-fn a_task_that_is_longer_than_the_step_budget_ends_with_an_error() {
+fn a_task_that_is_longer_than_its_budget_ends_with_an_error() {
     let mut h = page(&[("/w.js", "let n = 0; setInterval(() => { n++; }, 10); onmessage = (e) => { if (e.data === 'spin') for (;;) {} postMessage(['alive', n > 0]); };")]);
     h.page.set_step_budget(200_000);
+    // The task of a message runs in slices: its limit is the budget of a task of a worker.
+    h.page.set_worker_budget(50_000, 200_000);
     eval(&mut h, &format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); w.postMessage('spin'); w.postMessage('next'); 0"));
     h.clock.advance(50.0);
     run(&mut h);

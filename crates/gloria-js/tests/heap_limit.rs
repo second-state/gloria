@@ -2,7 +2,7 @@
 //! larger than the limit. An allocation of a size that the script gives throws a RangeError. Each other
 //! allocation ends the call with an error that the script cannot catch.
 
-use gloria_js::{Engine, EngineError};
+use gloria_js::{Engine, EngineError, RunState};
 
 const MIB: usize = 1 << 20;
 const LIMIT: usize = 32 * MIB;
@@ -269,4 +269,98 @@ fn the_limit_holds_in_the_stress_mode_of_the_collector() {
     assert!(matches!(r, Err(EngineError::OutOfMemory)), "{r:?}");
     assert!(e.heap_bytes_peak() <= 5 * MIB);
     assert_eq!(e.eval_script("a = null; var b = []; for (var i = 0; i < 100; i++) b[0] = new ArrayBuffer(1 << 20); b = null; 'ok'").unwrap(), "ok");
+}
+
+/// Continue a suspended run to its end. Return the result and the number of times that the run suspended.
+fn finish(e: &mut Engine, first: Result<RunState, EngineError>) -> (Result<String, EngineError>, usize) {
+    let mut state = first;
+    let mut count = 0;
+    loop {
+        match state {
+            Ok(RunState::Done(v)) => return (Ok(e.vm().to_rust_string(v).unwrap()), count),
+            Ok(RunState::Suspended) => {
+                count += 1;
+                // A collection from the host between two slices keeps the frames of the suspended run.
+                if count % 50 == 0 {
+                    e.gc();
+                }
+                state = e.resume();
+            }
+            Err(error) => return (Err(error), count),
+        }
+    }
+}
+
+#[test]
+fn a_suspended_run_ends_at_the_limit_in_the_stress_mode_of_the_collector() {
+    let mut e = Engine::new();
+    e.set_heap_limit(4 * MIB);
+    e.set_gc_stress(1000);
+    e.set_slice_budget(5000);
+    // The run fills the heap in many slices. The `finally` block does not run.
+    let first = e.eval_script_sliced("var a = [], ran = 0; try { for (;;) a.push({ x: 1 }); } finally { ran = 1; }");
+    let (r, count) = finish(&mut e, first);
+    assert!(matches!(r, Err(EngineError::OutOfMemory)), "{r:?}");
+    assert!(count > 20, "the run suspended {count} times");
+    assert!(!e.is_suspended());
+    assert!(e.heap_bytes_peak() <= 5 * MIB, "the peak is {}", e.heap_bytes_peak());
+    // The engine starts a new run, and that run suspends and comes to its end.
+    let first = e.eval_script_sliced("a = null; var n = 0; for (var i = 0; i < 20000; i++) n += [i, { i: i }].length; ran + ',' + n");
+    let (r, count) = finish(&mut e, first);
+    assert_eq!(r.unwrap(), "0,40000");
+    assert!(count > 5, "the run suspended {count} times");
+    e.gc();
+    assert!(e.heap_bytes() < 2 * MIB, "the heap holds {} bytes", e.heap_bytes());
+}
+
+#[test]
+fn the_jobs_of_a_suspended_run_end_at_the_limit() {
+    let mut e = Engine::new();
+    e.set_heap_limit(4 * MIB);
+    e.set_gc_stress(1000);
+    e.set_slice_budget(2000);
+    // Each job keeps objects and adds the next job: the run of the jobs suspends between them and in them.
+    e.eval_script("var a = [], later = 0; function more() { for (var i = 0; i < 500; i++) a.push({ x: i }); Promise.resolve().then(more); } Promise.resolve().then(more); Promise.resolve().then(function () { later = 1; }); 0").unwrap();
+    let first = e.run_jobs_sliced();
+    let (r, count) = finish(&mut e, first);
+    assert!(matches!(r, Err(EngineError::OutOfMemory)), "{r:?}");
+    assert!(count > 20, "the run suspended {count} times");
+    assert!(e.heap_bytes_peak() <= 5 * MIB, "the peak is {}", e.heap_bytes_peak());
+    // The jobs that waited went away with the error.
+    assert_eq!(e.eval_script("var n = a.length; a = null; later + ',' + (n > 1000)").unwrap(), "1,true");
+    let first = e.run_jobs_sliced();
+    assert!(matches!(first, Ok(RunState::Done(_))), "{first:?}");
+}
+
+#[test]
+fn garbage_of_a_suspended_run_does_not_reach_the_limit() {
+    let mut e = Engine::new();
+    e.set_heap_limit(4 * MIB);
+    e.set_gc_stress(1000);
+    e.set_slice_budget(3000);
+    // The run makes 64 MiB of garbage in its slices. A value that it keeps across the slices stays correct.
+    let first = e.eval_script_sliced("var keep = { list: [] }; for (var i = 0; i < 4000; i++) { var s = new Uint8Array(16384); s[0] = i; if (i % 400 === 0) keep.list.push('v' + s[0]); } keep.list.join()");
+    let (r, count) = finish(&mut e, first);
+    assert_eq!(r.unwrap(), "v0,v144,v32,v176,v64,v208,v96,v240,v128,v16");
+    assert!(count > 5, "the run suspended {count} times");
+    assert!(e.heap_bytes_peak() <= 5 * MIB, "the peak is {}", e.heap_bytes_peak());
+}
+
+/// A script catches the RangeError of a block that does not fit, and it asks again. Each time, the engine
+/// collects before it refuses. The script must not get this work for nothing.
+#[test]
+fn a_script_that_asks_again_for_a_block_that_does_not_fit_ends() {
+    if stress() {
+        return;
+    }
+    // The script keeps something small each time: the heap becomes full, and the call ends.
+    runs_out("var keep = []; for (;;) { try { keep.push(new Uint8Array(1 << 20).fill(1)); } catch (e) { keep.push({ e: e }); } }");
+    // The script keeps nothing: each collection counts as steps for the items of the heap, so the step limit
+    // ends the call after a small number of collections.
+    let mut e = engine();
+    e.set_step_limit(50_000_000);
+    let start = std::time::Instant::now();
+    let r = e.eval_script("var keep = []; for (var i = 0; i < 200000; i++) keep.push({ i: i }); for (;;) { try { new Uint8Array(64 << 20); } catch (e) { } }");
+    assert!(matches!(r, Err(EngineError::StepLimit)), "{r:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
 }

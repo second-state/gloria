@@ -137,7 +137,7 @@ of the allocator for each block (the count adds an estimate of 16 bytes for each
 | Map, Set, WeakMap, WeakSet | The capacity of the entries and of the buckets |
 | BigInt | The digits |
 | RegExp | The program, the names of the groups, and the source text |
-| Functions | The bytecode, the constants, the position table, and the cache cells of each function of a script, one time. The source text of a script counts one time for all its functions |
+| Functions | The bytecode, the constants, the position table, and the cache cells of each function that the compiler made, from the compilation until the function goes away (`bytecode::CodeBytes`). The source text of a compilation counts one time for all its functions. The mark phase does not read the code |
 | Closures and environments | The slot of the closure, its list of cells, and the slot of each cell |
 | Generators and async functions that wait | The registers and the arguments of the frame that is saved |
 | The register stack, the arguments of the active calls, the job queue | The capacity |
@@ -159,9 +159,10 @@ function (the list in "The slack").
 
 One heap item adds 1 or 2 to the allocated amount, and 128 bytes of a block add 1. Without a limit, only a block
 of 1024 bytes or more adds to the amount: the rate of the collections for small objects is the same as before
-the count existed. With a limit, each block adds to the amount, and the threshold follows the free part of the
-limit: a collection is due after an allocated amount of one half of the free part, and not less than
-one thirty-second of the limit (1 MiB at most). A script that allocates large buffers and drops them gets a
+the count existed. With a limit, a collection is also due when the count of the bytes grew by one half of the free
+part of the limit since the last collection (not less than one thirty-second of the limit, 1 MiB at most),
+and the threshold of the items is not more than that amount. Thus a heap that is not near its limit collects
+at the rate of a heap without a limit. A script that allocates large buffers and drops them gets a
 collection before it reaches the limit (`a_collection_is_due_after_an_amount_of_bytes`).
 
 The mark phase needs little memory of its own. The elements of a long array go into the work list in parts of
@@ -178,12 +179,17 @@ The mark phase needs little memory of its own. The elements of a long array go i
    called directly (`Vm::make_room`). With a limit, one string has at most one sixteenth of the limit in code
    units (one eighth in bytes), because many operations hold the string and a copy of it.
    The register stack that does not fit gives `RangeError: Maximum call stack size exceeded`.
+   The collection before the error counts as steps: 2 steps for each live item of the heap. A script that
+   catches the error and asks again comes to the step limit, and the time of its collections has a bound.
+   If the heap is above the limit without the block, the next safepoint ends the call (item 2).
 2. **Each other allocation is small, and it does not fail.** The count goes above the limit by a small amount.
    The next safepoint of the interpreter collects. If the heap is above the limit after the collection, the call
    ends with `EngineError::OutOfMemory`. `Vm::tick`, which each long loop of a native function calls, ends the
    call in the same way when the count is above the limit.
 3. `OutOfMemory` is not a JavaScript error. It uses the path of the step limit (`Vm::fatal`): no `catch` block and
    no `finally` block runs, and the engine is in a correct state for the next call.
+   A run that can suspend (section 5b) ends in the same way in each of its slices: the run is not suspended
+   after the error, and the jobs that wait go away. The frames of a suspended run are roots, so they count.
 4. The values that the script made are live after the call, and the heap is full. The next call must drop
    them, and it needs memory for that (a call, an event object). Thus the heap gets an extra part after an
    `OutOfMemory`: the bytes above the limit at that time and the reserve (one sixteenth of the limit, 2 MiB at
@@ -221,10 +227,11 @@ The limit is not exact. These are the reasons, with the largest amount for each:
   each key). `Array.prototype.sort` holds a copy of the elements. A match of a regular expression holds the
   backtrack stack: the step budget of the matcher limits it, and an engine without a step limit has no limit
   for it. The syntax tree and the bytecode of a script exist together while the compiler runs.
-- **The system allocator.** The count has no fragmentation and no free blocks that the allocator keeps. On
-  macOS, the resident memory of a process with a heap of 256 MiB of small objects was 285 MiB to 385 MiB when
-  the allocator did not keep free large blocks (`MallocLargeCache=0`); with its default, the process kept the
-  old blocks of the vectors that grew, and the largest value was 1.4 GiB. A host on a small device also sets a
+- **The system allocator.** The count has no fragmentation and no free blocks that the allocator keeps. Measured
+  on macOS with `gloria-ref` and a limit of 256 MiB, for the scripts that fill the heap with objects, entries
+  of a Map, properties, and the values of `JSON.parse`: the resident memory at the end was 261 MiB to 316 MiB
+  when the allocator did not keep free large blocks (`MallocLargeCache=0`). With the default of the allocator
+  it was 299 MiB to 701 MiB: the process kept the old blocks of the table of the Map that grew. A host on a small device also sets a
   limit of the operating system for its process.
 
 ## 2a. The interface for host objects
@@ -451,6 +458,7 @@ active calls.
 ## 5. Interpreter, built-ins, regular expressions
 
 - Interpreter: one `loop { match instr }`. It counts steps. The test runner uses the count for its step limit.
+  A host can make a run suspend after a number of steps and continue it later (section 5b).
 - The built-ins are in Rust: `fn(vm: &mut Vm, this: Value, args: &[Value]) -> Result<Value, Value>`. The `Err` holds the thrown value.
 - Strings are UTF-16 (`[u16]`), as in the specification. Property names are interned in a table. A comparison of property names is a comparison of integers.
 - Number to string: the shortest decimal that reads back as the same number. The Rust standard library gives the digits. The engine puts them into the JavaScript format.
@@ -614,6 +622,79 @@ Not protected by an address check, with the reason:
 
 - The derived `Clone`, `PartialEq`, `Debug`, and `Drop` of the syntax tree. The limits of the parser bound them.
 - A property name, a shape, and a rope string are not recursive structures: their walks are loops.
+
+## 5b. A run that suspends and continues
+
+The code is `slice.rs`. The tests are `tests/slice.rs`, and the test runner has `--slice <N>`.
+
+**Why.** A worker of a page runs on the thread of the page. A long task of a worker must give the thread back
+to the page after some steps, and it must continue later. The engine has no thread and no second stack. But a
+call from JavaScript to JavaScript pushes a `Frame` and stays in one loop of the interpreter, so all the state
+of a run is in `vm.frames`, `vm.stack`, and `vm.handlers`. Thus the outermost run can return to the host in the
+middle of its work and start again from the same data.
+
+**The interface.** The host opts in. Without a slice budget, nothing changes.
+
+| Function | What it does |
+|---|---|
+| `Vm::set_slice_budget(steps)` | The steps of one slice. 0 (the default): no run suspends. |
+| `Vm::call_sliced(f, this, args)` | Calls a function. Returns `RunState::Done(value)` or `RunState::Suspended`. |
+| `Vm::run_program_sliced(proto)`, `Engine::eval_script_sliced(source)` | The same for a script. |
+| `Vm::run_jobs_sliced()` | Runs the promise jobs. `Done` says that the queue is empty. |
+| `Vm::resume()` | Continues the suspended run for one more slice. |
+| `Vm::cancel_suspended()` | Drops the suspended run: its frames go away. The jobs go away too if the run was `run_jobs_sliced`. |
+| `Vm::is_suspended()` | True while the VM keeps a suspended run. |
+
+`Engine` has the same functions with `EngineError` as the error.
+
+**When a run suspends.** The interpreter looks at the step count at its safepoints: a backward jump, `Call`, and
+`New`. At a safepoint with more steps than the slice permits, the run suspends if both conditions are true:
+
+1. The run is the outermost run: its entry frame is the frame that `call_sliced`, `run_program_sliced`,
+   `run_jobs_sliced`, or `resume` pushed.
+2. No native function is active (`native_depth` is 0).
+
+If one condition is false, the run goes on and looks again after 1024 steps. Only the step limit
+(`Vm::set_step_limit`) ends such a part. The step limit counts the steps of all slices of one run.
+
+| The code at the safepoint | Suspends |
+|---|---|
+| A loop or a call in the function, and in each function that it calls from JavaScript, at each depth | Yes |
+| `try`, `catch`, `finally` (also with a pending error or a pending `return`) | Yes |
+| The body of a generator that the run continues with `next()` | No: `next` is a native function |
+| An async function before its first `await` | Yes: it runs in the frame of its caller |
+| An async function after an `await`, in `run_jobs_sliced` | Yes |
+| The handler of a promise reaction that is a closure of the current realm, in `run_jobs_sliced` | Yes |
+| Between two promise jobs, in `run_jobs_sliced` | Yes |
+| A callback of a native function (`map`, `sort`, `replace`, the reviver of `JSON.parse`) | No |
+| A getter, a setter, a trap of a proxy, `toString` and `valueOf` of a conversion, an iterator of `for-of` | No |
+| The code of a direct or an indirect `eval` | No |
+| The evaluation of a module, and the body of an async generator | No |
+| A function that is not a closure of the current realm (a bound function, a function of another realm, a proxy) as the argument of `call_sliced` | No: `call_sliced` runs it as `Vm::call` does |
+
+**Async functions.** An async function did run in a native function (`async_start`), so it could not suspend.
+Now `GenStart` of an async function that is not a generator makes the generator object and the result promise,
+and the body runs on in the same frame. The handler entry `ASYNC_END` on the handler stack marks the frame. An
+`await` (`Yield` in such a frame) saves the frame in the generator object, adds a reaction whose handler is the
+generator object (`promise::await_then`), and gives the result promise to the caller. A `return` resolves the
+promise (`gen_frame_return`), and an error that reaches `ASYNC_END` rejects it. The job of the reaction continues
+the function (`Vm::async_resume`); in `run_jobs_sliced` its frame is the entry frame of the run. The order of
+the jobs and the number of ticks did not change: Test262 has the same results.
+
+**While a run is suspended.** The VM refuses each other run: `call`, `run_program`, `run_jobs`, and each sliced
+start return the error `EngineError::Suspended`, which no script can catch. The microtasks of the suspended task
+thus run only after it. The host can read and write properties, make values, and collect garbage. The frames,
+the registers, and the handlers of the suspended run are roots, as they are in a run; `GLORIA_GC_STRESS=1` with
+a collection between the slices is a test. The stack guard measures the Rust stack, and a suspended run has no
+Rust stack, so the guard does not change. An error after `resume` has the same `stack` as without slices: the
+frames are the same.
+
+**The cost.** The step check compares the count with one number (`step_stop`: the smaller of the step limit and
+the end of the slice), as it did with the step limit. The benchmarks are in docs/performance.md.
+
+**Test262.** `cargo run --release -p test262 -- --slice N` runs each script with `eval_script_sliced` and
+`run_jobs_sliced`, with `resume` in a loop. With slices of 1000, 37, and 1 steps, the results are the same as
+without slices (pass to fail: 0; fail to pass: 0; measured on 2026-12-12). The option does not go with `--save`.
 
 ## 6. How the baseline JIT will connect to Cranelift
 
