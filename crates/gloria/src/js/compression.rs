@@ -34,6 +34,9 @@ struct Codec {
     kind: Kind,
     /// The memory of the states of the page, and the part of this state.
     held: Rc<Cell<usize>>,
+    /// The memory of the states of the foreign documents, if a foreign document made this state
+    /// (`crate::frames::foreign_document`). The foreign documents hold at most one half of the limit.
+    foreign: Option<Rc<Cell<usize>>>,
     cost: usize,
     /// The bytes of the input that the decompressor did not read. They are a part of `cost`.
     input: usize,
@@ -43,6 +46,9 @@ impl Codec {
     fn close(&mut self) {
         self.kind = Kind::Closed;
         self.held.set(self.held.get().saturating_sub(self.cost));
+        if let Some(f) = &self.foreign {
+            f.set(f.get().saturating_sub(self.cost));
+        }
         self.cost = 0;
         self.input = 0;
     }
@@ -52,6 +58,9 @@ impl Codec {
         let Kind::Decompress(d) = &self.kind else { return };
         let now = d.unread();
         self.held.set((self.held.get() + now).saturating_sub(self.input));
+        if let Some(f) = &self.foreign {
+            f.set((f.get() + now).saturating_sub(self.input));
+        }
         self.cost = (self.cost + now).saturating_sub(self.input);
         self.input = now;
     }
@@ -82,7 +91,8 @@ fn codec(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let compress = vm.to_boolean(arg(args, 0));
     let name = string(vm, arg(args, 1))?;
     let Some(format) = format(&name) else { return Ok(Value::NULL) };
-    let held = core(vm).map(|c| c.codec_held.clone()).unwrap_or_default();
+    let is_foreign = super::worker::foreign(vm);
+    let (held, foreign_held) = core(vm).map(|c| (c.codec_held.clone(), c.codec_foreign.clone())).unwrap_or_default();
     let cost = if compress { COMPRESSOR_BYTES } else { DECOMPRESSOR_BYTES };
     // The states of streams that no script holds are garbage. Ask for a collection each time the states grow
     // into the next eighth of the limit, and when the limit stops a new state.
@@ -90,13 +100,23 @@ fn codec(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if after > MAX_CODEC_BYTES || before / (MAX_CODEC_BYTES / 8) != after / (MAX_CODEC_BYTES / 8) {
         vm.request_gc();
     }
-    if after > MAX_CODEC_BYTES {
+    // A frame of another origin must not take the memory that the page needs: the foreign documents hold at
+    // most one half.
+    let foreign_full = is_foreign && foreign_held.get() + cost > MAX_CODEC_BYTES / 2;
+    if foreign_full {
+        vm.request_gc();
+    }
+    if after > MAX_CODEC_BYTES || foreign_full {
         return vm.range_err("Too many compression streams are open");
     }
     held.set(held.get() + cost);
+    let foreign = is_foreign.then_some(foreign_held);
+    if let Some(f) = &foreign {
+        f.set(f.get() + cost);
+    }
     let kind = if compress { Kind::Compress(Box::new(Compressor::new(format))) } else { Kind::Decompress(Box::new(Decompressor::new(format))) };
     let proto = vm.realm.object_proto;
-    Ok(Value::obj(vm.new_host_object(proto, Box::new(Codec { kind, held, cost, input: 0 }))))
+    Ok(Value::obj(vm.new_host_object(proto, Box::new(Codec { kind, held, foreign, cost, input: 0 }))))
 }
 
 fn state(vm: &mut Vm, v: Value) -> JsResult<&mut Codec> {
@@ -142,7 +162,7 @@ fn decompress_push(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     vm.tick((data.len() / 64) as u64 + 1)?;
     let s = state(vm, arg(args, 0))?;
     // The input that waits is memory of the page: it counts in the limit of the states.
-    if s.held.get() + data.len() > MAX_CODEC_BYTES {
+    if s.held.get() + data.len() > MAX_CODEC_BYTES || s.foreign.as_ref().is_some_and(|f| f.get() + data.len() > MAX_CODEC_BYTES / 2) {
         s.close();
         return vm.range_err("The compression streams hold too much data that no script read");
     }

@@ -161,6 +161,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   data of another frame must use `frame_window` or `frames::can_read`, and it needs an attack test in
   `tests/frames_cross_origin.rs`. `docs/browser-design.md`, section 9 "Frames", has the rules, the reasons of
   `PageEvent::FrameBlocked`, and what is not implemented (tests: `tests/frames.rs`, `tests/frames_security.rs`).
+  A thing that waits for a frame (a navigation in `Page::later`, for example) must name the document that asked
+  (`page::Asker`), not only the id of the frame: the frame can show a document of another origin when the thing
+  runs. The cookies and the requests of a document use its URL, so each new place that changes `Core.url` must
+  keep the origin (`Core::url_has_own_origin`). `tests/frames_review.rs` has the attack tests of two independent
+  reviews; the test `s18` there is open (the heap has no part for the foreign documents).
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host
   gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has only `digest` (`js/digest.rs`).
   `tests/dom_globals.rs` lists each usual global: it is implemented, or it is not defined on purpose. Keep the list

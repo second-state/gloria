@@ -557,7 +557,8 @@ impl Page {
 
     fn traverse(&mut self, index: usize) {
         let entry = self.nav.entries[index].clone();
-        if entry.document == self.nav.document && self.nav.entries[self.nav.index].document == entry.document {
+        // One more guard: the document gets the URL of the entry, and its cookies come from its URL.
+        if entry.document == self.nav.document && self.nav.entries[self.nav.index].document == entry.document && self.c.url_has_own_origin(&entry.url) {
             // The entry is another fragment of the document that the page shows.
             self.save_scroll();
             let old_url = self.c.url.clone();

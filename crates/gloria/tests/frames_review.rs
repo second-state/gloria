@@ -1011,6 +1011,68 @@ fn s15_push_state_keeps_the_origin_of_the_url() {
     assert_eq!(eval_frame(&mut h, 0, "return [location.href, history.state]"), r#"["http://a.test/landing",null]"#);
 }
 
+// The attack: a page of b.test has a `base` element with a URL of a.test and a `srcdoc` frame. The frame
+// sends a form to a.test in the top frame. The request must be a request of b.test: the base URL of a
+// document is not its identity. Before the fix the request had `Origin: http://a.test`, the `Referer` of
+// a.test, and the `SameSite` cookies of a.test.
 #[test]
-fn zz_probe() {
+fn s16_the_base_url_does_not_give_the_initiator_of_a_request() {
+    for inner in [
+        "<form id=q method=post action='http://a.test/transfer' target=_top></form><script>document.getElementById('q').submit()</script>",
+        "<form id=q method=post action='http://a.test/transfer'></form><script>document.getElementById('q').submit()</script>",
+    ] {
+        let mut h = empty();
+        h.net.respond("GET", &format!("{A}/login"), ScriptedResponse::html("<title>login</title>").header("Set-Cookie", "strict=s; SameSite=Strict").header("Set-Cookie", "lax=l; SameSite=Lax"));
+        h.page.navigate(&format!("{A}/login"));
+        settle(&mut h);
+        h.net.respond("POST", &format!("{A}/transfer"), ScriptedResponse::html("<title>done</title>"));
+        h.net.respond("GET", &format!("{B}/evil"), ScriptedResponse::html(&format!("<!doctype html><base href='http://a.test/account'><iframe srcdoc=\"{inner}\"></iframe>")));
+        h.page.navigate(&format!("{B}/evil"));
+        settle(&mut h);
+        assert_eq!(header_of(&h, "POST", "/transfer", "cookie"), None, "{inner}");
+        assert_eq!(header_of(&h, "POST", "/transfer", "origin").as_deref(), Some("http://b.test"), "{inner}");
+        assert_eq!(header_of(&h, "POST", "/transfer", "referer").as_deref(), Some("http://b.test/"), "{inner}");
+    }
+}
+
+// The states of the compression streams of a page have one limit. A frame of another origin holds at most
+// one half of it: the page can still make a stream.
+#[test]
+fn s17_a_foreign_frame_does_not_take_all_compression_streams() {
+    let mut h = pair("<script>var hold = []; var made = 0; try { for (;;) { hold.push(new CompressionStream('gzip')); made++; } } catch (e) { var stop = e.name; }</script>");
+    assert_eq!(eval_frame(&mut h, 0, "return [stop, made > 10]"), r#"["RangeError",true]"#);
+    assert!(h.page.stream_memory() <= gloria::js::compression::MAX_CODEC_BYTES / 2, "{}", h.page.stream_memory());
+    assert_eq!(top_try(&mut h, "new CompressionStream('gzip') instanceof CompressionStream"), "boolean:true");
+    // A frame in the foreign frame with the origin of the page is not foreign; an `about:blank` frame of the
+    // foreign frame is foreign.
+    eval_frame(&mut h, 0, "hold.length = 0; document.body.appendChild(document.createElement('iframe')); return 1");
+    settle(&mut h);
+    h.page.gc();
+    assert_eq!(eval_frame(&mut h, 1, "let n = 0; const hold = []; try { for (;;) { hold.push(new CompressionStream('gzip')); n++; } } catch (e) {} window.hold = hold; return [origin, n > 10]"), r#"["http://b.test",true]"#);
+    assert!(h.page.stream_memory() <= gloria::js::compression::MAX_CODEC_BYTES / 2, "{}", h.page.stream_memory());
+}
+
+// The heap of a page has one limit for all its documents: it has no part for the foreign documents. A frame
+// of another origin fills the heap, and the page cannot make a large buffer after that. Measured with a
+// limit of 160 MiB (release build): the heap of the page and one empty frame is 11.8 MB; the frame fills the
+// heap to 176 MB in 5 tasks; each task ends with `PageEvent::OutOfMemory` for the URL of the frame; a small
+// script of the page runs, and `new Uint8Array(8 << 20)` of the page throws a RangeError.
+#[test]
+#[ignore = "open: the heap has no part for the foreign documents; the fix is a design decision (a part of the heap limit for each origin)"]
+fn s18_a_foreign_frame_fills_the_heap_of_the_page() {
+    let mut h = empty();
+    h.page.set_heap_limit(160 << 20);
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&doc(&format!("<script>var secret = 1;</script><iframe id=f src='{B}/frame'></iframe>"))));
+    h.net.respond("GET", &format!("{B}/frame"), other(""));
+    h.page.navigate(&format!("{A}/"));
+    settle(&mut h);
+    let _ = h.page.eval_in_frame(0, "var hold = []; setInterval(() => { for (;;) hold.push(new Array(4096).fill(1.5)); }, 1); 1");
+    for _ in 0..5 {
+        h.clock.advance(5.0);
+        h.page.pump();
+    }
+    let urls: Vec<String> = h.page.take_events().into_iter().filter_map(|e| if let PageEvent::OutOfMemory { url } = e { Some(url) } else { None }).collect();
+    assert!(!urls.is_empty() && urls.iter().all(|u| u == "http://b.test/frame"), "{urls:?}");
+    assert_eq!(h.page.eval("[1, 2, 3].map((x) => x * 2).join()").as_deref(), Ok("2,4,6"));
+    assert_eq!(h.page.eval("new Uint8Array(8 << 20).length").as_deref(), Ok("8388608"));
 }

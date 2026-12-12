@@ -603,7 +603,7 @@ pub(crate) struct Asker {
     /// The URL that gives the origin (`Core::origin_url`).
     pub(crate) origin_url: String,
     /// The URL of the document for the `Referer` header, the `Origin` header, and the `SameSite` rule of the
-    /// request. A document with an `about:` URL gives the URL of its parent.
+    /// request. A document with an `about:` URL gives the URL that gives its origin.
     pub(crate) url: String,
 }
 
@@ -907,6 +907,8 @@ pub(crate) struct Core {
     pub(crate) canvas_held: Rc<crate::canvas::Budget>,
     /// The memory that the states of the compression streams of the page hold (`js::compression`).
     pub(crate) codec_held: Rc<std::cell::Cell<usize>>,
+    /// The part of `codec_held` that the foreign documents hold.
+    pub(crate) codec_foreign: Rc<std::cell::Cell<usize>>,
     /// The number of bytes of the canvases over which the page asks the collector to run
     /// (`crate::js::canvas::collect_if_much_memory`).
     pub(crate) canvas_collect_over: usize,
@@ -2092,6 +2094,7 @@ impl Page {
             canvas_epoch: 0,
             canvas_held: Rc::new(crate::canvas::budget()),
             codec_held: Rc::default(),
+            codec_foreign: Rc::default(),
             canvas_collect_over: crate::canvas::MAX_PAGE_BYTES / 2,
             canvas_collect_over_foreign: crate::canvas::MAX_PAGE_BYTES / 4,
             fragment: None,
@@ -2643,10 +2646,8 @@ impl Page {
 
     /// The identity of the current document as the document that asks for a navigation.
     pub(crate) fn asker(&self) -> Asker {
-        let url = match &self.c.fallback_base {
-            Some(base) if self.c.url.starts_with("about:") => base.clone(),
-            _ => self.c.url.clone(),
-        };
+        // The base URL of a document is not its identity: a `base` element sets it to each URL.
+        let url = if self.c.url.starts_with("about:") { self.c.origin_url().to_string() } else { self.c.url.clone() };
         Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url }
     }
 
