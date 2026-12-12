@@ -160,3 +160,16 @@ fn the_gc_makes_entries_with_object_ids_invalid() {
         "210000"
     );
 }
+
+#[test]
+fn a_shape_id_that_the_gc_freed_gets_no_old_entry() {
+    // The shapes of the objects of the first script go away in the collection, and the shapes of the second
+    // script get their ids. An entry for an own property must not read the slot of the old shape.
+    let mut e = Engine::new();
+    e.eval_script("function read(o) { return o.x } for (var i = 0; i < 200; i++) { var o = {}; o['p' + i] = 1; o.x = 'old'; read(o); read(o); } o = null; 0").unwrap();
+    e.gc();
+    let out = e
+        .eval_script("var seen = []; for (var i = 0; i < 2000; i++) { var o = {}; o['q' + i] = 'wrong'; seen.push(read(o)); o['r' + i] = 'wrong'; seen.push(read(o)); } seen.filter(function (v) { return v !== undefined; }).length")
+        .unwrap();
+    assert_eq!(out, "0");
+}

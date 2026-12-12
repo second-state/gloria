@@ -143,8 +143,8 @@ fn shadow_realm_import_value(vm: &mut Vm, this: Value, args: &[Value]) -> JsResu
         return vm.type_err("ShadowRealm.prototype.importValue requires a string as the export name");
     }
     // The import runs in the realm of the ShadowRealm. That realm has its own module records.
-    let referrer = vm.heap.referrer;
-    let inner = vm.in_realm(eval_realm, |vm| crate::module::import_call(vm, referrer, specifier, None, crate::ast::ImportPhase::Evaluation))?;
+    let referrer = vm.heap.referrer.clone();
+    let inner = vm.in_realm(eval_realm, |vm| crate::module::import_call(vm, &referrer, specifier, None, crate::ast::ImportPhase::Evaluation))?;
     let on_fulfilled = vm.make_native_closure("", 1, export_getter, vec![export_name]);
     let on_rejected = vm.realm.thrower;
     let cap = new_capability(vm, promise_ctor_value(vm))?;

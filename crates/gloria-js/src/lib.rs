@@ -306,7 +306,7 @@ impl Engine {
         match e {
             parser::ParseError::Syntax { name, message, pos } => {
                 let heap = &self.vm.heap;
-                let file = heap.atom_to_rust(heap.referrer);
+                let file = heap.referrer.to_string();
                 let (line, column) = bytecode::Origin::new(heap.origin.0, heap.origin.1, false).line_col(source, pos);
                 EngineError::Parse { name: name.to_string(), message, pos: Some(SourcePos { file, line, column }) }
             }
@@ -351,7 +351,7 @@ impl Engine {
     /// before the text in its first line. The positions of errors and `error.stack` use these values.
     /// A host sets them for a script that is a part of a file (an inline script of an HTML document).
     pub fn set_script_origin(&mut self, name: &str, line: u32, column: u32) {
-        self.vm.heap.referrer = self.vm.heap.atom(name);
+        self.vm.heap.referrer = self.vm.heap.script_name(name);
         self.vm.heap.origin = (line, column, false);
     }
 
@@ -365,7 +365,7 @@ impl Engine {
     /// `eval_module` for a module that is a part of the file `name`: `line` is the number of lines of the file
     /// before the text, and `column` is the number of UTF-16 code units before the text in its first line.
     pub fn eval_module_at(&mut self, source: &str, name: &str, line: u32, column: u32) -> Result<String, EngineError> {
-        let old = (self.vm.heap.referrer, self.vm.heap.origin);
+        let old = (self.vm.heap.referrer.clone(), self.vm.heap.origin);
         self.set_script_origin(name, line, column);
         let parsed = parser::parse_module(source).map_err(|e| self.parse_error(e, source, None));
         (self.vm.heap.referrer, self.vm.heap.origin) = old;

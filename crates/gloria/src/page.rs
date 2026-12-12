@@ -18,7 +18,7 @@ use crate::js;
 use crate::layout::fragment::{self, Fragment};
 use crate::layout::tree::{self, ElementImage, ImageInfo, Resources};
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
-use crate::net::url::Url;
+use crate::net::url::{Url, MAX_URL_LEN};
 use crate::paint::build::{build_within, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
 use crate::style::Cursor;
@@ -794,7 +794,13 @@ pub(crate) struct SharedNetwork {
 }
 
 impl SharedNetwork {
+    /// Gives a request to the host. A URL that is longer than `MAX_URL_LEN` fails as a network error: the URL
+    /// parser refuses such a URL, but a text that is not a URL (the path of a local file) does not go through it.
     pub(crate) fn start(&mut self, id: RequestId, request: Request) {
+        if request.url.len() > MAX_URL_LEN {
+            self.backlog.borrow_mut().push_back((id, NetworkEvent::Error("the URL is longer than 2 MiB".to_string())));
+            return;
+        }
         self.network.borrow_mut().start(id, request);
     }
     pub(crate) fn cancel(&mut self, id: RequestId) {

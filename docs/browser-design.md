@@ -2095,6 +2095,7 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 | The messages that wait, and the data of `blob:` URLs | `Page::set_message_limit`, `Page::set_blob_limit` ("The memory of messages and of Blob objects") |
 | The state of the compression streams | Its own limit (section 6, "DEFLATE and the compression streams") |
 | The style sheets and the names of elements and attributes | None |
+| The URL of each document and of each entry of the session history | 2 MiB for one URL ("The length of a URL" below); no limit for the number of entries |
 | The temporary data of a native function, and the free blocks that the system allocator keeps | `docs/js-engine-design.md`, section 2b, "The slack" |
 
 **The part of the foreign documents.** The foreign documents of a page (`frames::foreign_core`: the documents
@@ -2102,7 +2103,7 @@ of the frames whose origin is not the origin of the document of the page) hold a
 limit together, as for the other budgets. The document of the page and the documents of its origin have the
 heap limit minus what the foreign documents hold. The number follows `Page::set_heap_limit`; the host has no
 other setter. `Page::heap_memory()` gives `foreign_bytes`, `foreign_peak`, and `foreign_limit`.
-The tests are `s18` and `s26` to `s32` of `crates/gloria/tests/frames_review.rs`.
+The tests are `s18` and `s26` to `s34` of `crates/gloria/tests/frames_review.rs`.
 
 - **How.** The realm of a foreign document is a guest realm of the engine (`dom::create_frame_realm`,
   `Vm::create_realm_in`; `docs/js-engine-design.md`, section 2b, "The guest part"). The origin of a document
@@ -2153,7 +2154,7 @@ the page got a RangeError for a buffer of 8 MiB. Now, after 8 tasks of the frame
 | `ShadowRealm` objects (5 MiB each, made in one native function) | 101 MiB | Yes |
 | Buffers of 1 MiB (the script gets a RangeError) | 79 MiB | Yes |
 | The same in an `about:blank` frame or with a frame of a third origin in the frame | 94 MiB to 96 MiB | Yes |
-| `location.hash` with 4 MiB of text, 20 times in each task | 108 MiB (172 MiB before the rule for the start of a task) | Yes |
+| `location.hash` with 4 MiB of text, 20 times in each task (measured before the limit of a URL; now each is a `SyntaxError`) | 108 MiB (172 MiB before the rule for the start of a task) | Yes |
 | Messages of 1 MiB to the page, 400 in each task; the listener of the page keeps nothing | 19 MiB; the heap of the page had 69 MiB at most | Yes |
 | The same, and the listener of the page keeps each message | 5 MiB; the page fills its own part | No: the page holds the values |
 
@@ -2161,20 +2162,42 @@ What the part does not stop:
 
 - The memory of one native function ("The slack" in the design of the engine). The count has it, and the next
   task of a foreign document does not start.
-- A URL of a document is a property name in the heap (the name of its scripts), and no collection frees a
-  property name. A frame that changes its fragment to a long text keeps that memory in its part until the
-  page navigates: the frame in the table above runs no task again.
-- No collection frees a shape or a property name (`docs/js-engine-design.md`, section 7), and each realm
-  makes shapes for its built-in objects. They stay in the count of the foreign documents after the frame went
-  away. Measured: a page that added and removed 30 frames of another origin, one after the other, had
-  20.6 MiB in the count of the foreign documents with no frame (the number did not grow with 10 more frames),
-  and its heap had 44 MiB. A host with a small heap limit sees this as less room for the next frame.
+- No collection frees a property name (`docs/js-engine-design.md`, section 7). The names that a foreign
+  document made stay in the count of the foreign documents after the frame went away.
+- A full collection frees the shapes of a document that went away (`docs/js-engine-design.md`, section 3, "The
+  collection of shapes"). Before, they stayed in the count of the foreign documents: the 20 frames of another
+  origin that `s34` adds and removes left 13.0 MB, and each navigation of a foreign frame left 73 KB. Now the
+  count goes back to its value before the frames (`s34`).
+- The URL of a document is the name of its scripts in the engine. Before, the name was an interned property
+  name, and a frame that changed its fragment 2000 times kept 2.3 MB more in its part (`s33`). Now the name
+  is a string of the code that the collection frees with the code.
 - A document of the origin of the page that a foreign document loads in a frame. Its values count for the
   page. The foreign document selects the URL, and it runs no script in it.
 - The memory outside of the heap (the table above), which has its own limits.
 
 A host on a small device also sets a limit of the operating system for its process: the limits of the page do
 not bound each kind of memory, as the table shows.
+
+### The length of a URL
+
+A URL has at most 2 MiB (`net::url::MAX_URL_LEN`, the limit of Chromium). The page keeps the URL of each
+document and of each history entry, and a script controls its length. The URL parser checks the length: a URL
+that is longer is failure (`ParseError::TooLong`), so each operation fails as the standard says for a URL that
+does not parse. A `data:` URL has no limit, because an image can be a long `data:` URL
+(`toDataURL`). Two other places check the length of a text that does not go through the parser (the path of a
+local file of the reference backend, a `data:` URL): `Page::navigate_with` and the network of the page
+(`SharedNetwork::start`). The test is `a_url_that_is_longer_than_2_mib_is_not_a_url` in
+`crates/gloria/tests/dom_url.rs`.
+
+| A URL longer than 2 MiB in | Result |
+|---|---|
+| `new URL`, `URL.canParse`, `new Request`, `fetch`, `new Worker` | `TypeError`, `false`, `TypeError`, a rejected promise with a `TypeError`, a `SyntaxError` DOMException |
+| `XMLHttpRequest.prototype.open` | A `SyntaxError` DOMException |
+| `history.pushState`, `history.replaceState` | A `SecurityError` DOMException |
+| `location.href`, `location.assign`, `location.replace`, `location.hash`, and the other setters | A `SyntaxError` DOMException (a document whose base URL is not a URL gives the text to the navigation, which does nothing) |
+| A link, a form, `window.open` of a frame, the navigation of a frame | The navigation does nothing |
+| The `src` attribute of a frame | The frame shows `about:blank` |
+| A request of the page (an image, a style sheet, a script) | A network error; the host does not get the request |
 
 ### The layout limit
 

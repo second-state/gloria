@@ -35,6 +35,8 @@
 //!   the remainder of Unicode) the result is [`ParseError::IdnaNotSupported`]. The parser never
 //!   gives a host that it cannot verify.
 //! - The parser does not report validation errors. It reports only failure.
+//! - A URL that is longer than [`MAX_URL_LEN`] is failure ([`ParseError::TooLong`]). The standard has no
+//!   limit. A `data:` URL has no limit.
 //! - The parser always uses UTF-8 for the query. Other document encodings are not implemented.
 //! - The origin of a `blob:` URL comes from its path. There is no blob URL store.
 //! - An opaque origin has no identity here. Two opaque origins are never the same origin.
@@ -161,7 +163,14 @@ pub enum ParseError {
     /// The host is a non-ASCII domain that needs the UTS 46 table. This file has no table.
     /// This is not a statement that the domain is invalid.
     IdnaNotSupported,
+    /// The serialization of the URL is longer than [`MAX_URL_LEN`].
+    TooLong,
 }
+
+/// The largest number of bytes of a URL that the parser gives: 2 MiB, the limit of Chromium. A page keeps the
+/// URL of each document and of each history entry, and a script controls their length. A `data:` URL has no
+/// limit: an image can be a long `data:` URL (`HTMLCanvasElement.toDataURL`).
+pub const MAX_URL_LEN: usize = 2 << 20;
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -172,6 +181,7 @@ impl std::fmt::Display for ParseError {
             ParseError::InvalidHost => "invalid host",
             ParseError::InvalidPort => "invalid port",
             ParseError::IdnaNotSupported => "internationalized domain name is not supported",
+            ParseError::TooLong => "the URL is longer than 2 MiB",
         })
     }
 }
@@ -804,13 +814,33 @@ impl Url {
         }
     }
 
-    /// The URL parser (URL Standard, section 4.4), with UTF-8 as the encoding.
+    /// The URL parser (URL Standard, section 4.4), with UTF-8 as the encoding. A URL that is longer than
+    /// [`MAX_URL_LEN`] is failure, except a `data:` URL.
     pub fn parse(input: &str, base: Option<&Url>) -> Result<Url, ParseError> {
         let trimmed = input.trim_matches(|c: char| c <= ' ');
         let chars = strip_tab_and_newline(trimmed);
         let mut url = Url::blank();
         url.run(&chars, base, None)?;
+        if url.serialized_len() > MAX_URL_LEN && url.scheme != "data" {
+            return Err(ParseError::TooLong);
+        }
         Ok(url)
+    }
+
+    /// The number of bytes of `href`, or a little more. The function does not make the string.
+    fn serialized_len(&self) -> usize {
+        let host = match &self.host {
+            Some(Host::Domain(s) | Host::Opaque(s)) => s.len(),
+            Some(Host::Ipv4(_) | Host::Ipv6(_)) => 41,
+            Some(Host::Empty) | None => 0,
+        };
+        let path = match &self.path {
+            Path::Opaque(s) => s.len(),
+            Path::List(list) => list.iter().map(|s| s.len() + 1).sum(),
+        };
+        // The separators, the port, and the "/." before a path that starts with an empty segment.
+        let other = 16;
+        self.scheme.len() + self.username.len() + self.password.len() + host + path + self.query.as_ref().map_or(0, String::len) + self.fragment.as_ref().map_or(0, String::len) + other
     }
 
     /// Tells whether the input parses (the `URL.canParse()` function).

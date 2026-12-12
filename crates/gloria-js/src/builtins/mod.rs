@@ -215,7 +215,7 @@ impl Vm {
     /// its first line. The positions of errors and `error.stack` use these values. A SyntaxError of the text
     /// is a thrown SyntaxError object with the position (`Vm::error_report`).
     pub fn eval_script_at(&mut self, src: &str, name: &str, line: u32, column: u32) -> JsResult<Value> {
-        let name = self.heap.atom(name);
+        let name = self.heap.script_name(name);
         self.eval_source_at(src, Vec::new(), false, Some((name, line, column)))
     }
 
@@ -235,17 +235,17 @@ impl Vm {
         self.heap.guard_realm();
     }
 
-    fn eval_source_at(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Atom, u32, u32)>) -> JsResult<Value> {
+    fn eval_source_at(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Rc<str>, u32, u32)>) -> JsResult<Value> {
         use crate::parser::{parse_eval, EvalOuter, ParseError};
         // Text that a script gives while it runs is the text of an `eval`. Text of the host is a script.
         let site = match at {
             Some(site) => Some(site),
-            None if self.frames.is_empty() => Some((self.heap.referrer, self.heap.origin.0, self.heap.origin.1)),
+            None if self.frames.is_empty() => Some((self.heap.referrer.clone(), self.heap.origin.0, self.heap.origin.1)),
             None => None,
         };
         let program = match parse_eval(src, &EvalOuter { lone_surrogates, ..EvalOuter::default() }) {
             Ok(p) => p,
-            Err(ParseError::Syntax { message, pos, .. }) => return Err(self.syntax_error_at(&message, src, pos, site)),
+            Err(ParseError::Syntax { message, pos, .. }) => return Err(self.syntax_error_at(&message, src, pos, site.clone())),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
         };
         let old = crate::module::enter_active_referrer(self);

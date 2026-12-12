@@ -4,6 +4,8 @@
 //! and the index of an instruction. The record is cheap. The text of the stack, the lines, and the columns are
 //! made only when a script reads `error.stack` or when the host asks for a report.
 
+use std::rc::Rc;
+
 use crate::bytecode::{ErrorData, Origin, TraceFrame};
 use crate::heap::{Atom, ObjectKind, PropKey};
 use crate::interp::Vm;
@@ -39,7 +41,7 @@ impl Vm {
     }
 
     /// Record that the SyntaxError `error` is at a position of the script `file`.
-    pub(crate) fn set_error_site(&mut self, error: Value, file: Atom, line: u32, column: u32) {
+    pub(crate) fn set_error_site(&mut self, error: Value, file: Rc<str>, line: u32, column: u32) {
         let Some(o) = error.as_obj() else { return };
         if let ObjectKind::Error(data) = &mut self.heap.obj_mut(o).kind {
             data.get_or_insert_with(Default::default).site = Some((file, line, column));
@@ -48,7 +50,7 @@ impl Vm {
 
     /// Make the SyntaxError of a parse failure at the byte `pos` of `source`. `site` is the name of the script
     /// and where it is in its file. Without it (the text of an `eval`), the error has only the stack of the caller.
-    pub(crate) fn syntax_error_at(&mut self, message: &str, source: &str, pos: u32, site: Option<(Atom, u32, u32)>) -> Value {
+    pub(crate) fn syntax_error_at(&mut self, message: &str, source: &str, pos: u32, site: Option<(Rc<str>, u32, u32)>) -> Value {
         let e = self.make_error(crate::interp::ErrorType::Syntax, message);
         if let Some((file, line, column)) = site {
             let (line, column) = Origin::new(line, column, false).line_col(source, pos);
@@ -59,18 +61,18 @@ impl Vm {
 
     fn frame_pos(&self, f: &TraceFrame) -> (String, u32, u32) {
         let (line, column) = f.proto.line_col(f.pc.saturating_sub(1));
-        (self.heap.atom_to_rust(f.proto.referrer), line, column)
+        (f.proto.referrer.to_string(), line, column)
     }
 
     /// A call in a script that has a name and that is not the text of an `eval`.
     fn in_script(&self, f: &TraceFrame) -> bool {
-        !f.proto.origin.is_eval && !self.heap.atom_to_rust(f.proto.referrer).is_empty()
+        !f.proto.origin.is_eval && !f.proto.referrer.is_empty()
     }
 
     /// The lines of the calls, each with four spaces and `at` before it, in the format of V8.
     fn stack_lines(&self, data: &ErrorData, out: &mut String) {
-        if let Some((file, line, column)) = data.site {
-            out.push_str(&format!("\n    at {}:{line}:{column}", self.heap.atom_to_rust(file)));
+        if let Some((file, line, column)) = &data.site {
+            out.push_str(&format!("\n    at {file}:{line}:{column}"));
         }
         for f in data.frames.iter() {
             let name = self.heap.atom_to_rust(f.proto.name);
@@ -141,8 +143,8 @@ impl Vm {
             SourcePos { file, line, column }
         };
         if let Some(data) = self.error_data(v) {
-            if let Some((file, line, column)) = data.site {
-                return Some(SourcePos { file: self.heap.atom_to_rust(file), line, column });
+            if let Some((file, line, column)) = &data.site {
+                return Some(SourcePos { file: file.to_string(), line: *line, column: *column });
             }
             return data.frames.iter().find(|f| self.in_script(f)).map(from);
         }

@@ -262,11 +262,11 @@ pub enum Instr {
     IterNext { dst: Reg, iter: Reg, done: u32 },
     /// Call `return` of the iterator. With `suppress`, ignore the error that it throws (an error is already in flight).
     IterClose { iter: Reg, suppress: bool },
-    /// `import(spec)`. `spec + 1` is the options argument when `has_options` is set.
-    /// `referrer` is the name of the script or module that contains the call.
-    ImportCall { dst: Reg, spec: Reg, has_options: bool, phase: crate::ast::ImportPhase, referrer: Atom },
-    /// `import.meta` of the module with the name `module`.
-    ImportMeta { dst: Reg, module: Atom },
+    /// `import(spec)`. `spec + 1` is the options argument when `has_options` is set. The referrer is the
+    /// name of the function that runs (`FunctionProto::referrer`).
+    ImportCall { dst: Reg, spec: Reg, has_options: bool, phase: crate::ast::ImportPhase },
+    /// `import.meta` of the module whose name is the name of the function that runs (`FunctionProto::referrer`).
+    ImportMeta { dst: Reg },
     /// A `using` declaration: add the value `src` to the array of resources `stack`. With `is_await`, the declaration is `await using`.
     UsingAdd { stack: Reg, src: Reg, is_await: bool },
     /// DisposeResources. `base` is the array of resources, `base+1` the error in flight (or a hole), `base+2` the flags,
@@ -341,7 +341,7 @@ pub struct FunctionProto {
     pub eval_sites: Vec<Rc<crate::compiler::EvalSite>>,
     /// The name of the script or module that contains this function.
     /// Code that `eval` or `Function` compiles while this function runs gets the same name.
-    pub referrer: Atom,
+    pub referrer: Rc<str>,
     /// The position table: for an instruction, the position in `source` of the code that made it.
     /// It is a list of pairs: the difference of the instruction index, and the difference of the position.
     /// Each number is a variable-length integer. Only an error report reads the table.
@@ -539,7 +539,7 @@ pub struct ErrorData {
     /// The calls that were active, the innermost first.
     pub frames: Box<[TraceFrame]>,
     /// A SyntaxError of a script of the host: the name of the script, the line, and the column of the error.
-    pub site: Option<(Atom, u32, u32)>,
+    pub site: Option<(Rc<str>, u32, u32)>,
 }
 
 #[cfg(test)]

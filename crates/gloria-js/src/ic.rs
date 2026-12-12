@@ -8,7 +8,8 @@
 //! An entry records the shape of the object where the lookup starts. What makes an entry valid:
 //!
 //! - A shape that is not a dictionary shape never changes. It gives the keys, the slots, the attributes, and
-//!   the prototype. An entry for an own property of such a shape is always valid (`epoch` is 0).
+//!   the prototype. An entry for an own property of such a shape is valid while the shape lives: it records
+//!   `Heap::shape_era`. A full collection that frees a shape starts a new era, because a new shape can get the id.
 //! - All other entries depend on more than that shape: a property on the prototype chain, a property of a
 //!   dictionary shape, a property of the global object, a new property (no setter on the chain).
 //!   Such an entry records `Heap::epoch`. It is valid only while the heap is in that epoch.
@@ -23,8 +24,9 @@
 //! - `length` (arrays, String objects), and `caller` and `arguments` (sloppy functions) are not in the shape.
 //!   A cache never holds these names.
 //!
-//! The GC does not trace a cache. An entry holds only a shape id (shapes are not collected) and, with an epoch,
-//! an object id. The GC starts a new epoch, thus it makes all entries with an object id invalid.
+//! The GC does not trace a cache. An entry holds a shape id and, with an epoch, an object id. The GC starts a new
+//! epoch, thus it makes all entries with an object id invalid. A collection that frees a shape starts a new era,
+//! thus it makes all other entries invalid. An epoch is less than `IC_ERA`, and an era after the first is not.
 
 use std::cell::Cell;
 
@@ -50,7 +52,7 @@ pub struct IcEntry {
     /// For a read: the id of the prototype that has the property, or `NONE` for an own property.
     /// For a write: the new shape of the object if the write adds the property, or `NONE`.
     aux: u32,
-    /// 0: the entry is always valid. If not 0: the entry is valid only while `Heap::epoch` has this value.
+    /// The entry is valid only while `Heap::epoch` or `Heap::shape_era` has this value.
     epoch: u32,
 }
 
@@ -105,7 +107,7 @@ impl Heap {
         for c in cell {
             let e = c.get();
             if e.shape == ob.shape.0 {
-                if (e.epoch != 0 && e.epoch != self.epoch) || is_exotic(&ob.kind) {
+                if (e.epoch != self.shape_era && e.epoch != self.epoch) || is_exotic(&ob.kind) {
                     return None;
                 }
                 let holder = if e.aux == NONE { ob } else { self.obj(ObjId(e.aux)) };
@@ -120,13 +122,13 @@ impl Heap {
     pub(crate) fn ic_set(&mut self, caches: &[Cell<IcEntry>], ic: u16, id: ObjId, v: Value) -> bool {
         let base = ic as usize * IC_WAYS;
         let Some(cell) = caches.get(base..base + IC_WAYS) else { return false };
-        let epoch = self.epoch;
+        let (epoch, era) = (self.epoch, self.shape_era);
         let trusted = self.trusted;
         let ob = self.obj_mut(id);
         for c in cell {
             let e = c.get();
             if e.shape == ob.shape.0 {
-                if (e.epoch != 0 && e.epoch != epoch) || is_exotic(&ob.kind) || guarded_write(ob.marks, trusted) {
+                if (e.epoch != era && e.epoch != epoch) || is_exotic(&ob.kind) || guarded_write(ob.marks, trusted) {
                     return false;
                 }
                 if e.aux == NONE {
@@ -240,7 +242,7 @@ impl Vm {
                     self.heap.shapes[shape.0 as usize].ic_cached |= hop == 0;
                     IcEntry { shape: shape.0, slot, aux: seen.0, epoch: self.ic_epoch()? }
                 } else if hop == 0 && !start_is_dict {
-                    IcEntry { shape: shape.0, slot, aux: NONE, epoch: 0 }
+                    IcEntry { shape: shape.0, slot, aux: NONE, epoch: self.heap.shape_era }
                 } else if hop == 0 {
                     self.heap.shapes[shape.0 as usize].ic_cached = true;
                     IcEntry { shape: shape.0, slot, aux: NONE, epoch: self.ic_epoch()? }
@@ -294,7 +296,7 @@ impl Vm {
                 return None;
             }
             if !is_dict {
-                return Some(IcEntry { shape: shape.0, slot, aux: NONE, epoch: 0 });
+                return Some(IcEntry { shape: shape.0, slot, aux: NONE, epoch: self.heap.shape_era });
             }
             let epoch = self.ic_epoch()?;
             self.heap.shapes[shape.0 as usize].ic_cached = true;

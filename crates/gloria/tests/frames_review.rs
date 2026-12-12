@@ -1470,8 +1470,66 @@ fn s31_a_foreign_frame_at_its_part_gets_its_heap_back_when_it_drops_its_values()
     eval(&mut h, "document.getElementById('f').remove(); return 1");
     settle(&mut h);
     h.page.gc();
-    // The property names and the shapes that the frame made stay.
+    // The property names that the frame made stay.
     assert!(h.page.heap_memory().foreign_bytes < 4 * MIB, "{:?}", h.page.heap_memory());
+}
+
+// The URL of a document is the name of its scripts. Before, the name was an interned property name, and no
+// collection frees one: after this test the part of the foreign documents held 2.3 MB more, also after a full
+// collection.
+#[test]
+fn s33_the_urls_of_a_foreign_frame_do_not_stay_in_the_heap() {
+    let mut h = heap_pair("", "<script>var k = 0;</script>");
+    h.page.gc();
+    let before = h.page.heap_memory();
+    for _ in 0..2000 {
+        // The page names the scripts of the frame with its URL when it enters the frame.
+        h.page.eval_in_frame(0, "k++; location.hash = 'h' + k + 'x'.repeat(500); 1").unwrap();
+        h.page.pump();
+    }
+    assert_eq!(h.page.eval_in_frame(0, "location.hash.length").as_deref(), Ok("506"));
+    h.page.gc();
+    let after = h.page.heap_memory();
+    assert!(after.foreign_bytes < before.foreign_bytes + 64 * 1024, "{before:?} {after:?}");
+    assert!(after.bytes < before.bytes + 64 * 1024, "{before:?} {after:?}");
+}
+
+// A foreign frame that the page removes, or that navigates, leaves no shapes. Before, no collection freed a
+// shape: the 20 frames that this test adds and removes left 13.0 MB in the part of the foreign documents, and
+// each navigation of a foreign frame left 73 KB (a frame that navigated 1000 times held 73 MB).
+#[test]
+fn s34_the_shapes_of_the_documents_of_a_foreign_frame_go_away() {
+    let mut h = heap_pair("<script>var f;</script>", "<script>var k = 0; function make() { return { a: 1, b: [1, 2], c: 'c' }; } make();</script>");
+    eval(&mut h, "document.getElementById('f').remove(); return 1");
+    settle(&mut h);
+    h.page.gc();
+    let before = h.page.heap_memory();
+    for _ in 0..20 {
+        eval(&mut h, &format!("f = document.createElement('iframe'); f.src = '{B}/frame'; document.body.appendChild(f); return 1"));
+        settle(&mut h);
+        eval(&mut h, "f.remove(); f = null; return 1");
+        settle(&mut h);
+    }
+    h.page.gc();
+    let after = h.page.heap_memory();
+    assert!(after.foreign_bytes < before.foreign_bytes + 16 * 1024, "{before:?} {after:?}");
+    assert!(after.bytes < before.bytes + 256 * 1024, "{before:?} {after:?}");
+    // A frame that navigates to a new document of its origin 50 times.
+    for i in 0..50 {
+        h.net.respond("GET", &format!("{B}/frame?{i}"), plain("<script>var o = { a: 1 };</script>"));
+    }
+    eval(&mut h, &format!("f = document.createElement('iframe'); f.src = '{B}/frame'; document.body.appendChild(f); return 1"));
+    settle(&mut h);
+    h.page.gc();
+    let before = h.page.heap_memory();
+    for i in 0..50 {
+        h.page.eval_in_frame(0, &format!("location.href = '{B}/frame?{i}'; 1")).unwrap();
+        settle(&mut h);
+    }
+    assert_eq!(h.page.eval_in_frame(0, "location.search").as_deref(), Ok("?49"));
+    h.page.gc();
+    let after = h.page.heap_memory();
+    assert!(after.foreign_bytes < before.foreign_bytes + 256 * 1024, "{before:?} {after:?}");
 }
 
 // The workers of a foreign frame have heaps of their own, so they take nothing from the heap of the page.

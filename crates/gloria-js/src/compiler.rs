@@ -1261,7 +1261,7 @@ impl<'h> Compiler<'h> {
         FunctionProto {
             bytes,
             _counted: self.heap.count_code(bytes),
-            referrer: self.heap.referrer,
+            referrer: self.heap.referrer.clone(),
             trusted: self.heap.compile_trusted,
             code,
             caches,
@@ -2929,16 +2929,14 @@ impl<'h> Compiler<'h> {
                 }
             }
             Expr::ImportMeta => {
-                let module = self.heap.referrer;
-                self.emit(Instr::ImportMeta { dst, module });
+                self.emit(Instr::ImportMeta { dst });
             }
             Expr::ImportCall(spec) => {
                 let m = self.mark();
                 let t = self.alloc()?;
                 self.alloc()?;
                 self.expr(spec, t)?;
-                let referrer = self.heap.referrer;
-                self.emit(Instr::ImportCall { dst, spec: t, has_options: false, phase: ImportPhase::Evaluation, referrer });
+                self.emit(Instr::ImportCall { dst, spec: t, has_options: false, phase: ImportPhase::Evaluation });
                 self.release(m);
             }
             Expr::ImportCallWithOptions { specifier, options } => {
@@ -2947,8 +2945,7 @@ impl<'h> Compiler<'h> {
                 let o = self.alloc()?;
                 self.expr(specifier, t)?;
                 self.expr(options, o)?;
-                let referrer = self.heap.referrer;
-                self.emit(Instr::ImportCall { dst, spec: t, has_options: true, phase: ImportPhase::Evaluation, referrer });
+                self.emit(Instr::ImportCall { dst, spec: t, has_options: true, phase: ImportPhase::Evaluation });
                 self.release(m);
             }
             Expr::ImportPhaseCall { phase, specifier, options } => {
@@ -2959,8 +2956,7 @@ impl<'h> Compiler<'h> {
                 if let Some(options) = options {
                     self.expr(options, o)?;
                 }
-                let referrer = self.heap.referrer;
-                self.emit(Instr::ImportCall { dst, spec: t, has_options: options.is_some(), phase: *phase, referrer });
+                self.emit(Instr::ImportCall { dst, spec: t, has_options: options.is_some(), phase: *phase });
                 self.release(m);
             }
             Expr::Array(elems) => {
