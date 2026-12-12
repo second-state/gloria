@@ -242,6 +242,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   section 6, "The fragment tree"). A new layout mode that changes the result of `layout_box` must be in the key (`BoxKey`).
   `Builder::element` keeps its frame small (`open_element`, `close_element`); keep large values out of the
   functions that recurse for each level of the tree.
+- The DOM tree has tables for a script that reads and changes the tree in a loop (`docs/browser-design.md`,
+  section 3, "The tables of the tree"; the times are in `docs/performance.md`; tests: `crates/gloria/tests/dom_time.rs`).
+  Each node has the flags `in_doc` and `connected`, a document has the table of its ids, the names of a document
+  have a version, and a live collection keeps its nodes for one version of the tree.
+  A new place that changes the parent of a node must call `dom::set_tree_flags`. A new kind of live collection
+  that reads an attribute must use `version` in `collections::cache_version`. A new native function that walks
+  from a node to its root must count the walk as steps (`node::count_ancestors`). A new operation of the tree
+  must not walk the document for each call: add a case to `dom_time.rs`.
+  The amount between two collections of the engine grows with the heap (`heap::GROWTH_PART`).
 - User interaction without scripts is done: the focus, text editing with composition, the other form controls, validation,
   form submission, navigation with cookies and redirects, and the session history (`crates/gloria/src/input/`, `forms.rs`,
   `navigate.rs`; `docs/browser-design.md`, sections 8, 9, and 12). The default actions are functions of `Page`

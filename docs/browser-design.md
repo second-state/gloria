@@ -317,7 +317,7 @@ a usual browser (the times are in `docs/performance.md`, "The DOM tree in a loop
 - **The walks to the root.** `appendChild` reads the ancestors of the parent only when the new child has
   children (the check that the child does not contain the parent). That walk, and the walks of `contains`,
   `compareDocumentPosition`, `getRootNode`, and `closest`, count as steps of the task
-  (`node::count_ancestors`, 4 ancestors for one step): the step budget ends a script that makes them long.
+  (`node::count_ancestors`, 3 steps for one ancestor): the step budget ends a script that makes them long.
   A new native function that walks from a node to its root must count the walk.
 
 `Page::check_incremental` compares the flags and the table of the ids with a walk of the tree
