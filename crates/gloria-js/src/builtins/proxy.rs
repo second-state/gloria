@@ -108,7 +108,11 @@ fn guarded<T>(vm: &mut Vm, f: impl FnOnce(&mut Vm) -> JsResult<T>) -> JsResult<T
         return vm.range_err("Maximum call stack size exceeded");
     }
     vm.native_depth += 1;
+    // A script can make a proxy for a guarded object: a change that goes through a proxy does not go to a
+    // kept copy (`Heap::through`).
+    let through = std::mem::replace(&mut vm.heap.through, false);
     let r = f(vm);
+    vm.heap.through = through;
     vm.native_depth -= 1;
     r
 }

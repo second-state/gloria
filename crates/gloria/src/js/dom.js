@@ -10,6 +10,8 @@
   const doc = win.document;
   const Event = win.Event;
   const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer } = S;
+  // A member that writes a public property of `this` needs this check first: without it, a script calls the
+  // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
   const node = (v) => {
     if (!isNode(v)) throw new TypeError('Illegal invocation');
     return v;
@@ -226,11 +228,11 @@
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
       return d.substring(offset, offset + units(count));
     },
-    appendData(text) { this.data = this.data + String(text); },
+    appendData(text) { node(this).data = this.data + String(text); },
     insertData(offset, text) { this.replaceData(offset, 0, text); },
     deleteData(offset, count) { this.replaceData(offset, count, ''); },
     replaceData(offset, count, text) {
-      const d = this.data;
+      const d = node(this).data;
       offset = units(offset);
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
       this.data = d.substring(0, offset) + String(text) + d.substring(offset + units(count));
@@ -245,7 +247,7 @@
       return text;
     },
     splitText(offset) {
-      const d = this.data;
+      const d = node(this).data;
       offset = units(offset);
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
       const rest = doc.createTextNode(d.substring(offset));
@@ -524,7 +526,7 @@
     configurable: true,
   }));
   mix(P('HTMLAnchorElement'), anchor);
-  mix(P('HTMLAnchorElement'), { get text() { return this.textContent; }, set text(v) { this.textContent = v; } });
+  mix(P('HTMLAnchorElement'), { get text() { return this.textContent; }, set text(v) { node(this).textContent = v; } });
   mix(P('HTMLAreaElement'), anchor);
   mix(P('HTMLLinkElement'), { get relList() { return $.collection(this, 'rel'); } });
 
@@ -766,7 +768,7 @@
     get checked() { return $.control(this, 'checked'); },
     set checked(v) { $.setControl(this, 'checked', Boolean(v)); },
     get valueAsNumber() { const t = this.type; return t === 'number' || t === 'range' ? (this.value === '' ? NaN : Number(this.value)) : NaN; },
-    set valueAsNumber(v) { this.value = Number.isNaN(Number(v)) ? '' : String(Number(v)); },
+    set valueAsNumber(v) { node(this).value = Number.isNaN(Number(v)) ? '' : String(Number(v)); },
     get indeterminate() { return $.slot(this, 9) === true; },
     set indeterminate(v) { $.attr(this, 'id'); $.setSlot(this, 9, Boolean(v)); },
     get files() { $.attr(this, 'id'); return null; },
@@ -778,7 +780,7 @@
     get value() { return $.control(this, 'value'); },
     set value(v) { $.setControl(this, 'value', v === null ? '' : String(v)); },
     get defaultValue() { return this.textContent; },
-    set defaultValue(v) { this.textContent = v; },
+    set defaultValue(v) { node(this).textContent = v; },
     get textLength() { return this.value.length; },
   });
   mix(P('HTMLButtonElement'), {});
@@ -822,7 +824,7 @@
     get value() { return $.control(this, 'value'); },
     set value(v) { $.setAttr(this, 'value', String(v)); },
     get text() { return this.textContent.trim().split(/\s+/).join(' '); },
-    set text(v) { this.textContent = v; },
+    set text(v) { node(this).textContent = v; },
     get label() { return $.attr(this, 'label') ?? this.text; },
     set label(v) { $.setAttr(this, 'label', String(v)); },
     get selected() { const s = selectOf(this); return s ? [...optionsOf(s)][s.selectedIndex] === this || $.control(this, 'selected') : $.control(this, 'selected'); },
@@ -897,11 +899,11 @@
   });
   mix(P('HTMLScriptElement'), {
     get text() { return this.textContent; },
-    set text(v) { this.textContent = v; },
+    set text(v) { node(this).textContent = v; },
     get async() { return $.attr(this, 'async') !== null; },
     set async(v) { $.setAttr(this, 'async', v ? '' : null); },
   });
-  mix(P('HTMLTitleElement'), { get text() { return this.textContent; }, set text(v) { this.textContent = v; } });
+  mix(P('HTMLTitleElement'), { get text() { return this.textContent; }, set text(v) { node(this).textContent = v; } });
   mix(P('HTMLTemplateElement'), { get content() { return $.templateContent(this); } });
   const elementConstructor = (name, tag, init) => {
     const C = function (...args) {

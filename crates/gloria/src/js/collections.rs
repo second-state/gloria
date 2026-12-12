@@ -514,11 +514,11 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         }
         (Kind::Attrs, _) => {
             let names = attr_names(vm, c);
+            let root = c.root;
             let name = match key {
                 PropKey::Index(i) => names.into_iter().nth(i as usize)?,
-                _ => key_name(vm, key).filter(|n| names.contains(n))?,
+                _ => key_name(vm, key).filter(|n| names.contains(n)).filter(|_| named_shows(vm, o, key))?,
             };
-            let root = c.root;
             let a = attr_object(vm, root, &name);
             Some(Prop::Data { value: a, flags: if matches!(key, PropKey::Index(_)) { ENUMERABLE | CONFIGURABLE } else { CONFIGURABLE } })
         }
@@ -548,9 +548,23 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
             let found = named(vm, &nodes(vm, o), &name)?;
-            Some(Prop::Data { value: found, flags: CONFIGURABLE })
+            named_shows(vm, o, key).then_some(Prop::Data { value: found, flags: CONFIGURABLE })
         }
         _ => None,
+    }
+}
+
+/// A named property of a collection shows: the prototypes have no property with the name (WebIDL, the named
+/// property visibility algorithm), and the code that reads is not the bindings. Without the rule, an element
+/// with the id `length` or `item` is in the place of the member of the interface, for a script and for the
+/// bindings.
+fn named_shows(vm: &mut Vm, o: ObjId, key: PropKey) -> bool {
+    if vm.heap.trusted {
+        return false;
+    }
+    match vm.heap.proto_of(o).as_obj() {
+        Some(proto) => !vm.has_property(proto, key).unwrap_or(true),
+        None => true,
     }
 }
 
@@ -618,6 +632,12 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
 pub(crate) static NAMED_NODE_HOOKS: HostHooks = HostHooks { get_own: Some(node_get_own), ..HostHooks::NONE };
 
 fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
+    // The names of a document and of a form hide the members of the interface, as the HTML Standard says for
+    // a script. The bindings read the members: an `img` with the name `createTextNode` must not be the
+    // function that `append` calls.
+    if vm.heap.trusted {
+        return None;
+    }
     let name = key_name(vm, key)?;
     let n = NodeId(o.0);
     let found = if vm.kind(n) == NodeKind::Document {

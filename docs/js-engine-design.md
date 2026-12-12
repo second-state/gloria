@@ -383,7 +383,17 @@ The code is in `heap.rs` (`view`, `before_change`, `keep`, `change_kept`, `guard
   of an object with a kept copy uses the kept copy (`Heap::view`). Thus trusted code, and the native functions that
   it calls, see each guarded object as it was. The inline caches record the kept copy as the holder.
   A script that is not trusted sees its changes, as the standards say.
-- **What trusted code writes.** A change by trusted code goes to the object and to the kept copy (`change_kept`).
+- **What trusted code writes.** A change that an instruction of trusted code makes goes to the object and to the
+  kept copy (`change_kept`, `Heap::through`).
+- **What a native function writes.** A change that a native function or a proxy operation makes never goes to a
+  kept copy, also when trusted code called the function: the first such change of a guarded object makes the
+  kept copy, as a change by a script does. The reason: a script can give trusted code a native function with a
+  target that the script selected (`Object.defineProperty.bind(null, Array.prototype, 'push', d)` as a getter of
+  a dictionary or as a callback, the setter of `__proto__` as a listener, a proxy for `Array.prototype`), and the
+  engine cannot tell that call from a call that the host wants. Thus trusted code that changes a guarded object
+  uses an assignment or `delete`, not `Object.defineProperty`, `Object.assign`, or `Reflect.set`: it does not
+  see a change that it makes with a native function. A native function reads the kept copy in the trusted mode,
+  as before. The tests are `crates/gloria-js/tests/trusted_review.rs`.
 - **Global names.** Trusted code does not read the lexical declarations (`let`, `const`, `class`) of scripts that
   are not trusted. A global name is a property of the global object (a guarded object) for it.
 - **Index properties.** Trusted code does not find an index property on a guarded object in a prototype chain

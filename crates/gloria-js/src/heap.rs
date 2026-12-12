@@ -803,6 +803,11 @@ pub struct Heap {
     pub epoch: u32,
     /// The innermost function that the interpreter runs is trusted code. `Vm::sync_trust` keeps it current.
     pub trusted: bool,
+    /// A change of a guarded object goes to the object and to its kept copy: an instruction of trusted code
+    /// makes the change. It is false while a native function or a proxy operation runs, also when trusted code
+    /// called it: a script can give trusted code a native function (a bound function, a built-in function as
+    /// a getter or a callback) with a target that the script selected.
+    pub through: bool,
     /// The compiler makes trusted code now. Only `Vm::eval_trusted_script` sets it, for the time of one compilation.
     pub compile_trusted: bool,
     /// The kept copy of each guarded object that code that is not trusted changed: the properties and the
@@ -1094,6 +1099,7 @@ impl Heap {
             has_html_dda: false,
             epoch: 1,
             trusted: false,
+            through: false,
             compile_trusted: false,
             kept: FastMap::default(),
             char_strs: Vec::new(),
@@ -1543,10 +1549,11 @@ impl Heap {
     }
 
     /// Each mutator of the properties or of the prototype of an object calls this before the change.
-    /// Code that is not trusted changes a guarded object for the first time: make the kept copy.
+    /// Code that is not trusted, or a native function, changes a guarded object for the first time: make the
+    /// kept copy.
     #[inline]
     pub fn before_change(&mut self, o: ObjId) {
-        if self.obj(o).marks & MARK_GUARD != 0 && !self.trusted {
+        if self.obj(o).marks & MARK_GUARD != 0 && !self.through {
             self.keep(o);
         }
     }
@@ -1590,10 +1597,10 @@ impl Heap {
         self.new_epoch();
     }
 
-    /// Trusted code changes a property of an object that has a kept copy: the copy gets the same change.
-    /// `to` is the new attributes and values, or `None` if the code removes the property.
+    /// An instruction of trusted code changes a property of an object that has a kept copy: the copy gets the
+    /// same change. `to` is the new attributes and values, or `None` if the code removes the property.
     fn change_kept(&mut self, o: ObjId, key: PropKey, to: Option<(u8, Value, Value)>) {
-        if !self.trusted || self.obj(o).marks & MARK_KEPT == 0 {
+        if !self.through || self.obj(o).marks & MARK_KEPT == 0 {
             return;
         }
         let copy = self.kept[&o.0];
