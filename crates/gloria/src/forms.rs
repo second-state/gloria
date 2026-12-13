@@ -8,7 +8,7 @@
 //! validity come from its `ElementInternals` object (`dom::CustomData`, `js/custom.js`).
 
 use crate::page::{DomEvent, EventField};
-use crate::dom::{DomTree, Dom, FormValue, NodeId};
+use crate::dom::{DomTree, Dom, FormValue, NodeId, Table};
 use crate::input::edit::utf16_len;
 use crate::navigate::{NavRequest, PageEvent};
 use crate::net::form::{build_submission, generate_boundary, Entry, FormEnctype, FormMethod};
@@ -133,11 +133,20 @@ pub fn owned_by(dom: &Dom, top: NodeId, owner: Option<NodeId>) -> Vec<NodeId> {
     out
 }
 
+/// The elements whose form owner is `form`, in tree order. The walk covers the tree of the form: a form that is not
+/// in the document (`new FormData(form)`, `form.reset()`) has its controls too. If the form is in the tree of a
+/// document and no element of that tree names the form with its `form` attribute, the walk covers only the
+/// form: a script that adds controls and reads `form.elements` must not walk the document for each change.
+pub(crate) fn owned_by_form(dom: &Dom, form: NodeId) -> Vec<NodeId> {
+    let alone = crate::dom::in_doc(dom, form)
+        && dom.element(form).and_then(|e| e.id()).is_none_or(|id| crate::dom::indexed(dom, dom.document_of(form), Table::Form, id).next().is_none());
+    owned_by(dom, if alone { form } else { dom.root_of(form) }, Some(form))
+}
+
 /// The submittable elements of a form in tree order: `button`, `input`, `select`, `textarea`, and the
-/// form-associated custom elements. The walk covers the tree of the form: a form that is not in the document
-/// (`new FormData(form)`, `form.reset()`) has its controls too.
+/// form-associated custom elements.
 pub fn form_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
-    owned_by(dom, dom.root_of(form), Some(form))
+    owned_by_form(dom, form)
         .into_iter()
         .filter(|n| ["button", "input", "select", "textarea"].iter().any(|name| dom.is_html(*n, name)) || is_form_associated(dom, *n))
         .collect()

@@ -301,6 +301,14 @@ a usual browser (the times are in `docs/performance.md`, "The DOM tree in a loop
   `set_tree_flags` and the functions that change an attribute keep it. `element_by_id` reads the table. If
   more than one element has the id, a walk finds the first one in tree order. The nodes of the table are not
   roots: each one is in the tree of the document. `getElementById` of a fragment walks the fragment.
+- **The `name` and `form` attributes of a document.** `DocumentData::names` and `DocumentData::form_refs` have
+  the elements of the tree of the document by the value of the attribute (`dom::Table`). The same functions
+  keep them, with the same rules as for the ids. Each table has a set for each value, so a removal does not
+  search a list (many controls have one name). A read of `form.x` gets the elements with the name or the id
+  `x` from the tables, and it selects the first listed element in tree order whose form owner is the form: a
+  read of `form.appendChild` does not walk the document. `form.elements` walks only the form if no element of
+  the document has a `form` attribute with the id of the form (`forms::owned_by_form`); else it walks the
+  document. A form that is not in the tree of a document walks its tree.
 - **The names of a document.** A read of `document.x` asks first for an element with the name `x`. The
   bindings keep the list of the names for one `names_version`. The version grows only when a `form`, `img`,
   `embed`, `iframe`, or `object` element with a name comes into a tree, goes out of a tree, or gets another
@@ -320,8 +328,8 @@ a usual browser (the times are in `docs/performance.md`, "The DOM tree in a loop
   (`node::count_ancestors`, 3 steps for one ancestor): the step budget ends a script that makes them long.
   A new native function that walks from a node to its root must count the walk.
 
-`Page::check_incremental` compares the flags and the table of the ids with a walk of the tree
-(`dom::check_tree_tables`).
+`Page::check_incremental` compares the flags and the tables of the ids, of the names, and of the `form`
+attributes with a walk of the tree (`dom::check_tree_tables`).
 
 ## 4. HTML parsing
 

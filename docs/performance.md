@@ -750,6 +750,28 @@ between two tasks).
 The tests are `crates/gloria/tests/dom_time.rs`: each one compares the time of `N` operations with the time of
 `4 N` operations. The five time tests fail on the commit before.
 
+### The controls of a form
+
+2026-12-14. Apple M2 Ultra, rustc 1.98.0. The times are from the test
+`a_form_with_many_controls_keeps_the_insertions_linear` of `crates/gloria/tests/dom_time.rs` (`cargo test
+--release`): the smallest of three runs, in milliseconds. Before is commit `eb1894e`.
+
+| The loop | Before: 2000, 8000 | After: 2000, 8000 |
+|---|---|---|
+| `f.appendChild(input)`, each input with a name | 92, 1408 | 3.5, 13.0 |
+| `f.appendChild(input)`, each input with an id | 96, 1394 | 3.4, 13.6 |
+| `f.appendChild(input)` with a name, then `f[name]` | 186, 2889 | 4.0, 16.0 |
+| `f.appendChild(input)` with an id, then `f[id]` | 188, 2931 | 4.1, 16.7 |
+| `f.appendChild(input)`, `f.elements.length`, `f.length`, `f.elements[0]`, `input.remove()`, in a document with N other elements | 548, 8722 | 5.9, 23.9 |
+
+The cause: each read of a property of a form (`f.appendChild` too) asked for a control with that name, and
+the search walked the document (`collections::node_get_own`). `form.elements` also walked the document after
+each change. The search now reads the tables of the names and of the ids of the document, and `form.elements`
+walks only the form (`docs/browser-design.md`, section 3, "The tables of the tree"). The tables keep a set
+for each value: the removal of 4000 and of 16000 radio buttons with one name, one at a time, needs 3.3 ms and
+13.2 ms (with a list for each value, it needed 6.0 ms and 59.3 ms). A read of
+`form.elements.length` after each change still walks the form, as in a usual browser.
+
 ## The collections of a large heap
 
 2026-12-12. Apple M2 Ultra, rustc 1.98.0. The page is the saved page `ustc-login` of the acceptance run

@@ -92,6 +92,27 @@ fn the_form_associated_custom_elements_keep_the_insertions_linear() {
 }
 
 #[test]
+fn a_form_with_many_controls_keeps_the_insertions_linear() {
+    // Each read of a property of a form (`f.appendChild`) looks for a control with that name or id.
+    let form = "var f = b.appendChild(document.createElement('form'))";
+    linear(2000, form, "for (var i = 0; i < N; i++) { var e = document.createElement('input'); e.name = 'n' + i; f.appendChild(e); }");
+    linear(2000, form, "for (var i = 0; i < N; i++) { var e = document.createElement('input'); e.id = 'n' + i; f.appendChild(e); }");
+    // A read of the new control by its name or its id after each insertion.
+    linear(2000, form, "for (var i = 0; i < N; i++) { var e = document.createElement('input'); e.name = 'n' + i; f.appendChild(e); if (f['n' + i] !== e) throw new Error('name'); }");
+    linear(2000, form, "for (var i = 0; i < N; i++) { var e = document.createElement('input'); e.id = 'n' + i; f.appendChild(e); if (f['n' + i] !== e) throw new Error('id'); }");
+    // Many controls have the same name: a removal takes one control out of the table of the names.
+    let group = format!("{form}; for (var i = 0; i < N; i++) {{ var e = document.createElement('input'); e.type = 'radio'; e.name = 'r'; f.appendChild(e); }}");
+    linear(4000, &group, "while (f.firstChild) f.firstChild.remove()");
+    linear(4000, &group, "f.remove()");
+    // `form.elements` after a change walks the form, not the document.
+    linear(
+        2000,
+        &format!("{FILL}; {form}"),
+        "for (var i = 0; i < N; i++) { var e = f.appendChild(document.createElement('input')); if (f.elements.length !== 1 || f.length !== 1 || f.elements[0] !== e) throw new Error('length'); e.remove(); }",
+    );
+}
+
+#[test]
 fn a_loop_over_a_live_collection_is_linear() {
     linear(3000, &format!("{FILL}; var c = b.children"), "var s = 0; for (var i = 0; i < c.length; i++) s += c[i].nodeType");
     linear(3000, &format!("{FILL}; var c = b.childNodes"), "var s = 0; for (var i = 0; i < c.length; i++) s += c[i].nodeType");
@@ -239,4 +260,62 @@ fn a_named_property_of_the_document_follows_the_tree() {
         ),
         r#"["undefined","undefined",true,"undefined",true,"undefined","undefined",true,true,"undefined","undefined",true,"function"]"#
     );
+}
+
+/// The named properties of a form and `form.elements` read the tables of the names, of the ids, and of the `form`
+/// attributes of the document. After random changes of a tree with forms and controls, they must give the same
+/// answers as a walk of the tree.
+#[test]
+fn a_named_property_of_a_form_follows_the_tree() {
+    let mut h = harness("<!doctype html><body></body>");
+    h.page
+        .eval(
+            "var seed = 7;
+             var rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+             var names = ['a', 'b', 'f1', 'f2'];
+             var tags = ['form', 'input', 'div', 'button', 'img', 'fieldset', 'output', 'select', 'textarea', 'object', 'form'];
+             var listed = ['BUTTON', 'FIELDSET', 'INPUT', 'OBJECT', 'OUTPUT', 'SELECT', 'TEXTAREA'];
+             var outside = document.createElement('div');
+             var roots = [document.body, outside];
+             var all = (root) => [root].concat(Array.from(root.querySelectorAll('*')));
+             // The reference: a walk of the tree of the form in tree order, with the form owner of each element.
+             var owner = (e) => {
+                 var id = e.getAttribute('form');
+                 if (id !== null) { var t = document.getElementById(id); return t && t.tagName === 'FORM' ? t : null; }
+                 for (var p = e.parentElement; p; p = p.parentElement) if (p.tagName === 'FORM') return p;
+                 return null;
+             };
+             var owned = (f, root) => Array.from((root === outside ? outside : document).querySelectorAll('*')).filter((e) => listed.includes(e.tagName) && owner(e) === f);
+             var check = (step) => {
+                 roots.forEach((root) => all(root).filter((e) => e.tagName === 'FORM').forEach((f) => {
+                     var list = owned(f, root);
+                     names.forEach((n) => {
+                         var want = list.find((e) => e.getAttribute('name') === n || e.id === n);
+                         if (f[n] !== want) throw new Error(step + ': the name ' + n + ' of a form gives ' + f[n] + ', not ' + want);
+                     });
+                     var elements = list.filter((e) => !(e.tagName === 'INPUT' && e.type === 'image'));
+                     if (f.elements.length !== elements.length || elements.some((e, i) => f.elements[i] !== e))
+                         throw new Error(step + ': form.elements has ' + f.elements.length + ' elements, not ' + elements.length);
+                 }));
+             };
+             var change = (step) => {
+                 var root = roots[rnd(2)], nodes = all(root), e = nodes[rnd(nodes.length)];
+                 switch (rnd(8)) {
+                 case 0: case 1: if (nodes.length < 40) e.appendChild(document.createElement(tags[rnd(tags.length)])); break;
+                 case 2: if (e !== root) roots[rnd(2)].appendChild(e); break;
+                 case 3: if (e !== root) e.remove(); break;
+                 case 4: if (rnd(3)) e.setAttribute('name', names[rnd(names.length)]); else e.removeAttribute('name'); break;
+                 case 5: if (rnd(3)) e.id = names[rnd(names.length)]; else e.removeAttribute('id'); break;
+                 case 6: if (rnd(3)) e.setAttribute('form', names[rnd(names.length)]); else e.removeAttribute('form'); break;
+                 case 7: if (e.tagName === 'INPUT') e.type = rnd(2) ? 'image' : 'text'; break;
+                 }
+                 check(step);
+             };
+             0",
+        )
+        .unwrap();
+    for round in 0..20 {
+        h.page.eval(&format!("for (var i = 0; i < 50; i++) change({round} * 50 + i); 0")).unwrap_or_else(|e| panic!("{e}"));
+        h.page.check_incremental().unwrap_or_else(|e| panic!("round {round}: {e}"));
+    }
 }
