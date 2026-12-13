@@ -35,8 +35,7 @@
       // The members of `GetHTMLOptions`, in the order of Web IDL.
       const serializable = Boolean(member(options, 'serializableShadowRoots'));
       const list = member(options, 'shadowRoots');
-      const roots = list === undefined ? [] : seq(list);
-      for (const r of roots) info(r);
+      const roots = list === undefined ? [] : seq(list, (r) => { info(r); return r; });
       return $.getHTML(this, serializable, roots);
     },
     setHTMLUnsafe(text) { $.setHTMLUnsafe(this, str(text)); },

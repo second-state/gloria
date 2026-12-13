@@ -2053,7 +2053,9 @@ in `S`:
 | `callOperation(object, name, ...args)` | call a user object's operation (a callback interface: `acceptNode`) |
 | `eventType`, `eventInit` | the arguments of the constructor of `Event` for a subclass |
 
-`kind` converts each element when the operation gets it: `'string'` or `'strings'` (a sequence of strings).
+`kind` converts each element when the iterator gives it, before the next step of the iterator: `'string'`,
+`'strings'` (a sequence of strings), or a function of the bindings that converts or checks one element (an
+interface type, a union: `blobPart` in `net.js`). The operation calls the function, and it runs as trusted code.
 The result of an operation is a primitive value, a value that the object of the script gave, or a new array of
 Rust. A method of a callback interface does not go back to the bindings: `callOperation` reads it and calls it.
 Thus the bindings never call a function of a script in the place of a function of the start. The rules for the

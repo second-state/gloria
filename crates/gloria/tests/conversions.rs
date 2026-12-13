@@ -163,3 +163,72 @@ fn a_conversion_that_calls_the_same_function_again_works() {
     );
     still_works(&mut h);
 }
+
+/// Web IDL converts each element of a sequence when the iterator gives it, and each argument before the steps
+/// of the function. `L(log, values)` is an iterable that writes `next` to the log for each step, and `T(log,
+/// text)` is a value whose `toString` writes `str`.
+#[test]
+fn each_conversion_runs_in_the_order_of_web_idl() {
+    let mut h = page("<input id=i value=abcdef><p id=p>text</p>");
+    eval(
+        &mut h,
+        "globalThis.L = (log, values) => ({ [Symbol.iterator]() { let i = 0; return { next() { log.push('next' + i); return i < values.length ? { done: false, value: values[i++] } : { done: true }; } }; } });
+         globalThis.T = (log, text) => ({ toString() { log.push('str'); return text; }, valueOf() { log.push('num'); return 0.5; } });
+         globalThis.order = (f) => { const log = []; try { f(log); } catch (e) { log.push(e.name); } return log.join(); }; 0",
+    );
+    let cases = [
+        // An element of a sequence of a union or of an interface type is converted or checked at once.
+        ("new File(L(log, [T(log, 'a'), T(log, 'b')]), 'n')", "next0,str,next1,str,next2"),
+        ("new DOMMatrix(L(log, [T(log), 0, 0, 1, 0, 0]))", "next0,num,next1,next2,next3,next4,next5,next6"),
+        ("new IntersectionObserver(() => {}, { threshold: L(log, [T(log), 1]) })", "next0,num,next1,next2"),
+        ("new MessageEvent('m', { ports: L(log, [1, 2]) })", "next0,TypeError"),
+        ("AbortSignal.any(L(log, [1, 2]))", "next0,TypeError"),
+        ("document.adoptedStyleSheets = L(log, [1, 2])", "next0,TypeError"),
+        ("structuredClone(0, { transfer: L(log, [1, 2]) })", "next0,TypeError"),
+        // The arguments and the members before the steps.
+        ("new Headers().append('bad name', T(log, 'v'))", "str,TypeError"),
+        ("new ImageData(new Uint8ClampedArray(0), T(log))", "num,InvalidStateError"),
+        ("document.createElement('div', { get is() { log.push('is'); return 'x'; } })", "is"),
+        ("document.importNode(p, { get selfOnly() { log.push('selfOnly'); return true; } }).childNodes.length || log.push('shallow')", "selfOnly,shallow"),
+        ("p.focus({ get preventScroll() { log.push('preventScroll'); } })", "preventScroll"),
+        ("p.scrollIntoView({ get block() { log.push('block'); return 'center'; } })", "block"),
+        ("p.scrollIntoView({ block: 'middle' })", "TypeError"),
+        ("i.setSelectionRange(T(log), T(log), T(log, 'forward'))", "num,num,str"),
+        ("getComputedStyle(p, T(log, '::before'))", "str"),
+        ("getComputedStyle({}, T(log, '::before'))", "TypeError"),
+        ("DOMMatrix.fromFloat32Array(new Float64Array(6))", "TypeError"),
+        ("DOMMatrix.fromFloat64Array({ length: 6, __proto__: Float64Array.prototype })", "TypeError"),
+        ("console.count(T(log, 'c')); console.timeLog(T(log, 'none'))", "str,str"),
+    ];
+    let mut fails = Vec::new();
+    for (code, want) in cases {
+        let got = eval(&mut h, &format!("order((log) => {{ const p = document.getElementById('p'), i = document.getElementById('i'); {code}; }})"));
+        if got != want {
+            fails.push(format!("{code}: {got} (want {want})"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+    assert_eq!(eval(&mut h, "DOMMatrix.fromFloat64Array(new Float64Array([1, 0, 0, 1, 5, 6])).e"), "5");
+    still_works(&mut h);
+}
+
+/// `postMessage` to a window of another origin: the getters of the message run before the check for a
+/// detached buffer (StructuredSerializeWithTransfer). A getter that detaches a buffer of the list gives a
+/// DataCloneError, and the message does not go.
+#[test]
+fn a_cross_origin_message_checks_the_buffers_after_the_serialization() {
+    let mut h = empty();
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html("<!doctype html><iframe src='http://b.test/f'></iframe>"));
+    h.net.respond("GET", "http://b.test/f", ScriptedResponse::html("<!doctype html><script>onmessage = (e) => { parent.postMessage('got', '*'); };</script>"));
+    h.page.navigate(&format!("{A}/"));
+    settle(&mut h);
+    let out = eval(
+        &mut h,
+        "(() => { const b = new ArrayBuffer(8); const message = { get x() { structuredClone(0, { transfer: [b] }); return 1; } };
+           try { frames[0].postMessage(message, '*', [b]); return 'sent'; } catch (e) { return e.name; } })()",
+    );
+    assert_eq!(out, "DataCloneError");
+    let out = eval(&mut h, "(() => { const fake = { [Symbol.toStringTag]: 'ArrayBuffer', detached: false, transfer() { globalThis.called = 1; } }; try { frames[0].postMessage(1, '*', [fake]); return 'sent'; } catch (e) { return e.name + ' ' + globalThis.called; } })()");
+    assert_eq!(out, "DataCloneError undefined");
+    assert_eq!(eval(&mut h, "(() => { const b = new ArrayBuffer(8); frames[0].postMessage({ b }, '*', [b]); return b.detached; })()"), "true");
+}

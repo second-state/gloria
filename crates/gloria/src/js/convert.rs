@@ -78,11 +78,17 @@ enum Item {
     Str,
     /// `sequence<DOMString>`.
     Strs,
+    /// A function of the bindings that converts one value (an interface type, a union). It runs in its own mode,
+    /// as each function that an operation calls. The bindings never give a function of a script here.
+    Call(Value),
 }
 
 fn item_kind(vm: &mut Vm, v: Value) -> Result<Item, Value> {
     if v.is_undefined() {
         return Ok(Item::Any);
+    }
+    if vm.is_callable(v) {
+        return Ok(Item::Call(v));
     }
     match vm.to_rust_string(v)?.as_str() {
         "string" => Ok(Item::Str),
@@ -102,6 +108,7 @@ fn convert_item(vm: &mut Vm, x: Value, kind: Item) -> R {
             },
             None => vm.type_err("The value is not a sequence"),
         },
+        Item::Call(f) => vm.call(f, Value::UNDEFINED, &[x]),
     }
 }
 
@@ -140,9 +147,9 @@ fn collect(vm: &mut Vm, v: Value, o: ObjId, kind: Item) -> Result<Option<ObjId>,
 }
 
 /// `sequence(value, kind)`: the values of an iterable object (a Web IDL sequence), in a new array. `kind` is
-/// `undefined` (no conversion), `'string'` (ToString of each value), or `'strings'` (each value is a sequence of
-/// strings). The result is `null` if the object has no `Symbol.iterator` method: a union type then tries a
-/// record. A value that is not an object is a TypeError.
+/// `undefined` (no conversion), `'string'` (ToString of each value), `'strings'` (each value is a sequence of
+/// strings), or a function of the bindings that converts each value. The result is `null` if the object has no
+/// `Symbol.iterator` method: a union type then tries a record. A value that is not an object is a TypeError.
 fn sequence(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let v = arg(args, 0);
     let Some(o) = v.as_obj() else { return vm.type_err("The value is not a sequence") };

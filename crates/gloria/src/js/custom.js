@@ -227,15 +227,24 @@
 
   // An element that a script makes is upgraded at once.
   mix(P('Document'), {
-    createElement(name) {
-      const el = createElement.call(this, str(name), arguments[1]);
+    createElement(name, options) {
+      name = str(name);
+      // `(DOMString or ElementCreationOptions)`: a customized built-in element (`is`) is not implemented, and the
+      // conversion runs for the getters of the script.
+      if (options !== null && (typeof options === 'object' || typeof options === 'function')) { member(options, 'customElementRegistry'); const is = member(options, 'is'); if (is !== undefined) str(is); }
+      else if (options !== undefined) str(options);
+      const el = createElement.call(this, name);
       if (byName.size !== 0 && $.isShown(this)) upgrade(el);
       return el;
     },
     // The copy is in this document, so its elements are upgraded before the call returns. Thus each element of
     // the copy has its class when the first `connectedCallback` runs (a template that a library copies).
-    importNode(n) {
-      const copy = importNode.call(this, n, arguments[1]);
+    importNode(n, options) {
+      if (!isNode(n)) throw new TypeError('The argument is not a Node');
+      // `(boolean or ImportNodeOptions)`: a dictionary copies the descendants unless `selfOnly` is true.
+      let deep = Boolean(options);
+      if (options !== null && (typeof options === 'object' || typeof options === 'function')) { member(options, 'customElementRegistry'); deep = !member(options, 'selfOnly'); }
+      const copy = importNode.call(this, n, deep);
       if (byName.size !== 0 && $.isShown(this)) {
         for (const el of elements(copy)) upgrade(el);
       }

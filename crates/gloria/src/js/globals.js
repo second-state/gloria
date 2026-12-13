@@ -321,8 +321,8 @@
       const marginText = margin === undefined ? '0px' : str(margin);
       // `(double or sequence<double>)`.
       const threshold = member(options, 'threshold');
-      const items = threshold !== null && (typeof threshold === 'object' || typeof threshold === 'function') ? $.sequence(threshold) : null;
-      const list = threshold === undefined ? [0] : items !== null ? items.map(num) : [num(threshold)];
+      const items = threshold !== null && (typeof threshold === 'object' || typeof threshold === 'function') ? $.sequence(threshold, num) : null;
+      const list = threshold === undefined ? [0] : items !== null ? items : [num(threshold)];
       if (list.some((t) => !(t >= 0 && t <= 1))) throw new RangeError('A threshold must be from 0 to 1');
       this.#callback = callback;
       this.#root = root;
@@ -532,7 +532,7 @@
   // The adopted sheets of a document or of a shadow root: the list and its proxy (`adoptedStyleSheets`).
   const adopted = new WeakMap();
   const WeakRef = win.WeakRef;
-  let syncAdopted, isConstructed;
+  let syncAdopted, isConstructed, isSheet;
   class CSSStyleSheet {
     #owner; #source; #rules;
     // The media query and the `disabled` flag of a sheet that a script made, and the documents and the shadow
@@ -556,7 +556,8 @@
     static {
       syncAdopted = (root, before) => CSSStyleSheet.#sync(root, before);
       // True for a sheet that a script made.
-      isConstructed = (v) => v !== null && typeof v === 'object' && #owner in v && v.#owner === null;
+      isSheet = (v) => v !== null && typeof v === 'object' && #owner in v;
+      isConstructed = (v) => isSheet(v) && v.#owner === null;
     }
     // Gives the sheets of `root` to the page. `before` is the list before the change.
     static #sync(root, before) {
@@ -668,7 +669,7 @@
       get() { return adoptedOf(this).proxy; },
       set(value) {
         const { list } = adoptedOf(this);
-        const next = seq(value);
+        const next = seq(value, (v) => { if (!isSheet(v)) throw new TypeError('A value is not a CSSStyleSheet'); return v; });
         if (!next.every(isConstructed)) fail('NotAllowedError', 'An adopted style sheet must come from new CSSStyleSheet()');
         const before = list.splice(0, list.length, ...next);
         syncAdopted(this, before);

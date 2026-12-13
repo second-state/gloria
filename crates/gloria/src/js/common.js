@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, describe, setTimer, dispatch, str, usv, num, member, seq, eventType, eventInit } = S;
+  const { secret, expose, fail, report, describe, setTimer, dispatch, str, usv, num, member, seq, eventType, eventInit, objectItem } = S;
   const Event = win.Event;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -50,7 +50,7 @@
   // `messageEvent(type, fields)` makes a `MessageEvent` for the bindings: `fields` is a dictionary of the bindings
   // without a prototype (`data`, `origin`, `source`, `ports`). The constructor converts the dictionary of a script,
   // and it must not get a list of the bindings: the iterator of the script reads the list of `ports`.
-  let messageEvent;
+  let messageEvent, isPort;
   class MessageEvent extends Event {
     #f;
     constructor(type, init) {
@@ -63,7 +63,7 @@
       const origin = member(init, 'origin');
       const originText = origin === undefined ? '' : usv(origin);
       const ports = member(init, 'ports');
-      const portList = ports === undefined ? [] : seq(ports);
+      const portList = ports === undefined ? [] : seq(ports, (p) => { if (!isPort(p)) throw new TypeError('A value of ports is not a MessagePort'); return p; });
       const source = member(init, 'source');
       super(t, base);
       this.#f = { data: data === undefined ? null : data, origin: originText, lastEventId: lastText, source: source === undefined ? null : source, ports: Object.freeze(portList) };
@@ -90,10 +90,10 @@
   const transferOf = (options) => {
     if (options === undefined || options === null) return [];
     if (typeof options !== 'object') throw new TypeError('The options are not an object');
-    const list = $.sequence(options);
+    const list = $.sequence(options, objectItem);
     if (list !== null) return list;
     const transfer = member(options, 'transfer');
-    return transfer === undefined ? [] : seq(transfer);
+    return transfer === undefined ? [] : seq(transfer, objectItem);
   };
   S.transferOf = transferOf;
   S.MessageEvent = MessageEvent;
@@ -193,6 +193,7 @@
       this.#s = state;
       state.owner = this;
     }
+    static { isPort = (v) => v !== null && typeof v === 'object' && #s in v; }
     postMessage(message, options) {
       const transfer = transferOf(options);
       if (transfer.includes(this)) fail('DataCloneError', 'A port cannot be in its own transfer list');

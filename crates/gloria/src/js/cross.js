@@ -67,6 +67,18 @@
     crossWindows.add(proxy);
     return proxy;
   };
+  // The getter `detached` of `ArrayBuffer.prototype` is a brand check: it throws for a value that is not an
+  // ArrayBuffer, and for a SharedArrayBuffer.
+  const detachedOf = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
+  const transferBuffer = ArrayBuffer.prototype.transfer;
+  const isArrayBuffer = (x) => {
+    try {
+      detachedOf.call(x);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
   const makeWindow = (id) => {
     let location = null;
     let proxy = null;
@@ -85,20 +97,23 @@
           target = usv(options);
           list = transferOf(transfer);
         }
+        // StructuredSerializeWithTransfer: the types and the duplicates of the list first, then the
+        // serialization (getters of the script run), then the check for a detached buffer.
         const buffers = new Set();
+        const refuse = () => {
+          // A message port cannot go to a window of another origin: this is not implemented.
+          $.log('warn', 'A value of the transfer list cannot go to a window of another origin.');
+          fail('DataCloneError', 'A value of the transfer list cannot go to a window of another origin');
+        };
         for (const x of list) {
-          const ok = x !== null && typeof x === 'object' && Object.prototype.toString.call(x) === '[object ArrayBuffer]' && !x.detached && !buffers.has(x);
-          if (!ok) {
-            // A message port cannot go to a window of another origin: this is not implemented.
-            $.log('warn', 'A value of the transfer list cannot go to a window of another origin.');
-            fail('DataCloneError', 'A value of the transfer list cannot go to a window of another origin');
-          }
+          if (!isArrayBuffer(x) || buffers.has(x)) refuse();
           buffers.add(x);
         }
         // The data goes as text: the receiver makes its own objects from it.
         const text = JSON.stringify(S.serialize(message, true));
+        for (const x of buffers) if (detachedOf.call(x)) fail('DataCloneError', 'A buffer of the transfer list is detached');
         if (!$.xPost(id, text, target)) fail('SyntaxError', `'${target}' is not an origin`);
-        for (const x of buffers) x.transfer();
+        for (const x of buffers) transferBuffer.call(x);
       },
       close() {},
       focus() {},

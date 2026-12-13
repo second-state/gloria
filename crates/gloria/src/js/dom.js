@@ -12,6 +12,16 @@
   const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit } = S;
   // A member that writes a public property of `this` needs this check first: without it, a script calls the
   // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
+  // A member of a dictionary of a script with an enumeration type: the value, or `undefined` if it is not present.
+  const enumMember = (dict, name, values) => {
+    const v = member(dict, name);
+    if (v === undefined) return undefined;
+    const t = str(v);
+    if (!values.includes(t)) throw new TypeError(`'${t}' is not a valid value of ${name}`);
+    return t;
+  };
+  // `FocusOptions`: the engine does not use the members, but their conversion runs.
+  const focusOptions = (options) => { member(options, 'focusVisible'); member(options, 'preventScroll'); };
   const node = (v) => {
     if (!isNode(v)) throw new TypeError('Illegal invocation');
     return v;
@@ -436,7 +446,17 @@
     set scrollLeft(v) { v = num(v); if (isViewportElement(this)) $.scrollTo(v, $.viewport()[4]); else $.setScroll(this, v, $.scroll(this)[1]); },
     get scrollTop() { return isViewportElement(this) ? $.viewport()[4] : $.scroll(this)[1]; },
     set scrollTop(v) { v = num(v); if (isViewportElement(this)) $.scrollTo($.viewport()[3], v); else $.setScroll(this, $.scroll(this)[0], v); },
-    scrollIntoView() { const r = $.rect(this); $.scrollTo(r[4], r[5]); },
+    scrollIntoView(arg) {
+      // `(boolean or ScrollIntoViewOptions)`. The engine scrolls the start of the element to the start of the view.
+      if (arg !== null && (typeof arg === 'object' || typeof arg === 'function')) {
+        enumMember(arg, 'behavior', ['auto', 'instant', 'smooth']);
+        enumMember(arg, 'block', ['start', 'center', 'end', 'nearest']);
+        enumMember(arg, 'container', ['all', 'nearest']);
+        enumMember(arg, 'inline', ['start', 'center', 'end', 'nearest']);
+      }
+      const r = $.rect(this);
+      $.scrollTo(r[4], r[5]);
+    },
     scrollTo(x, y) {
       [x, y] = scrollPoint(x, y);
       const s = $.scroll(this);
@@ -593,7 +613,7 @@
     get tabIndex() { const n = parseInt($.attr(this, 'tabindex') ?? '', 10); return Number.isNaN(n) ? (focusable(this) ? 0 : -1) : n; },
     set tabIndex(v) { $.setAttr(this, 'tabindex', String(Math.trunc(num(v)) || 0)); },
     get isContentEditable() { $.attr(this, 'id'); return false; },
-    focus() { $.focus(this); },
+    focus(options) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
     click() {
       if ($.attr(this, 'disabled') !== null && ['button', 'input', 'select', 'textarea'].includes(this.localName)) return;
@@ -606,7 +626,7 @@
   mix(P('SVGElement'), {
     get tabIndex() { const n = parseInt($.attr(this, 'tabindex') ?? '', 10); return Number.isNaN(n) ? -1 : n; },
     set tabIndex(v) { $.setAttr(this, 'tabindex', String(Math.trunc(num(v)) || 0)); },
-    focus() { $.focus(this); },
+    focus(options) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
     get ownerSVGElement() { $.attr(this, 'id'); const p = this.parentNode; return p !== null && p.nodeType === 1 ? p.closest('svg') : null; },
   });
@@ -787,7 +807,8 @@
 
   const selection = {
     select() { $.page('setSelection', this, 0, this.value.length); },
-    setSelectionRange(start, end) { $.page('setSelection', this, num(start), num(end)); },
+    // The engine has no direction of a selection; `direction` is converted only.
+    setSelectionRange(start, end, direction) { [start, end] = [num(start), num(end)]; if (direction !== undefined) str(direction); $.page('setSelection', this, start, end); },
     get selectionStart() { return $.page('selection', this)[0]; },
     set selectionStart(v) { v = num(v); $.page('setSelection', this, v, Math.max(v, this.selectionEnd)); },
     get selectionEnd() { return $.page('selection', this)[1]; },
@@ -1178,7 +1199,12 @@
   expose('alert', (message = '') => { $.dialog('alert', str(message), ''); });
   expose('confirm', (message = '') => $.dialog('confirm', str(message), ''));
   expose('prompt', (message = '', value = '') => { message = str(message); return $.dialog('prompt', message, str(value)); });
-  expose('getComputedStyle', (el) => $.collection(el, 'computed'));
+  // The engine has no styles of a pseudo-element; `pseudoElt` is converted only.
+  expose('getComputedStyle', (el, pseudoElt) => {
+    if (!isNode(el) || $.kind(el) !== 1) throw new TypeError('The argument is not an Element');
+    if (pseudoElt !== undefined && pseudoElt !== null) str(pseudoElt);
+    return $.collection(el, 'computed');
+  });
 
   class MediaQueryList extends win.EventTarget {
     #media;

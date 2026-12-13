@@ -14,8 +14,14 @@
   // ---- Bytes ----
 
   const isBuffer = (v) => v instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && v instanceof SharedArrayBuffer);
-  // A copy of the bytes of a buffer or of a view.
-  const copyBytes = (v) => (isBuffer(v) ? new U8(v.slice(0)) : new U8(v.buffer, v.byteOffset, v.byteLength).slice());
+  const detachedOf = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
+  // A copy of the bytes of a buffer or of a view ("get a copy of the bytes held by the buffer source"). A
+  // detached buffer holds no bytes: a conversion callback of a script can detach it before the copy.
+  const copyBytes = (v) => {
+    const buffer = isBuffer(v) ? v : v.buffer;
+    if (buffer instanceof ArrayBuffer && detachedOf.call(buffer)) return new U8(0);
+    return isBuffer(v) ? new U8(v.slice(0)) : new U8(v.buffer, v.byteOffset, v.byteLength).slice();
+  };
   // The ArrayBuffer that has exactly the bytes of a Uint8Array. Rust reads only such a buffer.
   const exact = (bytes) => (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer ? bytes.buffer : bytes.slice().buffer);
   const utf8 = (text) => new U8($.utf8Encode(text));
@@ -177,16 +183,14 @@
   const holdBytes = (size) => (size === 0 ? null : $.blobHold(size));
   // The key of the constructions of the bindings: they give the chunks and the type that they converted.
   const made = {};
-  // The bytes of each part of a sequence of a script: a buffer, a view, a Blob, or a string.
-  const blobParts = (parts) => {
-    const chunks = [];
-    for (const part of seq(parts)) {
-      if (part !== null && typeof part === 'object' && (isBuffer(part) || ArrayBuffer.isView(part))) chunks.push(copyBytes(part));
-      else if (isBlob(part)) chunks.push(blobBytes(part));
-      else chunks.push(utf8(usv(part)));
-    }
-    return chunks;
+  // The conversion of a `BlobPart` (`(BufferSource or Blob or USVString)`) when the iterator gives it.
+  const blobPart = (part) => {
+    if (part !== null && typeof part === 'object' && (isBuffer(part) || ArrayBuffer.isView(part) || isBlob(part))) return part;
+    return usv(part);
   };
+  // The parts of a sequence of a script, converted. `blobBytes` gives their bytes after the conversion of the options.
+  const blobParts = (parts) => seq(parts, blobPart);
+  const partBytes = (parts) => parts.map((part) => (typeof part === 'string' ? utf8(part) : isBlob(part) ? blobBytes(part) : copyBytes(part)));
   // The members of a `BlobPropertyBag` of a script. The result is the type.
   const blobOptions = (options) => {
     const endings = member(options, 'endings');
@@ -202,8 +206,9 @@
       let chunks, type;
       if (parts === made) [chunks, type] = options;
       else {
-        chunks = parts === undefined ? [] : blobParts(parts);
+        const list = parts === undefined ? [] : blobParts(parts);
         type = blobOptions(options);
+        chunks = partBytes(list);
       }
       let size = 0;
       for (const c of chunks) size += c.length;
@@ -241,11 +246,12 @@
       if (bits === made) [chunks, fileName, type, time] = name;
       else {
         if (arguments.length < 2) throw new TypeError('A File needs its parts and its name');
-        chunks = blobParts(bits);
+        const list = blobParts(bits);
         fileName = usv(name);
         type = blobOptions(options);
         const t = member(options, 'lastModified');
         time = t === undefined ? Date.now() : num(t);
+        chunks = partBytes(list);
       }
       super(made, [chunks, type]);
       this.#name = fileName;
@@ -406,8 +412,10 @@
     get fatal() { return this.#fatal; }
     get ignoreBOM() { return this.#ignoreBOM; }
     decode(input, options) {
-      let bytes = input === undefined ? new U8(0) : copyBytes(input);
+      // Web IDL converts the two arguments before the steps copy the bytes.
+      if (input !== undefined && !isBuffer(input) && !ArrayBuffer.isView(input)) throw new TypeError('The input is not a buffer or a view');
       const stream = Boolean(member(options, 'stream'));
+      let bytes = input === undefined ? new U8(0) : copyBytes(input);
       if (this.#rest.length) bytes = concat([this.#rest, bytes]);
       this.#rest = new U8(0);
       if (stream) {
@@ -495,13 +503,19 @@
 
   // ---- Headers ----
 
+  // The conversion of a `ByteString`: ToString, and each code unit is at most 0xFF.
+  const byteString = (v) => {
+    const t = str(v);
+    if (/[^\x00-\xFF]/.test(t)) throw new TypeError('The text has a character above U+00FF');
+    return t;
+  };
+  // The steps check a name and a value of a header after the conversion of each argument.
   const headerValue = (value) => {
-    const v = $.http('headerValue', str(value));
+    const v = $.http('headerValue', value);
     if (v === null) throw new TypeError('The value of the header is not valid');
     return v;
   };
   const headerName = (name) => {
-    name = str(name);
     if (!$.http('headerName', name)) throw new TypeError(`'${name}' is not a name of a header`);
     return name;
   };
@@ -541,6 +555,7 @@
       return true;
     }
     append(name, value) {
+      [name, value] = [byteString(name), byteString(value)];
       name = headerName(name);
       value = headerValue(value);
       if (!this.#permits(name, value)) return;
@@ -551,15 +566,16 @@
       this.#list.push([name, value]);
     }
     delete(name) {
-      name = headerName(name);
+      name = headerName(byteString(name));
       if (!this.#permits(name, '')) return;
       const n = lower(name);
       this.#list = this.#list.filter((h) => lower(h[0]) !== n);
     }
-    get(name) { return findHeader(this.#list, headerName(name)); }
+    get(name) { return findHeader(this.#list, headerName(byteString(name))); }
     getSetCookie() { return this.#list.filter((h) => lower(h[0]) === 'set-cookie').map((h) => h[1]); }
-    has(name) { const n = lower(headerName(name)); return this.#list.some((h) => lower(h[0]) === n); }
+    has(name) { const n = lower(headerName(byteString(name))); return this.#list.some((h) => lower(h[0]) === n); }
     set(name, value) {
+      [name, value] = [byteString(name), byteString(value)];
       name = headerName(name);
       value = headerValue(value);
       if (!this.#permits(name, value)) return;

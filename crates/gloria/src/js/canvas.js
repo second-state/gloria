@@ -210,6 +210,13 @@
     ];
   };
   let state, setState, make, isMatrix;
+  // The numbers of a `Float32Array` or a `Float64Array` (Web IDL checks the type of the argument).
+  // The getter of `Symbol.toStringTag` of the typed arrays is a brand check: it gives the name of the type.
+  const typedName = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+  const floats = (array, type) => {
+    if (typedName.call(array) !== type + 'Array') throw new TypeError(`The argument is not a ${type}Array`);
+    return Array.from(array);
+  };
   // The matrix of a list of 6 or 16 numbers of the bindings.
   const fromValues = (values) => {
     if (values.length === 6) return [from2d(values), true];
@@ -222,9 +229,9 @@
     constructor(init) {
       if (init === undefined) { this.#m = IDENTITY.slice(); this.#flat = true; return; }
       // `(DOMString or sequence<unrestricted double>)`: an object with an iterator is a sequence.
-      const list = init !== null && (typeof init === 'object' || typeof init === 'function') ? $.sequence(init) : null;
+      const list = init !== null && (typeof init === 'object' || typeof init === 'function') ? $.sequence(init, num) : null;
       if (list === null) { [this.#m, this.#flat] = parseTransform(str(init)); return; }
-      [this.#m, this.#flat] = fromValues(list.map((x) => num(x)));
+      [this.#m, this.#flat] = fromValues(list);
     }
     static {
       state = (o) => [o.#m, o.#flat];
@@ -233,8 +240,8 @@
       isMatrix = (o) => o !== null && typeof o === 'object' && #m in o;
     }
     static fromMatrix(other) { const [m, flat] = matrixOf(other); return make(this, m.slice(), flat); }
-    static fromFloat32Array(array) { const [m, flat] = fromValues(Array.from(array)); return make(this, m, flat); }
-    static fromFloat64Array(array) { const [m, flat] = fromValues(Array.from(array)); return make(this, m, flat); }
+    static fromFloat32Array(array) { const [m, flat] = fromValues(floats(array, 'Float32')); return make(this, m, flat); }
+    static fromFloat64Array(array) { const [m, flat] = fromValues(floats(array, 'Float64')); return make(this, m, flat); }
     get is2D() { return this.#flat; }
     get isIdentity() { return this.#m.every((v, i) => v === IDENTITY[i]); }
     translate(tx = 0, ty = 0, tz = 0) { return DOMMatrix.fromMatrix(this).translateSelf(tx, ty, tz); }
@@ -350,8 +357,9 @@
 
   // ---- ImageData ----
 
-  const size = (v, what) => {
-    const n = num(v) >>> 0;
+  // `unsigned long`. A size of zero is an IndexSizeError of the steps, after the conversion of each argument.
+  const toSize = (v) => num(v) >>> 0;
+  const notZero = (n, what) => {
     if (n === 0) fail('IndexSizeError', `The ${what} of an ImageData is zero`);
     return n;
   };
@@ -368,17 +376,22 @@
     constructor(first, second, third, fourth) {
       if (arguments.length < 2) throw new TypeError('ImageData needs 2 arguments');
       if (first instanceof Uint8ClampedArray) {
+        // Web IDL converts each argument before the steps read the data.
+        const width = toSize(second);
+        const given = third === undefined ? undefined : toSize(third);
+        colorSpace(fourth);
         const length = first.length;
         if (length === 0 || length % 4 !== 0) fail('InvalidStateError', 'The length of the data is not a multiple of 4 that is more than zero');
-        const width = size(second, 'width');
+        notZero(width, 'width');
         if ((length / 4) % width !== 0) fail('IndexSizeError', 'The length of the data is not a multiple of the width');
         const height = length / 4 / width;
-        if (third !== undefined && size(third, 'height') !== height) fail('IndexSizeError', 'The height does not agree with the length of the data');
-        colorSpace(fourth);
+        if (given !== undefined && notZero(given, 'height') !== height) fail('IndexSizeError', 'The height does not agree with the length of the data');
         [this.#data, this.#width, this.#height] = [first, width, height];
       } else {
-        const width = size(first, 'width'), height = size(second, 'height');
+        const width = toSize(first), height = toSize(second);
         colorSpace(third);
+        notZero(width, 'width');
+        notZero(height, 'height');
         if (width * height > MAX_PIXELS) throw new RangeError('The ImageData has too many pixels');
         [this.#data, this.#width, this.#height] = [new Uint8ClampedArray(width * height * 4), width, height];
       }
@@ -417,10 +430,10 @@
   // `radii` is `(unrestricted double or DOMPointInit or sequence<(unrestricted double or DOMPointInit)>)`.
   const cornerRadii = (radii) => {
     const object = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
-    let list = object(radii) ? $.sequence(radii) : null;
-    if (list === null) list = [radii === undefined ? 0 : radii];
     // A radius is a number, or a `DOMPointInit` dictionary (also `null`).
-    list = list.map((r) => (r === null || object(r) ? pointInit(r).slice(0, 2) : [num(r), num(r)]));
+    const radius = (r) => (r === null || object(r) ? pointInit(r).slice(0, 2) : [num(r), num(r)]);
+    let list = object(radii) ? $.sequence(radii, radius) : null;
+    if (list === null) list = [radius(radii === undefined ? 0 : radii)];
     if (list.length < 1 || list.length > 4) throw new RangeError('roundRect needs 1 to 4 radii');
     const pairs = [];
     let finite = true;

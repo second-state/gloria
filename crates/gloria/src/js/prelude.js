@@ -32,14 +32,20 @@
   const num = (v) => (typeof v === 'number' ? v : $.toNum(v));
   // `member(dictionary, name)`. `undefined` and `null` are an empty dictionary.
   const member = $.member;
-  // `seq(value, kind)`: the values of a Web IDL sequence in a new array. `kind` is `'string'`, `'strings'`, or
-  // `undefined` (`convert.rs`). `record(value, kind)`: the `[key, value]` entries of a Web IDL record.
+  // `seq(value, kind)`: the values of a Web IDL sequence in a new array. `kind` is `'string'`, `'strings'`,
+  // `undefined`, or a function of the bindings that converts or checks each value when the iterator gives it
+  // (`convert.rs`). `record(value, kind)`: the `[key, value]` entries of a Web IDL record.
   const seq = (v, kind) => {
     const list = $.sequence(v, kind);
     if (list === null) throw new TypeError('The value is not iterable');
     return list;
   };
   const record = $.record;
+  // The conversion of an element of `sequence<object>` (a transfer list).
+  const objectItem = (v) => {
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) throw new TypeError('A value of the list is not an object');
+    return v;
+  };
   // `callOperation(object, name, ...args)`: call a function, or the method `name` of an object (a callback interface).
   const callOperation = $.callOperation;
   // The arguments of the constructor of `Event` for a constructor of a subclass: the type, and the members of `EventInit`.
@@ -175,7 +181,7 @@
   // ---- AbortController ----
 
   const secret = {};
-  let abortSignal, isAborted, follow;
+  let abortSignal, isAborted, isSignal, follow;
   class AbortSignal extends win.EventTarget {
     #aborted = false;
     #reason = undefined;
@@ -194,7 +200,7 @@
       return s;
     }
     static any(signals) {
-      const list = seq(signals);
+      const list = seq(signals, (x) => { if (!isSignal(x)) throw new TypeError('A value is not an AbortSignal'); return x; });
       const s = new AbortSignal(secret);
       for (const other of list) {
         if (isAborted(other)) { abortSignal(s, other.reason); break; }
@@ -204,6 +210,7 @@
     }
     static {
       isAborted = (s) => s.#aborted;
+      isSignal = (s) => s !== null && typeof s === 'object' && #aborted in s;
       follow = (s, step) => { s.#steps.push(step); };
       abortSignal = (s, reason) => {
         if (s.#aborted) return;
@@ -343,11 +350,11 @@
     groupEnd() {},
     clear() {},
     assert(condition, ...args) { if (!condition) $.log('error', 'Assertion failed' + (args.length > 0 ? ': ' + line(args) : '')); },
-    count(label = 'default') { const n = (counts.get(label) || 0) + 1; counts.set(label, n); $.log('log', `${label}: ${n}`); },
-    countReset(label = 'default') { counts.delete(label); },
-    time(label = 'default') { clocks.set(label, $.now()); },
-    timeEnd(label = 'default') { if (clocks.has(label)) { $.log('log', `${label}: ${$.now() - clocks.get(label)} ms`); clocks.delete(label); } },
-    timeLog(label = 'default') { if (clocks.has(label)) $.log('log', `${label}: ${$.now() - clocks.get(label)} ms`); },
+    count(label = 'default') { label = str(label); const n = (counts.get(label) || 0) + 1; counts.set(label, n); $.log('log', `${label}: ${n}`); },
+    countReset(label = 'default') { counts.delete(str(label)); },
+    time(label = 'default') { clocks.set(str(label), $.now()); },
+    timeEnd(label = 'default') { label = str(label); if (clocks.has(label)) { $.log('log', `${label}: ${$.now() - clocks.get(label)} ms`); clocks.delete(label); } },
+    timeLog(label = 'default') { label = str(label); if (clocks.has(label)) $.log('log', `${label}: ${$.now() - clocks.get(label)} ms`); },
   };
   expose('console', console);
 
@@ -519,7 +526,7 @@
   };
   expose('structuredClone', (value, options) => {
     const transfer = member(options, 'transfer');
-    return deserialize(serialize(value, false, transfer === undefined ? undefined : seq(transfer)));
+    return deserialize(serialize(value, false, transfer === undefined ? undefined : seq(transfer, objectItem)));
   });
 
   expose('performance', {
@@ -543,6 +550,6 @@
 
   // The values that the other parts of the bindings use.
   hooks.shared = { dom, P, serialize, deserialize, ports, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
-    handlerAccessor, isNode, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit };
+    handlerAccessor, isNode, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
   return hooks;
 })
