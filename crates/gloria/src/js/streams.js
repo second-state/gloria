@@ -29,7 +29,7 @@
   // part that a view shows. `null`: the value is not a buffer and not a view.
   const bufferOf = (v) => {
     if (v === null || typeof v !== 'object') return null;
-    if (isView(v)) return new U8(v.buffer, v.byteOffset, v.byteLength).slice().buffer;
+    if (isView(v)) return S.copyBuffer(v);
     for (const length of [bufferLength, sharedLength]) {
       try {
         if (length !== null) { length.call(v); return v; }

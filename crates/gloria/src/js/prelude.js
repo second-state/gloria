@@ -62,6 +62,40 @@
     clientRects: (el) => ElementP.getClientRects.call(el),
     boundingRect: (el) => ElementP.getBoundingClientRect.call(el),
   };
+  // A buffer source of a script, with the getters of the start: a script can give a view its own `buffer`,
+  // `byteOffset`, `byteLength`, or `length`, and a buffer its own `slice`. `viewParts` needs a value for which
+  // `ArrayBuffer.isView` is true, and it gives [the name of the type or 'DataView', buffer, byteOffset,
+  // byteLength, length].
+  const getOf = (o, k) => Object.getOwnPropertyDescriptor(o, k).get;
+  const typedProto = Object.getPrototypeOf(win.Uint8Array.prototype), viewProto = win.DataView.prototype;
+  const typedName = getOf(typedProto, Symbol.toStringTag), typedBuffer = getOf(typedProto, 'buffer'), typedOffset = getOf(typedProto, 'byteOffset');
+  const typedBytes = getOf(typedProto, 'byteLength'), typedLength = getOf(typedProto, 'length');
+  const viewBuffer = getOf(viewProto, 'buffer'), viewOffset = getOf(viewProto, 'byteOffset'), viewBytes = getOf(viewProto, 'byteLength');
+  const viewParts = (v) => {
+    const name = typedName.call(v);
+    if (name === undefined) {
+      // The getters of a DataView throw for a detached buffer.
+      const buffer = viewBuffer.call(v);
+      return isDetached(buffer) ? ['DataView', buffer, 0, 0, 0] : ['DataView', buffer, viewOffset.call(v), viewBytes.call(v), viewBytes.call(v)];
+    }
+    return [name, typedBuffer.call(v), typedOffset.call(v), typedBytes.call(v), typedLength.call(v)];
+  };
+  const typedArrayName = (v) => typedName.call(v);
+  // The brand checks of the buffers. The getter `byteLength` throws for another object.
+  const bufferBytes = getOf(win.ArrayBuffer.prototype, 'byteLength'), bufferDetached = getOf(win.ArrayBuffer.prototype, 'detached');
+  const sharedBytes = typeof win.SharedArrayBuffer === 'function' ? getOf(win.SharedArrayBuffer.prototype, 'byteLength') : null;
+  const brand = (get, v) => {
+    if (get === null || v === null || typeof v !== 'object') return false;
+    try { get.call(v); return true; } catch { return false; }
+  };
+  const isArrayBuffer = (v) => brand(bufferBytes, v), isSharedBuffer = (v) => brand(sharedBytes, v);
+  const isDetached = (buffer) => isArrayBuffer(buffer) && bufferDetached.call(buffer);
+  // A copy of the bytes of a buffer or of a view, as a new ArrayBuffer. A detached buffer holds no bytes.
+  const copyBuffer = (v) => {
+    const [buffer, offset, length] = ArrayBuffer.isView(v) ? viewParts(v).slice(1, 4) : [v, 0, (isArrayBuffer(v) ? bufferBytes : sharedBytes).call(v)];
+    if (isDetached(buffer)) return new win.ArrayBuffer(0);
+    return new win.Uint8Array(buffer, offset, length).slice().buffer;
+  };
   const addListener = P('EventTarget').addEventListener, removeListener = P('EventTarget').removeEventListener;
   const dispatch = P('EventTarget').dispatchEvent;
   const hooks = {};
@@ -509,8 +543,9 @@
         case 'DOMException': r.push('DOMException', String(v.message), String(v.name)); break;
         default:
           if (viewTypes.has(tag) && ArrayBuffer.isView(v)) {
-            if (v.buffer.detached) noClone('A view of a detached ArrayBuffer');
-            r.push('View', tag, enc(v.buffer), v.byteOffset, tag === 'DataView' ? v.byteLength : v.length);
+            const [name, buffer, offset, , length] = viewParts(v);
+            if (isDetached(buffer)) noClone('A view of a detached ArrayBuffer');
+            r.push('View', name, enc(buffer), offset, length);
           } else if (ports.is(v) && moving.has(v)) {
             r.push('Port', v);
           } else {
@@ -614,7 +649,7 @@
 
   // The values that the other parts of the bindings use.
   hooks.shared = { dom, P, serialize, deserialize, ports, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
-    handlerAccessor, isNode, reasonOf, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
+    handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
     parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
   return hooks;
 })

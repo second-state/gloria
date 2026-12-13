@@ -383,12 +383,12 @@
     static { imageParts = (v) => (v !== null && typeof v === 'object' && #data in v ? [v.#data, v.#width, v.#height] : null); }
     constructor(first, second, third, fourth) {
       if (arguments.length < 2) throw new TypeError('ImageData needs 2 arguments');
-      if (first instanceof Uint8ClampedArray) {
+      if (ArrayBuffer.isView(first) && S.typedArrayName(first) === 'Uint8ClampedArray') {
         // Web IDL converts each argument before the steps read the data.
         const width = toSize(second);
         const given = third === undefined ? undefined : toSize(third);
         colorSpace(fourth);
-        const length = first.length;
+        const length = S.viewParts(first)[4];
         if (length === 0 || length % 4 !== 0) fail('InvalidStateError', 'The length of the data is not a multiple of 4 that is more than zero');
         notZero(width, 'width');
         if ((length / 4) % width !== 0) fail('IndexSizeError', 'The length of the data is not a multiple of the width');

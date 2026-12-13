@@ -15,15 +15,10 @@
 
   // ---- Bytes ----
 
-  const isBuffer = (v) => v instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && v instanceof SharedArrayBuffer);
-  const detachedOf = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
+  const isBuffer = (v) => S.isArrayBuffer(v) || S.isSharedBuffer(v);
   // A copy of the bytes of a buffer or of a view ("get a copy of the bytes held by the buffer source"). A
   // detached buffer holds no bytes: a conversion callback of a script can detach it before the copy.
-  const copyBytes = (v) => {
-    const buffer = isBuffer(v) ? v : v.buffer;
-    if (buffer instanceof ArrayBuffer && detachedOf.call(buffer)) return new U8(0);
-    return isBuffer(v) ? new U8(v.slice(0)) : new U8(v.buffer, v.byteOffset, v.byteLength).slice();
-  };
+  const copyBytes = (v) => new U8(S.copyBuffer(v));
   // The ArrayBuffer that has exactly the bytes of a Uint8Array. Rust reads only such a buffer.
   const exact = (bytes) => (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer ? bytes.buffer : bytes.slice().buffer);
   const utf8 = (text) => new U8($.utf8Encode(text));
@@ -379,13 +374,15 @@
     encode(input = '') { return utf8(usv(input)); }
     encodeInto(source, destination) {
       source = str(source);
-      if (!(destination instanceof U8)) throw new TypeError('The destination is not a Uint8Array');
+      if (!ArrayBuffer.isView(destination) || S.typedArrayName(destination) !== 'Uint8Array') throw new TypeError('The destination is not a Uint8Array');
+      // A script can give the array its own `length` or `set`.
+      const room = S.viewParts(destination)[4];
       let read = 0, written = 0;
       // One code point at a time: a code point that does not fit is not written in part.
       for (const ch of source) {
         const bytes = utf8(ch.toWellFormed());
-        if (written + bytes.length > destination.length) break;
-        destination.set(bytes, written);
+        if (written + bytes.length > room) break;
+        U8.prototype.set.call(destination, bytes, written);
         written += bytes.length;
         read += ch.length;
       }

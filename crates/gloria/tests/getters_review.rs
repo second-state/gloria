@@ -143,3 +143,29 @@ fn the_performance_timeline_reads_the_entries_from_their_private_names() {
     assert_eq!(eval(&mut h, code), "0 1,3,4,2");
     assert_eq!(eval(&mut h, "seen + ' ' + hit"), "2 0");
 }
+
+/// A buffer source of a script: a script can give a typed array or a DataView its own `buffer`, `byteOffset`,
+/// `byteLength`, `length`, or `set`, and a buffer its own `slice`. Before the fix, the copy of the bytes, the
+/// digest, `getRandomValues`, `encodeInto`, the `ImageData` constructor, the compression streams, and
+/// `structuredClone` read these members, and an object with the prototype of a typed array passed the check.
+#[test]
+fn a_buffer_source_is_read_with_the_getters_of_the_start() {
+    let mut h = page();
+    let code = "globalThis.hit = 0; const spy = (v) => ({ get() { hit++; return v; }, configurable: true });
+        const view = (v) => { for (const n of ['buffer', 'byteOffset', 'byteLength', 'length']) Object.defineProperty(v, n, spy(n === 'buffer' ? new ArrayBuffer(64) : 1)); v.set = () => { hit++; }; v.slice = () => { hit++; return new ArrayBuffer(1); }; return v; };
+        const a = view(new Uint8Array([104, 105])), b = view(new DataView(new Uint8Array([33]).buffer)), c = new Uint8Array([1, 2]).buffer; c.slice = () => { hit++; return new ArrayBuffer(9); };
+        const out = [];
+        out.push(new TextDecoder().decode(a) + new TextDecoder().decode(b), new Blob([a, b, c]).size);
+        const into = view(new Uint8Array(3)); out.push(new TextEncoder().encodeInto('xyz!', into).written, into.join(''));
+        const r = view(new Uint32Array(2)); crypto.getRandomValues(r);
+        try { crypto.getRandomValues(Object.create(Uint8Array.prototype)); } catch (e) { out.push(e.name); }
+        try { new ImageData(Object.create(Uint8ClampedArray.prototype), 1); } catch (e) { out.push(e.name); }
+        out.push(new ImageData(view(new Uint8ClampedArray(8)), 1).height);
+        try { new TextEncoder().encodeInto('a', Object.create(Uint8Array.prototype)); } catch (e) { out.push(e.name); }
+        const cl = structuredClone(view(new Int16Array([1, 2, 3])));
+        out.push(cl.constructor.name + cl.length);
+        crypto.subtle.digest('SHA-256', a).then((d) => { globalThis.dig = d.byteLength; });
+        hit + ' ' + out.join()";
+    assert_eq!(eval(&mut h, code), "0 hi!,5,3,120121122,TypeMismatchError,TypeError,2,TypeError,Int16Array3");
+    assert_eq!(eval(&mut h, "String(globalThis.dig) + ' ' + hit"), "32 0");
+}

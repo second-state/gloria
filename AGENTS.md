@@ -207,7 +207,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`S.parentOf`, `S.firstOf`, `S.dataOf`, `S.textOf`, and the others in `prelude.js`), and the methods of the
     start (`S.tree`). A collection: `S.listLength`, `S.listItem`, `S.listArray`. A range, a signal, an
     `ImageData`, a rule: the functions of their classes that read the private names (`rangeState`,
-    `S.reasonOf`, `imageParts`, `ruleText`). The first test of `tests/bindings_hardening.rs` gives the nodes
+    `S.reasonOf`, `imageParts`, `ruleText`). A typed array, a DataView, or a buffer: `S.viewParts`,
+    `S.typedArrayName`, `S.isArrayBuffer`, `S.copyBuffer`. The first test of `tests/bindings_hardening.rs` gives the nodes
     and the other objects of its operations an own property for each member (`own`), and it fails if a binding
     reads or calls one of them.
     `instanceof` is not a brand check.

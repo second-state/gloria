@@ -425,8 +425,7 @@
         return new Promise((resolve, reject) => {
           const name = digestName(algorithm);
           let bytes;
-          if (data instanceof ArrayBuffer) bytes = data.slice(0);
-          else if (ArrayBuffer.isView(data)) bytes = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+          if (S.isArrayBuffer(data) || ArrayBuffer.isView(data)) bytes = S.copyBuffer(data);
           else throw new TypeError('The data is not an ArrayBuffer and not a view of one');
           const out = $.digest(name, bytes);
           if (out === null) reject(new DOMException(`The algorithm ${name} is not supported`, 'NotSupportedError'));
@@ -441,9 +440,10 @@
     subtle: { get() { return subtle; }, enumerable: true, configurable: true },
     getRandomValues: {
       value(array) {
-        if (!ArrayBuffer.isView(array) || !integerArrays.some((name) => array instanceof win[name])) fail('TypeMismatchError', 'The argument is not an integer typed array');
-        if (array.byteLength > 65536) fail('QuotaExceededError', 'The array is larger than 65536 bytes');
-        new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(new Uint8Array($.randomBytes(array.byteLength)));
+        if (!ArrayBuffer.isView(array) || !integerArrays.includes(S.typedArrayName(array))) fail('TypeMismatchError', 'The argument is not an integer typed array');
+        const [, buffer, offset, size] = S.viewParts(array);
+        if (size > 65536) fail('QuotaExceededError', 'The array is larger than 65536 bytes');
+        new Uint8Array(buffer, offset, size).set(new Uint8Array($.randomBytes(size)));
         return array;
       },
       writable: true, enumerable: true, configurable: true,

@@ -2039,7 +2039,9 @@ What rule 1 does not cover (the author of a binding must know it):
   `tests/bindings_hardening.rs` gives the nodes and the other objects of its operations an own property for each
   member of their prototypes (`own` in `SWEEP`), and it fails if a function of the bindings reads or calls one of
   them. A conversion of a value of a script (a `Headers` object as `HeadersInit`, a `URL` object as a string)
-  reads the members of that value: the standards say so.
+  reads the members of that value: the standards say so. A buffer source of a script is not such a value: the
+  bindings read a view with `S.viewParts` (the getters of the start), check its type with `S.typedArrayName`,
+  check a buffer with `S.isArrayBuffer` and `S.isSharedBuffer`, and copy the bytes with `S.copyBuffer`.
 - `x instanceof Blob` tells nothing about `x`. Use a brand check with a private name (`#x in o`) or the host data.
 - The data of a guarded `Map`, `Set`, or array that a script can reach is not kept. No list of the bindings that
   holds a decision is reachable from a script.
