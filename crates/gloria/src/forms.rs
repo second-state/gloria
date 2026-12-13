@@ -3,9 +3,12 @@
 //!
 //! HTML Standard, section 4.10. Not implemented: the `pattern` and `step` attributes, `dirname`, files in a
 //! file control (the entry of a file control is an empty file), and the `dialog` method.
+//!
+//! A form-associated custom element (HTML Standard, section 4.13.7) is a control too: its submission value and its
+//! validity come from its `ElementInternals` object (`dom::CustomData`, `js/custom.js`).
 
 use crate::page::{DomEvent, EventField};
-use crate::dom::{DomTree, Dom, NodeId};
+use crate::dom::{DomTree, Dom, FormValue, NodeId};
 use crate::input::edit::utf16_len;
 use crate::navigate::{NavRequest, PageEvent};
 use crate::net::form::{build_submission, generate_boundary, Entry, FormEnctype, FormMethod};
@@ -15,6 +18,11 @@ use crate::page::Page;
 /// The type of an `input` element in lowercase. An element without the attribute has the type `text`.
 pub fn input_type(dom: &Dom, n: NodeId) -> String {
     dom.attr(n, "type").unwrap_or("text").trim().to_ascii_lowercase()
+}
+
+/// True for a form-associated custom element: an autonomous custom element whose definition has `formAssociated`.
+pub fn is_form_associated(dom: &Dom, n: NodeId) -> bool {
+    crate::dom::custom_data(dom, n).is_some_and(|c| c.form_associated)
 }
 
 fn is_input_of(dom: &Dom, n: NodeId, types: &[&str]) -> bool {
@@ -50,7 +58,7 @@ pub fn is_disabled(dom: &Dom, n: NodeId) -> bool {
         return dom.has_attr(n, "disabled")
             || (dom.is_html(n, "option") && dom.parent_element(n).is_some_and(|p| dom.is_html(p, "optgroup") && dom.has_attr(p, "disabled")));
     }
-    if !["button", "input", "select", "textarea", "fieldset"].iter().any(|name| dom.is_html(n, name)) {
+    if !["button", "input", "select", "textarea", "fieldset"].iter().any(|name| dom.is_html(n, name)) && !is_form_associated(dom, n) {
         return false;
     }
     if dom.has_attr(n, "disabled") {
@@ -123,11 +131,13 @@ pub fn owned_by(dom: &Dom, top: NodeId, owner: Option<NodeId>) -> Vec<NodeId> {
     out
 }
 
-/// The submittable elements of a form in tree order: `button`, `input`, `select`, `textarea`.
+/// The submittable elements of a form in tree order: `button`, `input`, `select`, `textarea`, and the
+/// form-associated custom elements. The walk covers the tree of the form: a form that is not in the document
+/// (`new FormData(form)`, `form.reset()`) has its controls too.
 pub fn form_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
-    owned_by(dom, dom.document(), Some(form))
+    owned_by(dom, dom.root_of(form), Some(form))
         .into_iter()
-        .filter(|n| ["button", "input", "select", "textarea"].iter().any(|name| dom.is_html(*n, name)))
+        .filter(|n| ["button", "input", "select", "textarea"].iter().any(|name| dom.is_html(*n, name)) || is_form_associated(dom, *n))
         .collect()
 }
 
@@ -167,6 +177,19 @@ pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>, point: (i3
             continue;
         }
         if is_button(dom, n) && Some(n) != submitter {
+            continue;
+        }
+        // A form-associated custom element adds its submission value (the "entry construction algorithm").
+        if let Some(c) = crate::dom::custom_data(dom, n).filter(|c| c.form_associated) {
+            match &c.value {
+                FormValue::None => {}
+                FormValue::One(value) => {
+                    if let Some(name) = dom.attr(n, "name").filter(|name| !name.is_empty()) {
+                        out.push(Entry { name: name.to_string(), value: value.clone() });
+                    }
+                }
+                FormValue::List(list) => out.extend(list.iter().cloned()),
+            }
             continue;
         }
         if (is_checkbox(dom, n) || is_radio(dom, n)) && !dom.checked(n) {
@@ -248,6 +271,16 @@ fn is_email(text: &str) -> bool {
 /// Checks the constraints of one control. The result is the problem and a message for the user, or `None` if
 /// the control is valid or if it is barred from constraint validation.
 pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
+    if let Some(c) = crate::dom::custom_data(dom, n).filter(|c| c.form_associated) {
+        if c.validity == 0 || is_barred(dom, n) {
+            return None;
+        }
+        // The first flag in the order of `ValidityState`. `stepMismatch` has no problem of its own.
+        use ValidationProblem as V;
+        const PROBLEMS: [ValidationProblem; 10] =
+            [V::ValueMissing, V::TypeMismatch, V::PatternMismatch, V::TooLong, V::TooShort, V::RangeUnderflow, V::RangeOverflow, V::CustomError, V::BadInput, V::CustomError];
+        return Some((PROBLEMS[c.validity.trailing_zeros() as usize], c.message.clone()));
+    }
     let is_select = dom.is_html(n, "select");
     let is_textarea = dom.is_html(n, "textarea");
     if !(is_select || is_textarea || dom.is_html(n, "input")) || is_disabled(dom, n) || has_datalist_ancestor(dom, n) {
@@ -334,14 +367,30 @@ pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
     None
 }
 
+/// True if a form-associated custom element is barred from constraint validation: it is disabled, it has the
+/// `readonly` attribute, or it is in a `datalist`.
+pub(crate) fn is_barred(dom: &Dom, n: NodeId) -> bool {
+    is_disabled(dom, n) || dom.has_attr(n, "readonly") || has_datalist_ancestor(dom, n)
+}
+
+/// The form-associated custom elements of a form, in tree order.
+pub(crate) fn form_associated_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
+    form_controls(dom, form).into_iter().filter(|n| is_form_associated(dom, *n)).collect()
+}
+
 /// The first control of a form that is not valid, with its problem and a message.
 pub fn first_invalid(dom: &Dom, form: NodeId) -> Option<(NodeId, ValidationProblem, String)> {
     form_controls(dom, form).into_iter().find_map(|n| validate(dom, n).map(|(p, m)| (n, p, m)))
 }
 
 /// Resets the controls of a form: each value, checkedness, and selectedness comes from the content again.
+/// A form-associated custom element resets itself in its `formResetCallback`: the page queues the callbacks
+/// (`js::queue_form_resets`).
 pub fn reset(dom: &mut Dom, form: NodeId) {
     for n in form_controls(dom, form) {
+        if is_form_associated(dom, n) {
+            continue;
+        }
         if is_checkbox(dom, n) || is_radio(dom, n) {
             let on = dom.has_attr(n, "checked");
             dom.set_checked(n, on);
@@ -378,6 +427,10 @@ impl Page {
         reset(&mut self.dom, form);
         self.input.composition = None;
         self.c.paint_dirty = true;
+        // The `formResetCallback` reactions run in a task: they are scripts of the page.
+        if !form_associated_controls(&self.dom, form).is_empty() && self.c.is_here() {
+            self.task(move |vm| crate::js::queue_form_resets(vm, form));
+        }
     }
 
     /// Implicit submission: the Enter key in a one-line text control submits the form. The default button does it.
@@ -437,7 +490,9 @@ impl Page {
                 // A listener of the `invalid` event can cancel the message of the page. The form does not submit.
                 if self.dispatch_event(node, DomEvent::new("invalid", false, true)) && self.dom.is_connected(node) {
                     self.events.push(PageEvent::ValidationFailed { node, problem, message: message.clone() });
-                    self.show_validation(node, message);
+                    // A form-associated custom element can name another element for the focus and the message.
+                    let anchor = crate::dom::custom_data(&self.dom, node).and_then(|c| c.anchor).filter(|a| self.dom.is_connected(*a));
+                    self.show_validation(anchor.unwrap_or(node), message);
                 }
                 return;
             }

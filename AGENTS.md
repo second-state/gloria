@@ -150,7 +150,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A shadow root has no parent, so `parent` and `descendants` stay in one tree. Code that must see the shadow trees
   uses the composed tree (`composed_descendants`); code that follows what the page shows uses the flat tree
   (`flat_children`, `flat_parent_element`). Select the tree on purpose in each new walker.
-  `attachInternals` and `ElementInternals` are not defined. `adoptedStyleSheets` is in `js/globals.js` (`tests/shadow_adopted.rs`).
+  `adoptedStyleSheets` is in `js/globals.js` (`tests/shadow_adopted.rs`).
+  `attachInternals`, `ElementInternals`, `CustomStateSet`, and the form-associated custom elements are in `js/custom.js`
+  and `js/internals.rs` (`docs/browser-design.md`, section 12; tests: `tests/form_associated.rs`). The state of the
+  element is in `dom::CustomData`: `forms.rs` reads it for the entry list, validation, and `form.elements`, and
+  `:state()` reads the custom states. The form reactions go into the queue of the custom element reactions.
+  `formStateRestoreCallback` is not called.
   An `iframe` shows a document of each origin. Each frame has its own realm and its own document in the heap of
   the page, and each document has an origin (`page::DocOrigin`). The rule: a script gets an object of another
   document only if the two have the same origin. `frames::frame_window` is the one function that gives a window:

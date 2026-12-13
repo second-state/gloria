@@ -344,6 +344,45 @@ try {
   div.insertAdjacentHTML('beforeend', '<x-one a=2></x-one>');
   customElements.whenDefined('x-one').then(P(() => say('defined')));
   say('custom ' + reactions);
+  // A form-associated custom element.
+  class XFace extends HTMLElement {
+    static formAssociated = true;
+    static disabledFeatures = undefined;
+    static observedAttributes = undefined;
+    constructor() { super(); this.i = this.attachInternals(); }
+    connectedCallback() {}
+    disconnectedCallback() {}
+    adoptedCallback() {}
+    attributeChangedCallback() {}
+    formStateRestoreCallback() {}
+    formAssociatedCallback(form) { say('face form ' + (form && form.localName)); }
+    formResetCallback() { say('face reset'); }
+    formDisabledCallback(off) { say('face disabled ' + off); }
+  }
+  customElements.define('x-face', XFace);
+  const faceForm = document.createElement('form');
+  const face = document.createElement('x-face');
+  face.setAttribute('name', 'fc');
+  faceForm.appendChild(face);
+  const faceData = new FormData();
+  faceData.append('fd', new File(L('f'), 'f.txt'));
+  face.i.setFormValue('v', 'state');
+  face.i.setValidity(D({ valueMissing: true }), 'missing', undefined);
+  face.i.states.add('on');
+  face.i.ariaLabel = 'label';
+  let faceStates = '';
+  face.i.states.forEach(P((v) => { faceStates += v; }));
+  say('face ' + face.i.form.localName + ' ' + face.i.willValidate + ' ' + face.i.validity.valueMissing + ' ' + face.i.validationMessage + ' ' +
+    face.i.checkValidity() + ' ' + face.i.reportValidity() + ' ' + face.matches(':state(on)') + ' ' + faceStates + ' ' + [...face.i.states.values()].length + ' ' +
+    face.i.labels.length + ' ' + face.i.shadowRoot + ' ' + face.i.ariaLabel + ' ' + faceForm.elements.length + ' ' + faceForm.checkValidity());
+  face.i.setValidity(D({}));
+  face.i.setFormValue(faceData);
+  say('face entries ' + [...new FormData(faceForm).keys()].length);
+  face.i.states.delete('on');
+  face.i.states.clear();
+  faceForm.reset();
+  face.setAttribute('disabled', '');
+  face.remove();
   const host = document.createElement('div');
   const root = host.attachShadow(D({ mode: 'open' }));
   root.innerHTML = '<slot name=s></slot><style>:host { color: blue }</style>';
@@ -433,7 +472,8 @@ fn operations(sweep: bool) -> (String, String) {
 fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "timeout", "mutation 1 attributes"] {
+    for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
+        "face form form", "face form true true missing false false true on 1 0 null label 1 false"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);

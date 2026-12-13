@@ -491,7 +491,8 @@ The code is in `heap.rs` (`view`, `before_change`, `keep`, `change_kept`, `guard
   `a_conversion_in_the_view_of_the_scripts_sees_what_a_script_changed` in `tests/trusted.rs`.
 - **The boundary hook** (`Vm::set_boundary_hook`, `request_boundary`, `take_boundary`). A native function of the
   host asks for a call of the hook. The engine calls the hook when control goes back to code that is not trusted:
-  after the native function that such code called, and before the next instruction of such a function. The page
+  after the native function that such code called, after a getter or a setter of trusted code that an instruction
+  of such code called (`run_nested`), and before the next instruction of such a function. The page
   uses it for the reactions of custom elements, so a callback of a script never runs in an algorithm of the tree.
 
 The cost: one byte of each object (it was padding), one test of that byte in the slow paths of the property

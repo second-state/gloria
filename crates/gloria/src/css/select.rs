@@ -108,6 +108,8 @@ pub enum PseudoClass {
     Indeterminate,
     Default,
     Defined,
+    /// `:state(name)`: the element has the custom state `name` (`ElementInternals.states`).
+    State(Ident),
     /// `:host-context(S)`: the element or an ancestor of it matches `S`. The ancestors include the hosts of the
     /// shadow trees around the element. The parser has this pseudo-class only in `:host()` (`parse_selectors`).
     HostContext(HostContext),
@@ -115,7 +117,14 @@ pub enum PseudoClass {
 
 impl ToCss for PseudoClass {
     fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
-        write!(dest, ":{self:?}")
+        match self {
+            PseudoClass::State(name) => {
+                dest.write_str(":state(")?;
+                name.to_css(dest)?;
+                dest.write_str(")")
+            }
+            _ => write!(dest, ":{self:?}"),
+        }
     }
 }
 
@@ -240,6 +249,11 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
         parser: &mut cssparser::Parser<'i, 't>,
         _after_part: bool,
     ) -> Result<PseudoClass, ParseError<'i, Self::Error>> {
+        if name.eq_ignore_ascii_case("state") {
+            // The name of a custom state is a `<custom-ident>`: the case of its letters counts.
+            let ident = parser.expect_ident()?;
+            return Ok(PseudoClass::State(Ident::from(&**ident)));
+        }
         if !name.eq_ignore_ascii_case("host-context") {
             return Err(parser.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name)));
         }
@@ -371,7 +385,7 @@ impl<'a> El<'a> {
     fn is_form_control(&self) -> bool {
         self.name_is(&[
             "input", "button", "select", "textarea", "option", "optgroup", "fieldset",
-        ])
+        ]) || crate::forms::is_form_associated(self.dom, self.id)
     }
     fn disabled(&self) -> bool {
         if !self.is_form_control() {
@@ -547,6 +561,7 @@ impl<'a> selectors::Element for El<'a> {
                 state.contains(ElementState::CUSTOM_DEFINED)
                     || !(self.is_html() && self.dom.local_name(self.id).is_some_and(|n| n.contains('-')))
             }
+            PseudoClass::State(name) => self.has_custom_state(name),
         }
     }
     fn match_pseudo_element(
@@ -582,8 +597,8 @@ impl<'a> selectors::Element for El<'a> {
                 .any(|c| case_sensitivity.eq(c.as_bytes(), name.0.as_bytes()))
         })
     }
-    fn has_custom_state(&self, _name: &Ident) -> bool {
-        false
+    fn has_custom_state(&self, name: &Ident) -> bool {
+        crate::dom::custom_data(self.dom, self.id).is_some_and(|c| c.states.iter().any(|s| s.as_str() == &*name.0))
     }
     /// The name in the shadow tree of this host of the part that has the name `name` outside (`exportparts`).
     fn imported_part(&self, name: &Ident) -> Option<Ident> {
