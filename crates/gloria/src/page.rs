@@ -483,8 +483,9 @@ pub(crate) enum Action {
     Refresh(String),
     /// `history.pushState` and `history.replaceState`. `state` is JSON text.
     PushState { url: String, state: Option<String>, replace: bool },
-    /// `window.open(url, name)`.
-    Open(String, String),
+    /// `window.open(url, name)`. The sandbox is the sandbox of the entry document if a script of another frame
+    /// called the function (`parent.open()`).
+    Open(String, String, Option<Sandbox>),
     /// A navigation of another frame through its cross-origin window. The page checks it (`Page::may_navigate`).
     NavigateFrame { frame: u32, url: String, replace: bool },
     /// `window.close()`.
@@ -512,12 +513,16 @@ pub(crate) struct Sandbox {
     /// A new view of the document must have the same flags: the attribute has no
     /// `allow-popups-to-escape-sandbox`. The page has one view, so it does not open such a view.
     pub popups_keep: bool,
+    /// The "sandboxed custom protocols navigation" flag: the attribute has none of `allow-popups`,
+    /// `allow-top-navigation`, and `allow-top-navigation-to-custom-protocols`. The document of a frame does not
+    /// give a URL of another scheme to the host (`Page::hand_to_host`).
+    pub custom_protocols: bool,
 }
 
 impl Sandbox {
     /// The flags with each limit on.
     pub(crate) fn all() -> Sandbox {
-        Sandbox { present: true, origin: true, scripts: true, forms: true, top_navigation: true, top_with_activation: true, modals: true, popups: true, popups_keep: true }
+        Sandbox { present: true, origin: true, scripts: true, forms: true, top_navigation: true, top_with_activation: true, modals: true, popups: true, popups_keep: true, custom_protocols: true }
     }
 
     /// Reads the attribute. No attribute gives the limits of the frame around this frame.
@@ -535,6 +540,7 @@ impl Sandbox {
             modals: inherited.modals || !has("allow-modals"),
             popups: inherited.popups || !has("allow-popups"),
             popups_keep: inherited.popups_keep || !has("allow-popups-to-escape-sandbox"),
+            custom_protocols: inherited.custom_protocols || !(has("allow-popups") || !top || has("allow-top-navigation-to-custom-protocols")),
         }
     }
 }
@@ -629,6 +635,10 @@ pub(crate) struct FrameRec {
     pub depth: u32,
     /// The `src` and `srcdoc` attributes that the page loaded last. `None`: the page did not start the load.
     pub(crate) key: Option<(Option<String>, Option<String>)>,
+    /// The `src` and `srcdoc` attributes when the page made the first document of the frame before the load
+    /// (`frames::ensure_initial_realm`; a script read `contentWindow`). That document is the document of the
+    /// insertion only while the attributes stay the same (`Page::load_frame`).
+    pub(crate) first_key: Option<(Option<String>, Option<String>)>,
     /// The `name` attribute for which the window of the parent has a property.
     pub(crate) name: String,
     /// Why the frame never loads a document: it is too deep, or the page has too many frames.
@@ -2582,7 +2592,7 @@ impl Page {
         while let Some(action) = self.c.actions.pop_front() {
             match action {
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
-                Action::Open(url, name) => self.open_window(url, &name),
+                Action::Open(url, name, entry) => self.open_window(url, &name, entry),
                 Action::NavigateFrame { frame, url, replace } => self.navigate_frame(frame, &url, replace),
                 Action::Close => self.events.push(PageEvent::CloseRequest),
                 // ==== default action ====

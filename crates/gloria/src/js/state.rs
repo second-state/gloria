@@ -55,8 +55,14 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         "open" => {
             let url = string(vm, arg(args, 1))?;
             let name = string(vm, arg(args, 2))?;
+            // The HTML Standard takes the sandbox flags of the entry document: the document whose script called
+            // `open`. The engine has no entry realm, so the page takes the realm of the code that called the
+            // function of the bindings (`Vm::cross_realm_caller`). A script of another frame that calls `open` of
+            // this window (`parent.open()`) is that code. A call through a function of the bindings of a third
+            // realm would hide the first caller; no binding calls `open`.
+            let entry = vm.cross_realm_caller().and_then(|r| crate::dom::state(vm).frames.get(&r).map(|e| e.core.sandbox));
             if let Some(c) = core(vm) {
-                c.actions.push_back(Action::Open(url, name));
+                c.actions.push_back(Action::Open(url, name, entry));
             }
             Ok(Value::UNDEFINED)
         }

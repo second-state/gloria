@@ -27,6 +27,16 @@ use std::rc::Rc;
 /// The realm of the document of the page.
 pub(crate) const TOP_REALM: u16 = 0;
 
+/// Why a document gives a URL to the host (`Page::hand_to_host`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HandOff {
+    /// `window.open` without the name of a frame: the host can open a new view.
+    NewView,
+    /// A navigation to a URL whose scheme the page does not load (`navigate::goes_to_host`). `top` is true if the
+    /// frame that navigates is the top frame.
+    OtherScheme { top: bool },
+}
+
 fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
@@ -345,7 +355,7 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     core.next_frame_id += 1;
     let element_root = vm.root(element.value());
     let name = vm.attr(element, "name").unwrap_or("").to_string();
-    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, never, foreign, parent_origin, parent_origin_url, parent_third_party });
+    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, name, never, foreign, parent_origin, parent_origin_url, parent_third_party });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }
@@ -399,8 +409,11 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
     if rec.never.is_some() || (rec.key.is_some() && !force) {
         return None;
     }
-    let (id, parent) = (rec.id, rec.parent);
-    let sandbox = frame_sandbox(vm, core, rec.element, parent);
+    let (id, parent, element) = (rec.id, rec.parent, rec.element);
+    if rec.key.is_none() {
+        core.frames[at].first_key = Some((vm.attr(element, "src").map(str::to_string), vm.attr(element, "srcdoc").map(str::to_string)));
+    }
+    let sandbox = frame_sandbox(vm, core, element, parent);
     let (doc_id, origin, origin_source, third_party) = doc_identity(core, at, "about:blank", None, sandbox);
     // The base URL of the document is the base URL of its parent.
     let base = if core.frame_id == parent {
@@ -712,7 +725,11 @@ impl Page {
     /// Starts the load of a child frame of the current frame for new values of `src` and `srcdoc`.
     fn load_frame(&mut self, id: u32, key: (Option<String>, Option<String>)) {
         let Some(at) = self.c.frames.iter().position(|f| f.id == id) else { return };
-        let first = self.c.frames[at].key.is_none();
+        // The load for the insertion of the element. A script can have made the first document already
+        // (`contentWindow`): that document is the document of the insertion only if `src` and `srcdoc` did not
+        // change since then. Otherwise the HTML Standard navigates the frame ("process the iframe attributes"), and
+        // a new `about:blank` document gets the sandbox that the element has now.
+        let first = self.c.frames[at].key.is_none() && self.c.frames[at].first_key.as_ref().is_none_or(|k| *k == key);
         self.c.frames[at].key = Some(key.clone());
         let (src, srcdoc) = key;
         let mut target = match &src {
@@ -1002,6 +1019,10 @@ impl Page {
             self.c.log(LogLevel::Warn, format!("The page did not navigate a frame to {}: {reason}.", request.url));
             return;
         }
+        // The host gets such a URL now, with the sandbox of this document: the document that asked.
+        if crate::navigate::goes_to_host(&request.url, id) {
+            return self.hand_to_host(request.url, HandOff::OtherScheme { top: id == 0 }, self.c.sandbox);
+        }
         if Url::parse(&request.url, None).is_ok_and(|u| u.scheme() == "javascript") {
             let same = self.peek(id, |c| c.origin.same(&self.c.origin)).unwrap_or(false);
             if !same {
@@ -1042,22 +1063,44 @@ impl Page {
     }
 
     /// `window.open(url, name)`: a name of a frame navigates the frame. Without such a name the host gets the
-    /// URL (`PageEvent::OpenUrlRequest`) and decides: the page does not open a second view.
-    pub(crate) fn open_window(&mut self, url: String, name: &str) {
+    /// URL (`PageEvent::OpenUrlRequest`) and decides: the page does not open a second view. `entry` is the sandbox
+    /// of the entry document if a script of another frame called the function.
+    pub(crate) fn open_window(&mut self, url: String, name: &str, entry: Option<Sandbox>) {
         let url = resolve(&self.c.base_url, &url);
         let blank = name.trim().is_empty() || name.trim().eq_ignore_ascii_case("_blank");
         if !blank && self.target_frame(name).is_some() {
             self.navigate_target(name, NavRequest::get(&url));
-        } else if self.c.sandbox.popups {
-            self.c.log(LogLevel::Warn, "The sandbox attribute of the frame does not allow a new view.".to_string());
-        } else if self.c.sandbox.popups_keep {
-            // The new view must get the sandbox flags of the document (HTML Standard, "sandbox propagates to
-            // auxiliary browsing contexts"). The host opens the URL without flags, so the page does not ask.
-            let reason = "a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host";
-            self.c.log(LogLevel::Warn, format!("The page did not open {url} in a new view: {reason}."));
-            self.events.push(PageEvent::FrameBlocked { url, reason: reason.to_string() });
         } else {
-            self.events.push(PageEvent::OpenUrlRequest { url });
+            self.hand_to_host(url, HandOff::NewView, entry.unwrap_or(self.c.sandbox));
+        }
+    }
+
+    /// Decides if a document may give a URL to the host, and gives it (`PageEvent::OpenUrlRequest`) or reports
+    /// `PageEvent::FrameBlocked`. Each `OpenUrlRequest` goes through this function. `sandbox` is the sandbox of the
+    /// document that asked: the current document, or the entry document of `window.open`. The host opens the URL
+    /// outside of the page, so the sandbox cannot go with it:
+    /// - A new view needs `allow-popups` and `allow-popups-to-escape-sandbox` (HTML Standard, "sandbox propagates
+    ///   to auxiliary browsing contexts").
+    /// - A URL of another scheme from a frame (HTML Standard, "hand-off to external software") needs one of
+    ///   `allow-popups`, `allow-top-navigation`, and `allow-top-navigation-to-custom-protocols`, or
+    ///   `allow-top-navigation-by-user-activation` with an action of the user in the document. The top frame
+    ///   gives such a URL without a check: a document navigates the top frame only after `Page::may_navigate`.
+    pub(crate) fn hand_to_host(&mut self, url: String, how: HandOff, sandbox: Sandbox) {
+        let active = self.c.hosts.clock.now() - self.c.activated <= ACTIVATION_MS;
+        let reason = match how {
+            HandOff::NewView if sandbox.popups => Some("the sandbox attribute of the frame does not allow a new view"),
+            HandOff::NewView if sandbox.popups_keep => Some("a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host"),
+            HandOff::OtherScheme { top: false } if sandbox.custom_protocols && (sandbox.top_navigation || !active) => {
+                Some("the sandbox attribute of the frame does not allow a URL for another program")
+            }
+            _ => None,
+        };
+        match reason {
+            Some(reason) => {
+                self.c.log(LogLevel::Warn, format!("The page did not give {url} to the host: {reason}."));
+                self.events.push(PageEvent::FrameBlocked { url, reason: reason.to_string() });
+            }
+            None => self.events.push(PageEvent::OpenUrlRequest { url }),
         }
     }
 

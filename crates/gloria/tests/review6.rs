@@ -186,12 +186,21 @@ fn r1_the_first_document_gets_the_attribute_of_the_element() {
 /// keeps the first document: the frame shows a document without the sandbox, which the page reads, while the
 /// element has `sandbox`. A page that then writes content into the frame expects the sandbox.
 #[test]
-#[ignore = "defect: src = 'about:blank' after the first document was made keeps the document without the sandbox"]
 fn r1_about_blank_after_the_attribute_changed_gets_the_sandbox() {
     let mut h = page("", &[]);
     eval(&mut h, "const g = document.createElement('iframe'); g.id = 'g'; document.body.append(g); g.contentWindow; g.sandbox = 'allow-scripts'; g.src = 'about:blank'; return 1");
     settle(&mut h);
     assert_eq!(eval(&mut h, "const g = document.getElementById('g'); return [g.contentDocument, attempt(() => g.contentWindow.origin)]"), r#"[null,"throws SecurityError"]"#);
+}
+
+/// The same steps without the change of `src`: the document of the insertion stays, with the content that the
+/// script wrote, also after a change of `sandbox` (the attribute applies to the next document).
+#[test]
+fn r1_the_first_document_stays_while_src_does_not_change() {
+    let mut h = page("", &[]);
+    eval(&mut h, "const g = document.createElement('iframe'); g.id = 'g'; g.src = 'about:blank'; document.body.append(g); g.contentDocument.body.textContent = 'kept'; g.sandbox = 'allow-scripts'; return 1");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return document.getElementById('g').contentDocument.body.textContent"), r#""kept""#);
 }
 
 /// A `javascript:` URL from the page into a frame with `allow-same-origin` and without `allow-scripts` does not
@@ -229,7 +238,6 @@ fn r1_a_form_target_into_a_frame_after_the_sandbox_was_added() {
 /// for each `sandbox` attribute without `allow-popups`, `allow-top-navigation`, or
 /// `allow-top-navigation-to-custom-protocols`; with the flag, the navigation does not go to external software.
 #[test]
-#[ignore = "defect: a sandboxed frame gives the host a URL of another scheme (sandboxed custom protocols flag)"]
 fn r2_a_sandboxed_script_does_not_give_the_host_a_custom_scheme() {
     let mut h = page("<iframe id=f sandbox='allow-scripts' src='/boxed'></iframe>", &[file("/boxed", html(""))]);
     h.page.take_events();
@@ -242,7 +250,6 @@ fn r2_a_sandboxed_script_does_not_give_the_host_a_custom_scheme() {
 /// The same defect without a script and without an action of the user: `meta http-equiv=refresh` in a frame
 /// with an empty `sandbox` attribute.
 #[test]
-#[ignore = "defect: a sandboxed frame gives the host a URL of another scheme through meta refresh"]
 fn r2_a_sandbox_without_scripts_does_not_give_the_host_a_custom_scheme() {
     let h = empty();
     h.net.respond("GET", &format!("{A}/boxed"), ScriptedResponse::html("<meta http-equiv=refresh content='0;url=tel:5550100'><p>box</p>"));
@@ -252,11 +259,47 @@ fn r2_a_sandbox_without_scripts_does_not_give_the_host_a_custom_scheme() {
     assert!(urls.is_empty(), "the host got {urls:?} from a frame with an empty sandbox attribute");
 }
 
+/// The tokens that clear the flag: `allow-top-navigation-to-custom-protocols`, `allow-popups`, and
+/// `allow-top-navigation`. `allow-top-navigation-by-user-activation` needs an action of the user. The page itself
+/// and a page that navigates its sandboxed frame (the document that asks has no sandbox) give the URL. A refused
+/// URL is a `FrameBlocked` event.
+#[test]
+fn r2_the_tokens_that_permit_a_custom_scheme() {
+    let frames = ["allow-scripts allow-top-navigation-to-custom-protocols", "allow-scripts allow-popups", "allow-scripts allow-top-navigation", "allow-scripts allow-top-navigation-by-user-activation"];
+    let body: String = frames.iter().map(|f| format!("<iframe sandbox='{f}' src='/boxed'></iframe>")).collect();
+    let mut h = page(&format!("{body}<iframe id=s sandbox='allow-scripts' src='/boxed'></iframe>"), &[file("/boxed", html(""))]);
+    h.page.take_events();
+    for i in 0..frames.len() {
+        eval_frame(&mut h, i, &format!("location.href = 'tel:{i}'; return 1"));
+        settle(&mut h);
+    }
+    let events = h.page.take_events();
+    assert_eq!(open_requests(&events), ["tel:0", "tel:1", "tel:2"]);
+    let blocked: Vec<&str> = events.iter().filter_map(|e| if let PageEvent::FrameBlocked { url, .. } = e { Some(url.as_str()) } else { None }).collect();
+    assert_eq!(blocked, ["tel:3"]);
+    eval(&mut h, "document.getElementById('s').contentWindow.location.href = 'tel:4'; location.href = 'tel:5'; return 1");
+    settle(&mut h);
+    assert_eq!(open_requests(&h.page.take_events()), ["tel:4", "tel:5"]);
+}
+
+/// A frame without a sandbox calls `open` of the window of a sandboxed frame of the same origin: the flags of the
+/// caller (the entry document) apply, so the host gets the URL.
+#[test]
+fn r2_open_of_a_sandboxed_frame_called_by_the_page() {
+    let mut h = page("<iframe id=f sandbox='allow-scripts allow-same-origin' src='/boxed'></iframe>", &[file("/boxed", html(""))]);
+    h.page.take_events();
+    eval(&mut h, "document.getElementById('f').contentWindow.open('http://a.test/ugc'); return 1");
+    settle(&mut h);
+    assert_eq!(open_requests(&h.page.take_events()), ["http://a.test/ugc"]);
+    eval_frame(&mut h, 0, "open('http://a.test/ugc2'); return 1");
+    settle(&mut h);
+    assert!(open_requests(&h.page.take_events()).is_empty());
+}
+
 /// `meta http-equiv=refresh` in a frame whose sandbox has no `allow-scripts`. The HTML Standard ("shared
 /// declarative refresh steps") does nothing when the "sandboxed automatic features browsing context flag" is set.
 /// The page navigates the frame. The frame keeps the sandbox, so this is a difference from the standard only.
 #[test]
-#[ignore = "defect: meta refresh runs in a sandbox without allow-scripts (sandboxed automatic features flag)"]
 fn r2_meta_refresh_does_not_run_in_a_sandbox_without_scripts() {
     let h = empty();
     h.net.respond("GET", &format!("{A}/boxed"), ScriptedResponse::html("<meta http-equiv=refresh content='0;url=/next'><p>box</p>"));
@@ -306,7 +349,6 @@ fn r2_open_from_a_frame_in_a_sandboxed_frame() {
 /// The same frame can remove its attribute and reload (`allow-scripts allow-same-origin`), so this gives it
 /// nothing new; the severity is low.
 #[test]
-#[ignore = "defect: open() of the page called by a sandboxed frame does not use the flags of the frame"]
 fn r2_open_of_the_page_called_by_a_sandboxed_frame() {
     let mut h = page("<iframe sandbox='allow-scripts allow-same-origin allow-popups' src='/boxed'></iframe>", &[file("/boxed", html(""))]);
     h.page.take_events();

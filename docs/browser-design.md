@@ -2507,7 +2507,9 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
 | `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |
 | `the frame-ancestors directive of the response forbids the frame` | `Content-Security-Policy`: one of the documents around the frame is not in the source list |
-| `a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host` | `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` (`Page::open_window`). The frame keeps its document; `url` is the URL of the new view |
+| `the sandbox attribute of the frame does not allow a new view` | `window.open` in a document without `allow-popups` (`Page::hand_to_host`). The frame keeps its document; `url` is the URL of the new view |
+| `a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host` | `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` (`Page::hand_to_host`). The frame keeps its document; `url` is the URL of the new view |
+| `the sandbox attribute of the frame does not allow a URL for another program` | a navigation of a frame to a scheme that the page does not load (`tel:`, the scheme of an application), from a sandboxed document without the tokens of the custom protocols (`Page::hand_to_host`). The frame keeps its document |
 
 **Who navigates which frame** (`Page::may_navigate`). A document navigates its own frame and each frame in it.
 It navigates another frame only if it has the origin of the document of that frame or of the document around
@@ -2552,8 +2554,18 @@ More rules:
   own frame, the frames in it, and, with a token, the top frame. The frames in the frame get the same limits.
   `frames::frame_sandbox` is the one function that gives the flags of a new document of a frame: the attribute
   that the element has when the document comes, with the flags of the document around the frame. Each path that
-  installs a document calls it: a change of `src` or `srcdoc`, `location`, a `target`, and a reload. The other
-  tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
+  installs a document calls it: a change of `src` or `srcdoc`, `location`, a `target`, and a reload.
+  Without `allow-scripts` the document also does not refresh (`meta http-equiv=refresh` and the `Refresh` header;
+  the "sandboxed automatic features" flag).
+  `Page::hand_to_host` is the one function that gives a URL to the host (`PageEvent::OpenUrlRequest`), and it
+  checks the sandbox of the document that asks. A new view (`window.open`) needs `allow-popups` and
+  `allow-popups-to-escape-sandbox`: the host cannot give the sandbox to the new view. A URL of another scheme from
+  a frame (HTML Standard, "hand-off to external software") needs `allow-popups`, `allow-top-navigation`,
+  `allow-top-navigation-to-custom-protocols`, or `allow-top-navigation-by-user-activation` with an action of the
+  user; a navigation of the top frame passed `Page::may_navigate` first. For a navigation of another frame the
+  document that asks is the current document (`Page::navigate_other`). For `window.open` it is the entry document:
+  the realm of the code that called the function of the bindings (`Vm::cross_realm_caller`), so `parent.open()`
+  in a sandboxed frame has the sandbox of the frame. The other tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
   window of its parent of the same origin, so the other limits do not hold against it; the HTML Standard has
   the same warning.
 - `X-Frame-Options` and `frame-ancestors` of `Content-Security-Policy` (`navigate::frame_forbidden`) look at each
