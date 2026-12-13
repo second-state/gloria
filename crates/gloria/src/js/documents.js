@@ -195,8 +195,20 @@
     return null;
   };
 
+  // The state of a range for Selection, and the brand check. A script can give a range its own members, so the
+  // bindings read the state from the private names and call the methods of `Range.prototype`.
+  let rangeState;
   class Range {
     #s; #so; #e; #eo;
+    static {
+      rangeState = (r) => (r !== null && typeof r === 'object' && #s in r ? [r.#s, r.#so, r.#e, r.#eo] : null);
+    }
+    #isCollapsed() { return this.#s === this.#e && this.#so === this.#eo; }
+    #common() {
+      let c = this.#s;
+      while (!tree.contains(c, this.#e)) c = parentOf(c);
+      return c;
+    }
     constructor() {
       this.#s = this.#e = doc;
       this.#so = this.#eo = 0;
@@ -205,12 +217,8 @@
     get startOffset() { return this.#so; }
     get endContainer() { return this.#e; }
     get endOffset() { return this.#eo; }
-    get collapsed() { return this.#s === this.#e && this.#so === this.#eo; }
-    get commonAncestorContainer() {
-      let c = this.#s;
-      while (!tree.contains(c, this.#e)) c = parentOf(c);
-      return c;
-    }
+    get collapsed() { return this.#isCollapsed(); }
+    get commonAncestorContainer() { return this.#common(); }
     setStart(n, offset) {
       offset = point(n, offset);
       if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#e, this.#eo) === 1) { this.#e = n; this.#eo = offset; }
@@ -221,10 +229,10 @@
       if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#s, this.#so) === -1) { this.#s = n; this.#so = offset; }
       this.#e = n; this.#eo = offset;
     }
-    setStartBefore(n) { const p = parentOrFail(n); this.setStart(p, index(n)); }
-    setStartAfter(n) { const p = parentOrFail(n); this.setStart(p, index(n) + 1); }
-    setEndBefore(n) { const p = parentOrFail(n); this.setEnd(p, index(n)); }
-    setEndAfter(n) { const p = parentOrFail(n); this.setEnd(p, index(n) + 1); }
+    setStartBefore(n) { const p = parentOrFail(n); RP.setStart.call(this, p, index(n)); }
+    setStartAfter(n) { const p = parentOrFail(n); RP.setStart.call(this, p, index(n) + 1); }
+    setEndBefore(n) { const p = parentOrFail(n); RP.setEnd.call(this, p, index(n)); }
+    setEndAfter(n) { const p = parentOrFail(n); RP.setEnd.call(this, p, index(n) + 1); }
     collapse(toStart = false) {
       if (toStart) { this.#e = this.#s; this.#eo = this.#so; } else { this.#s = this.#e; this.#so = this.#eo; }
     }
@@ -240,7 +248,7 @@
     }
     compareBoundaryPoints(how, source) {
       how = num(how);
-      if (!(source instanceof Range)) throw new TypeError('The argument is not a Range');
+      if (rangeState(source) === null) throw new TypeError('The argument is not a Range');
       if (![0, 1, 2, 3].includes(how)) fail('NotSupportedError', 'The comparison is not one of the four constants');
       if (rootOf(this.#s) !== rootOf(source.#s)) fail('WrongDocumentError', 'The two ranges are in different trees');
       const [a, ao] = how === 0 || how === 3 ? [this.#s, this.#so] : [this.#e, this.#eo];
@@ -259,7 +267,7 @@
       node(n);
       offset = num(offset);
       if (rootOf(n) !== rootOf(this.#s)) return false;
-      return this.comparePoint(n, offset) === 0;
+      return RP.comparePoint.call(this, n, offset) === 0;
     }
     intersectsNode(n) {
       if (rootOf(node(n)) !== rootOf(this.#s)) return false;
@@ -294,7 +302,7 @@
     #contents(move) {
       const s = this.#s, so = this.#so, e = this.#e, eo = this.#eo;
       const fragment = P('Document').createDocumentFragment.call($.kind(s) === 9 ? s : ownerOf(s));
-      if (this.collapsed) return fragment;
+      if (this.#isCollapsed()) return fragment;
       const part = (n, from, to) => {
         const copy = tree.clone(n, false);
         setDataOf(copy, dataOf(n).substring(from, to));
@@ -305,7 +313,7 @@
         tree.appendChild(fragment, part(s, so, eo));
         return fragment;
       }
-      const common = this.commonAncestorContainer;
+      const common = this.#common();
       const childWith = (n) => {
         while (parentOf(n) !== common) n = parentOf(n);
         return n;
@@ -344,7 +352,7 @@
       node(n);
       const s = this.#s;
       if ($.kind(s) === 7 || $.kind(s) === 8 || ($.kind(s) === 3 && parentOf(s) === null) || s === n) fail('HierarchyRequestError', 'The node cannot be inserted at the start of the range');
-      const collapsed = this.collapsed;
+      const collapsed = this.#isCollapsed();
       let ref = $.kind(s) === 3 ? s : childNodesOf(s)[this.#so] || null;
       const parent = ref === null ? s : parentOf(ref);
       if ($.kind(s) === 3) {
@@ -364,11 +372,11 @@
       const outer = (n) => (isData(n) ? parentOf(n) : n);
       if (outer(this.#s) !== outer(this.#e)) fail('InvalidStateError', 'The range contains a part of a node that is not text');
       if ([9, 10, 11].includes($.kind(parent))) fail('InvalidNodeTypeError', 'The new parent cannot be this kind of node');
-      const fragment = this.extractContents();
+      const fragment = this.#contents(true);
       P('Element').replaceChildren.call(parent);
-      this.insertNode(parent);
+      RP.insertNode.call(this, parent);
       tree.appendChild(parent, fragment);
-      this.selectNode(parent);
+      RP.selectNode.call(this, parent);
     }
     createContextualFragment(text) {
       text = str(text);
@@ -394,7 +402,7 @@
       return out;
     }
     getBoundingClientRect() {
-      const rects = this.getClientRects();
+      const rects = RP.getClientRects.call(this);
       if (rects.length === 0) return new win.DOMRect(0, 0, 0, 0);
       const left = Math.min(...rects.map((r) => r.left)), top = Math.min(...rects.map((r) => r.top));
       return new win.DOMRect(left, top, Math.max(...rects.map((r) => r.right)) - left, Math.max(...rects.map((r) => r.bottom)) - top);
@@ -403,6 +411,7 @@
   for (const [name, value] of [['START_TO_START', 0], ['START_TO_END', 1], ['END_TO_END', 2], ['END_TO_START', 3]]) {
     for (const o of [Range, Range.prototype]) Object.defineProperty(o, name, { value, enumerable: true });
   }
+  const RP = Range.prototype;
   tag(Range, 'Range');
   expose('Range', Range);
 
@@ -417,25 +426,29 @@
     #set(a, ao, f, fo) {
       const r = new Range();
       this.#backward = compare(f, fo, a, ao) === -1;
-      if (this.#backward) { r.setStart(f, fo); r.setEnd(a, ao); } else { r.setStart(a, ao); r.setEnd(f, fo); }
+      if (this.#backward) { RP.setStart.call(r, f, fo); RP.setEnd.call(r, a, ao); } else { RP.setStart.call(r, a, ao); RP.setEnd.call(r, f, fo); }
       this.#range = r;
     }
+    // The boundary points of the range: [start, start offset, end, end offset].
+    #points() { return rangeState(this.#range); }
+    #collapsed() { const p = this.#points(); return p[0] === p[2] && p[1] === p[3]; }
     get rangeCount() { return this.#range === null ? 0 : 1; }
-    get anchorNode() { const r = this.#range; return r === null ? null : this.#backward ? r.endContainer : r.startContainer; }
-    get anchorOffset() { const r = this.#range; return r === null ? 0 : this.#backward ? r.endOffset : r.startOffset; }
-    get focusNode() { const r = this.#range; return r === null ? null : this.#backward ? r.startContainer : r.endContainer; }
-    get focusOffset() { const r = this.#range; return r === null ? 0 : this.#backward ? r.startOffset : r.endOffset; }
-    get isCollapsed() { return this.#range === null || this.#range.collapsed; }
-    get type() { return this.#range === null ? 'None' : this.#range.collapsed ? 'Caret' : 'Range'; }
-    get direction() { return this.#range === null || this.#range.collapsed ? 'none' : this.#backward ? 'backward' : 'forward'; }
+    get anchorNode() { return this.#range === null ? null : this.#points()[this.#backward ? 2 : 0]; }
+    get anchorOffset() { return this.#range === null ? 0 : this.#points()[this.#backward ? 3 : 1]; }
+    get focusNode() { return this.#range === null ? null : this.#points()[this.#backward ? 0 : 2]; }
+    get focusOffset() { return this.#range === null ? 0 : this.#points()[this.#backward ? 1 : 3]; }
+    get isCollapsed() { return this.#range === null || this.#collapsed(); }
+    get type() { return this.#range === null ? 'None' : this.#collapsed() ? 'Caret' : 'Range'; }
+    get direction() { return this.#range === null || this.#collapsed() ? 'none' : this.#backward ? 'backward' : 'forward'; }
     getRangeAt(i) {
       if (num(i) >>> 0 !== 0 || this.#range === null) fail('IndexSizeError', 'The selection has no range with this index');
       return this.#range;
     }
     addRange(r) {
-      if (!(r instanceof Range)) throw new TypeError('The argument is not a Range');
+      const state = rangeState(r);
+      if (state === null) throw new TypeError('The argument is not a Range');
       // A range of another tree is not added, and a selection has only one range.
-      if (this.#range !== null || rootOf(r.startContainer) !== doc) return;
+      if (this.#range !== null || rootOf(state[0]) !== doc) return;
       this.#range = r;
       this.#backward = false;
     }
@@ -453,15 +466,15 @@
       if (rootOf(n) !== doc) return;
       this.#set(n, offset, n, offset);
     }
-    setPosition(n, offset = 0) { this.collapse(n, offset); }
+    setPosition(n, offset = 0) { SP.collapse.call(this, n, offset); }
     collapseToStart() {
       if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
-      this.#range.collapse(true);
+      RP.collapse.call(this.#range, true);
       this.#backward = false;
     }
     collapseToEnd() {
       if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
-      this.#range.collapse(false);
+      RP.collapse.call(this.#range, false);
       this.#backward = false;
     }
     extend(n, offset = 0) {
@@ -470,7 +483,8 @@
       if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
       offset = point(n, offset);
       if (rootOf(n) !== doc) return;
-      this.#set(this.anchorNode, this.anchorOffset, n, offset);
+      const p = this.#points(), b = this.#backward;
+      this.#set(p[b ? 2 : 0], p[b ? 3 : 1], n, offset);
     }
     setBaseAndExtent(a, ao, f, fo) {
       node(a);
@@ -487,18 +501,19 @@
       if (rootOf(n) !== doc) return;
       this.#set(n, 0, n, length(n));
     }
-    deleteFromDocument() { if (this.#range !== null) this.#range.deleteContents(); }
+    deleteFromDocument() { if (this.#range !== null) RP.deleteContents.call(this.#range); }
     containsNode(n, partial = false) {
       const r = this.#range;
       if (r === null || rootOf(node(n)) !== doc) return false;
       const p = parentOf(n);
       if (p === null) return false;
-      const i = index(n);
-      const startsIn = compare(p, i, r.startContainer, r.startOffset) !== -1, endsIn = compare(p, i + 1, r.endContainer, r.endOffset) !== 1;
-      return partial ? r.intersectsNode(n) : startsIn && endsIn;
+      const i = index(n), [s, so, e, eo] = this.#points();
+      const startsIn = compare(p, i, s, so) !== -1, endsIn = compare(p, i + 1, e, eo) !== 1;
+      return partial ? RP.intersectsNode.call(r, n) : startsIn && endsIn;
     }
-    toString() { return this.#range === null ? '' : this.#range.toString(); }
+    toString() { return this.#range === null ? '' : RP.toString.call(this.#range); }
   }
+  const SP = Selection.prototype;
   tag(Selection, 'Selection');
   expose('Selection', Selection);
   const selection = new Selection(secret);
