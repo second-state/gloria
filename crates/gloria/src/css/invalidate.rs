@@ -43,6 +43,9 @@ pub(crate) struct Features {
     empty: Reach,
     /// The pseudo-classes that read the value of a form control (`:placeholder-shown`, `:checked` of an `option`).
     value: Reach,
+    /// The pseudo-classes that read the custom states or the form association of an element (`:state()`,
+    /// `:disabled`).
+    custom: Reach,
 }
 
 fn key(name: &str) -> String {
@@ -75,6 +78,7 @@ impl Features {
         raise(&mut self.structural, other.structural);
         raise(&mut self.empty, other.empty);
         raise(&mut self.value, other.value);
+        raise(&mut self.custom, other.custom);
     }
 
     /// `reach` is the reach of the rightmost compound selector: `Element` if it matches the subject of the rule.
@@ -177,8 +181,13 @@ impl Features {
                 self.attr("checked", reach);
                 self.attr("selected", reach);
             }
-            // A `fieldset` or an `optgroup` with `disabled` disables its descendants.
-            P::Disabled | P::Enabled => self.attr("disabled", Reach::Subtree),
+            // A `fieldset` or an `optgroup` with `disabled` disables its descendants. A custom element that
+            // becomes form-associated can become disabled.
+            P::Disabled | P::Enabled => {
+                self.attr("disabled", Reach::Subtree);
+                raise(&mut self.custom, reach);
+            }
+            P::State(_) => raise(&mut self.custom, reach),
             P::ReadOnly | P::ReadWrite => {
                 self.attr("readonly", reach);
                 self.attr("disabled", Reach::Subtree);
@@ -301,7 +310,7 @@ pub(crate) fn changes_resources(change: &Change) -> bool {
         Change::Insert { .. } | Change::Remove { .. } | Change::Text(_) => true,
         // `disabled` on a `link` element takes its sheet away.
         Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled"),
-        Change::State { .. } | Change::Value(_) | Change::Restyle(_) | Change::Flat(_) => false,
+        Change::State { .. } | Change::Value(_) | Change::Restyle(_) | Change::Flat(_) | Change::Custom(_) => false,
         Change::Sheets(_) => true,
     }
 }
@@ -400,6 +409,11 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
             Change::Restyle(node) => {
                 if dom.is_connected(*node) {
                     out.roots.push((*node, true));
+                }
+            }
+            Change::Custom(node) => {
+                if dom.is_connected(*node) {
+                    out.element(dom, features, *node, features.custom);
                 }
             }
             Change::Flat(host) => {

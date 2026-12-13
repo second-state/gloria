@@ -6,6 +6,7 @@
 //! The fields of a node are private.
 
 use crate::geom::{Point, Rect};
+use crate::net::form::{Entry, EntryValue};
 use crate::style::ComputedStyle;
 use gloria_js::{HostHooks, HostObject, ObjId, Tracer, Value, Vm};
 use html5ever::{LocalName, QualName};
@@ -128,6 +129,9 @@ pub struct ElementData {
     selection: (usize, usize),
     /// The message of `setCustomValidity`. An empty message means: no custom error.
     custom_validity: String,
+    /// The state of an autonomous custom element that a script gave a form association or custom states
+    /// (`ElementInternals`).
+    custom: Option<Box<CustomData>>,
     /// The rules of a `style` element after a script changed them (`CSSStyleSheet.insertRule`): the text content
     /// that the rules started from, and the text of the rules now.
     sheet_rules: Option<(String, String)>,
@@ -161,6 +165,86 @@ impl ElementData {
             self.state.0 = (self.state.0 & !ElementState::CHECKED.0) | if checked { ElementState::CHECKED.0 } else { 0 };
         }
     }
+}
+
+/// The submission value of a form-associated custom element (`ElementInternals.setFormValue`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FormValue {
+    /// The element adds no entry to the entry list.
+    #[default]
+    None,
+    /// A string or a file: one entry with the `name` attribute of the element.
+    One(EntryValue),
+    /// The entries of a `FormData` object, with their own names.
+    List(Vec<Entry>),
+}
+
+/// The state of an autonomous custom element that has an `ElementInternals` object.
+#[derive(Debug, Default)]
+pub struct CustomData {
+    /// The definition of the element has `formAssociated`.
+    pub form_associated: bool,
+    pub value: FormValue,
+    /// The validity flags of `setValidity`: one bit for each flag, in the order of `VALIDITY_FLAGS`.
+    pub validity: u16,
+    /// The validation message of `setValidity`.
+    pub message: String,
+    /// The validation anchor of `setValidity`: the element that gets the focus for a report.
+    pub anchor: Option<NodeId>,
+    /// The custom states (`internals.states`). `:state()` reads them for each rule and each element: a set gives
+    /// the answer without a walk of the states. The bindings keep the order of the addition.
+    pub states: std::collections::HashSet<String>,
+}
+
+/// The names of the validity flags of a form-associated custom element, in the order of `ValidityState`.
+pub const VALIDITY_FLAGS: [&str; 10] =
+    ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError"];
+
+impl CustomData {
+    /// The bytes of the blocks of the data, for the heap limit.
+    pub(crate) fn bytes(&self) -> usize {
+        let entry = |e: &EntryValue| match e {
+            EntryValue::Text(t) => t.capacity(),
+            EntryValue::File(f) => f.name.capacity() + f.content_type.capacity() + f.bytes.capacity(),
+        };
+        let value = match &self.value {
+            FormValue::None => 0,
+            FormValue::One(v) => entry(v),
+            FormValue::List(list) => list.iter().map(|e| std::mem::size_of::<Entry>() + e.name.capacity() + entry(&e.value)).sum(),
+        };
+        std::mem::size_of::<CustomData>() + value + self.message.capacity() + self.states.iter().map(|s| std::mem::size_of::<String>() + s.capacity()).sum::<usize>()
+    }
+}
+
+/// The custom data of an element.
+pub(crate) fn custom_data(vm: &Vm, n: NodeId) -> Option<&CustomData> {
+    match &node(vm, n).data {
+        NodeData::Element(e) => e.custom.as_deref(),
+        _ => None,
+    }
+}
+
+/// The custom data of an element. An element without it gets empty data. `None` for a node that is not an element.
+pub(crate) fn custom_data_mut(vm: &mut Vm, n: NodeId) -> Option<&mut CustomData> {
+    match &mut node_mut(vm, n).data {
+        NodeData::Element(e) => Some(e.custom.get_or_insert_with(Default::default)),
+        _ => None,
+    }
+}
+
+/// The number of elements in the table of the ids of a document that have the id. With more than one,
+/// `DomTree::element_by_id` walks the tree.
+pub(crate) fn id_count(vm: &Vm, doc: NodeId, id: &str) -> usize {
+    match &node(vm, doc).data {
+        NodeData::Document(d) => d.ids.get(id).map_or(0, Vec::len),
+        _ => 0,
+    }
+}
+
+/// Records a change of the custom states or of the form association of an element: the styles of the element
+/// and of the elements after it can change.
+pub(crate) fn note_custom(vm: &mut Vm, n: NodeId) {
+    note(vm, Change::Custom(n));
 }
 
 /// The states of `document.readyState`.
@@ -269,12 +353,22 @@ pub(crate) enum Change {
     Flat(NodeId),
     /// The adopted style sheets of a document or of a shadow root changed. The node is the document or the shadow root.
     Sheets(NodeId),
+    /// The custom states of an element changed, or the element became a form-associated custom element
+    /// (`:state()`, `:disabled`).
+    Custom(NodeId),
 }
 
 impl Change {
     pub(crate) fn nodes(&self) -> [Option<NodeId>; 2] {
         match *self {
-            Change::Attr { node, .. } | Change::State { node, .. } | Change::Text(node) | Change::Value(node) | Change::Restyle(node) | Change::Flat(node) | Change::Sheets(node) => {
+            Change::Attr { node, .. }
+            | Change::State { node, .. }
+            | Change::Text(node)
+            | Change::Value(node)
+            | Change::Restyle(node)
+            | Change::Flat(node)
+            | Change::Sheets(node)
+            | Change::Custom(node) => {
                 [Some(node), None]
             }
             Change::Insert { parent, child } => [Some(parent), Some(child)],
@@ -379,6 +473,7 @@ impl Node {
                     + e.id.as_ref().map_or(0, text)
                     + e.value.as_ref().map_or(0, text)
                     + text(&e.custom_validity)
+                    + e.custom.as_ref().map_or(0, |c| BLOCK + c.bytes())
                     + e.sheet_rules.as_ref().map_or(0, |(a, b)| text(a) + text(b))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
             }
@@ -411,6 +506,7 @@ impl HostObject for Node {
             NodeData::Element(e) => {
                 tracer.mark(opt_value(e.template_contents));
                 tracer.mark(opt_value(e.shadow_root));
+                tracer.mark(opt_value(e.custom.as_ref().and_then(|c| c.anchor)));
                 for n in e.assigned.iter().chain(&e.manual) {
                     tracer.mark(n.value());
                 }
@@ -1923,6 +2019,7 @@ pub trait DomTree {
             selected: None,
             selection: (0, 0),
             custom_validity: String::new(),
+            custom: None,
             sheet_rules: None,
             scroll: Point::default(),
             source_line: 0,

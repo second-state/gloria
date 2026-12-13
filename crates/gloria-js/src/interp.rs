@@ -1156,6 +1156,11 @@ impl Vm {
         self.gc_marks.pop();
         self.heap.set_gc_base(self.gc_marks.last().copied());
         self.native_depth -= 1;
+        // A getter or a setter of trusted code returns to an instruction of code that is not trusted, and no
+        // native function is between them: the boundary comes now, before the next instruction.
+        if self.boundary_due && !self.heap.trusted && self.native_depth == self.run_depth {
+            self.at_boundary();
+        }
         r
     }
 

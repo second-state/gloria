@@ -30,6 +30,7 @@ const FUNCTIONS: &str = "
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
     CustomElementRegistry customElements.define customElements.whenDefined
+    ElementInternals CustomStateSet document.body.attachInternals ElementInternals.prototype.setFormValue ElementInternals.prototype.setValidity
     MutationObserver IntersectionObserver ResizeObserver
     Image Option
     HTMLCanvasElement CanvasRenderingContext2D CanvasGradient CanvasPattern Path2D ImageData TextMetrics
@@ -107,7 +108,7 @@ const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket EventSource Notification indexedDB caches
     ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     document.body.animate document.body.requestFullscreen document.fonts
-    document.body.attachInternals ElementInternals location.ancestorOrigins
+    location.ancestorOrigins
     navigator.serviceWorker navigator.geolocation navigator.clipboard navigator.mediaDevices navigator.credentials navigator.share
     OffscreenCanvas WebGLRenderingContext WebGL2RenderingContext ImageBitmap createImageBitmap ImageBitmapRenderingContext
     CanvasRenderingContext2D.prototype.drawFocusIfNeeded document.createElement('canvas').transferControlToOffscreen

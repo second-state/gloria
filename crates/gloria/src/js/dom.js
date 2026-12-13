@@ -763,8 +763,29 @@
   hooks.patternMismatch = (form) => [...form.elements].find((el) => el.localName === 'input' && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
   // The document or the shadow root that has the node. The labels of a control are in the tree of the control.
-  const scope = (n) => { const r = n.getRootNode(); return r.nodeType === 9 || r.nodeType === 11 ? r : doc; };
-  const labels = (el) => [...scope(el).querySelectorAll('label')].filter((l) => l.control === el);
+  // The functions of the start read the tree: a script can give a node its own `getRootNode` or `control`.
+  const getRootNode = P('Node').getRootNode, getElementById = P('Document').getElementById;
+  const querySelector = EP.querySelector, querySelectorAll = EP.querySelectorAll;
+  const scope = (n) => { const r = getRootNode.call(n); return $.kind(r) === 9 || $.kind(r) === 11 ? r : doc; };
+  const LABELABLE = ['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'];
+  // The labeled control of a `label` element.
+  const labelControl = (label) => {
+    const id = $.attr(label, 'for');
+    if (id !== null) {
+      const el = getElementById.call(scope(label), id);
+      return el && (LABELABLE.some((name) => $.isHtml(el, name)) || $.internals('associated', el)) ? el : null;
+    }
+    const first = querySelector.call(label, 'button, input:not([type=hidden]), meter, output, progress, select, textarea');
+    if (!S.face.defined()) return first;
+    // A form-associated custom element is a labelable element too.
+    for (const el of querySelectorAll.call(label, '*')) {
+      if (el === first || $.internals('associated', el)) return el;
+    }
+    return null;
+  };
+  const labels = (el) => [...querySelectorAll.call(scope(el), 'label')].filter((l) => labelControl(l) === el);
+  // `ElementInternals.labels` (`custom.js`).
+  S.labels = labels;
   // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
   const problems = { ValueMissing: 'valueMissing', TypeMismatch: 'typeMismatch', BadInput: 'badInput', TooShort: 'tooShort', TooLong: 'tooLong',
     RangeUnderflow: 'rangeUnderflow', RangeOverflow: 'rangeOverflow', CustomError: 'customError' };
@@ -809,6 +830,16 @@
     mix(P(name), formOwner);
     mix(P(name), validation);
   }
+  const formThis = (v) => {
+    if (!isNode(v) || !$.isHtml(v, 'form')) throw new TypeError('Illegal invocation');
+    return v;
+  };
+  // "Check validity" of a listed element for its form, with the functions of the start: a script can give an
+  // element its own `checkValidity`.
+  const checkOne = (el) => {
+    if ($.internals('associated', el)) return S.face.check(el, false);
+    return ['input', 'textarea', 'select', 'button'].some((name) => $.isHtml(el, name)) ? validation.checkValidity.call(el) : true;
+  };
   for (const name of ['HTMLLabelElement', 'HTMLFieldSetElement', 'HTMLOptionElement']) mix(P(name), formOwner);
 
   const selection = {
@@ -910,22 +941,18 @@
     get index() { const s = selectOf(this); return s ? [...optionsOf(s)].indexOf(this) : 0; },
   });
   mix(P('HTMLLabelElement'), {
-    get control() {
-      const id = $.attr(this, 'for');
-      if (id !== null) {
-        const el = scope(this).getElementById(id);
-        return el && ['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'].includes(el.localName) ? el : null;
-      }
-      return this.querySelector('button, input:not([type=hidden]), meter, output, progress, select, textarea');
-    },
+    get control() { return labelControl(node(this)); },
   });
   mix(P('HTMLFormElement'), {
     get elements() { return $.collection(this, 'formElements'); },
     get length() { return $.collection(this, 'formElements').length; },
-    checkValidity() { return [...this.elements].map((e) => (e.checkValidity ? e.checkValidity() : true)).every(Boolean); },
+    checkValidity() { return [...$.collection(formThis(this), 'formElements')].map((e) => checkOne(e)).every(Boolean); },
     reportValidity() {
-      const bad = [...this.elements].filter((e) => e.checkValidity && !e.checkValidity());
-      if (bad.length > 0) $.page('reportValidity', bad[0], bad[0].validationMessage);
+      const bad = [...$.collection(formThis(this), 'formElements')].filter((e) => !checkOne(e));
+      if (bad.length > 0) {
+        const el = bad[0], face = $.internals('associated', el);
+        $.page('reportValidity', face ? $.internals('anchor', el) ?? el : el, face ? $.internals('validity', el)[1] : check(el)[1]);
+      }
       return bad.length === 0;
     },
     // The page submits the form after the current task (`Page::submit_now`, `Page::submit_form`).

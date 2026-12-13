@@ -561,7 +561,7 @@ fn mime(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 // ---- Form data ----
 
 /// The entries of a script: `[name, text]` or `[name, fileName, type, bytes]`.
-fn entries_of(vm: &mut Vm, v: Value) -> JsResult<Vec<Entry>> {
+pub(crate) fn entries_of(vm: &mut Vm, v: Value) -> JsResult<Vec<Entry>> {
     let mut out = Vec::new();
     for item in list(vm, v)? {
         let parts = list(vm, item)?;

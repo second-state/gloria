@@ -454,6 +454,7 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "resetForm" => {
             let form = super::this_el(vm, arg(args, 1))?;
             crate::forms::reset(vm, form);
+            super::queue_form_resets(vm, form)?;
             return Ok(Value::UNDEFINED);
         }
         "selection" => {

@@ -110,12 +110,16 @@ fn the_boundary_hook_runs_when_control_goes_back_to_the_script() {
     let (key, global) = (vm.key("ask"), vm.realm.global);
     vm.set(global, key, Value::obj(f), Value::obj(global)).map_err(|_| "failed").unwrap();
     e.vm().eval_trusted_script("globalThis.order = []; globalThis.work = () => { order.push('in'); ask(); order.push('still in'); };", "").map_err(|_| "failed").unwrap();
+    e.vm().eval_trusted_script("globalThis.box = { set v(x) { order.push('set'); ask(); order.push('still set'); }, get v() { ask(); return 1; } };", "").map_err(|_| "failed").unwrap();
     e.vm().guard_realm();
     e.vm().set_boundary_hook(Some(boundary));
     // The hook does not run in the trusted function. It runs before the next instruction of the script.
     assert_eq!(run(&mut e, "work(); order.push('script'); order.join()"), "in,still in,hook,script");
     // A direct call from the script: the hook runs after the native function.
     assert_eq!(run(&mut e, "order.length = 0; ask(); order.push('script'); order.join()"), "hook,script");
+    // A setter and a getter of trusted code: the hook runs when the instruction of the script continues.
+    assert_eq!(run(&mut e, "order.length = 0; box.v = 1; order.push('script'); order.join()"), "set,still set,hook,script");
+    assert_eq!(run(&mut e, "order.length = 0; const x = box.v; order.push('script ' + x); order.join()"), "hook,script 1");
 }
 
 /// ToString of the first argument, then a read of the member `m` of the second argument, in the view of the scripts.

@@ -137,6 +137,7 @@ fn root_node(vm: &Vm, c: &Collection) -> Option<NodeId> {
     NodeId::from_value(vm, c.root)
 }
 
+/// The listed elements of HTML. The form-associated custom elements are listed elements too (`forms::is_form_associated`).
 const LISTED: &[&str] = &["button", "fieldset", "input", "object", "output", "select", "textarea"];
 
 /// How a live collection finds its nodes.
@@ -200,7 +201,7 @@ fn all_nodes(vm: &Vm, kind: &Kind, root: NodeId) -> Vec<Value> {
             crate::forms::owned_by(vm, top, Some(root))
                 .into_iter()
                 .filter(|n| {
-                    LISTED.iter().any(|t| vm.is_html(*n, t))
+                    (LISTED.iter().any(|t| vm.is_html(*n, t)) || crate::forms::is_form_associated(vm, *n))
                         && !(vm.is_html(*n, "input") && vm.attr(*n, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")))
                 })
                 .map(NodeId::value)
@@ -809,7 +810,7 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
     } else {
         let top = vm.root_of(n);
         crate::forms::owned_by(vm, top, Some(n)).into_iter().find(|d| {
-            LISTED.iter().any(|t| vm.is_html(*d, t))
+            (LISTED.iter().any(|t| vm.is_html(*d, t)) || crate::forms::is_form_associated(vm, *d))
                 && (vm.attr(*d, "name") == Some(name.as_str()) || vm.attr(*d, "id") == Some(name.as_str()))
         })?
     };

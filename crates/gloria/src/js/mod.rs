@@ -15,6 +15,7 @@ pub mod digest;
 pub(crate) mod events;
 pub(crate) mod frames;
 pub(crate) mod globals;
+pub(crate) mod internals;
 pub(crate) mod net;
 pub(crate) mod state;
 pub(crate) mod node;
@@ -317,6 +318,8 @@ pub(crate) fn boundary(vm: &mut Vm) {
     }
 }
 
+pub(crate) use internals::queue_form_resets;
+
 /// Fills `import.meta` of a module of the page: the prelude adds `url` and `resolve`.
 fn import_meta(vm: &mut Vm, meta: ObjId, module: &str) -> JsResult<()> {
     let url = vm.str(module);
@@ -495,6 +498,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     net::install_internal(vm, internal);
     globals::install_internal(vm, internal);
     documents::install_internal(vm, internal);
+    internals::install_internal(vm, internal);
     frames::install_internal(vm, internal);
     shadow::install_internal(vm, internal);
     canvas::install_internal(vm, internal);

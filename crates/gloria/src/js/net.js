@@ -237,7 +237,7 @@
     }
   }
   tag(Blob, 'Blob');
-  let isFile, fileTime;
+  let isFile, fileTime, fileName;
   class File extends Blob {
     #name;
     #lastModified;
@@ -263,6 +263,7 @@
     static {
       isFile = (v) => v !== null && typeof v === 'object' && #name in v;
       fileTime = (f) => f.#lastModified;
+      fileName = (f) => f.#name;
     }
   }
   // A Blob or a File of the bindings: the chunks are Uint8Array objects that no other object uses.
@@ -494,7 +495,12 @@
   tag(FormData, 'FormData');
   expose('FormData', FormData);
   // The entries of a FormData in the form that Rust reads.
-  const nativeEntries = (data) => formList(data).map(([name, value]) => (typeof value === 'string' ? [name, value] : [name, value.name, blobType(value), exact(blobBytes(value))]));
+  const nativeEntries = (data) => formList(data).map(([name, value]) => (typeof value === 'string' ? [name, value] : [name, fileName(value), blobType(value), exact(blobBytes(value))]));
+  // For `ElementInternals.setFormValue` (`custom.js`): the entries of a FormData, and the entry of a File.
+  S.isFile = (v) => isFile(v);
+  S.isFormData = (v) => isFormData(v);
+  S.formDataEntries = nativeEntries;
+  S.fileEntry = (name, file) => [name, fileName(file), blobType(file), exact(blobBytes(file))];
   const formDataFrom = (entries) => {
     const data = new FormData();
     for (const e of entries) formList(data).push(e.length === 2 ? e : [e[0], makeFile([copyBytes(e[3])], e[1], e[2])]);

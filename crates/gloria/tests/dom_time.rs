@@ -82,6 +82,16 @@ fn the_insertions_and_the_removals_are_linear() {
 }
 
 #[test]
+fn the_form_associated_custom_elements_keep_the_insertions_linear() {
+    // Each insertion checks the form owner of the elements that came, not of all form-associated custom elements.
+    // The elements go into a `div` of the form: a read of a property of a form looks for a control with that name.
+    let define = "customElements.define('x-f', class extends HTMLElement { static formAssociated = true; formAssociatedCallback() {} }); var f = document.createElement('div'); b.appendChild(document.createElement('form')).appendChild(f)";
+    linear(1500, define, "for (var i = 0; i < N; i++) f.appendChild(document.createElement('x-f'))");
+    // A new id checks only the elements with a `form` attribute.
+    linear(1500, define, "for (var i = 0; i < N; i++) { var e = document.createElement('x-f'); f.appendChild(e); e.id = 'i' + i; }");
+}
+
+#[test]
 fn a_loop_over_a_live_collection_is_linear() {
     linear(3000, &format!("{FILL}; var c = b.children"), "var s = 0; for (var i = 0; i < c.length; i++) s += c[i].nodeType");
     linear(3000, &format!("{FILL}; var c = b.childNodes"), "var s = 0; for (var i = 0; i < c.length; i++) s += c[i].nodeType");

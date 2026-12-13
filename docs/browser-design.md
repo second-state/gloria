@@ -269,8 +269,8 @@ through its host. An element that the page does not show gives its text content.
   of a form outside of the tree, and it is not submitted with that form.
 - **The fragment of a URL** (`#id`, `:target`) finds only an element of the document tree.
 - **Limits.** The Tab order is the order of the flat tree: a `tabindex` larger than zero is not local to its
-  shadow tree. `attachInternals` and `ElementInternals` are not
-  defined. `getComputedStyle` ignores its pseudo-element argument, also for `::slotted()` and `::part()` rules
+  shadow tree. `ElementInternals.shadowRoot` gives the shadow root also when a script attached it before the
+  element had its definition. `getComputedStyle` ignores its pseudo-element argument, also for `::slotted()` and `::part()` rules
   on a pseudo-element. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
 
 ### The cost
@@ -2084,11 +2084,14 @@ node, replaces the built-in functions, or throws in the middle of a conversion. 
 in `tests/trusted_review.rs` has a case for each kind of conversion.
 
 **Custom element reactions run at the boundary.** A reaction (`connectedCallback`, `disconnectedCallback`,
-`adoptedCallback`, `attributeChangedCallback`) does not run in the algorithm of the tree that caused it. The
+`adoptedCallback`, `attributeChangedCallback`, and the reactions of a form: `formAssociatedCallback`,
+`formDisabledCallback`, `formResetCallback`) does not run in the algorithm of the tree that caused it. The
 native function records it (`hooks.customReaction` puts it in a queue, and the function calls
 `Vm::request_boundary`), and the engine calls `js::boundary` when control goes back to a script: after the
 native function that the script called, or before the next instruction of the script if a function of the
-bindings made the change. `Page::run_task` runs what is left at the end of a task. This is the
+bindings made the change. A getter or a setter of the bindings (`fieldset.disabled = true`) is such a function:
+the engine calls the hook when it returns to the instruction of the script (`run_nested`). `Page::run_task` runs
+what is left at the end of a task. This is the
 `[CEReactions]` rule of the HTML Standard. Before, a `disconnectedCallback` ran in the middle of `insertBefore`
 and moved the reference node, and the tree got a cycle.
 
@@ -3288,11 +3291,39 @@ Not implemented:
   (`node::record` calls the prelude). The parser does not run a script, so the page upgrades the elements of
   the parser before each script and at the end of the parse (`Page::upgrade_custom_elements`).
   Not implemented: a customized built-in element (`extends` gives a `NotSupportedError`), `adoptedCallback`
-  (the page does not call it), form-associated custom elements, and `ElementInternals`. The pseudo-class
+  (the page does not call it), and `formStateRestoreCallback` (the page restores no state of a form). The pseudo-class
   `:defined` reads the state `ElementState::CUSTOM_DEFINED`, which the prelude sets when an element gets its definition.
+- `attachInternals`, `ElementInternals`, `CustomStateSet`, and form-associated custom elements (`js/custom.js`,
+  `js/internals.rs`; the tests are `tests/form_associated.rs`). The state of an element is in the element
+  (`dom::CustomData`): the submission value, the validity flags, the validation message, the validation anchor,
+  and a copy of the custom states. Thus `forms.rs` reads a form-associated custom element as it reads the other
+  controls: the entry list, constraint validation, `form.elements`, the disabled state (`disabled` and a disabled
+  `fieldset`), and `:disabled`. `:state(name)` matches an element whose `states` has the name.
+  The copy of the custom states is a set: a `:state()` rule does not walk the states of an element.
+  - The reactions `formAssociatedCallback`, `formDisabledCallback`, and `formResetCallback` go into the queue of the
+    custom element reactions. The prelude compares the form owner and the disabled state of an element after each
+    change of the tree that can change them (`formChange` in `custom.js`): an insertion or a removal of the element
+    or of an ancestor, a change of `form`, `disabled`, or an `id`, and a new first `legend` of a `fieldset`. A move
+    is a removal and an insertion, so an element that moves from one form to another gets `null` first.
+    `form.reset()` and a reset button queue `formResetCallback` (`js::queue_form_resets`).
+  - The cost: the checks run only after a definition with `formAssociated`. An insertion or a removal checks the
+    elements of the subtree that moved. A change of an `id` checks the form-associated custom elements that have a
+    `form` attribute (`tests/dom_time.rs`). The search for the form of a `form` attribute reads the table of the ids
+    (`forms::form_owner`). If more than one element has the id, the search walks the document, and the walk counts
+    as steps of the task (`tests/form_associated_review.rs`).
+  - The constructor of an element that an upgrade constructs can use `setFormValue` and the other members, as the
+    constructor of `new C()` can.
+  - The validation anchor of `setValidity` counts only while it is a shadow-including descendant of the element
+    (`forms::validation_anchor`). A script can move the anchor after the call, also into another document: then the
+    element gets the focus and the message, as an element without an anchor does.
+  - A `stepMismatch` flag gives `ValidationProblem::CustomError` in `PageEvent::ValidationFailed`: the enumeration has
+    no `StepMismatch`. The message is the message of `setValidity`.
+  - The "is value" exists only for `document.createElement(name, { is })` of an element without a definition.
+  - The `ARIAMixin` members of `ElementInternals` that are strings keep their values; the page has no accessibility
+    tree. The members that refer to elements (`ariaLabelledByElements` and the others) are not implemented.
 - Shadow DOM: `attachShadow`, `ShadowRoot`, `HTMLSlotElement`, `assignedSlot`, `getHTML`, `setHTMLUnsafe`,
   `Document.parseHTMLUnsafe`, declarative shadow roots, and the style and event rules of shadow trees (section 3,
-  "Shadow trees"; section 5, "The style sheets of shadow trees"). Not defined on purpose: `attachInternals` and `ElementInternals`.
+  "Shadow trees"; section 5, "The style sheets of shadow trees").
 - Not implemented, and not defined: `element.animate`. `window.open` with the name of a frame navigates the frame and returns its
   window. With another name it gives the URL to the host (`PageEvent::OpenUrlRequest`) and returns `null`.
 
@@ -3306,7 +3337,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest` (a byte stream is not implemented: `new ReadableStream({ type: 'bytes' })` throws a `NotSupportedError`) |
@@ -3384,6 +3415,8 @@ Implemented:
   the first control that is not valid; `novalidate` and `formnovalidate`.
 - Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the
   `form` attribute, image buttons, reset.
+- Form-associated custom elements take part in the entry list, in validation, and in reset (section 12, "Scripts and
+  the DOM bindings").
 - Navigation: links, fragments with `:target`, cookies on documents and sub-resources, redirects (301, 302, 303, 307, 308),
   the `Refresh` header and `<meta http-equiv=refresh>`, text and image responses, error pages, the session history with
   scroll offsets.
