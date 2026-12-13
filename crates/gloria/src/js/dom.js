@@ -530,6 +530,12 @@
       get() { const a = $.attr(this, attr); if (a === null) return missing; const l = a.toLowerCase(); return values.includes(l) ? l : invalid; },
       set(v) { $.setAttr(this, attr, str(v)); },
     }),
+    // A CORS settings attribute (HTML, 2.5.4): null for no attribute, and `anonymous` for an empty or unknown value.
+    // An assignment of null removes the attribute.
+    cors: (attr) => ({
+      get() { const a = $.attr(this, attr); if (a === null) return null; const l = a.toLowerCase(); return l === 'use-credentials' ? l : 'anonymous'; },
+      set(v) { $.setAttr(this, attr, v === null ? null : str(v)); },
+    }),
   };
   const reflect = (name, table) => {
     const proto = P(name);
@@ -556,7 +562,7 @@
   reflect('HTMLIFrameElement', { src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
   mix(P('HTMLIFrameElement'), { get sandbox() { return $.collection(this, 'sandbox'); }, set sandbox(v) { $.setAttr(this, 'sandbox', str(v)); } });
   reflect('HTMLImageElement', { name: 'str', src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
-    decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'str' });
+    decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'cors' });
   reflect('HTMLInputElement', {
     type: ['enum', 'type', inputTypes, 'text'], name: 'str', defaultValue: ['str', 'value'], defaultChecked: ['bool', 'checked'], disabled: 'bool',
     readOnly: 'bool', required: 'bool', placeholder: 'str', maxLength: ['int', 'maxlength', -1], minLength: ['int', 'minlength', -1], min: 'str',
@@ -565,12 +571,12 @@
   });
   reflect('HTMLLabelElement', { htmlFor: ['str', 'for'] });
   reflect('HTMLLIElement', { value: 'int' });
-  reflect('HTMLLinkElement', { href: 'url', rel: 'str', type: 'str', media: 'str', hreflang: 'str', as: 'str', crossOrigin: 'str', disabled: 'bool' });
+  reflect('HTMLLinkElement', { href: 'url', rel: 'str', type: 'str', media: 'str', hreflang: 'str', as: 'str', crossOrigin: 'cors', disabled: 'bool' });
   reflect('HTMLMetaElement', { name: 'str', content: 'str', httpEquiv: ['str', 'http-equiv'], media: 'str' });
   reflect('HTMLOListElement', { start: ['int', 'start', 1], reversed: 'bool', type: 'str' });
   reflect('HTMLOptGroupElement', { disabled: 'bool', label: 'str' });
   reflect('HTMLOptionElement', { disabled: 'bool', defaultSelected: ['bool', 'selected'] });
-  reflect('HTMLScriptElement', { src: 'url', type: 'str', defer: 'bool', noModule: 'bool', charset: 'str', crossOrigin: 'str', integrity: 'str' });
+  reflect('HTMLScriptElement', { src: 'url', type: 'str', defer: 'bool', noModule: 'bool', charset: 'str', crossOrigin: 'cors', integrity: 'str' });
   reflect('HTMLSelectElement', { name: 'str', disabled: 'bool', multiple: 'bool', required: 'bool', size: 'int', autofocus: 'bool' });
   reflect('HTMLStyleElement', { media: 'str', type: 'str' });
   reflect('HTMLTableCellElement', { colSpan: ['int', 'colspan', 1], rowSpan: ['int', 'rowspan', 1], headers: 'str', scope: 'str' });

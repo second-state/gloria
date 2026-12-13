@@ -326,4 +326,11 @@ fn image_rendering_sets_the_sampling_of_the_image_item() {
     let named = "const i = document.getElementById('a'); const before = i.name; i.name = 'pic'; \
                  return [before, i.name, i.getAttribute('name'), document.pic === i];";
     assert_eq!(eval(&mut h, named), r#"["","pic","pic",true]"#);
+    // `crossOrigin` is a CORS settings attribute: null for no attribute, `anonymous` for an empty or unknown value.
+    let cors = "const out = []; for (const tag of ['img', 'script', 'link']) { const e = document.createElement(tag); \
+                out.push(e.crossOrigin); e.crossOrigin = ''; out.push(e.crossOrigin); e.crossOrigin = 'USE-Credentials'; \
+                out.push(e.crossOrigin, e.getAttribute('crossorigin')); e.crossOrigin = 'x'; out.push(e.crossOrigin); \
+                e.crossOrigin = null; out.push(e.hasAttribute('crossorigin')); } return out;";
+    let one = r#"null,"anonymous","use-credentials","USE-Credentials","anonymous",false"#;
+    assert_eq!(eval(&mut h, cors), format!("[{one},{one},{one}]"));
 }
