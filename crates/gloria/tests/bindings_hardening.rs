@@ -46,8 +46,14 @@ fn eval(h: &mut Harness, code: &str) -> String {
 /// A call is a report (`hits`) if a function of the bindings makes it. The stack tells the caller: the scripts
 /// of the page have a URL, and the bindings have none. A call from a script of the page, from a native
 /// function that such a script called, or from a job of the engine is what the standards say.
+///
+/// `own(root)` gives the root and each node below it (also in its shadow trees) an own accessor for each name of
+/// `OWN`. The accessor reports a read or a write and then uses the accessor of the prototype, so the value stays
+/// true. The bindings must read the state of a node from Rust or with the getters of the start: a script can
+/// give a node its own properties, and an algorithm of the tree must not run a function of the script.
 const SWEEP: &str = r#"
 var hits = '';
+var own;
 (() => {
   const apply = Reflect.apply, construct = Reflect.construct, ownKeys = Reflect.ownKeys;
   const getDesc = Object.getOwnPropertyDescriptor, define = Object.defineProperty, protoOf = Object.getPrototypeOf;
@@ -110,6 +116,13 @@ var hits = '';
     [protoOf(async function () {}), 'AsyncFunction'], [protoOf(async function* () {}).prototype, 'AsyncGenerator'],
     [protoOf(/a/[Symbol.matchAll]('a')), 'RegExpStringIterator'],
   ]) add(o, name);
+  // The getters of the start for `own`. They walk the tree without a report. A worker has no nodes.
+  const nodes = typeof Node === 'function';
+  const getter = (o, k) => (nodes ? getDesc(o.prototype, k).get : undefined);
+  const firstChild = getter(globalThis.Node, 'firstChild'), nextSibling = getter(globalThis.Node, 'nextSibling');
+  const nodeName = getter(globalThis.Node, 'nodeName'), shadowRoot = getter(globalThis.Element, 'shadowRoot');
+  const content = getter(globalThis.HTMLTemplateElement, 'content');
+  const isTemplate = (n) => nodes && n instanceof HTMLTemplateElement;
   for (let i = 0; i < work.length; i++) {
     let p = protoOf(work[i][0]);
     while (p !== null && !seen.has(p)) {
@@ -142,6 +155,36 @@ var hits = '';
       configurable: true,
     });
   }
+  // The own accessors of the nodes.
+  const OWN = ['localName', 'nodeName', 'tagName', 'nodeType', 'isConnected', 'ownerDocument', 'parentNode', 'value', 'type', 'name', 'id', 'form', 'disabled', 'checked'];
+  const lookup = (o, k) => {
+    for (let p = protoOf(o); p !== null; p = protoOf(p)) {
+      const d = getDesc(p, k);
+      if (d) return d;
+    }
+    return undefined;
+  };
+  const accessor = (n, k) => {
+    const id = 'own:' + apply(nodeName, n, []) + '.' + k;
+    define(n, k, {
+      __proto__: null,
+      get() { note('get:' + id); const d = lookup(this, k); return d === undefined ? undefined : d.get ? apply(d.get, this, []) : d.value; },
+      set(v) { note('set:' + id); const d = lookup(this, k); if (d !== undefined && d.set) apply(d.set, this, [v]); },
+      configurable: true,
+    });
+  };
+  own = (root) => {
+    const stack = [root];
+    while (stack.length > 0) {
+      const n = stack.pop();
+      for (let i = 0; i < OWN.length; i++) if (!getDesc(n, OWN[i])) accessor(n, OWN[i]);
+      for (let c = apply(firstChild, n, []); c !== null; c = apply(nextSibling, c, [])) stack.push(c);
+      const shadow = n instanceof Element ? apply(shadowRoot, n, []) : null;
+      if (shadow) stack.push(shadow);
+      if (isTemplate(n)) stack.push(apply(content, n, []));
+    }
+    return root;
+  };
 })();
 "#;
 
@@ -235,9 +278,11 @@ var L = (...a) => { a[Symbol.iterator] = () => { let i = 0; return D({ next: () 
 var pair = (t) => D({ readable: t.readable, writable: t.writable });
 try {
   // The DOM tree.
-  const div = document.createElement('div');
+  own(document);
+  const div = own(document.createElement('div'));
   div.id = 'made';
   div.innerHTML = '<p class="a b">text <b>bold</b></p><input name=q value=1>';
+  own(div);
   document.body.appendChild(div);
   say('dom ' + div.querySelector('p').classList.contains('b') + ' ' + div.children.length + ' ' + document.getElementById('made').textContent);
   div.firstChild.classList.add('c');
@@ -346,7 +391,7 @@ try {
     disconnectedCallback() { reactions += 'out '; }
     attributeChangedCallback(name, was, now) { reactions += name + now + ' '; }
   });
-  const one = document.createElement('x-one');
+  const one = own(document.createElement('x-one'));
   one.setAttribute('a', '1');
   document.body.appendChild(one);
   one.remove();
@@ -369,8 +414,8 @@ try {
     formDisabledCallback(off) { say('face disabled ' + off); }
   }
   customElements.define('x-face', XFace);
-  const faceForm = document.createElement('form');
-  const face = document.createElement('x-face');
+  const faceForm = own(document.createElement('form'));
+  const face = own(document.createElement('x-face'));
   face.setAttribute('name', 'fc');
   faceForm.appendChild(face);
   const faceData = new FormData();
@@ -396,6 +441,7 @@ try {
   const root = host.attachShadow(D({ mode: 'open' }));
   root.innerHTML = '<slot name=s></slot><style>:host { color: blue }</style>';
   host.innerHTML = '<b slot=s>x</b>';
+  own(host);
   document.body.appendChild(host);
   root.firstChild.addEventListener('slotchange', P(() => say('slotchange')));
   host.appendChild(document.createElement('i')).slot = 's';
@@ -418,13 +464,15 @@ try {
   say('walk ' + walked + ' ' + range.toString() + ' ' + getSelection().rangeCount);
   // Documents.
   const parsed = new DOMParser().parseFromString('<a><b/></a>', 'application/xml');
-  const made = document.implementation.createHTMLDocument('t');
+  const made = own(document.implementation.createHTMLDocument('t'));
+  own(parsed);
   say('documents ' + parsed.documentElement.localName + ' ' + made.title + ' ' + new XMLSerializer().serializeToString(parsed));
   const template = document.createElement('template');
   template.innerHTML = '<p>in</p>';
+  own(template);
   say('template ' + template.content.firstChild.localName + ' ' + document.importNode(template.content, true).childNodes.length);
   // Canvas.
-  const canvas = document.createElement('canvas');
+  const canvas = own(document.createElement('canvas'));
   canvas.width = canvas.height = 4;
   const cx = canvas.getContext('2d');
   cx.fillStyle = '#f00';
@@ -446,18 +494,22 @@ try {
   const worker = new Worker('/worker.js');
   worker.onmessage = P((e) => { say('worker ' + e.data.got.q + ' ' + e.data.list.length); worker.terminate(); });
   worker.postMessage({ q: 7 });
-  const frame = document.createElement('iframe');
+  const frame = own(document.createElement('iframe'));
   frame.src = '/frame';
   frame.onload = P(() => frame.contentWindow.postMessage('to frame', '*'));
   addEventListener('message', P((e) => { if (e.data && e.data.echo) say('frame ' + e.data.echo); }));
   document.body.appendChild(frame);
   // A form.
   const f = document.createElement('form');
-  f.innerHTML = '<input name=a value=1 required><select name=s><option value=o selected>o</select><textarea name=t>x</textarea>';
+  f.innerHTML = '<label for=fa>A</label><input id=fa name=a value=1 required pattern=[0-9]><select name=s><option value=o selected>o</select><textarea name=t>x</textarea><button name=b value=v>b</button>';
+  own(f);
   document.body.appendChild(f);
   const entries = [];
   for (const [k, v] of new FormData(f)) entries[entries.length] = L(k, v);
-  say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(L(...entries)).toString());
+  const input = f.querySelector('input');
+  say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + f.reportValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(L(...entries)).toString());
+  say('controls ' + input.labels.length + ' ' + (f.querySelector('label').control === input) + ' ' + input.validity.valid + ' ' + input.validationMessage.length + ' ' + input.value + ' ' +
+    f.querySelector('select').value + ' ' + f.querySelector('option').selected + ' ' + f.querySelector('option').index + ' ' + f.querySelector('textarea').textLength + ' ' + input.form.localName);
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
 }
@@ -466,7 +518,7 @@ try {
 /// Runs the operations as a script file of the page, after the file of the sweep if `sweep` is true.
 fn operations(sweep: bool) -> (String, String) {
     let mut h = empty();
-    let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = '';".to_string() };
+    let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
     h.net.respond("GET", &format!("{A}/sweep.js"), ScriptedResponse::new(200, "text/javascript", sweep_text.as_bytes()));
     h.net.respond("GET", &format!("{A}/operations.js"), ScriptedResponse::new(200, "text/javascript", OPERATIONS.as_bytes()));
     serve(&mut h, "<script src=/sweep.js></script><script src=/operations.js></script>");
@@ -482,7 +534,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
     for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
-        "face form form", "face form true true missing false false true on 1 0 null label 1 false"] {
+        "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
+        "controls 1 true true 0 1 o true 0 1 form"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
