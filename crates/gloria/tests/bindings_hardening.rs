@@ -48,10 +48,12 @@ fn eval(h: &mut Harness, code: &str) -> String {
 /// function that such a script called, or from a job of the engine is what the standards say.
 ///
 /// `own(root)` gives the root and each node below it (also in its shadow trees) an own property for each name of
-/// `OWN` and for each member of the interfaces of the node. A method gets a function that reports the call and
+/// `OWN` and for each member of the interfaces of the node. An object that is not a node (a range, a style
+/// declaration, a signal, a blob, a stream) gets an own property for each member of its prototypes. A method gets a function that reports the call and
 /// calls the method of the prototype. Another member gets an accessor that reports the read or the write and
-/// uses the accessor of the prototype. Thus the values stay true. The bindings must read the state of a node from Rust or with the getters of the start: a script can
-/// give a node its own properties, and an algorithm of the tree must not run a function of the script.
+/// uses the accessor of the prototype. Thus the values stay true. The bindings must read the state of a node from Rust or with the getters of the start, and the state of
+/// another object from its private names: a script can give an object its own properties, and an algorithm must
+/// not run a function of the script.
 const SWEEP: &str = r#"
 var hits = '';
 var own;
@@ -593,6 +595,126 @@ try {
   own(g);
   new ResizeObserver(P((entries) => say('resize g ' + entries.length))).observe(g1);
   new IntersectionObserver(P((entries) => say('intersection g ' + entries.length)), D({ root: g })).observe(g1);
+  // The objects of the bindings that a script holds, with own members, given back to the bindings.
+  const od = own(document.createElement('div'));
+  od.innerHTML = '<p class="a b" style="color: red" title=t>x</p>';
+  document.body.appendChild(od);
+  own(od);
+  const op = od.firstChild;
+  const style = own(op.style);
+  style.color = 'blue';
+  style.setProperty('margin', '1px');
+  style.removeProperty('margin');
+  const tokens = own(op.classList);
+  tokens.add('c');
+  tokens.remove('a');
+  tokens.toggle('d');
+  tokens.replace('b', 'e');
+  const attrs = own(op.attributes);
+  const attr = own(attrs.getNamedItem('title'));
+  attr.value = 'u';
+  const computed = own(getComputedStyle(op));
+  say('objects ' + style.cssText + ' ' + tokens.value + ' ' + [...tokens].length + ' ' + attrs.length + ' ' + op.getAttribute('title') + ' ' + computed.getPropertyValue('color') + ' ' +
+    op.getAttributeNode('title').value + ' ' + op.hasAttribute('title'));
+  let ownEvents = '';
+  od.addEventListener('own', P((e) => { own(e); ownEvents += e.type; }));
+  od.addEventListener('own', P((e) => { ownEvents += e.detail; e.preventDefault(); }));
+  const ownEvent = own(new CustomEvent('own', D({ detail: 1, cancelable: true })));
+  say('own event ' + od.dispatchEvent(ownEvent) + ' ' + ownEvents + ' ' + ownEvent.defaultPrevented);
+  const ac2 = new AbortController();
+  const signal = own(ac2.signal);
+  const any = own(AbortSignal.any(L(signal)));
+  fetch('/data', D({ signal })).then(P(() => say('signal fetch'))).catch(P((e) => say('signal ' + e.name)));
+  ac2.abort();
+  say('abort ' + signal.aborted + ' ' + any.aborted + ' ' + signal.reason.name);
+  const req = own(new Request('/data', D({ headers: D({ 'x-o': '1' }) })));
+  const h2 = own(req.headers);
+  fetch(req).then(P((r) => r.text())).then(P((t) => say('own request ' + t + ' ' + h2.get('x-o') + ' ' + req.headers.get('x-o'))));
+  fetch(new Request(req)).then(P((r) => own(r).text())).then(P((t) => say('own request copy ' + t)));
+  const params = own(new URLSearchParams('a=1&b=2'));
+  const u2 = own(new URL('/q', location.href));
+  u2.search = '?x=1';
+  say('own url ' + params.toString() + ' ' + new URL('r', u2.href).href + ' ' + own(u2.searchParams).get('x'));
+  fetch('/post', D({ method: 'POST', body: params })).then(P((r) => r.text())).then(P((t) => say('own params ' + t)));
+  const fd = own(new FormData());
+  fd.append('k', 'v');
+  const b2 = own(new Blob(L('own blob')));
+  fd.append('b', b2, 'b.txt');
+  say('own form ' + new URLSearchParams(L(L('k', fd.get('k')))).toString() + ' ' + [...fd.keys()].length);
+  fetch('/post', D({ method: 'POST', body: fd })).then(P((r) => r.text())).then(P((t) => say('own form post ' + t)));
+  new Blob(L(b2, 'x')).text().then(P((t) => say('own blob ' + t)));
+  b2.slice(4).text().then(P((t) => say('own slice ' + t)));
+  const b2url = URL.createObjectURL(b2);
+  fetch(b2url).then(P((r) => r.text())).then(P((t) => { say('own blob url ' + t); URL.revokeObjectURL(b2url); }));
+  const reader2 = new FileReader();
+  reader2.onload = P(() => say('own reader ' + reader2.result));
+  reader2.readAsText(b2);
+  new Response(b2).text().then(P((t) => say('own response blob ' + t)));
+  fetch('/post', D({ method: 'POST', body: b2 })).then(P((r) => r.text())).then(P((t) => say('own blob post ' + t)));
+  const res2 = own(new Response('r2'));
+  own(res2.clone()).text().then(P((t) => say('own response ' + t)));
+  const rs = own(new ReadableStream(D({ start: P((c) => { c.enqueue(new Uint8Array([104, 105])); c.close(); }) })));
+  new Response(rs).text().then(P((t) => say('own stream ' + t)));
+  const ts = own(new TransformStream());
+  own(ts.readable);
+  own(ts.writable);
+  const ws = own(new WritableStream(D({ write: P(() => {}) })));
+  const rs2 = own(new ReadableStream(D({ start: P((c) => { c.enqueue('s'); c.close(); }) })));
+  rs2.pipeThrough(pair(ts)).pipeTo(ws).then(P(() => say('own pipe')));
+  const rs3 = own(new ReadableStream(D({ start: P((c) => { c.enqueue('t'); c.close(); }) })));
+  const reader3 = own(rs3.getReader());
+  reader3.read().then(P((x) => { say('own read ' + x.value); reader3.releaseLock(); }));
+  const mc = new MessageChannel(), mc2 = new MessageChannel();
+  own(mc.port1);
+  own(mc.port2);
+  own(mc2.port1);
+  mc.port1.onmessage = P((e) => say('own port ' + e.data + ' ' + e.ports.length));
+  mc.port2.postMessage(1, L(mc2.port1));
+  const cv = own(document.createElement('canvas'));
+  cv.width = cv.height = 2;
+  const ctx = own(cv.getContext('2d'));
+  const grad = own(ctx.createLinearGradient(0, 0, 2, 0));
+  grad.addColorStop(0, 'red');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 2, 2);
+  const pth = own(new Path2D('M0 0L2 2'));
+  ctx.stroke(pth);
+  const imageData = own(ctx.getImageData(0, 0, 1, 1));
+  ctx.putImageData(imageData, 1, 1);
+  ctx.drawImage(cv, 0, 0);
+  const pattern = own(ctx.createPattern(cv, 'repeat'));
+  ctx.fillStyle = pattern;
+  say('own canvas ' + ctx.isPointInPath(pth, 0, 0) + ' ' + imageData.data[0] + ' ' + (ctx.fillStyle === pattern) + ' ' + (cv.toDataURL().length > 0));
+  const sh = own(new CSSStyleSheet());
+  sh.replaceSync('p { color: green }');
+  sh.insertRule('i { color: red }', 0);
+  own(sh.cssRules[0]);
+  document.adoptedStyleSheets = L(sh);
+  say('own sheet ' + sh.cssRules.length + ' ' + document.adoptedStyleSheets.length + ' ' + sh.cssRules[0].cssText);
+  document.adoptedStyleSheets = L();
+  const ac3 = new AbortController();
+  let listened = '';
+  od.addEventListener('lone', P(() => { listened += 'l'; }), D({ signal: own(ac3.signal) }));
+  od.dispatchEvent(new Event('lone'));
+  ac3.abort();
+  od.dispatchEvent(new Event('lone'));
+  const ac4 = new AbortController();
+  const rs4 = new ReadableStream(D({ pull: P(() => {}) }));
+  rs4.pipeTo(new WritableStream(), D({ signal: own(ac4.signal) })).catch(P((e) => say('own pipe abort ' + e.name)));
+  ac4.abort();
+  const p2 = own(new Path2D());
+  p2.addPath(pth);
+  const m = own(new DOMMatrix());
+  const p3 = own(new Path2D());
+  p3.addPath(p2, m);
+  ctx.setTransform(m);
+  const rect = own(op.getBoundingClientRect());
+  say('own more ' + listened + ' ' + rect.width + ' ' + m.a);
+  own(od.style).cssText = 'color: red';
+  new XMLSerializer().serializeToString(od);
+  new ResizeObserver(P((entries) => { own(entries[0]); say('own resize ' + entries[0].target.nodeName); })).observe(op);
+  new MutationObserver(P((records) => { own(records[0]); say('own mutation ' + records[0].type); })).observe(op, D({ attributes: true }));
+  op.setAttribute('lang', 'en');
   // Documents.
   const parsed = new DOMParser().parseFromString('<a><b/></a>', 'application/xml');
   const made = own(document.implementation.createHTMLDocument('t'));
@@ -668,7 +790,14 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
-        "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1"] {
+        "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
+        "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
+        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red }", "own more l 384 1",
+        "own mutation attributes", "own blob own blobx", "own slice blob", "own response blob own blob",
+        "own response r2", "own read t", "own blob url own blob", "own stream hi",
+        "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
+        "own resize P", "own request the data 1 1", "own request copy the data", "own params posted",
+        "own form post posted", "own blob post posted"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
