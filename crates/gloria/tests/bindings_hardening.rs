@@ -47,9 +47,10 @@ fn eval(h: &mut Harness, code: &str) -> String {
 /// of the page have a URL, and the bindings have none. A call from a script of the page, from a native
 /// function that such a script called, or from a job of the engine is what the standards say.
 ///
-/// `own(root)` gives the root and each node below it (also in its shadow trees) an own accessor for each name of
-/// `OWN`. The accessor reports a read or a write and then uses the accessor of the prototype, so the value stays
-/// true. The bindings must read the state of a node from Rust or with the getters of the start: a script can
+/// `own(root)` gives the root and each node below it (also in its shadow trees) an own property for each name of
+/// `OWN` and for each member of the interfaces of the node. A method gets a function that reports the call and
+/// calls the method of the prototype. Another member gets an accessor that reports the read or the write and
+/// uses the accessor of the prototype. Thus the values stay true. The bindings must read the state of a node from Rust or with the getters of the start: a script can
 /// give a node its own properties, and an algorithm of the tree must not run a function of the script.
 const SWEEP: &str = r#"
 var hits = '';
@@ -155,8 +156,13 @@ var own;
       configurable: true,
     });
   }
-  // The own accessors of the nodes.
-  const OWN = ['localName', 'nodeName', 'tagName', 'nodeType', 'isConnected', 'ownerDocument', 'parentNode', 'value', 'type', 'name', 'id', 'form', 'disabled', 'checked'];
+  // The own properties of the nodes: the names of `OWN` and each member of the interfaces of the node. A method
+  // gets a function that reports the call and calls the method of the prototype. Another member gets an
+  // accessor that reports the read or the write and uses the prototype.
+  const OWN = ['localName', 'nodeName', 'tagName', 'nodeType', 'isConnected', 'ownerDocument', 'parentNode', 'value', 'type', 'name', 'id', 'form', 'disabled', 'checked',
+    'childNodes', 'children', 'firstChild', 'lastChild', 'nextSibling', 'previousSibling', 'parentElement', 'data', 'textContent', 'attributes',
+    'contains', 'cloneNode', 'removeChild', 'insertBefore', 'appendChild', 'replaceChild', 'getRootNode', 'getClientRects', 'getBoundingClientRect',
+    'selectedIndex', 'selectionStart', 'selectionEnd'];
   const lookup = (o, k) => {
     for (let p = protoOf(o); p !== null; p = protoOf(p)) {
       const d = getDesc(p, k);
@@ -164,8 +170,27 @@ var own;
     }
     return undefined;
   };
-  const accessor = (n, k) => {
-    const id = 'own:' + apply(nodeName, n, []) + '.' + k;
+  const namesOf = (n) => {
+    const list = [];
+    for (let i = 0; i < OWN.length; i++) list[list.length] = OWN[i];
+    for (let p = protoOf(n); p !== null && p !== Object.prototype; p = protoOf(p)) {
+      const keys = ownKeys(p);
+      for (let i = 0; i < keys.length; i++) if (keys[i] !== 'constructor') list[list.length] = keys[i];
+    }
+    return list;
+  };
+  const member = (n, k) => {
+    const id = 'own:' + apply(nodeName, n, []) + '.' + label(k);
+    const d = lookup(n, k);
+    if (d !== undefined && typeof d.value === 'function') {
+      define(n, k, {
+        __proto__: null,
+        value: function (...a) { note('call:' + id); return apply(lookup(this, k).value, this, a); },
+        writable: true,
+        configurable: true,
+      });
+      return;
+    }
     define(n, k, {
       __proto__: null,
       get() { note('get:' + id); const d = lookup(this, k); return d === undefined ? undefined : d.get ? apply(d.get, this, []) : d.value; },
@@ -177,7 +202,8 @@ var own;
     const stack = [root];
     while (stack.length > 0) {
       const n = stack.pop();
-      for (let i = 0; i < OWN.length; i++) if (!getDesc(n, OWN[i])) accessor(n, OWN[i]);
+      const names = namesOf(n);
+      for (let i = 0; i < names.length; i++) if (!getDesc(n, names[i])) member(n, names[i]);
       for (let c = apply(firstChild, n, []); c !== null; c = apply(nextSibling, c, [])) stack.push(c);
       const shadow = n instanceof Element ? apply(shadowRoot, n, []) : null;
       if (shadow) stack.push(shadow);
@@ -462,6 +488,87 @@ try {
   const range = document.createRange();
   range.selectNodeContents(div.firstChild);
   say('walk ' + walked + ' ' + range.toString() + ' ' + getSelection().rangeCount);
+  // The traversals, the ranges, the methods of the tree, the tables, the select elements, and the observers, with
+  // nodes that have own members.
+  const g = document.createElement('div');
+  g.innerHTML = '<p id=g1>one <b>two</b> three</p><p id=g2>four<i>five</i></p><table><tbody><tr><td>c</td></tr></tbody></table>' +
+    '<select><optgroup><option>x</option><option value=y>y</option></optgroup></select><dialog>d</dialog><svg><g></g></svg>';
+  document.body.appendChild(g);
+  own(g);
+  const g1 = g.querySelector('#g1'), g2 = g.querySelector('#g2');
+  const tw = document.createTreeWalker(g, NodeFilter.SHOW_ALL, D({ acceptNode: P(() => NodeFilter.FILTER_ACCEPT) }));
+  let steps = '';
+  tw.firstChild(); tw.firstChild(); steps += tw.currentNode.nodeName + ',';
+  tw.nextSibling(); steps += tw.currentNode.nodeName + ',';
+  tw.previousSibling(); tw.parentNode(); tw.lastChild(); steps += tw.currentNode.nodeName + ',';
+  tw.currentNode = g1.firstChild;
+  tw.nextNode(); tw.nextNode(); steps += tw.currentNode.nodeName + ',';
+  tw.previousNode(); tw.previousNode(); steps += tw.currentNode.nodeName;
+  const ni = document.createNodeIterator(g, NodeFilter.SHOW_TEXT);
+  let texts = 0;
+  while (ni.nextNode()) texts++;
+  while (ni.previousNode()) texts++;
+  say('traversal ' + steps + ' ' + texts);
+  const r = document.createRange();
+  r.setStart(g1.firstChild, 2);
+  r.setEnd(g2.firstChild, 2);
+  const rr = r.cloneRange();
+  rr.setStartBefore(g1);
+  rr.setEndAfter(g2);
+  say('range ' + r.toString() + ' ' + r.commonAncestorContainer.nodeName + ' ' + r.cloneContents().childNodes.length + ' ' + r.getClientRects().length + ' ' +
+    r.intersectsNode(g1) + ' ' + r.comparePoint(g1, 0) + ' ' + r.isPointInRange(g2, 1) + ' ' + r.compareBoundaryPoints(Range.START_TO_END, rr) + ' ' +
+    (r.getBoundingClientRect().width >= 0) + ' ' + r.createContextualFragment('<u>u</u>').firstChild.nodeName);
+  getSelection().selectAllChildren(g2);
+  say('selection ' + getSelection().containsNode(g2.firstChild) + ' ' + getSelection().toString());
+  getSelection().removeAllRanges();
+  const cut = r.extractContents();
+  r.insertNode(document.createElement('hr'));
+  own(g);
+  const r3 = document.createRange();
+  r3.selectNodeContents(g2);
+  r3.surroundContents(document.createElement('em'));
+  r3.selectNode(g2.firstChild);
+  r3.deleteContents();
+  say('range2 ' + cut.childNodes.length + ' ' + g.textContent);
+  own(g);
+  const k = g.querySelector('b') || g.querySelector('hr');
+  k.before('x');
+  k.after('y');
+  k.replaceWith(own(document.createElement('s')));
+  g1.append('p q');
+  own(g);
+  g1.lastChild.splitText(1);
+  own(g);
+  g1.insertAdjacentText('afterend', 't');
+  g1.insertAdjacentHTML('beforebegin', '<a>z</a>');
+  g1.insertAdjacentElement('afterbegin', own(document.createElement('span')));
+  g2.innerText = 'a\nb';
+  own(g);
+  say('tree ' + g1.lastChild.wholeText + ' ' + g1.isEqualNode(g1.cloneNode(true)) + ' ' + (g1.offsetParent !== undefined) + ' ' + g1.offsetTop + ' ' + g2.childNodes.length + ' ' +
+    g.querySelector('g').ownerSVGElement.nodeName + ' ' + g1.tabIndex + ' ' + g.querySelector('select').tabIndex);
+  g.querySelector('dialog').showModal();
+  g.querySelector('dialog').close('v');
+  g1.lastChild.remove();
+  const table = g.querySelector('table');
+  table.insertRow();
+  table.createTHead();
+  table.createCaption();
+  table.createTFoot();
+  table.createTBody();
+  own(g);
+  table.rows[0].insertCell();
+  say('table ' + table.rows.length + ' ' + table.rows[1].rowIndex + ' ' + table.rows[1].sectionRowIndex + ' ' + table.rows[0].cells[1].cellIndex + ' ' + table.tHead.nodeName + ' ' + table.caption.nodeName);
+  table.deleteCaption();
+  table.deleteRow(0);
+  const sel = g.querySelector('select');
+  sel.add(own(new Option('z', 'z')), 0);
+  sel.add(own(new Option('w', 'w')), sel.options[1]);
+  sel.value = 'y';
+  say('select ' + sel.selectedIndex + ' ' + sel.value + ' ' + sel.options[3].index + ' ' + sel.options[3].selected + ' ' + sel.options[3].text + ' ' + sel.options[3].label + ' ' + sel.selectedOptions.length + ' ' + sel.length);
+  sel.selectedIndex = 0;
+  own(g);
+  new ResizeObserver(P((entries) => say('resize g ' + entries.length))).observe(g1);
+  new IntersectionObserver(P((entries) => say('intersection g ' + entries.length)), D({ root: g })).observe(g1);
   // Documents.
   const parsed = new DOMParser().parseFromString('<a><b/></a>', 'application/xml');
   const made = own(document.implementation.createHTMLDocument('t'));
@@ -535,7 +642,9 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     assert!(!plain.contains("ERROR"), "{plain}");
     for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
-        "controls 1 true true 0 1 o true 0 1 form"] {
+        "controls 1 true true 0 1 o true 0 1 form", "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
+        "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
+        "resize g 1", "intersection g 1"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
