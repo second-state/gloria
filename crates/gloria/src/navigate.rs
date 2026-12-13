@@ -13,6 +13,7 @@ use crate::net::cookie::{CookieJar, RequestContext};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
 use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
+use crate::frames::HandOff;
 use crate::page::{Core, Load, LogLevel, Page, Pending};
 
 /// What the page tells the host. `Page::take_events` returns the events in the order in which they occurred.
@@ -185,6 +186,20 @@ impl NavState {
         }
     }
 
+}
+
+/// True if a navigation of a frame to this URL gives the URL to the host (`PageEvent::OpenUrlRequest`): the page
+/// does not load its scheme (`tel:`, `mailto:`, the scheme of an application). The top frame (`frame` 0) gives a
+/// `blob:` URL to the host also; a frame does not show it.
+pub(crate) fn goes_to_host(url: &str, frame: u32) -> bool {
+    match Url::parse(url, None) {
+        Ok(u) => match u.scheme() {
+            "http" | "https" | "file" | "data" | "about" | "javascript" => false,
+            "blob" => frame == 0,
+            _ => true,
+        },
+        Err(_) => false,
+    }
 }
 
 /// Resolves a URL reference against a base URL with the URL Standard. A base that is not a URL (a path of a
@@ -682,6 +697,11 @@ impl Page {
             return;
         }
         let url = request.url.clone();
+        // A navigation that another document asked for comes here with such a URL only if it is the current
+        // document: `Page::navigate_other` gives the URL to the host with the sandbox of the document that asked.
+        if goes_to_host(&url, self.frame) {
+            return self.hand_to_host(url, HandOff::OtherScheme { top: self.frame == 0 }, self.c.sandbox);
+        }
         let scheme = Url::parse(&url, None).ok().map(|u| u.scheme().to_string());
         match scheme.as_deref() {
             // These navigations change the document at once. They wait until the page handles no event.
@@ -691,13 +711,9 @@ impl Page {
                 self.run_javascript_url(&url);
                 return;
             }
-            Some("http" | "https" | "file" | "data" | "about") | None => {}
             // A `blob:` URL would be a document. The page does not load one, and a frame must not show one.
-            Some("blob") if self.frame != 0 => return self.block_frame(&url, "a document with this scheme has an opaque origin"),
-            Some(_) => {
-                self.events.push(PageEvent::OpenUrlRequest { url });
-                return;
-            }
+            Some("blob") => return self.block_frame(&url, "a document with this scheme has an opaque origin"),
+            _ => {}
         }
         // The origin check for the document of a frame, before the page sends a request.
         if self.frame != 0 {
@@ -1110,6 +1126,11 @@ impl Page {
     }
 
     pub(crate) fn schedule_refresh(&mut self, refresh: &http::Refresh) {
+        // A sandbox without `allow-scripts` sets the "sandboxed automatic features" flag too, and a document with
+        // that flag does not refresh (HTML Standard, "shared declarative refresh steps").
+        if self.c.sandbox.scripts {
+            return;
+        }
         let target = match &refresh.url {
             Some(reference) => resolve(&self.c.url, reference),
             None => self.c.url.clone(),

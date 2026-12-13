@@ -994,8 +994,10 @@
   // message), or `timeout`. `sync` is `null`, or `{ limit }` for a request that waits in this call.
   // The result is a function that stops the exchange.
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
-  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false) => {
-    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep);
+  // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
+  // away (`keepalive.rs`).
+  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null) => {
+    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept);
     if (id === -1) {
       on('error', 'The keepalive requests of the document that are not complete have more than 64 KiB of bodies', 'keepalive');
       return () => {};
@@ -1130,6 +1132,10 @@
         const downgrade = doc && doc[PROTOCOL] === 'https:' && scheme !== 'https:';
         sent.push(['Origin', req.mode !== 'cors' && downgrade ? 'null' : requestOrigin()]);
       }
+      // The state of the fetch for the page (`kept_fetch` in `net.rs`). `unsafe` is the list of the preflight.
+      const kept = (preflight, unsafe) => (req.keepalive === true
+        ? [preflight, method, headers, bytes && bytes.length ? exact(bytes) : null, req.mode, req.credentials, req.redirect, tainting, taintedOrigin, redirects, unsafe]
+        : null);
       const send = () => {
         stop = exchange(sync, method, url, sent, bytes, credentials, req.referrer, (kind, a, b, c) => {
           if (finished) return;
@@ -1137,7 +1143,7 @@
           if (kind === 'timeout') return failWith('The request did not end in its time limit', 'timeout');
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           return onResponse(a, b, c || url);
-        }, req.keepalive === true);
+        }, req.keepalive === true, kept(false, []));
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1214,7 +1220,7 @@
           }
         }
         send();
-      }, keep);
+      }, keep, kept(true, unsafe));
     };
     step(req.url);
     return () => {

@@ -226,9 +226,10 @@ pub trait Clock {
 /// The Entropy interface: the source of the bytes that a script cannot predict.
 ///
 /// `crypto.getRandomValues`, `crypto.randomUUID`, the seed of `Math.random`, the boundary of a multipart body,
-/// and the names of `blob:` URLs use it. Pages make session tokens and nonces from these bytes. Thus the host
-/// must give bytes from the random number generator of the operating system or of the hardware. A counter,
-/// the time, or a generator with a seed of the program is not sufficient.
+/// the names of `blob:` URLs, and the secret of the clock of the scripts (`script_time`) use it. Pages make
+/// session tokens and nonces from these bytes. Thus the host must give bytes from the random number generator of
+/// the operating system or of the hardware. A counter, the time, or a generator with a seed of the program is not
+/// sufficient.
 pub trait Entropy {
     /// Fills `bytes` with random bytes. The function does not fail: a host that cannot give entropy must not
     /// start a page.

@@ -25,23 +25,24 @@ use std::rc::Rc;
 use gloria::host::{Clock, ManualClock, Network, NetworkEvent, Request, RequestId};
 
 /// The clock of the engine in a replay: the time of the save plus the time of the clock of the page.
-/// Each read moves the time by 1 microsecond, so that a script that waits in a loop for the time to change ends.
+/// Each read moves the clock of the page by 1 microsecond, so that a script that waits in a loop for the time to
+/// change ends. The page makes the times of a script from the clock of the page (`script_time.rs`); thus the
+/// clock of the page must move, not only the value that this clock gives.
 pub struct ReplayClock {
     start_seconds: i64,
     page_clock: ManualClock,
-    reads: std::cell::Cell<i128>,
 }
 
 impl ReplayClock {
     pub fn new(start_seconds: i64, page_clock: ManualClock) -> ReplayClock {
-        ReplayClock { start_seconds, page_clock, reads: std::cell::Cell::new(0) }
+        ReplayClock { start_seconds, page_clock }
     }
 }
 
 impl gloria_js::clock::Clock for ReplayClock {
     fn now(&self) -> i128 {
-        self.reads.set(self.reads.get() + 1);
-        i128::from(self.start_seconds) * 1_000_000_000 + (self.page_clock.now() * 1e6) as i128 + self.reads.get() * 1_000
+        self.page_clock.advance(0.001);
+        i128::from(self.start_seconds) * 1_000_000_000 + (self.page_clock.now() * 1e6) as i128
     }
     fn time_zone(&self) -> String {
         "UTC".into()

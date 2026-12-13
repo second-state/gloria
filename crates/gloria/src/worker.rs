@@ -817,7 +817,7 @@ impl Page {
             trampoline,
             url: url.clone(),
             base_url: url.clone(),
-            time_origin: self.c.clock_now(),
+            time_origin: self.c.time.now_ms(),
             ..Default::default()
         };
         self.workers.push(WorkerVm { id, engine: Some(engine), core: Box::new(core), gc_seen: 0, long: Default::default() });

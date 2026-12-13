@@ -14,6 +14,7 @@ use crate::net::form::{self, Entry, EntryValue};
 use crate::net::http;
 use crate::net::mime::MimeType;
 use crate::net::url::{self, Url};
+use crate::keepalive::{Credentials, KeptFetch, Mode, Redirect, Tainting};
 use crate::page::{Core, DocOrigin};
 use gloria_js::interp::ErrorType;
 use gloria_js::{JsResult, ObjId, PropKey, Value, Vm};
@@ -28,17 +29,13 @@ pub(crate) struct FetchLoad {
     /// `Some(bytes)` for a `keepalive` request: the bytes of the body that it holds in the limit of the document
     /// (`KEEPALIVE_BYTES`). The request goes on when the document goes away (`Core::end_fetch`).
     pub(crate) keepalive: Option<usize>,
+    /// The state of the fetch of a `keepalive` request, for the page when the document went away (`keepalive.rs`).
+    pub(crate) fetch: Option<Box<KeptFetch>>,
 }
 
 /// The largest sum of the bodies of the `keepalive` requests of one document that are not complete (Fetch Standard,
 /// "HTTP-network-or-cache fetch"; Beacon API). `sendBeacon` gives false and `fetch` fails above it.
 pub(crate) const KEEPALIVE_BYTES: usize = 64 * 1024;
-
-/// The `keepalive` requests of the documents that went away: at most this number for a page, with at most
-/// `KEPT_BYTES` of bodies. The page cancels a request above the limits. Thus a page that makes and drops documents
-/// does not keep requests in the host without a limit.
-pub(crate) const KEPT_REQUESTS: usize = 32;
-pub(crate) const KEPT_BYTES: usize = 4 * KEEPALIVE_BYTES;
 
 /// What a network event of a script request gives to the script.
 pub(crate) enum FetchOut {
@@ -52,7 +49,12 @@ impl Core {
     pub(crate) fn fetch_event(&mut self, id: RequestId, event: NetworkEvent) -> Option<FetchOut> {
         match event {
             NetworkEvent::Response { status, headers, url } => {
-                let load = self.fetches.get(&id)?;
+                let load = self.fetches.get_mut(&id)?;
+                // The response of a preflight: the page needs it if the document goes away before the end.
+                if let Some(fetch) = load.fetch.as_mut().filter(|f| f.preflight) {
+                    fetch.status = status;
+                    fetch.response_headers = headers.clone();
+                }
                 let url = if url.is_empty() { load.url.clone() } else { url };
                 if load.credentials {
                     self.store_cookies(&url, &headers, false);
@@ -73,32 +75,11 @@ impl Core {
 
     /// Stops all requests of scripts. The document goes away. A `keepalive` request goes on (`end_fetch`).
     pub(crate) fn cancel_fetches(&mut self) {
-        let fetches: Vec<(RequestId, Option<usize>)> = self.fetches.drain().map(|(id, load)| (id, load.keepalive)).collect();
-        for (id, keepalive) in fetches {
-            self.end_fetch(id, keepalive);
+        let fetches: Vec<(RequestId, FetchLoad)> = self.fetches.drain().collect();
+        for (id, load) in fetches {
+            self.end_fetch(id, load.keepalive, load.fetch);
         }
         self.blobs.clear();
-    }
-
-    /// A request of a script of a document that goes away. The page cancels it, but a `keepalive` request goes on
-    /// (Fetch Standard, "keepalive"; a beacon in `pagehide` must reach the server). The page keeps its id in
-    /// `kept` and drops its events; it does not store the cookies of the response. Above `KEPT_REQUESTS` or
-    /// `KEPT_BYTES` the page cancels the request.
-    pub(crate) fn end_fetch(&mut self, id: RequestId, keepalive: Option<usize>) {
-        let held: usize = self.kept.values().sum();
-        match keepalive {
-            Some(bytes) if self.kept.len() < KEPT_REQUESTS && held + bytes <= KEPT_BYTES => {
-                self.kept.insert(id, bytes);
-            }
-            _ => self.hosts.network.cancel(id),
-        }
-    }
-
-    /// An event of a request in `kept`. The request leaves the list at its end.
-    pub(crate) fn kept_event(&mut self, id: RequestId, event: &NetworkEvent) {
-        if matches!(event, NetworkEvent::Done | NetworkEvent::Error(_)) {
-            self.kept.remove(&id);
-        }
     }
 
     /// A number from the entropy of the host: for the boundary of a multipart body and for the name of a
@@ -165,7 +146,63 @@ pub(crate) fn out_values(vm: &mut Vm, out: FetchOut) -> JsResult<Vec<Value>> {
 
 // ---- One HTTP exchange ----
 
-/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive)`: starts a request and returns its id.
+/// The state of the fetch of a `keepalive` exchange (`fetching` of `net.js`): `[preflight, method, headers, body,
+/// mode, credentials, redirect, tainting, taintedOrigin, redirects, unsafeNames]`. The method, the headers, and the
+/// body are those of the request, also for its preflight. The page adds the document from `Core`.
+fn kept_fetch(vm: &mut Vm, v: Value, url: &str) -> JsResult<KeptFetch> {
+    let parts = list(vm, v)?;
+    let text = |vm: &mut Vm, i: usize| string(vm, arg(&parts, i));
+    let method = text(vm, 1)?;
+    let headers = pairs(vm, arg(&parts, 2))?;
+    let body = buffer_bytes(vm, arg(&parts, 3));
+    let mode = match text(vm, 4)?.as_str() {
+        "same-origin" => Mode::SameOrigin,
+        "no-cors" => Mode::NoCors,
+        _ => Mode::Cors,
+    };
+    let credentials = match text(vm, 5)?.as_str() {
+        "include" => Credentials::Include,
+        "omit" => Credentials::Omit,
+        _ => Credentials::SameOrigin,
+    };
+    let redirect = match text(vm, 6)?.as_str() {
+        "error" => Redirect::Error,
+        "manual" => Redirect::Manual,
+        _ => Redirect::Follow,
+    };
+    let tainting = match text(vm, 7)?.as_str() {
+        "cors" => Tainting::Cors,
+        "opaque" => Tainting::Opaque,
+        _ => Tainting::Basic,
+    };
+    let redirects = vm.to_number(arg(&parts, 9))?;
+    let mut unsafe_names = Vec::new();
+    for name in list(vm, arg(&parts, 10))? {
+        unsafe_names.push(string(vm, name)?);
+    }
+    Ok(KeptFetch {
+        preflight: vm.to_boolean(arg(&parts, 0)),
+        method,
+        url: url.to_string(),
+        headers,
+        body,
+        mode,
+        credentials,
+        redirect,
+        tainting,
+        tainted_origin: vm.to_boolean(arg(&parts, 8)),
+        redirects: if redirects.is_finite() && redirects > 0.0 { redirects.min(100.0) as u32 } else { 0 },
+        unsafe_names,
+        referrer: String::new(),
+        origin: String::new(),
+        origin_url: String::new(),
+        third_party: false,
+        status: 0,
+        response_headers: Vec::new(),
+    })
+}
+
+/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch)`: starts a request and returns its id.
 /// The result is -1 if a `keepalive` request does not fit in `KEEPALIVE_BYTES`: the page does not send it.
 /// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
 /// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL, or empty for none), and
@@ -177,6 +214,7 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let body = buffer_bytes(vm, arg(args, 3));
     let credentials = vm.to_boolean(arg(args, 4));
     let referrer = string(vm, arg(args, 5))?;
+    // `fetch`: the state of the fetch of a `keepalive` exchange (`kept_fetch`), or null.
     // `keepalive`: false, true (the body of this request counts), or the body of the request that comes after
     // this CORS preflight. Rust counts the bytes itself.
     let keep = arg(args, 6);
@@ -185,6 +223,10 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         Some(true) => Some(body.len()),
         None if keep.is_nullish() => None,
         None => Some(buffer_bytes(vm, keep).len()),
+    };
+    let mut fetch = match keepalive {
+        Some(_) if arg(args, 7).as_obj().is_some() => Some(Box::new(kept_fetch(vm, arg(args, 7), &target)?)),
+        _ => None,
     };
     // `net.js` makes these checks before the call. Rust makes them again: the host must not get a request line
     // or a header that a script built with a line break, and a document of the web must not read a local file.
@@ -204,6 +246,13 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
             headers.push((name, value));
         }
+    }
+    if let Some(fetch) = fetch.as_mut() {
+        // The document that starts the fetch, as `net.js` sees it (`documentParts`).
+        fetch.origin_url = c.origin_url().to_string();
+        fetch.origin = Url::parse(c.origin_url(), None).map(|u| u.origin().serialize()).unwrap_or_else(|_| "null".to_string());
+        fetch.third_party = c.third_party;
+        fetch.referrer = if referrer == "client" { c.origin_url().to_string() } else { referrer.clone() };
     }
     if let Ok(parsed) = Url::parse(&target, None) {
         if !referrer.is_empty() {
@@ -225,7 +274,7 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         }
     }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch });
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other });
     Ok(Value::num(id.0 as f64))
 }
@@ -795,7 +844,7 @@ fn module_resolve(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
-        ("netStart", 6, net_start),
+        ("netStart", 8, net_start),
         ("netCancel", 1, net_cancel),
         ("netWait", 2, net_wait),
         ("urlParse", 2, url_parse),

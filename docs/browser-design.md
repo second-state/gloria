@@ -1723,7 +1723,7 @@ that time or until an input or network event comes. The timers of scripts, the a
 transitions and animations of CSS make timers. While a transition or an animation runs, the time is 16 ms after the time of the
 current `pump` (section 5, "Transitions and animations").
 The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the host sets it in the engine setup (section 9).
-The page floors the time of that clock to 0.1 ms after the setup (section 9, "The precision of time").
+The page puts that clock on the grid of 0.1 ms of the page after the setup (section 9, "The precision of time").
 
 ### What the interaction adds to the host interfaces
 
@@ -2241,17 +2241,38 @@ channel. The page gives each time that a script reads with a precision of 0.1 ms
 Resolution Time, "coarsen time", for a document that is not cross-origin isolated). The documents of the page, of
 the foreign frames, and of the workers use the same rule.
 
-- `Core::now` is the one function that gives a script a time: the time since the time origin, floored to a
-  multiple of 0.1 ms. `performance.now()`, `event.timeStamp`, the argument of an animation frame callback, the
-  marks and the measures, `timeRemaining()` of `requestIdleCallback`, and `console.time` use it.
+`crate::script_time` has the clock of the scripts (`ScriptTime`, one for each page in `Core::time`). It has two
+properties:
+
+- **One grid.** Each time that a script reads is a whole number of steps of 0.1 ms of the Clock of the host. The
+  time origin of a document or of a worker is a step too. If each time origin had its own grid, two documents
+  would have two grids with an offset, and a script that reads the two clocks would get a precision of about
+  0.1 / N ms with N documents.
+- **Edges that move.** With a floor to the grid, the edges of the steps are at fixed places. A script spins until
+  the time changes; then it is at an edge. It counts the turns of a loop until the next edge, and the count tells
+  the place of the clock in a step with the precision of one turn (about 1 microsecond). Thus the edge of each
+  step moves by an amount from 0 to 0.1 ms, as in Chromium for a context that is not cross-origin isolated. A hash
+  of the number of the step and of a secret of the page gives the amount (`ScriptTime::step_at`). The secret
+  comes from the Entropy interface of the host when the page starts. A script does not know the amounts, so the
+  count between two edges does not tell where the clock is in a step. The edge of step `k` stays in step `k` of a
+  plain grid, so the clock does not go back.
+
+The parts of the page that give a time:
+
+- `Core::now` is the one function that gives a script a time: the time since the time origin, in whole steps.
+  `performance.now()`, `event.timeStamp`, the argument of an animation frame callback, the marks and the
+  measures, `timeRemaining()` of `requestIdleCallback`, and `console.time` use it.
 - The transitions and the animations sample at `Core::script_clock` (the time origin plus `Core::now`). Thus the
-  computed value of a running transition and `elapsedTime` do not show a finer time. The other internal times of
-  the page (the timers, the caret, the activation of the user) use the Clock of the host.
-- `performance.timeOrigin` is a constant of the global scope: the wall clock of the engine at the time origin,
-  floored to 0.1 ms (`Core::time_origin_wall`). The bindings read it one time.
-- The clock of the engine (`Date`, `Temporal.Now`) is the clock of the host floored to 0.1 ms
-  (`page::CoarseClock`). The page puts it in the place of the clock that the host set in its engine setup. `Date`
-  gives whole milliseconds.
+  computed value of a running transition and `elapsedTime` do not show a finer time. The page asks the host for
+  the next frame at the start of the step of the next sample (`ScriptTime::wake_for`). The other internal times
+  of the page (the timers, the caret, the activation of the user) use the Clock of the host.
+- `performance.timeOrigin` is a constant of the global scope: the wall clock of the engine minus `Core::now`
+  (`Core::time_origin_wall`). The bindings read it one time.
+- The clock of the engine (`Date`, `Temporal.Now`) is the step of the clock of the scripts plus the offset of the
+  wall clock of the host setup from the Clock of the host, floored to a step (`script_time::EngineClock`). All
+  engines of the page share the offset. A change of the offset by more than 1 ms is a change of the wall clock,
+  and the engines take the new offset. The page puts this clock in the place of the clock that the host set in
+  its engine setup. `Date` gives whole milliseconds.
 - A delay of a timer is a whole number of milliseconds ("Scripts", "Timers", above). A timer with a fraction of a
   millisecond would let a script count the timers that ran and read a finer time.
 
@@ -2507,7 +2528,9 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
 | `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |
 | `the frame-ancestors directive of the response forbids the frame` | `Content-Security-Policy`: one of the documents around the frame is not in the source list |
-| `a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host` | `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` (`Page::open_window`). The frame keeps its document; `url` is the URL of the new view |
+| `the sandbox attribute of the frame does not allow a new view` | `window.open` in a document without `allow-popups` (`Page::hand_to_host`). The frame keeps its document; `url` is the URL of the new view |
+| `a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host` | `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` (`Page::hand_to_host`). The frame keeps its document; `url` is the URL of the new view |
+| `the sandbox attribute of the frame does not allow a URL for another program` | a navigation of a frame to a scheme that the page does not load (`tel:`, the scheme of an application), from a sandboxed document without the tokens of the custom protocols (`Page::hand_to_host`). The frame keeps its document |
 
 **Who navigates which frame** (`Page::may_navigate`). A document navigates its own frame and each frame in it.
 It navigates another frame only if it has the origin of the document of that frame or of the document around
@@ -2552,8 +2575,18 @@ More rules:
   own frame, the frames in it, and, with a token, the top frame. The frames in the frame get the same limits.
   `frames::frame_sandbox` is the one function that gives the flags of a new document of a frame: the attribute
   that the element has when the document comes, with the flags of the document around the frame. Each path that
-  installs a document calls it: a change of `src` or `srcdoc`, `location`, a `target`, and a reload. The other
-  tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
+  installs a document calls it: a change of `src` or `srcdoc`, `location`, a `target`, and a reload.
+  Without `allow-scripts` the document also does not refresh (`meta http-equiv=refresh` and the `Refresh` header;
+  the "sandboxed automatic features" flag).
+  `Page::hand_to_host` is the one function that gives a URL to the host (`PageEvent::OpenUrlRequest`), and it
+  checks the sandbox of the document that asks. A new view (`window.open`) needs `allow-popups` and
+  `allow-popups-to-escape-sandbox`: the host cannot give the sandbox to the new view. A URL of another scheme from
+  a frame (HTML Standard, "hand-off to external software") needs `allow-popups`, `allow-top-navigation`,
+  `allow-top-navigation-to-custom-protocols`, or `allow-top-navigation-by-user-activation` with an action of the
+  user; a navigation of the top frame passed `Page::may_navigate` first. For a navigation of another frame the
+  document that asks is the current document (`Page::navigate_other`). For `window.open` it is the entry document:
+  the realm of the code that called the function of the bindings (`Vm::cross_realm_caller`), so `parent.open()`
+  in a sandboxed frame has the sandbox of the frame. The other tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
   window of its parent of the same origin, so the other limits do not hold against it; the HTML Standard has
   the same warning.
 - `X-Frame-Options` and `frame-ancestors` of `Content-Security-Policy` (`navigate::frame_forbidden`) look at each
@@ -3078,9 +3111,15 @@ Implemented:
     document that are not complete are at most 64 KiB (`js::net::KEEPALIVE_BYTES`; the preflight of such a request
     holds the bytes of its body too). Above it `sendBeacon` gives false and `fetch` rejects with a `TypeError`.
     `netStart` counts the bytes of the body itself. When the document goes away, its `keepalive` requests go on
-    (`Core::end_fetch`): the page drops their events and does not store the cookies of their responses. The
-    requests of the documents that went away are at most 32 for a page, with at most 256 KiB of bodies
-    (`KEPT_REQUESTS`, `KEPT_BYTES`); the page cancels a request above these limits.
+    (`Core::end_fetch`; `crate::keepalive`): the page drops their events and does not store the cookies of their
+    responses. The script of the document does not run any more, so `net.js` gives `netStart` the state of the
+    fetch of each `keepalive` exchange (`KeptFetch`), and the page continues the fetch in Rust with the rules of
+    `net.js`: the request after a CORS preflight, and the redirects (at most 20; the CORS check, the response
+    tainting, the preflight of a new origin, the `Origin` header, the credentials, and the change of the method).
+    The requests of the documents that went away are at most 32 for a page, with at most 256 KiB of bodies
+    (`KEPT_REQUESTS`, `KEPT_BYTES`). The documents of one origin hold at most one half of each, so one site does
+    not take the place of the beacons of the next sites. A kept fetch ends 30 seconds after its document went
+    away (`KEPT_MS`, the Clock of the host). The page cancels a request above these limits.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
 - The Streams Standard (`js/streams.js`; the tests are `tests/streams.rs`). The table shows what the page has.
 
