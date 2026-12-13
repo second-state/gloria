@@ -322,4 +322,8 @@ fn image_rendering_sets_the_sampling_of_the_image_item() {
     assert_eq!(values, r#"["auto","pixelated","smooth"]"#);
     assert_eq!(eval(&mut h, "return [CSS.supports('image-rendering', 'pixelated'), CSS.supports('image-rendering', 'blurry')];"), "[true,false]");
     assert_eq!(eval(&mut h, "const i = document.getElementById('a'); i.loading = 'LAZY'; return [i.loading, i.decoding, i.getAttribute('loading')];"), r#"["lazy","auto","LAZY"]"#);
+    // `name` reflects its attribute, and the named property of the document follows the new value.
+    let named = "const i = document.getElementById('a'); const before = i.name; i.name = 'pic'; \
+                 return [before, i.name, i.getAttribute('name'), document.pic === i];";
+    assert_eq!(eval(&mut h, named), r#"["","pic","pic",true]"#);
 }
