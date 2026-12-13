@@ -12,10 +12,14 @@
   const createElement = P('Document').createElement, importNode = P('Document').importNode, cloneNode = P('Node').cloneNode;
   const getAttribute = P('Element').getAttribute;
   const report = (e) => hooks.reportError(e);
+  // The getters of the start. A script can give a node its own `localName`, `isConnected`, or `ownerDocument`, and
+  // some functions here run in an algorithm of the tree.
+  const getter = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  const localNameOf = getter(P('Element'), 'localName'), isConnectedOf = getter(P('Node'), 'isConnected'), ownerDocumentOf = getter(P('Node'), 'ownerDocument');
 
   // The definitions, by name and by constructor.
   const byName = new Map(), byConstructor = new Map();
-  S.shadowDisabled = (el) => byName.get(el.localName)?.noShadow === true;
+  S.shadowDisabled = (el) => byName.get(localNameOf.call(el))?.noShadow === true;
   // The promises of `whenDefined` for the names that have no definition.
   const waiting = new Map();
   // The definition of each custom element. The value is `null` for an element whose constructor failed.
@@ -32,10 +36,9 @@
   const NAME = /^[a-z][-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌‍‿⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\u{10000}-\u{EFFFF}]*-[-.0-9_a-z·À-ÖØ-öø-ͽͿ-῿‌‍‿⁀⁰-↏Ⰰ-⿯、-퟿豈-﷏ﷰ-�\u{10000}-\u{EFFFF}]*$/u;
   const RESERVED = ['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'];
   const valid = (name) => NAME.test(name) && !RESERVED.includes(name);
-  const HTML = 'http://www.w3.org/1999/xhtml';
 
   // True for a node in a document that the page shows.
-  const shown = (n) => n.isConnected && $.isShown(n.ownerDocument || n);
+  const shown = (n) => isConnectedOf.call(n) && $.isShown(ownerDocumentOf.call(n) || n);
   // The elements of a subtree and of the shadow trees in it, in the order of the tree. The node type comes from
   // Rust: the function runs in an algorithm of the tree, and a node can have an own `nodeType` of a script.
   const elements = (root) => ($.kind(root) === 1 ? [root] : []).concat($.composedDescendants(root).filter((n) => $.kind(n) === 1));
@@ -51,8 +54,9 @@
   };
 
   function upgrade(el) {
-    if (state.has(el) || el.namespaceURI !== HTML) return;
-    const def = byName.get(el.localName);
+    const name = localNameOf.call(el);
+    if (state.has(el) || !$.isHtml(el, name)) return;
+    const def = byName.get(name);
     if (def === undefined) return;
     // An element whose constructor fails is not constructed again.
     state.set(el, null);

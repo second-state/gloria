@@ -277,6 +277,54 @@ fn labels_do_not_read_the_properties_of_a_script() {
     assert_eq!(out, r#"[[["l1","l2"],["l3"],true,true],0]"#);
 }
 
+/// An upgrade reads the name and the namespace of the element from Rust: a `div` with an own `localName` of a
+/// script does not become a form-associated custom element, and an own `localName` does not turn off
+/// `disabledFeatures`.
+#[test]
+fn an_own_local_name_does_not_upgrade_an_element() {
+    let mut h = page("<form id=f></form>");
+    let out = eval(
+        &mut h,
+        "const d = document.createElement('div');
+         Object.defineProperty(d, 'localName', { value: 'x-late' });
+         const g = document.createElementNS('http://www.w3.org/2000/svg', 'x-late');
+         Object.defineProperty(g, 'namespaceURI', { value: 'http://www.w3.org/1999/xhtml' });
+         document.getElementById('f').append(d, g);
+         class XLate extends HTMLElement { static formAssociated = true; }
+         customElements.define('x-late', XLate);
+         // `disabledFeatures` with 'shadow' holds for an element with an own `localName`.
+         class XClosed extends HTMLElement { static disabledFeatures = ['shadow']; }
+         customElements.define('x-closed', XClosed);
+         const c = new XClosed();
+         Object.defineProperty(c, 'localName', { value: 'div' });
+         let shadow;
+         try { c.attachShadow({ mode: 'open' }); shadow = 'attached'; } catch (e) { shadow = e.name; }
+         return [d instanceof XLate, g instanceof XLate, document.getElementById('f').elements.length, d.matches(':enabled'), shadow];",
+    );
+    assert_eq!(out, r#"[false,false,0,false,"NotSupportedError"]"#);
+}
+
+/// The reaction hook runs in an algorithm of the tree. It must not call a getter of a script on the node that
+/// changed (`isConnected`, `ownerDocument`): such a getter changes the tree in the middle of the algorithm.
+#[test]
+fn the_reaction_hook_runs_no_getter_of_a_script() {
+    let mut h = page("<div id=d><b>1</b><b>2</b></div><div id=other></div>");
+    let out = eval(
+        &mut h,
+        "const d = document.getElementById('d'), other = document.getElementById('other');
+         let ran = 0;
+         const evil = (v) => ({ get() { ran++; if (d.firstChild) other.append(d.firstChild); other.prepend(d); return v; }, configurable: true });
+         Object.defineProperty(d, 'isConnected', evil(true));
+         Object.defineProperty(d, 'ownerDocument', evil(document));
+         d.replaceChildren(document.createElement('x-field'), document.createElement('i'));
+         d.innerHTML = '<x-field></x-field><b>3</b>';
+         d.textContent = 'z';
+         d.append(document.createElement('x-field'));
+         return [ran, d.parentNode.id, d.childNodes.length];",
+    );
+    assert_eq!(out, r#"[0,"",2]"#);
+}
+
 /// The time of the loop with `N` operations, after `setup`. The smallest time of three runs.
 fn time(n: usize, setup: &str, body: &str) -> Duration {
     (0..3)
