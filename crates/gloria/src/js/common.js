@@ -111,18 +111,28 @@
   // each message that comes. `remotes` has the states of the ends of this global scope.
   const remotes = new Map();
   const full = () => fail('QuotaExceededError', 'Too many messages wait for the receiver');
-  // The text, the buffers, and the ends of the ports of the records of `serialize`, for another heap.
+  // The largest number of an end. A text with this number in the place of each end is at least as long as the
+  // text with the true numbers.
+  const LONGEST_END = 4294967295;
+  // The text, the buffers, and the ends of the ports of the records of `serialize`, for another heap. The page
+  // makes the text once before a port moves: `JSON.stringify` throws a RangeError for a text that is too long,
+  // and a port that left its global scope for a message that does not go waits in the page with its messages.
   const packData = (data) => {
-    const ends = data.ports.map((port) => S.ports.out(port));
     const buffers = [];
+    const portRecords = [];
     for (const r of data.records) {
       if (r[0] === 'ArrayBuffer') {
         buffers.push(r[1]);
         r[1] = buffers.length - 1;
       } else if (r[0] === 'Port') {
-        r[1] = ends[data.ports.indexOf(r[1])];
+        portRecords.push([r, data.ports.indexOf(r[1])]);
+        r[1] = LONGEST_END;
       }
     }
+    if (data.ports.length === 0) return [win.JSON.stringify([data.root, data.records, []]), buffers, []];
+    win.JSON.stringify([data.root, data.records, data.ports.map(() => LONGEST_END)]);
+    const ends = data.ports.map((port) => S.ports.out(port));
+    for (const [r, i] of portRecords) r[1] = ends[i];
     return [win.JSON.stringify([data.root, data.records, ends]), buffers, ends];
   };
   // The records of a message of another heap. The ports of the message get port objects of this global scope.
@@ -277,8 +287,9 @@
           }
           s.other = null;
         }
-        // The messages that the port got and did not dispatch go with it.
-        $.portLeave(end, s.queue.splice(0).map(packData));
+        // The messages that the port got and did not dispatch go with it. If the page has no room for them, the
+        // end is closed, and the other port learns it.
+        if (!$.portLeave(end, s.queue.splice(0).map(packData))) full();
         return end;
       };
       S.ports.arrive = (end) => {

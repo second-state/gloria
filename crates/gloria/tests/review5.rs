@@ -482,7 +482,6 @@ fn i3_eval(h: &mut Harness, code: &str) -> String {
 /// `sweep_ends` in `pump`. One task can do this many times: the budget of the messages then holds many times
 /// its limit, and the Rust copies stay after the collector frees the copies in the heap.
 #[test]
-#[ignore = "defect: portLeave forces orphan messages over the message budget"]
 fn i3_port_leave_orphans_go_over_the_message_limit() {
     let mut h = i3_page("");
     h.page.set_heap_limit(64 * MIB);
@@ -499,6 +498,9 @@ fn i3_port_leave_orphans_go_over_the_message_limit() {
     let held = h.page.message_memory();
     // The fix keeps the budget at or below its limit.
     assert!(held <= 1000 * KIB, "the messages that wait hold {held} bytes; the limit is {}", 1000 * KIB);
+    // The bindings make the text before a port moves: no port left the page for the messages that did not go.
+    assert_eq!(held, 0);
+    assert_eq!(h.page.worker_stats().port_ends, 0);
 }
 
 /// The same attack, measured after the next `pump`: the sweep of the ends gives the bytes back. This shows that

@@ -2860,8 +2860,10 @@ The rules:
   of a document of a frame when the frame shows another document or goes away, and the URLs of a worker when the
   worker ends (File API, "Lifetime of blob URLs"). A navigation of the page removes all of them.
 - A port that goes to another heap takes the messages that it got and did not dispatch into the queue of its end
-  (`Hub::leave_end`). The budget counts them without a check, because the port left its global scope already. If
-  they are over the limit, the `postMessage` that moves the port throws `QuotaExceededError`, and the port closes.
+  (`Hub::leave_end`). The budget and the limits of the queue check them. If they are over a limit, the end
+  closes with its messages, and the `postMessage` that moves the port throws `QuotaExceededError`.
+  `packData` in `common.js` makes the text of the message before a port moves: a text that is too long throws a
+  `RangeError` while each port is still with its owner.
 - `postMessage` asks for the pipes of the ports of its transfer list before `serialize` moves a port or detaches
   an ArrayBuffer (`pipesReady` in `common.js`, `$.portRoom`). Thus a call that throws `DataCloneError` at the limit
   of the pipes leaves each object with its owner. A call that throws `QuotaExceededError` does not: the page knows

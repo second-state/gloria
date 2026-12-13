@@ -140,12 +140,6 @@ impl<T> Queue<T> {
         Ok(())
     }
 
-    /// Adds a message without a check of the limits.
-    fn force(&mut self, item: T, bytes: usize, memory: &Rc<Budget>, foreign: bool) {
-        self.bytes += bytes;
-        self.items.push_back((item, bytes, Charge::force(memory, bytes, foreign)));
-    }
-
     fn pop(&mut self) -> Option<T> {
         let (item, bytes, _) = self.items.pop_front()?;
         self.bytes -= bytes;
@@ -533,28 +527,37 @@ impl Hub {
     }
 
     /// A port goes into a message. `waiting` has the messages that the port got and did not dispatch: they come
-    /// before the messages that wait in the hub.
-    pub(crate) fn leave_end(&mut self, end: u32, doc: u64, waiting: Vec<Message>) {
+    /// before the messages that wait in the hub. Returns false if the queue of the end or the budget of the page
+    /// has no room for them: the end closes with its messages, and the caller throws.
+    pub(crate) fn leave_end(&mut self, end: u32, doc: u64, waiting: Vec<Message>) -> bool {
         let waiting: Vec<Message> = waiting.into_iter().map(|m| self.accept(doc, m)).collect();
         // The end is the end of a port object of the caller, or the new end of a pipe that the caller made.
         let ours = self.at_home(end, doc) || self.ends.get(&end).is_some_and(|e| e.home.is_none() && !e.closed && e.sender == Some(doc) && e.queue.is_empty());
         let memory = self.memory.clone();
         let Some(e) = self.ends.get_mut(&end).filter(|_| ours) else {
             self.discard(waiting);
-            return;
+            return true;
         };
         e.home = None;
         e.sender = Some(doc);
         let later = e.queue.take();
         let foreign = e.foreign;
+        let mut refused = Vec::new();
         for message in waiting.into_iter().chain(later) {
             let bytes = message.bytes();
-            // The limits of the queue were checked when the messages came. The budget of the page counts the
-            // messages without a check: the port object had them, and the port left its global scope already.
-            // If they are over the limit of the page, the message that moves the port does not go
-            // (`post`, `send`, `post_end`), and the port closes with its messages.
-            e.queue.force(message, bytes, &memory, foreign);
+            // The budget of the page counts the messages again with a check: the port can be in a message that
+            // never goes (`serialize` throws, or the queue of the receiver is full), and then the end waits for
+            // `sweep_ends` with its messages.
+            if let Err(message) = e.queue.push(message, bytes, &memory, foreign) {
+                refused.push(message);
+            }
         }
+        if refused.is_empty() {
+            return true;
+        }
+        self.discard(refused);
+        self.close_end(end);
+        false
     }
 
     /// `postMessage` of a port whose other port is in another heap. Returns false if the queue is full, or if
