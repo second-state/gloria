@@ -6,8 +6,8 @@
 //!   (the tests `i3_*`).
 //! - Item 4: the precision of the clocks that a script reads (the tests `i4_*`).
 //!
-//! A test that shows a defect fails now and has `#[ignore = "defect: ..."]`. Each other test passes, and it stays
-//! as a regression test. The pages of items 1 to 3 are at `http://a.test`, and the other origin is
+//! The tests that showed a defect had `#[ignore = "defect: ..."]`. The defects are fixed, and each test stays as a
+//! regression test. The pages of items 1 to 3 are at `http://a.test`, and the other origin is
 //! `http://b.test`. The pages of item 4 are at `http://portal.test`.
 
 mod common;
@@ -478,7 +478,7 @@ fn i2_the_kept_requests_of_a_page_have_a_limit() {
 // Review 5, item 3: the Rust checks of the internal functions `workerStart`, `blobHold`, `portLeave`, and
 // `setSlot`, and of the functions of the same files that take a number of a worker or of an end.
 //
-// A test that shows a defect fails now and has `#[ignore]`. The page is at `http://a.test`.
+// The page is at `http://a.test`.
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * 1024;
@@ -763,7 +763,6 @@ const I4_BLANK: &str = "<!doctype html><title>t</title><body></body>";
 // ---- The document of the page ----
 
 #[test]
-#[ignore = "defect: performance.now is not coarsened"]
 fn i4_performance_now_is_coarse() {
     let mut h = i4_page(I4_BLANK);
     let t = i4_num(&mut h, "performance.now()");
@@ -771,7 +770,6 @@ fn i4_performance_now_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: performance.timeOrigin is not coarsened"]
 fn i4_performance_time_origin_is_coarse() {
     let mut h = i4_page(I4_BLANK);
     let t = i4_num(&mut h, "performance.timeOrigin");
@@ -779,7 +777,6 @@ fn i4_performance_time_origin_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: performance.timeOrigin changes with the time"]
 fn i4_performance_time_origin_is_constant() {
     let mut h = i4_page(I4_BLANK);
     let a = i4_num(&mut h, "performance.timeOrigin");
@@ -789,7 +786,6 @@ fn i4_performance_time_origin_is_constant() {
 }
 
 #[test]
-#[ignore = "defect: event.timeStamp is not coarsened"]
 fn i4_event_time_stamp_is_coarse() {
     let mut h = i4_page(I4_BLANK);
     let t = i4_num(&mut h, "new Event('x').timeStamp");
@@ -797,7 +793,6 @@ fn i4_event_time_stamp_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: the argument of a requestAnimationFrame callback is not coarsened"]
 fn i4_animation_frame_time_is_coarse() {
     let mut h = i4_page(I4_BLANK);
     i4_eval(&mut h, "window.frameTime = -1; requestAnimationFrame((t) => { frameTime = t; }); 0");
@@ -808,7 +803,6 @@ fn i4_animation_frame_time_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: PerformanceEntry times are not coarsened"]
 fn i4_performance_mark_is_coarse() {
     let mut h = i4_page(I4_BLANK);
     let start = i4_num(&mut h, "performance.mark('a').startTime");
@@ -819,7 +813,6 @@ fn i4_performance_mark_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: requestIdleCallback timeRemaining is not coarsened"]
 fn i4_idle_time_remaining_is_coarse() {
     let mut h = i4_page(I4_BLANK);
     i4_eval(&mut h, "window.left = -1; requestIdleCallback((d) => { left = d.timeRemaining(); }); 0");
@@ -831,7 +824,6 @@ fn i4_idle_time_remaining_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: elapsedTime of transitioncancel is not coarsened"]
 fn i4_transition_cancel_elapsed_time_is_coarse() {
     let mut h = i4_page("<!doctype html><style>#a{width:10px;height:10px;transition:width 10s linear}#a.big{width:500px}</style><div id=a></div>
         <script>window.elapsed = -1; document.addEventListener('transitioncancel', (e) => { elapsed = e.elapsedTime; });</script>");
@@ -847,7 +839,6 @@ fn i4_transition_cancel_elapsed_time_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: the computed value of a running transition shows the clock of the host"]
 fn i4_transition_sample_time_is_coarse() {
     // 100000000 px in 1000 s: one pixel is 10 microseconds of the clock.
     let mut h = i4_page("<!doctype html><style>#a{width:0px;height:10px;transition:width 1000s linear}#a.big{width:100000000px}</style><div id=a></div>");
@@ -862,21 +853,21 @@ fn i4_transition_sample_time_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: timers with a fraction of a millisecond make a fine clock"]
 fn i4_timers_do_not_make_a_fine_clock() {
-    // 1000 timers with delays of 0.001 ms to 1 ms. The number of timers that ran at the next task tells the time
-    // of the clock of the host with a resolution of one microsecond. The delay of a timer is a `long` (HTML
+    // 999 timers with delays of 0.001 ms to 0.999 ms. The number of timers that ran at the next task tells the
+    // time of the clock of the host with a resolution of one microsecond. The delay of a timer is a `long` (HTML
     // Standard, `setTimeout`): each of these timers has the delay 0, and all of them run.
+    // The review had 1000 timers and expected 1000: the last delay is 1000 / 1000 = 1 ms, a `long` of 1, and that
+    // timer must not run 0.1234 ms later. The fix of the test stops the loop at 999.
     let mut h = i4_page(I4_BLANK);
-    i4_eval(&mut h, "window.ran = 0; for (let k = 1; k <= 1000; k++) setTimeout(() => { ran++; }, k / 1000); 0");
+    i4_eval(&mut h, "window.ran = 0; for (let k = 1; k < 1000; k++) setTimeout(() => { ran++; }, k / 1000); 0");
     h.clock.advance(0.123_4);
     h.page.pump();
     let ran = i4_num(&mut h, "ran");
-    assert_eq!(ran, 1000.0, "{ran} timers of 1000 ran: the count gives the clock in microseconds");
+    assert_eq!(ran, 999.0, "{ran} timers of 999 ran: the count gives the clock in microseconds");
 }
 
 #[test]
-#[ignore = "defect: AbortSignal.timeout takes a fraction of a millisecond"]
 fn i4_abort_signal_timeout_does_not_make_a_fine_clock() {
     let mut h = i4_page(I4_BLANK);
     i4_eval(&mut h, "window.fired = []; for (let k = 1; k <= 10; k++) AbortSignal.timeout(k / 100).onabort = () => fired.push(k); 0");
@@ -885,6 +876,31 @@ fn i4_abort_signal_timeout_does_not_make_a_fine_clock() {
     let fired = i4_eval(&mut h, "fired.length");
     // The argument is an `unsigned long long` with [EnforceRange] (DOM Standard): 0.01 to 0.1 become 0.
     assert_eq!(fired, "10", "{fired} of 10 signals were aborted: the count gives the clock in 10 microseconds");
+}
+
+/// The conversions of the delays: `setTimeout` uses ToInt32 (2^32 + 1 is 1, and a negative delay is 0), and
+/// `AbortSignal.timeout` throws a TypeError for a value that is not an integer from 0 to 2^53 - 1.
+#[test]
+fn i4_the_delays_are_whole_milliseconds() {
+    let mut h = i4_page(I4_BLANK);
+    i4_eval(&mut h, "window.ran = []; setTimeout(() => ran.push('wrap'), 2 ** 32 + 1); setTimeout(() => ran.push('negative'), -5); setTimeout(() => ran.push('late'), 2 ** 31 - 1); 0");
+    h.clock.advance(0.5);
+    h.page.pump();
+    assert_eq!(i4_eval(&mut h, "ran.join()"), "negative");
+    h.clock.advance(1.0);
+    h.page.pump();
+    assert_eq!(i4_eval(&mut h, "ran.join()"), "negative,wrap");
+    let code = "const t = (v) => { try { AbortSignal.timeout(v); return 'ok'; } catch (e) { return e.name; } }; [t(-1), t(NaN), t(Infinity), t(2 ** 53), t(0.5)].join()";
+    assert_eq!(i4_eval(&mut h, code), "TypeError,TypeError,TypeError,TypeError,ok");
+}
+
+/// `performance.timeOrigin` and `performance.now()` together give the wall clock, with a precision of 0.1 ms.
+#[test]
+fn i4_time_origin_and_now_give_the_wall_clock() {
+    let mut h = i4_page(I4_BLANK);
+    let sum = i4_num(&mut h, "performance.timeOrigin + performance.now()");
+    let wall = 1_767_225_600_000.0 + h.clock.now();
+    assert!((sum - wall).abs() <= 0.2, "timeOrigin + now() is {sum}; the wall clock is {wall}");
 }
 
 #[test]
@@ -899,7 +915,6 @@ fn i4_date_now_has_milliseconds_only() {
 }
 
 #[test]
-#[ignore = "defect: Temporal.Now gives the wall clock in nanoseconds"]
 fn i4_temporal_now_is_coarse() {
     let mut h = i4_page(I4_BLANK);
     let ns = i4_eval(&mut h, "Temporal.Now.instant().epochNanoseconds.toString()");
@@ -908,11 +923,13 @@ fn i4_temporal_now_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: Temporal.Now gives the wall clock in nanoseconds"]
 fn i4_temporal_plain_time_is_coarse() {
     let mut h = i4_page(I4_BLANK);
+    // The review expected "0,0", a precision of 1 ms. The precision of the clocks of the page is 0.1 ms (High
+    // Resolution Time, "coarsen time"; owner decision): the time 1000.123456 ms gives 1000.1 ms, thus 100
+    // microseconds and no nanoseconds.
     let parts = i4_eval(&mut h, "const t = Temporal.Now.plainTimeISO('UTC'); [t.microsecond, t.nanosecond].join()");
-    assert_eq!(parts, "0,0", "Temporal.Now.plainTimeISO() gives the microseconds and the nanoseconds {parts}");
+    assert_eq!(parts, "100,0", "Temporal.Now.plainTimeISO() gives the microseconds and the nanoseconds {parts}");
 }
 
 #[test]
@@ -948,7 +965,6 @@ fn i4_frame_num(h: &mut Harness, expression: &str) -> f64 {
 }
 
 #[test]
-#[ignore = "defect: performance.now is not coarsened in a frame of another origin"]
 fn i4_foreign_frame_performance_now_is_coarse() {
     let mut h = i4_frame();
     let t = i4_frame_num(&mut h, "performance.now()");
@@ -956,7 +972,6 @@ fn i4_foreign_frame_performance_now_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: event.timeStamp is not coarsened in a frame of another origin"]
 fn i4_foreign_frame_event_time_stamp_is_coarse() {
     let mut h = i4_frame();
     let t = i4_frame_num(&mut h, "new Event('x').timeStamp");
@@ -1010,7 +1025,6 @@ fn i4_worker() -> Vec<String> {
 }
 
 #[test]
-#[ignore = "defect: performance.now is not coarsened in a worker"]
 fn i4_worker_performance_now_is_coarse() {
     let clocks = i4_worker();
     let t: f64 = clocks[0].parse().unwrap();
@@ -1018,7 +1032,6 @@ fn i4_worker_performance_now_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: event.timeStamp is not coarsened in a worker"]
 fn i4_worker_event_time_stamp_is_coarse() {
     let clocks = i4_worker();
     let t: f64 = clocks[1].parse().unwrap();
@@ -1026,7 +1039,6 @@ fn i4_worker_event_time_stamp_is_coarse() {
 }
 
 #[test]
-#[ignore = "defect: performance.timeOrigin is not coarsened in a worker"]
 fn i4_worker_time_origin_is_coarse() {
     let clocks = i4_worker();
     let t: f64 = clocks[2].parse().unwrap();
@@ -1041,7 +1053,6 @@ fn i4_worker_date_now_has_milliseconds_only() {
 }
 
 #[test]
-#[ignore = "defect: Temporal.Now gives the wall clock in nanoseconds in a worker"]
 fn i4_worker_temporal_now_is_coarse() {
     let clocks = i4_worker();
     let ns: i128 = clocks[4].parse().unwrap();

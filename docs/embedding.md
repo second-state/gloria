@@ -451,7 +451,7 @@ pub trait Clock {
 ```
 
 - `now` never goes back. Its zero point is free. Timers, the caret, `performance.now()`, and the times in `Pump`
-  use it.
+  use it. A script reads it with a precision of 0.1 ms: give the precise time, and the page floors it.
 - `unix_time` is the time of day. Only the expiry of cookies uses it. A device without a correct time of day
   still works, but persistent cookies can expire too early or too late.
 - `Date` and `Temporal` of scripts do not use this trait: they use the clock of the engine (section 3.5).
@@ -476,7 +476,8 @@ impl gloria_js::Engine {
 
 - `set_engine_setup` runs the function at once for the current engine, and again for each new document.
 - Without locale data, `Intl` has only the root locale. Without time zone data, a named time zone gives an error
-  in a script. Without a clock, the engine uses the clock of the system and the time zone `UTC`.
+  in a script. Without a clock, the engine uses the clock of the system and the time zone `UTC`. After the
+  function, the page floors the time of the clock of the engine to 0.1 ms: a script cannot read a finer time.
 - `gloria_ref::engine_setup()` is a complete setup with `gloria_locale_data::Cldr` and
   `gloria_tzif::ZoneInfo::system()`. A host with less storage implements `LocaleData` for the locales that it needs.
 - Do not use the setup function for other changes of the engine. The page sets the module loader and the step limit.

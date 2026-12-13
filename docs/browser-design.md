@@ -689,7 +689,9 @@ An animation wins over a transition of the same property.
 it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the
 style of the cascade (the base style) of each element that has an effect.
 
-**Time.** The time of the effects is the time of the Clock at the last `Animator::tick`. `Page::pump` calls `tick`
+**Time.** The time of the effects is the time of the Clock at the last `Animator::tick`, with the precision of the
+times of scripts (`Core::script_clock`; section 9, "The precision of time"): a script reads the sample through the
+computed styles and `elapsedTime`. `Page::pump` calls `tick`
 one time, after the timers and before the animation frame callbacks. `tick` makes the events, removes the
 transitions that ended, and writes the style with the effects into the slot of each element with an effect. It
 finds the damage of each property whose value changed, which says which stages must run again:
@@ -1721,6 +1723,7 @@ that time or until an input or network event comes. The timers of scripts, the a
 transitions and animations of CSS make timers. While a transition or an animation runs, the time is 16 ms after the time of the
 current `pump` (section 5, "Transitions and animations").
 The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the host sets it in the engine setup (section 9).
+The page floors the time of that clock to 0.1 ms after the setup (section 9, "The precision of time").
 
 ### What the interaction adds to the host interfaces
 
@@ -1936,7 +1939,9 @@ impl Page {
   evaluation of a module script goes to `window.onerror`, as an error of a classic script does.
 - **Timers.** `setTimeout` and `setInterval` use `Clock`. `pump` runs the timers that are due, in the order of their times,
   and then the callbacks of `requestAnimationFrame`, before style and layout. `Pump::next_timer` includes them. A timer
-  that is nested more than 5 levels has a delay of 4 ms or more.
+  that is nested more than 5 levels has a delay of 4 ms or more. A delay is a whole number of milliseconds:
+  `setTimeout` converts it with ToInt32 (`setTimeout(f, 0.5)` has the delay 0), and `AbortSignal.timeout` throws a
+  `TypeError` for a value outside of 0 to 2^53 - 1.
 - **Events before default actions.** `handle_event` dispatches the DOM events first. A listener that calls
   `preventDefault` stops the default action:
 
@@ -2227,6 +2232,28 @@ What the part does not stop:
 
 A host on a small device also sets a limit of the operating system for its process: the limits of the page do
 not bound each kind of memory, as the table shows.
+
+### The precision of time
+
+A script must not read a clock with a high precision. With such a clock a script measures how long an operation
+takes: the decode of an image of another origin, a cache hit, or an access to memory. That is a timing side
+channel. The page gives each time that a script reads with a precision of 0.1 ms (100 microseconds; High
+Resolution Time, "coarsen time", for a document that is not cross-origin isolated). The documents of the page, of
+the foreign frames, and of the workers use the same rule.
+
+- `Core::now` is the one function that gives a script a time: the time since the time origin, floored to a
+  multiple of 0.1 ms. `performance.now()`, `event.timeStamp`, the argument of an animation frame callback, the
+  marks and the measures, `timeRemaining()` of `requestIdleCallback`, and `console.time` use it.
+- The transitions and the animations sample at `Core::script_clock` (the time origin plus `Core::now`). Thus the
+  computed value of a running transition and `elapsedTime` do not show a finer time. The other internal times of
+  the page (the timers, the caret, the activation of the user) use the Clock of the host.
+- `performance.timeOrigin` is a constant of the global scope: the wall clock of the engine at the time origin,
+  floored to 0.1 ms (`Core::time_origin_wall`). The bindings read it one time.
+- The clock of the engine (`Date`, `Temporal.Now`) is the clock of the host floored to 0.1 ms
+  (`page::CoarseClock`). The page puts it in the place of the clock that the host set in its engine setup. `Date`
+  gives whole milliseconds.
+- A delay of a timer is a whole number of milliseconds ("Scripts", "Timers", above). A timer with a fraction of a
+  millisecond would let a script count the timers that ran and read a finer time.
 
 ### The length of a URL
 
