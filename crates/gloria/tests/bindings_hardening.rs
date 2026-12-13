@@ -743,12 +743,19 @@ try {
   rgs.removeAllRanges();
   rgs.addRange(rgr);
   say('selection3 ' + rgs.anchorNode.nodeName + ' ' + rgs.anchorOffset + ' ' + rgs.focusNode.nodeName + ' ' + rgs.focusOffset + ' ' + rgs.isCollapsed + ' ' + rgs.type + ' ' + rgs.direction);
+  say('selection5 ' + rgs.toString() + ' ' + rgs.containsNode(rg.firstChild) + ' ' + rgs.containsNode(rg.firstChild, true));
+  rgs.deleteFromDocument();
+  rgs.removeAllRanges();
+  rgs.addRange(rgr);
+  rgs.extend(rg.lastChild, 0);
   rgs.setPosition(rg.lastChild, 0);
   say('selection4 ' + rgs.anchorNode.nodeName + ' ' + rgs.type);
   rgs.removeAllRanges();
   rgr.surroundContents(own(document.createElement('u')));
   rgr.collapse(true);
   rgr.insertNode(rg.lastChild);
+  rg.prepend('z');
+  rg.replaceChildren(...rg.childNodes);
   say('range3 ' + rg.innerHTML);
   // The members of the character data, of the documents that a script made, and of the other binding objects.
   const tx = own(document.createTextNode('abc'));
@@ -870,7 +877,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own resize P", "own request the data 1 1", "own request copy the data", "own params posted",
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xhr document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
-        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "range3 <p>a<p>cd</p><u>b</u></p>"] {
+        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
