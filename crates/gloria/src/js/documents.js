@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, mix, fail, isNode, str, num, parentOf, ownerOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, dataOf, setDataOf, tree } = S;
+  const { secret, expose, mix, fail, isNode, str, num, parentOf, ownerOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, listLength, listItem, listArray, dataOf, setDataOf, tree } = S;
   const doc = win.document;
   const P = (name) => win[name].prototype;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -155,7 +155,9 @@
   // ---- Range ----
 
   const isData = (n) => $.kind(n) === 3 || $.kind(n) === 8 || $.kind(n) === 7;
-  const length = (n) => ($.kind(n) === 10 ? 0 : isData(n) ? dataOf(n).length : childNodesOf(n).length);
+  // The child list of a node is an object that a script holds: it can have its own `length`.
+  const childCount = (n) => listLength(childNodesOf(n)), childAt = (n, i) => listItem(childNodesOf(n), i);
+  const length = (n) => ($.kind(n) === 10 ? 0 : isData(n) ? dataOf(n).length : childCount(n));
   const index = (n) => {
     let i = 0;
     while ((n = previousOf(n)) !== null) i++;
@@ -285,8 +287,8 @@
     // The nodes of the range in tree order: each node whose start is in the range.
     *#nodes() {
       const s = this.#s, e = this.#e;
-      const stop = isData(e) || this.#eo >= childNodesOf(e).length ? next(e, true) : childNodesOf(e)[this.#eo];
-      let n = isData(s) ? s : this.#so < childNodesOf(s).length ? childNodesOf(s)[this.#so] : next(s, true);
+      const stop = isData(e) || this.#eo >= childCount(e) ? next(e, true) : childAt(e, this.#eo);
+      let n = isData(s) ? s : this.#so < childCount(s) ? childAt(s, this.#so) : next(s, true);
       for (; n !== null && n !== stop; n = next(n, false)) yield n;
     }
     toString() {
@@ -321,7 +323,7 @@
       const first = tree.contains(s, e) ? null : childWith(s);
       const last = tree.contains(e, s) ? null : childWith(e);
       const from = first === null ? so : index(first) + 1, to = last === null ? eo : index(last);
-      const contained = Array.prototype.slice.call(childNodesOf(common), from, to);
+      const contained = listArray(childNodesOf(common)).slice(from, to);
       if (contained.some((c) => $.kind(c) === 10)) fail('HierarchyRequestError', 'The range contains a doctype');
       let after = [s, so];
       if (!tree.contains(s, e)) {
@@ -353,7 +355,7 @@
       const s = this.#s;
       if ($.kind(s) === 7 || $.kind(s) === 8 || ($.kind(s) === 3 && parentOf(s) === null) || s === n) fail('HierarchyRequestError', 'The node cannot be inserted at the start of the range');
       const collapsed = this.#isCollapsed();
-      let ref = $.kind(s) === 3 ? s : childNodesOf(s)[this.#so] || null;
+      let ref = $.kind(s) === 3 ? s : childAt(s, this.#so);
       const parent = ref === null ? s : parentOf(ref);
       if ($.kind(s) === 3) {
         ref = P('Text').splitText.call(s, this.#so);

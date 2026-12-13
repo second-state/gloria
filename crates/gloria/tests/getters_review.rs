@@ -45,3 +45,21 @@ fn a_definition_of_an_item_of_a_collection_does_not_stop_the_host() {
         out.push(p.childNodes[0].data, e.dataset.a, e.className); out.join()";
     assert_eq!(eval(&mut h, code), "false,false,true,2,false,false,TypeError,a,2,c");
 }
+
+/// The list of the children of a node is the same object at each read, so a script can give it an own `length`
+/// and an own item after its end. Before the fix, `Range`, `Selection`, and `isEqualNode` read them: a function
+/// of the script ran in the algorithm, and it gave a false node.
+#[test]
+fn a_range_reads_the_children_without_the_members_of_the_list() {
+    let mut h = page();
+    let code = "let hit = 0; const p = document.createElement('p'); document.body.append(p);
+        Object.defineProperty(p.childNodes, '1', { get() { hit++; return document.body; } });
+        Object.defineProperty(p.childNodes, 'length', { get() { hit++; return 9; } });
+        p.append('ab', 'cd');
+        const r = new Range(); r.setStart(p, 1); r.insertNode(document.createElement('i'));
+        const s = new Range(); s.selectNodeContents(p); const copy = s.cloneContents();
+        getSelection().selectAllChildren(p); const text = getSelection().toString(); getSelection().removeAllRanges();
+        const q = p.cloneNode(true);
+        [hit, p.innerHTML, copy.childNodes.length, text, p.isEqualNode(q), q.isEqualNode(p), s.extractContents().childNodes.length, p.innerHTML].join()";
+    assert_eq!(eval(&mut h, code), "0,ab<i></i>cd,3,abcd,true,true,3,");
+}

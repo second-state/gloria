@@ -124,7 +124,7 @@ var own;
   const getter = (o, k) => (nodes ? getDesc(o.prototype, k).get : undefined);
   const firstChild = getter(globalThis.Node, 'firstChild'), nextSibling = getter(globalThis.Node, 'nextSibling');
   const nodeName = getter(globalThis.Node, 'nodeName'), shadowRoot = getter(globalThis.Element, 'shadowRoot');
-  const content = getter(globalThis.HTMLTemplateElement, 'content');
+  const content = getter(globalThis.HTMLTemplateElement, 'content'), childNodes = getter(globalThis.Node, 'childNodes');
   const isTemplate = (n) => nodes && n instanceof HTMLTemplateElement;
   const tagOf = Object.prototype.toString;
   for (let i = 0; i < work.length; i++) {
@@ -213,6 +213,9 @@ var own;
       const n = stack.pop();
       const names = namesOf(n, true), name = apply(nodeName, n, []);
       for (let i = 0; i < names.length; i++) if (!getDesc(n, names[i])) member(n, names[i], name);
+      // The list of the children is the same object at each read: a script can give it its own `length`.
+      const list = apply(childNodes, n, []), listNames = namesOf(list, false);
+      for (let i = 0; i < listNames.length; i++) if (!getDesc(list, listNames[i])) member(list, listNames[i], name + '.childNodes');
       for (let c = apply(firstChild, n, []); c !== null; c = apply(nextSibling, c, [])) stack.push(c);
       const shadow = n instanceof Element ? apply(shadowRoot, n, []) : null;
       if (shadow) stack.push(shadow);

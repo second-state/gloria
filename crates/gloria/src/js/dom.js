@@ -171,7 +171,7 @@
       if (names.length !== tree.attributeNames(b).length) return false;
       for (const n of names) if (getAttribute.call(a, n) !== getAttribute.call(b, n)) return false;
     }
-    const x = childNodesOf(a), y = childNodesOf(b);
+    const x = listArray(childNodesOf(a)), y = listArray(childNodesOf(b));
     if (x.length !== y.length) return false;
     for (let i = 0; i < x.length; i++) if (!equal(x[i], y[i])) return false;
     return true;
