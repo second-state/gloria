@@ -3394,48 +3394,48 @@ impl Page {
         }
     }
 
-    /// Runs the timers that are due at the start of the call, in the order of their times.
-    ///
-    /// For a worker, the result is the number of steps of the tasks, and the tasks of one call use at most the
-    /// step budget of one task together: the timers that are left run in the next `pump`. Without this limit, a
-    /// worker with many timers keeps the page from its work for the time of many budgets.
-    pub(crate) fn run_timers(&mut self) -> u64 {
-        let budget = self.step_budget;
-        let mut steps = 0u64;
+    /// Runs the timers that are due at the start of the call, in the order of their times. A worker runs its
+    /// timers in slices (`Page::worker_timers`).
+    pub(crate) fn run_timers(&mut self) {
         let now = self.c.clock_now();
-        let mut due: Vec<(f64, u32)> = self.c.timers.values().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
-        due.sort_by(|a, b| a.partial_cmp(b).expect("a time is a number"));
-        for (_, id) in due {
-            // An earlier callback can clear this timer.
-            let core = &mut *self.c;
-            let Some(t) = core.timers.get_mut(&id) else { continue };
-            let nesting = t.nesting;
-            match t.repeat {
-                Some(interval) => {
-                    t.due = now + interval;
-                    t.nesting += 1;
-                    if t.nesting > 5 {
-                        t.due = t.due.max(now + 4.0);
-                    }
-                }
-                None => {
-                    core.timers.remove(&id);
-                }
-            }
-            core.timer_nesting = nesting;
+        for id in self.due_timers(now) {
+            let Some(nesting) = self.take_timer(id, now) else { continue };
+            self.c.timer_nesting = nesting;
             self.task(move |vm| {
                 js::hook(vm, "runTimer", &[Value::num(id as f64)])?;
                 Ok(())
             });
             self.c.timer_nesting = 0;
-            if self.worker.is_some() {
-                steps = steps.saturating_add(self.dom.engine().vm_ref().steps);
-                if budget != 0 && steps >= budget {
-                    break;
+        }
+    }
+
+    /// The ids of the timers that are due at `now`, in the order of their times.
+    pub(crate) fn due_timers(&self, now: f64) -> Vec<u32> {
+        let mut due: Vec<(f64, u32)> = self.c.timers.values().filter(|t| t.due <= now).map(|t| (t.due, t.id)).collect();
+        due.sort_by(|a, b| a.partial_cmp(b).expect("a time is a number"));
+        due.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Takes a timer that is due for its task: a timer that repeats gets its next time, and the page removes a
+    /// timer that does not repeat. The result is the nesting level of the timer, or `None` if an earlier
+    /// callback cleared the timer.
+    pub(crate) fn take_timer(&mut self, id: u32, now: f64) -> Option<u32> {
+        let core = &mut *self.c;
+        let t = core.timers.get_mut(&id)?;
+        let nesting = t.nesting;
+        match t.repeat {
+            Some(interval) => {
+                t.due = now + interval;
+                t.nesting += 1;
+                if t.nesting > 5 {
+                    t.due = t.due.max(now + 4.0);
                 }
             }
+            None => {
+                core.timers.remove(&id);
+            }
         }
-        steps
+        Some(nesting)
     }
 
     /// True if a request is not complete: a request of the document, or a request of a script.

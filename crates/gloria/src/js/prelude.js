@@ -262,6 +262,14 @@
       report(e);
     }
   };
+  // The timer task of a worker calls the function itself, so that the call can suspend (`worker_task.rs`).
+  // The result is a list of the function and its arguments, or `undefined` if no timer has the id.
+  hooks.timerCall = (id) => {
+    const t = timers.get(id);
+    if (!t) return undefined;
+    if (!t.repeat) timers.delete(id);
+    return [t.handler, ...t.args];
+  };
   expose('setTimeout', (handler, delay, ...args) => setTimer(false, handler, delay, args));
   expose('setInterval', (handler, delay, ...args) => setTimer(true, handler, delay, args));
   expose('clearTimeout', clearTimer);

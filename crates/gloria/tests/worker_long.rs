@@ -58,6 +58,19 @@ fn pump_until(h: &mut Harness, count: usize, mut each: impl FnMut(&mut Harness, 
     panic!("the worker did not answer");
 }
 
+/// Pumps the page until `out` of the page has `count` items, also when the page has no work now (a timer that
+/// waits, a request). Returns the number of calls.
+fn pump_wait(h: &mut Harness, count: usize) -> usize {
+    for pumps in 1..20_000 {
+        h.clock.advance(1.0);
+        h.page.pump();
+        if h.page.eval("out.length").unwrap().parse::<usize>().unwrap() >= count {
+            return pumps;
+        }
+    }
+    panic!("the worker did not answer");
+}
+
 #[test]
 fn a_long_task_runs_in_slices_and_the_page_stays_live() {
     let want = solve("portal", 14);
@@ -380,4 +393,145 @@ fn a_part_that_cannot_suspend_has_the_step_budget_of_the_page() {
     assert!(longest < Duration::from_millis(500), "{longest:?}");
     // A callback that is shorter than the budget runs to its end.
     assert_eq!(json(&mut h, "out.map((x) => x.slice(0, 16))"), r#"["error:ErrorEvent","error:ErrorEvent","message:3"]"#);
+}
+
+#[test]
+fn a_long_timer_callback_runs_in_slices() {
+    let source = worker("setTimeout((a, b) => { const v = spin(60000); postMessage([a, b.x, v]); }, 0, 'arg', { x: 1 }); onmessage = (e) => postMessage('message ' + e.data);");
+    let mut h = common::harness(&format!("<!doctype html>{PLAIN}<button id=b onclick='clicks++'>b</button><script>var clicks = 0;</script>"));
+    h.net.respond("GET", &format!("{ORIGIN}/w.js"), script(&source));
+    h.page.set_step_budget(100_000);
+    h.page.set_worker_budget(10_000, 0);
+    h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); w.postMessage(1); 0")).unwrap();
+    let (pumps, longest) = pump_until(&mut h, 2, |h, pumps| {
+        if pumps == 10 {
+            // The page handles a click while the timer task of the worker is suspended.
+            h.click_id("b");
+            assert_eq!(h.page.eval("clicks").unwrap(), "1");
+        }
+    });
+    // The callback needs many slices. The message waits for the end of the timer task.
+    assert!(pumps >= 30, "{pumps}");
+    assert!(longest < Duration::from_millis(500), "{longest:?}");
+    assert_eq!(json(&mut h, "out"), format!(r#"["message:[\"arg\",1,{}]","message:\"message 1\""]"#, spin(60000)));
+    assert_eq!(errors(&mut h), Vec::<String>::new());
+}
+
+#[test]
+fn the_budget_of_a_task_ends_an_endless_timer() {
+    let source = worker(
+        "setTimeout(() => { for (;;) spin(100); }, 0);
+         setTimeout(() => postMessage('later timer'), 5);
+         onmessage = (e) => postMessage('message ' + e.data);",
+    );
+    let mut h = page(&[("/w.js", &source)]);
+    h.page.set_worker_budget(10_000, 400_000);
+    h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); w.postMessage(1); 0")).unwrap();
+    let (pumps, _) = pump_until(&mut h, 3, |_, _| {});
+    // The task used its budget in slices: 400 000 steps are 40 slices.
+    assert!((38..=45).contains(&pumps), "{pumps}");
+    // The worker lives: its later timer and its message run, in their order.
+    assert_eq!(
+        json(&mut h, "out"),
+        r#"["error:ErrorEvent|A task of the worker used more steps than the budget of a task. The page stopped the task.|w.js|0|true","message:\"later timer\"","message:\"message 1\""]"#
+    );
+    assert_eq!(script_errors(&mut h).len(), 1);
+}
+
+#[test]
+fn an_interval_with_a_long_callback() {
+    // The next call of an interval does not start while the last one is suspended.
+    let source = worker("let n = 0, active = false; const id = setInterval(() => { if (active) postMessage('again'); active = true; spin(30000); n++; postMessage(n); active = false; if (n === 3) clearInterval(id); }, 1);");
+    let mut h = page(&[("/w.js", &source)]);
+    h.page.set_worker_budget(10_000, 0);
+    h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); 0")).unwrap();
+    let pumps = pump_wait(&mut h, 3);
+    assert!(pumps >= 30, "{pumps}");
+    run(&mut h);
+    assert_eq!(json(&mut h, "out"), r#"["message:1","message:2","message:3"]"#);
+    assert_eq!(errors(&mut h), Vec::<String>::new());
+    // The interval was cleared: the worker has no work.
+    let pump = h.page.pump();
+    assert!(!due(&h, &pump), "{pump:?}");
+}
+
+#[test]
+fn terminate_ends_a_suspended_timer_task() {
+    let source = worker("setTimeout(() => { postMessage('start'); for (;;) spin(1000); }, 0);");
+    let mut h = page(&[("/w.js", &source)]);
+    h.page.set_worker_budget(20_000, 0);
+    h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); 0")).unwrap();
+    let (_, _) = pump_until(&mut h, 1, |_, _| {});
+    for _ in 0..10 {
+        let pump = h.page.pump();
+        assert!(due(&h, &pump));
+        assert!(h.page.has_suspended_task());
+    }
+    eval(&mut h, "w.terminate(); 0");
+    let stats = h.page.worker_stats();
+    assert_eq!((stats.live, stats.engines), (0, 0));
+    assert!(!h.page.has_suspended_task());
+    assert_eq!(json(&mut h, "out"), r#"["message:\"start\""]"#);
+    assert_eq!(errors(&mut h), Vec::<String>::new());
+    let pump = h.page.pump();
+    assert!(!due(&h, &pump), "{pump:?}");
+}
+
+#[test]
+fn the_values_of_a_suspended_task_survive_the_collections() {
+    // The function, its arguments, and the values of its frame have no other reference while the task is
+    // suspended. The loop makes garbage, so the engine of the worker collects between and in the slices
+    // (each safepoint collects with GLORIA_GC_STRESS=1).
+    let source = worker(
+        "setTimeout((list, tag) => {
+           const local = { tag };
+           let junk = 0;
+           for (let i = 0; i < 3000; i++) { junk += [i, { i }, 'x' + i].length; if (i % 100 === 0) list.push(i); }
+           postMessage([local.tag, list.length, list[29], junk]);
+         }, 0, [], 'kept');",
+    );
+    let mut h = page(&[("/w.js", &source)]);
+    h.page.set_worker_budget(2_000, 0);
+    h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); 0")).unwrap();
+    let (pumps, _) = pump_until(&mut h, 1, |_, _| {});
+    assert!(pumps >= 10, "{pumps}");
+    assert_eq!(json(&mut h, "out"), r#"["message:[\"kept\",30,2900,9000]"]"#);
+    assert_eq!(errors(&mut h), Vec::<String>::new());
+}
+
+#[test]
+fn the_script_of_a_worker_runs_in_slices() {
+    // The messages and the timers wait for the end of the script.
+    let source = worker("const v = spin(60000); setTimeout(() => postMessage('timer'), 0); onmessage = (e) => postMessage('message ' + e.data); postMessage(v);");
+    let mut h = page(&[("/w.js", &source)]);
+    h.page.set_worker_budget(10_000, 0);
+    h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); w.postMessage(1); 0")).unwrap();
+    let (pumps, _) = pump_until(&mut h, 3, |_, _| {});
+    assert!(pumps >= 30, "{pumps}");
+    assert_eq!(json(&mut h, "out"), format!(r#"["message:{}","message:\"timer\"","message:\"message 1\""]"#, spin(60000)));
+    assert_eq!(errors(&mut h), Vec::<String>::new());
+    // A script without an end stops at the budget of a task. The worker lives and gets its messages.
+    h.net.respond("GET", &format!("{ORIGIN}/endless.js"), script("onmessage = (e) => postMessage('alive ' + e.data); for (;;) {}"));
+    h.page.set_worker_budget(10_000, 300_000);
+    h.page.eval("out.length = 0; globalThis.e = watch(new Worker('/endless.js')); e.postMessage(1); 0").unwrap();
+    let (pumps, _) = pump_until(&mut h, 2, |_, _| {});
+    assert!(pumps >= 25, "{pumps}");
+    assert_eq!(json(&mut h, "out.map((x) => x.slice(0, 16))"), r#"["error:ErrorEvent","message:\"alive 1"]"#);
+    // A SyntaxError of the script is an error of the worker, as before.
+    h.net.respond("GET", &format!("{ORIGIN}/bad.js"), script("let a = ;"));
+    eval(&mut h, "out.length = 0; watch(new Worker('/bad.js')); 0");
+    assert_eq!(json(&mut h, "out.map((x) => x.split('|').slice(0, 2).join('|'))"), r#"["error:ErrorEvent|Uncaught SyntaxError: unexpected `;`"]"#);
+}
+
+#[test]
+fn the_reactions_to_a_response_run_in_slices() {
+    let source = worker("onmessage = () => fetch('/data.txt').then((r) => r.text()).then((t) => postMessage(t + ' ' + spin(60000)));");
+    let mut h = page(&[("/w.js", &source)]);
+    h.net.respond("GET", &format!("{ORIGIN}/data.txt"), ScriptedResponse::new(200, "text/plain", b"body"));
+    h.page.set_worker_budget(10_000, 0);
+    h.page.eval(&format!("{WATCH} globalThis.w = watch(new Worker('/w.js')); w.postMessage(1); 0")).unwrap();
+    let pumps = pump_wait(&mut h, 1);
+    assert!(pumps >= 30, "{pumps}");
+    assert_eq!(json(&mut h, "out"), format!(r#"["message:\"body {}\""]"#, spin(60000)));
+    assert_eq!(errors(&mut h), Vec::<String>::new());
 }

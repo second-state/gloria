@@ -1,4 +1,5 @@
-//! The task of a worker that runs in slices: the `message` event of the global scope of a worker.
+//! The tasks of a worker run in slices: the classic script of the worker, the callbacks of its timers, the
+//! events of its requests, and the `message` events of its global scope.
 //!
 //! A worker runs on the thread of the page. A long task of a worker (a proof-of-work loop, a hash) must not stop
 //! the page. Thus `Page::pump` runs such a task for one slice of steps, and the next calls continue it. The
@@ -7,14 +8,18 @@
 //!
 //! A run of the engine can suspend only if no native function is between the host and the interpreter. Thus the
 //! page does not dispatch the event in one native call: it calls each listener itself (`js::events::Steps`), and
-//! then it runs the microtasks (`Vm::run_jobs_sliced`). The parts between these calls are short native calls.
+//! then it runs the microtasks (`Vm::run_jobs_sliced`). In the same way it calls the function of a timer itself,
+//! and it runs the compiled script of the worker itself. The parts between these calls are short native calls.
 
 use crate::host::{NetworkEvent, RequestId};
 use crate::js;
 use crate::js::events::Steps;
 use crate::page::Page;
 use crate::worker::Message;
+use gloria_js::bytecode::FunctionProto;
 use gloria_js::{EngineError, Handle, JsResult, RunState, Value, Vm};
+use std::collections::VecDeque;
+use std::rc::Rc;
 
 /// The steps of one slice, if the host sets no other number (`Page::set_worker_budget`). The measurement is in
 /// docs/performance.md, "A long task of a worker".
@@ -30,8 +35,11 @@ const REJECTION_ROUNDS: u8 = 8;
 #[derive(Default)]
 pub(crate) struct Long {
     task: Option<Box<LongTask>>,
-    /// The network events that came while the task was suspended. The worker gets them after the task.
-    net: Vec<(RequestId, NetworkEvent)>,
+    /// The network events of the requests of the worker. The worker gets them in its turn of `pump`, after the
+    /// task that is suspended.
+    net: VecDeque<(RequestId, NetworkEvent)>,
+    /// The classic script of the worker, until its task starts: the text and the URL.
+    first: Option<(String, String)>,
 }
 
 impl Long {
@@ -39,9 +47,30 @@ impl Long {
     pub(crate) fn is_active(&self) -> bool {
         self.task.is_some()
     }
+
+    /// True if the worker has work for the next turn: a task that is suspended, its script, or network events.
+    pub(crate) fn has_work(&self) -> bool {
+        self.task.is_some() || self.first.is_some() || !self.net.is_empty()
+    }
+
+    /// The script of a classic worker. Its task starts in the next turn of the worker.
+    pub(crate) fn set_script(&mut self, source: String, url: String) {
+        self.first = Some((source, url));
+    }
+}
+
+/// The kind of a task. It tells the work at the end of the task.
+#[derive(Clone, Copy)]
+enum Kind {
+    Message,
+    /// The nesting level of the timer: a timer that the callback makes has the next level.
+    Timer(u32),
+    Script,
+    Net,
 }
 
 struct LongTask {
+    kind: Kind,
     stage: Stage,
     /// The steps of the parts of the task that are complete.
     used: u64,
@@ -49,11 +78,28 @@ struct LongTask {
     held: Option<Handle>,
 }
 
+/// The first part of a task: a short native call that makes the values of the task.
+type Start = Box<dyn FnOnce(&mut Vm) -> JsResult<Begin>>;
+
+/// What the first part of a task gives.
+enum Begin {
+    /// The dispatch of an event in steps.
+    Dispatch(Steps),
+    /// A call of a function: the function, `this`, and the arguments.
+    Call(Value, Value, Vec<Value>),
+    /// The compiled script of the worker.
+    Script(Rc<FunctionProto>),
+    /// Only the microtasks are left.
+    Jobs,
+}
+
 enum Stage {
+    Start(Start),
     /// The page asks the dispatch for the next listener.
     Dispatch(Steps),
-    /// The call of a listener is suspended in the engine.
-    Call(Steps),
+    /// A run is suspended in the engine: the call of a listener of the dispatch (`Some`), or the call of the
+    /// function of a timer or the script (`None`).
+    Call(Option<Steps>),
     /// The microtasks. `suspended`: the engine keeps a run of them. `round` counts the reports of rejections.
     Jobs { suspended: bool, round: u8 },
     /// The page reports the promises that are rejected and have no handler.
@@ -61,7 +107,7 @@ enum Stage {
     End,
 }
 
-/// The end of one slice of the call of a listener.
+/// The end of one slice of a run.
 enum CallEnd {
     Suspended,
     Returned(Handle),
@@ -89,7 +135,8 @@ impl Page {
     /// that needs more stops, and the `Worker` object gets an `error` event. 0 means no limit for each number;
     /// with a `slice` of 0 a task does not suspend. The defaults are 1 000 000 and 10 000 000 000.
     ///
-    /// Only the task of a `message` event of the global scope of a worker runs in slices, with its microtasks.
+    /// These tasks run in slices, with their microtasks: the classic script of a worker, the callback of a
+    /// timer, the event of a request (`fetch`, `XMLHttpRequest`), and the `message` event of the global scope.
     /// Each other task of a worker has the step budget of a task of the page (`set_step_budget`), and a slice
     /// is not longer than that budget. A part of a task that cannot suspend (a callback of a native function)
     /// also has that budget after the end of its slice.
@@ -119,13 +166,10 @@ impl Page {
         self.workers.iter().filter(|w| w.long.is_active()).map(|w| w.id).collect()
     }
 
-    /// A network event of a request of a worker. A worker whose task is suspended gets the event after the task.
+    /// A network event of a request of a worker. The worker gets it in its next turn (`worker_net_tasks`).
     pub(crate) fn worker_net_event(&mut self, worker: u32, id: RequestId, event: NetworkEvent) {
-        match self.workers.iter_mut().find(|w| w.id == worker) {
-            Some(w) if w.long.is_active() => w.long.net.push((id, event)),
-            _ => {
-                self.in_worker(worker, move |page| page.net_event(id, event));
-            }
+        if let Some(long) = self.long_of(worker) {
+            long.net.push_back((id, event));
         }
     }
 
@@ -136,46 +180,118 @@ impl Page {
     /// Continues the task of the worker `id` that is suspended, for at most `left` steps. The worker is the
     /// current context. Returns true if the worker has no such task after the call.
     pub(crate) fn continue_long_task(&mut self, id: u32, left: &mut u64) -> bool {
-        let Some(mut task) = self.long_of(id).and_then(|long| long.task.take()) else { return true };
-        if !self.long_slice(&mut task, left) {
-            if let Some(long) = self.long_of(id) {
-                long.task = Some(task);
-            }
-            return false;
-        }
-        self.long_ended(id);
-        true
+        let Some(task) = self.long_of(id).and_then(|long| long.task.take()) else { return true };
+        self.long_go(id, task, left)
     }
 
     /// Runs the task of one message of the owner of the worker `id`, for at most `left` steps. The worker is the
     /// current context. Returns false if the task is not at its end: `continue_long_task` goes on with it.
     pub(crate) fn message_task(&mut self, id: u32, message: Message, left: &mut u64) -> bool {
-        let mut task = Box::new(LongTask { stage: Stage::End, used: 0, held: None });
-        let steps = self.long_part(&mut task, left, move |vm| {
+        self.long_start(id, Kind::Message, left, move |vm| {
             let args = crate::worker::message_values(vm, message)?;
             let event = js::hook(vm, "workerMessageEvent", &args)?;
             let scope = Value::obj(vm.realm.global);
-            js::events::steps_begin(vm, scope, event)
-        });
-        if let Some(steps) = steps {
-            task.held = Some(steps.held);
-            task.stage = Stage::Dispatch(steps);
+            Ok(Begin::Dispatch(js::events::steps_begin(vm, scope, event)?))
+        })
+    }
+
+    /// Runs the task of the classic script of the worker `id`, if the script did not run. Returns false if the
+    /// task is not at its end.
+    pub(crate) fn script_task(&mut self, id: u32, left: &mut u64) -> bool {
+        let Some(long) = self.long_of(id).filter(|long| long.first.is_some()) else { return true };
+        // The script waits for a slice with steps.
+        if *left == 0 {
+            return false;
         }
+        let Some((source, url)) = long.first.take() else { return true };
+        self.long_start(id, Kind::Script, left, move |vm| {
+            match vm.compile_script_at(&source, &url, 0, 0) {
+                Ok(proto) => Ok(Begin::Script(proto)),
+                // A SyntaxError: the page reports it, and the microtasks run.
+                Err(e) => {
+                    js::events::report(vm, e)?;
+                    Ok(Begin::Jobs)
+                }
+            }
+        })
+    }
+
+    /// Runs the network events of the worker `id` that wait, in their order, while the slice has steps. The
+    /// event of a request of a script is a task. Returns false if a task is not at its end.
+    pub(crate) fn worker_net_tasks(&mut self, id: u32, left: &mut u64) -> bool {
+        while *left > 0 {
+            let Some((request, event)) = self.long_of(id).and_then(|long| long.net.pop_front()) else { break };
+            if !self.c.fetches.contains_key(&request) {
+                // The file of a module, for example. The page does the work, as for a document.
+                self.net_event(request, event);
+                continue;
+            }
+            let Some(out) = self.c.fetch_event(request, event) else { continue };
+            let done = self.long_start(id, Kind::Net, left, move |vm| {
+                let mut args = vec![Value::num(request.0 as f64)];
+                args.extend(js::net::out_values(vm, out)?);
+                js::hook(vm, "netEvent", &args)?;
+                Ok(Begin::Jobs)
+            });
+            if !done {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Runs the timers of the worker `id` that are due, in the order of their times, while the slice has steps.
+    /// The timers that are left run in the next `pump`. Returns false if a task is not at its end.
+    pub(crate) fn worker_timers(&mut self, id: u32, left: &mut u64) -> bool {
+        let now = self.c.clock_now();
+        for timer in self.due_timers(now) {
+            if *left == 0 {
+                break;
+            }
+            let Some(nesting) = self.take_timer(timer, now) else { continue };
+            let done = self.long_start(id, Kind::Timer(nesting), left, move |vm| {
+                let call = js::hook(vm, "timerCall", &[Value::num(timer as f64)])?;
+                if call.is_undefined() {
+                    return Ok(Begin::Jobs);
+                }
+                let mut args = js::net::list(vm, call)?;
+                let f = if args.is_empty() { Value::UNDEFINED } else { args.remove(0) };
+                Ok(Begin::Call(f, Value::obj(vm.realm.global), args))
+            });
+            if !done {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Starts a task and runs it for at most `left` steps. `start` is its first part. Returns false if the task
+    /// is not at its end. The caller gives a slice with steps: the first part runs in the call.
+    fn long_start(&mut self, id: u32, kind: Kind, left: &mut u64, start: impl FnOnce(&mut Vm) -> JsResult<Begin> + 'static) -> bool {
+        let task = Box::new(LongTask { kind, stage: Stage::Start(Box::new(start)), used: 0, held: None });
+        self.long_go(id, task, left)
+    }
+
+    /// Runs a task for at most `left` steps. The engine keeps the task if it is not at its end.
+    fn long_go(&mut self, id: u32, mut task: Box<LongTask>, left: &mut u64) -> bool {
         if !self.long_slice(&mut task, left) {
             if let Some(long) = self.long_of(id) {
                 long.task = Some(task);
             }
             return false;
         }
-        self.long_ended(id);
+        self.long_ended(id, task.kind);
         true
     }
 
-    /// The work after the end of a task that ran in slices: the network events that waited.
-    fn long_ended(&mut self, id: u32) {
-        let waiting = self.long_of(id).map(|long| std::mem::take(&mut long.net)).unwrap_or_default();
-        for (request, event) in waiting {
-            self.net_event(request, event);
+    /// The work after the end of a task.
+    fn long_ended(&mut self, id: u32, kind: Kind) {
+        if let Kind::Script = kind {
+            // The messages wait until the script ran.
+            if let Some(r) = self.c.workers.rec(id) {
+                r.evaluated = true;
+            }
+            self.c.workers.last_start_heap = self.dom.engine().heap_size();
         }
     }
 
@@ -241,7 +357,12 @@ impl Page {
 
     /// Runs the task for at most `left` steps. Returns true if the task is at its end.
     fn long_slice(&mut self, task: &mut LongTask, left: &mut u64) -> bool {
+        // A timer that the callback of a timer makes has the next nesting level, in each slice.
+        if let Kind::Timer(nesting) = task.kind {
+            self.c.timer_nesting = nesting;
+        }
         let done = self.long_stages(task, left);
+        self.c.timer_nesting = 0;
         if done {
             let budget = self.step_budget;
             let engine = self.dom.engine();
@@ -265,6 +386,33 @@ impl Page {
                 return false;
             }
             match std::mem::replace(&mut task.stage, Stage::End) {
+                Stage::Start(start) => match self.long_part(task, left, start) {
+                    Some(Begin::Dispatch(steps)) => {
+                        task.held = Some(steps.held);
+                        task.stage = Stage::Dispatch(steps);
+                    }
+                    Some(Begin::Call(f, this, args)) => {
+                        // No collection runs between the part and this call: the values are in the frame then.
+                        let end = self.long_run(task, left, true, |vm| {
+                            let r = vm.call_sliced(f, this, &args);
+                            call_end(vm, r)
+                        });
+                        if !self.long_call_end(task, left, None, end) {
+                            return false;
+                        }
+                    }
+                    Some(Begin::Script(proto)) => {
+                        let end = self.long_run(task, left, true, |vm| {
+                            let r = vm.run_program_sliced(proto);
+                            call_end(vm, r)
+                        });
+                        if !self.long_call_end(task, left, None, end) {
+                            return false;
+                        }
+                    }
+                    Some(Begin::Jobs) => task.stage = Stage::Jobs { suspended: false, round: 0 },
+                    None => {}
+                },
                 Stage::Dispatch(mut steps) => {
                     let next = self.long_part(task, left, move |vm| {
                         let call = js::events::steps_next(vm, &mut steps)?;
@@ -277,7 +425,7 @@ impl Page {
                                 let r = vm.call_sliced(f, this, &args);
                                 call_end(vm, r)
                             });
-                            if !self.long_call_end(task, left, steps, end) {
+                            if !self.long_call_end(task, left, Some(steps), end) {
                                 return false;
                             }
                         }
@@ -326,8 +474,9 @@ impl Page {
         }
     }
 
-    /// The work after one slice of the call of a listener. Returns false if the call is suspended.
-    fn long_call_end(&mut self, task: &mut LongTask, left: &mut u64, mut steps: Steps, end: CallEnd) -> bool {
+    /// The work after one slice of a run: the call of a listener of the dispatch (`steps`), or the call of the
+    /// function of a timer or the script. Returns false if the run is suspended.
+    fn long_call_end(&mut self, task: &mut LongTask, left: &mut u64, steps: Option<Steps>, end: CallEnd) -> bool {
         let (handle, threw) = match end {
             CallEnd::Suspended => {
                 task.stage = Stage::Call(steps);
@@ -340,14 +489,32 @@ impl Page {
             CallEnd::Returned(h) => (h, false),
             CallEnd::Threw(h) => (h, true),
         };
-        let steps = self.long_part(task, left, move |vm| {
-            let v = vm.handle_value(handle);
-            vm.unroot(handle);
-            js::events::steps_done(vm, &mut steps, if threw { Err(v) } else { Ok(v) })?;
-            Ok(steps)
-        });
-        if let Some(steps) = steps {
-            task.stage = Stage::Dispatch(steps);
+        match steps {
+            Some(mut steps) => {
+                let steps = self.long_part(task, left, move |vm| {
+                    let v = vm.handle_value(handle);
+                    vm.unroot(handle);
+                    js::events::steps_done(vm, &mut steps, if threw { Err(v) } else { Ok(v) })?;
+                    Ok(steps)
+                });
+                if let Some(steps) = steps {
+                    task.stage = Stage::Dispatch(steps);
+                }
+            }
+            None => {
+                // The error of the function of a timer, or of the script, goes to the report of the page.
+                let reported = self.long_part(task, left, move |vm| {
+                    let v = vm.handle_value(handle);
+                    vm.unroot(handle);
+                    if threw {
+                        js::events::report(vm, v)?;
+                    }
+                    Ok(())
+                });
+                if reported.is_some() {
+                    task.stage = Stage::Jobs { suspended: false, round: 0 };
+                }
+            }
         }
         true
     }
