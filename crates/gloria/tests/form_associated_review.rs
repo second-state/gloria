@@ -130,6 +130,31 @@ fn the_anchor_must_be_a_descendant_of_the_element() {
     assert_eq!(out, r#"["NotFoundError","NotFoundError","NotFoundError","NotFoundError","NotFoundError","TypeError","ok","ok"]"#);
 }
 
+/// The anchor leaves the element after `setValidity`, and goes into the document of a frame. The report must
+/// not give the focus of the page to a node of another document.
+#[test]
+fn an_anchor_that_left_the_element_does_not_get_the_focus() {
+    let mut h = page("<form id=f action=/go><x-field id=a name=a><input id=inner></x-field><button id=go>Go</button></form><iframe id=fr srcdoc='<p>frame</p>'></iframe>");
+    h.settle();
+    let out = eval(
+        &mut h,
+        "const $ = (id) => document.getElementById(id);
+         const inner = window.inner = $('inner');
+         $('a').internals.setValidity({ customError: true }, 'Bad', inner);
+         $('fr').contentDocument.body.appendChild(inner);
+         return [inner.ownerDocument === document, $('f').reportValidity()];",
+    );
+    assert_eq!(out, "[false,false]");
+    h.settle();
+    let out = eval(&mut h, "return [document.activeElement === inner, document.activeElement && document.activeElement.ownerDocument === document];");
+    assert_eq!(out, "[false,true]");
+    // The submission reports the problem on the element.
+    h.click_id("go");
+    assert!(h.net.take_requests().is_empty());
+    assert_eq!(h.page.validation_message().map(|(n, m)| (n, m.to_string())), Some((h.id("a"), "Bad".to_string())));
+    assert_eq!(eval(&mut h, "return inner.matches(':focus');"), "false");
+}
+
 /// An `invalid` listener changes the tree while `form.checkValidity()` and `form.reportValidity()` run: it removes
 /// the next elements, and it moves the form into another document.
 #[test]

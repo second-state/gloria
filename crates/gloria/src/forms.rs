@@ -375,6 +375,21 @@ pub(crate) fn is_barred(dom: &Dom, n: NodeId) -> bool {
     is_disabled(dom, n) || dom.has_attr(n, "readonly") || has_datalist_ancestor(dom, n)
 }
 
+/// The validation anchor of a form-associated custom element (`setValidity`), if it is still a shadow-including
+/// descendant of the element. A script can move the anchor after `setValidity`, also into another document: then
+/// the element gets the focus and the message.
+pub(crate) fn validation_anchor(dom: &Dom, el: NodeId) -> Option<NodeId> {
+    let anchor = crate::dom::custom_data(dom, el)?.anchor?;
+    let mut cur = dom.composed_parent(anchor);
+    while let Some(n) = cur {
+        if n == el {
+            return Some(anchor);
+        }
+        cur = dom.composed_parent(n);
+    }
+    None
+}
+
 /// The form-associated custom elements of a form, in tree order.
 pub(crate) fn form_associated_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
     form_controls(dom, form).into_iter().filter(|n| is_form_associated(dom, *n)).collect()
@@ -493,8 +508,7 @@ impl Page {
                 if self.dispatch_event(node, DomEvent::new("invalid", false, true)) && self.dom.is_connected(node) {
                     self.events.push(PageEvent::ValidationFailed { node, problem, message: message.clone() });
                     // A form-associated custom element can name another element for the focus and the message.
-                    let anchor = crate::dom::custom_data(&self.dom, node).and_then(|c| c.anchor).filter(|a| self.dom.is_connected(*a));
-                    self.show_validation(anchor.unwrap_or(node), message);
+                    self.show_validation(validation_anchor(&self.dom, node).unwrap_or(node), message);
                 }
                 return;
             }

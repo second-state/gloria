@@ -131,8 +131,13 @@ fn internals(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let message = vm.str(&message);
             Value::obj(vm.new_array(vec![Value::int(bits as i32), message]))
         }
-        // The validation anchor, or `null`.
-        "anchor" => nv(dom::custom_data(vm, el).and_then(|c| c.anchor)),
+        // The validation anchor, or `null` if it is not a shadow-including descendant of the element now.
+        "anchor" => {
+            if let Some(anchor) = dom::custom_data(vm, el).and_then(|c| c.anchor) {
+                super::node::count_ancestors(vm, anchor)?;
+            }
+            nv(crate::forms::validation_anchor(vm, el))
+        }
         // `op` is `add`, `delete`, or `clear`. The bindings keep the set of the script; this is the copy for `:state()`.
         "states" => {
             let op = string(vm, arg(args, 2))?;

@@ -3252,6 +3252,9 @@ Not implemented:
     as steps of the task (`tests/form_associated_review.rs`).
   - The constructor of an element that an upgrade constructs can use `setFormValue` and the other members, as the
     constructor of `new C()` can.
+  - The validation anchor of `setValidity` counts only while it is a shadow-including descendant of the element
+    (`forms::validation_anchor`). A script can move the anchor after the call, also into another document: then the
+    element gets the focus and the message, as an element without an anchor does.
   - A `stepMismatch` flag gives `ValidationProblem::CustomError` in `PageEvent::ValidationFailed`: the enumeration has
     no `StepMismatch`. The message is the message of `setValidity`.
   - The "is value" exists only for `document.createElement(name, { is })` of an element without a definition.
