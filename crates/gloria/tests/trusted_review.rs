@@ -32,7 +32,8 @@ fn eval(h: &mut Harness, code: &str) -> String {
 }
 
 /// Operations of the bindings that call `push`, `then`, and the iterator of an array.
-const WORK: &str = "(async () => { const h = new Headers([['a', 'b']]); const r = await fetch('/data'); const t = await r.text(); document.body.append('x', document.createElement('i')); const c = structuredClone({ list: [1, 2] }); globalThis.worked = [...h].length + t + c.list.length; })(); 0";
+/// The `Headers` init is a record: the conversion of a sequence calls the iterator of the script, as Web IDL says.
+const WORK: &str = "(async () => { const h = new Headers({ a: 'b' }); const r = await fetch('/data'); const t = await r.text(); document.body.append('x', document.createElement('i')); const c = structuredClone({ list: [1, 2] }); globalThis.worked = [...h].length + t + c.list.length; })(); 0";
 
 /// A script gives a function of the bindings a native function with a target of its own: a bound
 /// `Object.defineProperty` as the getter of a member of a dictionary, as a listener, and as the `then` of a
@@ -153,30 +154,53 @@ fn no_function_of_the_bindings_changes_a_guarded_object_of_a_script() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// Open: the difference on purpose ("the bindings do not see a property that a script added to
-/// `Object.prototype`") also changes the conversions of the values of a script, and it is not the same in each
-/// function. A function of Rust reads the view of the script, and a function of the bindings reads the kept
-/// copy. The standards say the left side of each line. The fix needs a decision: the conversion of a value of
-/// a script (`String(v)`, the read of a member of a dictionary, the iterator of a sequence) in the mode that
-/// is not trusted.
+/// The difference on purpose ("the bindings do not see a property that a script added to `Object.prototype`")
+/// is for the internal work of the bindings only. A Web IDL conversion of a value of a script (ToString, a member
+/// of a dictionary, the method of a callback interface, the iterator of a sequence, a record) sees the objects of
+/// the script as the script sees them, in a function of Rust and in a function of the bindings (js/convert.rs).
 #[test]
-#[ignore = "a design decision: the conversions of the values of a script in the bindings do not see the changes of the script"]
 fn the_conversions_of_the_bindings_see_what_a_script_changed() {
     let mut h = page("<p>text</p>");
-    // `toString` of `Object.prototype`: `textContent` (Rust) uses it, `append` and `title` (bindings) do not.
+    // `toString` of `Object.prototype`: `textContent` (Rust), `append` and `title` (bindings), a record.
     assert_eq!(
         eval(&mut h, "(() => { const old = Object.prototype.toString; Object.prototype.toString = () => 'mine'; const d = document.createElement('div'); d.textContent = {}; d.append({}); d.title = {}; const u = new URLSearchParams({ a: {} }).get('a'); Object.prototype.toString = old; return d.textContent + ' ' + d.title + ' ' + u; })()"),
         "minemine mine mine"
     );
-    // A member of a dictionary that `Object.prototype` has: `Event` (Rust) reads it, `CustomEvent` and `Request` do not.
+    // A member of a dictionary that `Object.prototype` has: `Event` (Rust), `CustomEvent` and `Request` (bindings).
     assert_eq!(
-        eval(&mut h, "(() => { Object.prototype.bubbles = true; Object.prototype.detail = 7; Object.prototype.method = 'POST'; const r = [new Event('x', {}).bubbles, new CustomEvent('x', {}).detail, new Request('/data', {}).method]; delete Object.prototype.bubbles; delete Object.prototype.detail; delete Object.prototype.method; return r.join(' '); })()"),
-        "true 7 POST"
+        eval(&mut h, "(() => { Object.prototype.bubbles = true; Object.prototype.detail = 7; Object.prototype.method = 'POST'; const r = [new Event('x', {}).bubbles, new CustomEvent('x', {}).detail, new Request('/data', {}).method, new CustomEvent('x', {}).bubbles]; delete Object.prototype.bubbles; delete Object.prototype.detail; delete Object.prototype.method; return r.join(' '); })()"),
+        "true 7 POST true"
     );
-    // A callback interface: `handleEvent` (Rust) is read from `Object.prototype`, `acceptNode` (bindings) is not.
+    // A callback interface: `handleEvent` (Rust) and `acceptNode` (bindings) are read from `Object.prototype`.
     assert_eq!(
         eval(&mut h, "(() => { let n = 0; Object.prototype.handleEvent = () => { n++; }; Object.prototype.acceptNode = () => { n++; return 1; }; const d = document.createElement('div'); d.addEventListener('x', {}); d.dispatchEvent(new Event('x')); try { document.createTreeWalker(document.body, 1, {}).nextNode(); } catch {} delete Object.prototype.handleEvent; delete Object.prototype.acceptNode; return n; })()"),
         "2"
+    );
+    // The headers of a `Request`, and the signal of `fetch`.
+    assert_eq!(
+        eval(&mut h, "(() => { Object.prototype.headers = { 'x-a': '1' }; const v = new Request('/data', {}).headers.get('x-a'); delete Object.prototype.headers; Object.prototype.signal = AbortSignal.abort(); globalThis.fetched = 'wait'; fetch('/data', {}).then(() => { fetched = 'ok'; }, (e) => { fetched = e.name; }); delete Object.prototype.signal; return v; })()"),
+        "1"
+    );
+    assert_eq!(eval(&mut h, "fetched"), "AbortError");
+    // A sequence uses the iterator of the script: `URLSearchParams`, `Headers`, and `Blob`.
+    assert_eq!(
+        eval(&mut h, "(() => { const old = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = function* () { yield* old.call(this); if (this.length === 2) return; yield ['k', 'v']; }; const r = [new URLSearchParams([]).toString(), [...new Headers([])].length, new Headers({ b: 2 }).get('b')]; Array.prototype[Symbol.iterator] = old; return r.join(' '); })()"),
+        "k=v 1 2"
+    );
+    // The options of `addEventListener`.
+    assert_eq!(
+        eval(&mut h, "(() => { let n = 0; Object.prototype.once = true; const d = document.createElement('div'); d.addEventListener('x', () => { n++; }, {}); delete Object.prototype.once; d.dispatchEvent(new Event('x')); d.dispatchEvent(new Event('x')); return n; })()"),
+        "1"
+    );
+    // The options of `MutationObserver.observe`.
+    assert_eq!(
+        eval(&mut h, "(() => { Object.prototype.childList = true; const d = document.createElement('div'); const m = new MutationObserver(() => {}); m.observe(d, {}); delete Object.prototype.childList; d.append('a'); return m.takeRecords().length; })()"),
+        "1"
+    );
+    // The options of `TextDecoder`, and the transfer list of `structuredClone`.
+    assert_eq!(
+        eval(&mut h, "(() => { Object.prototype.fatal = true; const f = new TextDecoder('utf-8', {}).fatal; delete Object.prototype.fatal; const b = new ArrayBuffer(8); Object.prototype.transfer = [b]; const c = structuredClone(b, {}); delete Object.prototype.transfer; return f + ' ' + b.byteLength + ' ' + c.byteLength; })()"),
+        "true 0 8"
     );
 }
 

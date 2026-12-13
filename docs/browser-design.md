@@ -2024,8 +2024,8 @@ What rule 1 does not cover (the author of a binding must know it):
 - A callback of a script (a listener, a `then` function of a thenable of the script, a getter of a dictionary of
   the script, a custom element reaction) runs where the standard says. The tree can be different after it:
   a native function that called one checks its nodes again.
-- The bindings do not see a property that a script added to `Object.prototype`. In a browser, a dictionary read
-  of a binding sees it. This difference is on purpose.
+- The bindings do not see a property that a script added to `Object.prototype` in their internal work. A
+  conversion of a value of a script sees it (the next paragraph).
 - A function of the bindings that writes a public property of `this` or of an argument checks the object
   first (`node(this)` in `dom.js`). An instruction of trusted code writes to the kept copy also: without the
   check, `CharacterData.prototype.appendData.call(Object.prototype, 'x')` gave each object a `data` property
@@ -2036,6 +2036,45 @@ What rule 1 does not cover (the author of a binding must know it):
 - The named properties of a document, of a form, and of a collection do not show for the bindings
   (`node_get_own` and `named_shows` in `js/collections.rs`): an `img` with the name `createTextNode` is
   `document.createTextNode` for a script, and it is not the function that `append` calls.
+
+**The conversions of a value of a script.** A Web IDL conversion of a value that a script gave sees the objects of
+the script as the script sees them: ToString calls the `toString` that the script put on `Object.prototype`, a
+member of a dictionary can come from `Object.prototype`, and a sequence uses the iterator of the script. The
+bindings are trusted code, so a conversion uses the conversion operations of `js/convert.rs`. Each operation
+runs in the view of the scripts (`Vm::in_script_view`, js-engine-design.md, section 2c). `prelude.js` shares them
+in `S`:
+
+| Helper | Web IDL |
+|---|---|
+| `str(v)`, `usv(v)`, `num(v)` | `DOMString`, `USVString`, the first step of the number types (ToNumber) |
+| `member(dictionary, name)` | a member of a dictionary; `undefined` and `null` are an empty dictionary |
+| `seq(v, kind)`, `$.sequence(v, kind)` | `sequence<T>`; `$.sequence` gives `null` for an object without an iterator (a union with a record) |
+| `record(v, kind)` | `record<K, V>`: the `[key, value]` entries |
+| `callOperation(object, name, ...args)` | call a user object's operation (a callback interface: `acceptNode`) |
+| `eventType`, `eventInit` | the arguments of the constructor of `Event` for a subclass |
+
+`kind` converts each element when the operation gets it: `'string'` or `'strings'` (a sequence of strings).
+The result of an operation is a primitive value, a value that the object of the script gave, or a new array of
+Rust. A method of a callback interface does not go back to the bindings: `callOperation` reads it and calls it.
+Thus the bindings never call a function of a script in the place of a function of the start. The rules for the
+author of a binding:
+
+- Convert each argument and each member at the entry of a function, in the order of Web IDL, before the function
+  changes its state. Use the converted value after that point, also in an error message.
+- Never give a value of the bindings to a conversion operation: a getter, an iterator, or a `toString` of the
+  script gets it. A dictionary that the bindings give to a constructor that converts it has no prototype
+  (`{ __proto__: null, ... }`; `event_init` in `events.rs` makes the dictionaries of the events of Rust so), and
+  the bindings make their own `MessageEvent` objects with `messageEvent` of `common.js`. The constructors of the
+  events read a dictionary of Rust without the conversion operations (`rustInit` in `prelude.js`): no script has
+  it, and a pointer move makes many events.
+- A native function converts its arguments in the mode of its caller. Thus a value of a script that the bindings
+  give to a native function is converted in JavaScript first.
+- The first test of `tests/bindings_hardening.rs` gives each converted value its members and its iterator as own
+  properties (`D`, `L`, `pair`). A report from that test is a conversion of a value of the bindings.
+
+The attack tests are `tests/conversions.rs`: a `toString`, a getter, or an iterator changes the tree, removes the
+node, replaces the built-in functions, or throws in the middle of a conversion. `the_conversions_of_the_bindings_see_what_a_script_changed`
+in `tests/trusted_review.rs` has a case for each kind of conversion.
 
 **Custom element reactions run at the boundary.** A reaction (`connectedCallback`, `disconnectedCallback`,
 `adoptedCallback`, `attributeChangedCallback`) does not run in the algorithm of the tree that caused it. The

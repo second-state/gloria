@@ -10,7 +10,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, dispatch, handlerAccessor, setTimer, MessageEvent, pack, unpack } = S;
+  const { expose, fail, dispatch, handlerAccessor, setTimer, messageEvent, pack, unpack, str, usv, member } = S;
   const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN } = S.net;
   const Event = win.Event, ErrorEvent = win.ErrorEvent, WeakRef = win.WeakRef;
 
@@ -34,12 +34,16 @@
     #stop = null;
     constructor(url, options) {
       if (arguments.length === 0) throw new TypeError('The constructor needs the URL of a script');
-      const o = options === undefined || options === null ? {} : options;
-      const type = o.type === undefined ? 'classic' : String(o.type);
-      if (type !== 'classic' && type !== 'module') throw new TypeError(`'${type}' is not a type of a worker`);
-      const credentials = o.credentials === undefined ? 'same-origin' : String(o.credentials);
+      // The URL, then the members of `WorkerOptions` in the order of their names, as the script sees them.
+      url = usv(url);
+      const credentialsValue = member(options, 'credentials');
+      const credentials = credentialsValue === undefined ? 'same-origin' : str(credentialsValue);
       if (!['omit', 'same-origin', 'include'].includes(credentials)) throw new TypeError(`'${credentials}' is not a credentials mode`);
-      const name = o.name === undefined ? '' : String(o.name);
+      const nameValue = member(options, 'name');
+      const name = nameValue === undefined ? '' : str(nameValue);
+      const typeValue = member(options, 'type');
+      const type = typeValue === undefined ? 'classic' : str(typeValue);
+      if (type !== 'classic' && type !== 'module') throw new TypeError(`'${type}' is not a type of a worker`);
       const u = resolveUrl(url);
       if (u === null) fail('SyntaxError', `'${url}' is not a valid URL`);
       // The script has the origin of the owner, or it is the text of a `data:` URL.
@@ -47,7 +51,7 @@
       super();
       const failed = (text) => {
         $.log('error', text);
-        setTimer(false, () => dispatch.call(this, new Event('error', { cancelable: true })), 0, []);
+        setTimer(false, () => dispatch.call(this, new Event('error', { __proto__: null, cancelable: true })), 0, []);
       };
       const id = $.workerCreate(u[HREF], type === 'module', name);
       if (typeof id !== 'number') return failed(`The page did not start the worker '${u[HREF]}'. ${id}`), this;
@@ -113,14 +117,14 @@
           try {
             [data, ports] = unpack(a, b);
           } catch {
-            dispatch.call(worker, new MessageEvent('messageerror', {}));
+            dispatch.call(worker, messageEvent('messageerror', { __proto__: null }));
             return;
           }
-          dispatch.call(worker, new MessageEvent('message', { data, ports }));
+          dispatch.call(worker, messageEvent('message', { __proto__: null, data, ports }));
         } else if (kind === 'error') {
           // An error that no script of the worker handled. If no listener of the owner cancels the event, the
           // owner reports the error as its own: the host gets it, or the owner of the owner.
-          const event = new ErrorEvent('error', { message: a, filename: b, lineno: c, colno: d, cancelable: true });
+          const event = new ErrorEvent('error', { __proto__: null, message: a, filename: b, lineno: c, colno: d, cancelable: true });
           if (dispatch.call(worker, event)) $.scriptError(a, b, c, d, undefined);
         }
       };

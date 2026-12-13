@@ -4,12 +4,12 @@
 // A name here does its work, or it is not defined. `tests/dom_globals.rs` has the list of both groups.
 //
 // The value of the file is a function. `$` has the internal functions of Rust (`globals.rs`), `hooks` has the
-// functions that Rust calls, and `S` has the values that the prelude shares. The file adds `transferOf` and
-// `MessageEvent` to `S`.
+// functions that Rust calls, and `S` has the values that the prelude shares. The file adds `transferOf`,
+// `MessageEvent`, and `messageEvent` to `S`.
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, describe, setTimer, dispatch } = S;
+  const { secret, expose, fail, report, describe, setTimer, dispatch, str, usv, num, member, seq, eventType, eventInit } = S;
   const Event = win.Event;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -18,9 +18,13 @@
   class PromiseRejectionEvent extends Event {
     #f;
     constructor(type, init) {
-      if (init === null || typeof init !== 'object' || !('promise' in init)) throw new TypeError('The event needs its promise');
-      super(type, init);
-      this.#f = [init.promise, init.reason];
+      const t = eventType(arguments.length, type);
+      const base = eventInit(init);
+      const promise = member(init, 'promise');
+      if (promise === undefined) throw new TypeError('The event needs its promise');
+      const reason = member(init, 'reason');
+      super(t, base);
+      this.#f = [promise, reason];
     }
     get promise() { return this.#f[0]; }
     get reason() { return this.#f[1]; }
@@ -31,7 +35,7 @@
   hooks.unhandledRejection = (promise, reason) => {
     let handled = false;
     try {
-      handled = !dispatch.call(win, new PromiseRejectionEvent('unhandledrejection', { promise, reason, cancelable: true }));
+      handled = !dispatch.call(win, new PromiseRejectionEvent('unhandledrejection', { __proto__: null, promise, reason, cancelable: true }));
     } catch (e) {
       report(e);
     }
@@ -43,13 +47,34 @@
 
   // ---- MessageEvent ----
 
+  // `messageEvent(type, fields)` makes a `MessageEvent` for the bindings: `fields` is a dictionary of the bindings
+  // without a prototype (`data`, `origin`, `source`, `ports`). The constructor converts the dictionary of a script,
+  // and it must not get a list of the bindings: the iterator of the script reads the list of `ports`.
+  let messageEvent;
   class MessageEvent extends Event {
     #f;
-    constructor(type, init = {}) {
-      super(type, init);
-      const i = init === null || init === undefined ? {} : init;
-      this.#f = { data: i.data === undefined ? null : i.data, origin: i.origin === undefined ? '' : String(i.origin), lastEventId: i.lastEventId === undefined ? '' : String(i.lastEventId),
-        source: i.source === undefined ? null : i.source, ports: Object.freeze(i.ports === undefined ? [] : [...i.ports]) };
+    constructor(type, init) {
+      const t = eventType(arguments.length, type);
+      const base = eventInit(init);
+      // The members of `MessageEventInit`, in the order of the standard.
+      const data = member(init, 'data');
+      const lastEventId = member(init, 'lastEventId');
+      const lastText = lastEventId === undefined ? '' : str(lastEventId);
+      const origin = member(init, 'origin');
+      const originText = origin === undefined ? '' : usv(origin);
+      const ports = member(init, 'ports');
+      const portList = ports === undefined ? [] : seq(ports);
+      const source = member(init, 'source');
+      super(t, base);
+      this.#f = { data: data === undefined ? null : data, origin: originText, lastEventId: lastText, source: source === undefined ? null : source, ports: Object.freeze(portList) };
+    }
+    static {
+      messageEvent = (type, i) => {
+        const e = new MessageEvent(type);
+        e.#f = { data: i.data === undefined ? null : i.data, origin: i.origin === undefined ? '' : i.origin, lastEventId: '', source: i.source === undefined ? null : i.source,
+          ports: Object.freeze(i.ports === undefined ? [] : [...i.ports]) };
+        return e;
+      };
     }
     get data() { return this.#f.data; }
     get origin() { return this.#f.origin; }
@@ -60,14 +85,19 @@
   tag(MessageEvent, 'MessageEvent');
   expose('MessageEvent', MessageEvent);
   // The options of `postMessage`: a transfer list, or an object with `transfer` (and `targetOrigin` for a window).
+  // The argument is a value of a script: the union of `sequence<object>` and a dictionary with `transfer`.
+  // The result is a new list.
   const transferOf = (options) => {
     if (options === undefined || options === null) return [];
     if (typeof options !== 'object') throw new TypeError('The options are not an object');
-    if (typeof options[Symbol.iterator] === 'function') return [...options];
-    return options.transfer === undefined ? [] : [...options.transfer];
+    const list = $.sequence(options);
+    if (list !== null) return list;
+    const transfer = member(options, 'transfer');
+    return transfer === undefined ? [] : seq(transfer);
   };
   S.transferOf = transferOf;
   S.MessageEvent = MessageEvent;
+  S.messageEvent = messageEvent;
 
   // ---- MessageChannel ----
 
@@ -127,7 +157,7 @@
     try {
       data = unpackData(text, buffers);
     } catch {
-      if (state.owner !== null) dispatch.call(state.owner, new MessageEvent('messageerror', {}));
+      if (state.owner !== null) dispatch.call(state.owner, messageEvent('messageerror', { __proto__: null }));
       return;
     }
     state.queue.push(data);
@@ -149,10 +179,10 @@
       try {
         value = S.deserialize(data);
       } catch {
-        dispatch.call(state.owner, new MessageEvent('messageerror', {}));
+        dispatch.call(state.owner, messageEvent('messageerror', { __proto__: null }));
         return;
       }
-      dispatch.call(state.owner, new MessageEvent('message', { data: value, ports: data.ports }));
+      dispatch.call(state.owner, messageEvent('message', { __proto__: null, data: value, ports: data.ports }));
     }, 0, []);
   };
   class MessagePort extends win.EventTarget {
@@ -281,10 +311,12 @@
   const hex = (bytes, from, to) => Array.from(bytes.subarray(from, to), (b) => b.toString(16).padStart(2, '0')).join('');
   // `crypto.subtle` has `digest` only: login pages hash a password with it. The other functions of the Web
   // Cryptography API (keys, signatures, encryption) are not defined, so a feature test for them gives the true answer.
+  // `AlgorithmIdentifier`: a string, or a dictionary with the member `name`.
   const digestName = (algorithm) => {
-    const name = typeof algorithm === 'string' ? algorithm : algorithm !== null && typeof algorithm === 'object' ? algorithm.name : undefined;
-    if (typeof name !== 'string') throw new TypeError('The algorithm needs a name');
-    return name;
+    if (algorithm === null || (typeof algorithm !== 'object' && typeof algorithm !== 'function')) return str(algorithm);
+    const name = member(algorithm, 'name');
+    if (name === undefined) throw new TypeError('The algorithm needs a name');
+    return str(name);
   };
   const subtle = Object.create(Object.prototype, {
     digest: {
@@ -350,15 +382,29 @@
   class PerformanceMark extends PerformanceEntry {
     constructor(name, options) {
       if (arguments.length === 0) throw new TypeError('A mark needs a name');
-      const startTime = options?.startTime === undefined ? win.performance.now() : Number(options.startTime);
+      const text = str(name);
+      // The members of `PerformanceMarkOptions`, in the order of the standard.
+      const detail = member(options, 'detail');
+      const given = member(options, 'startTime');
+      const startTime = given === undefined ? win.performance.now() : num(given);
       if (!(startTime >= 0)) throw new TypeError('The start time of a mark is not a time');
-      super(secret, { name: String(name), entryType: 'mark', startTime, duration: 0, detail: options?.detail === undefined ? null : win.structuredClone(options.detail) });
+      super(secret, { name: text, entryType: 'mark', startTime, duration: 0, detail: detail === undefined ? null : win.structuredClone(detail) });
     }
   }
   class PerformanceMeasure extends PerformanceEntry {}
   for (const C of [PerformanceEntry, PerformanceMark, PerformanceMeasure]) { tag(C, C.name); expose(C.name, C); }
 
   const timeline = [];
+  // The entries of a list with a type, or with a name and a type, of a script.
+  const byType = (list, type) => {
+    const t = str(type);
+    return list.filter((e) => e.entryType === t);
+  };
+  const byName = (list, name, type) => {
+    const n = str(name);
+    const t = type === undefined ? undefined : str(type);
+    return list.filter((e) => e.name === n && (t === undefined || e.entryType === t));
+  };
   const performanceObservers = new Set();
   const supported = Object.freeze(['mark', 'measure']);
   class PerformanceObserverEntryList {
@@ -368,8 +414,8 @@
       this.#list = list;
     }
     getEntries() { return [...this.#list]; }
-    getEntriesByType(type) { return this.#list.filter((e) => e.entryType === String(type)); }
-    getEntriesByName(name, type) { return this.#list.filter((e) => e.name === String(name) && (type === undefined || e.entryType === String(type))); }
+    getEntriesByType(type) { return byType(this.#list, type); }
+    getEntriesByName(name, type) { return byName(this.#list, name, type); }
   }
   class PerformanceObserver {
     #callback; #types = new Set(); #records = []; #due = false;
@@ -379,14 +425,18 @@
       this.#callback = callback;
     }
     observe(options) {
-      if (options === null || typeof options !== 'object') throw new TypeError('The options are not an object');
-      const { entryTypes, type } = options;
+      // The members of `PerformanceObserverInit`, in the order of the standard.
+      const buffered = !!member(options, 'buffered');
+      const types = member(options, 'entryTypes');
+      const entryTypes = types === undefined ? undefined : seq(types, 'string');
+      const given = member(options, 'type');
+      const type = given === undefined ? undefined : str(given);
       if ((entryTypes === undefined) === (type === undefined)) throw new TypeError('The options need `entryTypes` or `type`, and not the two');
-      for (const t of entryTypes === undefined ? [type] : [...entryTypes]) {
-        if (supported.includes(String(t))) this.#types.add(String(t));
+      for (const t of entryTypes === undefined ? [type] : entryTypes) {
+        if (supported.includes(t)) this.#types.add(t);
       }
       if (this.#types.size !== 0) performanceObservers.add(this);
-      if (type !== undefined && options.buffered) for (const e of timeline) if (e.entryType === String(type)) PerformanceObserver.#add(this, e);
+      if (type !== undefined && buffered) for (const e of timeline) if (e.entryType === type) PerformanceObserver.#add(this, e);
     }
     disconnect() { performanceObservers.delete(this); this.#types.clear(); this.#records = []; }
     takeRecords() { const r = this.#records; this.#records = []; return r; }
@@ -411,9 +461,10 @@
   for (const C of [PerformanceObserver, PerformanceObserverEntryList]) { tag(C, C.name); expose(C.name, C); }
 
   // The time of a mark, or of an attribute of `performance.timing`, for `measure`.
+  // `v` is a converted value: a number or a string.
   const markTime = (v) => {
     if (typeof v === 'number') return v;
-    const name = String(v);
+    const name = v;
     const mark = timeline.findLast((e) => e.entryType === 'mark' && e.name === name);
     if (mark !== undefined) return mark.startTime;
     // A worker has no `performance.timing`.
@@ -421,36 +472,53 @@
     if (timing !== undefined && name in timing && name !== 'toJSON') return Math.max(0, timing[name] - timing.navigationStart);
     fail('SyntaxError', `The mark '${name}' does not exist`);
   };
+  // A member `start` or `end` of `PerformanceMeasureOptions`: `(DOMString or DOMHighResTimeStamp)`.
+  const timePoint = (v) => (v === undefined ? undefined : typeof v === 'number' ? v : str(v));
   const clear = (type, name) => {
+    const n = name === undefined ? undefined : str(name);
     for (let i = timeline.length - 1; i >= 0; i--) {
-      if (timeline[i].entryType === type && (name === undefined || timeline[i].name === String(name))) timeline.splice(i, 1);
+      if (timeline[i].entryType === type && (n === undefined || timeline[i].name === n)) timeline.splice(i, 1);
     }
   };
   Object.assign(win.performance, {
     mark(name, options) { return queueEntry(arguments.length === 0 ? new PerformanceMark() : new PerformanceMark(name, options)); },
     measure(name, startOrOptions, endMark) {
       if (arguments.length === 0) throw new TypeError('A measure needs a name');
-      // An object without `start`, `end`, `duration`, and `detail` is the same as no options.
-      const o = startOrOptions !== null && typeof startOrOptions === 'object' && ['start', 'end', 'duration', 'detail'].some((k) => startOrOptions[k] !== undefined) ? startOrOptions : null;
-      if (o !== null && (endMark !== undefined || (o.start === undefined && o.end === undefined) || (o.start !== undefined && o.end !== undefined && o.duration !== undefined))) {
+      const text = str(name);
+      // The conversion of the arguments: the members of `PerformanceMeasureOptions` in the order of the standard,
+      // or the name of the start mark.
+      let o = null, startName;
+      if (startOrOptions !== null && typeof startOrOptions === 'object') {
+        const detail = member(startOrOptions, 'detail');
+        const duration = member(startOrOptions, 'duration');
+        const given = { __proto__: null, detail, duration: duration === undefined ? undefined : num(duration) };
+        given.end = timePoint(member(startOrOptions, 'end'));
+        given.start = timePoint(member(startOrOptions, 'start'));
+        // An object without `start`, `end`, `duration`, and `detail` is the same as no options.
+        if (given.detail !== undefined || given.duration !== undefined || given.end !== undefined || given.start !== undefined) o = given;
+      } else if (startOrOptions !== undefined && startOrOptions !== null) {
+        startName = str(startOrOptions);
+      }
+      const endName = endMark === undefined ? undefined : str(endMark);
+      if (o !== null && (endName !== undefined || (o.start === undefined && o.end === undefined) || (o.start !== undefined && o.end !== undefined && o.duration !== undefined))) {
         throw new TypeError('The options of the measure are not valid');
       }
       let end;
-      if (endMark !== undefined) end = markTime(endMark);
+      if (endName !== undefined) end = markTime(endName);
       else if (o !== null && o.end !== undefined) end = markTime(o.end);
-      else if (o !== null && o.duration !== undefined) end = markTime(o.start) + Number(o.duration);
+      else if (o !== null && o.duration !== undefined) end = markTime(o.start) + o.duration;
       else end = win.performance.now();
       let startTime = 0;
       if (o !== null && o.start !== undefined) startTime = markTime(o.start);
-      else if (o !== null && o.duration !== undefined) startTime = end - Number(o.duration);
-      else if (startOrOptions !== undefined && startOrOptions !== null && typeof startOrOptions !== 'object') startTime = markTime(startOrOptions);
+      else if (o !== null && o.duration !== undefined) startTime = end - o.duration;
+      else if (startName !== undefined) startTime = markTime(startName);
       const detail = o === null || o.detail === undefined ? null : win.structuredClone(o.detail);
-      return queueEntry(new PerformanceMeasure(secret, { name: String(name), entryType: 'measure', startTime, duration: end - startTime, detail }));
+      return queueEntry(new PerformanceMeasure(secret, { name: text, entryType: 'measure', startTime, duration: end - startTime, detail }));
     },
     clearMarks(name) { clear('mark', name); },
     clearMeasures(name) { clear('measure', name); },
     getEntries: () => [...timeline].sort((a, b) => a.startTime - b.startTime),
-    getEntriesByType: (type) => win.performance.getEntries().filter((e) => e.entryType === String(type)),
-    getEntriesByName: (name, type) => win.performance.getEntries().filter((e) => e.name === String(name) && (type === undefined || e.entryType === String(type))),
+    getEntriesByType: (type) => byType(win.performance.getEntries(), type),
+    getEntriesByName: (name, type) => byName(win.performance.getEntries(), name, type),
   });
 })

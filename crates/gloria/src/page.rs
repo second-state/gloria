@@ -2646,7 +2646,7 @@ impl Page {
         }
         self.task(move |vm| {
             let target = target.map_or(Value::obj(vm.realm.global), NodeId::value);
-            let init = vm.new_object();
+            let init = js::events::event_init(vm);
             for (name, field) in &event.fields {
                 let v = match field {
                     EventField::Bool(b) => Value::bool(*b),

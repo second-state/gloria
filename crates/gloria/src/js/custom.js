@@ -5,7 +5,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, mix, fail, isNode } = S;
+  const { secret, expose, mix, fail, isNode, str, member, seq } = S;
   const doc = win.document;
   const P = (name) => win[name].prototype;
   const createElement = P('Document').createElement, importNode = P('Document').importNode, cloneNode = P('Node').cloneNode;
@@ -140,8 +140,9 @@
       if (key !== secret) throw new TypeError('Illegal constructor');
     }
     define(name, ctor, options) {
-      name = String(name);
-      if (typeof ctor !== 'function' || ctor.prototype === undefined || !Reflect.ownKeys(ctor).includes('prototype')) throw new TypeError('The second argument is not a constructor');
+      name = str(name);
+      if (typeof ctor !== 'function' || !Reflect.ownKeys(ctor).includes('prototype')) throw new TypeError('The second argument is not a constructor');
+      const extended = member(options, 'extends');
       try {
         Reflect.construct(Object, [], ctor);
       } catch (e) {
@@ -150,26 +151,31 @@
       if (!valid(name)) fail('SyntaxError', `'${name}' is not a valid name of a custom element`);
       if (byName.has(name)) fail('NotSupportedError', `The name '${name}' has a definition already`);
       if (byConstructor.has(ctor)) fail('NotSupportedError', 'The constructor has a definition already');
-      if (options !== undefined && options !== null && options.extends !== undefined) fail('NotSupportedError', 'A customized built-in element is not implemented');
+      if (extended !== undefined) fail('NotSupportedError', 'A customized built-in element is not implemented');
       if (defining) fail('NotSupportedError', 'A definition is in progress');
       defining = true;
       let def;
       try {
-        const proto = ctor.prototype;
+        // The constructor and its prototype are objects of the script: the reads see them as the script sees them.
+        const proto = member(ctor, 'prototype');
         if (proto === null || (typeof proto !== 'object' && typeof proto !== 'function')) throw new TypeError('The prototype of the constructor is not an object');
         const callback = (key) => {
-          const f = proto[key];
+          const f = member(proto, key);
           if (f !== undefined && typeof f !== 'function') throw new TypeError(`${key} is not a function`);
           return f;
         };
         def = { name, ctor, connected: callback('connectedCallback'), disconnected: callback('disconnectedCallback'), adopted: callback('adoptedCallback'), attributeChanged: callback('attributeChangedCallback'), observed: new Set() };
         if (def.attributeChanged !== undefined) {
-          const list = ctor.observedAttributes;
-          if (list !== undefined) def.observed = new Set([...list].map(String));
+          const list = member(ctor, 'observedAttributes');
+          if (list !== undefined) def.observed = new Set(seq(list, 'string'));
         }
         // `disabledFeatures` with 'shadow': `attachShadow` of an element of the class is an error.
-        const disabled = ctor.disabledFeatures;
-        def.noShadow = disabled !== undefined && [...disabled].map(String).includes('shadow');
+        const disabled = member(ctor, 'disabledFeatures');
+        def.noShadow = disabled !== undefined && seq(disabled, 'string').includes('shadow');
+        // Form-associated custom elements are not implemented. The reads and the checks of the standard are here.
+        if (member(ctor, 'formAssociated')) {
+          for (const key of ['formAssociatedCallback', 'formResetCallback', 'formDisabledCallback', 'formStateRestoreCallback']) callback(key);
+        }
       } finally {
         defining = false;
       }
@@ -184,13 +190,18 @@
       }
     }
     get(name) {
-      return byName.get(String(name))?.ctor;
+      return byName.get(str(name))?.ctor;
     }
     getName(ctor) {
       return byConstructor.get(ctor)?.name ?? null;
     }
     whenDefined(name) {
-      name = String(name);
+      // An error of the conversion is a rejected promise: the operation returns a promise.
+      try {
+        name = str(name);
+      } catch (e) {
+        return Promise.reject(e);
+      }
       if (!valid(name)) return Promise.reject(new DOMException(`'${name}' is not a valid name of a custom element`, 'SyntaxError'));
       const def = byName.get(name);
       if (def !== undefined) return Promise.resolve(def.ctor);
@@ -217,7 +228,7 @@
   // An element that a script makes is upgraded at once.
   mix(P('Document'), {
     createElement(name) {
-      const el = createElement.call(this, name, arguments[1]);
+      const el = createElement.call(this, str(name), arguments[1]);
       if (byName.size !== 0 && $.isShown(this)) upgrade(el);
       return el;
     },

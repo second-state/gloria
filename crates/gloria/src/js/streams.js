@@ -11,8 +11,8 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, isAborted, follow } = S;
-  const Promise = win.Promise, U8 = win.Uint8Array, Number = win.Number, String = win.String, WeakMap = win.WeakMap, Symbol = win.Symbol;
+  const { expose, fail, isAborted, follow, str, num, member } = S;
+  const Promise = win.Promise, U8 = win.Uint8Array, WeakMap = win.WeakMap, Symbol = win.Symbol;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const internal = {};
   const illegal = () => { throw new TypeError('Illegal constructor'); };
@@ -65,34 +65,39 @@
       return rejected(e);
     }
   };
+  // A dictionary of a script (an underlying source, a sink, a transformer, a strategy, options): `undefined`,
+  // `null`, or an object. The members are read with `member` in the view of the script (`convert.rs`).
   const dictionary = (v, what) => {
-    if (v === undefined || v === null) return {};
-    if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError(`${what} is not an object`);
+    if (v !== undefined && v !== null && typeof v !== 'object' && typeof v !== 'function') throw new TypeError(`${what} is not an object`);
     return v;
   };
+  // A callback function member of a dictionary of a script. The stream calls it later with the dictionary as
+  // `this`, as the Streams Standard says.
   const method = (object, name) => {
-    const f = object[name];
+    const f = member(object, name);
     if (f === undefined) return undefined;
     if (typeof f !== 'function') throw new TypeError(`'${name}' is not a function`);
     return f;
   };
   const one = () => 1;
-  // The high water mark and the size function of a strategy.
+  // The high water mark and the size function of a strategy of a script. The conversion of Web IDL comes at the
+  // entry of the constructor; the check of the mark (`markOf`) comes later in the steps of the standard.
   const strategyOf = (strategy, defaultMark) => {
     strategy = dictionary(strategy, 'The strategy');
-    const mark = strategy.highWaterMark;
-    const size = strategy.size;
-    let hwm = defaultMark;
-    if (mark !== undefined) {
-      hwm = Number(mark);
-      if (hwm !== hwm || hwm < 0) throw new RangeError('The high water mark is not a number that is 0 or more');
-    }
+    const mark = member(strategy, 'highWaterMark');
+    const hwm = mark === undefined ? defaultMark : num(mark);
+    const size = member(strategy, 'size');
     if (size !== undefined && typeof size !== 'function') throw new TypeError("'size' is not a function");
     return [hwm, size === undefined ? one : (chunk) => size(chunk)];
   };
+  const markOf = (hwm) => {
+    if (hwm !== hwm || hwm < 0) throw new RangeError('The high water mark is not a number that is 0 or more');
+    return hwm;
+  };
   // The size of a chunk as the queue counts it. A RangeError: the size function gave no such number.
+  // The value of a size function of a script is an `unrestricted double` (Web IDL).
   const sizeOf = (size) => {
-    size = Number(size);
+    size = num(size);
     if (!(size >= 0) || size === Infinity) throw new RangeError('The size of a chunk is not a finite number that is 0 or more');
     return size;
   };
@@ -611,10 +616,15 @@
         return;
       }
       const source = sink === undefined || sink === null ? null : sink;
-      const d = dictionary(sink, 'The sink');
+      // Web IDL converts the strategy (an argument) before the steps convert the sink. The members of a
+      // dictionary come in the order of their names.
       const [hwm, size] = strategyOf(strategy, 1);
-      const start = method(d, 'start'), write = method(d, 'write'), close = method(d, 'close'), abort = method(d, 'abort');
-      if (d.type !== undefined) throw new RangeError('A sink has no type');
+      const d = dictionary(sink, 'The sink');
+      const abort = method(d, 'abort'), close = method(d, 'close'), start = method(d, 'start');
+      const type = member(d, 'type');
+      const write = method(d, 'write');
+      if (type !== undefined) throw new RangeError('A sink has no type');
+      markOf(hwm);
       const s = wsNew();
       this.#s = s;
       s.pub = this;
@@ -713,11 +723,15 @@
     handled(new Promise(loop));
     return done.promise;
   };
+  // `StreamPipeOptions` of a script. The members come in the order of their names.
   const pipeOptions = (options) => {
     const o = dictionary(options, 'The options');
-    const signal = o.signal;
+    const preventAbort = Boolean(member(o, 'preventAbort'));
+    const preventCancel = Boolean(member(o, 'preventCancel'));
+    const preventClose = Boolean(member(o, 'preventClose'));
+    const signal = member(o, 'signal');
     if (signal !== undefined && !(signal instanceof win.AbortSignal)) throw new TypeError("'signal' is not an AbortSignal");
-    return [Boolean(o.preventClose), Boolean(o.preventAbort), Boolean(o.preventCancel), signal];
+    return [preventClose, preventAbort, preventCancel, signal];
   };
 
   // ---- Tee ----
@@ -781,14 +795,20 @@
         return;
       }
       const self = source === undefined || source === null ? null : source;
-      const d = dictionary(source, 'The source');
-      const start = method(d, 'start'), pull = method(d, 'pull'), cancel = method(d, 'cancel');
-      const type = d.type;
-      if (type !== undefined) {
-        if (String(type) === 'bytes') fail('NotSupportedError', 'A readable byte stream is not implemented');
-        throw new TypeError(`'${String(type)}' is not a type of a ReadableStream`);
-      }
+      // Web IDL converts the strategy (an argument) before the steps convert the source. The members of a
+      // dictionary come in the order of their names.
       const [hwm, size] = strategyOf(strategy, 1);
+      const d = dictionary(source, 'The source');
+      const chunkSize = member(d, 'autoAllocateChunkSize');
+      if (chunkSize !== undefined) num(chunkSize);
+      const cancel = method(d, 'cancel'), pull = method(d, 'pull'), start = method(d, 'start');
+      const type = member(d, 'type');
+      if (type !== undefined) {
+        const name = str(type);
+        if (name === 'bytes') fail('NotSupportedError', 'A readable byte stream is not implemented');
+        throw new TypeError(`'${name}' is not a type of a ReadableStream`);
+      }
+      markOf(hwm);
       const s = rsNew();
       this.#s = s;
       s.pub = this;
@@ -801,28 +821,31 @@
     // A stream that gives the values of an iterable or of an async iterable.
     static from(iterable) {
       if (iterable === null || iterable === undefined) throw new TypeError('The value is not iterable');
-      let make = iterable[Symbol.asyncIterator];
+      // The iterable is a value of the script: the reads of its methods see it as the script sees it.
+      let make = member(Object(iterable), Symbol.asyncIterator);
       const sync = make === undefined || make === null;
-      if (sync) make = iterable[Symbol.iterator];
+      if (sync) make = member(Object(iterable), Symbol.iterator);
       if (typeof make !== 'function') throw new TypeError('The value is not iterable');
       const iterator = make.call(iterable);
       if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) throw new TypeError('The iterator is not an object');
-      const next = iterator.next;
+      // The iterator and its results are objects of the script: the reads see them as the script sees them.
+      const next = member(iterator, 'next');
       const object = (r) => {
         if (r === null || (typeof r !== 'object' && typeof r !== 'function')) throw new TypeError('The result of the iterator is not an object');
         return r;
       };
       const s = rsCreate(() => undefined,
         () => promiseCall(next, iterator).then((r) => {
-          if (object(r).done) return rsCtlClose(s.ctl);
+          if (member(object(r), 'done')) return rsCtlClose(s.ctl);
+          const value = member(r, 'value');
           // The values of an iterable that is not async can be promises.
-          if (sync) return resolved(r.value).then((value) => rsCtlEnqueue(s.ctl, value));
-          rsCtlEnqueue(s.ctl, r.value);
+          if (sync) return resolved(value).then((v) => rsCtlEnqueue(s.ctl, v));
+          rsCtlEnqueue(s.ctl, value);
         }),
         (reason) => {
           let end;
           try {
-            end = iterator.return;
+            end = member(iterator, 'return');
           } catch (e) {
             return rejected(e);
           }
@@ -838,16 +861,17 @@
       return rsCancel(s, reason);
     }
     getReader(options = undefined) {
-      const mode = dictionary(options, 'The options').mode;
+      const mode = member(dictionary(options, 'The options'), 'mode');
       if (mode === undefined) return new ReadableStreamDefaultReader(this);
+      const name = str(mode);
       // A BYOB reader is only for a byte stream, and this stream is not one.
-      if (String(mode) === 'byob') throw new TypeError('The stream is not a byte stream: it has no BYOB reader');
-      throw new TypeError(`'${String(mode)}' is not a mode of a reader`);
+      if (name === 'byob') throw new TypeError('The stream is not a byte stream: it has no BYOB reader');
+      throw new TypeError(`'${name}' is not a mode of a reader`);
     }
     pipeThrough(transform, options = undefined) {
       const s = this.#s;
       const t = dictionary(transform, 'The transform');
-      const readable = t.readable, writable = t.writable;
+      const readable = member(t, 'readable'), writable = member(t, 'writable');
       if (!isReadable(readable)) throw new TypeError("'readable' is not a ReadableStream");
       const dest = wsState(writable);
       const [preventClose, preventAbort, preventCancel, signal] = pipeOptions(options);
@@ -870,7 +894,7 @@
     }
     tee() { return tee(this.#s); }
     values(options = undefined) {
-      const preventCancel = Boolean(dictionary(options, 'The options').preventCancel);
+      const preventCancel = Boolean(member(dictionary(options, 'The options'), 'preventCancel'));
       const iterator = Object.create(ReadableStreamAsyncIteratorPrototype);
       iterators.set(iterator, { reader: rdInit(this.#s), preventCancel, done: false, ongoing: null });
       return iterator;
@@ -991,11 +1015,17 @@
     #t;
     constructor(transformer = undefined, writableStrategy = undefined, readableStrategy = undefined) {
       const self = transformer === undefined || transformer === null ? null : transformer;
-      const d = dictionary(transformer, 'The transformer');
-      const start = method(d, 'start'), transform = method(d, 'transform'), flush = method(d, 'flush'), cancel = method(d, 'cancel');
-      if (d.readableType !== undefined || d.writableType !== undefined) throw new RangeError('A transformer has no type for its sides');
-      const [readableMark, readableSize] = strategyOf(readableStrategy, 0);
+      // Web IDL converts the strategies (the arguments) before the steps convert the transformer. The members of
+      // a dictionary come in the order of their names.
       const [writableMark, writableSize] = strategyOf(writableStrategy, 1);
+      const [readableMark, readableSize] = strategyOf(readableStrategy, 0);
+      const d = dictionary(transformer, 'The transformer');
+      const cancel = method(d, 'cancel'), flush = method(d, 'flush');
+      const readableType = member(d, 'readableType');
+      const start = method(d, 'start'), transform = method(d, 'transform');
+      if (readableType !== undefined || member(d, 'writableType') !== undefined) throw new RangeError('A transformer has no type for its sides');
+      markOf(readableMark);
+      markOf(writableMark);
       const t = { readable: null, writable: null, backpressure: undefined, change: undefined, ctl: null };
       this.#t = t;
       const started = deferred();
@@ -1024,14 +1054,16 @@
 
   // ---- The queuing strategies ----
 
-  const byteLength = function size(chunk) { return chunk.byteLength; };
+  // GetV(chunk, "byteLength") in the view of the script: a script calls this function.
+  const byteLength = function size(chunk) { return chunk === null || (typeof chunk !== 'object' && typeof chunk !== 'function') ? chunk.byteLength : member(chunk, 'byteLength'); };
   const count = function size() { return 1; };
   const strategy = (name, sizeFunction) => {
     const C = class {
       #mark;
       constructor(init) {
-        if (init === null || typeof init !== 'object' || !('highWaterMark' in init)) throw new TypeError('The strategy needs its high water mark');
-        this.#mark = Number(init.highWaterMark);
+        const mark = member(init, 'highWaterMark');
+        if (mark === undefined) throw new TypeError('The strategy needs its high water mark');
+        this.#mark = num(mark);
       }
       get highWaterMark() { return this.#mark; }
       get size() { return sizeFunction; }
@@ -1051,9 +1083,11 @@
       const encoder = new win.TextEncoder();
       // A high surrogate at the end of a chunk waits for the start of the next chunk.
       let lead = '';
+      // The transformer of the bindings has no prototype: the constructor reads its members in the view of the script.
       this.#t = new TransformStream({
+        __proto__: null,
         transform(chunk, controller) {
-          let text = lead + String(chunk);
+          let text = lead + str(chunk);
           lead = '';
           const last = text.charCodeAt(text.length - 1);
           if (last >= 0xD800 && last <= 0xDBFF) {
@@ -1077,13 +1111,17 @@
     #t;
     #decoder;
     constructor(label = 'utf-8', options = undefined) {
-      const decoder = new win.TextDecoder(label, options === null ? undefined : options);
+      // The label and the members of `TextDecoderOptions` (in the order of their names) of the script.
+      label = str(label);
+      const fatal = Boolean(member(options, 'fatal')), ignoreBOM = Boolean(member(options, 'ignoreBOM'));
+      const decoder = new win.TextDecoder(label, { __proto__: null, fatal, ignoreBOM });
       this.#decoder = decoder;
       this.#t = new TransformStream({
+        __proto__: null,
         transform(chunk, controller) {
           const buffer = bufferOf(chunk);
           if (buffer === null) throw new TypeError('A chunk is not a buffer or a view of a buffer');
-          const text = decoder.decode(buffer, { stream: true });
+          const text = decoder.decode(buffer, { __proto__: null, stream: true });
           if (text !== '') controller.enqueue(text);
         },
         flush(controller) {

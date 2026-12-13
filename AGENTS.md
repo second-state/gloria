@@ -207,6 +207,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     a script can give it `Object.prototype`. The last test of `tests/trusted_review.rs` gives each function a
     guarded object.
   - The named properties of a document, a form, and a collection do not show for the bindings.
+  - A conversion of a value of a script (ToString, ToNumber, a member of a dictionary, a sequence, a record, the
+    method of a callback interface) uses the conversion operations (`str`, `num`, `member`, `seq`, `record`,
+    `callOperation` of `S`; `js/convert.rs`; `docs/browser-design.md`, section 9, "The conversions of a value of a
+    script"). Never give them a value of the bindings: an internal dictionary has no prototype. The attack tests
+    are `tests/conversions.rs`.
   `tests/hardening_frames.rs`, `tests/hardening_net_dom.rs`, and `tests/hardening_workers.rs` have the attack
   tests of three independent reviews. `tests/trusted_review.rs` and `crates/gloria-js/tests/trusted_review.rs`
   have the attack tests of a review of the mechanism.

@@ -150,11 +150,13 @@ const WORKER_OPERATIONS: &str = r#"
 var out = [];
 var say = (line) => { out[out.length] = line; };
 var D = (o) => { o.__proto__ = null; return o; };
+var L = (...a) => { a[Symbol.iterator] = () => { let i = 0; return D({ next: () => D({ done: i >= a.length, value: a[i++] }) }); }; return a; };
+var pair = (t) => D({ readable: t.readable, writable: t.writable });
 onmessage = async (e) => {
   try {
     say('message ' + e.data.list.length + ' ' + e.ports.length);
     e.ports[0].postMessage({ back: [1, 2] });
-    const r = await fetch('/data');
+    const r = await fetch('/data', D({ method: 'GET', headers: D({ 'x-w': '1' }) }));
     say('fetch ' + (await r.text()));
     const clone = structuredClone({ list: [1, { deep: true }], map: new Map([[1, 2]]), bytes: new Uint8Array([1, 2]) });
     say('clone ' + clone.list[1].deep + ' ' + clone.map.get(1) + ' ' + clone.bytes[1]);
@@ -163,14 +165,14 @@ onmessage = async (e) => {
     channel.port2.postMessage({ x: 5 });
     say('port ' + (await got));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    say('blob ' + (await new Blob(['hello']).slice(1, 3).text()));
+    say('blob ' + (await new Blob(L('hello')).slice(1, 3).text()));
     const stream = new ReadableStream(D({ start(c) { c.enqueue('a'); c.close(); } }));
     say('read ' + (await stream.getReader().read()).value);
-    const packed = new Blob(['zzzzzzzzzz']).stream().pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'));
+    const packed = new Blob(L('zzzzzzzzzz')).stream().pipeThrough(pair(new CompressionStream('gzip'))).pipeThrough(pair(new DecompressionStream('gzip')));
     say('gzip ' + (await new Response(packed).text()));
     const url = new URL('/p?a=1', location.href);
     say('url ' + url.searchParams.get('a') + ' ' + new TextDecoder().decode(new TextEncoder().encode('t')) + ' ' + crypto.getRandomValues(new Uint8Array(4)).length + ' ' + (performance.now() >= 0));
-    const headers = new Headers([['X-A', '1']]);
+    const headers = new Headers(L(L('X-A', '1')));
     say('headers ' + headers.get('x-a') + ' ' + btoa('a'));
     console.log('line', { a: 1 });
   } catch (error) {
@@ -213,13 +215,18 @@ fn names() -> String {
 }
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
-/// An object that a native function reads as a dictionary has no prototype: the standards say that a
-/// native function reads `Object.prototype` there, and that is not a call from the bindings.
+/// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:
+/// `D(...)` is a dictionary without a prototype, `L(...)` is a list with an iterator of its own, and
+/// `pair(...)` is the pair of `pipeThrough` with own members. The standards say that a conversion reads
+/// `Object.prototype` and calls the iterator of the script, and that is not a call that the bindings chose.
+/// A call that a conversion of a value of the bindings makes is a report.
 const OPERATIONS: &str = r#"
 var out = [];
 var P = (f) => f;
 var say = (line) => { out[out.length] = line; };
 var D = (o) => { o.__proto__ = null; return o; };
+var L = (...a) => { a[Symbol.iterator] = () => { let i = 0; return D({ next: () => D({ done: i >= a.length, value: a[i++] }) }); }; return a; };
+var pair = (t) => D({ readable: t.readable, writable: t.writable });
 try {
   // The DOM tree.
   const div = document.createElement('div');
@@ -231,12 +238,16 @@ try {
   div.firstChild.dataset.key = 'v';
   div.firstChild.style.color = 'red';
   div.insertAdjacentHTML('beforeend', '<span>s</span>');
-  div.append('t', document.createElement('i'));
+  div.append('t', document.createElement('i'), 5);
+  div.title = 7;
   say('dom2 ' + div.childNodes.length + ' ' + getComputedStyle(div.firstChild).color + ' ' + div.firstChild.getBoundingClientRect().width);
   // Events.
   let events = '';
   div.addEventListener('ping', P((e) => { events += e.type + e.detail.n; }), D({ once: true }));
   div.dispatchEvent(new CustomEvent('ping', D({ detail: { n: 1 }, bubbles: true })));
+  div.addEventListener('pong', D({ handleEvent: P((e) => { events += e.type + e.bubbles; }) }), D({ capture: true, once: true }));
+  div.dispatchEvent(new Event('pong', D({ bubbles: true })));
+  div.dispatchEvent(new MouseEvent('pong', D({ clientX: 1 })));
   div.onclick = P(() => { events += 'click'; });
   div.click();
   const ac = new AbortController();
@@ -253,13 +264,13 @@ try {
   const clone = structuredClone(cycle);
   say('clone ' + (clone.self === clone) + ' ' + clone.list[2].deep + ' ' + clone.map.get(1).a + ' ' + clone.set.has(1) + ' ' + clone.date.getTime() + ' ' + clone.bytes[2] + ' ' + clone.err.message);
   const buffer = new ArrayBuffer(8);
-  const moved = structuredClone(buffer, D({ transfer: [buffer] }));
+  const moved = structuredClone(buffer, D({ transfer: L(buffer) }));
   say('transfer ' + moved.byteLength + ' ' + buffer.byteLength);
   // Messages.
   const channel = new MessageChannel();
   channel.port1.onmessage = P((e) => say('port ' + e.data.x[1] + ' ' + e.ports.length));
   const extra = new MessageChannel();
-  channel.port2.postMessage({ x: [1, 2] }, [extra.port1]);
+  channel.port2.postMessage({ x: [1, 2] }, L(extra.port1));
   addEventListener('message', P((e) => { if (e.data && e.data.self) say('window message ' + e.data.self + ' ' + e.origin); }));
   postMessage({ self: 1 }, '*');
   // URL.
@@ -267,19 +278,19 @@ try {
   url.searchParams.append('c', '3');
   let pairs = '';
   for (const [k, v] of url.searchParams) pairs += k + v;
-  say('url ' + url.href + ' ' + pairs + ' ' + new URLSearchParams({ x: '1' }).toString());
+  say('url ' + url.href + ' ' + pairs + ' ' + new URLSearchParams(D({ x: '1' })).toString() + ' ' + new URLSearchParams(L(L('y', '2'))).toString());
   // The network.
-  const headers = new Headers([['X-A', '1']]);
+  const headers = new Headers(L(L('X-A', '1')));
   headers.append('x-b', '2');
   let seen = '';
   headers.forEach(P((v, k) => { seen += k + v; }));
   say('headers ' + seen + ' ' + headers.get('x-a'));
   fetch('/data').then(P((r) => r.text())).then(P((t) => say('fetch ' + t)));
   fetch(new Request('/json', D({ headers: D({ accept: 'application/json' }) }))).then(P((r) => r.json())).then(P((j) => say('json ' + j.a.length)));
-  fetch('/post', D({ method: 'POST', body: new Blob(['a', new Uint8Array([98])], D({ type: 'text/plain' })) })).then(P((r) => r.arrayBuffer())).then(P((b) => say('post ' + b.byteLength)));
+  fetch('/post', D({ method: 'POST', body: new Blob(L('a', new Uint8Array([98])), D({ type: 'text/plain' })) })).then(P((r) => r.arrayBuffer())).then(P((b) => say('post ' + b.byteLength)));
   const form = new FormData();
   form.append('k', 'v');
-  form.append('f', new File(['x'], 'n.txt'));
+  form.append('f', new File(L('x'), 'n.txt', D({ lastModified: 5 })));
   fetch('/post', D({ method: 'POST', body: form })).then(P((r) => r.blob())).then(P((b) => b.text())).then(P((t) => say('form ' + t)));
   const xhr = new XMLHttpRequest();
   xhr.open('GET', '/data');
@@ -289,7 +300,7 @@ try {
   const response = new Response('body', D({ status: 201, headers: D({ a: 'b' }) }));
   response.clone().text().then(P((t) => say('response ' + t + ' ' + response.status + ' ' + response.headers.get('a'))));
   // Blob objects and readers.
-  const blob = new Blob(['hello ', 'blob']);
+  const blob = new Blob(L('hello ', 'blob'));
   blob.slice(1, 4).text().then(P((t) => say('blob ' + t + ' ' + blob.size)));
   const blobUrl = URL.createObjectURL(blob);
   fetch(blobUrl).then(P((r) => r.text())).then(P((t) => { say('blob url ' + t); URL.revokeObjectURL(blobUrl); }));
@@ -299,14 +310,14 @@ try {
   // Streams and compression.
   const stream = new ReadableStream(D({ start: P((c) => { c.enqueue('a'); c.enqueue('b'); c.close(); }) }));
   const [left, right] = stream.tee();
-  const through = left.pipeThrough(new TransformStream(D({ transform: P((chunk, c) => c.enqueue(chunk + chunk)) })));
+  const through = left.pipeThrough(pair(new TransformStream(D({ transform: P((chunk, c) => c.enqueue(chunk + chunk)) }))));
   const sink = [];
   through.pipeTo(new WritableStream(D({ write: P((chunk) => { sink[sink.length] = chunk; }) }))).then(P(() => say('pipe ' + sink[0] + sink[1])));
   const r2 = right.getReader();
   r2.read().then(P((x) => say('read ' + x.value + ' ' + x.done)));
-  const packed = new Blob(['zzzzzzzzzz']).stream().pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'));
+  const packed = new Blob(L('zzzzzzzzzz')).stream().pipeThrough(pair(new CompressionStream('gzip'))).pipeThrough(pair(new DecompressionStream('gzip')));
   new Response(packed).text().then(P((t) => say('gzip ' + t)));
-  say('text ' + new TextDecoder().decode(new TextEncoder().encode('é')) + ' ' + btoa('a') + atob('YQ=='));
+  say('text ' + new TextDecoder('utf-8', D({ fatal: true })).decode(new TextEncoder().encode('é'), D({ stream: false })) + ' ' + btoa('a') + atob('YQ=='));
   // Storage, cookies, and the session history.
   localStorage.setItem('k', 'v');
   sessionStorage.k2 = 'v2';
@@ -317,7 +328,10 @@ try {
   // Custom elements and shadow trees.
   let reactions = '';
   customElements.define('x-one', class extends HTMLElement {
-    static get observedAttributes() { return ['a']; }
+    static get observedAttributes() { return L('a'); }
+    static disabledFeatures = undefined;
+    static formAssociated = false;
+    adoptedCallback() {}
     constructor() { super(); reactions += 'new '; }
     connectedCallback() { reactions += 'in '; }
     disconnectedCallback() { reactions += 'out '; }
@@ -339,16 +353,18 @@ try {
   host.appendChild(document.createElement('i')).slot = 's';
   const sheet = new CSSStyleSheet();
   sheet.replaceSync('b { color: green }');
-  root.adoptedStyleSheets = [sheet];
+  root.adoptedStyleSheets = L(sheet);
   say('shadow ' + root.firstChild.assignedNodes().length + ' ' + host.firstChild.assignedSlot.name + ' ' + host.shadowRoot.host.localName + ' ' + root.adoptedStyleSheets.length);
   // The observers and the walkers.
-  new MutationObserver(P((records) => say('mutation ' + records.length + ' ' + records[0].type))).observe(div, D({ childList: true, attributes: true, subtree: true }));
+  new MutationObserver(P((records) => say('mutation ' + records.length + ' ' + records[0].type))).observe(div, D({ childList: true, attributes: true, subtree: true, attributeFilter: L('title', 'id') }));
   div.setAttribute('title', 't');
   new ResizeObserver(P((entries) => say('resize ' + entries.length))).observe(div);
   new IntersectionObserver(P((entries) => say('intersection ' + entries.length))).observe(div);
   const walker = document.createTreeWalker(div, NodeFilter.SHOW_ELEMENT);
   let walked = 0;
   while (walker.nextNode()) walked++;
+  const iterator = document.createNodeIterator(div, NodeFilter.SHOW_ELEMENT, D({ acceptNode: P(() => NodeFilter.FILTER_ACCEPT) }));
+  while (iterator.nextNode()) walked++;
   const range = document.createRange();
   range.selectNodeContents(div.firstChild);
   say('walk ' + walked + ' ' + range.toString() + ' ' + getSelection().rangeCount);
@@ -391,7 +407,9 @@ try {
   const f = document.createElement('form');
   f.innerHTML = '<input name=a value=1 required><select name=s><option value=o selected>o</select><textarea name=t>x</textarea>';
   document.body.appendChild(f);
-  say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(new FormData(f)).toString());
+  const entries = [];
+  for (const [k, v] of new FormData(f)) entries[entries.length] = L(k, v);
+  say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(L(...entries)).toString());
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
 }
@@ -452,12 +470,14 @@ fn a_changed_function_method_does_not_get_an_internal_function() {
 /// The attack: a script replaces the methods of `Array.prototype`, `Map.prototype`, and `Set.prototype`. The
 /// structured clone and the message ports keep their records in such objects: a method of the script gets
 /// the records, and it can change them (the number of an end of a pipe, the bytes of a message).
+/// The transfer list has an iterator of its own: Web IDL converts the list with its iterator, and the iterator
+/// of `Array.prototype` is a function of the script here.
 #[test]
 fn a_changed_collection_method_does_not_get_the_records_of_a_message() {
     let mut h = page("");
     eval(&mut h, SPY);
     eval(&mut h, "for (const [proto, name] of [[Array.prototype, 'Array'], [Map.prototype, 'Map'], [Set.prototype, 'Set'], [WeakMap.prototype, 'WeakMap']]) for (const k of Reflect.ownKeys(proto)) { const d = Object.getOwnPropertyDescriptor(proto, k); if (typeof d.value !== 'function' || k === 'constructor') continue; const was = d.value; proto[k] = function (...a) { spy(name + '.' + String(k), a[0]); return Reflect.apply(was, this, a); }; } seen.length = 0;");
-    eval(&mut h, "var got = ''; const c = new MessageChannel(); const d = new MessageChannel(); c.port1.onmessage = (e) => { got = e.data.list.length + ' ' + e.ports.length + ' ' + (e.data.self === e.data); }; const data = { list: [1, 2, 3] }; data.self = data; c.port2.postMessage(data, [d.port1]); 0");
+    eval(&mut h, "var got = ''; const c = new MessageChannel(); const d = new MessageChannel(); c.port1.onmessage = (e) => { got = e.data.list.length + ' ' + e.ports.length + ' ' + (e.data.self === e.data); }; const data = { list: [1, 2, 3] }; data.self = data; const transfer = [d.port1]; transfer[Symbol.iterator] = function* () { yield d.port1; }; c.port2.postMessage(data, transfer); 0");
     settle(&mut h);
     assert_eq!(eval(&mut h, "got"), "3 1 true");
     assert_eq!(eval(&mut h, "seen.length"), "0", "{}", eval(&mut h, "seen.join()"));

@@ -5,14 +5,14 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose } = S;
+  const { expose, str } = S;
   const { bufferOf, wanted } = S.streams;
-  const U8 = win.Uint8Array, TransformStream = win.TransformStream, String = win.String;
+  const U8 = win.Uint8Array, TransformStream = win.TransformStream;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
   // The state of a stream in Rust. A TypeError: the format is not one of the three formats.
   const codec = (compress, format) => {
-    format = String(format);
+    format = str(format);
     const state = $.codec(compress, format);
     if (state === null) throw new TypeError(`'${format}' is not a compression format: the formats are 'deflate', 'deflate-raw', and 'gzip'`);
     return state;
@@ -28,7 +28,9 @@
     constructor(format) {
       const state = codec(true, format);
       const put = (controller, out) => { if (out.byteLength > 0) controller.enqueue(new U8(out)); };
+      // The transformer has no prototype: the constructor of the stream reads its members as a dictionary of a script.
       this.#t = new TransformStream({
+        __proto__: null,
         transform(chunk, controller) { put(controller, $.compress(state, bytesOf(chunk))); },
         flush(controller) { put(controller, $.compressEnd(state)); },
       });
@@ -57,6 +59,7 @@
         }
       };
       this.#t = new TransformStream({
+        __proto__: null,
         transform(chunk, controller) {
           $.decompressPush(state, bytesOf(chunk));
           return drain(controller);

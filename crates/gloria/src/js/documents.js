@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, mix, fail, isNode } = S;
+  const { secret, expose, mix, fail, isNode, str, num } = S;
   const doc = win.document;
   const P = (name) => win[name].prototype;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -39,13 +39,14 @@
     }
     createDocumentType(name, publicId, systemId) {
       if (arguments.length < 3) throw new TypeError('createDocumentType needs 3 arguments');
-      qualified('', String(name));
-      return $.createDoctype(this.#document, String(name), String(publicId), String(systemId));
+      [name, publicId, systemId] = [str(name), str(publicId), str(systemId)];
+      qualified('', name);
+      return $.createDoctype(this.#document, name, publicId, systemId);
     }
     createDocument(namespace, qualifiedName, doctype = null) {
       if (arguments.length < 2) throw new TypeError('createDocument needs 2 arguments');
-      const ns = namespace === null || namespace === undefined || namespace === '' ? null : String(namespace);
-      const name = qualifiedName === null ? '' : String(qualifiedName);
+      const ns = namespace === null || namespace === undefined ? null : str(namespace) || null;
+      const name = qualifiedName === null ? '' : str(qualifiedName);
       const type = ns === HTML ? 'application/xhtml+xml' : ns === 'http://www.w3.org/2000/svg' ? 'image/svg+xml' : 'application/xml';
       if (name !== '') qualified(ns, name);
       if (doctype !== null) node(doctype);
@@ -56,12 +57,13 @@
       return d;
     }
     createHTMLDocument(title) {
+      if (title !== undefined) title = str(title);
       const d = $.createDocument(true, 'text/html');
       urls.set(d, this.#document.URL);
       d.appendChild($.createDoctype(d, 'html', '', ''));
       const html = d.appendChild(d.createElement('html'));
       const head = html.appendChild(d.createElement('head'));
-      if (title !== undefined) head.appendChild(d.createElement('title')).appendChild(d.createTextNode(String(title)));
+      if (title !== undefined) head.appendChild(d.createElement('title')).appendChild(d.createTextNode(title));
       html.appendChild(d.createElement('body'));
       return d;
     }
@@ -81,7 +83,11 @@
     set location(v) { if (document(this) === doc) location.set.call(this, v); },
     get URL() { return document(this) === doc ? url.call(this) : urls.get(this) || 'about:blank'; },
     get documentURI() { return this.URL; },
-    elementFromPoint(x, y) { return document(this) === doc ? elementFromPoint.call(this, x, y) : null; },
+    elementFromPoint(x, y) {
+      const d = document(this);
+      [x, y] = [num(x), num(y)];
+      return d === doc ? elementFromPoint.call(this, x, y) : null;
+    },
     get implementation() {
       const d = document(this);
       if (!implementations.has(d)) implementations.set(d, new DOMImplementation(secret, d));
@@ -97,9 +103,11 @@
     },
     getSelection() { return this === doc ? selection : null; },
     createCDATASection(data) {
-      if (document(this).contentType === 'text/html') fail('NotSupportedError', 'An HTML document has no CDATA sections');
+      const d = document(this);
+      data = str(data);
+      if (d.contentType === 'text/html') fail('NotSupportedError', 'An HTML document has no CDATA sections');
       // A CDATA section is a text node here: the serializer writes its text with character references.
-      return this.createTextNode(String(data));
+      return this.createTextNode(data);
     },
   });
   mix(P('DocumentType'), {
@@ -113,9 +121,9 @@
   class DOMParser {
     parseFromString(text, type) {
       if (arguments.length < 2) throw new TypeError('parseFromString needs 2 arguments');
-      type = String(type);
+      [text, type] = [str(text), str(type)];
       if (!types.includes(type)) throw new TypeError(`'${type}' is not a type that DOMParser supports`);
-      const d = $.parseDocument(String(text), type)[0];
+      const d = $.parseDocument(text, type)[0];
       urls.set(d, doc.URL);
       return d;
     }
@@ -124,7 +132,7 @@
   expose('DOMParser', DOMParser);
   Object.defineProperty(win.Document, 'parseHTMLUnsafe', {
     value: function parseHTMLUnsafe(text) {
-      const d = $.parseDocument(String(text), 'text/html', true)[0];
+      const d = $.parseDocument(str(text), 'text/html', true)[0];
       urls.set(d, 'about:blank');
       return d;
     },
@@ -167,8 +175,8 @@
   };
   const point = (n, offset) => {
     node(n);
+    offset = num(offset) >>> 0;
     if (n.nodeType === 10) fail('InvalidNodeTypeError', 'A doctype cannot be a boundary point');
-    offset = Number(offset) >>> 0;
     if (offset > length(n)) fail('IndexSizeError', 'The offset is larger than the length of the node');
     return offset;
   };
@@ -231,8 +239,8 @@
       this.#so = 0; this.#eo = length(n);
     }
     compareBoundaryPoints(how, source) {
+      how = num(how);
       if (!(source instanceof Range)) throw new TypeError('The argument is not a Range');
-      how = Number(how);
       if (![0, 1, 2, 3].includes(how)) fail('NotSupportedError', 'The comparison is not one of the four constants');
       if (rootOf(this.#s) !== rootOf(source.#s)) fail('WrongDocumentError', 'The two ranges are in different trees');
       const [a, ao] = how === 0 || how === 3 ? [this.#s, this.#so] : [this.#e, this.#eo];
@@ -240,13 +248,17 @@
       return compare(a, ao, b, bo);
     }
     comparePoint(n, offset) {
-      if (rootOf(node(n)) !== rootOf(this.#s)) fail('WrongDocumentError', 'The node is in a different tree');
+      node(n);
+      offset = num(offset);
+      if (rootOf(n) !== rootOf(this.#s)) fail('WrongDocumentError', 'The node is in a different tree');
       offset = point(n, offset);
       if (compare(n, offset, this.#s, this.#so) === -1) return -1;
       return compare(n, offset, this.#e, this.#eo) === 1 ? 1 : 0;
     }
     isPointInRange(n, offset) {
-      if (rootOf(node(n)) !== rootOf(this.#s)) return false;
+      node(n);
+      offset = num(offset);
+      if (rootOf(n) !== rootOf(this.#s)) return false;
       return this.comparePoint(n, offset) === 0;
     }
     intersectsNode(n) {
@@ -359,10 +371,11 @@
       this.selectNode(parent);
     }
     createContextualFragment(text) {
+      text = str(text);
       const s = this.#s;
       let context = s.nodeType === 1 ? s : s.parentNode;
       if (context === null || context.nodeType !== 1 || (context.localName === 'html' && context.namespaceURI === HTML)) context = doc.createElement('body');
-      return $.parseFragment(context, String(text));
+      return $.parseFragment(context, text);
     }
     // The box around the text nodes and the elements of the range. The box of a text node is the box of all
     // its text: the offsets of the range in a text node do not make it smaller.
@@ -416,7 +429,7 @@
     get type() { return this.#range === null ? 'None' : this.#range.collapsed ? 'Caret' : 'Range'; }
     get direction() { return this.#range === null || this.#range.collapsed ? 'none' : this.#backward ? 'backward' : 'forward'; }
     getRangeAt(i) {
-      if (this.#range === null || Number(i) >>> 0 !== 0) fail('IndexSizeError', 'The selection has no range with this index');
+      if (num(i) >>> 0 !== 0 || this.#range === null) fail('IndexSizeError', 'The selection has no range with this index');
       return this.#range;
     }
     addRange(r) {
@@ -433,6 +446,8 @@
     removeAllRanges() { this.#range = null; }
     empty() { this.#range = null; }
     collapse(n, offset = 0) {
+      if (n !== null && n !== undefined) node(n);
+      offset = num(offset);
       if (n === null || n === undefined) { this.#range = null; return; }
       offset = point(n, offset);
       if (rootOf(n) !== doc) return;
@@ -450,12 +465,18 @@
       this.#backward = false;
     }
     extend(n, offset = 0) {
+      node(n);
+      offset = num(offset);
       if (this.#range === null) fail('InvalidStateError', 'The selection has no range');
       offset = point(n, offset);
       if (rootOf(n) !== doc) return;
       this.#set(this.anchorNode, this.anchorOffset, n, offset);
     }
     setBaseAndExtent(a, ao, f, fo) {
+      node(a);
+      ao = num(ao);
+      node(f);
+      fo = num(fo);
       ao = point(a, ao);
       fo = point(f, fo);
       if (rootOf(a) !== doc || rootOf(f) !== doc) return;

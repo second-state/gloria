@@ -7,7 +7,7 @@
 (function ($, hooks, S) {
   'use strict';
   const self = globalThis;
-  const { secret, expose, fail, handlerAccessor, MessageEvent, pack, unpack } = S;
+  const { secret, expose, fail, handlerAccessor, messageEvent, pack, unpack, usv } = S;
   const { fetching, resolveUrl, documentParts, utf8Text, findHeader, HREF, PROTOCOL, ORIGIN } = S.net;
 
   // The attributes of a global scope are properties of the global object (WebIDL, `[Global]`): `var onmessage`
@@ -28,9 +28,9 @@
     try {
       [data, ports] = unpack(text, buffers);
     } catch {
-      return new MessageEvent('messageerror', {});
+      return messageEvent('messageerror', { __proto__: null });
     }
-    return new MessageEvent('message', { data, ports });
+    return messageEvent('message', { __proto__: null, data, ports });
   };
   expose('close', () => { $.workerClose(); });
 
@@ -43,8 +43,11 @@
     return Boolean(d) && u !== null && d[ORIGIN] !== 'null' && u[ORIGIN] === d[ORIGIN];
   };
   expose('importScripts', (...urls) => {
+    // Web IDL converts each URL of the script before the steps.
+    const strings = [];
+    for (let i = 0; i < urls.length; i++) strings[i] = usv(urls[i]);
     if ($.workerInfo()[1]) throw new TypeError('A module worker has no importScripts: it uses import');
-    const targets = urls.map((url) => {
+    const targets = strings.map((url) => {
       const u = resolveUrl(url);
       if (u === null) fail('SyntaxError', `'${url}' is not a valid URL`);
       return u[HREF];
