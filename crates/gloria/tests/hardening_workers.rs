@@ -332,15 +332,16 @@ fn a_forged_tag_makes_no_object_outside_the_lists() {
         // A length that is not a length.
         ("structuredClone({ [Symbol.toStringTag]: 'Array', length: -1 })", "RangeError"),
         ("structuredClone({ [Symbol.toStringTag]: 'Array', length: 2 ** 32 })", "RangeError"),
-        // A view that says that it is longer than its buffer.
-        ("{ const u = new Uint8Array(4); Object.defineProperty(u, 'length', { value: 1e9 }); structuredClone(u) }", "RangeError"),
-        ("{ const u = new Uint8Array(4); Object.defineProperty(u, 'byteOffset', { value: 1e9 }); structuredClone(u) }", "RangeError"),
-        // A view whose buffer is not a buffer.
-        ("{ const u = new Uint8Array(4); Object.defineProperty(u, 'buffer', { value: [1, 2, 3] }); structuredClone(u) }", "TypeError"),
     ];
     for (code, name) in tries {
         let out = ev(&mut h, code);
         assert!(out.starts_with(&format!("error: {name}")), "{code}: {out}");
+    }
+    // A view with an own `length`, `byteOffset`, or `buffer`: `serialize` reads the view with the getters of the
+    // start, so the copy has the bytes of the view.
+    for member in ["length', { value: 1e9 }", "byteOffset', { value: 1e9 }", "buffer', { value: [1, 2, 3] }"] {
+        let code = format!("{{ const u = new Uint8Array([1, 2, 3, 4]).subarray(1); Object.defineProperty(u, '{member}); const c = structuredClone(u); c.constructor.name + ' ' + c.join() }}");
+        assert_eq!(ev(&mut h, &code), "Uint8Array 2,3,4", "{code}");
     }
     // A key that sets a prototype in an assignment is an own property of the copy.
     assert_eq!(ev(&mut h, "{ const o = JSON.parse('{\"__proto__\": {\"polluted\": 1}}'); const c = structuredClone(o); [Object.getPrototypeOf(c) === Object.prototype, Object.hasOwn(c, '__proto__'), ({}).polluted].join() }"), "true,true,");

@@ -222,6 +222,15 @@ impl Vm {
     pub fn define_own(&mut self, o: ObjId, key: PropKey, desc: &PropDesc) -> JsResult<bool> {
         if self.is_proxy(o) { return proxy::define_own(self, o, key, desc); }
         if self.is_typed_array(o) { if let Some(r) = typedarray::define_own(self, o, key, desc)? { return Ok(r); } }
+        // A property that the host calculates (an item of a collection, a named property) is not in the shape, so
+        // the ordinary steps cannot change it. As Web IDL says for a legacy platform object, a data descriptor with
+        // a value goes to the setter of the host, and another descriptor fails.
+        if self.is_host(o) && self.heap.lookup(o, key).is_none() && self.host_get_own(o, key).is_some() {
+            return match desc.value {
+                Some(v) if !desc.is_accessor() => Ok(self.host_set(o, key, v)? == Some(true)),
+                _ => Ok(false),
+            };
+        }
         match &self.heap.obj(o).kind {
             ObjectKind::Array(a) => {
                 if key == PropKey::Atom(self.names.length) {

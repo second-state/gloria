@@ -2030,7 +2030,26 @@ What rule 1 does not cover (the author of a binding must know it):
 - An object that a script makes or gets is not guarded: an instance of an interface, a subclass, a dictionary.
   A script can give it an own property with each name. Thus the bindings read internal state of an instance from
   a private name or from a `WeakMap` of the bindings, never from a public property (`blobType` in `net.js` is the
-  model: `blob.type` of a `Blob` with an own `type` property is text of the script).
+  model: `blob.type` of a `Blob` with an own `type` property is text of the script). A node is such an object
+  too. The bindings read the state of a node with `$.kind`, `$.isHtml`, `$.attr`, `$.control`, `$.collection`,
+  and the getters of the start that the prelude shares (`S.parentOf`, `S.connected`, `S.ownerOf`, `S.nodeNameOf`,
+  `S.localNameOf`, `S.firstOf`, `S.lastOf`, `S.nextOf`, `S.previousOf`, `S.childNodesOf`, `S.childrenOf`,
+  `S.parentElementOf`, `S.nodeValueOf`, `S.dataOf`, `S.textOf`, and the setters `S.setDataOf` and `S.setTextOf`).
+  They call a method of a node through `S.tree` (`contains`, `clone`, `position`, `root`, `insertBefore`,
+  `appendChild`, `replaceChild`, `removeChild`, `attributeNames`, `clientRects`, `boundingRect`) or through its
+  interface (`P('Text').splitText.call(n, offset)`). A collection (`NodeList`, `HTMLCollection`, `DOMTokenList`,
+  `NamedNodeMap`) is such an object too: the bindings read it with `S.listLength`, `S.listItem`, and
+  `S.listArray`, not with `length`, an index, or its iterator. The other objects of the bindings that a script
+  holds give their state through a function of their class that reads the private names: `rangeState` for a
+  `Range` (`documents.js`; it is also the brand check), `S.reasonOf` for an `AbortSignal`, `imageParts` for an
+  `ImageData`, `ruleText` for a `CSSRule`. A method of such an object that calls another method of it uses the
+  method of the prototype (`Range.prototype.setStart.call(this, ...)`). The first test of
+  `tests/bindings_hardening.rs` gives the nodes and the other objects of its operations an own property for each
+  member of their prototypes (`own` in `SWEEP`), and it fails if a function of the bindings reads or calls one of
+  them. A conversion of a value of a script (a `Headers` object as `HeadersInit`, a `URL` object as a string)
+  reads the members of that value: the standards say so. A buffer source of a script is not such a value: the
+  bindings read a view with `S.viewParts` (the getters of the start), check its type with `S.typedArrayName`,
+  check a buffer with `S.isArrayBuffer` and `S.isSharedBuffer`, and copy the bytes with `S.copyBuffer`.
 - `x instanceof Blob` tells nothing about `x`. Use a brand check with a private name (`#x in o`) or the host data.
 - The data of a guarded `Map`, `Set`, or array that a script can reach is not kept. No list of the bindings that
   holds a decision is reachable from a script.

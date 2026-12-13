@@ -262,6 +262,20 @@ fn a_list_has_properties_that_the_host_calculates() {
     assert_eq!(eval(&mut e, "p[0] = 'own'; p.x = 2; delete p.x; [p[0], Object.keys(p).join('+'), 'x' in p].join()"), "own,0,false");
 }
 
+/// A definition of a property that the host calculates goes to the setter of the host. Before the fix, the engine
+/// tried to change a property that is not in the shape, and the host process stopped with a panic.
+#[test]
+fn a_definition_of_a_calculated_property_goes_to_the_host() {
+    let (mut e, _live) = engine();
+    let src = "var p = document.createElement('p'); var list = p.childNodes; p.appendChild(document.createElement('c0'));\n\
+        var r = [Reflect.defineProperty(list, '0', { value: 1 }), Reflect.defineProperty(list, '0', { get() { return 1; } }),\n\
+            Reflect.defineProperty(list, '0', { enumerable: true })];\n\
+        try { Object.defineProperty(list, '0', { value: 1 }); r.push('no error'); } catch (err) { r.push(err.constructor.name); }\n\
+        try { Object.freeze(list); r.push('no error'); } catch (err) { r.push(err.constructor.name); }\n\
+        r.push(list[0].nodeName, Object.getOwnPropertyDescriptor(list, '0').get === undefined); r.join()";
+    assert_eq!(eval(&mut e, src), "false,false,false,TypeError,TypeError,c0,true");
+}
+
 #[test]
 fn a_method_checks_the_type_of_this() {
     let (mut e, _live) = engine();

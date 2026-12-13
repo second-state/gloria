@@ -18,6 +18,84 @@
     }
   };
   const isNode = dom ? (v) => v !== null && typeof v === 'object' && $.kind(v) !== 0 : () => false;
+  // The state of a node, with the getters of the start. A script can give a node its own `parentNode`,
+  // `isConnected`, `ownerDocument`, `nodeName`, or `localName`. A getter of a script can give a false value, and
+  // it must not run in an algorithm of the tree. `$.kind` gives the node type.
+  const getterOf = (name, key) => (dom ? Object.getOwnPropertyDescriptor(P(name), key).get : undefined);
+  const parentGet = getterOf('Node', 'parentNode'), connectedGet = getterOf('Node', 'isConnected'), ownerGet = getterOf('Node', 'ownerDocument');
+  const nodeNameGet = getterOf('Node', 'nodeName'), localNameGet = getterOf('Element', 'localName');
+  const parentOf = (n) => parentGet.call(n), connected = (n) => connectedGet.call(n), ownerOf = (n) => ownerGet.call(n);
+  const nodeNameOf = (n) => nodeNameGet.call(n), localNameOf = (el) => localNameGet.call(el);
+  const firstGet = getterOf('Node', 'firstChild'), lastGet = getterOf('Node', 'lastChild'), nextGet = getterOf('Node', 'nextSibling');
+  const previousGet = getterOf('Node', 'previousSibling'), childNodesGet = getterOf('Node', 'childNodes'), parentElementGet = getterOf('Node', 'parentElement');
+  const nodeValueGet = getterOf('Node', 'nodeValue'), childrenGet = getterOf('Element', 'children');
+  const dataDesc = dom ? Object.getOwnPropertyDescriptor(P('CharacterData'), 'data') : undefined;
+  const firstOf = (n) => firstGet.call(n), lastOf = (n) => lastGet.call(n), nextOf = (n) => nextGet.call(n), previousOf = (n) => previousGet.call(n);
+  const childNodesOf = (n) => childNodesGet.call(n), parentElementOf = (n) => parentElementGet.call(n), nodeValueOf = (n) => nodeValueGet.call(n);
+  const childrenOf = (el) => childrenGet.call(el);
+  const dataOf = (n) => dataDesc.get.call(n), setDataOf = (n, v) => dataDesc.set.call(n, v);
+  const textDesc = dom ? Object.getOwnPropertyDescriptor(P('Node'), 'textContent') : undefined;
+  const textOf = (n) => textDesc.get.call(n), setTextOf = (n, v) => textDesc.set.call(n, v);
+  // A collection (NodeList, HTMLCollection, DOMTokenList, NamedNodeMap) is an object that a script holds. The
+  // getter `length` and the method `item` of the start work for each kind. `listArray` gives the items in a new
+  // array of the bindings.
+  const listLengthGet = getterOf('NodeList', 'length'), listItemFn = dom ? P('NodeList').item : undefined;
+  const listLength = (list) => listLengthGet.call(list), listItem = (list, i) => listItemFn.call(list, i);
+  const listArray = (list) => {
+    const out = [];
+    for (let i = 0, n = listLength(list); i < n; i++) out[i] = listItem(list, i);
+    return out;
+  };
+  // The methods of the nodes. The bindings read a method from its interface when they call it: they see the
+  // method of the start (a later part of the bindings can replace it, as `custom.js` does for `cloneNode`).
+  const NodeP = dom ? P('Node') : undefined, ElementP = dom ? P('Element') : undefined;
+  const tree = {
+    contains: (a, b) => NodeP.contains.call(a, b),
+    clone: (n, deep) => NodeP.cloneNode.call(n, deep),
+    position: (a, b) => NodeP.compareDocumentPosition.call(a, b),
+    root: (n) => NodeP.getRootNode.call(n),
+    insertBefore: (parent, n, ref) => NodeP.insertBefore.call(parent, n, ref),
+    appendChild: (parent, n) => NodeP.appendChild.call(parent, n),
+    replaceChild: (parent, n, old) => NodeP.replaceChild.call(parent, n, old),
+    removeChild: (parent, n) => NodeP.removeChild.call(parent, n),
+    attributeNames: (el) => ElementP.getAttributeNames.call(el),
+    clientRects: (el) => ElementP.getClientRects.call(el),
+    boundingRect: (el) => ElementP.getBoundingClientRect.call(el),
+  };
+  // A buffer source of a script, with the getters of the start: a script can give a view its own `buffer`,
+  // `byteOffset`, `byteLength`, or `length`, and a buffer its own `slice`. `viewParts` needs a value for which
+  // `ArrayBuffer.isView` is true, and it gives [the name of the type or 'DataView', buffer, byteOffset,
+  // byteLength, length].
+  const getOf = (o, k) => Object.getOwnPropertyDescriptor(o, k).get;
+  const typedProto = Object.getPrototypeOf(win.Uint8Array.prototype), viewProto = win.DataView.prototype;
+  const typedName = getOf(typedProto, Symbol.toStringTag), typedBuffer = getOf(typedProto, 'buffer'), typedOffset = getOf(typedProto, 'byteOffset');
+  const typedBytes = getOf(typedProto, 'byteLength'), typedLength = getOf(typedProto, 'length');
+  const viewBuffer = getOf(viewProto, 'buffer'), viewOffset = getOf(viewProto, 'byteOffset'), viewBytes = getOf(viewProto, 'byteLength');
+  const viewParts = (v) => {
+    const name = typedName.call(v);
+    if (name === undefined) {
+      // The getters of a DataView throw for a detached buffer.
+      const buffer = viewBuffer.call(v);
+      return isDetached(buffer) ? ['DataView', buffer, 0, 0, 0] : ['DataView', buffer, viewOffset.call(v), viewBytes.call(v), viewBytes.call(v)];
+    }
+    return [name, typedBuffer.call(v), typedOffset.call(v), typedBytes.call(v), typedLength.call(v)];
+  };
+  const typedArrayName = (v) => typedName.call(v);
+  // The brand checks of the buffers. The getter `byteLength` throws for another object.
+  const bufferBytes = getOf(win.ArrayBuffer.prototype, 'byteLength'), bufferDetached = getOf(win.ArrayBuffer.prototype, 'detached');
+  const sharedBytes = typeof win.SharedArrayBuffer === 'function' ? getOf(win.SharedArrayBuffer.prototype, 'byteLength') : null;
+  const brand = (get, v) => {
+    if (get === null || v === null || typeof v !== 'object') return false;
+    try { get.call(v); return true; } catch { return false; }
+  };
+  const isArrayBuffer = (v) => brand(bufferBytes, v), isSharedBuffer = (v) => brand(sharedBytes, v);
+  const isDetached = (buffer) => isArrayBuffer(buffer) && bufferDetached.call(buffer);
+  // A copy of the bytes of a buffer or of a view, as a new ArrayBuffer. A detached buffer holds no bytes.
+  const copyBuffer = (v) => {
+    const [buffer, offset, length] = ArrayBuffer.isView(v) ? viewParts(v).slice(1, 4) : [v, 0, (isArrayBuffer(v) ? bufferBytes : sharedBytes).call(v)];
+    if (isDetached(buffer)) return new win.ArrayBuffer(0);
+    return new win.Uint8Array(buffer, offset, length).slice().buffer;
+  };
   const addListener = P('EventTarget').addEventListener, removeListener = P('EventTarget').removeEventListener;
   const dispatch = P('EventTarget').dispatchEvent;
   const hooks = {};
@@ -184,7 +262,7 @@
   // ---- AbortController ----
 
   const secret = {};
-  let abortSignal, isAborted, isSignal, follow;
+  let abortSignal, isAborted, isSignal, follow, reasonOf;
   class AbortSignal extends win.EventTarget {
     #aborted = false;
     #reason = undefined;
@@ -212,13 +290,14 @@
       const list = seq(signals, (x) => { if (!isSignal(x)) throw new TypeError('A value is not an AbortSignal'); return x; });
       const s = new AbortSignal(secret);
       for (const other of list) {
-        if (isAborted(other)) { abortSignal(s, other.reason); break; }
-        follow(other, () => abortSignal(s, other.reason));
+        if (isAborted(other)) { abortSignal(s, reasonOf(other)); break; }
+        follow(other, () => abortSignal(s, reasonOf(other)));
       }
       return s;
     }
     static {
       isAborted = (s) => s.#aborted;
+      reasonOf = (s) => s.#reason;
       isSignal = (s) => s !== null && typeof s === 'object' && #aborted in s;
       follow = (s, step) => { s.#steps.push(step); };
       abortSignal = (s, reason) => {
@@ -316,8 +395,11 @@
     if (v === null) return 'null';
     try {
       if (isNode(v)) {
-        if ($.kind(v) === 1) return `<${v.localName}${v.id ? '#' + v.id : ''}${v.className ? '.' + v.className.split(/\s+/).join('.') : ''}>`;
-        return $.kind(v) === 3 ? `#text ${JSON.stringify(v.data)}` : v.nodeName;
+        if ($.kind(v) === 1) {
+          const id = $.attr(v, 'id'), cls = $.attr(v, 'class');
+          return `<${localNameOf(v)}${id ? '#' + id : ''}${cls ? '.' + cls.split(/\s+/).join('.') : ''}>`;
+        }
+        return $.kind(v) === 3 ? `#text ${JSON.stringify(dataOf(v))}` : nodeNameOf(v);
       }
       if (v instanceof Error) return (depth === 0 && typeof v.stack === 'string' && v.stack) || describe(v);
       if (seen.includes(v)) return '[Circular]';
@@ -461,8 +543,9 @@
         case 'DOMException': r.push('DOMException', String(v.message), String(v.name)); break;
         default:
           if (viewTypes.has(tag) && ArrayBuffer.isView(v)) {
-            if (v.buffer.detached) noClone('A view of a detached ArrayBuffer');
-            r.push('View', tag, enc(v.buffer), v.byteOffset, tag === 'DataView' ? v.byteLength : v.length);
+            const [name, buffer, offset, , length] = viewParts(v);
+            if (isDetached(buffer)) noClone('A view of a detached ArrayBuffer');
+            r.push('View', name, enc(buffer), offset, length);
           } else if (ports.is(v) && moving.has(v)) {
             r.push('Port', v);
           } else {
@@ -566,6 +649,7 @@
 
   // The values that the other parts of the bindings use.
   hooks.shared = { dom, P, serialize, deserialize, ports, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
-    handlerAccessor, isNode, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
+    handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
+    parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
   return hooks;
 })
