@@ -3047,6 +3047,13 @@ Implemented:
   - `XMLHttpRequest`: asynchronous and synchronous, the events, `timeout`, `withCredentials`, `upload` (the
     events only), and the response types `text`, `json`, `arraybuffer`, `blob`.
   - `navigator.sendBeacon`, `onLine`, `language`, `languages`, `cookieEnabled`; `document.cookie`.
+  - `keepalive` (`fetch` with `keepalive: true`, and each beacon). The bodies of the `keepalive` requests of one
+    document that are not complete are at most 64 KiB (`js::net::KEEPALIVE_BYTES`; the preflight of such a request
+    holds the bytes of its body too). Above it `sendBeacon` gives false and `fetch` rejects with a `TypeError`.
+    `netStart` counts the bytes of the body itself. When the document goes away, its `keepalive` requests go on
+    (`Core::end_fetch`): the page drops their events and does not store the cookies of their responses. The
+    requests of the documents that went away are at most 32 for a page, with at most 256 KiB of bodies
+    (`KEPT_REQUESTS`, `KEPT_BYTES`); the page cancels a request above these limits.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
 - The Streams Standard (`js/streams.js`; the tests are `tests/streams.rs`). The table shows what the page has.
 
@@ -3089,7 +3096,7 @@ Not implemented:
 
 - In the network interfaces: the body of a response in parts while the network sends it (`response.body` is a
   stream that gives its first chunk when the body is complete); a stream as the body of a request; readable
-  byte streams; the HTTP cache (`cache` is stored and not used); `integrity`; `keepalive` after the document goes away;
+  byte streams; the HTTP cache (`cache` is stored and not used); `integrity`; the cookies of the response of a `keepalive` request whose document went away;
   the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
   policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`

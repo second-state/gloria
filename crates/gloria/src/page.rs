@@ -995,6 +995,8 @@ pub(crate) struct Core {
     pub(crate) settings: crate::navigate::NavSettings,
     /// The requests of scripts (`fetch`, `XMLHttpRequest`). They are not in `loads`: the `load` event does not wait for them.
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
+    /// The `keepalive` requests of the documents that went away, and the bytes of their bodies (`Core::end_fetch`).
+    pub(crate) kept: HashMap<RequestId, usize>,
     /// The `blob:` URLs of the documents and of the workers of the page.
     pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
     /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
@@ -2175,6 +2177,7 @@ impl Page {
             cookies: crate::net::cookie::CookieJar::new(),
             settings: crate::navigate::NavSettings::default(),
             fetches: HashMap::new(),
+            kept: HashMap::new(),
             blobs: HashMap::new(),
             blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
@@ -2762,10 +2765,15 @@ impl Page {
         debug_assert!(self.frame_stack.is_empty(), "the document of the page changes while the page is not in a frame");
         // The workers go away with their documents.
         self.drop_workers();
-        // The frames go away with the engine. Their requests end here.
-        let open: Vec<RequestId> = dom::state(&self.dom).frames.values().flat_map(|e| e.core.loads.keys().chain(e.core.fetches.keys()).copied().collect::<Vec<_>>()).collect();
-        for id in open {
+        // The frames go away with the engine. Their requests end here; a `keepalive` request goes on.
+        let frames = &dom::state(&self.dom).frames;
+        let loads: Vec<RequestId> = frames.values().flat_map(|e| e.core.loads.keys().copied().collect::<Vec<_>>()).collect();
+        let fetches: Vec<(RequestId, Option<usize>)> = frames.values().flat_map(|e| e.core.fetches.iter().map(|(id, l)| (*id, l.keepalive)).collect::<Vec<_>>()).collect();
+        for id in loads {
             self.c.hosts.network.cancel(id);
+        }
+        for (id, keepalive) in fetches {
+            self.c.end_fetch(id, keepalive);
         }
         self.sides.clear();
         self.frame_loaded.clear();
@@ -3193,6 +3201,8 @@ impl Page {
                 self.in_frame(frame, move |page| page.net_event(id, event));
             } else if let Some(worker) = self.worker_of_request(id) {
                 self.worker_net_event(worker, id, event);
+            } else if self.c.kept.contains_key(&id) {
+                self.c.kept_event(id, &event);
             }
         }
         if std::mem::take(&mut self.modules_came) {

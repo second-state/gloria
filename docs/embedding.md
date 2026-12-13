@@ -421,6 +421,8 @@ request has `ResourceKind::Other`, and its method can be each HTTP method. **The
 sends the `Origin` header and the preflight, it reads the `Access-Control-*` headers of the response, and it hides
 a response that the other origin did not permit. The host does none of this: it gives each response as it is.
 The page follows the redirects of these requests also. `Page::is_loading` is true while such a request is open.
+A beacon and a `fetch` with `keepalive` go on when their document goes away: the page does not cancel them, and
+it drops their events (at most 32 such requests for a page).
 `data:` and `blob:` URLs do not go to the host.
 
 A synchronous `XMLHttpRequest` blocks the page: the page calls `Network::poll` in a loop until the request ends.

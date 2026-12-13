@@ -368,7 +368,6 @@ fn i2_the_beacon_of_a_document_that_went_away() {
 /// The Beacon API: the body of the beacons that are not complete is at most 64 KiB. A larger body gives `false`
 /// and no request. Gloria sends each beacon and gives `true`.
 #[test]
-#[ignore = "defect: sendBeacon has no 64 KiB limit"]
 fn i2_a_beacon_over_64_kib_gives_false() {
     let mut h = page("", &[file("/beacon", ScriptedResponse::new(204, "text/plain", b""))]);
     h.net.hold("POST", &format!("{A}/beacon"));
@@ -379,7 +378,6 @@ fn i2_a_beacon_over_64_kib_gives_false() {
 /// The Fetch Standard: a `keepalive` request whose body makes the bodies of the open `keepalive` requests larger
 /// than 64 KiB is a network error.
 #[test]
-#[ignore = "defect: fetch with keepalive has no 64 KiB limit"]
 fn i2_a_keepalive_fetch_over_64_kib_fails() {
     let mut h = page("", &[file("/k", ScriptedResponse::new(200, "text/plain", b"ok"))]);
     eval(&mut h, "window.got = null; fetch('/k', { method: 'POST', body: 'x'.repeat(65 * 1024), keepalive: true }).then(() => { got = 'sent'; }, (e) => { got = e.name; }); return 1");
@@ -412,7 +410,6 @@ impl Network for CancelNet {
 /// Fetch Standard, "keepalive"). Gloria cancels each request of a document that goes away (`Core::release`):
 /// `keepalive` is read and not used.
 #[test]
-#[ignore = "defect: a beacon and a keepalive fetch are canceled when the document goes away"]
 fn i2_a_beacon_in_pagehide_outlives_the_document() {
     let net = ScriptedNetwork::new();
     let clock = ManualClock::new();
@@ -430,6 +427,50 @@ fn i2_a_beacon_in_pagehide_outlives_the_document() {
     assert_eq!(ids.len(), 2, "the document sent {ids:?} in pagehide");
     let canceled: Vec<String> = ids.iter().filter(|(id, _)| canceled.borrow().contains(id)).map(|(_, u)| u.clone()).collect();
     assert!(canceled.is_empty(), "the page canceled {canceled:?}");
+}
+
+/// The limit counts the requests that are not complete. A request that ends gives its bytes back, and a beacon
+/// whose CORS preflight waits holds the bytes of its body.
+#[test]
+fn i2_the_keepalive_limit_counts_the_open_requests() {
+    let mut h = page("", &[file("/beacon", ScriptedResponse::new(204, "text/plain", b""))]);
+    h.net.respond("OPTIONS", &format!("{B}/b"), ScriptedResponse::new(200, "text/plain", b""));
+    h.net.hold("POST", &format!("{A}/beacon"));
+    assert_eq!(eval(&mut h, "return navigator.sendBeacon('/beacon', 'x'.repeat(40 * 1024))"), "true");
+    assert_eq!(eval(&mut h, "return navigator.sendBeacon('/beacon', 'x'.repeat(40 * 1024))"), "false");
+    h.net.release("POST", &format!("{A}/beacon"));
+    settle(&mut h);
+    h.net.hold("OPTIONS", &format!("{B}/b"));
+    let out = eval(&mut h, "const big = new Blob(['x'.repeat(40 * 1024)], { type: 'application/json' }); return [navigator.sendBeacon('http://b.test/b', big), navigator.sendBeacon('/beacon', 'x'.repeat(40 * 1024))]");
+    assert_eq!(out, "[true,false]");
+}
+
+/// The `keepalive` requests of the documents that went away have a limit for the page: a page that makes and drops
+/// documents does not keep requests in the host without a limit. Each document of the frame sends a beacon of
+/// 60 KiB in `pagehide`; the page keeps four of them (256 KiB) and cancels the others.
+#[test]
+fn i2_the_kept_requests_of_a_page_have_a_limit() {
+    let net = ScriptedNetwork::new();
+    let clock = ManualClock::new();
+    let (started, canceled) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+    let network = CancelNet { inner: net.clone(), started: started.clone(), canceled: canceled.clone() };
+    let hosts = Hosts { text: Box::new(FixedText::new()), network: Box::new(network), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let page_ = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    let inner = "<script>addEventListener('pagehide', () => navigator.sendBeacon('/beacon', 'x'.repeat(60 * 1024)));</script>";
+    let mut files = vec![file("/beacon", ScriptedResponse::new(204, "text/plain", b""))];
+    for i in 0..7 {
+        files.push(file(&format!("/inner{i}"), html(inner)));
+    }
+    let mut h = load(Harness { page: page_, net, clock }, "<iframe id=f src='/inner0'></iframe>", &files);
+    h.net.hold("POST", &format!("{A}/beacon"));
+    for i in 1..7 {
+        eval(&mut h, &format!("document.getElementById('f').src = '/inner{i}'; return 1"));
+        settle(&mut h);
+    }
+    let ids: Vec<RequestId> = started.borrow().iter().filter(|(_, u)| u.ends_with("/beacon")).map(|(id, _)| *id).collect();
+    assert_eq!(ids.len(), 6);
+    let kept = ids.iter().filter(|id| !canceled.borrow().contains(id)).count();
+    assert_eq!(kept, 4);
 }
 
 // ==== Item 3: the Rust checks of the internal functions ====

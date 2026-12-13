@@ -99,8 +99,12 @@ impl Core {
         self.module_files.borrow_mut().forget(old.doc_id);
         // The `blob:` URLs of a global scope go away with it (File API, "Lifetime of blob URLs").
         self.blobs.retain(|_, b| b.doc != old.doc_id);
-        for id in old.loads.keys().chain(old.fetches.keys()) {
+        for id in old.loads.keys() {
             self.hosts.network.cancel(*id);
+        }
+        // A `keepalive` request goes on (`end_fetch`).
+        for (id, load) in std::mem::take(&mut old.fetches) {
+            self.end_fetch(id, load.keepalive);
         }
         if let Some(parser) = old.parser.take() {
             self.keep_spare(parser.into_spare());

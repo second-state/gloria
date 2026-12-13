@@ -993,8 +993,13 @@
   // One HTTP exchange. `on` gets `response` (status, headers, URL), and then `done` (an ArrayBuffer), `error` (a
   // message), or `timeout`. `sync` is `null`, or `{ limit }` for a request that waits in this call.
   // The result is a function that stops the exchange.
-  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on) => {
-    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer);
+  // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
+  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false) => {
+    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep);
+    if (id === -1) {
+      on('error', 'The keepalive requests of the document that are not complete have more than 64 KiB of bodies', 'keepalive');
+      return () => {};
+    }
     let open = true;
     const handler = (kind, a, b, c) => {
       if (!open) return;
@@ -1021,12 +1026,15 @@
   const withoutFragment = (url) => { const at = url.indexOf('#'); return at < 0 ? url : url.slice(0, at); };
 
   // Runs the fetch algorithm of the Fetch Standard (sections 4.1 to 4.4, and the CORS protocol of section 3.2) for one
-  // request. `req` has `method`, `url`, `headers`, `bytes`, `mode`, `credentials`, `redirect`, and `referrer`.
+  // request. `req` has `method`, `url`, `headers`, `bytes`, `mode`, `credentials`, `redirect`, `referrer`, and
+  // `keepalive` (optional).
   // `cb.response(info, raw)` gets the filtered response: `type`, `status`, `headers`, `url`, `redirected`. `raw` has
   // the `status`, the `headers`, and the `url` of the response without the filter: only the page reads it, for
   // the script of a worker. `cb.done(bytes)` gets the body (`null` for an opaque response; with `req.script`, the
   // page gets the body of an opaque response also, to run it). `cb.fail(kind, message)` gets a network error;
-  // `kind` is `network` or `timeout`. The result is a function that stops the request without a call of `cb`.
+  // `kind` is `network`, `timeout`, or `keepalive` (the bodies of the `keepalive` requests of the document are over
+  // their limit; the page calls `cb.fail` before `fetching` returns). The result is a function that stops the
+  // request without a call of `cb`.
   const fetching = (req, sync, cb) => {
     const doc = documentParts();
     const origin = doc ? doc[ORIGIN] : 'null';
@@ -1125,11 +1133,11 @@
       const send = () => {
         stop = exchange(sync, method, url, sent, bytes, credentials, req.referrer, (kind, a, b, c) => {
           if (finished) return;
-          if (kind === 'error') return failWith(a);
+          if (kind === 'error') return failWith(a, b || 'network');
           if (kind === 'timeout') return failWith('The request did not end in its time limit', 'timeout');
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           return onResponse(a, b, c || url);
-        });
+        }, req.keepalive === true);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1181,9 +1189,11 @@
       preflight.push(['Origin', requestOrigin()]);
       let preflightStatus = 0;
       let preflightHeaders = [];
+      // The preflight of a `keepalive` request holds the bytes of its body in the limit.
+      const keep = req.keepalive === true ? (bytes && bytes.length ? exact(bytes) : true) : false;
       stop = exchange(sync, 'OPTIONS', url, preflight, null, false, req.referrer, (kind, a, b) => {
         if (finished) return;
-        if (kind === 'error') return failWith(a);
+        if (kind === 'error') return failWith(a, b || 'network');
         if (kind === 'timeout') return failWith('The request did not end in its time limit', 'timeout');
         if (kind === 'response') { preflightStatus = a; preflightHeaders = b; return; }
         if (!corsCheck(url, preflightHeaders)) return failWith('The CORS check of the preflight failed');
@@ -1204,7 +1214,7 @@
           }
         }
         send();
-      });
+      }, keep);
     };
     step(req.url);
     return () => {
@@ -1225,7 +1235,7 @@
     let response = null;
     let body = null;
     let settle = null;
-    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: referrerOf(s) }, null, {
+    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: referrerOf(s), keepalive: s.keepalive }, null, {
       response(info) {
         response = makeResponse(info);
         body = responseState(response).body;
@@ -1567,9 +1577,15 @@
             if (!$.http('safelistedRequest', 'Content-Type', type)) mode = 'cors';
           }
         }
-        // The page sends the request and does not read the response.
-        fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client' }, null, { response() {}, done() {}, fail() {} });
-        return true;
+        // The page sends the request and does not read the response. The request outlives the document. The
+        // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB.
+        let refused = false;
+        fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true }, null, {
+          response() {},
+          done() {},
+          fail(kind) { if (kind === 'keepalive') refused = true; },
+        });
+        return !refused;
       },
       writable: true,
       enumerable: true,

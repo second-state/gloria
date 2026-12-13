@@ -25,7 +25,20 @@ pub(crate) struct FetchLoad {
     /// The request has the cookies of the page, and the page stores the cookies of the response.
     credentials: bool,
     data: Vec<u8>,
+    /// `Some(bytes)` for a `keepalive` request: the bytes of the body that it holds in the limit of the document
+    /// (`KEEPALIVE_BYTES`). The request goes on when the document goes away (`Core::end_fetch`).
+    pub(crate) keepalive: Option<usize>,
 }
+
+/// The largest sum of the bodies of the `keepalive` requests of one document that are not complete (Fetch Standard,
+/// "HTTP-network-or-cache fetch"; Beacon API). `sendBeacon` gives false and `fetch` fails above it.
+pub(crate) const KEEPALIVE_BYTES: usize = 64 * 1024;
+
+/// The `keepalive` requests of the documents that went away: at most this number for a page, with at most
+/// `KEPT_BYTES` of bodies. The page cancels a request above the limits. Thus a page that makes and drops documents
+/// does not keep requests in the host without a limit.
+pub(crate) const KEPT_REQUESTS: usize = 32;
+pub(crate) const KEPT_BYTES: usize = 4 * KEEPALIVE_BYTES;
 
 /// What a network event of a script request gives to the script.
 pub(crate) enum FetchOut {
@@ -58,12 +71,34 @@ impl Core {
         }
     }
 
-    /// Stops all requests of scripts. The document goes away.
+    /// Stops all requests of scripts. The document goes away. A `keepalive` request goes on (`end_fetch`).
     pub(crate) fn cancel_fetches(&mut self) {
-        for (id, _) in self.fetches.drain() {
-            self.hosts.network.cancel(id);
+        let fetches: Vec<(RequestId, Option<usize>)> = self.fetches.drain().map(|(id, load)| (id, load.keepalive)).collect();
+        for (id, keepalive) in fetches {
+            self.end_fetch(id, keepalive);
         }
         self.blobs.clear();
+    }
+
+    /// A request of a script of a document that goes away. The page cancels it, but a `keepalive` request goes on
+    /// (Fetch Standard, "keepalive"; a beacon in `pagehide` must reach the server). The page keeps its id in
+    /// `kept` and drops its events; it does not store the cookies of the response. Above `KEPT_REQUESTS` or
+    /// `KEPT_BYTES` the page cancels the request.
+    pub(crate) fn end_fetch(&mut self, id: RequestId, keepalive: Option<usize>) {
+        let held: usize = self.kept.values().sum();
+        match keepalive {
+            Some(bytes) if self.kept.len() < KEPT_REQUESTS && held + bytes <= KEPT_BYTES => {
+                self.kept.insert(id, bytes);
+            }
+            _ => self.hosts.network.cancel(id),
+        }
+    }
+
+    /// An event of a request in `kept`. The request leaves the list at its end.
+    pub(crate) fn kept_event(&mut self, id: RequestId, event: &NetworkEvent) {
+        if matches!(event, NetworkEvent::Done | NetworkEvent::Error(_)) {
+            self.kept.remove(&id);
+        }
     }
 
     /// A number from the entropy of the host: for the boundary of a multipart body and for the name of a
@@ -130,7 +165,8 @@ pub(crate) fn out_values(vm: &mut Vm, out: FetchOut) -> JsResult<Vec<Value>> {
 
 // ---- One HTTP exchange ----
 
-/// `$.netStart(method, url, headers, body, credentials, referrer)`: starts a request and returns its id.
+/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive)`: starts a request and returns its id.
+/// The result is -1 if a `keepalive` request does not fit in `KEEPALIVE_BYTES`: the page does not send it.
 /// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
 /// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL, or empty for none), and
 /// `Cookie` (if `credentials` is true). The script gets the events through `hooks.netEvent`.
@@ -141,6 +177,15 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let body = buffer_bytes(vm, arg(args, 3));
     let credentials = vm.to_boolean(arg(args, 4));
     let referrer = string(vm, arg(args, 5))?;
+    // `keepalive`: false, true (the body of this request counts), or the body of the request that comes after
+    // this CORS preflight. Rust counts the bytes itself.
+    let keep = arg(args, 6);
+    let keepalive = match keep.as_bool() {
+        Some(false) => None,
+        Some(true) => Some(body.len()),
+        None if keep.is_nullish() => None,
+        None => Some(buffer_bytes(vm, keep).len()),
+    };
     // `net.js` makes these checks before the call. Rust makes them again: the host must not get a request line
     // or a header that a script built with a line break, and a document of the web must not read a local file.
     let headers_ok = headers.iter().all(|(n, v)| http::is_header_name(n) && !v.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r')));
@@ -173,8 +218,14 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             }
         }
     }
+    if let Some(bytes) = keepalive {
+        let open: usize = c.fetches.values().filter_map(|l| l.keepalive).sum();
+        if open + bytes > KEEPALIVE_BYTES {
+            return Ok(Value::int(-1));
+        }
+    }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new() });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive });
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other });
     Ok(Value::num(id.0 as f64))
 }
