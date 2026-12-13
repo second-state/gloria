@@ -2667,7 +2667,7 @@ impl Vm {
                     Instr::SetProto { obj, src } => {
                         let (o, p) = (reg!(obj).as_obj().unwrap(), reg!(src));
                         if p.is_object() || p.is_null() {
-                            self.heap.set_proto(o, p);
+                            self.heap.set_literal_proto(o, p);
                         }
                     }
                     Instr::CopyProps { obj, src } => {

@@ -1,7 +1,7 @@
 //! Inline caches must give the same result as the slow path after each change that makes an entry wrong.
 //! Each test runs one access site several times to fill the cache, changes an object, and runs the site again.
 
-use gloria_js::Engine;
+use gloria_js::{Engine, Value, Vm};
 
 fn eval(src: &str) -> String {
     Engine::new().eval_script(src).unwrap_or_else(|e| panic!("{src}: {e:?}"))
@@ -172,4 +172,25 @@ fn a_shape_id_that_the_gc_freed_gets_no_old_entry() {
         .eval_script("var seen = []; for (var i = 0; i < 2000; i++) { var o = {}; o['q' + i] = 'wrong'; seen.push(read(o)); o['r' + i] = 'wrong'; seen.push(read(o)); } seen.filter(function (v) { return v !== undefined; }).length")
         .unwrap();
     assert_eq!(out, "0");
+}
+
+/// An object literal with `__proto__` and no property before it gets the root shape of its prototype, not a
+/// dictionary shape: the caches can hold its shape.
+#[test]
+fn an_object_literal_with_a_prototype_has_no_dictionary_shape() {
+    let mut vm = Vm::new();
+    let src = "var p = { x: 7 }; var s = 0, o, n; for (var i = 0; i < 100; i++) { o = { __proto__: p, y: 1 }; n = { __proto__: null, z: i }; s += o.x + o.y + n.z }
+        [s, Object.getPrototypeOf(o) === p, Object.getPrototypeOf(n) === null, Object.keys(n).join()].join(' ')";
+    let r = vm.eval_source(src, false).unwrap_or_else(|_| panic!("the script threw"));
+    assert_eq!(vm.to_rust_string(r).unwrap(), "5750 true true z");
+    let dict = |vm: &mut Vm, name: &str| {
+        let key = vm.key(name);
+        let g = vm.realm.global;
+        let o = vm.get(g, key, Value::obj(g)).unwrap().as_obj().unwrap();
+        vm.heap.shape(vm.heap.obj(o).shape).dict.is_some()
+    };
+    assert!(!dict(&mut vm, "o") && !dict(&mut vm, "n"), "a literal with __proto__ has a dictionary shape");
+    // A property before `__proto__`: the slow path.
+    let r = vm.eval_source("var l = { a: 1, __proto__: p }; [l.a, l.x, Object.keys(l).join()].join(' ')", false).unwrap_or_else(|_| panic!("the script threw"));
+    assert_eq!(vm.to_rust_string(r).unwrap(), "1 7 a");
 }

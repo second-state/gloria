@@ -1974,6 +1974,20 @@ impl Heap {
         self.shapes[sid.0 as usize].proto = proto;
     }
 
+    /// `{ __proto__: proto, ... }`: set the prototype of the new object of an object literal. If the literal has
+    /// no property before `__proto__`, the object gets the root shape of `proto`. No code saw the object yet, so
+    /// no cache can depend on it. `set_proto` makes a dictionary shape, and each read of the object then misses the
+    /// caches.
+    pub(crate) fn set_literal_proto(&mut self, o: ObjId, proto: Value) {
+        let shape = self.shape(self.obj(o).shape);
+        if shape.len == 0 && shape.dict.is_none() && self.obj(o).marks == 0 {
+            let root = self.root_shape(proto);
+            self.obj_mut(o).shape = root;
+        } else {
+            self.set_proto(o, proto);
+        }
+    }
+
     /// The object `o` gets a change that an inline cache cannot see in the shape id: its prototype changes, or a
     /// property is removed or gets other attributes. Start a new epoch if a cache entry can depend on the object:
     /// the object is a prototype, or a cache holds its dictionary shape. If the object has a shape that is not
