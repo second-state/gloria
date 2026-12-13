@@ -105,7 +105,7 @@
     createCDATASection(data) {
       const d = document(this);
       data = str(data);
-      if (d.contentType === 'text/html') fail('NotSupportedError', 'An HTML document has no CDATA sections');
+      if (Reflect.get(D, 'contentType', d) === 'text/html') fail('NotSupportedError', 'An HTML document has no CDATA sections');
       // A CDATA section is a text node here: the serializer writes its text with character references.
       return P('Document').createTextNode.call(d, data);
     },

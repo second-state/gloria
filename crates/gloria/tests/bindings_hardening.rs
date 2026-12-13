@@ -64,6 +64,9 @@ var own;
   // The stack of `note` has the lines "Error", `note`, the reporting function, and the caller of that function.
   // The line of a function of the bindings ends with "<anonymous>" or "<anonymous>)". The text is read by
   // index: each method of a string is a reporting function now.
+  // The engine has proper tail calls: a function of the bindings that calls a member in the position of a tail
+  // call (`return o.m(x)`) has no line in the stack, and the caller of `note` is the script. The sweep does not
+  // find such a call.
   let busy = false;
   const note = (name) => {
     if (busy) return;
@@ -727,6 +730,51 @@ try {
   template.innerHTML = '<p>in</p>';
   own(template);
   say('template ' + template.content.firstChild.localName + ' ' + document.importNode(template.content, true).childNodes.length);
+  // The members of the character data, of the documents that a script made, and of the other binding objects.
+  const tx = own(document.createTextNode('abc'));
+  const txLength = tx.length, txPart = tx.substringData(1, 1);
+  tx.appendData('d'); tx.insertData(0, 'x'); tx.deleteData(0, 1); tx.replaceData(0, 1, 'y');
+  console.log(tx);
+  const md = own(document.implementation.createHTMLDocument('m'));
+  const xd = own(new DOMParser().parseFromString('<a/>', 'application/xml'));
+  say('data ' + txLength + ' ' + txPart + ' ' + tx.data + ' ' + (md.documentURI === md.URL) + ' ' + md.defaultView + ' ' + md.doctype.name + ' ' +
+    md.importNode(tx).data + ' ' + md.adoptNode(document.createElement('i')).nodeName + ' ' + xd.createCDATASection('c').data);
+  const mx = new XMLHttpRequest();
+  mx.open('POST', '/post');
+  mx.onload = P(() => say('xhr document ' + mx.responseText));
+  mx.send(md);
+  const titled = own(document.createElement('style'));
+  titled.title = 'T';
+  document.head.appendChild(titled);
+  say('sheet title ' + titled.sheet.title);
+  const ac5 = new AbortController();
+  ac5.abort();
+  fetch('/data', D({ signal: own(ac5.signal) })).catch(P((e) => say('aborted fetch ' + e.name)));
+  const kev = own(new KeyboardEvent('keypress', D({ key: 'a' })));
+  const gm = own(new DOMMatrix());
+  gm.scale3dSelf(2);
+  say('members ' + kev.which + ' ' + kev.charCode + ' ' + String(own(op.classList)) + ' ' + JSON.stringify(own(new DOMRect(1, 2, 3, 4))).length + ' ' +
+    JSON.stringify(own(new DOMPoint(1))).length + ' ' + JSON.parse(JSON.stringify(gm)).m11 + ' ' + JSON.stringify(own(performance.mark('pm'))).includes('pm') + ' ' +
+    ctx.createImageData(own(new ImageData(2, 1))).width);
+  const late = own(document.createElement('x-late'));
+  late.setAttribute('b', '1');
+  document.body.appendChild(late);
+  customElements.define('x-late', class extends HTMLElement {
+    static get observedAttributes() { return L('b'); }
+    static disabledFeatures = undefined;
+    static formAssociated = false;
+    adoptedCallback() {}
+    connectedCallback() {}
+    disconnectedCallback() {}
+    attributeChangedCallback(name, was, now) { say('upgrade ' + name + now); }
+  });
+  const sf = own(document.createElement('form'));
+  sf.innerHTML = '<button>s</button><input name=t>';
+  own(sf);
+  document.body.appendChild(sf);
+  sf.addEventListener('submit', P((e) => { e.preventDefault(); say('submit ' + (e.submitter === sf.firstChild)); }));
+  sf.requestSubmit(sf.firstChild);
+  try { sf.requestSubmit(sf.lastChild); } catch (e) { say('submitter ' + e.name); }
   // Canvas.
   const canvas = own(document.createElement('canvas'));
   canvas.width = canvas.height = 4;
@@ -800,7 +848,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
         "own resize P", "own request the data 1 1", "own request copy the data", "own params posted",
-        "own form post posted", "own blob post posted"] {
+        "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xhr document posted", "sheet title T",
+        "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
