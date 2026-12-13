@@ -294,6 +294,17 @@ impl Vm {
                     }
                 }
             }
+            ObjectKind::Host(_) => {
+                // A property that the host calculates (an item of a collection, a named property) is not in the
+                // shape, so the ordinary steps cannot change it. As Web IDL says for a legacy platform object, a
+                // data descriptor with a value goes to the setter of the host, and another descriptor fails.
+                if self.heap.lookup(o, key).is_none() && self.host_get_own(o, key).is_some() {
+                    return match desc.value {
+                        Some(v) if !desc.is_accessor() => Ok(self.host_set(o, key, v)? == Some(true)),
+                        _ => Ok(false),
+                    };
+                }
+            }
             _ => {}
         }
         Ok(self.ordinary_define(o, key, desc))

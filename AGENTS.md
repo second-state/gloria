@@ -127,7 +127,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Interned property names are not collected. A full collection frees the shapes that no live object uses.
 - The interface for host objects is done (`docs/js-engine-design.md`, section 2a; `crates/gloria-js/src/host.rs`;
   the example is `crates/gloria-js/tests/host.rs`): host data in the heap with `trace`, host classes, host state,
-  handles, and hooks for calculated properties. No host uses it yet. `Object.defineProperty` has no hook.
+  handles, and hooks for calculated properties. `Object.defineProperty` of a calculated property calls the `set` hook.
 - The browser half has HTML, the DOM tree, CSS, layout, the display list, and the page (`crates/gloria`), and the reference
   backend (`crates/gloria-ref`). The design and the list of what is not implemented are in `docs/browser-design.md`.
 - The engine is connected to the page. The nodes of the DOM tree are host objects in the heap of the engine

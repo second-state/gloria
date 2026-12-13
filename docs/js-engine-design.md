@@ -426,7 +426,11 @@ pub struct HostHooks {                          // HostHooks::NONE has no hooks
   the object. Thus the fast paths and the inline caches of ordinary properties stay correct, and an ordinary
   object pays nothing: `get_own` is in the path of a lookup that found nothing, `own_keys`, `set`, and `delete`
   add one comparison of the object kind in the slow path.
-- Limits: `Object.defineProperty` has no hook (it can make an ordinary property that hides a calculated one).
+- `Object.defineProperty` of a key that `get_own` gives goes to `set`, as Web IDL says for a legacy platform
+  object: a data descriptor with a value calls `set`, and the definition succeeds only if `set` gives
+  `Ok(Some(true))`. Another descriptor fails.
+- Limits: `Object.defineProperty` of a key that `get_own` does not give makes an ordinary property (an index
+  after the end of a list, for example). It hides the calculated property when the list grows.
   `get_own` must not run a script. A named getter that hides a property of the prototype chain needs no more
   work: an own property always comes before the prototype.
 
