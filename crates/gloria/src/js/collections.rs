@@ -6,7 +6,7 @@
 use super::node::{remove_attribute, set_attribute};
 use super::{arg, define, js, js_mut, nv, opt_str, string, this_el, with_core, R};
 use crate::css::properties::{canonical_name, parse_property_text, shorthand, Prop as CssProp};
-use crate::dom::{self, DomTree, NodeId, NodeKind};
+use crate::dom::{self, DomTree, NodeId, NodeKind, Table};
 use crate::style::{ComputedStyle, LineHeight, Size};
 use gloria_js::heap::{CONFIGURABLE, ENUMERABLE, WEC, WRITABLE};
 use gloria_js::{HostHooks, HostObject, JsResult, ObjId, Prop, PropKey, Tracer, Value, Vm};
@@ -197,8 +197,7 @@ fn all_nodes(vm: &Vm, kind: &Kind, root: NodeId) -> Vec<Value> {
     match kind {
         Kind::FormElements => {
             // The controls of the form can be outside of the form element (the `form` attribute).
-            let top = vm.root_of(root);
-            crate::forms::owned_by(vm, top, Some(root))
+            crate::forms::owned_by_form(vm, root)
                 .into_iter()
                 .filter(|n| {
                     (LISTED.iter().any(|t| vm.is_html(*n, t)) || crate::forms::is_form_associated(vm, *n))
@@ -808,11 +807,31 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             .into_iter()
             .find(|d| dom::NAMED_ELEMENTS.iter().any(|t| vm.is_html(*d, t)) && vm.attr(*d, "name") == Some(name.as_str()))?
     } else {
-        let top = vm.root_of(n);
-        crate::forms::owned_by(vm, top, Some(n)).into_iter().find(|d| {
-            (LISTED.iter().any(|t| vm.is_html(*d, t)) || crate::forms::is_form_associated(vm, *d))
-                && (vm.attr(*d, "name") == Some(name.as_str()) || vm.attr(*d, "id") == Some(name.as_str()))
-        })?
+        let listed = |d: NodeId| LISTED.iter().any(|t| vm.is_html(d, t)) || crate::forms::is_form_associated(vm, d);
+        let named = |d: NodeId| vm.attr(d, "name") == Some(name.as_str()) || vm.attr(d, "id") == Some(name.as_str());
+        if dom::in_doc(vm, n) {
+            // Most reads of a property find no control (`form.appendChild`). The tables of the names and of the ids
+            // of the document give the elements with the name: the search does not walk the document.
+            let doc = vm.document_of(n);
+            let mut found: Option<NodeId> = None;
+            for t in [Table::Name, Table::Id] {
+                for d in dom::indexed(vm, doc, t, &name) {
+                    if dom::in_doc(vm, d)
+                        && vm.document_of(d) == doc
+                        && named(d)
+                        && listed(d)
+                        && crate::forms::form_owner(vm, d) == Some(n)
+                        && found.is_none_or(|f| super::node::precedes(vm, d, f))
+                    {
+                        found = Some(d);
+                    }
+                }
+            }
+            found?
+        } else {
+            let top = vm.root_of(n);
+            crate::forms::owned_by(vm, top, Some(n)).into_iter().find(|d| listed(*d) && named(*d))?
+        }
     };
     Some(Prop::Data { value: found.value(), flags: CONFIGURABLE })
 }

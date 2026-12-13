@@ -155,6 +155,13 @@ impl ElementData {
     pub fn is_html(&self, name: &str) -> bool {
         self.name.ns == html5ever::ns!(html) && &*self.name.local == name
     }
+    /// The value of the attribute of a table of the document (`Table`).
+    fn indexed(&self, t: Table) -> Option<&str> {
+        match t {
+            Table::Id => self.id.as_deref(),
+            _ => self.attr(t.attr()),
+        }
+    }
     fn refresh(&mut self) {
         self.id = self.attr("id").map(str::to_string);
         self.classes = self.attr("class").map(|c| c.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default();
@@ -236,7 +243,7 @@ pub(crate) fn custom_data_mut(vm: &mut Vm, n: NodeId) -> Option<&mut CustomData>
 /// `DomTree::element_by_id` walks the tree.
 pub(crate) fn id_count(vm: &Vm, doc: NodeId, id: &str) -> usize {
     match &node(vm, doc).data {
-        NodeData::Document(d) => d.ids.get(id).map_or(0, Vec::len),
+        NodeData::Document(d) => d.ids.get(id).map_or(0, |set| set.len()),
         _ => 0,
     }
 }
@@ -290,7 +297,58 @@ pub struct DocumentData {
     adopted: Vec<(Rc<str>, Rc<str>)>,
     /// The elements of the tree of the document that have an `id` attribute, by the id (`set_tree_flags`,
     /// `id_changed`). The nodes are not roots: each one is in the tree of the document.
-    ids: std::collections::HashMap<String, Vec<NodeId>>,
+    ids: Index,
+    /// The elements of the tree of the document that have a `name` attribute, by the value. The same rules as for
+    /// `ids` apply. The named properties of a form read this table and `ids`.
+    names: Index,
+    /// The elements of the tree of the document that have a `form` attribute, by the value. The same rules as for
+    /// `ids` apply. `form.elements` reads this table.
+    form_refs: Index,
+}
+
+/// A table of a document: the elements by the value of an attribute. A set for each value: many elements can
+/// have the same name, and a removal must not search a list.
+type Index = std::collections::HashMap<String, std::collections::HashSet<NodeId>>;
+
+/// The tables of a document that find the elements by the value of an attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Table {
+    /// The `id` attribute.
+    Id,
+    /// The `name` attribute.
+    Name,
+    /// The `form` attribute.
+    Form,
+}
+
+impl Table {
+    const ALL: [Table; 3] = [Table::Id, Table::Name, Table::Form];
+
+    fn attr(self) -> &'static str {
+        match self {
+            Table::Id => "id",
+            Table::Name => "name",
+            Table::Form => "form",
+        }
+    }
+}
+
+impl DocumentData {
+    fn table(&self, t: Table) -> &Index {
+        match t {
+            Table::Id => &self.ids,
+            Table::Name => &self.names,
+            Table::Form => &self.form_refs,
+        }
+    }
+
+    fn table_mut(&mut self, t: Table) -> &mut Index {
+        match t {
+            Table::Id => &mut self.ids,
+            Table::Name => &mut self.names,
+            Table::Form => &mut self.form_refs,
+        }
+    }
 }
 
 /// The data of a shadow root.
@@ -478,7 +536,11 @@ impl Node {
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
             }
             NodeData::Document(d) => {
-                let ids: usize = d.ids.iter().map(|(id, list)| ID_ENTRY_BYTES + id.capacity() + list.capacity() * std::mem::size_of::<NodeId>()).sum();
+                let ids: usize = Table::ALL
+                    .iter()
+                    .flat_map(|t| d.table(*t))
+                    .map(|(id, list)| ID_ENTRY_BYTES + id.capacity() + list.capacity() * std::mem::size_of::<NodeId>())
+                    .sum();
                 std::mem::size_of::<DocumentData>() + BLOCK + ids
             }
             NodeData::Fragment(Some(s)) => std::mem::size_of::<ShadowData>() + BLOCK + s.slots.capacity() * std::mem::size_of::<NodeId>(),
@@ -628,6 +690,8 @@ impl DocumentData {
             details_toggles: Vec::new(),
             adopted: Vec::new(),
             ids: std::collections::HashMap::new(),
+            names: std::collections::HashMap::new(),
+            form_refs: std::collections::HashMap::new(),
         }
     }
 }
@@ -825,7 +889,7 @@ fn push_change(vm: &mut Vm, change: Change) {
 }
 
 /// Sets the flags `in_doc` and `connected` of `n` and of the nodes below it, the shadow trees included, and
-/// keeps the table of the ids of the document. A caller calls this function after it changed the parent of `n`.
+/// keeps the tables of the document (`Table`). A caller calls this function after it changed the parent of `n`.
 /// All nodes of one tree have the same flags, so the function does nothing if `n` has the flags already: an
 /// insertion into a tree that is not in a document, and a node without children, need no walk.
 fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
@@ -842,12 +906,17 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
         node.connected = connected;
         let mut cur = node.first_child;
         let document = node.document;
-        let (id, shadow) = match &node.data {
-            NodeData::Element(e) => (if was != in_doc { e.id.clone() } else { None }, e.shadow_root),
-            _ => (None, None),
+        let (values, shadow) = match &node.data {
+            NodeData::Element(e) if was != in_doc => (Table::ALL.map(|t| e.indexed(t).map(str::to_string)), e.shadow_root),
+            NodeData::Element(e) => (Default::default(), e.shadow_root),
+            _ => (Default::default(), None),
         };
-        if let (Some(id), Some(document)) = (id, document) {
-            index_id(vm, document, x, &id, in_doc);
+        if let Some(document) = document {
+            for (t, value) in Table::ALL.into_iter().zip(values) {
+                if let Some(value) = value {
+                    index_value(vm, document, t, x, &value, in_doc);
+                }
+            }
         }
         while let Some(c) = cur {
             stack.push((c, in_doc));
@@ -871,53 +940,84 @@ fn near_root(vm: &Vm, n: NodeId) -> Option<NodeId> {
     None
 }
 
-/// Puts the element `n` with the id `id` into the table of the ids of `document`, or takes it out.
-fn index_id(vm: &mut Vm, document: NodeId, n: NodeId, id: &str, add: bool) {
+/// Puts the element `n` with the attribute value `value` into the table `t` of `document`, or takes it out.
+fn index_value(vm: &mut Vm, document: NodeId, t: Table, n: NodeId, value: &str, add: bool) {
     let NodeData::Document(d) = &mut node_mut(vm, document).data else { return };
+    let table = d.table_mut(t);
     if add {
-        let grown = match d.ids.get_mut(id) {
-            Some(list) => {
-                list.push(n);
+        let grown = match table.get_mut(value) {
+            Some(set) => {
+                set.insert(n);
                 std::mem::size_of::<NodeId>()
             }
             None => {
-                d.ids.insert(id.to_string(), vec![n]);
-                ID_ENTRY_BYTES + id.len()
+                table.insert(value.to_string(), std::collections::HashSet::from([n]));
+                ID_ENTRY_BYTES + value.len()
             }
         };
         vm.note_host_bytes(grown);
-    } else if let Some(list) = d.ids.get_mut(id) {
-        list.retain(|x| *x != n);
-        if list.is_empty() {
-            d.ids.remove(id);
+    } else if let Some(set) = table.get_mut(value) {
+        set.remove(&n);
+        if set.is_empty() {
+            table.remove(value);
         }
     }
 }
 
-/// The estimate of the bytes of one entry of the table of the ids, without the text of the id.
+/// The estimate of the bytes of one entry of a table of a document, without the text of the value.
 const ID_ENTRY_BYTES: usize = 64;
+
+/// The attribute of the table `t` of `n` was `old`. The table of the document gets the new value.
+fn indexed_changed(vm: &mut Vm, n: NodeId, t: Table, old: Option<String>) {
+    let node = node(vm, n);
+    let (true, Some(document), NodeData::Element(e)) = (node.in_doc, node.document, &node.data) else { return };
+    let new = e.indexed(t);
+    if new == old.as_deref() {
+        return;
+    }
+    let new = new.map(str::to_string);
+    if let Some(old) = old {
+        index_value(vm, document, t, n, &old, false);
+    }
+    if let Some(new) = new {
+        index_value(vm, document, t, n, &new, true);
+    }
+}
+
+/// The table of the attribute `name`, other than the table of the ids. The `id` attribute has its own field.
+fn table_of(name: &str) -> Option<Table> {
+    match name {
+        "name" => Some(Table::Name),
+        "form" => Some(Table::Form),
+        _ => None,
+    }
+}
 
 /// The `id` attribute of `n` was `old`. The table of the ids of the document gets the new id.
 fn id_changed(vm: &mut Vm, n: NodeId, old: Option<String>) {
-    let node = node(vm, n);
-    let (true, Some(document), NodeData::Element(e)) = (node.in_doc, node.document, &node.data) else { return };
-    if e.id == old {
-        return;
-    }
-    let new = e.id.clone();
-    if let Some(old) = old {
-        index_id(vm, document, n, &old, false);
-    }
-    if let Some(new) = new {
-        index_id(vm, document, n, &new, true);
-    }
+    indexed_changed(vm, n, Table::Id, old);
+}
+
+/// The elements of the tree of `document` whose attribute of the table `t` has the value `value`, in no order.
+/// The list can have an element that has another value now: a caller checks the attribute of each element.
+pub(crate) fn indexed<'a>(vm: &'a Vm, document: NodeId, t: Table, value: &str) -> impl Iterator<Item = NodeId> + 'a {
+    let set = match &node(vm, document).data {
+        NodeData::Document(d) => d.table(t).get(value),
+        _ => None,
+    };
+    set.into_iter().flatten().copied()
+}
+
+/// True if `n` is in the tree of a document. A node of a shadow tree is not.
+pub(crate) fn in_doc(vm: &Vm, n: NodeId) -> bool {
+    node(vm, n).in_doc
 }
 
 /// Compares the flags of the nodes of the current document and the table of its ids with a walk of the tree.
 /// `Page::check_incremental` calls this function.
 pub(crate) fn check_tree_tables(vm: &Vm) -> Result<(), String> {
     let document = state(vm).document;
-    let mut ids: std::collections::HashMap<String, Vec<NodeId>> = std::collections::HashMap::new();
+    let mut tables: [Index; 3] = Default::default();
     let mut stack = vec![(document, true)];
     while let Some((n, in_doc)) = stack.pop() {
         let node = node(vm, n);
@@ -925,21 +1025,20 @@ pub(crate) fn check_tree_tables(vm: &Vm) -> Result<(), String> {
             return Err(format!("the node {n:?} has the flags in_doc {} and connected {}; the tree says {in_doc} and true", node.in_doc, node.connected));
         }
         if let NodeData::Element(e) = &node.data {
-            if let (true, Some(id)) = (in_doc, &e.id) {
-                ids.entry(id.clone()).or_default().push(n);
+            for (t, table) in Table::ALL.into_iter().zip(&mut tables) {
+                if let (true, Some(value)) = (in_doc, e.indexed(t)) {
+                    table.entry(value.to_string()).or_default().insert(n);
+                }
             }
             stack.extend(e.shadow_root.map(|s| (s, false)));
         }
         stack.extend(vm.children(n).map(|c| (c, in_doc)));
     }
-    let table = &vm.doc_data(document).ids;
-    let sorted = |list: &Vec<NodeId>| {
-        let mut list: Vec<u32> = list.iter().map(|n| n.0).collect();
-        list.sort_unstable();
-        list
-    };
-    if table.len() != ids.len() || ids.iter().any(|(id, list)| table.get(id).map(sorted) != Some(sorted(list))) {
-        return Err(format!("the table of the ids has {} ids; the tree has {}", table.len(), ids.len()));
+    for (t, values) in Table::ALL.into_iter().zip(&tables) {
+        let table = vm.doc_data(document).table(t);
+        if table.len() != values.len() || values.iter().any(|(v, list)| table.get(v) != Some(list)) {
+            return Err(format!("the table of the attribute {} has {} values; the tree has {}", t.attr(), table.len(), values.len()));
+        }
     }
     Ok(())
 }
@@ -1402,10 +1501,15 @@ pub trait DomTree {
     fn element_by_id(&self, root: NodeId, id: &str) -> Option<NodeId> {
         let has_id = |n: NodeId| self.element(n).is_some_and(|e| e.id() == Some(id));
         if let NodeData::Document(d) = &node(self.vm(), root).data {
-            match d.ids.get(id).map(Vec::as_slice) {
+            match d.ids.get(id) {
                 None => return None,
                 // The usual document has one element with an id.
-                Some([n]) if has_id(*n) && node(self.vm(), *n).in_doc && self.document_of(*n) == root => return Some(*n),
+                Some(set) if set.len() == 1 => {
+                    let n = *set.iter().next().expect("one element");
+                    if has_id(n) && node(self.vm(), n).in_doc && self.document_of(n) == root {
+                        return Some(n);
+                    }
+                }
                 // The first one in tree order is the answer: the walk finds it.
                 Some(_) => {}
             }
@@ -2292,6 +2396,7 @@ pub trait DomTree {
             let details = matches!(name, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
             let was_open = old.is_some();
             let named = name == "name" && can_give_name(e);
+            let table = table_of(name).map(|t| (t, old.clone()));
             self.vm_mut().note_host_bytes(value.len() + if old.is_none() { std::mem::size_of::<Attr>() + 16 } else { 0 });
             note(self.vm_mut(), Change::Attr { node: n, name: local, old });
             if named {
@@ -2301,6 +2406,9 @@ pub trait DomTree {
             }
             if name == "id" {
                 id_changed(self.vm_mut(), n, old_id);
+            }
+            if let Some((t, old)) = table {
+                indexed_changed(self.vm_mut(), n, t, old);
             }
             if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
                 slots_after_attr(self.vm_mut(), n, name);
@@ -2324,12 +2432,16 @@ pub trait DomTree {
                 e.refresh();
                 let details = name == "open" && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
                 let named = name == "name" && can_give_name(e);
+                let table = table_of(name).map(|t| (t, Some(old.value.clone())));
                 note(self.vm_mut(), Change::Attr { node: n, name: old.name.local, old: Some(old.value) });
                 if named {
                     state_mut(self.vm_mut()).names_version += 1;
                 }
                 if name == "id" {
                     id_changed(self.vm_mut(), n, old_id);
+                }
+                if let Some((t, old)) = table {
+                    indexed_changed(self.vm_mut(), n, t, old);
                 }
                 if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
                     slots_after_attr(self.vm_mut(), n, name);
@@ -2350,6 +2462,7 @@ pub trait DomTree {
     fn add_attrs_if_missing(&mut self, n: NodeId, attrs: Vec<Attr>) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
             let old_id = e.id.take();
+            let old = [Table::Name, Table::Form].map(|t| e.indexed(t).map(str::to_string));
             for a in attrs {
                 if !e.attrs.iter().any(|x| x.name == a.name) {
                     e.attrs.push(a);
@@ -2359,6 +2472,9 @@ pub trait DomTree {
             let named = gives_name(e);
             touch(self.vm_mut(), n);
             id_changed(self.vm_mut(), n, old_id);
+            for (t, old) in [Table::Name, Table::Form].into_iter().zip(old) {
+                indexed_changed(self.vm_mut(), n, t, old);
+            }
             if named {
                 let s = state_mut(self.vm_mut());
                 s.has_named = true;

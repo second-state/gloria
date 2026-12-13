@@ -271,7 +271,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   functions that recurse for each level of the tree.
 - The DOM tree has tables for a script that reads and changes the tree in a loop (`docs/browser-design.md`,
   section 3, "The tables of the tree"; the times are in `docs/performance.md`; tests: `crates/gloria/tests/dom_time.rs`).
-  Each node has the flags `in_doc` and `connected`, a document has the table of its ids, the names of a document
+  Each node has the flags `in_doc` and `connected`, a document has the tables of its ids and of its `name` and
+  `form` attributes (`dom::Table`; the named properties of a form and `form.elements` read them), the names of a document
   have a version, and a live collection keeps its nodes for one version of the tree.
   A new place that changes the parent of a node must call `dom::set_tree_flags`. A new kind of live collection
   that reads an attribute must use `version` in `collections::cache_version`. A new native function that walks
