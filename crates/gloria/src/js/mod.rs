@@ -5,6 +5,7 @@
 //! The functions that are a composition of such steps are JavaScript source (`prelude.js`) that the page evaluates
 //! one time for each document, before the first script of the document.
 
+pub(crate) mod broadcast;
 pub(crate) mod canvas;
 pub(crate) mod collections;
 pub(crate) mod convert;
@@ -51,7 +52,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
-    "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
+    "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "channelOpen", "channelPost", "channelClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
     "toStr", "toNum", "member", "callOperation", "sequence", "record",
 ];
 
@@ -441,6 +442,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     net::install_internal(vm, all);
     globals::install_internal(vm, all);
     worker::install_internal(vm, all);
+    broadcast::install_internal(vm, all);
     compression::install_internal(vm, all);
     convert::install_internal(vm, all);
     let internal = vm.new_object();
@@ -497,6 +499,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     shadow::install_internal(vm, internal);
     canvas::install_internal(vm, internal);
     worker::install_internal(vm, internal);
+    broadcast::install_internal(vm, internal);
     compression::install_internal(vm, internal);
     convert::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);

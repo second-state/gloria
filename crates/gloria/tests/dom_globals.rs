@@ -25,7 +25,7 @@ const FUNCTIONS: &str = "
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
-    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort Worker Worker.prototype.postMessage Worker.prototype.terminate
+    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel Worker Worker.prototype.postMessage Worker.prototype.terminate
     XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
@@ -104,7 +104,7 @@ const VALUES: &str = "
 /// `document.fonts` and `FontFace` are here: the page loads the fonts of `@font-face` rules, but a script
 /// cannot add a font or wait for one. A library that tests for `document.fonts` then uses its own way.
 const ABSENT: &str = "
-    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket EventSource Notification indexedDB caches BroadcastChannel
+    SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocket EventSource Notification indexedDB caches
     ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     document.body.animate document.body.requestFullscreen document.fonts
     document.body.attachInternals ElementInternals location.ancestorOrigins

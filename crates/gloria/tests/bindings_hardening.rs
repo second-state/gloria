@@ -164,6 +164,12 @@ onmessage = async (e) => {
     const got = new Promise((resolve) => { channel.port1.onmessage = (m) => resolve(m.data.x); });
     channel.port2.postMessage({ x: 5 });
     say('port ' + (await got));
+    const bc = new BroadcastChannel('ops'), bc2 = new BroadcastChannel('ops');
+    const heard = new Promise((resolve) => { bc2.onmessage = (m) => resolve(m.data.x[1] + ' ' + m.origin + ' ' + bc2.name); });
+    bc.postMessage({ x: [1, 2] });
+    say('broadcast ' + (await heard));
+    bc.close();
+    bc2.close();
     await new Promise((resolve) => setTimeout(resolve, 0));
     say('blob ' + (await new Blob(L('hello')).slice(1, 3).text()));
     const stream = new ReadableStream(D({ start(c) { c.enqueue('a'); c.close(); } }));
@@ -273,6 +279,9 @@ try {
   channel.port2.postMessage({ x: [1, 2] }, L(extra.port1));
   addEventListener('message', P((e) => { if (e.data && e.data.self) say('window message ' + e.data.self + ' ' + e.origin); }));
   postMessage({ self: 1 }, '*');
+  const bc1 = new BroadcastChannel('ops'), bc2 = new BroadcastChannel('ops');
+  bc2.onmessage = P((e) => { say('broadcast ' + e.data.x[1] + ' ' + e.origin + ' ' + bc2.name); bc1.close(); bc2.close(); });
+  bc1.postMessage({ x: [1, 2] });
   // URL.
   const url = new URL('/p?a=1&b=2#h', location.href);
   url.searchParams.append('c', '3');
@@ -433,7 +442,7 @@ fn operations(sweep: bool) -> (String, String) {
 fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "timeout", "mutation 1 attributes"] {
+    for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
@@ -581,7 +590,7 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     let (hits, plain) = run(false);
     assert_eq!(hits, "");
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["message 3 1", "fetch the data", "port 5", "gzip zzzzzzzzzz", "read a", "blob el"] {
+    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "gzip zzzzzzzzzz", "read a", "blob el"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = run(true);
