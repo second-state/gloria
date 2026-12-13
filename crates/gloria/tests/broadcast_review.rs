@@ -249,3 +249,46 @@ fn a_method_of_another_realm_is_no_way_to_a_channel() {
     assert_eq!(top(&mut h, "return got.map((g) => [g[0], g[1], g[2]])"), r#"[["page",3,"http://a.test"]]"#);
     assert_eq!(frame(&mut h, 0, "return got.map((g) => [g[0], g[1]])"), r#"[["frame",3]]"#);
 }
+
+/// The step budget of the tests of the work of Rust. A script with few steps that gives Rust much work must stop at it.
+const STEPS: u64 = 5_000_000;
+
+#[test]
+fn the_work_of_close_counts_as_steps() {
+    // Each cycle puts about one million messages into the queue of the page, and each `close` reads the queue.
+    // The script has few steps, but the work of Rust took seconds for each cycle.
+    let mut h = page("", &[]);
+    h.page.set_step_budget(STEPS);
+    let out = h.page.eval(
+        "let cycles = 0;
+         for (; cycles < 10; cycles++) {
+           const all = [];
+           for (let i = 0; i < 1024; i++) all.push(new BroadcastChannel('x'));
+           for (let i = 0; i < 1024; i++) all[0].postMessage(0);
+           for (const c of all) c.close();
+         }
+         cycles",
+    );
+    assert_eq!(out, Err("the task stopped".to_string()));
+    // The next task of the page runs.
+    assert_eq!(h.page.eval("1"), Ok("1".to_string()));
+}
+
+#[test]
+fn the_work_of_a_long_name_counts_as_steps() {
+    // Each `postMessage` compares the names of 1000 channels: 100 MB for one step of the script.
+    let mut h = page("", &[]);
+    h.page.set_step_budget(STEPS);
+    let out = h.page.eval(
+        "const name = 'n'.repeat(100000);
+         const all = [];
+         for (let i = 0; i < 1000; i++) all.push(new BroadcastChannel(name));
+         let posts = 0;
+         for (; posts < 200; posts++) { try { all[0].postMessage(0); } catch (e) {} }
+         posts",
+    );
+    assert_eq!(out, Err("the task stopped".to_string()));
+    // A channel with a short name in a page with many channels sends its message.
+    assert_eq!(top(&mut h, "const c = listen('short', 'a'); new BroadcastChannel('short').postMessage(1); return 0"), "0");
+    assert_eq!(top(&mut h, "return got.map((g) => g[1])"), "[1]");
+}

@@ -34,6 +34,9 @@ fn channel_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 1))?;
     let buffers = super::net::list(vm, arg(args, 2))?.into_iter().map(|b| super::net::buffer_bytes(vm, b)).collect();
     let foreign = super::worker::foreign(vm);
+    // The work counts before it starts. If the step budget ends the task, no channel gets the message.
+    let steps = core(vm).map_or(0, |c| c.channels.post_steps(id));
+    vm.tick(steps)?;
     let Some(c) = core(vm) else { return Ok(Value::TRUE) };
     let (doc, origin) = (c.doc_id, c.origin.serialize());
     let message = Message { text, buffers, ports: Vec::new() };
@@ -43,10 +46,11 @@ fn channel_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.channelClose(id)`: `close()` of a channel of the caller.
 fn channel_close(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = id_arg(vm, arg(args, 0))?;
-    if let Some(c) = core(vm) {
-        let doc = c.doc_id;
-        c.channels.close(id, doc);
-    }
+    let Some(c) = core(vm) else { return Ok(Value::UNDEFINED) };
+    let (steps, doc) = (c.channels.close_steps(id), c.doc_id);
+    // The channel closes before the step budget can end the task: the bindings forgot it already.
+    c.channels.close(id, doc);
+    vm.tick(steps)?;
     Ok(Value::UNDEFINED)
 }
 

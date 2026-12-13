@@ -2995,6 +2995,7 @@ scope of the caller.
 | The open channels of a page | 1024 (`broadcast::MAX_CHANNELS`). The foreign documents and their workers together get 512 | The constructor throws `QuotaExceededError` |
 | The messages that wait for one channel | 1024 messages and 64 MiB (`worker::MAX_QUEUE`, `MAX_QUEUE_BYTES`) | `postMessage` throws `QuotaExceededError`, and no channel gets the message |
 | The bytes of the messages that wait | The budget of the messages ("The memory of messages and of Blob objects" above). A message counts one time for all its receivers, and the sender pays. The name of each open channel counts also | The same |
+| The work of Rust for one call | `postMessage`: one step for each open channel, and one step for each 64 bytes of the names that it compares. `close`: one step for each open channel, and one step for each message in the queue of the page if a message waits for the channel (`Channels::post_steps`, `close_steps`) | The step budget ends the task |
 
 **The GC.** The bindings of a global scope hold each open channel (`channels` in `common.js`). Thus the GC does not
 free a channel that has a listener and is not closed. The GC also does not free an open channel without a

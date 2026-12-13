@@ -11,7 +11,7 @@
 //! The design is in docs/browser-design.md, section 9, "BroadcastChannel".
 
 use crate::budget::{Budget, Charge};
-use crate::js;
+use crate::js::{self, BYTES_PER_STEP};
 use crate::page::{DocOrigin, Page};
 use crate::worker::{Home, Hub, Life, Message, MAX_QUEUE, MAX_QUEUE_BYTES};
 use gloria_js::Value;
@@ -114,10 +114,28 @@ impl Channels {
 
     /// `close()` of the channel `id` of the global scope `doc`. Its messages that wait go away.
     pub(crate) fn close(&mut self, id: u32, doc: u64) {
-        if self.list.iter().any(|c| c.id == id && c.home.doc == doc) {
-            self.list.retain(|c| c.id != id);
+        let Some(c) = self.list.iter().find(|c| c.id == id && c.home.doc == doc) else { return };
+        let waits = c.waiting > 0;
+        self.list.retain(|c| c.id != id);
+        if waits {
             self.queue.retain(|(to, _)| *to != id);
         }
+    }
+
+    /// The steps of `post` of the channel `id` (`Vm::tick`): one step for each open channel, and one step for each
+    /// `BYTES_PER_STEP` bytes of the names that `post` compares. Thus the step budget of the task limits the work
+    /// that a script gives to Rust with many channels or with a long name.
+    pub(crate) fn post_steps(&self, id: u32) -> u64 {
+        let name = self.list.iter().find(|c| c.id == id).map_or(0, |c| c.name.len());
+        let channels = self.list.len() as u64;
+        channels + channels * name as u64 / BYTES_PER_STEP
+    }
+
+    /// The steps of `close` of the channel `id`: one step for each open channel, and one step for each message in
+    /// the queue if a message waits for the channel.
+    pub(crate) fn close_steps(&self, id: u32) -> u64 {
+        let waits = self.list.iter().any(|c| c.id == id && c.waiting > 0);
+        self.list.len() as u64 + if waits { self.queue.len() as u64 } else { 0 }
     }
 
     /// The global scope `doc` went away: a document of a frame, or a worker. Its channels close.
