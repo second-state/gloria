@@ -447,7 +447,9 @@ fn i2_the_keepalive_limit_counts_the_open_requests() {
 
 /// The `keepalive` requests of the documents that went away have a limit for the page: a page that makes and drops
 /// documents does not keep requests in the host without a limit. Each document of the frame sends a beacon of
-/// 60 KiB in `pagehide`; the page keeps four of them (256 KiB) and cancels the others.
+/// 60 KiB in `pagehide`; the page keeps four of them (256 KiB) and cancels the others. Review 6 (item 3) added a
+/// limit for one origin, one half of the limit of the page, so the documents alternate between two origins: each
+/// origin keeps two beacons.
 #[test]
 fn i2_the_kept_requests_of_a_page_have_a_limit() {
     let net = ScriptedNetwork::new();
@@ -457,14 +459,16 @@ fn i2_the_kept_requests_of_a_page_have_a_limit() {
     let hosts = Hosts { text: Box::new(FixedText::new()), network: Box::new(network), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
     let page_ = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
     let inner = "<script>addEventListener('pagehide', () => navigator.sendBeacon('/beacon', 'x'.repeat(60 * 1024)));</script>";
-    let mut files = vec![file("/beacon", ScriptedResponse::new(204, "text/plain", b""))];
+    let origin = |i: usize| if i % 2 == 0 { A } else { B };
+    let mut files = vec![file("/beacon", ScriptedResponse::new(204, "text/plain", b"")), file(&format!("{B}/beacon"), ScriptedResponse::new(204, "text/plain", b""))];
     for i in 0..7 {
-        files.push(file(&format!("/inner{i}"), html(inner)));
+        files.push(file(&format!("{}/inner{i}", origin(i)), html(inner)));
     }
     let mut h = load(Harness { page: page_, net, clock }, "<iframe id=f src='/inner0'></iframe>", &files);
     h.net.hold("POST", &format!("{A}/beacon"));
+    h.net.hold("POST", &format!("{B}/beacon"));
     for i in 1..7 {
-        eval(&mut h, &format!("document.getElementById('f').src = '/inner{i}'; return 1"));
+        eval(&mut h, &format!("document.getElementById('f').src = '{}/inner{i}'; return 1", origin(i)));
         settle(&mut h);
     }
     let ids: Vec<RequestId> = started.borrow().iter().filter(|(_, u)| u.ends_with("/beacon")).map(|(id, _)| *id).collect();

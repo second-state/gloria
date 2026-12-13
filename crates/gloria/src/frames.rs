@@ -114,7 +114,7 @@ impl Core {
         }
         // A `keepalive` request goes on (`end_fetch`).
         for (id, load) in std::mem::take(&mut old.fetches) {
-            self.end_fetch(id, load.keepalive);
+            self.end_fetch(id, load.keepalive, load.fetch);
         }
         if let Some(parser) = old.parser.take() {
             self.keep_spare(parser.into_spare());

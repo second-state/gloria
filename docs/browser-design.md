@@ -3111,9 +3111,15 @@ Implemented:
     document that are not complete are at most 64 KiB (`js::net::KEEPALIVE_BYTES`; the preflight of such a request
     holds the bytes of its body too). Above it `sendBeacon` gives false and `fetch` rejects with a `TypeError`.
     `netStart` counts the bytes of the body itself. When the document goes away, its `keepalive` requests go on
-    (`Core::end_fetch`): the page drops their events and does not store the cookies of their responses. The
-    requests of the documents that went away are at most 32 for a page, with at most 256 KiB of bodies
-    (`KEPT_REQUESTS`, `KEPT_BYTES`); the page cancels a request above these limits.
+    (`Core::end_fetch`; `crate::keepalive`): the page drops their events and does not store the cookies of their
+    responses. The script of the document does not run any more, so `net.js` gives `netStart` the state of the
+    fetch of each `keepalive` exchange (`KeptFetch`), and the page continues the fetch in Rust with the rules of
+    `net.js`: the request after a CORS preflight, and the redirects (at most 20; the CORS check, the response
+    tainting, the preflight of a new origin, the `Origin` header, the credentials, and the change of the method).
+    The requests of the documents that went away are at most 32 for a page, with at most 256 KiB of bodies
+    (`KEPT_REQUESTS`, `KEPT_BYTES`). The documents of one origin hold at most one half of each, so one site does
+    not take the place of the beacons of the next sites. A kept fetch ends 30 seconds after its document went
+    away (`KEPT_MS`, the Clock of the host). The page cancels a request above these limits.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
 - The Streams Standard (`js/streams.js`; the tests are `tests/streams.rs`). The table shows what the page has.
 

@@ -409,7 +409,6 @@ fn r3_the_keepalive_limit_counts_each_kind_of_body() {
 /// script of the document that went away (`fetching` in `net.js` sends it after the preflight response). The
 /// POST never goes, and `sendBeacon` gave `true`. The Fetch Standard runs the whole fetch without the document.
 #[test]
-#[ignore = "defect: the POST of a kept beacon whose preflight was open does not go"]
 fn r3_a_kept_beacon_with_a_preflight_sends_its_post() {
     let inner = "<script>addEventListener('pagehide', () => { navigator.sendBeacon('http://b.test/b', new Blob(['{}'], { type: 'application/json' })); });</script>";
     let mut h = page("<iframe id=f src='/inner'></iframe>", &[file("/inner", html(inner)), file("/next", html(""))]);
@@ -427,7 +426,6 @@ fn r3_a_kept_beacon_with_a_preflight_sends_its_post() {
 /// A `keepalive` fetch whose response is a redirect, and whose document went away before the response. The page
 /// follows redirects in the script of the document (`net.js`), so the request does not reach the new URL.
 #[test]
-#[ignore = "defect: a kept request does not follow a redirect"]
 fn r3_a_kept_request_follows_a_redirect() {
     let inner = "<script>addEventListener('pagehide', () => { fetch('/r', { method: 'POST', body: 'bye', keepalive: true }); });</script>";
     let mut h = page("<iframe id=f src='/inner'></iframe>", &[file("/inner", html(inner)), file("/next", html("")), file("/final", text(204))]);
@@ -445,7 +443,6 @@ fn r3_a_kept_request_follows_a_redirect() {
 /// second site in `pagehide` is canceled. The limit protects the host, but one site takes the place of the
 /// requests of the next sites of the page.
 #[test]
-#[ignore = "defect: the kept requests of one site cancel the beacons of the next site"]
 fn r3_a_site_does_not_take_the_kept_requests_of_the_next_site() {
     let (h, started, canceled) = cancel_harness();
     let fill = "<script>for (let i = 0; i < 40; i++) fetch('/hang?' + i, { method: 'POST', body: 'x', keepalive: true });</script>";
@@ -465,6 +462,58 @@ fn r3_a_site_does_not_take_the_kept_requests_of_the_next_site() {
     let beacon: Vec<RequestId> = started.borrow().iter().filter(|(_, m, u)| m == "POST" && u == &format!("{B}/beacon")).map(|(id, _, _)| *id).collect();
     assert_eq!(beacon.len(), 1);
     assert!(!canceled.borrow().contains(&beacon[0]), "the page canceled the beacon of b.test");
+}
+
+/// The kept requests of a site that the server holds end after 30 seconds of the Clock, and their places go to
+/// the next site.
+#[test]
+fn r3_a_kept_request_ends_after_30_seconds() {
+    let (h, started, canceled) = cancel_harness();
+    let fill = "<script>for (let i = 0; i < 40; i++) fetch('/hang?' + i, { method: 'POST', body: 'x', keepalive: true });</script>";
+    for i in 0..40 {
+        h.net.respond("POST", &format!("{A}/hang?{i}"), text(204));
+        h.net.hold("POST", &format!("{A}/hang?{i}"));
+    }
+    let mut h = load(h, fill, &[]);
+    h.net.respond("GET", &format!("{B}/"), html(""));
+    h.page.navigate(&format!("{B}/"));
+    settle(&mut h);
+    let hang: Vec<RequestId> = started.borrow().iter().filter(|(_, m, u)| m == "POST" && u.contains("/hang?")).map(|(id, _, _)| *id).collect();
+    let kept = hang.iter().filter(|id| !canceled.borrow().contains(id)).count();
+    assert_eq!(kept, 16, "one origin holds one half of the places");
+    h.clock.advance(30_000.0);
+    settle(&mut h);
+    assert!(hang.iter().all(|id| canceled.borrow().contains(id)), "a kept request stays after 30 seconds");
+}
+
+/// A kept request with a header that is not safelisted goes to another origin through a redirect. The page sends
+/// the preflight to the new origin, and the request only if the preflight permits it.
+#[test]
+fn r3_a_kept_redirect_to_another_origin_has_a_preflight() {
+    let inner = "<script>addEventListener('pagehide', () => {
+        fetch('/r1', { method: 'POST', body: 'a', keepalive: true, headers: { 'x-a': '1' } });
+        fetch('/r2', { method: 'POST', body: 'b', keepalive: true, headers: { 'x-a': '1' } });
+      });</script>";
+    let mut h = page("<iframe id=f src='/inner'></iframe>", &[file("/inner", html(inner)), file("/next", html(""))]);
+    for (from, to) in [("/r1", "/no"), ("/r2", "/yes")] {
+        h.net.respond("POST", &format!("{A}{from}"), ScriptedResponse::redirect(307, &format!("{B}{to}")));
+        h.net.hold("POST", &format!("{A}{from}"));
+    }
+    h.net.respond("OPTIONS", &format!("{B}/no"), text(200).header("Access-Control-Allow-Origin", A));
+    h.net.respond("OPTIONS", &format!("{B}/yes"), text(200).header("Access-Control-Allow-Origin", A).header("Access-Control-Allow-Headers", "x-a"));
+    h.net.respond("POST", &format!("{B}/no"), text(204));
+    h.net.respond("POST", &format!("{B}/yes"), text(204));
+    eval(&mut h, "document.getElementById('f').src = '/next'; return 1");
+    settle(&mut h);
+    h.net.release("POST", &format!("{A}/r1"));
+    h.net.release("POST", &format!("{A}/r2"));
+    settle(&mut h);
+    assert!(requested(&h, "OPTIONS", &format!("{B}/no")) && requested(&h, "OPTIONS", &format!("{B}/yes")));
+    assert!(!requested(&h, "POST", &format!("{B}/no")), "the request went after a preflight that does not permit it");
+    let post = h.net.requests().into_iter().find(|r| r.method == "POST" && r.url == format!("{B}/yes")).expect("the permitted request went");
+    let origin = post.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("origin")).map(|(_, v)| v.as_str());
+    assert_eq!(origin, Some(A));
+    assert_eq!(post.body, b"b");
 }
 
 // ==== Item 4: the text of a message that moves a port ====

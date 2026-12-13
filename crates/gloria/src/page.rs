@@ -1009,8 +1009,8 @@ pub(crate) struct Core {
     pub(crate) settings: crate::navigate::NavSettings,
     /// The requests of scripts (`fetch`, `XMLHttpRequest`). They are not in `loads`: the `load` event does not wait for them.
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
-    /// The `keepalive` requests of the documents that went away, and the bytes of their bodies (`Core::end_fetch`).
-    pub(crate) kept: HashMap<RequestId, usize>,
+    /// The `keepalive` requests of the documents that went away, with the state of their fetches (`Core::end_fetch`).
+    pub(crate) kept: HashMap<RequestId, crate::keepalive::Kept>,
     /// The `blob:` URLs of the documents and of the workers of the page.
     pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
     /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
@@ -2815,12 +2815,12 @@ impl Page {
         // The frames go away with the engine. Their requests end here; a `keepalive` request goes on.
         let frames = &dom::state(&self.dom).frames;
         let loads: Vec<RequestId> = frames.values().flat_map(|e| e.core.loads.keys().copied().collect::<Vec<_>>()).collect();
-        let fetches: Vec<(RequestId, Option<usize>)> = frames.values().flat_map(|e| e.core.fetches.iter().map(|(id, l)| (*id, l.keepalive)).collect::<Vec<_>>()).collect();
         for id in loads {
             self.c.hosts.network.cancel(id);
         }
-        for (id, keepalive) in fetches {
-            self.c.end_fetch(id, keepalive);
+        let fetches: Vec<(RequestId, js::net::FetchLoad)> = dom::state_mut(&mut self.dom).frames.values_mut().flat_map(|e| std::mem::take(&mut e.core.fetches)).collect();
+        for (id, load) in fetches {
+            self.c.end_fetch(id, load.keepalive, load.fetch);
         }
         self.sides.clear();
         self.frame_loaded.clear();
@@ -3242,6 +3242,8 @@ impl Page {
             self.each_frame(false, |page| page.deliver_messages());
         }
         self.run_later();
+        // A kept request ends after its time (`keepalive::KEPT_MS`). `end_fetch` checks the time too.
+        self.c.expire_kept();
         while let Some((id, event)) = self.c.hosts.network.poll() {
             // The event goes to the frame that sent the request.
             if let Some(frame) = self.frame_of_request(id) {
@@ -3249,7 +3251,7 @@ impl Page {
             } else if let Some(worker) = self.worker_of_request(id) {
                 self.worker_net_event(worker, id, event);
             } else if self.c.kept.contains_key(&id) {
-                self.c.kept_event(id, &event);
+                self.c.kept_event(id, event);
             }
         }
         if std::mem::take(&mut self.modules_came) {

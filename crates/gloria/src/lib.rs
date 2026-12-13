@@ -19,6 +19,7 @@ pub mod host;
 pub mod html;
 pub mod image;
 pub mod js;
+mod keepalive;
 pub mod input;
 pub mod layout;
 pub mod navigate;
