@@ -1457,8 +1457,21 @@ fn s31_a_foreign_frame_at_its_part_gets_its_heap_back_when_it_drops_its_values()
         return;
     }
     let mut h = heap_pair("", "");
-    let ends = attack(&mut h, 0, "var hold = []; var timer = setInterval(() => { for (;;) hold.push(new Array(4096).fill(1.5)); }, 1)");
-    assert!(ends.len() >= 5, "{ends:?}");
+    // Each task that ends at the limit gives the next one an extra part of the reserve (2 MiB). After three
+    // ends, the frame holds less than its part and the largest extra part (8 MiB), so its next task starts.
+    // After more ends, the frame holds that sum and some bytes more: whether a collection frees the bytes
+    // above the sum depends on the size of the bindings.
+    let _ = h.page.eval_in_frame(0, "var hold = []; var timer = setInterval(() => { for (;;) hold.push(new Array(4096).fill(1.5)); }, 1); 1");
+    let mut ends = 0;
+    for _ in 0..12 {
+        if ends >= 3 {
+            break;
+        }
+        h.clock.advance(5.0);
+        h.page.pump();
+        ends += h.page.take_events().iter().filter(|e| matches!(e, PageEvent::OutOfMemory { .. })).count();
+    }
+    assert_eq!(ends, 3);
     assert_eq!(h.page.eval_in_frame(0, "clearInterval(timer); hold = null; 'dropped'").as_deref(), Ok("dropped"));
     h.page.gc();
     assert!(h.page.heap_memory().foreign_bytes < 8 * MIB, "{:?}", h.page.heap_memory());
