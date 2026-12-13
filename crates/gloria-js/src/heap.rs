@@ -1131,6 +1131,20 @@ impl Heap {
         (self.guest.part + self.guest.part / 4).saturating_sub(self.guest_bytes())
     }
 
+    /// The bytes that the guest account can get before a new task of a guest realm does not start: its limit,
+    /// the largest extra part, and the reserve of its part. A task ends at a safepoint after the allocation
+    /// that went above the limit, so the live values of a guest can be some bytes above `guest_room`. The
+    /// reserve lets such a guest start one more task: a task that drops its values (`s31` of
+    /// `frames_review.rs`). A task that allocates ends at its next safepoint, so the guest account grows by
+    /// at most the reserve and one allocation in this way.
+    pub fn guest_task_room(&self) -> usize {
+        if self.host_limit == usize::MAX || self.guest.part == usize::MAX {
+            return usize::MAX;
+        }
+        let reserve = (self.guest.part / RESERVE_PART).min(RESERVE_MAX);
+        (self.guest.part + self.guest.part / 4 + reserve).saturating_sub(self.guest_bytes())
+    }
+
     /// The bytes that the guest account holds now. The number is exact after a full collection. Between two
     /// collections it also has the garbage of the guest realms.
     pub fn guest_bytes(&self) -> usize {

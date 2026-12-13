@@ -273,6 +273,10 @@ What the guest limit does not stop:
   the guest account is above its limit then.
 - The memory that the host puts into a host object outside of a call (`HostObject::heap_size`). The host asks
   `Vm::guest_heap_room()` before it makes such memory for a guest realm.
+- A new task of a guest realm. The host asks `Vm::guest_heap_full()` before it starts one: it is true when the
+  guest account holds its limit, the largest extra part, and a reserve (`Vm::guest_task_room`; one sixteenth
+  of the part, 2 MiB at most). The reserve lets a guest whose values are one allocation above the extra part
+  start the task that drops them (docs/browser-design.md, section 9, "The part of the foreign documents").
 - A realm of the host account that keeps values for a guest realm (the data of a message that a listener
   keeps). These values are values of the host account.
 

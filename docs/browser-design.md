@@ -2144,7 +2144,7 @@ of the frames whose origin is not the origin of the document of the page) hold a
 limit together, as for the other budgets. The document of the page and the documents of its origin have the
 heap limit minus what the foreign documents hold. The number follows `Page::set_heap_limit`; the host has no
 other setter. `Page::heap_memory()` gives `foreign_bytes`, `foreign_peak`, and `foreign_limit`.
-The tests are `s18` and `s26` to `s34` of `crates/gloria/tests/frames_review.rs`.
+The tests are `s18` and `s26` to `s35` of `crates/gloria/tests/frames_review.rs`.
 
 - **How.** The realm of a foreign document is a guest realm of the engine (`dom::create_frame_realm`,
   `Vm::create_realm_in`; `docs/js-engine-design.md`, section 2b, "The guest part"). The origin of a document
@@ -2161,13 +2161,22 @@ The tests are `s18` and `s26` to `s34` of `crates/gloria/tests/frames_review.rs`
 - **At the limit** the result is the result for the heap limit, for the foreign document only: a RangeError
   for a buffer or a string, and the end of the task with `PageEvent::OutOfMemory { url }` for each other
   allocation. The extra part after such an end is one quarter of the part, so the foreign documents hold at
-  most five eighths of the heap limit, and the documents of the origin of the page keep three eighths.
+  most five eighths of the heap limit and the reserve (below), and the documents of the origin of the page
+  keep the rest.
 - **A task of a foreign document does not start** while the foreign documents hold five eighths of the limit
-  (`Page::run_task`, `Vm::guest_heap_full`). The page collects first if the count can have garbage. The host
-  gets `OutOfMemory` for the task. The reason: the heap limit ends a task at a safepoint of the interpreter,
-  and the Rust code of a task puts memory into the heap before that. Without this rule each task of a frame
-  added the memory of one native function. A frame in this state runs no script, so it cannot drop its
-  values: the page removes the frame or navigates it, and the next collection frees the realm.
+  and the reserve of their part (`Page::run_task`, `Vm::guest_heap_full`, `Heap::guest_task_room`; the
+  reserve is one sixteenth of the part, 2 MiB at most). The page collects first if the count can have
+  garbage. The host gets `OutOfMemory` for the task. The reason: the heap limit ends a task at a safepoint of
+  the interpreter, and the Rust code of a task puts memory into the heap before that. Without this rule each
+  task of a frame added the memory of one native function. A frame in this state runs no script, so it
+  cannot drop its values: the page removes the frame or navigates it, and the next collection frees the realm.
+- **Why the reserve.** A task ends at the safepoint after the allocation that went above the limit, so the
+  values that a frame keeps can be above five eighths by one allocation. Without the reserve such a frame
+  could not start the task that drops its values. Whether it could start depended on some kilobytes: the
+  size of the realm and of the bindings of the frame (`s31`; measured: 42,024,298 bytes against
+  41,943,040). A task that starts in the reserve and allocates ends at its next safepoint, so a frame grows
+  into the reserve by one allocation for each task at most, and the reserve is the bound. `s35` of
+  `frames_review.rs` fills the part with items of 32 KiB and 512 KiB, with a base of 0 and 300 KiB.
 - **The styles.** A node owns its computed styles, and no task runs in the cascade. The cascade of a foreign
   document makes at most the styles that fit in the part (`Core::style_room`), and it tells the heap the
   bytes of the styles that it made. A foreign document whose styles do not fit shows nothing, as a document

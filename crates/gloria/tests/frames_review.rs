@@ -1450,28 +1450,15 @@ fn s30_a_buffer_of_a_foreign_frame_that_does_not_fit_in_its_part_is_a_range_erro
 
 // A frame that dropped its values after its tasks ended at the limit works again, and a frame that keeps
 // them runs no task: the page does not start a task of a foreign document while the foreign documents hold
-// more than their part and its extra part.
+// more than their part, its extra part, and the reserve.
 #[test]
 fn s31_a_foreign_frame_at_its_part_gets_its_heap_back_when_it_drops_its_values() {
     if gc_stress() {
         return;
     }
     let mut h = heap_pair("", "");
-    // Each task that ends at the limit gives the next one an extra part of the reserve (2 MiB). After three
-    // ends, the frame holds less than its part and the largest extra part (8 MiB), so its next task starts.
-    // After more ends, the frame holds that sum and some bytes more: whether a collection frees the bytes
-    // above the sum depends on the size of the bindings.
-    let _ = h.page.eval_in_frame(0, "var hold = []; var timer = setInterval(() => { for (;;) hold.push(new Array(4096).fill(1.5)); }, 1); 1");
-    let mut ends = 0;
-    for _ in 0..12 {
-        if ends >= 3 {
-            break;
-        }
-        h.clock.advance(5.0);
-        h.page.pump();
-        ends += h.page.take_events().iter().filter(|e| matches!(e, PageEvent::OutOfMemory { .. })).count();
-    }
-    assert_eq!(ends, 3);
+    let ends = attack(&mut h, 0, "var hold = []; var timer = setInterval(() => { for (;;) hold.push(new Array(4096).fill(1.5)); }, 1)");
+    assert!(ends.len() >= 5, "{ends:?}");
     assert_eq!(h.page.eval_in_frame(0, "clearInterval(timer); hold = null; 'dropped'").as_deref(), Ok("dropped"));
     h.page.gc();
     assert!(h.page.heap_memory().foreign_bytes < 8 * MIB, "{:?}", h.page.heap_memory());
@@ -1485,6 +1472,36 @@ fn s31_a_foreign_frame_at_its_part_gets_its_heap_back_when_it_drops_its_values()
     h.page.gc();
     // The property names that the frame made stay.
     assert!(h.page.heap_memory().foreign_bytes < 4 * MIB, "{:?}", h.page.heap_memory());
+}
+
+// A task ends at a safepoint after the allocation that went above the limit, so the values that a frame keeps
+// can be above its part and its extra part by one allocation. The reserve of the start check
+// (`Heap::guest_task_room`) lets such a frame start the task that drops them, for each size of the realm of
+// the frame and of its bindings. The frame that keeps its values stays below the part, its extra part, the
+// reserve, and one allocation.
+#[test]
+fn s35_a_foreign_frame_above_its_part_by_one_allocation_can_drop_its_values() {
+    if gc_stress() {
+        return;
+    }
+    // The base of the frame: 0 or 300 KiB more than its realm and its bindings.
+    for (base, item) in [(0, 4096), (300 << 10, 4096), (0, 1 << 16), (300 << 10, 1 << 16)] {
+        let mut h = heap_pair("", "");
+        let setup = format!("var base = new Uint8Array({base}); var hold = []; var timer = setInterval(() => {{ for (;;) hold.push(new Array({item}).fill(1.5)); }}, 1)");
+        let _ = h.page.eval_in_frame(0, &format!("{setup}; 1"));
+        for _ in 0..30 {
+            h.clock.advance(5.0);
+            h.page.pump();
+        }
+        let ends = h.page.take_events().iter().filter(|e| matches!(e, PageEvent::OutOfMemory { .. })).count();
+        assert!(ends >= 20, "base {base}, item {item}: {ends} ends");
+        let heap = h.page.heap_memory();
+        let part = HEAP / 2;
+        assert!(heap.foreign_peak <= part + part / 4 + 2 * MIB + item * 8 + MIB, "base {base}, item {item}: {heap:?}");
+        assert_eq!(h.page.eval_in_frame(0, "clearInterval(timer); hold = null; 'dropped'").as_deref(), Ok("dropped"), "base {base}, item {item}");
+        h.page.gc();
+        assert!(h.page.heap_memory().foreign_bytes < 8 * MIB, "base {base}, item {item}: {:?}", h.page.heap_memory());
+    }
 }
 
 // The URL of a document is the name of its scripts. Before, the name was an interned property name, and no
