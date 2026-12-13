@@ -157,7 +157,9 @@ fn a_transfer_moves_the_bytes_and_detaches_the_source() {
     );
     assert_eq!(json(&mut h, "after"), "[0,true,2,false]");
     assert_eq!(json(&mut h, "[out[0].sum, [...new Uint8Array(out[0].back)], out[1]]"), "[108,[99,2,3,4],[0,true]]");
-    // The options object with `transfer`, a view of a buffer in the list, and the errors of a bad list.
+    // The options object with `transfer`, a view of a buffer in the list, and the errors of a bad list. The list
+    // is a `sequence<object>`: a value that is not an object is a TypeError of the conversion, and an object
+    // that cannot move is a DataCloneError.
     let facts = eval(
         &mut h,
         "(() => { const a = new ArrayBuffer(8); const v = new Uint8Array(a, 2, 4); w.postMessage(v, { transfer: [a] });
@@ -165,7 +167,7 @@ fn a_transfer_moves_the_bytes_and_detaches_the_source() {
            const twice = new ArrayBuffer(2); let same; try { w.postMessage(0, [twice, twice]); same = 'sent'; } catch (e) { same = e.name + ':' + twice.detached; }
            return JSON.stringify([a.detached, v.length, tries, same]); })()",
     );
-    assert_eq!(facts, r#"[true,0,["DataCloneError","DataCloneError","TypeError","DataCloneError"],"DataCloneError:false"]"#);
+    assert_eq!(facts, r#"[true,0,["TypeError","DataCloneError","TypeError","TypeError"],"DataCloneError:false"]"#);
 }
 
 #[test]

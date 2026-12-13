@@ -273,6 +273,10 @@ What the guest limit does not stop:
   the guest account is above its limit then.
 - The memory that the host puts into a host object outside of a call (`HostObject::heap_size`). The host asks
   `Vm::guest_heap_room()` before it makes such memory for a guest realm.
+- A new task of a guest realm. The host asks `Vm::guest_heap_full()` before it starts one: it is true when the
+  guest account holds its limit, the largest extra part, and a reserve (`Vm::guest_task_room`; one sixteenth
+  of the part, 2 MiB at most). The reserve lets a guest whose values are one allocation above the extra part
+  start the task that drops them (docs/browser-design.md, section 9, "The part of the foreign documents").
 - A realm of the host account that keeps values for a guest realm (the data of a message that a listener
   keeps). These values are values of the host account.
 
@@ -477,6 +481,14 @@ The code is in `heap.rs` (`view`, `before_change`, `keep`, `change_kept`, `guard
 - **Promises.** A resolve function, and the job of a thenable, keep the mode of the code that made them. Thus the
   read of `then` for a promise of trusted code does not find an accessor that a script put on `Object.prototype`,
   also when a job calls the resolve function.
+- **The view of the scripts** (`Vm::in_script_view`). A native function of the host runs one operation in the
+  mode that is not trusted, also when trusted code called it: the reads see each guarded object as a script sees
+  it. A function that the operation calls runs in its own mode. When it returns, the operation continues in the
+  view of the scripts: `sync_trust` does not give the trusted mode to the frame that was at the top when the call
+  started (`view_floor`). The host converts a value of a script with it (the conversions of Web IDL: ToString, a
+  member of a dictionary, the method of a callback interface, the iterator of a sequence). The host must not give
+  it a value of its own: a getter or a `toString` of a script then gets that value. The test is
+  `a_conversion_in_the_view_of_the_scripts_sees_what_a_script_changed` in `tests/trusted.rs`.
 - **The boundary hook** (`Vm::set_boundary_hook`, `request_boundary`, `take_boundary`). A native function of the
   host asks for a call of the hook. The engine calls the hook when control goes back to code that is not trusted:
   after the native function that such code called, and before the next instruction of such a function. The page
@@ -499,9 +511,10 @@ The limits. A host must know them:
   code that reads a property of such an object reads the property of the script. Trusted code must read internal
   state from private names, from a `WeakMap`, or from host data, not from public properties.
 - `instanceof` and a brand check with a public property tell nothing about an object of a script.
-- Trusted code does not see a property that a script added to `Object.prototype`. The standards say that a
-  dictionary read sees it. This is a difference on purpose: the read of a field that a caller did not set must not
-  run code of a script in an internal algorithm.
+- Trusted code does not see a property that a script added to `Object.prototype`. This is on purpose for the
+  internal work of the host: the read of a field of an internal record must not run code of a script. A
+  conversion of a value of a script must see it, as the standards say: the host runs the conversion in the view of
+  the scripts (`in_script_view`).
 - A callback of a script that trusted code calls runs in the mode that is not trusted. What the callback changes
   in a list or a record of the host that it can reach is the task of the host.
 

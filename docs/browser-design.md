@@ -2024,8 +2024,8 @@ What rule 1 does not cover (the author of a binding must know it):
 - A callback of a script (a listener, a `then` function of a thenable of the script, a getter of a dictionary of
   the script, a custom element reaction) runs where the standard says. The tree can be different after it:
   a native function that called one checks its nodes again.
-- The bindings do not see a property that a script added to `Object.prototype`. In a browser, a dictionary read
-  of a binding sees it. This difference is on purpose.
+- The bindings do not see a property that a script added to `Object.prototype` in their internal work. A
+  conversion of a value of a script sees it (the next paragraph).
 - A function of the bindings that writes a public property of `this` or of an argument checks the object
   first (`node(this)` in `dom.js`). An instruction of trusted code writes to the kept copy also: without the
   check, `CharacterData.prototype.appendData.call(Object.prototype, 'x')` gave each object a `data` property
@@ -2036,6 +2036,47 @@ What rule 1 does not cover (the author of a binding must know it):
 - The named properties of a document, of a form, and of a collection do not show for the bindings
   (`node_get_own` and `named_shows` in `js/collections.rs`): an `img` with the name `createTextNode` is
   `document.createTextNode` for a script, and it is not the function that `append` calls.
+
+**The conversions of a value of a script.** A Web IDL conversion of a value that a script gave sees the objects of
+the script as the script sees them: ToString calls the `toString` that the script put on `Object.prototype`, a
+member of a dictionary can come from `Object.prototype`, and a sequence uses the iterator of the script. The
+bindings are trusted code, so a conversion uses the conversion operations of `js/convert.rs`. Each operation
+runs in the view of the scripts (`Vm::in_script_view`, js-engine-design.md, section 2c). `prelude.js` shares them
+in `S`:
+
+| Helper | Web IDL |
+|---|---|
+| `str(v)`, `usv(v)`, `num(v)` | `DOMString`, `USVString`, the first step of the number types (ToNumber) |
+| `member(dictionary, name)` | a member of a dictionary; `undefined` and `null` are an empty dictionary |
+| `seq(v, kind)`, `$.sequence(v, kind)` | `sequence<T>`; `$.sequence` gives `null` for an object without an iterator (a union with a record) |
+| `record(v, kind)` | `record<K, V>`: the `[key, value]` entries |
+| `callOperation(object, name, ...args)` | call a user object's operation (a callback interface: `acceptNode`) |
+| `eventType`, `eventInit` | the arguments of the constructor of `Event` for a subclass |
+
+`kind` converts each element when the iterator gives it, before the next step of the iterator: `'string'`,
+`'strings'` (a sequence of strings), or a function of the bindings that converts or checks one element (an
+interface type, a union: `blobPart` in `net.js`). The operation calls the function, and it runs as trusted code.
+The result of an operation is a primitive value, a value that the object of the script gave, or a new array of
+Rust. A method of a callback interface does not go back to the bindings: `callOperation` reads it and calls it.
+Thus the bindings never call a function of a script in the place of a function of the start. The rules for the
+author of a binding:
+
+- Convert each argument and each member at the entry of a function, in the order of Web IDL, before the function
+  changes its state. Use the converted value after that point, also in an error message.
+- Never give a value of the bindings to a conversion operation: a getter, an iterator, or a `toString` of the
+  script gets it. A dictionary that the bindings give to a constructor that converts it has no prototype
+  (`{ __proto__: null, ... }`; `event_init` in `events.rs` makes the dictionaries of the events of Rust so), and
+  the bindings make their own `MessageEvent` objects with `messageEvent` of `common.js`. The constructors of the
+  events read a dictionary of Rust without the conversion operations (`rustInit` in `prelude.js`): no script has
+  it, and a pointer move makes many events.
+- A native function converts its arguments in the mode of its caller. Thus a value of a script that the bindings
+  give to a native function is converted in JavaScript first.
+- The first test of `tests/bindings_hardening.rs` gives each converted value its members and its iterator as own
+  properties (`D`, `L`, `pair`). A report from that test is a conversion of a value of the bindings.
+
+The attack tests are `tests/conversions.rs`: a `toString`, a getter, or an iterator changes the tree, removes the
+node, replaces the built-in functions, or throws in the middle of a conversion. `the_conversions_of_the_bindings_see_what_a_script_changed`
+in `tests/trusted_review.rs` has a case for each kind of conversion.
 
 **Custom element reactions run at the boundary.** A reaction (`connectedCallback`, `disconnectedCallback`,
 `adoptedCallback`, `attributeChangedCallback`) does not run in the algorithm of the tree that caused it. The
@@ -2103,7 +2144,7 @@ of the frames whose origin is not the origin of the document of the page) hold a
 limit together, as for the other budgets. The document of the page and the documents of its origin have the
 heap limit minus what the foreign documents hold. The number follows `Page::set_heap_limit`; the host has no
 other setter. `Page::heap_memory()` gives `foreign_bytes`, `foreign_peak`, and `foreign_limit`.
-The tests are `s18` and `s26` to `s34` of `crates/gloria/tests/frames_review.rs`.
+The tests are `s18` and `s26` to `s35` of `crates/gloria/tests/frames_review.rs`.
 
 - **How.** The realm of a foreign document is a guest realm of the engine (`dom::create_frame_realm`,
   `Vm::create_realm_in`; `docs/js-engine-design.md`, section 2b, "The guest part"). The origin of a document
@@ -2120,13 +2161,22 @@ The tests are `s18` and `s26` to `s34` of `crates/gloria/tests/frames_review.rs`
 - **At the limit** the result is the result for the heap limit, for the foreign document only: a RangeError
   for a buffer or a string, and the end of the task with `PageEvent::OutOfMemory { url }` for each other
   allocation. The extra part after such an end is one quarter of the part, so the foreign documents hold at
-  most five eighths of the heap limit, and the documents of the origin of the page keep three eighths.
+  most five eighths of the heap limit and the reserve (below), and the documents of the origin of the page
+  keep the rest.
 - **A task of a foreign document does not start** while the foreign documents hold five eighths of the limit
-  (`Page::run_task`, `Vm::guest_heap_full`). The page collects first if the count can have garbage. The host
-  gets `OutOfMemory` for the task. The reason: the heap limit ends a task at a safepoint of the interpreter,
-  and the Rust code of a task puts memory into the heap before that. Without this rule each task of a frame
-  added the memory of one native function. A frame in this state runs no script, so it cannot drop its
-  values: the page removes the frame or navigates it, and the next collection frees the realm.
+  and the reserve of their part (`Page::run_task`, `Vm::guest_heap_full`, `Heap::guest_task_room`; the
+  reserve is one sixteenth of the part, 2 MiB at most). The page collects first if the count can have
+  garbage. The host gets `OutOfMemory` for the task. The reason: the heap limit ends a task at a safepoint of
+  the interpreter, and the Rust code of a task puts memory into the heap before that. Without this rule each
+  task of a frame added the memory of one native function. A frame in this state runs no script, so it
+  cannot drop its values: the page removes the frame or navigates it, and the next collection frees the realm.
+- **Why the reserve.** A task ends at the safepoint after the allocation that went above the limit, so the
+  values that a frame keeps can be above five eighths by one allocation. Without the reserve such a frame
+  could not start the task that drops its values. Whether it could start depended on some kilobytes: the
+  size of the realm and of the bindings of the frame (`s31`; measured: 42,024,298 bytes against
+  41,943,040). A task that starts in the reserve and allocates ends at its next safepoint, so a frame grows
+  into the reserve by one allocation for each task at most, and the reserve is the bound. `s35` of
+  `frames_review.rs` fills the part with items of 32 KiB and 512 KiB, with a base of 0 and 300 KiB.
 - **The styles.** A node owns its computed styles, and no task runs in the cascade. The cascade of a foreign
   document makes at most the styles that fit in the part (`Core::style_room`), and it tells the heap the
   bytes of the styles that it made. A foreign document whose styles do not fit shows nothing, as a document

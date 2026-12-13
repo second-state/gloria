@@ -631,7 +631,9 @@ fn listener_call(vm: &mut Vm, l: &Listener, current: Value, event: Value, kind: 
     }
     let key = vm.key("handleEvent");
     let o = l.callback.as_obj().expect("a listener is an object");
-    let f = vm.get(o, key, l.callback)?;
+    // The listener is an object of a script: the read sees it as the script sees it, also when the bindings
+    // dispatch the event (js/convert.rs).
+    let f = vm.in_script_view(|vm| vm.get(o, key, l.callback))?;
     if !vm.is_callable(f) {
         return vm.type_err("The listener has no function handleEvent");
     }
@@ -969,15 +971,25 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
 
 /// Makes an event of an interface of the prelude and dispatches it. The event is trusted.
 pub(crate) fn fire(vm: &mut Vm, target: Value, interface: &str, kind: &str, bubbles: bool, cancelable: bool, checkpoint: bool) -> JsResult<bool> {
-    let init = vm.new_object();
+    let init = event_init(vm);
     vm.data(init, "bubbles", Value::bool(bubbles), WEC);
     vm.data(init, "cancelable", Value::bool(cancelable), WEC);
     fire_with(vm, target, interface, kind, init, checkpoint)
 }
 
-/// The same, with an init dictionary that the caller made.
+/// A new init dictionary for `fire_with`: an object without a prototype. A change of the prototype later would
+/// start a new epoch of the inline caches for each event.
+pub(crate) fn event_init(vm: &mut Vm) -> ObjId {
+    vm.heap.alloc_object(Value::NULL, ObjectKind::Ordinary)
+}
+
+/// The same, with an init dictionary that the caller made (`event_init`).
 pub(crate) fn fire_with(vm: &mut Vm, target: Value, interface: &str, kind: &str, init: ObjId, checkpoint: bool) -> JsResult<bool> {
     let (i, k) = (vm.str(interface), vm.str(kind));
+    // The constructor of the prelude reads the dictionary in the view of the scripts (`convert.rs`). Without a
+    // prototype, it reads only the members of Rust, and a script does not get the dictionary.
+    // `event_init` makes it so; this call then does nothing.
+    vm.heap.set_proto(init, Value::NULL);
     let event = hook(vm, "makeEvent", &[i, k, Value::obj(init)])?;
     // The events of the user interface go out of a shadow tree (UI Events, `composed`).
     let composed = matches!(interface, "UIEvent" | "MouseEvent" | "WheelEvent" | "PointerEvent" | "KeyboardEvent" | "InputEvent" | "FocusEvent" | "CompositionEvent" | "TouchEvent")
@@ -1020,7 +1032,7 @@ pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> Js
         }
     }
     let related = |vm: &mut Vm, v: Option<NodeId>| {
-        let init = vm.new_object();
+        let init = event_init(vm);
         vm.data(init, "relatedTarget", super::nv(v), WEC);
         init
     };

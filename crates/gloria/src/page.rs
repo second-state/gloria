@@ -2378,7 +2378,7 @@ impl Page {
         // The foreign documents hold their part of the heap and its extra part: a task of a foreign document
         // ends before it starts ("The heap limit" in the design). The heap limit ends a task only at a
         // safepoint of the interpreter, and the Rust code of a task can put memory into the heap before that.
-        if self.worker.is_none() && self.heap_limit != 0 && self.dom.guest_heap_room() == 0 && crate::frames::foreign_core(&self.dom, &self.c) {
+        if self.worker.is_none() && self.heap_limit != 0 && self.dom.guest_task_room() == 0 && crate::frames::foreign_core(&self.dom, &self.c) {
             // The question can collect, as the task can.
             self.pin_held_nodes();
             if self.dom.guest_heap_full() {
@@ -2646,7 +2646,7 @@ impl Page {
         }
         self.task(move |vm| {
             let target = target.map_or(Value::obj(vm.realm.global), NodeId::value);
-            let init = vm.new_object();
+            let init = js::events::event_init(vm);
             for (name, field) in &event.fields {
                 let v = match field {
                     EventField::Bool(b) => Value::bool(*b),

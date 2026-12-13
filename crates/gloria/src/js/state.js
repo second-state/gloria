@@ -7,7 +7,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, dispatch } = S;
+  const { secret, expose, fail, dispatch, str, usv, num, member, eventType, eventInit } = S;
   const Event = win.Event, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -15,27 +15,42 @@
 
   class PopStateEvent extends Event {
     #state;
-    constructor(type, init = {}) {
-      super(type, init);
-      this.#state = init && init.state !== undefined ? init.state : null;
+    constructor(type, init) {
+      const t = eventType(arguments.length, type);
+      const base = eventInit(init);
+      // The members of `PopStateEventInit`, in the order of the standard. The page has no visual transition.
+      member(init, 'hasUAVisualTransition');
+      const state = member(init, 'state');
+      super(t, base);
+      this.#state = state === undefined ? null : state;
     }
     get state() { return this.#state; }
     get hasUAVisualTransition() { return false; }
   }
   class HashChangeEvent extends Event {
     #urls;
-    constructor(type, init = {}) {
-      super(type, init);
-      this.#urls = [init && init.oldURL !== undefined ? String(init.oldURL) : '', init && init.newURL !== undefined ? String(init.newURL) : ''];
+    constructor(type, init) {
+      const t = eventType(arguments.length, type);
+      const base = eventInit(init);
+      // The members of `HashChangeEventInit`, in the order of the standard.
+      const newURL = member(init, 'newURL');
+      const newText = newURL === undefined ? '' : usv(newURL);
+      const oldURL = member(init, 'oldURL');
+      const oldText = oldURL === undefined ? '' : usv(oldURL);
+      super(t, base);
+      this.#urls = [oldText, newText];
     }
     get oldURL() { return this.#urls[0]; }
     get newURL() { return this.#urls[1]; }
   }
   class PageTransitionEvent extends Event {
     #persisted;
-    constructor(type, init = {}) {
-      super(type, init);
-      this.#persisted = Boolean(init && init.persisted);
+    constructor(type, init) {
+      const t = eventType(arguments.length, type);
+      const base = eventInit(init);
+      const persisted = !!member(init, 'persisted');
+      super(t, base);
+      this.#persisted = persisted;
     }
     get persisted() { return this.#persisted; }
   }
@@ -43,18 +58,26 @@
     #value = '';
     constructor(key) {
       if (key !== secret) throw new TypeError('Illegal constructor');
-      super('beforeunload', { cancelable: true });
+      super('beforeunload', { __proto__: null, cancelable: true });
     }
     get returnValue() { return this.#value; }
-    set returnValue(v) { this.#value = String(v); }
+    set returnValue(v) { this.#value = str(v); }
   }
   class StorageEvent extends Event {
     #f;
-    constructor(type, init = {}) {
-      super(type, init);
-      const i = init === null || init === undefined ? {} : init;
-      const text = (v) => (v === undefined || v === null ? null : String(v));
-      this.#f = { key: text(i.key), oldValue: text(i.oldValue), newValue: text(i.newValue), url: i.url === undefined ? '' : String(i.url), storageArea: i.storageArea === undefined ? null : i.storageArea };
+    constructor(type, init) {
+      const t = eventType(arguments.length, type);
+      const base = eventInit(init);
+      // The members of `StorageEventInit`, in the order of the standard.
+      const text = (v) => (v === undefined || v === null ? null : str(v));
+      const key = text(member(init, 'key'));
+      const newValue = text(member(init, 'newValue'));
+      const oldValue = text(member(init, 'oldValue'));
+      const storageArea = member(init, 'storageArea');
+      const url = member(init, 'url');
+      const urlText = url === undefined ? '' : usv(url);
+      super(t, base);
+      this.#f = { key, oldValue, newValue, url: urlText, storageArea: storageArea === undefined ? null : storageArea };
     }
     get key() { return this.#f.key; }
     get oldValue() { return this.#f.oldValue; }
@@ -74,6 +97,7 @@
   let current = null;
   let loaded = false;
   const parse = (text) => (text === null || text === '' ? null : S.deserialize(JSON.parse(text)));
+  // `url` is converted: a string, `undefined`, or `null`.
   const change = (data, url, replace) => {
     // The page keeps the state as text, so that a later document of the same entry can read it. The text is the
     // record list of the structured clone algorithm, thus a Map, a Date, and a cycle are correct states.
@@ -88,7 +112,7 @@
     let target = here ? here[0] : $.documentURL();
     if (url !== undefined && url !== null) {
       const base = $.url('');
-      const u = $.urlParse(String(url).toWellFormed(), base ? base[0] : undefined);
+      const u = $.urlParse(url, base ? base[0] : undefined);
       // The new URL can differ from the URL of the document only in the path, the query, and the fragment.
       const same = u !== null && here !== null && [1, 2, 3, 4].every((i) => u[i] === here[i]) && (here[10] !== 'null' || (u[7] === here[7] && u[8] === here[8]));
       if (!same) fail('SecurityError', `A history entry of this document cannot have the URL '${url}'`);
@@ -107,8 +131,8 @@
       enumerable: true,
       configurable: true,
     },
-    pushState: { value(data, unused, url) { change(data, url, false); }, writable: true, enumerable: true, configurable: true },
-    replaceState: { value(data, unused, url) { change(data, url, true); }, writable: true, enumerable: true, configurable: true },
+    pushState: { value(data, unused, url) { str(unused); change(data, url === undefined || url === null ? url : usv(url), false); }, writable: true, enumerable: true, configurable: true },
+    replaceState: { value(data, unused, url) { str(unused); change(data, url === undefined || url === null ? url : usv(url), true); }, writable: true, enumerable: true, configurable: true },
     // The page gives a history entry its scroll position back. The value `manual` is stored and not used.
     scrollRestoration: { value: 'auto', writable: true, enumerable: true, configurable: true },
   });
@@ -119,7 +143,7 @@
       case 'popstate':
         current = parse(a);
         loaded = true;
-        dispatch.call(win, new PopStateEvent('popstate', { state: current }));
+        dispatch.call(win, new PopStateEvent('popstate', { __proto__: null, state: current }));
         return false;
       case 'fragment':
         // A navigation to a fragment makes an entry without a state.
@@ -127,10 +151,10 @@
         loaded = true;
         return false;
       case 'hashchange':
-        dispatch.call(win, new HashChangeEvent('hashchange', { oldURL: a, newURL: b }));
+        dispatch.call(win, new HashChangeEvent('hashchange', { __proto__: null, oldURL: a, newURL: b }));
         return false;
       case 'pagehide':
-        dispatch.call(win, new PageTransitionEvent('pagehide', { persisted: false }));
+        dispatch.call(win, new PageTransitionEvent('pagehide', { __proto__: null, persisted: false }));
         return false;
       case 'unload':
         dispatch.call(win, new Event('unload'));
@@ -159,15 +183,16 @@
     get length() { return $.storage(area(this), 'keys').length; }
     key(index) {
       const keys = $.storage(area(this), 'keys');
-      index = Number(index) >>> 0;
+      index = num(index) >>> 0;
       return index < keys.length ? keys[index] : null;
     }
-    getItem(key) { return $.storage(area(this), 'get', String(key)); }
+    getItem(key) { return $.storage(area(this), 'get', str(key)); }
     setItem(key, value) {
       if (arguments.length < 2) throw new TypeError('setItem needs a key and a value');
-      if (!$.storage(area(this), 'set', String(key), String(value))) fail('QuotaExceededError', 'The storage of this origin is full');
+      const k = str(key);
+      if (!$.storage(area(this), 'set', k, str(value))) fail('QuotaExceededError', 'The storage of this origin is full');
     }
-    removeItem(key) { $.storage(area(this), 'remove', String(key)); }
+    removeItem(key) { $.storage(area(this), 'remove', str(key)); }
     clear() { $.storage(area(this), 'clear'); }
   }
   tag(Storage, 'Storage');
@@ -224,9 +249,11 @@
   });
   // The page has one view. The host gets the URL (`PageEvent::OpenUrlRequest`) and decides; the script gets no window.
   // A name of a frame navigates that frame, and the result is its window.
-  expose('open', (url = '', name = '') => {
-    url = String(url);
-    name = String(name);
+  expose('open', (url = '', name = '', features = '') => {
+    url = usv(url);
+    name = str(name);
+    // The page has no window features. The argument is converted only.
+    str(features);
     const frame = name === '' || name.toLowerCase() === '_blank' ? null : $.frameTarget(name);
     if (frame !== null ? url !== '' : url !== '' && url !== 'about:blank') $.state('open', url, name);
     return frame;

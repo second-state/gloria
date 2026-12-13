@@ -6,17 +6,22 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, str, usv, num, member, seq, record, eventType, eventInit } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  const usv = (v) => String(v).toWellFormed();
 
   // ---- Bytes ----
 
   const isBuffer = (v) => v instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && v instanceof SharedArrayBuffer);
-  // A copy of the bytes of a buffer or of a view.
-  const copyBytes = (v) => (isBuffer(v) ? new U8(v.slice(0)) : new U8(v.buffer, v.byteOffset, v.byteLength).slice());
+  const detachedOf = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
+  // A copy of the bytes of a buffer or of a view ("get a copy of the bytes held by the buffer source"). A
+  // detached buffer holds no bytes: a conversion callback of a script can detach it before the copy.
+  const copyBytes = (v) => {
+    const buffer = isBuffer(v) ? v : v.buffer;
+    if (buffer instanceof ArrayBuffer && detachedOf.call(buffer)) return new U8(0);
+    return isBuffer(v) ? new U8(v.slice(0)) : new U8(v.buffer, v.byteOffset, v.byteLength).slice();
+  };
   // The ArrayBuffer that has exactly the bytes of a Uint8Array. Rust reads only such a buffer.
   const exact = (bytes) => (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer ? bytes.buffer : bytes.slice().buffer);
   const utf8 = (text) => new U8($.utf8Encode(text));
@@ -38,23 +43,16 @@
     // The function of the URL that owns this object. It gets the new query.
     #owner = null;
     constructor(init = '') {
+      // The union of a sequence of pairs, a record, and a string (`js/convert.rs`).
       if (init !== null && (typeof init === 'object' || typeof init === 'function')) {
-        const iterator = init[Symbol.iterator];
-        if (iterator !== undefined && iterator !== null) {
-          if (typeof iterator !== 'function') throw new TypeError('The value is not iterable');
-          for (const item of init) {
-            const pair = [...item];
+        const list = $.sequence(init, 'strings');
+        if (list !== null) {
+          for (const pair of list) {
             if (pair.length !== 2) throw new TypeError('Each item must have a name and a value');
-            this.#list.push([usv(pair[0]), usv(pair[1])]);
+            this.#list.push([pair[0].toWellFormed(), pair[1].toWellFormed()]);
           }
         } else {
-          for (const key of Reflect.ownKeys(init)) {
-            const d = Reflect.getOwnPropertyDescriptor(init, key);
-            if (d !== undefined && d.enumerable) {
-              if (typeof key !== 'string') throw new TypeError('A name cannot be a symbol');
-              this.#list.push([usv(key), usv(init[key])]);
-            }
-          }
+          for (const [key, value] of record(init, 'string')) this.#list.push([key.toWellFormed(), value.toWellFormed()]);
         }
       } else {
         const text = usv(init);
@@ -121,24 +119,30 @@
     #p;
     #params = null;
     constructor(url, base) {
-      const p = $.urlParse(usv(url), base === undefined ? undefined : usv(base));
+      url = usv(url);
+      const p = $.urlParse(url, base === undefined ? undefined : usv(base));
       if (p === null) throw new TypeError(`'${url}' is not a valid URL`);
       this.#p = p;
     }
     static canParse(url, base) { return $.urlParse(usv(url), base === undefined ? undefined : usv(base)) !== null; }
-    static parse(url, base) { return URL.canParse(url, base) ? new URL(url, base) : null; }
+    static parse(url, base) {
+      url = usv(url);
+      base = base === undefined ? undefined : usv(base);
+      return URL.canParse(url, base) ? new URL(url, base) : null;
+    }
     static createObjectURL(blob) {
       if (!isBlob(blob)) throw new TypeError('The argument is not a Blob');
       return $.blob('create', exact(blobBytes(blob)), blobType(blob));
     }
-    static revokeObjectURL(url) { $.blob('revoke', String(url)); }
+    static revokeObjectURL(url) { $.blob('revoke', usv(url)); }
     #set(p) {
       this.#p = p;
       if (this.#params) paramsReset(this.#params, p[SEARCH].slice(1));
     }
     get href() { return this.#p[HREF]; }
     set href(v) {
-      const p = $.urlParse(usv(v));
+      v = usv(v);
+      const p = $.urlParse(v);
       if (p === null) throw new TypeError(`'${v}' is not a valid URL`);
       this.#set(p);
     }
@@ -177,33 +181,48 @@
   // `$.blobHold`: the bytes go back to the page when the collector frees the two. `$.blobHold` throws a
   // `RangeError` if the page has no memory for the bytes.
   const holdBytes = (size) => (size === 0 ? null : $.blobHold(size));
+  // The key of the constructions of the bindings: they give the chunks and the type that they converted.
+  const made = {};
+  // The conversion of a `BlobPart` (`(BufferSource or Blob or USVString)`) when the iterator gives it.
+  const blobPart = (part) => {
+    if (part !== null && typeof part === 'object' && (isBuffer(part) || ArrayBuffer.isView(part) || isBlob(part))) return part;
+    return usv(part);
+  };
+  // The parts of a sequence of a script, converted. `blobBytes` gives their bytes after the conversion of the options.
+  const blobParts = (parts) => seq(parts, blobPart);
+  const partBytes = (parts) => parts.map((part) => (typeof part === 'string' ? utf8(part) : isBlob(part) ? blobBytes(part) : copyBytes(part)));
+  // The members of a `BlobPropertyBag` of a script. The result is the type.
+  const blobOptions = (options) => {
+    const endings = member(options, 'endings');
+    if (endings !== undefined) oneOf(endings, ['transparent', 'native'], 'endings');
+    const type = member(options, 'type');
+    return type === undefined ? '' : str(type);
+  };
   class Blob {
     #bytes;
     #type;
     #hold;
-    constructor(parts = [], options = {}) {
-      if (parts === null || typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function') throw new TypeError('The parts of a Blob are a sequence');
-      const chunks = [];
-      for (const part of parts) {
-        if (part !== null && typeof part === 'object' && (isBuffer(part) || ArrayBuffer.isView(part))) chunks.push(copyBytes(part));
-        else if (Blob.#is(part)) chunks.push(part.#bytes);
-        else chunks.push(utf8(usv(part)));
+    constructor(parts, options) {
+      let chunks, type;
+      if (parts === made) [chunks, type] = options;
+      else {
+        const list = parts === undefined ? [] : blobParts(parts);
+        type = blobOptions(options);
+        chunks = partBytes(list);
       }
       let size = 0;
       for (const c of chunks) size += c.length;
       this.#hold = holdBytes(size);
       this.#bytes = concat(chunks);
-      const type = options === null || options === undefined || options.type === undefined ? '' : String(options.type);
       this.#type = /[^\x20-\x7E]/.test(type) ? '' : lower(type);
     }
     get size() { return this.#bytes.length; }
     get type() { return this.#type; }
-    slice(start = 0, end = this.#bytes.length, type = '') {
-      const b = new Blob([], { type });
-      const bytes = this.#bytes.slice(start, end);
-      b.#hold = holdBytes(bytes.length);
-      b.#bytes = bytes;
-      return b;
+    slice(start, end, contentType) {
+      start = start === undefined ? 0 : num(start);
+      end = end === undefined ? this.#bytes.length : num(end);
+      const type = contentType === undefined ? '' : str(contentType);
+      return makeBlob([this.#bytes.slice(start, end)], type);
     }
     text() { return Promise.resolve(utf8Text(this.#bytes)); }
     arrayBuffer() { return Promise.resolve(this.#bytes.slice().buffer); }
@@ -218,22 +237,39 @@
     }
   }
   tag(Blob, 'Blob');
-  let isFile;
+  let isFile, fileTime;
   class File extends Blob {
     #name;
     #lastModified;
-    constructor(bits, name, options = {}) {
-      if (arguments.length < 2) throw new TypeError('A File needs its parts and its name');
-      super(bits, options);
-      this.#name = usv(name);
-      const time = options === null || options === undefined || options.lastModified === undefined ? Date.now() : Number(options.lastModified);
+    constructor(bits, name, options) {
+      let chunks, fileName, type, time;
+      if (bits === made) [chunks, fileName, type, time] = name;
+      else {
+        if (arguments.length < 2) throw new TypeError('A File needs its parts and its name');
+        const list = blobParts(bits);
+        fileName = usv(name);
+        type = blobOptions(options);
+        const t = member(options, 'lastModified');
+        time = t === undefined ? Date.now() : num(t);
+        chunks = partBytes(list);
+      }
+      super(made, [chunks, type]);
+      this.#name = fileName;
       this.#lastModified = Number.isFinite(time) ? Math.trunc(time) : 0;
     }
     get name() { return this.#name; }
     get lastModified() { return this.#lastModified; }
     get webkitRelativePath() { return ''; }
-    static { isFile = (v) => v !== null && typeof v === 'object' && #name in v; }
+    static {
+      isFile = (v) => v !== null && typeof v === 'object' && #name in v;
+      fileTime = (f) => f.#lastModified;
+    }
   }
+  // A Blob or a File of the bindings: the chunks are Uint8Array objects that no other object uses.
+  const makeBlob = (chunks, type) => new Blob(made, [chunks, type]);
+  const makeFile = (chunks, name, type, time) => new File(made, [chunks, name, type, time === undefined ? Date.now() : time]);
+  // `canvas.js` makes the Blob of `toBlob` with it.
+  S.makeBlob = makeBlob;
   tag(File, 'File');
   expose('Blob', Blob);
   expose('File', File);
@@ -242,10 +278,10 @@
 
   class ProgressEvent extends Event {
     #f;
-    constructor(type, init = {}) {
-      super(type, init);
-      const i = init === null || init === undefined ? {} : init;
-      this.#f = { lengthComputable: Boolean(i.lengthComputable), loaded: Number(i.loaded) || 0, total: Number(i.total) || 0 };
+    constructor(type, init) {
+      super(eventType(arguments.length, type), eventInit(init));
+      const lengthComputable = member(init, 'lengthComputable'), loaded = member(init, 'loaded'), total = member(init, 'total');
+      this.#f = { lengthComputable: Boolean(lengthComputable), loaded: loaded === undefined ? 0 : num(loaded) || 0, total: total === undefined ? 0 : num(total) || 0 };
     }
     get lengthComputable() { return this.#f.lengthComputable; }
     get loaded() { return this.#f.loaded; }
@@ -253,7 +289,7 @@
   }
   tag(ProgressEvent, 'ProgressEvent');
   expose('ProgressEvent', ProgressEvent);
-  const progress = (target, type, loaded, total) => dispatch.call(target, new ProgressEvent(type, { lengthComputable: total > 0, loaded, total }));
+  const progress = (target, type, loaded, total) => dispatch.call(target, new ProgressEvent(type, { __proto__: null, lengthComputable: total > 0, loaded, total }));
   const constants = (C, list) => {
     for (const [name, value] of list) {
       Object.defineProperty(C, name, { value, enumerable: true });
@@ -301,9 +337,11 @@
     }
     readAsArrayBuffer(blob) { this.#read(blob, (bytes) => bytes.slice().buffer); }
     readAsText(blob, encoding) {
+      if (!isBlob(blob)) throw new TypeError('The argument is not a Blob');
+      const label = encoding === undefined ? undefined : str(encoding);
       this.#read(blob, (bytes) => {
         const fromType = ($.mime(blobType(blob)) || [])[1];
-        const name = (encoding !== undefined && $.decoderName(String(encoding))) || (fromType && $.decoderName(fromType)) || 'utf-8';
+        const name = (label !== undefined && $.decoderName(label)) || (fromType && $.decoderName(fromType)) || 'utf-8';
         return $.textDecode(exact(bytes), name, false, false);
       });
     }
@@ -336,8 +374,8 @@
     get encoding() { return 'utf-8'; }
     encode(input = '') { return utf8(usv(input)); }
     encodeInto(source, destination) {
+      source = str(source);
       if (!(destination instanceof U8)) throw new TypeError('The destination is not a Uint8Array');
-      source = String(source);
       let read = 0, written = 0;
       // One code point at a time: a code point that does not fit is not written in part.
       for (const ch of source) {
@@ -360,19 +398,24 @@
     // The bytes of a character that is not complete, and true after the start of the stream.
     #rest = new U8(0);
     #started = false;
-    constructor(label = 'utf-8', options = {}) {
-      const name = $.encodingName(String(label));
+    constructor(label, options) {
+      label = label === undefined ? 'utf-8' : str(label);
+      const fatal = Boolean(member(options, 'fatal'));
+      const ignoreBOM = Boolean(member(options, 'ignoreBOM'));
+      const name = $.encodingName(label);
       if (name === null) throw new RangeError(`The encoding '${label}' is not supported`);
       this.#name = name;
-      this.#fatal = Boolean(options && options.fatal);
-      this.#ignoreBOM = Boolean(options && options.ignoreBOM);
+      this.#fatal = fatal;
+      this.#ignoreBOM = ignoreBOM;
     }
     get encoding() { return this.#name; }
     get fatal() { return this.#fatal; }
     get ignoreBOM() { return this.#ignoreBOM; }
-    decode(input, options = {}) {
+    decode(input, options) {
+      // Web IDL converts the two arguments before the steps copy the bytes.
+      if (input !== undefined && !isBuffer(input) && !ArrayBuffer.isView(input)) throw new TypeError('The input is not a buffer or a view');
+      const stream = Boolean(member(options, 'stream'));
       let bytes = input === undefined ? new U8(0) : copyBytes(input);
-      const stream = Boolean(options && options.stream);
       if (this.#rest.length) bytes = concat([this.#rest, bytes]);
       this.#rest = new U8(0);
       if (stream) {
@@ -409,7 +452,7 @@
   const entryValue = (value, fileName) => {
     if (!isBlob(value)) return usv(value);
     if (isFile(value) && fileName === undefined) return value;
-    return new File([value], fileName === undefined ? 'blob' : fileName, { type: blobType(value), lastModified: isFile(value) ? value.lastModified : undefined });
+    return makeFile([blobBytes(value)], fileName === undefined ? 'blob' : usv(fileName), blobType(value), isFile(value) ? fileTime(value) : undefined);
   };
   class FormData {
     #list = [];
@@ -417,7 +460,7 @@
       if (form === undefined) return;
       if (!isNode(form) || !$.isHtml(form, 'form')) throw new TypeError('The argument is not a form');
       for (const e of $.formEntries(form, submitter === undefined ? null : submitter)) {
-        this.#list.push(e.length === 2 ? e : [e[0], new File([e[3]], e[1], { type: e[2] })]);
+        this.#list.push(e.length === 2 ? e : [e[0], makeFile([copyBytes(e[3])], e[1], e[2])]);
       }
     }
     append(name, value, fileName) { this.#list.push([usv(name), entryValue(value, fileName)]); }
@@ -454,19 +497,25 @@
   const nativeEntries = (data) => formList(data).map(([name, value]) => (typeof value === 'string' ? [name, value] : [name, value.name, blobType(value), exact(blobBytes(value))]));
   const formDataFrom = (entries) => {
     const data = new FormData();
-    for (const e of entries) formList(data).push(e.length === 2 ? e : [e[0], new File([e[3]], e[1], { type: e[2] })]);
+    for (const e of entries) formList(data).push(e.length === 2 ? e : [e[0], makeFile([copyBytes(e[3])], e[1], e[2])]);
     return data;
   };
 
   // ---- Headers ----
 
+  // The conversion of a `ByteString`: ToString, and each code unit is at most 0xFF.
+  const byteString = (v) => {
+    const t = str(v);
+    if (/[^\x00-\xFF]/.test(t)) throw new TypeError('The text has a character above U+00FF');
+    return t;
+  };
+  // The steps check a name and a value of a header after the conversion of each argument.
   const headerValue = (value) => {
-    const v = $.http('headerValue', String(value));
+    const v = $.http('headerValue', value);
     if (v === null) throw new TypeError('The value of the header is not valid');
     return v;
   };
   const headerName = (name) => {
-    name = String(name);
     if (!$.http('headerName', name)) throw new TypeError(`'${name}' is not a name of a header`);
     return name;
   };
@@ -475,30 +524,25 @@
     const values = list.filter((h) => lower(h[0]) === name).map((h) => h[1]);
     return values.length ? values.join(', ') : null;
   };
+  // `HeadersInit` of a script: the union of a sequence of pairs and a record, as a list of pairs of strings.
+  const headersInit = (init) => {
+    if (init === null || (typeof init !== 'object' && typeof init !== 'function')) throw new TypeError('The headers are a sequence or a record');
+    const list = $.sequence(init, 'strings');
+    return list !== null ? list : record(init, 'string');
+  };
   let headerList, headersWith;
   class Headers {
     #list = [];
     // `none`, `request`, `request-no-cors`, `response`, or `immutable`.
     #guard = 'none';
     constructor(init) {
-      if (init !== undefined) this.#fill(init);
+      if (init !== undefined) this.#fill(headersInit(init));
     }
-    #fill(init) {
-      if (init === null || typeof init !== 'object') throw new TypeError('The headers are a sequence or a record');
-      if (typeof init[Symbol.iterator] === 'function') {
-        for (const item of init) {
-          const pair = [...item];
-          if (pair.length !== 2) throw new TypeError('Each header must have a name and a value');
-          this.append(pair[0], pair[1]);
-        }
-      } else {
-        for (const key of Reflect.ownKeys(init)) {
-          const d = Reflect.getOwnPropertyDescriptor(init, key);
-          if (d !== undefined && d.enumerable) {
-            if (typeof key !== 'string') throw new TypeError('A name cannot be a symbol');
-            this.append(key, init[key]);
-          }
-        }
+    // `pairs` is a list of the bindings (`headersInit`).
+    #fill(pairs) {
+      for (const pair of pairs) {
+        if (pair.length !== 2) throw new TypeError('Each header must have a name and a value');
+        this.append(pair[0], pair[1]);
       }
     }
     // True if the guard permits a change of this header.
@@ -511,6 +555,7 @@
       return true;
     }
     append(name, value) {
+      [name, value] = [byteString(name), byteString(value)];
       name = headerName(name);
       value = headerValue(value);
       if (!this.#permits(name, value)) return;
@@ -521,15 +566,16 @@
       this.#list.push([name, value]);
     }
     delete(name) {
-      name = headerName(name);
+      name = headerName(byteString(name));
       if (!this.#permits(name, '')) return;
       const n = lower(name);
       this.#list = this.#list.filter((h) => lower(h[0]) !== n);
     }
-    get(name) { return findHeader(this.#list, headerName(name)); }
+    get(name) { return findHeader(this.#list, headerName(byteString(name))); }
     getSetCookie() { return this.#list.filter((h) => lower(h[0]) === 'set-cookie').map((h) => h[1]); }
-    has(name) { const n = lower(headerName(name)); return this.#list.some((h) => lower(h[0]) === n); }
+    has(name) { const n = lower(headerName(byteString(name))); return this.#list.some((h) => lower(h[0]) === n); }
     set(name, value) {
+      [name, value] = [byteString(name), byteString(value)];
       name = headerName(name);
       value = headerValue(value);
       if (!this.#permits(name, value)) return;
@@ -561,10 +607,11 @@
     *values() { for (const h of this.#sorted()) yield h[1]; }
     static {
       headerList = (h) => h.#list;
+      // `list` is a list of pairs of the bindings, or `undefined`.
       headersWith = (list, guard) => {
         const h = new Headers();
         h.#guard = guard === 'immutable' ? 'none' : guard;
-        if (Array.isArray(list)) { if (guard === 'immutable') h.#list = list.map((x) => [x[0], x[1]]); else for (const x of list) h.append(x[0], x[1]); } else if (list !== undefined) h.#fill(list);
+        if (list !== undefined) { if (guard === 'immutable') h.#list = list.map((x) => [x[0], x[1]]); else h.#fill(list); }
         h.#guard = guard;
         return h;
       };
@@ -576,7 +623,15 @@
 
   // ---- Bodies ----
 
-  // The bytes and the content type of a body value.
+  // The conversion of a `BodyInit` of a script: the object of an interface that a body takes, or a string.
+  const bodyInit = (value) => {
+    if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+      if (isBlob(value) || isParams(value) || isFormData(value) || isBuffer(value) || ArrayBuffer.isView(value) || S.streams.isReadable(value)) return value;
+      if (Object.prototype.toString.call(value) === '[object ReadableStream]') return value;
+    }
+    return usv(value);
+  };
+  // The bytes and the content type of a body value that `bodyInit` converted.
   const extractBody = (value) => {
     if (typeof value === 'string') return [utf8(usv(value)), 'text/plain;charset=UTF-8'];
     if (isBlob(value)) return [blobBytes(value), blobType(value) || null];
@@ -636,7 +691,7 @@
     Object.defineProperties(C.prototype, {
       arrayBuffer: { value() { return read(this, (bytes) => bytes.slice().buffer); }, writable: true, enumerable: true, configurable: true },
       bytes: { value() { return read(this, (bytes) => bytes.slice()); }, writable: true, enumerable: true, configurable: true },
-      blob: { value() { return read(this, (bytes, type) => new Blob([bytes], { type: type === null ? '' : ($.mime(type) || ['', '', ''])[2] })); }, writable: true, enumerable: true, configurable: true },
+      blob: { value() { return read(this, (bytes, type) => makeBlob([bytes], type === null ? '' : ($.mime(type) || ['', '', ''])[2])); }, writable: true, enumerable: true, configurable: true },
       formData: { value() { return read(this, bodyAsFormData); }, writable: true, enumerable: true, configurable: true },
       json: { value() { return read(this, (bytes) => JSON.parse(utf8Text(bytes))); }, writable: true, enumerable: true, configurable: true },
       text: { value() { return read(this, (bytes) => utf8Text(bytes)); }, writable: true, enumerable: true, configurable: true },
@@ -645,19 +700,55 @@
       body: { get() { return bodyStream(state(this).body); }, enumerable: true, configurable: true },
     });
   };
+  // An enumeration value of a script.
   const oneOf = (value, list, what) => {
-    value = String(value);
+    value = str(value);
     if (!list.includes(value)) throw new TypeError(`'${value}' is not a value of ${what}`);
     return value;
   };
 
   // ---- Request ----
 
+  // The members of a `RequestInit` of a script, converted, in the order of Web IDL.
+  const requestInit = (init) => {
+    const r = { __proto__: null };
+    let v = member(init, 'body');
+    r.body = v === undefined || v === null ? v : bodyInit(v);
+    v = member(init, 'cache');
+    if (v !== undefined) r.cache = oneOf(v, ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'], 'cache');
+    v = member(init, 'credentials');
+    if (v !== undefined) r.credentials = oneOf(v, ['omit', 'same-origin', 'include'], 'credentials');
+    v = member(init, 'duplex');
+    if (v !== undefined) oneOf(v, ['half'], 'duplex');
+    v = member(init, 'headers');
+    if (v !== undefined) r.headers = headersInit(v);
+    v = member(init, 'integrity');
+    if (v !== undefined) r.integrity = str(v);
+    v = member(init, 'keepalive');
+    if (v !== undefined) r.keepalive = Boolean(v);
+    v = member(init, 'method');
+    if (v !== undefined) r.method = str(v);
+    v = member(init, 'mode');
+    if (v !== undefined) r.mode = oneOf(v, ['same-origin', 'no-cors', 'cors'], 'mode');
+    v = member(init, 'priority');
+    if (v !== undefined) oneOf(v, ['high', 'low', 'auto'], 'priority');
+    v = member(init, 'redirect');
+    if (v !== undefined) r.redirect = oneOf(v, ['follow', 'error', 'manual'], 'redirect');
+    v = member(init, 'referrer');
+    if (v !== undefined) r.referrer = usv(v);
+    v = member(init, 'referrerPolicy');
+    if (v !== undefined) r.referrerPolicy = oneOf(v, ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], 'referrerPolicy');
+    r.signal = member(init, 'signal');
+    v = member(init, 'window');
+    if (v !== undefined && v !== null) throw new TypeError('The window of a request must be null');
+    return r;
+  };
   let requestState;
   class Request {
     #s;
-    constructor(input, init = {}) {
-      if (init === null || init === undefined) init = {};
+    constructor(input, init) {
+      if (!Request.#is(input)) input = usv(input);
+      init = requestInit(init);
       let s;
       let inherited = null;
       if (Request.#is(input)) {
@@ -672,7 +763,7 @@
           referrer: 'client', referrerPolicy: '', integrity: '', keepalive: false, signal: null };
       }
       if (init.referrer !== undefined) {
-        const r = usv(init.referrer);
+        const r = init.referrer;
         if (r === '') s.referrer = '';
         else {
           const u = resolveUrl(r);
@@ -681,15 +772,15 @@
           s.referrer = d && u[ORIGIN] === d[ORIGIN] ? u[HREF] : 'client';
         }
       }
-      if (init.referrerPolicy !== undefined) s.referrerPolicy = oneOf(init.referrerPolicy, ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], 'referrerPolicy');
-      if (init.mode !== undefined) s.mode = oneOf(init.mode, ['same-origin', 'no-cors', 'cors'], 'mode');
-      if (init.credentials !== undefined) s.credentials = oneOf(init.credentials, ['omit', 'same-origin', 'include'], 'credentials');
-      if (init.cache !== undefined) s.cache = oneOf(init.cache, ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'], 'cache');
-      if (init.redirect !== undefined) s.redirect = oneOf(init.redirect, ['follow', 'error', 'manual'], 'redirect');
-      if (init.integrity !== undefined) s.integrity = String(init.integrity);
-      if (init.keepalive !== undefined) s.keepalive = Boolean(init.keepalive);
+      if (init.referrerPolicy !== undefined) s.referrerPolicy = init.referrerPolicy;
+      if (init.mode !== undefined) s.mode = init.mode;
+      if (init.credentials !== undefined) s.credentials = init.credentials;
+      if (init.cache !== undefined) s.cache = init.cache;
+      if (init.redirect !== undefined) s.redirect = init.redirect;
+      if (init.integrity !== undefined) s.integrity = init.integrity;
+      if (init.keepalive !== undefined) s.keepalive = init.keepalive;
       if (init.method !== undefined) {
-        const m = $.http('method', String(init.method));
+        const m = $.http('method', init.method);
         if (m === null || m === false) throw new TypeError(`'${init.method}' is not a method that a request can have`);
         s.method = m;
       }
@@ -699,7 +790,13 @@
         if (init.signal !== null && !(init.signal instanceof win.AbortSignal)) throw new TypeError('The signal is not an AbortSignal');
         signal = init.signal;
       }
-      s.signal = win.AbortSignal.any(signal ? [signal] : []);
+      // The signal of the request follows the signal of the init. `AbortSignal.any` would convert a list of the bindings.
+      const controller = new win.AbortController();
+      if (signal) {
+        if (isAborted(signal)) controller.abort(signal.reason);
+        else follow(signal, () => controller.abort(signal.reason));
+      }
+      s.signal = controller.signal;
       const guard = s.mode === 'no-cors' ? 'request-no-cors' : 'request';
       s.headers = headerList(headersWith(init.headers !== undefined ? init.headers : s.headers, guard));
       const bodyless = s.method === 'GET' || s.method === 'HEAD';
@@ -738,7 +835,7 @@
     get duplex() { return 'half'; }
     clone() {
       if (bodyUsed(this.#s.body)) throw new TypeError('The body of the request is already used');
-      return new Request(this, { body: this.#s.body.bytes === null ? undefined : this.#s.body.bytes });
+      return new Request(this, { __proto__: null, body: this.#s.body.bytes === null ? undefined : this.#s.body.bytes });
     }
     static #is(v) { return v !== null && typeof v === 'object' && #s in v; }
     static {
@@ -752,43 +849,54 @@
 
   // ---- Response ----
 
+  // The state of a response from a body and a `ResponseInit` of a script. `json` is true for `Response.json`:
+  // the body is JSON text.
+  const responseFrom = (body, init, json) => {
+    if (body !== null && body !== undefined) body = bodyInit(body);
+    const h = member(init, 'headers');
+    const pairs = h === undefined ? undefined : headersInit(h);
+    const code = member(init, 'status');
+    const status = code === undefined ? 200 : num(code) | 0;
+    const text = member(init, 'statusText');
+    const statusText = text === undefined ? '' : str(text);
+    if (status < 200 || status > 599) throw new RangeError(`The status ${status} is not from 200 to 599`);
+    if (/[^\t\x20-\x7E\x80-\xFF]/.test(statusText)) throw new TypeError('The status text is not valid');
+    const headers = headersWith(pairs, 'response');
+    let bytes = null, stream;
+    if (body !== null && body !== undefined) {
+      if ($.http('nullBody', status)) throw new TypeError(`A response with the status ${status} cannot have a body`);
+      if (S.streams.isReadable(body)) {
+        if (S.streams.unusable(body)) throw new TypeError('The stream has a reader, or a script read from it');
+        stream = body;
+      } else {
+        const [b, type] = extractBody(body);
+        bytes = b;
+        const contentType = json ? 'application/json' : type;
+        if (contentType !== null && !headers.has('Content-Type')) headers.append('Content-Type', contentType);
+      }
+    }
+    return { type: 'default', url: '', redirected: false, status, statusText, headers, body: { bytes, used: false, wait: null, stream } };
+  };
   let makeResponse, responseState;
   class Response {
     #s;
-    constructor(body = null, init = {}) {
-      if (init === null || init === undefined) init = {};
-      const status = init.status === undefined ? 200 : Number(init.status) | 0;
-      if (status < 200 || status > 599) throw new RangeError(`The status ${init.status} is not from 200 to 599`);
-      const statusText = init.statusText === undefined ? '' : String(init.statusText);
-      if (/[^\t\x20-\x7E\x80-\xFF]/.test(statusText)) throw new TypeError('The status text is not valid');
-      const headers = headersWith(init.headers, 'response');
-      let bytes = null, stream;
-      if (body !== null && body !== undefined) {
-        if ($.http('nullBody', status)) throw new TypeError(`A response with the status ${status} cannot have a body`);
-        if (S.streams.isReadable(body)) {
-          if (S.streams.unusable(body)) throw new TypeError('The stream has a reader, or a script read from it');
-          stream = body;
-        } else {
-          const [b, type] = extractBody(body);
-          bytes = b;
-          if (type !== null && !headers.has('Content-Type')) headers.append('Content-Type', type);
-        }
-      }
-      this.#s = { type: 'default', url: '', redirected: false, status, statusText, headers, body: { bytes, used: false, wait: null, stream } };
+    constructor(body = null, init) {
+      this.#s = responseFrom(body, init, false);
     }
     static error() { return makeResponse({ type: 'error', status: 0 }); }
     static redirect(url, status = 302) {
+      url = usv(url);
+      status = num(status) | 0;
       const u = resolveUrl(url);
       if (u === null) throw new TypeError(`'${url}' is not a valid URL`);
-      status = Number(status) | 0;
       if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError(`The status ${status} is not a redirect status`);
       return makeResponse({ status, headers: [['Location', u[HREF]]] });
     }
-    static json(data, init = {}) {
+    static json(data, init) {
       const text = JSON.stringify(data);
       if (text === undefined) throw new TypeError('The value has no JSON text');
-      const r = new Response(text, init);
-      if (!(init && init.headers !== undefined && new Headers(init.headers).has('Content-Type'))) r.#s.headers.set('Content-Type', 'application/json');
+      const r = new Response();
+      r.#s = responseFrom(text, init, true);
       return r;
     }
     get type() { return this.#s.type; }
@@ -868,7 +976,7 @@
     meta.url = url;
     meta.resolve = {
       resolve(specifier) {
-        return $.moduleResolve(`${specifier}`, url);
+        return $.moduleResolve(str(specifier), url);
       },
     }.resolve;
   };
@@ -1195,14 +1303,18 @@
       this.#xml = undefined;
     }
     open(method, url, async = true, user = null, password = null) {
-      const m = $.http('method', String(method));
+      method = str(method);
+      url = usv(url);
+      async = arguments.length < 3 ? true : Boolean(async);
+      user = user === null || user === undefined ? null : usv(user);
+      password = password === null || password === undefined ? null : usv(password);
+      const m = $.http('method', method);
       if (m === null) fail('SyntaxError', `'${method}' is not a method`);
       if (m === false) fail('SecurityError', `The method ${method} is not permitted`);
       let u = resolveUrl(url);
       if (u === null) fail('SyntaxError', `'${url}' is not a valid URL`);
-      if (user !== null && user !== undefined) u = $.urlSet(u[HREF], 'username', String(user));
-      if (password !== null && password !== undefined) u = $.urlSet(u[HREF], 'password', String(password));
-      async = arguments.length < 3 ? true : Boolean(async);
+      if (user !== null) u = $.urlSet(u[HREF], 'username', user);
+      if (password !== null) u = $.urlSet(u[HREF], 'password', password);
       if (!async && (this.#timeout !== 0 || this.#responseType !== '')) fail('InvalidAccessError', 'A synchronous request cannot have a time limit or a response type');
       this.#end();
       this.#sent = false;
@@ -1214,9 +1326,10 @@
       if (this.#state !== 1) this.#change(1);
     }
     setRequestHeader(name, value) {
+      name = str(name);
+      value = str(value);
       if (this.#state !== 1 || this.#sent) fail('InvalidStateError', 'The request is not open');
-      name = String(name);
-      const v = $.http('headerValue', String(value));
+      const v = $.http('headerValue', value);
       if (!$.http('headerName', name) || v === null) fail('SyntaxError', 'The header is not valid');
       if ($.http('forbiddenRequest', name, v)) return;
       const n = lower(name);
@@ -1226,8 +1339,9 @@
     }
     get timeout() { return this.#timeout; }
     set timeout(v) {
+      v = num(v) >>> 0;
       if (!this.#async && this.#state !== 0) fail('InvalidAccessError', 'A synchronous request cannot have a time limit');
-      this.#timeout = Number(v) >>> 0;
+      this.#timeout = v;
     }
     get withCredentials() { return this.#withCredentials; }
     set withCredentials(v) {
@@ -1243,6 +1357,7 @@
     get statusText() { return ''; }
     get responseURL() { return this.#responseURL; }
     send(body = null) {
+      if (body !== null && body !== undefined && !isNode(body)) body = bodyInit(body);
       if (this.#state !== 1 || this.#sent) fail('InvalidStateError', 'The request is not open');
       let bytes = null;
       const headers = this.#headers.map((h) => [h[0], h[1]]);
@@ -1333,18 +1448,19 @@
       }
       this.#abort = null;
     }
-    getResponseHeader(name) { return findHeader(this.#responseHeaders, String(name)); }
+    getResponseHeader(name) { return findHeader(this.#responseHeaders, str(name)); }
     getAllResponseHeaders() {
       const names = [...new Set(this.#responseHeaders.map((h) => lower(h[0])))].sort();
       return names.map((n) => `${n}: ${findHeader(this.#responseHeaders, n)}\r\n`).join('');
     }
     overrideMimeType(mime) {
+      mime = str(mime);
       if (this.#state === 3 || this.#state === 4) fail('InvalidStateError', 'The response is loading or complete');
-      this.#override = $.mime(String(mime)) ? String(mime) : 'application/octet-stream';
+      this.#override = $.mime(mime) ? mime : 'application/octet-stream';
     }
     get responseType() { return this.#responseType; }
     set responseType(v) {
-      v = String(v);
+      v = str(v);
       if (!['', 'arraybuffer', 'blob', 'document', 'json', 'text'].includes(v)) return;
       if (this.#state === 3 || this.#state === 4) fail('InvalidStateError', 'The response is loading or complete');
       if (!this.#async && this.#state !== 0) fail('InvalidAccessError', 'A synchronous request cannot have a response type');
@@ -1370,7 +1486,7 @@
       if (this.#cache !== undefined) return this.#cache;
       let value = null;
       if (type === 'arraybuffer') value = this.#bytes.slice().buffer;
-      else if (type === 'blob') value = new Blob([this.#bytes], { type: findHeader(this.#responseHeaders, 'content-type') === null && this.#override === null ? '' : this.#mime()[2] });
+      else if (type === 'blob') value = makeBlob([this.#bytes], findHeader(this.#responseHeaders, 'content-type') === null && this.#override === null ? '' : this.#mime()[2]);
       else if (type === 'json') { try { value = JSON.parse(utf8Text(this.#bytes)); } catch { value = null; } }
       else if (type === 'document') value = this.#document();
       this.#cache = value;
@@ -1404,7 +1520,7 @@
   // The cookies of the page that a script can read: not the `HttpOnly` cookies. A worker has no `document.cookie`.
   if (dom) Object.defineProperty(win.Document.prototype, 'cookie', {
     get() { return $.cookie(); },
-    set(v) { $.setCookie(String(v)); },
+    set(v) { $.setCookie(usv(v)); },
     enumerable: true,
     configurable: true,
   });
@@ -1436,6 +1552,8 @@
     cookieEnabled: { get: () => { const d = documentParts(); return Boolean(d) && (d[PROTOCOL] === 'http:' || d[PROTOCOL] === 'https:'); }, enumerable: true, configurable: true },
     sendBeacon: {
       value(url, data = null) {
+        url = usv(url);
+        if (data !== null && data !== undefined) data = bodyInit(data);
         const u = resolveUrl(url);
         if (u === null || (u[PROTOCOL] !== 'http:' && u[PROTOCOL] !== 'https:')) throw new TypeError(`'${url}' is not an HTTP URL`);
         const headers = [];

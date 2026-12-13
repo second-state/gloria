@@ -22,6 +22,43 @@
   const dispatch = P('EventTarget').dispatchEvent;
   const hooks = {};
 
+  // ---- The conversions of a value of a script (`convert.rs`) ----
+
+  // The bindings see each built-in object as it was at the start. A conversion of Web IDL of a value that a
+  // script gave sees the objects of the script as the script sees them: use these functions for each such
+  // conversion. Never give them a value of the bindings: a function of the script gets it.
+  const str = (v) => (typeof v === 'string' ? v : $.toStr(v));
+  const usv = (v) => str(v).toWellFormed();
+  const num = (v) => (typeof v === 'number' ? v : $.toNum(v));
+  // `member(dictionary, name)`. `undefined` and `null` are an empty dictionary.
+  const member = $.member;
+  // `seq(value, kind)`: the values of a Web IDL sequence in a new array. `kind` is `'string'`, `'strings'`,
+  // `undefined`, or a function of the bindings that converts or checks each value when the iterator gives it
+  // (`convert.rs`). `record(value, kind)`: the `[key, value]` entries of a Web IDL record.
+  const seq = (v, kind) => {
+    const list = $.sequence(v, kind);
+    if (list === null) throw new TypeError('The value is not iterable');
+    return list;
+  };
+  const record = $.record;
+  // The conversion of an element of `sequence<object>` (a transfer list).
+  const objectItem = (v) => {
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) throw new TypeError('A value of the list is not an object');
+    return v;
+  };
+  // `callOperation(object, name, ...args)`: call a function, or the method `name` of an object (a callback interface).
+  const callOperation = $.callOperation;
+  // The arguments of the constructor of `Event` for a constructor of a subclass: the type, and the members of `EventInit`.
+  const eventType = (count, type) => {
+    if (count === 0) throw new TypeError('The constructor needs 1 argument');
+    return str(type);
+  };
+  // The dictionary of an event that Rust makes (`hooks.makeEvent`) has no prototype and no accessor, and no
+  // script has it: a plain read gives the same values as `member`, with no call of a native function.
+  let rustInit = null;
+  const initMember = (init, k) => (init === rustInit ? init[k] : member(init, k));
+  const eventInit = (init) => init === rustInit ? init : ({ __proto__: null, bubbles: !!initMember(init, 'bubbles'), cancelable: !!initMember(init, 'cancelable'), composed: !!initMember(init, 'composed') });
+
   // ---- DOMException ----
 
   const codes = {
@@ -34,8 +71,8 @@
   class DOMException extends Error {
     #name;
     constructor(message = '', name = 'Error') {
-      super(String(message));
-      this.#name = String(name);
+      super(str(message));
+      this.#name = str(name);
     }
     get name() { return this.#name; }
     get code() { return codes[this.#name] || 0; }
@@ -65,7 +102,7 @@
     if (!reporting) {
       reporting = true;
       try {
-        handled = !dispatch.call(win, new ErrorEvent('error', { message, error, filename, lineno, colno, cancelable: true }));
+        handled = !dispatch.call(win, new ErrorEvent('error', { __proto__: null, message, error, filename, lineno, colno, cancelable: true }));
       } catch {
         // An error in the report does not make a second report.
       } finally {
@@ -89,11 +126,12 @@
 
   // ---- Events ----
 
-  const coerce = (v, d) => (typeof d === 'number' ? Number(v) : typeof d === 'boolean' ? Boolean(v) : typeof d === 'string' ? String(v) : v);
+  const coerce = (v, d) => (typeof d === 'number' ? num(v) : typeof d === 'boolean' ? Boolean(v) : typeof d === 'string' ? str(v) : v);
+  // The members of a dictionary of a script, converted to the types of the defaults.
   const fill = (init, defaults) => {
     const d = {};
     for (const k of Object.keys(defaults)) {
-      const v = init == null ? undefined : init[k];
+      const v = initMember(init, k);
       d[k] = v === undefined ? defaults[k] : coerce(v, defaults[k]);
     }
     return d;
@@ -111,14 +149,14 @@
   const customF = { detail: null };
   class CustomEvent extends Event {
     #d;
-    constructor(type, init) { super(type, init); this.#d = fill(init, customF); }
+    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, customF); }
     get detail() { return this.#d.detail; }
     initCustomEvent(type, bubbles, cancelable, detail) { this.initEvent(type, bubbles, cancelable); this.#d.detail = detail; }
   }
   const errorF = { message: '', filename: '', lineno: 0, colno: 0, error: undefined };
   class ErrorEvent extends Event {
     #d;
-    constructor(type, init) { super(type, init); this.#d = fill(init, errorF); }
+    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, errorF); }
     static { props(this, errorF, (o) => o.#d); }
   }
   // The interfaces of the events that Rust makes. `dom.js` adds the interfaces of the events of a document.
@@ -131,12 +169,19 @@
     }
   };
   exposeEvents({ CustomEvent, ErrorEvent });
-  hooks.makeEvent = (name, type, init) => new (eventClasses[name] || Event)(type, init);
+  hooks.makeEvent = (name, type, init) => {
+    rustInit = init;
+    try {
+      return new (eventClasses[name] || Event)(type, init);
+    } finally {
+      rustInit = null;
+    }
+  };
 
   // ---- AbortController ----
 
   const secret = {};
-  let abortSignal, isAborted, follow;
+  let abortSignal, isAborted, isSignal, follow;
   class AbortSignal extends win.EventTarget {
     #aborted = false;
     #reason = undefined;
@@ -155,8 +200,9 @@
       return s;
     }
     static any(signals) {
+      const list = seq(signals, (x) => { if (!isSignal(x)) throw new TypeError('A value is not an AbortSignal'); return x; });
       const s = new AbortSignal(secret);
-      for (const other of signals) {
+      for (const other of list) {
         if (isAborted(other)) { abortSignal(s, other.reason); break; }
         follow(other, () => abortSignal(s, other.reason));
       }
@@ -164,6 +210,7 @@
     }
     static {
       isAborted = (s) => s.#aborted;
+      isSignal = (s) => s !== null && typeof s === 'object' && #aborted in s;
       follow = (s, step) => { s.#steps.push(step); };
       abortSignal = (s, reason) => {
         if (s.#aborted) return;
@@ -201,15 +248,15 @@
   const timers = new Map();
   function setTimer(repeat, handler, delay, args) {
     if (typeof handler !== 'function') {
-      const source = String(handler);
+      const source = str(handler);
       handler = () => (0, eval)(source);
     }
-    const id = $.setTimer(Number(delay) || 0, repeat);
+    const id = $.setTimer(num(delay) || 0, repeat);
     timers.set(id, { handler, args, repeat });
     return id;
   }
   const clearTimer = (id) => {
-    id = Number(id);
+    id = num(id);
     if (timers.delete(id)) $.clearTimer(id);
   };
   hooks.runTimer = (id) => {
@@ -303,23 +350,23 @@
     groupEnd() {},
     clear() {},
     assert(condition, ...args) { if (!condition) $.log('error', 'Assertion failed' + (args.length > 0 ? ': ' + line(args) : '')); },
-    count(label = 'default') { const n = (counts.get(label) || 0) + 1; counts.set(label, n); $.log('log', `${label}: ${n}`); },
-    countReset(label = 'default') { counts.delete(label); },
-    time(label = 'default') { clocks.set(label, $.now()); },
-    timeEnd(label = 'default') { if (clocks.has(label)) { $.log('log', `${label}: ${$.now() - clocks.get(label)} ms`); clocks.delete(label); } },
-    timeLog(label = 'default') { if (clocks.has(label)) $.log('log', `${label}: ${$.now() - clocks.get(label)} ms`); },
+    count(label = 'default') { label = str(label); const n = (counts.get(label) || 0) + 1; counts.set(label, n); $.log('log', `${label}: ${n}`); },
+    countReset(label = 'default') { counts.delete(str(label)); },
+    time(label = 'default') { clocks.set(str(label), $.now()); },
+    timeEnd(label = 'default') { label = str(label); if (clocks.has(label)) { $.log('log', `${label}: ${$.now() - clocks.get(label)} ms`); clocks.delete(label); } },
+    timeLog(label = 'default') { label = str(label); if (clocks.has(label)) $.log('log', `${label}: ${$.now() - clocks.get(label)} ms`); },
   };
   expose('console', console);
 
   // ---- Window ----
 
   expose('btoa', (data) => {
-    const out = $.btoa(String(data));
+    const out = $.btoa(str(data));
     if (out === null) fail('InvalidCharacterError', 'The string has a character outside of Latin-1');
     return out;
   });
   expose('atob', (data) => {
-    const out = $.atob(String(data));
+    const out = $.atob(str(data));
     if (out === null) fail('InvalidCharacterError', 'The string is not valid base64');
     return out;
   });
@@ -477,7 +524,10 @@
     };
     return dec(root);
   };
-  expose('structuredClone', (value, options) => deserialize(serialize(value, false, options === undefined || options === null ? undefined : options.transfer)));
+  expose('structuredClone', (value, options) => {
+    const transfer = member(options, 'transfer');
+    return deserialize(serialize(value, false, transfer === undefined ? undefined : seq(transfer, objectItem)));
+  });
 
   expose('performance', {
     now: () => $.now(),
@@ -500,6 +550,6 @@
 
   // The values that the other parts of the bindings use.
   hooks.shared = { dom, P, serialize, deserialize, ports, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
-    handlerAccessor, isNode, isAborted, follow, fill, props, CustomEvent, exposeEvents };
+    handlerAccessor, isNode, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
   return hooks;
 })

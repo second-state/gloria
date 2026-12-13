@@ -5,7 +5,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { mix, dispatch } = S;
+  const { mix, dispatch, str, num, member, seq } = S;
   const P = (name) => win[name].prototype;
   const Event = win.Event;
   const setAttribute = P('Element').setAttribute;
@@ -18,13 +18,10 @@
     return d;
   };
   const isOpen = (root) => root !== null && $.shadowInfo(root)[1];
-  const dictionary = (v) => {
-    if (v === undefined || v === null) return {};
-    if (typeof v !== 'object' && typeof v !== 'function') throw new TypeError('The argument is not an object');
-    return v;
-  };
-  const member = (init, name, values, missing) => {
-    const v = init[name] === undefined ? missing : String(init[name]);
+  // A member of a dictionary of a script with an enumeration type.
+  const enumMember = (init, name, values, missing) => {
+    const m = member(init, name);
+    const v = m === undefined ? missing : str(m);
     if (!values.includes(v)) throw new TypeError(`'${v}' is not a value of '${name}'`);
     return v;
   };
@@ -35,21 +32,26 @@
   };
   const html = {
     getHTML(options) {
-      const o = dictionary(options);
-      const roots = o.shadowRoots === undefined ? [] : [...o.shadowRoots];
-      for (const r of roots) info(r);
-      return $.getHTML(this, Boolean(o.serializableShadowRoots), roots);
+      // The members of `GetHTMLOptions`, in the order of Web IDL.
+      const serializable = Boolean(member(options, 'serializableShadowRoots'));
+      const list = member(options, 'shadowRoots');
+      const roots = list === undefined ? [] : seq(list, (r) => { info(r); return r; });
+      return $.getHTML(this, serializable, roots);
     },
-    setHTMLUnsafe(text) { $.setHTMLUnsafe(this, String(text)); },
+    setHTMLUnsafe(text) { $.setHTMLUnsafe(this, str(text)); },
   };
 
   mix(P('Element'), {
     attachShadow(init) {
       if (init === null || (typeof init !== 'object' && typeof init !== 'function')) throw new TypeError('attachShadow needs an object with a mode');
-      const mode = member(init, 'mode', ['open', 'closed'], undefined);
-      const assignment = member(init, 'slotAssignment', ['named', 'manual'], 'named');
+      // The members of `ShadowRootInit`, in the order of Web IDL.
+      const clonable = Boolean(member(init, 'clonable'));
+      const delegatesFocus = Boolean(member(init, 'delegatesFocus'));
+      const mode = enumMember(init, 'mode', ['open', 'closed'], undefined);
+      const serializable = Boolean(member(init, 'serializable'));
+      const assignment = enumMember(init, 'slotAssignment', ['named', 'manual'], 'named');
       if (S.shadowDisabled(this)) throw new DOMException('The definition of the element disables shadow trees', 'NotSupportedError');
-      return $.attachShadow(this, mode === 'open', Boolean(init.delegatesFocus), assignment === 'manual', Boolean(init.clonable), Boolean(init.serializable));
+      return $.attachShadow(this, mode === 'open', delegatesFocus, assignment === 'manual', clonable, serializable);
     },
     get shadowRoot() {
       const root = $.shadowRoot(this);
@@ -68,7 +70,7 @@
     get clonable() { return info(this)[4]; },
     get serializable() { return info(this)[5]; },
     get activeElement() { info(this); return $.shadowActive(this); },
-    elementFromPoint(x, y) { info(this); return $.shadowHit(this, Number(x), Number(y)); },
+    elementFromPoint(x, y) { info(this); x = num(x); return $.shadowHit(this, x, num(y)); },
   });
   mix(P('ShadowRoot'), html);
 
@@ -78,9 +80,9 @@
   };
   mix(P('HTMLSlotElement'), {
     get name() { return $.attr(slot(this), 'name') ?? ''; },
-    set name(v) { setAttribute.call(slot(this), 'name', String(v)); },
-    assignedNodes(options) { return $.assignedNodes(slot(this), Boolean(dictionary(options).flatten)); },
-    assignedElements(options) { return $.assignedNodes(slot(this), Boolean(dictionary(options).flatten)).filter((n) => $.kind(n) === 1); },
+    set name(v) { slot(this); setAttribute.call(this, 'name', str(v)); },
+    assignedNodes(options) { slot(this); return $.assignedNodes(this, Boolean(member(options, 'flatten'))); },
+    assignedElements(options) { slot(this); return $.assignedNodes(this, Boolean(member(options, 'flatten'))).filter((n) => $.kind(n) === 1); },
     assign(...nodes) {
       slot(this);
       for (const n of nodes) {

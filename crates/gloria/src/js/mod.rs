@@ -7,6 +7,7 @@
 
 pub(crate) mod canvas;
 pub(crate) mod collections;
+pub(crate) mod convert;
 pub mod compression;
 pub(crate) mod documents;
 pub mod digest;
@@ -51,6 +52,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "multipartEncode", "multipartDecode", "blob", "blobHold", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
     "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
+    "toStr", "toNum", "member", "callOperation", "sequence", "record",
 ];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
@@ -440,6 +442,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     globals::install_internal(vm, all);
     worker::install_internal(vm, all);
     compression::install_internal(vm, all);
+    convert::install_internal(vm, all);
     let internal = vm.new_object();
     for name in WORKER_INTERNAL {
         let key = vm.key(name);
@@ -495,6 +498,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     canvas::install_internal(vm, internal);
     worker::install_internal(vm, internal);
     compression::install_internal(vm, internal);
+    convert::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);

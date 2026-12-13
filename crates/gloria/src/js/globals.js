@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, transferOf, MessageEvent } = S;
+  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, transferOf, messageEvent, str, usv, num, member, seq, callOperation } = S;
   const Event = win.Event, doc = win.document;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -30,7 +30,8 @@
     if (filter === null) return 1;
     state.active = true;
     try {
-      return Number(typeof filter === 'function' ? filter(node) : filter.acceptNode(node));
+      // `NodeFilter` is a callback interface: a function, or an object with `acceptNode`.
+      return num(callOperation(filter, 'acceptNode', node));
     } finally {
       state.active = false;
     }
@@ -38,7 +39,7 @@
   const traversalArgs = (root, whatToShow, filter) => {
     if (!isNode(root)) throw new TypeError('The root is not a node');
     if (filter !== null && filter !== undefined && typeof filter !== 'function' && typeof filter !== 'object') throw new TypeError('The filter is not a function or an object');
-    return { root, whatToShow: whatToShow === undefined ? 0xFFFFFFFF : Number(whatToShow) >>> 0, filter: filter === undefined ? null : filter, active: false };
+    return { root, whatToShow: whatToShow === undefined ? 0xFFFFFFFF : num(whatToShow) >>> 0, filter: filter === undefined ? null : filter, active: false };
   };
   class TreeWalker {
     #s;
@@ -241,8 +242,12 @@
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
       this.#callback = callback;
     }
-    observe(target) {
-      this.#targets.set(elementArg(target), '0,0,0,0');
+    observe(target, options) {
+      target = elementArg(target);
+      // The page measures the boxes for each value of `box`. The member is read for the conversion only.
+      const box = member(options, 'box');
+      if (box !== undefined && !['content-box', 'border-box', 'device-pixel-content-box'].includes(str(box))) throw new TypeError('The box is not a ResizeObserverBoxOptions value');
+      this.#targets.set(target, '0,0,0,0');
       resizeObservers.add(this);
       sync();
     }
@@ -288,7 +293,7 @@
 
   // The four margins of `rootMargin`, as `[value, isPercent]`, in the order top, right, bottom, left.
   const parseMargin = (text) => {
-    const parts = String(text).trim().split(/\s+/).filter((p) => p !== '');
+    const parts = text.trim().split(/\s+/).filter((p) => p !== '');
     if (parts.length > 4) throw new SyntaxError('rootMargin has more than four values');
     const values = parts.map((p) => {
       const m = /^(-?\d*\.?\d+)(px|%)$/.exec(p);
@@ -306,16 +311,22 @@
     #margin;
     #thresholds;
     #targets = new Map();
-    constructor(callback, options = {}) {
+    constructor(callback, options) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
-      if (options === null || options === undefined) options = {};
-      const root = options.root === undefined ? null : options.root;
+      // The members of the dictionary, in the order of the standard: `root`, `rootMargin`, `threshold`.
+      const given = member(options, 'root');
+      const root = given === undefined ? null : given;
       if (root !== null && !(isNode(root) && (root.nodeType === 1 || root.nodeType === 9))) throw new TypeError('The root is not an element or a document');
-      const list = options.threshold === undefined ? [0] : Array.isArray(options.threshold) ? options.threshold.map(Number) : [Number(options.threshold)];
+      const margin = member(options, 'rootMargin');
+      const marginText = margin === undefined ? '0px' : str(margin);
+      // `(double or sequence<double>)`.
+      const threshold = member(options, 'threshold');
+      const items = threshold !== null && (typeof threshold === 'object' || typeof threshold === 'function') ? $.sequence(threshold, num) : null;
+      const list = threshold === undefined ? [0] : items !== null ? items : [num(threshold)];
       if (list.some((t) => !(t >= 0 && t <= 1))) throw new RangeError('A threshold must be from 0 to 1');
       this.#callback = callback;
       this.#root = root;
-      this.#margin = parseMargin(options.rootMargin === undefined ? '0px' : options.rootMargin);
+      this.#margin = parseMargin(marginText);
       this.#thresholds = list.length ? list.sort((a, b) => a - b) : [0];
     }
     get root() { return this.#root; }
@@ -400,6 +411,9 @@
   // The page has no idle period of its own: the callback runs in a task of a timer, with 50 ms.
   expose('requestIdleCallback', (callback, options) => {
     if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
+    // The callback runs at once, so `timeout` has no effect. The member is read for the conversion only.
+    const timeout = member(options, 'timeout');
+    if (timeout !== undefined) num(timeout);
     const start = win.performance.now();
     return setTimer(false, () => callback.call(win, { didTimeout: false, timeRemaining: () => Math.max(0, 50 - (win.performance.now() - start)) }), 0, []);
   });
@@ -409,25 +423,34 @@
   // window, and its source is the window of the script. A script of another origin does not have this function:
   // it has the function of a cross-origin window (`cross.js`).
   expose('postMessage', (message, options, transfer) => {
+    // The two forms: `(message, options)` with `transfer` and `targetOrigin`, and `(message, targetOrigin, transfer)`.
     const dictionary = options !== null && typeof options === 'object';
-    const target = dictionary ? options.targetOrigin : options;
+    let target, list;
+    if (dictionary) {
+      list = transferOf(options);
+      const given = member(options, 'targetOrigin');
+      target = given === undefined ? '/' : usv(given);
+    } else {
+      target = options === undefined ? undefined : usv(options);
+      list = transferOf(transfer);
+    }
     const source = $.frameCaller();
     const origin = $.ownOrigin();
     let send = true;
     if (target !== undefined && target !== '*' && target !== '/') {
-      const u = $.urlParse(String(target));
+      const u = $.urlParse(target);
       if (u === null) fail('SyntaxError', `'${target}' is not an origin`);
       send = u[10] === origin;
     }
-    const data = S.serialize(message, false, dictionary ? transferOf(options) : transferOf(transfer));
+    const data = S.serialize(message, false, list);
     if (!send) return;
-    setTimer(false, () => dispatch.call(win, new MessageEvent('message', { data: S.deserialize(data), origin, source, ports: data.ports })), 0, []);
+    setTimer(false, () => dispatch.call(win, messageEvent('message', { __proto__: null, data: S.deserialize(data), origin, source, ports: data.ports })), 0, []);
   });
 
   // ---- CSS, crypto, and small values ----
 
   const cssEscape = (value) => {
-    const text = String(value);
+    const text = str(value);
     let out = '';
     for (let i = 0; i < text.length; i++) {
       const c = text.charCodeAt(i);
@@ -442,8 +465,11 @@
   const CSS = Object.create(Object.prototype, {
     supports: {
       value(a, b) {
-        if (arguments.length >= 2) return $.cssSupports(String(a), String(b));
-        return $.cssSupports(String(a));
+        if (arguments.length >= 2) {
+          const property = str(a);
+          return $.cssSupports(property, str(b));
+        }
+        return $.cssSupports(str(a));
       },
       writable: true, enumerable: true, configurable: true,
     },
@@ -454,7 +480,7 @@
 
   Object.defineProperty(win.navigator, 'javaEnabled', { value: () => false, writable: true, enumerable: true, configurable: true });
   let status = '';
-  Object.defineProperty(win, 'status', { get: () => status, set: (v) => { status = String(v); }, enumerable: true, configurable: true });
+  Object.defineProperty(win, 'status', { get: () => status, set: (v) => { status = str(v); }, enumerable: true, configurable: true });
   // There is no Selection: `getSelection` is not defined, so that a page can find that.
   delete win.getSelection;
 
@@ -506,7 +532,7 @@
   // The adopted sheets of a document or of a shadow root: the list and its proxy (`adoptedStyleSheets`).
   const adopted = new WeakMap();
   const WeakRef = win.WeakRef;
-  let syncAdopted, isConstructed;
+  let syncAdopted, isConstructed, isSheet;
   class CSSStyleSheet {
     #owner; #source; #rules;
     // The media query and the `disabled` flag of a sheet that a script made, and the documents and the shadow
@@ -518,15 +544,20 @@
       this.#owner = key === secret ? owner : null;
       this.#source = this.#owner === null ? '' : owner.textContent;
       this.#rules = splitRules(this.#source).map((text) => new CSSRule(secret, text, this));
-      if (this.#owner === null && key !== undefined && key !== null) {
-        if (key.media !== undefined) this.#media = String(key.media);
-        this.#disabled = Boolean(key.disabled);
+      if (this.#owner === null) {
+        // The members of `CSSStyleSheetInit` of a script, in the order of the standard. `baseURL` is not used.
+        const baseURL = member(key, 'baseURL');
+        if (baseURL !== undefined) str(baseURL);
+        this.#disabled = !!member(key, 'disabled');
+        const media = member(key, 'media');
+        if (media !== undefined) this.#media = str(media);
       }
     }
     static {
       syncAdopted = (root, before) => CSSStyleSheet.#sync(root, before);
       // True for a sheet that a script made.
-      isConstructed = (v) => v !== null && typeof v === 'object' && #owner in v && v.#owner === null;
+      isSheet = (v) => v !== null && typeof v === 'object' && #owner in v;
+      isConstructed = (v) => isSheet(v) && v.#owner === null;
     }
     // Gives the sheets of `root` to the page. `before` is the list before the change.
     static #sync(root, before) {
@@ -541,8 +572,9 @@
     }
     // The text of a sheet that a script made replaces its rules. `@import` rules are ignored.
     replaceSync(text) {
+      text = str(text);
       if (this.#owner !== null) fail('NotAllowedError', 'The sheet belongs to an element');
-      this.#rules = splitRules(String(text)).filter((rule) => !/^@import\b/i.test(rule)).map((rule) => new CSSRule(secret, rule, this));
+      this.#rules = splitRules(text).filter((rule) => !/^@import\b/i.test(rule)).map((rule) => new CSSRule(secret, rule, this));
       this.#changed();
     }
     replace(text) {
@@ -577,21 +609,26 @@
       }
     }
     insertRule(rule, index = 0) {
-      const i = Math.trunc(Number(index)) || 0;
+      const text = str(rule);
+      const i = Math.trunc(num(index)) || 0;
       if (i < 0 || i > this.#rules.length) fail('IndexSizeError', 'The index is not in the range of the rules');
-      const parts = splitRules(String(rule));
+      const parts = splitRules(text);
       if (parts.length !== 1 || !/[;}]$/.test(parts[0]) || /^[{};]/.test(parts[0])) fail('SyntaxError', 'The text is not one rule');
       this.#rules.splice(i, 0, new CSSRule(secret, parts[0], this));
       this.#changed();
       return i;
     }
     deleteRule(index) {
-      const i = Math.trunc(Number(index)) || 0;
+      const i = Math.trunc(num(index)) || 0;
       if (i < 0 || i >= this.#rules.length) fail('IndexSizeError', 'The index is not in the range of the rules');
       this.#rules.splice(i, 1);
       this.#changed();
     }
-    addRule(selector, style, index) { this.insertRule(`${selector} { ${style} }`, index === undefined ? this.#rules.length : index); return -1; }
+    addRule(selector, style, index) {
+      const text = `${str(selector)} { ${str(style)} }`;
+      this.insertRule(text, index === undefined ? this.#rules.length : index);
+      return -1;
+    }
     removeRule(index) { this.deleteRule(index === undefined ? 0 : index); }
   }
   const sheetOf = CSSStyleSheet.of;
@@ -632,7 +669,7 @@
       get() { return adoptedOf(this).proxy; },
       set(value) {
         const { list } = adoptedOf(this);
-        const next = [...value];
+        const next = seq(value, (v) => { if (!isSheet(v)) throw new TypeError('A value is not a CSSStyleSheet'); return v; });
         if (!next.every(isConstructed)) fail('NotAllowedError', 'An adopted style sheet must come from new CSSStyleSheet()');
         const before = list.splice(0, list.length, ...next);
         syncAdopted(this, before);

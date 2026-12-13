@@ -1131,6 +1131,20 @@ impl Heap {
         (self.guest.part + self.guest.part / 4).saturating_sub(self.guest_bytes())
     }
 
+    /// The bytes that the guest account can get before a new task of a guest realm does not start: its limit,
+    /// the largest extra part, and the reserve of its part. A task ends at a safepoint after the allocation
+    /// that went above the limit, so the live values of a guest can be some bytes above `guest_room`. The
+    /// reserve lets such a guest start one more task: a task that drops its values (`s31` of
+    /// `frames_review.rs`). A task that allocates ends at its next safepoint, so the guest account grows by
+    /// at most the reserve and one allocation in this way.
+    pub fn guest_task_room(&self) -> usize {
+        if self.host_limit == usize::MAX || self.guest.part == usize::MAX {
+            return usize::MAX;
+        }
+        let reserve = (self.guest.part / RESERVE_PART).min(RESERVE_MAX);
+        (self.guest.part + self.guest.part / 4 + reserve).saturating_sub(self.guest_bytes())
+    }
+
     /// The bytes that the guest account holds now. The number is exact after a full collection. Between two
     /// collections it also has the garbage of the guest realms.
     pub fn guest_bytes(&self) -> usize {
@@ -1972,6 +1986,20 @@ impl Heap {
         self.make_dict(o);
         let sid = self.obj(o).shape;
         self.shapes[sid.0 as usize].proto = proto;
+    }
+
+    /// `{ __proto__: proto, ... }`: set the prototype of the new object of an object literal. If the literal has
+    /// no property before `__proto__`, the object gets the root shape of `proto`. No code saw the object yet, so
+    /// no cache can depend on it. `set_proto` makes a dictionary shape, and each read of the object then misses the
+    /// caches.
+    pub(crate) fn set_literal_proto(&mut self, o: ObjId, proto: Value) {
+        let shape = self.shape(self.obj(o).shape);
+        if shape.len == 0 && shape.dict.is_none() && self.obj(o).marks == 0 {
+            let root = self.root_shape(proto);
+            self.obj_mut(o).shape = root;
+        } else {
+            self.set_proto(o, proto);
+        }
     }
 
     /// The object `o` gets a change that an inline cache cannot see in the shape id: its prototype changes, or a
