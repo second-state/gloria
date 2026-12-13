@@ -231,6 +231,15 @@ pub(crate) fn custom_data_mut(vm: &mut Vm, n: NodeId) -> Option<&mut CustomData>
     }
 }
 
+/// The number of elements in the table of the ids of a document that have the id. With more than one,
+/// `DomTree::element_by_id` walks the tree.
+pub(crate) fn id_count(vm: &Vm, doc: NodeId, id: &str) -> usize {
+    match &node(vm, doc).data {
+        NodeData::Document(d) => d.ids.get(id).map_or(0, Vec::len),
+        _ => 0,
+    }
+}
+
 /// Records a change of the custom states or of the form association of an element: the styles of the element
 /// and of the elements after it can change.
 pub(crate) fn note_custom(vm: &mut Vm, n: NodeId) {

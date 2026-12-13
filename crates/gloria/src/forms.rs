@@ -77,8 +77,10 @@ pub fn is_disabled(dom: &Dom, n: NodeId) -> bool {
     false
 }
 
+/// The first element of the document with the id. The function reads the table of the ids: the form owner of each
+/// form-associated custom element with a `form` attribute is checked for each change of the tree.
 fn element_by_id(dom: &Dom, id: &str) -> Option<NodeId> {
-    dom.descendants(dom.document()).into_iter().find(|n| dom.element(*n).is_some_and(|e| e.id() == Some(id)))
+    dom.element_by_id(dom.document(), id)
 }
 
 /// The form owner of a control: the form that the `form` attribute names, or the nearest `form` ancestor.

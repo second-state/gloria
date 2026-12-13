@@ -70,6 +70,12 @@ fn internals(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         // `[form owner, disabled]`.
         "state" => {
             super::node::count_ancestors(vm, el)?;
+            // The bindings ask for each change of the tree. If more than one element has the id of the `form`
+            // attribute, the search for the form walks the document: the walk counts as steps.
+            if vm.attr(el, "form").is_some_and(|id| dom::id_count(vm, vm.document(), id) > 1) {
+                let nodes = vm.live_nodes() as u64;
+                vm.tick(nodes)?;
+            }
             let owner = vm.form_owner(el);
             let disabled = crate::forms::is_disabled(vm, el);
             Value::obj(vm.new_array(vec![nv(owner), Value::bool(disabled)]))

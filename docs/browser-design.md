@@ -3247,7 +3247,9 @@ Not implemented:
     `form.reset()` and a reset button queue `formResetCallback` (`js::queue_form_resets`).
   - The cost: the checks run only after a definition with `formAssociated`. An insertion or a removal checks the
     elements of the subtree that moved. A change of an `id` checks the form-associated custom elements that have a
-    `form` attribute (`tests/dom_time.rs`).
+    `form` attribute (`tests/dom_time.rs`). The search for the form of a `form` attribute reads the table of the ids
+    (`forms::form_owner`). If more than one element has the id, the search walks the document, and the walk counts
+    as steps of the task (`tests/form_associated_review.rs`).
   - The constructor of an element that an upgrade constructs can use `setFormValue` and the other members, as the
     constructor of `new C()` can.
   - A `stepMismatch` flag gives `ValidationProblem::CustomError` in `PageEvent::ValidationFailed`: the enumeration has
