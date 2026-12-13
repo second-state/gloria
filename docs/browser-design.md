@@ -2022,7 +2022,11 @@ What rule 1 does not cover (the author of a binding must know it):
 - An object that a script makes or gets is not guarded: an instance of an interface, a subclass, a dictionary.
   A script can give it an own property with each name. Thus the bindings read internal state of an instance from
   a private name or from a `WeakMap` of the bindings, never from a public property (`blobType` in `net.js` is the
-  model: `blob.type` of a `Blob` with an own `type` property is text of the script).
+  model: `blob.type` of a `Blob` with an own `type` property is text of the script). A node is such an object
+  too. The bindings read the state of a node with `$.kind`, `$.isHtml`, `$.attr`, `$.control`, and the getters
+  of the start that the prelude shares (`S.parentOf`, `S.connected`, `S.ownerOf`, `S.nodeNameOf`,
+  `S.localNameOf`). The first test of `tests/bindings_hardening.rs` gives the nodes of its operations own
+  accessors (`own` in `SWEEP`), and it fails if a function of the bindings reads one of them.
 - `x instanceof Blob` tells nothing about `x`. Use a brand check with a private name (`#x in o`) or the host data.
 - The data of a guarded `Map`, `Set`, or array that a script can reach is not kept. No list of the bindings that
   holds a decision is reachable from a script.

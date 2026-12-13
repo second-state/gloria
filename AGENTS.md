@@ -203,6 +203,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     that file fails if a function of the bindings calls a function that a page can change.
   - An object that a script makes is not guarded. Read the internal state of an instance from a private name, from
     a `WeakMap` of the bindings, or from host data, never from a public property (`blobType` in `net.js`).
+    A node too: use `$.kind`, `$.isHtml`, `$.attr`, `$.control`, and the getters of the start (`S.parentOf`,
+    `S.connected`, `S.ownerOf`, `S.nodeNameOf`, `S.localNameOf` in `prelude.js`). The first test of
+    `tests/bindings_hardening.rs` gives the nodes of its operations own accessors (`own`), and it fails if a
+    binding reads one of them.
     `instanceof` is not a brand check.
   - A native function does not trust an argument from the bindings for a decision of security: it reads the
     identity of the caller from `page::Core`, and it checks a method, a header, a URL, and a size itself.

@@ -9,7 +9,7 @@
   const win = globalThis;
   const doc = win.document;
   const Event = win.Event;
-  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit } = S;
+  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf } = S;
   // A member that writes a public property of `this` needs this check first: without it, a script calls the
   // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
   // A member of a dictionary of a script with an enumeration type: the value, or `undefined` if it is not present.
@@ -164,8 +164,8 @@
     Object.defineProperty(Node.prototype, name, { value: nodeConstants[name], enumerable: true });
   }
   const equal = (a, b) => {
-    if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName || a.nodeValue !== b.nodeValue) return false;
-    if (a.nodeType === 1) {
+    if ($.kind(a) !== $.kind(b) || nodeNameOf(a) !== nodeNameOf(b) || a.nodeValue !== b.nodeValue) return false;
+    if ($.kind(a) === 1) {
       const names = a.getAttributeNames();
       if (names.length !== b.getAttributeNames().length) return false;
       for (const n of names) if (getAttribute.call(a, n) !== getAttribute.call(b, n)) return false;
@@ -206,7 +206,7 @@
     before(...nodes) {
       node(this);
       nodes = texts(nodes);
-      const parent = this.parentNode;
+      const parent = parentOf(this);
       if (!parent) return;
       let prev = this.previousSibling;
       while (prev && nodes.includes(prev)) prev = prev.previousSibling;
@@ -216,7 +216,7 @@
     after(...nodes) {
       node(this);
       nodes = texts(nodes);
-      const parent = this.parentNode;
+      const parent = parentOf(this);
       if (!parent) return;
       let next = this.nextSibling;
       while (next && nodes.includes(next)) next = next.nextSibling;
@@ -225,15 +225,15 @@
     replaceWith(...nodes) {
       node(this);
       nodes = texts(nodes);
-      const parent = this.parentNode;
+      const parent = parentOf(this);
       if (!parent) return;
       let next = this.nextSibling;
       while (next && nodes.includes(next)) next = next.nextSibling;
       const n = toNode(nodes);
-      if (this.parentNode === parent) parent.replaceChild(n, this);
+      if (parentOf(this) === parent) parent.replaceChild(n, this);
       else $.insert(parent, n, next);
     },
-    remove() { if (node(this).parentNode) $.remove(this); },
+    remove() { if (parentOf(node(this))) $.remove(this); },
   };
   for (const name of ['Element', 'CharacterData', 'DocumentType']) mix(P(name), childNode);
 
@@ -265,9 +265,9 @@
   mix(P('Text'), {
     get wholeText() {
       let first = node(this);
-      while (first.previousSibling && first.previousSibling.nodeType === 3) first = first.previousSibling;
+      while (first.previousSibling && $.kind(first.previousSibling) === 3) first = first.previousSibling;
       let text = '';
-      for (let n = first; n && n.nodeType === 3; n = n.nextSibling) text += n.data;
+      for (let n = first; n && $.kind(n) === 3; n = n.nextSibling) text += n.data;
       return text;
     },
     splitText(offset) {
@@ -277,7 +277,7 @@
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
       const rest = doc.createTextNode(d.substring(offset));
       this.data = d.substring(0, offset);
-      if (this.parentNode) $.insert(this.parentNode, rest, this.nextSibling);
+      if (parentOf(this)) $.insert(parentOf(this), rest, this.nextSibling);
       return rest;
     },
   });
@@ -411,7 +411,7 @@
   const offsetParent = (el) => {
     if (el === doc.body || isRoot(el) || computed(el, 'position') === 'fixed') return null;
     let p = el.parentElement;
-    while (p && p !== doc.body && computed(p, 'position') === 'static' && !['td', 'th', 'table'].includes(p.localName)) p = p.parentElement;
+    while (p && p !== doc.body && computed(p, 'position') === 'static' && !['td', 'th', 'table'].includes(localNameOf(p))) p = p.parentElement;
     return p;
   };
   // The arguments of `scrollTo` and of the functions like it: two numbers, or `ScrollToOptions`. A member that
@@ -476,10 +476,10 @@
   // `where` is a string that the caller converted.
   const adjacent = (el, where, n) => {
     switch (where.toLowerCase()) {
-      case 'beforebegin': if (el.parentNode) $.insert(el.parentNode, n, el); else return false; break;
+      case 'beforebegin': if (parentOf(el)) $.insert(parentOf(el), n, el); else return false; break;
       case 'afterbegin': $.insert(el, n, el.firstChild); break;
       case 'beforeend': $.insert(el, n, null); break;
-      case 'afterend': if (el.parentNode) $.insert(el.parentNode, n, el.nextSibling); else return false; break;
+      case 'afterend': if (parentOf(el)) $.insert(parentOf(el), n, el.nextSibling); else return false; break;
       default: fail('SyntaxError', 'The position is not valid');
     }
     return true;
@@ -500,10 +500,10 @@
       text = str(text);
       let context = this;
       if (w === 'beforebegin' || w === 'afterend') {
-        context = this.parentNode;
-        if (!context || context.nodeType === 9) fail('NoModificationAllowedError', 'The element has no parent element');
+        context = parentOf(this);
+        if (!context || $.kind(context) === 9) fail('NoModificationAllowedError', 'The element has no parent element');
       }
-      adjacent(this, w, $.parseFragment(context.nodeType === 1 ? context : doc.body || this, text));
+      adjacent(this, w, $.parseFragment($.kind(context) === 1 ? context : doc.body || this, text));
     },
     getAttributeNode(name) { name = str(name); return this.attributes.getNamedItem(name); },
     getAttributeNS(ns, name) { nsArg(ns); return getAttribute.call(this, str(name)); },
@@ -602,7 +602,7 @@
   mix(P('HTMLAreaElement'), anchor);
   mix(P('HTMLLinkElement'), { get relList() { return $.collection(this, 'rel'); } });
 
-  const focusable = (el) => $.attr(el, 'tabindex') !== null || ['a', 'area', 'button', 'input', 'select', 'textarea'].includes(el.localName);
+  const focusable = (el) => $.attr(el, 'tabindex') !== null || ['a', 'area', 'button', 'input', 'select', 'textarea'].includes(localNameOf(el));
   mix(P('HTMLElement'), {
     get innerText() { return $.innerText(this); },
     set innerText(v) {
@@ -622,7 +622,7 @@
     focus(options) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
     click() {
-      if ($.attr(this, 'disabled') !== null && ['button', 'input', 'select', 'textarea'].includes(this.localName)) return;
+      if ($.attr(this, 'disabled') !== null && ['button', 'input', 'select', 'textarea'].includes(localNameOf(this))) return;
       dispatch.call(this, new PointerEvent('click', { __proto__: null, bubbles: true, cancelable: true, composed: true, view: win }));
     },
   });
@@ -634,7 +634,7 @@
     set tabIndex(v) { $.setAttr(this, 'tabindex', String(Math.trunc(num(v)) || 0)); },
     focus(options) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
-    get ownerSVGElement() { $.attr(this, 'id'); const p = this.parentNode; return p !== null && p.nodeType === 1 ? p.closest('svg') : null; },
+    get ownerSVGElement() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 ? p.closest('svg') : null; },
   });
   for (const kind of elementHandlers) handlerAccessor(P('SVGElement'), kind);
 
@@ -653,13 +653,13 @@
     if (i === -1) i = list.length - 1;
     if (i >= 0) $.remove(list[i]);
   };
-  const childNamed = (el, name) => [...el.children].find((c) => c.localName === name) ?? null;
+  const childNamed = (el, name) => [...el.children].find((c) => localNameOf(c) === name) ?? null;
   const section = (table, name) => {
     let el = childNamed(table, name);
     if (el === null) {
       el = doc.createElement(name);
       // A `thead` goes before the first row group, a `caption` is the first child, and a `tfoot` is the last child.
-      const before = name === 'caption' ? table.firstChild : name === 'thead' ? [...table.children].find((c) => !['caption', 'colgroup'].includes(c.localName)) ?? null : null;
+      const before = name === 'caption' ? table.firstChild : name === 'thead' ? [...table.children].find((c) => !['caption', 'colgroup'].includes(localNameOf(c))) ?? null : null;
       $.insert(table, el, before);
     }
     return el;
@@ -690,9 +690,9 @@
         const bodies = this.tBodies;
         $.insert(bodies.length === 0 ? this.createTBody() : bodies[bodies.length - 1], row, null);
       } else if (i === -1 || i === rows.length) {
-        $.insert(rows[rows.length - 1].parentNode, row, null);
+        $.insert(parentOf(rows[rows.length - 1]), row, null);
       } else {
-        $.insert(rows[i].parentNode, row, rows[i]);
+        $.insert(parentOf(rows[i]), row, rows[i]);
       }
       return row;
     },
@@ -703,16 +703,16 @@
     insertRow(index) { return insertAt(this, this.rows, index, () => doc.createElement('tr')); },
     deleteRow(index) { deleteAt(this.rows, index); },
   });
-  const tableOf = (row) => { const p = row.parentNode; return p === null ? null : p.localName === 'table' ? p : p.parentNode; };
+  const tableOf = (row) => { const p = parentOf(row); return p === null ? null : $.kind(p) === 1 && localNameOf(p) === 'table' ? p : parentOf(p); };
   mix(P('HTMLTableRowElement'), {
     get cells() { return $.collection(this, 'cells'); },
-    get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && t.localName === 'table' ? indexIn(t.rows, this) : -1; },
-    get sectionRowIndex() { $.attr(this, 'id'); const p = this.parentNode; return p === null ? -1 : indexIn([...p.children].filter((c) => c.localName === 'tr'), this); },
+    get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && $.kind(t) === 1 && localNameOf(t) === 'table' ? indexIn(t.rows, this) : -1; },
+    get sectionRowIndex() { $.attr(this, 'id'); const p = parentOf(this); return p === null ? -1 : indexIn([...p.children].filter((c) => localNameOf(c) === 'tr'), this); },
     insertCell(index) { return insertAt(this, this.cells, index, () => doc.createElement('td')); },
     deleteCell(index) { deleteAt(this.cells, index); },
   });
   mix(P('HTMLTableCellElement'), {
-    get cellIndex() { $.attr(this, 'id'); const p = this.parentNode; return p !== null && p.localName === 'tr' ? indexIn(p.cells, this) : -1; },
+    get cellIndex() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 && localNameOf(p) === 'tr' ? indexIn(p.cells, this) : -1; },
   });
 
   // A `details` element. Rust records each change of the `open` attribute and keeps the name groups
@@ -745,7 +745,7 @@
     show() { $.setAttr(this, 'open', ''); },
     showModal() {
       if ($.attr(this, 'open') !== null) fail('InvalidStateError', 'The dialog is open');
-      if (!this.isConnected) fail('InvalidStateError', 'The dialog is not in a document');
+      if (!connected(this)) fail('InvalidStateError', 'The dialog is not in a document');
       $.setAttr(this, 'open', '');
     },
     close(value) {
@@ -760,7 +760,7 @@
   handlerAccessor(P('HTMLDialogElement'), 'cancel');
 
   // Form controls.
-  hooks.patternMismatch = (form) => [...form.elements].find((el) => el.localName === 'input' && check(el)[0].patternMismatch) ?? null;
+  hooks.patternMismatch = (form) => [...$.collection(form, 'formElements')].find((el) => $.isHtml(el, 'input') && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
   // The document or the shadow root that has the node. The labels of a control are in the tree of the control.
   // The functions of the start read the tree: a script can give a node its own `getRootNode` or `control`.
@@ -787,19 +787,38 @@
   // `ElementInternals.labels` (`custom.js`).
   S.labels = labels;
   // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
+  // The type and the value of an `input` element. A script can give an element its own `type` or `value`.
+  const inputTypeOf = Object.getOwnPropertyDescriptor(P('HTMLInputElement'), 'type').get;
+  const inputType = (el) => inputTypeOf.call(el);
+  const inputValue = (el) => {
+    switch (inputType(el)) {
+      case 'checkbox': case 'radio': return $.attr(el, 'value') ?? 'on';
+      case 'hidden': case 'submit': case 'image': case 'reset': case 'button': return $.attr(el, 'value') ?? '';
+      case 'file': return '';
+      default: return $.control(el, 'value');
+    }
+  };
+  // `v` is a string that the caller converted.
+  const setInputValue = (el, v) => {
+    switch (inputType(el)) {
+      case 'checkbox': case 'radio': case 'hidden': case 'submit': case 'image': case 'reset': case 'button': $.setAttr(el, 'value', v); break;
+      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); break;
+      default: $.setControl(el, 'value', v.replace(/[\r\n]/g, ''));
+    }
+  };
   const problems = { ValueMissing: 'valueMissing', TypeMismatch: 'typeMismatch', BadInput: 'badInput', TooShort: 'tooShort', TooLong: 'tooLong',
     RangeUnderflow: 'rangeUnderflow', RangeOverflow: 'rangeOverflow', CustomError: 'customError' };
   const check = (el) => {
     const v = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
       rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
     let message = '';
-    const found = el.localName === 'button' ? null : $.page('validate', el);
+    const found = $.isHtml(el, 'button') ? null : $.page('validate', el);
     if (found) {
       v[problems[found[0]]] = true;
       message = found[1];
-    } else if (el.localName === 'input' && $.attr(el, 'disabled') === null && $.attr(el, 'readonly') === null) {
-      const pattern = $.attr(el, 'pattern'), value = String(el.value);
-      if (pattern !== null && value !== '' && ['text', 'search', 'url', 'tel', 'email', 'password'].includes(el.type)) {
+    } else if ($.isHtml(el, 'input') && $.attr(el, 'disabled') === null && $.attr(el, 'readonly') === null) {
+      const pattern = $.attr(el, 'pattern'), value = inputValue(el);
+      if (pattern !== null && value !== '' && ['text', 'search', 'url', 'tel', 'email', 'password'].includes(inputType(el))) {
         try { v.patternMismatch = !new RegExp(`^(?:${pattern})$`, 'v').test(value); } catch { /* A pattern that does not compile matches. */ }
         if (v.patternMismatch) message = 'Match the requested format.';
       }
@@ -843,7 +862,7 @@
   for (const name of ['HTMLLabelElement', 'HTMLFieldSetElement', 'HTMLOptionElement']) mix(P(name), formOwner);
 
   const selection = {
-    select() { $.page('setSelection', this, 0, this.value.length); },
+    select() { $.page('setSelection', this, 0, $.control(this, 'value').length); },
     // The engine has no direction of a selection; `direction` is converted only.
     setSelectionRange(start, end, direction) { [start, end] = [num(start), num(end)]; if (direction !== undefined) str(direction); $.page('setSelection', this, start, end); },
     get selectionStart() { return $.page('selection', this)[0]; },
@@ -854,26 +873,12 @@
   mix(P('HTMLInputElement'), selection);
   mix(P('HTMLTextAreaElement'), selection);
   mix(P('HTMLInputElement'), {
-    get value() {
-      switch (this.type) {
-        case 'checkbox': case 'radio': return $.attr(this, 'value') ?? 'on';
-        case 'hidden': case 'submit': case 'image': case 'reset': case 'button': return $.attr(this, 'value') ?? '';
-        case 'file': return '';
-        default: return $.control(this, 'value');
-      }
-    },
-    set value(v) {
-      v = v === null ? '' : str(v);
-      switch (this.type) {
-        case 'checkbox': case 'radio': case 'hidden': case 'submit': case 'image': case 'reset': case 'button': $.setAttr(this, 'value', v); break;
-        case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); break;
-        default: $.setControl(this, 'value', v.replace(/[\r\n]/g, ''));
-      }
-    },
+    get value() { return inputValue(this); },
+    set value(v) { v = v === null ? '' : str(v); setInputValue(this, v); },
     get checked() { return $.control(this, 'checked'); },
     set checked(v) { $.setControl(this, 'checked', Boolean(v)); },
-    get valueAsNumber() { const t = this.type; return t === 'number' || t === 'range' ? (this.value === '' ? NaN : Number(this.value)) : NaN; },
-    set valueAsNumber(v) { node(this); v = num(v); this.value = Number.isNaN(v) ? '' : String(v); },
+    get valueAsNumber() { const t = inputType(this), value = inputValue(this); return t === 'number' || t === 'range' ? (value === '' ? NaN : Number(value)) : NaN; },
+    set valueAsNumber(v) { node(this); v = num(v); setInputValue(this, Number.isNaN(v) ? '' : String(v)); },
     get indeterminate() { return $.slot(this, 9) === true; },
     set indeterminate(v) { $.attr(this, 'id'); $.setSlot(this, 9, Boolean(v)); },
     get files() { $.attr(this, 'id'); return null; },
@@ -886,7 +891,7 @@
     set value(v) { $.setControl(this, 'value', v === null ? '' : str(v)); },
     get defaultValue() { return this.textContent; },
     set defaultValue(v) { node(this).textContent = str(v); },
-    get textLength() { return this.value.length; },
+    get textLength() { return $.control(this, 'value').length; },
   });
   mix(P('HTMLButtonElement'), {});
   const optionsOf = (select) => $.collection(select, 'options');
@@ -908,11 +913,11 @@
       for (const o of list) $.setControl(o, 'selected', false);
       if (list[v]) $.setControl(list[v], 'selected', true);
     },
-    get value() { const o = optionsOf(this)[this.selectedIndex]; return o ? o.value : ''; },
+    get value() { const o = optionsOf(this)[this.selectedIndex]; return o ? $.control(o, 'value') : ''; },
     set value(v) {
       v = str(v);
       const list = [...optionsOf(this)];
-      const hit = list.find((o) => o.value === v);
+      const hit = list.find((o) => $.control(o, 'value') === v);
       for (const o of list) $.setControl(o, 'selected', false);
       if (hit) $.setControl(hit, 'selected', true);
     },
@@ -920,14 +925,14 @@
       // `(HTMLElement or long)?`: a value that is not a node is a number.
       if (before !== null && before !== undefined && !isNode(before)) before = num(before) | 0;
       const ref = typeof before === 'number' ? optionsOf(this)[before] ?? null : before;
-      $.insert(ref ? ref.parentNode : this, option, ref);
+      $.insert(ref ? parentOf(ref) : this, option, ref);
     },
   });
   Object.defineProperty(P('HTMLSelectElement'), Symbol.iterator, { value() { return items(optionsOf(this)); }, writable: true, configurable: true });
   const selectOf = (option) => {
-    let p = option.parentNode;
-    if (p && p.localName === 'optgroup') p = p.parentNode;
-    return p && p.localName === 'select' ? p : null;
+    let p = parentOf(option);
+    if (p && $.isHtml(p, 'optgroup')) p = parentOf(p);
+    return p && $.isHtml(p, 'select') ? p : null;
   };
   mix(P('HTMLOptionElement'), {
     get value() { return $.control(this, 'value'); },
@@ -958,7 +963,7 @@
     // The page submits the form after the current task (`Page::submit_now`, `Page::submit_form`).
     submit() { $.page('submit', this, null, false); },
     requestSubmit(submitter = null) {
-      if (submitter !== null && (!(submitter instanceof win.HTMLElement) || submitter.form !== this)) throw new TypeError('The submitter is not a submit button of this form');
+      if (submitter !== null && (!($.isHtml(submitter, 'button') || $.isHtml(submitter, 'input')) || $.control(submitter, 'form') !== this)) throw new TypeError('The submitter is not a submit button of this form');
       $.page('submit', this, submitter, true);
     },
     reset() {

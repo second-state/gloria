@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, mix, fail, isNode, str, num } = S;
+  const { secret, expose, mix, fail, isNode, str, num, parentOf, ownerOf, nodeNameOf } = S;
   const doc = win.document;
   const P = (name) => win[name].prototype;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -15,7 +15,7 @@
     return v;
   };
   const document = (v) => {
-    if (!isNode(v) || v.nodeType !== 9) throw new TypeError('Illegal invocation');
+    if (!isNode(v) || $.kind(v) !== 9) throw new TypeError('Illegal invocation');
     return v;
   };
   const HTML = 'http://www.w3.org/1999/xhtml';
@@ -111,7 +111,7 @@
     },
   });
   mix(P('DocumentType'), {
-    get name() { return this.nodeName; },
+    get name() { return nodeNameOf(this); },
     get publicId() { return $.doctypeIds(this)[0]; },
     get systemId() { return $.doctypeIds(this)[1]; },
   });
@@ -154,8 +154,8 @@
 
   // ---- Range ----
 
-  const isData = (n) => n.nodeType === 3 || n.nodeType === 8 || n.nodeType === 7;
-  const length = (n) => (n.nodeType === 10 ? 0 : isData(n) ? n.data.length : n.childNodes.length);
+  const isData = (n) => $.kind(n) === 3 || $.kind(n) === 8 || $.kind(n) === 7;
+  const length = (n) => ($.kind(n) === 10 ? 0 : isData(n) ? n.data.length : n.childNodes.length);
   const index = (n) => {
     let i = 0;
     while ((n = n.previousSibling) !== null) i++;
@@ -168,7 +168,7 @@
     if (b.compareDocumentPosition(a) & 4) return -compare(b, bo, a, ao);
     if (a.contains(b)) {
       let child = b;
-      while (child.parentNode !== a) child = child.parentNode;
+      while (parentOf(child) !== a) child = parentOf(child);
       if (index(child) < ao) return 1;
     }
     return -1;
@@ -176,12 +176,12 @@
   const point = (n, offset) => {
     node(n);
     offset = num(offset) >>> 0;
-    if (n.nodeType === 10) fail('InvalidNodeTypeError', 'A doctype cannot be a boundary point');
+    if ($.kind(n) === 10) fail('InvalidNodeTypeError', 'A doctype cannot be a boundary point');
     if (offset > length(n)) fail('IndexSizeError', 'The offset is larger than the length of the node');
     return offset;
   };
-  const parentOf = (n) => {
-    const p = node(n).parentNode;
+  const parentOrFail = (n) => {
+    const p = parentOf(node(n));
     if (p === null) fail('InvalidNodeTypeError', 'The node has no parent');
     return p;
   };
@@ -190,7 +190,7 @@
     if (!skip && n.firstChild !== null) return n.firstChild;
     while (n !== null) {
       if (n.nextSibling !== null) return n.nextSibling;
-      n = n.parentNode;
+      n = parentOf(n);
     }
     return null;
   };
@@ -208,7 +208,7 @@
     get collapsed() { return this.#s === this.#e && this.#so === this.#eo; }
     get commonAncestorContainer() {
       let c = this.#s;
-      while (!c.contains(this.#e)) c = c.parentNode;
+      while (!c.contains(this.#e)) c = parentOf(c);
       return c;
     }
     setStart(n, offset) {
@@ -221,15 +221,15 @@
       if (rootOf(n) !== rootOf(this.#s) || compare(n, offset, this.#s, this.#so) === -1) { this.#s = n; this.#so = offset; }
       this.#e = n; this.#eo = offset;
     }
-    setStartBefore(n) { const p = parentOf(n); this.setStart(p, index(n)); }
-    setStartAfter(n) { const p = parentOf(n); this.setStart(p, index(n) + 1); }
-    setEndBefore(n) { const p = parentOf(n); this.setEnd(p, index(n)); }
-    setEndAfter(n) { const p = parentOf(n); this.setEnd(p, index(n) + 1); }
+    setStartBefore(n) { const p = parentOrFail(n); this.setStart(p, index(n)); }
+    setStartAfter(n) { const p = parentOrFail(n); this.setStart(p, index(n) + 1); }
+    setEndBefore(n) { const p = parentOrFail(n); this.setEnd(p, index(n)); }
+    setEndAfter(n) { const p = parentOrFail(n); this.setEnd(p, index(n) + 1); }
     collapse(toStart = false) {
       if (toStart) { this.#e = this.#s; this.#eo = this.#so; } else { this.#s = this.#e; this.#so = this.#eo; }
     }
     selectNode(n) {
-      const p = parentOf(n), i = index(n);
+      const p = parentOrFail(n), i = index(n);
       this.#s = this.#e = p;
       this.#so = i; this.#eo = i + 1;
     }
@@ -263,7 +263,7 @@
     }
     intersectsNode(n) {
       if (rootOf(node(n)) !== rootOf(this.#s)) return false;
-      const p = n.parentNode;
+      const p = parentOf(n);
       if (p === null) return true;
       const i = index(n);
       return compare(p, i, this.#e, this.#eo) === -1 && compare(p, i + 1, this.#s, this.#so) === 1;
@@ -284,7 +284,7 @@
     toString() {
       let out = '';
       for (const n of this.#nodes()) {
-        if (n.nodeType !== 3) continue;
+        if ($.kind(n) !== 3) continue;
         const from = n === this.#s ? this.#so : 0, to = n === this.#e ? this.#eo : n.data.length;
         out += n.data.substring(from, to);
       }
@@ -293,7 +293,7 @@
     // `cloneContents` (`move` false) and `extractContents`: the algorithms of the DOM Standard, section 5.5.
     #contents(move) {
       const s = this.#s, so = this.#so, e = this.#e, eo = this.#eo;
-      const fragment = (s.nodeType === 9 ? s : s.ownerDocument).createDocumentFragment();
+      const fragment = ($.kind(s) === 9 ? s : ownerOf(s)).createDocumentFragment();
       if (this.collapsed) return fragment;
       const part = (n, from, to) => {
         const copy = n.cloneNode(false);
@@ -307,19 +307,19 @@
       }
       const common = this.commonAncestorContainer;
       const childWith = (n) => {
-        while (n.parentNode !== common) n = n.parentNode;
+        while (parentOf(n) !== common) n = parentOf(n);
         return n;
       };
       const first = s.contains(e) ? null : childWith(s);
       const last = e.contains(s) ? null : childWith(e);
       const from = first === null ? so : index(first) + 1, to = last === null ? eo : index(last);
       const contained = Array.prototype.slice.call(common.childNodes, from, to);
-      if (contained.some((c) => c.nodeType === 10)) fail('HierarchyRequestError', 'The range contains a doctype');
+      if (contained.some((c) => $.kind(c) === 10)) fail('HierarchyRequestError', 'The range contains a doctype');
       let after = [s, so];
       if (!s.contains(e)) {
         let ref = s;
-        while (ref.parentNode !== null && !ref.parentNode.contains(e)) ref = ref.parentNode;
-        after = [ref.parentNode, index(ref) + 1];
+        while (parentOf(ref) !== null && !parentOf(ref).contains(e)) ref = parentOf(ref);
+        after = [parentOf(ref), index(ref) + 1];
       }
       const sub = (a, ao, b, bo) => {
         const r = new Range();
@@ -343,27 +343,27 @@
     insertNode(n) {
       node(n);
       const s = this.#s;
-      if (s.nodeType === 7 || s.nodeType === 8 || (s.nodeType === 3 && s.parentNode === null) || s === n) fail('HierarchyRequestError', 'The node cannot be inserted at the start of the range');
+      if ($.kind(s) === 7 || $.kind(s) === 8 || ($.kind(s) === 3 && parentOf(s) === null) || s === n) fail('HierarchyRequestError', 'The node cannot be inserted at the start of the range');
       const collapsed = this.collapsed;
-      let ref = s.nodeType === 3 ? s : s.childNodes[this.#so] || null;
-      const parent = ref === null ? s : ref.parentNode;
-      if (s.nodeType === 3) {
+      let ref = $.kind(s) === 3 ? s : s.childNodes[this.#so] || null;
+      const parent = ref === null ? s : parentOf(ref);
+      if ($.kind(s) === 3) {
         ref = s.splitText(this.#so);
         // The range is not live: the split moves the text after the start into the new node.
         if (this.#e === s) { this.#e = ref; this.#eo -= this.#so; }
       }
       if (n === ref) ref = ref.nextSibling;
-      if (n.parentNode !== null) n.parentNode.removeChild(n);
+      if (parentOf(n) !== null) parentOf(n).removeChild(n);
       let offset = ref === null ? length(parent) : index(ref);
-      offset += n.nodeType === 11 ? length(n) : 1;
+      offset += $.kind(n) === 11 ? length(n) : 1;
       parent.insertBefore(n, ref);
       if (collapsed) { this.#e = parent; this.#eo = offset; }
     }
     surroundContents(parent) {
       node(parent);
-      const outer = (n) => (isData(n) ? n.parentNode : n);
+      const outer = (n) => (isData(n) ? parentOf(n) : n);
       if (outer(this.#s) !== outer(this.#e)) fail('InvalidStateError', 'The range contains a part of a node that is not text');
-      if ([9, 10, 11].includes(parent.nodeType)) fail('InvalidNodeTypeError', 'The new parent cannot be this kind of node');
+      if ([9, 10, 11].includes($.kind(parent))) fail('InvalidNodeTypeError', 'The new parent cannot be this kind of node');
       const fragment = this.extractContents();
       parent.replaceChildren();
       this.insertNode(parent);
@@ -373,8 +373,8 @@
     createContextualFragment(text) {
       text = str(text);
       const s = this.#s;
-      let context = s.nodeType === 1 ? s : s.parentNode;
-      if (context === null || context.nodeType !== 1 || (context.localName === 'html' && context.namespaceURI === HTML)) context = doc.createElement('body');
+      let context = $.kind(s) === 1 ? s : parentOf(s);
+      if (context === null || $.kind(context) !== 1 || $.isHtml(context, 'html')) context = doc.createElement('body');
       return $.parseFragment(context, text);
     }
     // The box around the text nodes and the elements of the range. The box of a text node is the box of all
@@ -387,8 +387,8 @@
         if (inner !== null && inner.contains(n)) continue;
         inner = null;
         let r = null;
-        if (n.nodeType === 3) r = $.textRect(n);
-        else if (n.nodeType === 1 && compare(n.parentNode, index(n) + 1, this.#e, this.#eo) !== 1) { r = $.rect(n); inner = n; }
+        if ($.kind(n) === 3) r = $.textRect(n);
+        else if ($.kind(n) === 1 && compare(parentOf(n), index(n) + 1, this.#e, this.#eo) !== 1) { r = $.rect(n); inner = n; }
         if (r !== null && (r[2] !== 0 || r[3] !== 0)) out.push(new win.DOMRect(r[0], r[1], r[2], r[3]));
       }
       return out;
@@ -491,7 +491,7 @@
     containsNode(n, partial = false) {
       const r = this.#range;
       if (r === null || rootOf(node(n)) !== doc) return false;
-      const p = n.parentNode;
+      const p = parentOf(n);
       if (p === null) return false;
       const i = index(n);
       const startsIn = compare(p, i, r.startContainer, r.startOffset) !== -1, endsIn = compare(p, i + 1, r.endContainer, r.endOffset) !== 1;

@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, transferOf, messageEvent, str, usv, num, member, seq, callOperation } = S;
+  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, parentOf, connected, transferOf, messageEvent, str, usv, num, member, seq, callOperation } = S;
   const Event = win.Event, doc = win.document;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
@@ -25,7 +25,7 @@
   // The answer of the filter of a traversal for a node. `state.active` stops a filter that calls the traversal.
   const accept = (state, node) => {
     if (state.active) fail('InvalidStateError', 'The filter of the traversal runs now');
-    if (!((1 << (node.nodeType - 1)) & state.whatToShow)) return 3;
+    if (!((1 << ($.kind(node) - 1)) & state.whatToShow)) return 3;
     const filter = state.filter;
     if (filter === null) return 1;
     state.active = true;
@@ -60,7 +60,7 @@
     parentNode() {
       let node = this.#current;
       while (node !== null && node !== this.#s.root) {
-        node = node.parentNode;
+        node = parentOf(node);
         if (node !== null && accept(this.#s, node) === 1) { this.#current = node; return node; }
       }
       return null;
@@ -78,7 +78,7 @@
         while (node !== null) {
           const sibling = first ? node.nextSibling : node.previousSibling;
           if (sibling !== null) { node = sibling; break; }
-          const parent = node.parentNode;
+          const parent = parentOf(node);
           if (parent === null || parent === s.root || parent === this.#current) return null;
           node = parent;
         }
@@ -98,7 +98,7 @@
           sibling = next ? node.firstChild : node.lastChild;
           if (result === 2 || sibling === null) sibling = next ? node.nextSibling : node.previousSibling;
         }
-        node = node.parentNode;
+        node = parentOf(node);
         if (node === null || node === s.root) return null;
         if (accept(s, node) === 1) return null;
       }
@@ -122,8 +122,8 @@
           if (result === 1) { this.#current = node; return node; }
           sibling = node.previousSibling;
         }
-        if (node === s.root || node.parentNode === null) return null;
-        node = node.parentNode;
+        if (node === s.root || parentOf(node) === null) return null;
+        node = parentOf(node);
         if (accept(s, node) === 1) { this.#current = node; return node; }
       }
       return null;
@@ -144,7 +144,7 @@
           if (up === s.root) return null;
           sibling = up.nextSibling;
           if (sibling !== null) { node = sibling; break; }
-          up = up.parentNode;
+          up = parentOf(up);
         }
         if (sibling === null) return null;
         result = accept(s, node);
@@ -176,7 +176,7 @@
       for (;;) {
         if (!before) {
           let next = node.firstChild;
-          for (let up = node; next === null && up !== null && up !== root; up = up.parentNode) next = up.nextSibling;
+          for (let up = node; next === null && up !== null && up !== root; up = parentOf(up)) next = up.nextSibling;
           if (next === null) return null;
           node = next;
         } else {
@@ -196,7 +196,7 @@
         if (before) {
           if (node === root) return null;
           let previous = node.previousSibling;
-          if (previous === null) previous = node.parentNode;
+          if (previous === null) previous = parentOf(node);
           else while (previous.lastChild !== null) previous = previous.lastChild;
           if (previous === null) return null;
           node = previous;
@@ -228,7 +228,7 @@
   const resizeObservers = new Set(), intersectionObservers = new Set();
   const sync = () => $.observing(resizeObservers.size + intersectionObservers.size > 0);
   const elementArg = (target) => {
-    if (!isNode(target) || target.nodeType !== 1) throw new TypeError('The target is not an element');
+    if (!isNode(target) || $.kind(target) !== 1) throw new TypeError('The target is not an element');
     return target;
   };
   const rect = (x, y, width, height) => new win.DOMRectReadOnly(x, y, width, height);
@@ -266,7 +266,7 @@
         const entries = [];
         for (const [target, last] of o.#targets) {
           let border = [0, 0], content = [0, 0], origin = [0, 0];
-          if (target.isConnected && target.getClientRects().length > 0) {
+          if (connected(target) && target.getClientRects().length > 0) {
             const box = target.getBoundingClientRect();
             const style = win.getComputedStyle(target);
             const left = px(style.paddingLeft), top = px(style.paddingTop);
@@ -316,7 +316,7 @@
       // The members of the dictionary, in the order of the standard: `root`, `rootMargin`, `threshold`.
       const given = member(options, 'root');
       const root = given === undefined ? null : given;
-      if (root !== null && !(isNode(root) && (root.nodeType === 1 || root.nodeType === 9))) throw new TypeError('The root is not an element or a document');
+      if (root !== null && !(isNode(root) && ($.kind(root) === 1 || $.kind(root) === 9))) throw new TypeError('The root is not an element or a document');
       const margin = member(options, 'rootMargin');
       const marginText = margin === undefined ? '0px' : str(margin);
       // `(double or sequence<double>)`.
@@ -352,7 +352,7 @@
     takeRecords() { return []; }
     static {
       intersectionChanges = (o) => {
-        const root = o.#root !== null && o.#root.nodeType === 1 ? o.#root : null;
+        const root = o.#root !== null && $.kind(o.#root) === 1 ? o.#root : null;
         let bounds;
         if (root) {
           const r = root.getBoundingClientRect();
@@ -367,7 +367,7 @@
         for (const [target, state] of o.#targets) {
           let box = rect(0, 0, 0, 0), overlap = rect(0, 0, 0, 0), intersecting = false;
           const inRoot = root ? root.contains(target) && root !== target : true;
-          if (target.isConnected && inRoot && target.getClientRects().length > 0) {
+          if (connected(target) && inRoot && target.getClientRects().length > 0) {
             box = target.getBoundingClientRect();
             const left = Math.max(box.left, bounds[0]), top = Math.max(box.top, bounds[1]);
             const right = Math.min(box.right, bounds[2]), bottom = Math.min(box.bottom, bounds[3]);
@@ -678,7 +678,7 @@
     });
   }
   for (const C of [CSSStyleSheet, CSSRule]) { tag(C, C.name); expose(C.name, C); }
-  Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return this.isConnected ? sheetOf(this) : null; }, enumerable: true, configurable: true });
+  Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   // The sheets of the `style` elements. The sheets of the `link` elements are not in the list.
   for (const name of ['Document', 'ShadowRoot']) {
     Object.defineProperty(win[name].prototype, 'styleSheets', {

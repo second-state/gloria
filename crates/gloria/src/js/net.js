@@ -1385,7 +1385,7 @@
       const headers = this.#headers.map((h) => [h[0], h[1]]);
       if (body !== null && body !== undefined && this.#method !== 'GET' && this.#method !== 'HEAD') {
         let type;
-        if (isNode(body) && body.nodeType === 9) {
+        if (isNode(body) && $.kind(body) === 9) {
           bytes = utf8(body.documentElement ? body.documentElement.outerHTML : '');
           type = 'text/html;charset=UTF-8';
         } else {

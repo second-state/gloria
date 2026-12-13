@@ -18,6 +18,14 @@
     }
   };
   const isNode = dom ? (v) => v !== null && typeof v === 'object' && $.kind(v) !== 0 : () => false;
+  // The state of a node, with the getters of the start. A script can give a node its own `parentNode`,
+  // `isConnected`, `ownerDocument`, `nodeName`, or `localName`. A getter of a script can give a false value, and
+  // it must not run in an algorithm of the tree. `$.kind` gives the node type.
+  const getterOf = (name, key) => (dom ? Object.getOwnPropertyDescriptor(P(name), key).get : undefined);
+  const parentGet = getterOf('Node', 'parentNode'), connectedGet = getterOf('Node', 'isConnected'), ownerGet = getterOf('Node', 'ownerDocument');
+  const nodeNameGet = getterOf('Node', 'nodeName'), localNameGet = getterOf('Element', 'localName');
+  const parentOf = (n) => parentGet.call(n), connected = (n) => connectedGet.call(n), ownerOf = (n) => ownerGet.call(n);
+  const nodeNameOf = (n) => nodeNameGet.call(n), localNameOf = (el) => localNameGet.call(el);
   const addListener = P('EventTarget').addEventListener, removeListener = P('EventTarget').removeEventListener;
   const dispatch = P('EventTarget').dispatchEvent;
   const hooks = {};
@@ -316,8 +324,11 @@
     if (v === null) return 'null';
     try {
       if (isNode(v)) {
-        if ($.kind(v) === 1) return `<${v.localName}${v.id ? '#' + v.id : ''}${v.className ? '.' + v.className.split(/\s+/).join('.') : ''}>`;
-        return $.kind(v) === 3 ? `#text ${JSON.stringify(v.data)}` : v.nodeName;
+        if ($.kind(v) === 1) {
+          const id = $.attr(v, 'id'), cls = $.attr(v, 'class');
+          return `<${localNameOf(v)}${id ? '#' + id : ''}${cls ? '.' + cls.split(/\s+/).join('.') : ''}>`;
+        }
+        return $.kind(v) === 3 ? `#text ${JSON.stringify(v.data)}` : nodeNameOf(v);
       }
       if (v instanceof Error) return (depth === 0 && typeof v.stack === 'string' && v.stack) || describe(v);
       if (seen.includes(v)) return '[Circular]';
@@ -566,6 +577,6 @@
 
   // The values that the other parts of the bindings use.
   hooks.shared = { dom, P, serialize, deserialize, ports, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
-    handlerAccessor, isNode, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
+    handlerAccessor, isNode, parentOf, connected, ownerOf, nodeNameOf, localNameOf, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
   return hooks;
 })
