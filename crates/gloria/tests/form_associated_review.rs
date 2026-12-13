@@ -246,6 +246,37 @@ fn an_element_in_another_document() {
     assert_eq!(out, r#"[[true,"a,v",true,1],[null,0],"a,v"]"#);
 }
 
+/// `labels` and `control` read the tree with the functions of the start: a script that gives the nodes its own
+/// `getRootNode`, `querySelectorAll`, `nodeType`, `localName`, or `control` does not change the result, and the
+/// bindings do not call its functions.
+#[test]
+fn labels_do_not_read_the_properties_of_a_script() {
+    let mut h = page("<form id=f><label id=l1 for=a>A</label><label id=l2>B <x-field id=a name=a></x-field></label><label id=l3><input id=i></label></form>");
+    let out = eval(
+        &mut h,
+        "const nodes = {};
+         for (const id of ['a', 'i', 'l1', 'l2', 'l3']) nodes[id] = document.getElementById(id);
+         const $ = (id) => nodes[id];
+         let ran = 0;
+         const trap = (o, k, v) => Object.defineProperty(o, k, { get() { ran++; return v; }, configurable: true });
+         $('a').getRootNode = () => { ran++; return document.implementation.createHTMLDocument(''); };
+         $('i').getRootNode = $('a').getRootNode;
+         document.querySelectorAll = () => { ran++; return []; };
+         document.getElementById = () => { ran++; return null; };
+         trap(document, 'nodeType', 1);
+         trap($('l1'), 'control', null);
+         trap($('l2'), 'control', null);
+         trap($('a'), 'localName', 'div');
+         $('l2').querySelector = () => { ran++; return null; };
+         $('l2').querySelectorAll = () => { ran++; return []; };
+         const out = [$('a').internals.labels.map((l) => l.id), [...$('i').labels].map((l) => l.id),
+           HTMLLabelElement.prototype.__lookupGetter__('control').call($('l1')) === $('a'),
+           HTMLLabelElement.prototype.__lookupGetter__('control').call($('l2')) === $('a')];
+         return [out, ran];",
+    );
+    assert_eq!(out, r#"[[["l1","l2"],["l3"],true,true],0]"#);
+}
+
 /// The time of the loop with `N` operations, after `setup`. The smallest time of three runs.
 fn time(n: usize, setup: &str, body: &str) -> Duration {
     (0..3)

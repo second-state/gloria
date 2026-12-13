@@ -763,8 +763,27 @@
   hooks.patternMismatch = (form) => [...form.elements].find((el) => el.localName === 'input' && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
   // The document or the shadow root that has the node. The labels of a control are in the tree of the control.
-  const scope = (n) => { const r = n.getRootNode(); return r.nodeType === 9 || r.nodeType === 11 ? r : doc; };
-  const labels = (el) => [...scope(el).querySelectorAll('label')].filter((l) => l.control === el);
+  // The functions of the start read the tree: a script can give a node its own `getRootNode` or `control`.
+  const getRootNode = P('Node').getRootNode, getElementById = P('Document').getElementById;
+  const querySelector = EP.querySelector, querySelectorAll = EP.querySelectorAll;
+  const scope = (n) => { const r = getRootNode.call(n); return $.kind(r) === 9 || $.kind(r) === 11 ? r : doc; };
+  const LABELABLE = ['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'];
+  // The labeled control of a `label` element.
+  const labelControl = (label) => {
+    const id = $.attr(label, 'for');
+    if (id !== null) {
+      const el = getElementById.call(scope(label), id);
+      return el && (LABELABLE.some((name) => $.isHtml(el, name)) || $.internals('associated', el)) ? el : null;
+    }
+    const first = querySelector.call(label, 'button, input:not([type=hidden]), meter, output, progress, select, textarea');
+    if (!S.face.defined()) return first;
+    // A form-associated custom element is a labelable element too.
+    for (const el of querySelectorAll.call(label, '*')) {
+      if (el === first || $.internals('associated', el)) return el;
+    }
+    return null;
+  };
+  const labels = (el) => [...querySelectorAll.call(scope(el), 'label')].filter((l) => labelControl(l) === el);
   // `ElementInternals.labels` (`custom.js`).
   S.labels = labels;
   // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
@@ -922,20 +941,7 @@
     get index() { const s = selectOf(this); return s ? [...optionsOf(s)].indexOf(this) : 0; },
   });
   mix(P('HTMLLabelElement'), {
-    get control() {
-      const id = $.attr(this, 'for');
-      if (id !== null) {
-        const el = scope(this).getElementById(id);
-        return el && (['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea'].includes(el.localName) || $.internals('associated', el)) ? el : null;
-      }
-      const first = this.querySelector('button, input:not([type=hidden]), meter, output, progress, select, textarea');
-      if (!S.face.defined()) return first;
-      // A form-associated custom element is a labelable element too.
-      for (const el of this.querySelectorAll('*')) {
-        if (el === first || $.internals('associated', el)) return el;
-      }
-      return null;
-    },
+    get control() { return labelControl(node(this)); },
   });
   mix(P('HTMLFormElement'), {
     get elements() { return $.collection(this, 'formElements'); },
