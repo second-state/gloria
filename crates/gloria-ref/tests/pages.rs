@@ -249,8 +249,10 @@ fn spinner_page_moves_with_the_clock() {
     assert_eq!(pixel(&start, 240, 174), ring);
     // The bar has no width at the start.
     assert_eq!(pixel(&start, 100, 290), (0xe4, 0xe7, 0xec));
-    // The page asks for the next frame while the animations run.
-    assert_eq!(page.pump().next_timer, Some(16.0));
+    // The page asks for the next frame while the animations run. The effects sample at the clock of the scripts,
+    // whose steps of 0.1 ms have edges that move: the time is within 0.2 ms of 16 ms.
+    let next = page.pump().next_timer.expect("a next frame");
+    assert!((next - 16.0).abs() < 0.2, "{next}");
     // After half of a turn the segment is at the bottom.
     run_script(&mut page, &text, &clock, "wait 500").expect("the steps");
     let half = render_page(&page, &text);

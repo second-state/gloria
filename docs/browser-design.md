@@ -1723,7 +1723,7 @@ that time or until an input or network event comes. The timers of scripts, the a
 transitions and animations of CSS make timers. While a transition or an animation runs, the time is 16 ms after the time of the
 current `pump` (section 5, "Transitions and animations").
 The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the host sets it in the engine setup (section 9).
-The page floors the time of that clock to 0.1 ms after the setup (section 9, "The precision of time").
+The page puts that clock on the grid of 0.1 ms of the page after the setup (section 9, "The precision of time").
 
 ### What the interaction adds to the host interfaces
 
@@ -2241,17 +2241,38 @@ channel. The page gives each time that a script reads with a precision of 0.1 ms
 Resolution Time, "coarsen time", for a document that is not cross-origin isolated). The documents of the page, of
 the foreign frames, and of the workers use the same rule.
 
-- `Core::now` is the one function that gives a script a time: the time since the time origin, floored to a
-  multiple of 0.1 ms. `performance.now()`, `event.timeStamp`, the argument of an animation frame callback, the
-  marks and the measures, `timeRemaining()` of `requestIdleCallback`, and `console.time` use it.
+`crate::script_time` has the clock of the scripts (`ScriptTime`, one for each page in `Core::time`). It has two
+properties:
+
+- **One grid.** Each time that a script reads is a whole number of steps of 0.1 ms of the Clock of the host. The
+  time origin of a document or of a worker is a step too. If each time origin had its own grid, two documents
+  would have two grids with an offset, and a script that reads the two clocks would get a precision of about
+  0.1 / N ms with N documents.
+- **Edges that move.** With a floor to the grid, the edges of the steps are at fixed places. A script spins until
+  the time changes; then it is at an edge. It counts the turns of a loop until the next edge, and the count tells
+  the place of the clock in a step with the precision of one turn (about 1 microsecond). Thus the edge of each
+  step moves by an amount from 0 to 0.1 ms, as in Chromium for a context that is not cross-origin isolated. A hash
+  of the number of the step and of a secret of the page gives the amount (`ScriptTime::step_at`). The secret
+  comes from the Entropy interface of the host when the page starts. A script does not know the amounts, so the
+  count between two edges does not tell where the clock is in a step. The edge of step `k` stays in step `k` of a
+  plain grid, so the clock does not go back.
+
+The parts of the page that give a time:
+
+- `Core::now` is the one function that gives a script a time: the time since the time origin, in whole steps.
+  `performance.now()`, `event.timeStamp`, the argument of an animation frame callback, the marks and the
+  measures, `timeRemaining()` of `requestIdleCallback`, and `console.time` use it.
 - The transitions and the animations sample at `Core::script_clock` (the time origin plus `Core::now`). Thus the
-  computed value of a running transition and `elapsedTime` do not show a finer time. The other internal times of
-  the page (the timers, the caret, the activation of the user) use the Clock of the host.
-- `performance.timeOrigin` is a constant of the global scope: the wall clock of the engine at the time origin,
-  floored to 0.1 ms (`Core::time_origin_wall`). The bindings read it one time.
-- The clock of the engine (`Date`, `Temporal.Now`) is the clock of the host floored to 0.1 ms
-  (`page::CoarseClock`). The page puts it in the place of the clock that the host set in its engine setup. `Date`
-  gives whole milliseconds.
+  computed value of a running transition and `elapsedTime` do not show a finer time. The page asks the host for
+  the next frame at the start of the step of the next sample (`ScriptTime::wake_for`). The other internal times
+  of the page (the timers, the caret, the activation of the user) use the Clock of the host.
+- `performance.timeOrigin` is a constant of the global scope: the wall clock of the engine minus `Core::now`
+  (`Core::time_origin_wall`). The bindings read it one time.
+- The clock of the engine (`Date`, `Temporal.Now`) is the step of the clock of the scripts plus the offset of the
+  wall clock of the host setup from the Clock of the host, floored to a step (`script_time::EngineClock`). All
+  engines of the page share the offset. A change of the offset by more than 1 ms is a change of the wall clock,
+  and the engines take the new offset. The page puts this clock in the place of the clock that the host set in
+  its engine setup. `Date` gives whole milliseconds.
 - A delay of a timer is a whole number of milliseconds ("Scripts", "Timers", above). A timer with a fraction of a
   millisecond would let a script count the timers that ran and read a finer time.
 

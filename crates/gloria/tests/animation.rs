@@ -33,6 +33,15 @@ fn number(h: &mut Harness, id: &str, property: &str) -> f32 {
     computed(h, id, property).trim_end_matches("px").parse().expect("a number")
 }
 
+/// The time of the next frame that the page asks for. The effects sample at the clock of the scripts, whose steps
+/// of 0.1 ms have edges that move by up to 0.1 ms (`script_time`): the time is within 0.2 ms of the time of a
+/// clock without steps.
+#[track_caller]
+fn assert_wake(next: Option<f64>, want: f64, why: &str) {
+    let got = next.unwrap_or_else(|| panic!("no next frame; {why}"));
+    assert!((got - want).abs() < 0.2, "{got} is not {want}; {why}");
+}
+
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
 }
@@ -62,11 +71,11 @@ fn a_linear_transition_of_width_follows_the_clock() {
     assert_eq!(h.page.pump().next_timer, None, "a page without an effect does not ask for a frame");
     eval(&mut h, "document.getElementById('a').className = 'big'");
     let pump = h.page.pump();
-    assert_eq!(pump.next_timer, Some(16.0));
+    assert_wake(pump.next_timer, 16.0, "");
     assert_eq!(h.rect("a").width, 100.0);
     let pump = step(&mut h, 500.0);
     assert!(pump.needs_paint);
-    assert_eq!(pump.next_timer, Some(516.0));
+    assert_wake(pump.next_timer, 516.0, "");
     assert_eq!(h.rect("a").width, 200.0);
     assert_eq!(computed(&mut h, "a", "width"), "200px");
     assert!(h.page.dump_layout().contains("<div#a> 0,0 200x20"), "{}", h.page.dump_layout());
@@ -131,8 +140,8 @@ fn a_transition_has_a_delay_and_a_list_of_properties() {
     // In the delay the page asks for the time at which the delay ends, not for each frame.
     let mut h = page("<style>#a{width:100px;height:20px;transition:all 1s linear 2s}#a.on{width:200px}</style><div id=a></div>");
     eval(&mut h, "document.getElementById('a').className = 'on'");
-    assert_eq!(h.page.pump().next_timer, Some(2000.0));
-    assert_eq!(step(&mut h, 2500.0).next_timer, Some(2516.0));
+    assert_wake(h.page.pump().next_timer, 2000.0, "");
+    assert_wake(step(&mut h, 2500.0).next_timer, 2516.0, "");
     assert_eq!(h.rect("a").width, 150.0);
 }
 
@@ -243,8 +252,8 @@ fn an_animation_runs_its_keyframes() {
     ));
     // The delay, with `backwards`: the value of the first keyframe.
     assert_eq!(h.rect("a").width, 100.0);
-    assert_eq!(h.page.pump().next_timer, Some(500.0));
-    assert_eq!(step(&mut h, 500.0).next_timer, Some(516.0));
+    assert_wake(h.page.pump().next_timer, 500.0, "");
+    assert_wake(step(&mut h, 500.0).next_timer, 516.0, "");
     assert_eq!(h.rect("a").width, 100.0);
     step(&mut h, 500.0);
     assert_eq!(h.rect("a").width, 200.0);
@@ -326,7 +335,7 @@ fn the_timing_of_an_animation() {
     // A count of 1.5 ends in the middle of the second iteration.
     assert_eq!(h.rect("b").width, 200.0);
     assert_eq!(h.rect("c").width, 250.0);
-    assert_eq!(pump.next_timer, Some(2266.0), "an animation without an end asks for each frame");
+    assert_wake(pump.next_timer, 2266.0, "an animation without an end asks for each frame");
     let events = log(&mut h);
     assert!(events.contains(&"animationend grow 1 a".to_string()), "{events:?}");
     assert!(events.contains(&"animationend grow 1.5 b".to_string()), "{events:?}");
@@ -474,7 +483,7 @@ fn an_event_listener_can_start_the_next_effect() {
     let pump = step(&mut h, 1000.0);
     // The listener changed the class in this `pump`: the way back starts, and the page asks for a frame.
     assert_eq!(h.rect("a").width, 200.0);
-    assert_eq!(pump.next_timer, Some(1016.0));
+    assert_wake(pump.next_timer, 1016.0, "");
     step(&mut h, 500.0);
     assert_eq!(h.rect("a").width, 150.0);
 }

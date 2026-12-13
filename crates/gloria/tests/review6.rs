@@ -572,7 +572,6 @@ fn time_page(body: &str) -> Harness {
 /// the duration from the time origin, so each clock of the page has one grid. A fix: floor the time origin to
 /// 0.1 ms too.
 #[test]
-#[ignore = "defect: each time origin makes its own grid of 0.1 ms; two grids give a finer clock"]
 fn r5_performance_now_and_temporal_now_have_one_grid() {
     let mut h = time_page("");
     let mut offsets = Vec::new();
@@ -590,7 +589,6 @@ fn r5_performance_now_and_temporal_now_have_one_grid() {
 
 /// The same defect with two documents: the page and a frame that a script made at another fraction of 0.1 ms.
 #[test]
-#[ignore = "defect: each time origin makes its own grid of 0.1 ms; two grids give a finer clock"]
 fn r5_two_documents_have_one_grid() {
     let mut h = time_page("");
     h.clock.advance(0.03);
@@ -652,12 +650,15 @@ impl Clock for TickClock {
 }
 
 /// Item 6, the clock-edge technique. The clock of a real host moves while a script runs. A script spins until
-/// `performance.now()` changes and counts the turns: the count gives the place of the clock in its step of 0.1 ms,
-/// with the precision of one turn. The page floors the time and adds no jitter. The design ("The precision of
-/// time") has no decision on this technique. A proposal: a jitter of the edges, as in Chromium (the edge of
-/// each step of 0.1 ms moves by a random amount that a hash of the step and a secret of the page gives).
+/// `performance.now()` changes and counts the turns: with edges at fixed places, the count gives the place of the
+/// clock in its step of 0.1 ms, with the precision of one turn (one microsecond here). The page moves the edge of
+/// each step by an amount from 0 to 0.1 ms (`script_time`; the design, "The precision of time").
+///
+/// The test of the review compared two counts and expected them to be equal. With moving edges two counts are
+/// equal only by chance, so the test now starts 20 spins at the same place in a step (0.03 ms after the edge of
+/// a plain grid, 1.7 ms apart). With fixed edges the 20 counts are the same. With moving edges they spread over
+/// about 100 turns: the count does not tell the place of the clock better than a step of 0.1 ms.
 #[test]
-#[ignore = "defect: the edge of each step of 0.1 ms is at a fixed place; a spin loop finds it (no jitter)"]
 fn r6_a_spin_loop_does_not_find_the_place_in_a_step() {
     let net = ScriptedNetwork::new();
     let time = Rc::new(Cell::new(0.0));
@@ -670,13 +671,13 @@ fn r6_a_spin_loop_does_not_find_the_place_in_a_step() {
     }
     let spin = "(() => { const a = performance.now(); let n = 0; while (performance.now() === a) n++; return n; })()";
     let mut counts = Vec::new();
-    for shift in [0.0, 0.0, 0.03] {
-        time.set(time.get() + 1.0 + shift);
+    for i in 0..20 {
+        time.set(10_000.0 + i as f64 * 1.7 + 0.03);
         counts.push(page.eval(spin).unwrap().parse::<i64>().unwrap());
     }
-    // The first spin ends at an edge. The second and the third start 1 ms and 1.03 ms after an edge: their counts
-    // differ by about 30, so the script reads the clock to one microsecond.
-    assert_eq!(counts[1], counts[2], "the spin counts {counts:?} follow the place of the clock in its step");
+    let spread = counts.iter().max().unwrap() - counts.iter().min().unwrap();
+    assert!(spread >= 50, "the spin counts {counts:?} follow the place of the clock in its step");
+    assert!(counts.iter().all(|n| *n <= 200), "{counts:?}");
 }
 
 

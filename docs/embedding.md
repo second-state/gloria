@@ -451,7 +451,8 @@ pub trait Clock {
 ```
 
 - `now` never goes back. Its zero point is free. Timers, the caret, `performance.now()`, and the times in `Pump`
-  use it. A script reads it with a precision of 0.1 ms: give the precise time, and the page floors it.
+  use it. A script reads it with a precision of 0.1 ms: give the precise time, and the page puts it on a grid of
+  0.1 ms whose edges move by a secret amount.
 - `unix_time` is the time of day. Only the expiry of cookies uses it. A device without a correct time of day
   still works, but persistent cookies can expire too early or too late.
 - `Date` and `Temporal` of scripts do not use this trait: they use the clock of the engine (section 3.5).
@@ -477,7 +478,7 @@ impl gloria_js::Engine {
 - `set_engine_setup` runs the function at once for the current engine, and again for each new document.
 - Without locale data, `Intl` has only the root locale. Without time zone data, a named time zone gives an error
   in a script. Without a clock, the engine uses the clock of the system and the time zone `UTC`. After the
-  function, the page floors the time of the clock of the engine to 0.1 ms: a script cannot read a finer time.
+  function, the page puts the time of the clock of the engine on the same grid: a script cannot read a finer time.
 - `gloria_ref::engine_setup()` is a complete setup with `gloria_locale_data::Cldr` and
   `gloria_tzif::ZoneInfo::system()`. A host with less storage implements `LocaleData` for the locales that it needs.
 - Do not use the setup function for other changes of the engine. The page sets the module loader and the step limit.
@@ -532,7 +533,8 @@ pub trait Entropy {
 ```
 
 - The page takes the bytes of `crypto.getRandomValues` and `crypto.randomUUID`, the seed of `Math.random`, the
-  boundary of a multipart body, and the names of `blob:` URLs from this interface.
+  boundary of a multipart body, the names of `blob:` URLs, and the secret of the clock of the scripts (16 bytes
+  when the page starts) from this interface.
 - **A host must give real entropy.** Pages make session tokens, nonces, and keys from these bytes. Use the random
   number generator of the operating system or of the hardware. A counter, the time, or a generator with a seed
   that the program has is not sufficient: a server or another page can then predict the values.

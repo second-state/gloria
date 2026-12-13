@@ -432,7 +432,7 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
         origin_source,
         third_party,
         viewport: Viewport { width: 300.0, height: 150.0, device_pixel_ratio: core.viewport.device_pixel_ratio },
-        time_origin: core.hosts.clock.now(),
+        time_origin: core.time.now_ms(),
         style_dirty: true,
         ..Default::default()
     };
@@ -869,7 +869,7 @@ impl Page {
             nav_state: old.nav_state.take(),
             referrer: std::mem::take(&mut old.referrer),
             encoding: old.encoding,
-            time_origin: self.c.hosts.clock.now(),
+            time_origin: self.c.time.now_ms(),
             phase: Phase::Parsing,
             load_reported: false,
             style_dirty: true,

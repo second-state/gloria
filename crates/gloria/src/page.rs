@@ -21,6 +21,7 @@ use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::{Url, MAX_URL_LEN};
 use crate::paint::build::{build_within, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
+use crate::script_time::{whole_steps, EngineClock, ScriptTime};
 use crate::style::Cursor;
 use gloria_js::heap::WEC;
 use gloria_js::{Engine, EngineError, Handle, JsResult, Value, Vm};
@@ -842,13 +843,15 @@ pub(crate) struct CoreHosts {
     /// The Text interface of the host, with the web fonts of the documents (`crate::font::PageText`).
     pub(crate) text: crate::font::PageText,
     pub(crate) network: SharedNetwork,
-    pub(crate) clock: Box<dyn Clock>,
+    pub(crate) clock: Rc<dyn Clock>,
     pub(crate) entropy: Box<dyn Entropy>,
 }
 
 /// The state of the page that the native functions of the bindings use. See the comment of the module.
 pub(crate) struct Core {
     pub(crate) hosts: CoreHosts,
+    /// The clock of the page for its scripts (`script_time`).
+    pub(crate) time: ScriptTime,
     pub(crate) dialogs: Option<Box<dyn Dialogs>>,
     // ---- Frames ----
     /// The realm of the frame whose fields are in this struct now (see `FrameCore`).
@@ -989,7 +992,8 @@ pub(crate) struct Core {
     /// The nesting level of the timer whose callback runs now.
     pub(crate) timer_nesting: u32,
     pub(crate) frame_requested: bool,
-    /// The time of the Clock when the document started. `performance.now()` counts from it.
+    /// The step of the grid of the page when the document started, in milliseconds of the Clock
+    /// (`ScriptTime::now_ms`). `performance.now()` counts from it.
     time_origin: f64,
     /// The parser of the document, while the document loads. It is here, and not in `Page`, because
     /// `document.write` gives its text to the parser while a script runs.
@@ -1092,47 +1096,22 @@ fn data_url(url: &str) -> Option<Vec<u8>> {
     crate::net::http::process_data_url(&url).map(|d| d.body)
 }
 
-/// The number of steps of the times that a script sees in one millisecond: the precision is 0.1 ms (100
-/// microseconds; High Resolution Time, "coarsen time", for a document that is not cross-origin isolated).
-const TIME_STEPS_PER_MS: f64 = 10.0;
-
-/// The same precision in nanoseconds, for the clock of the engine (`CoarseClock`).
-const TIME_STEP_NS: i128 = 100_000;
-
-/// Floors a time in milliseconds to a multiple of 0.1 ms. A precise clock lets a script measure how long an
-/// operation of another origin takes (a timing side channel). The term 1e-6 (0.1 nanoseconds) keeps a time that
-/// is on a step after a floating-point subtraction on that step.
-fn coarsen_time(ms: f64) -> f64 {
-    (ms * TIME_STEPS_PER_MS + 1e-6).floor() / TIME_STEPS_PER_MS
-}
-
-/// The clock that the page gives to the engine (`Date`, `Temporal.Now`): the clock of the host, floored to a
-/// multiple of 0.1 ms. `coarse_engine_clock` puts it in the place of the clock that the host set.
-struct CoarseClock(Box<dyn gloria_js::clock::Clock>);
-
-impl gloria_js::clock::Clock for CoarseClock {
-    fn now(&self) -> i128 {
-        self.0.now().div_euclid(TIME_STEP_NS) * TIME_STEP_NS
-    }
-    fn time_zone(&self) -> String {
-        self.0.time_zone()
-    }
-}
-
-/// Coarsens the clock of an engine after the setup of the host (`Page::set_engine_setup`).
-fn coarse_engine_clock(engine: &mut Engine) {
+/// Puts the clock of the page (`script_time::EngineClock`) in the place of the clock of an engine, after the setup
+/// of the host (`Page::set_engine_setup`).
+fn coarse_engine_clock(engine: &mut Engine, time: &ScriptTime) {
     let zones = &mut engine.vm().zones;
-    let host = std::mem::replace(&mut zones.clock, Box::new(gloria_js::clock::SystemClock));
-    zones.clock = Box::new(CoarseClock(host));
+    let wall = std::mem::replace(&mut zones.clock, Box::new(gloria_js::clock::SystemClock));
+    zones.clock = Box::new(EngineClock { wall, time: time.clone() });
 }
 
 impl Core {
     /// The time since the time origin of the document or of the worker, as a script sees it: `performance.now()`,
     /// `event.timeStamp`, the argument of an animation frame callback. This is the one function that gives a
-    /// script a time: each other time for a script comes from it (`script_clock`, `time_origin_wall`). Its
-    /// precision is 0.1 ms (`coarsen_time`).
+    /// script a time: each other time for a script comes from it (`script_clock`, `time_origin_wall`). The time
+    /// origin and the time now are steps of the grid of the page (`script_time`), so the result is a whole number
+    /// of steps of 0.1 ms.
     pub(crate) fn now(&self) -> f64 {
-        coarsen_time(self.hosts.clock.now() - self.time_origin)
+        whole_steps(self.time.now_ms() - self.time_origin)
     }
 
     /// The time of the Clock at `now()`. The transitions and the animations sample at this time: a script reads
@@ -1144,7 +1123,7 @@ impl Core {
     /// `performance.timeOrigin`: the time of the time origin in milliseconds since 1970, from the wall clock of the
     /// engine (`wall_ns`). The bindings read it one time and keep it. Its precision is 0.1 ms.
     pub(crate) fn time_origin_wall(&self, wall_ns: i128) -> f64 {
-        coarsen_time(wall_ns as f64 / 1e6 - (self.hosts.clock.now() - self.time_origin))
+        whole_steps(wall_ns as f64 / 1e6 - self.now())
     }
 
     pub(crate) fn clock_now(&self) -> f64 {
@@ -2141,10 +2120,18 @@ pub struct Page {
 
 impl Page {
     pub fn new(hosts: Hosts, viewport: Viewport) -> Page {
-        let time_origin = hosts.clock.now();
+        let mut entropy = hosts.entropy;
+        // The secret of the edges of the steps of the clock of the scripts.
+        let mut key = [0u8; 16];
+        entropy.fill(&mut key);
+        let key = [u64::from_le_bytes(key[..8].try_into().unwrap_or_default()), u64::from_le_bytes(key[8..].try_into().unwrap_or_default())];
+        let clock: Rc<dyn Clock> = Rc::from(hosts.clock);
+        let time = ScriptTime::new(clock.clone(), key);
+        let time_origin = time.now_ms();
         let network = SharedNetwork { network: Rc::new(RefCell::new(hosts.network)), backlog: Rc::new(RefCell::new(VecDeque::new())) };
         let mut core = Core {
-            hosts: CoreHosts { text: crate::font::PageText::new(hosts.text), network, clock: hosts.clock, entropy: hosts.entropy },
+            hosts: CoreHosts { text: crate::font::PageText::new(hosts.text), network, clock, entropy },
+            time,
             dialogs: None,
             viewport,
             realm: 0,
@@ -2308,7 +2295,7 @@ impl Page {
     /// The function runs now for the current engine, and for each engine that the page makes later.
     pub fn set_engine_setup(&mut self, mut setup: EngineSetup) {
         setup(self.dom.engine());
-        coarse_engine_clock(self.dom.engine());
+        coarse_engine_clock(self.dom.engine(), &self.c.time);
         self.engine_setup = Some(setup);
     }
 
@@ -2890,7 +2877,7 @@ impl Page {
         core.resource_dispatch.clear();
         core.sheet_done.clear();
         core.image_done.clear();
-        core.time_origin = core.hosts.clock.now();
+        core.time_origin = core.time.now_ms();
         self.c.scripts.clear();
         self.c.deferred.clear();
         self.c.waiting = None;
@@ -3313,7 +3300,7 @@ impl Page {
             // While a transition or an animation runs, the page asks for the next frame.
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
-            let effect_timer = page.c.animator.next_wake().map(|t| page.c.time_origin + (((t - page.c.time_origin) * TIME_STEPS_PER_MS - 1e-6).ceil() / TIME_STEPS_PER_MS));
+            let effect_timer = page.c.animator.next_wake().map(|t| page.c.time.wake_for(t));
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
         });
         // A message to a window of another origin waits for the next call.
@@ -4204,7 +4191,7 @@ fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> 
     if let Some(setup) = setup {
         setup(&mut engine);
     }
-    coarse_engine_clock(&mut engine);
+    coarse_engine_clock(&mut engine, &core.time);
     // `Math.random` is a fast generator. Its seed comes from the entropy of the host, so that two documents
     // and two runs do not get the same numbers.
     let mut seed = [0u8; 16];

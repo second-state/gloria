@@ -927,9 +927,10 @@ fn i4_temporal_plain_time_is_coarse() {
     let mut h = i4_page(I4_BLANK);
     // The review expected "0,0", a precision of 1 ms. The precision of the clocks of the page is 0.1 ms (High
     // Resolution Time, "coarsen time"; owner decision): the time 1000.123456 ms gives 1000.1 ms, thus 100
-    // microseconds and no nanoseconds.
+    // microseconds and no nanoseconds. The edges of the steps move by up to 0.1 ms (review 6, item 6; `script_time`),
+    // so the time is 1000.0 ms or 1000.1 ms.
     let parts = i4_eval(&mut h, "const t = Temporal.Now.plainTimeISO('UTC'); [t.microsecond, t.nanosecond].join()");
-    assert_eq!(parts, "100,0", "Temporal.Now.plainTimeISO() gives the microseconds and the nanoseconds {parts}");
+    assert!(parts == "100,0" || parts == "0,0", "Temporal.Now.plainTimeISO() gives the microseconds and the nanoseconds {parts}");
 }
 
 #[test]
