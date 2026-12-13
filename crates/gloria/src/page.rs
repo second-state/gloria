@@ -509,9 +509,17 @@ pub(crate) struct Sandbox {
     pub top_with_activation: bool,
     pub modals: bool,
     pub popups: bool,
+    /// A new view of the document must have the same flags: the attribute has no
+    /// `allow-popups-to-escape-sandbox`. The page has one view, so it does not open such a view.
+    pub popups_keep: bool,
 }
 
 impl Sandbox {
+    /// The flags with each limit on.
+    pub(crate) fn all() -> Sandbox {
+        Sandbox { present: true, origin: true, scripts: true, forms: true, top_navigation: true, top_with_activation: true, modals: true, popups: true, popups_keep: true }
+    }
+
     /// Reads the attribute. No attribute gives the limits of the frame around this frame.
     pub(crate) fn parse(value: Option<&str>, inherited: Sandbox) -> Sandbox {
         let Some(value) = value else { return inherited };
@@ -526,9 +534,9 @@ impl Sandbox {
             top_with_activation: inherited.top_with_activation || top,
             modals: inherited.modals || !has("allow-modals"),
             popups: inherited.popups || !has("allow-popups"),
+            popups_keep: inherited.popups_keep || !has("allow-popups-to-escape-sandbox"),
         }
     }
-
 }
 
 /// The origin of a document. Two documents can read each other only if `same` is true for their origins.
@@ -623,7 +631,6 @@ pub(crate) struct FrameRec {
     pub(crate) key: Option<(Option<String>, Option<String>)>,
     /// The `name` attribute for which the window of the parent has a property.
     pub(crate) name: String,
-    pub sandbox: Sandbox,
     /// Why the frame never loads a document: it is too deep, or the page has too many frames.
     pub(crate) never: Option<&'static str>,
     /// True if a foreign document has the element (`frames::foreign_document`). The foreign frames are at most

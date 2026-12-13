@@ -111,7 +111,6 @@ const WHERE: &str = "<script>var where = [origin, attempt(() => parent.secret)];
 /// `load_frame`, which runs only when `src` or `srcdoc` changes: `install_frame_document` uses the old flags of
 /// `FrameRec::sandbox`. The new document gets the origin of the page and reads the page.
 #[test]
-#[ignore = "defect: sandbox added after the load does not apply to a navigation through location"]
 fn i1_sandbox_added_after_the_load_applies_to_a_navigation_through_location() {
     let mut h = page("<iframe id=f src='/inner'></iframe>", &[file("/inner", html("<p>inner</p>")), file("/next", html(WHERE))]);
     eval(&mut h, "const f = document.getElementById('f'); f.setAttribute('sandbox', 'allow-scripts'); f.contentWindow.location.href = '/next'; return 1");
@@ -122,7 +121,6 @@ fn i1_sandbox_added_after_the_load_applies_to_a_navigation_through_location() {
 /// The same defect without scripts in the frame: the page adds an empty `sandbox` attribute, and a link with a
 /// `target` navigates the frame. The scripts of the new document must not run.
 #[test]
-#[ignore = "defect: sandbox added after the load does not apply to a navigation through a target"]
 fn i1_sandbox_added_after_the_load_applies_to_a_navigation_through_a_target() {
     let mut h = page(
         "<iframe id=f name=kid src='/inner'></iframe><a id=go href='/next' target=kid>go</a>",
@@ -136,7 +134,6 @@ fn i1_sandbox_added_after_the_load_applies_to_a_navigation_through_a_target() {
 
 /// The frame navigates itself (`location.reload()`) after the page added the attribute.
 #[test]
-#[ignore = "defect: sandbox added after the load does not apply to a reload of the frame"]
 fn i1_sandbox_added_after_the_load_applies_to_a_reload() {
     let mut h = page("<iframe id=f src='/next'></iframe>", &[file("/next", html(WHERE))]);
     assert_eq!(eval_frame(&mut h, 0, "return where"), r#"["http://a.test","the secret of a"]"#);
@@ -212,34 +209,64 @@ fn i1_the_frames_of_a_sandboxed_document_have_opaque_origins() {
 }
 
 /// `allow-popups` without `allow-popups-to-escape-sandbox`: the HTML Standard gives the new view the flags of the
-/// frame. Gloria has one view: it gives the host `PageEvent::OpenUrlRequest` with the URL only, and the host
-/// cannot know that the new view must be sandboxed. A host that opens the URL runs the document of the frame
-/// without a sandbox, with the origin of its URL. The token `allow-popups-to-escape-sandbox` is not read.
+/// frame. Gloria has one view, and `PageEvent::OpenUrlRequest` has the URL only: the host cannot give the new view
+/// the sandbox. The page does not send the request. It reports `PageEvent::FrameBlocked`, and `open()` gives `null`.
 #[test]
-#[ignore = "defect: a popup of a sandboxed frame reaches the host without its sandbox"]
 fn i1_a_popup_of_a_sandboxed_frame_keeps_the_sandbox() {
     let mut h = page("<iframe id=f sandbox='allow-scripts allow-popups' src='/boxed'></iframe>", &[file("/boxed", html(""))]);
     h.page.take_events();
+    assert_eq!(eval_frame(&mut h, 0, "return open('http://a.test/ugc')"), "null");
+    settle(&mut h);
+    let events = h.page.take_events();
+    let popups: Vec<&String> = events.iter().filter_map(|e| if let PageEvent::OpenUrlRequest { url } = e { Some(url) } else { None }).collect();
+    assert!(popups.is_empty(), "the host got {popups:?} without the sandbox flags of the frame");
+    assert!(events.iter().any(|e| matches!(e, PageEvent::FrameBlocked { url, .. } if url == "http://a.test/ugc")), "{events:?}");
+}
+
+/// `allow-popups-to-escape-sandbox`: the new view has no sandbox, and the host gets the URL.
+#[test]
+fn i1_a_popup_that_escapes_the_sandbox_goes_to_the_host() {
+    let mut h = page("<iframe id=f sandbox='allow-scripts allow-popups allow-popups-to-escape-sandbox' src='/boxed'></iframe>", &[file("/boxed", html(""))]);
+    h.page.take_events();
     eval_frame(&mut h, 0, "open('http://a.test/ugc'); return 1");
     settle(&mut h);
-    let popups: Vec<String> = h.page.take_events().into_iter().filter_map(|e| if let PageEvent::OpenUrlRequest { url } = e { Some(url) } else { None }).collect();
-    assert!(popups.is_empty(), "the host got {popups:?} without the sandbox flags of the frame");
+    let events = h.page.take_events();
+    assert!(events.iter().any(|e| matches!(e, PageEvent::OpenUrlRequest { url } if url == "http://a.test/ugc")), "{events:?}");
 }
 
 /// A sandbox without `allow-modals` forbids the dialog of `beforeunload` too (HTML Standard, "checking if
 /// unloading is canceled": the prompt needs a document without the sandboxed modals flag).
 #[test]
-#[ignore = "defect: the dialog of beforeunload ignores the sandbox"]
 fn i1_beforeunload_of_a_sandbox_without_allow_modals_shows_no_dialog() {
     let inner = "<script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'stay'; });</script>";
     let mut h = page("<iframe id=f sandbox='allow-scripts' src='/boxed'></iframe>", &[file("/boxed", html(inner)), file("/next", html(""))]);
     let count = Rc::new(RefCell::new(0));
     h.page.set_dialogs(Box::new(CountDialogs(count.clone())));
+    // The user acts in the frame: the document has the sticky activation that the dialog needs.
+    h.click(50.0, 50.0);
     eval_frame(&mut h, 0, "location.href = '/next'; return 1");
     settle(&mut h);
     eval(&mut h, "document.getElementById('f').src = '/next?2'; return 1");
     settle(&mut h);
     assert_eq!(*count.borrow(), 0, "the host showed the dialog of beforeunload for a sandbox without allow-modals");
+}
+
+/// The dialog of `beforeunload` needs the sticky activation of the document. With `allow-modals` and an action of
+/// the user in the frame, the host shows it; without the action, the host does not show it.
+#[test]
+fn i1_beforeunload_needs_an_activation() {
+    let inner = "<script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'stay'; });</script>";
+    for click in [false, true] {
+        let mut h = page("<iframe id=f sandbox='allow-scripts allow-modals' src='/boxed'></iframe>", &[file("/boxed", html(inner)), file("/next", html(""))]);
+        let count = Rc::new(RefCell::new(0));
+        h.page.set_dialogs(Box::new(CountDialogs(count.clone())));
+        if click {
+            h.click(50.0, 50.0);
+        }
+        eval_frame(&mut h, 0, "location.href = '/next'; return 1");
+        settle(&mut h);
+        assert_eq!(*count.borrow(), u32::from(click), "click: {click}");
+    }
 }
 
 // ==== Item 2: sendBeacon and keepalive ====

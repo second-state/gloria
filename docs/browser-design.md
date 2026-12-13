@@ -2480,6 +2480,7 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
 | `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |
 | `the frame-ancestors directive of the response forbids the frame` | `Content-Security-Policy`: one of the documents around the frame is not in the source list |
+| `a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host` | `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` (`Page::open_window`). The frame keeps its document; `url` is the URL of the new view |
 
 **Who navigates which frame** (`Page::may_navigate`). A document navigates its own frame and each frame in it.
 It navigates another frame only if it has the origin of the document of that frame or of the document around
@@ -2519,10 +2520,13 @@ More rules:
 - `sandbox` (`page::Sandbox`; `HTMLIFrameElement.sandbox` is a `DOMTokenList`). Without `allow-same-origin` the
   document has an opaque origin. Without `allow-scripts` the page runs no script of the document: no `script`
   element, no event handler attribute, and no `javascript:` URL. The page enforces `allow-forms`,
-  `allow-modals`, `allow-popups`, `allow-top-navigation`, and `allow-top-navigation-by-user-activation`. A
-  sandboxed document navigates only its own frame, the frames in it, and, with a token, the top frame. The
-  frames in the frame get the same limits. The page reads the attribute when the frame loads a document. The
-  other tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
+  `allow-modals` (also for the question of `beforeunload`), `allow-popups`, `allow-popups-to-escape-sandbox`,
+  `allow-top-navigation`, and `allow-top-navigation-by-user-activation`. A sandboxed document navigates only its
+  own frame, the frames in it, and, with a token, the top frame. The frames in the frame get the same limits.
+  `frames::frame_sandbox` is the one function that gives the flags of a new document of a frame: the attribute
+  that the element has when the document comes, with the flags of the document around the frame. Each path that
+  installs a document calls it: a change of `src` or `srcdoc`, `location`, a `target`, and a reload. The other
+  tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
   window of its parent of the same origin, so the other limits do not hold against it; the HTML Standard has
   the same warning.
 - `X-Frame-Options` and `frame-ancestors` of `Content-Security-Policy` (`navigate::frame_forbidden`) look at each
@@ -2599,6 +2603,9 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
   to the host without the origin of the frame.
 - The joint session history: `history.back()` in a frame moves through the history of that frame only.
 - `unload`, `pagehide`, and `beforeunload` events when a frame goes away.
+- A sandboxed new view. `PageEvent::OpenUrlRequest` has no sandbox flags, so the host cannot give them to the
+  new view. `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` opens
+  nothing: the host gets `FrameBlocked`, and `open()` returns `null`.
 - `<base target>`, the attributes `loading`, `allow`, `referrerpolicy`, and `csp` of `iframe`, and the elements
   `frame`, `frameset`, `object`, and `embed`.
 - `Page::cursor_at` does not look into a frame.
@@ -3071,7 +3078,8 @@ Implemented:
 - The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
   `localStorage` and `sessionStorage` (for each origin, with a quota of 5 MiB of UTF-16 code units),
   `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange`, the setters of `location`,
-  `location.replace` with its own navigation kind, `window.open`, `window.close`, `beforeunload`, `pagehide`,
+  `location.replace` with its own navigation kind, `window.open`, `window.close`, `beforeunload` (the host asks
+  the user only if the document has the sticky activation: an input event of the user came into it), `pagehide`,
   `unload`, `pageshow`, `visibilitychange`, `document.referrer`, the `pattern` attribute in the validation of a
   submission, and the `inputType` of deletions, of a paste, and of a cut.
 
