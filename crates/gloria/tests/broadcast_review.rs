@@ -8,6 +8,7 @@ mod workers;
 
 use common::{empty, Harness};
 use gloria::host::ScriptedResponse;
+use std::time::{Duration, Instant};
 use workers::{run, script};
 
 const A: &str = "http://a.test";
@@ -291,4 +292,34 @@ fn the_work_of_a_long_name_counts_as_steps() {
     // A channel with a short name in a page with many channels sends its message.
     assert_eq!(top(&mut h, "const c = listen('short', 'a'); new BroadcastChannel('short').postMessage(1); return 0"), "0");
     assert_eq!(top(&mut h, "return got.map((g) => g[1])"), "[1]");
+}
+
+/// The time of the `pump` after a script sends `messages` messages to each of 1023 channels of a frame, and the
+/// time of the removal of the frame with the messages that wait for it.
+fn pump_times(messages: usize) -> (Duration, Duration) {
+    let mut h = page("<iframe src='/same'></iframe>", &[(&format!("{A}/same"), doc(""))]);
+    frame(&mut h, 0, "globalThis.all = []; for (let i = 0; i < 1023; i++) all.push(new BroadcastChannel('q')); return 0");
+    h.page.eval(&format!("const q = new BroadcastChannel('q'); for (let i = 0; i < {messages}; i++) q.postMessage(i); 0")).unwrap();
+    let start = Instant::now();
+    h.page.pump();
+    let give = start.elapsed();
+    let start = Instant::now();
+    h.page.eval("document.querySelector('iframe').remove(); 0").unwrap();
+    h.page.pump();
+    let remove = start.elapsed();
+    assert_eq!(h.page.message_memory(), 1);
+    (give, remove)
+}
+
+#[test]
+fn a_long_queue_does_not_make_a_pump_slow() {
+    // One `pump` runs at most 1024 tasks of channels. The time of the `pump` must not grow much with the number of
+    // the messages that wait after them. Before the fix, the `pump` read each message of the queue and searched
+    // its channel in the list: with one million messages it took 194 ms, with 65536 messages 18 ms (release build).
+    // The removal of a frame with the messages that wait for it must also stay short.
+    let (small_give, small_remove) = pump_times(64);
+    let (large_give, large_remove) = pump_times(1024);
+    let slack = Duration::from_millis(50);
+    assert!(large_give < small_give * 4 + slack, "{small_give:?} {large_give:?}");
+    assert!(large_remove < small_remove * 4 + slack, "{small_remove:?} {large_remove:?}");
 }

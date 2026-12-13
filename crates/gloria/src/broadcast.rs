@@ -53,7 +53,7 @@ struct Post {
 /// The channels of a page and the messages that wait for them.
 #[derive(Default)]
 pub(crate) struct Channels {
-    /// The open channels, in the order of their creation.
+    /// The open channels, in the order of their creation, which is the order of their numbers.
     list: Vec<Channel>,
     /// The number of the last channel. The first channel has the number 1.
     last: u32,
@@ -147,6 +147,11 @@ impl Channels {
         }
     }
 
+    /// The place of the open channel `id` in `list`. The list has the order of the numbers.
+    fn index(&self, id: u32) -> Option<usize> {
+        self.list.binary_search_by_key(&id, |c| c.id).ok()
+    }
+
     /// All global scopes of the page went away.
     pub(crate) fn clear(&mut self) {
         self.list.clear();
@@ -172,20 +177,18 @@ impl Page {
         if !self.c.channels.has_work() {
             return;
         }
-        let pending = std::mem::take(&mut self.c.channels.queue);
+        let mut pending = std::mem::take(&mut self.c.channels.queue).into_iter();
         let long = self.long_workers();
         let mut waiting = VecDeque::new();
-        let mut blocked: Vec<u32> = Vec::new();
         let mut tasks = 0;
-        for (to, post) in pending {
-            let Some(at) = self.c.channels.list.iter().position(|c| c.id == to) else { continue };
+        // The queue can have about one million messages. The loop reads only the messages up to the last task, and
+        // it finds each channel with a binary search. The other messages wait in their order.
+        while tasks < MAX_TASKS {
+            let Some((to, post)) = pending.next() else { break };
+            let Some(at) = self.c.channels.index(to) else { continue };
             let home = self.c.channels.list[at].home;
             // A worker in a task that runs in slices gets the message after the task.
-            let wait = home.worker != 0 && (long.contains(&home.worker) || blocked.contains(&home.worker));
-            if wait || tasks >= MAX_TASKS {
-                if home.worker != 0 {
-                    blocked.push(home.worker);
-                }
+            if home.worker != 0 && long.contains(&home.worker) {
                 waiting.push_back((to, post));
                 continue;
             }
@@ -218,6 +221,7 @@ impl Page {
             }
         }
         // The messages that the tasks sent come after the messages that wait.
+        waiting.extend(pending);
         waiting.append(&mut self.c.channels.queue);
         self.c.channels.queue = waiting;
     }
