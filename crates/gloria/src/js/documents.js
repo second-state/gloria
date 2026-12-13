@@ -82,7 +82,7 @@
     get location() { return document(this) === doc ? location.get.call(this) : null; },
     set location(v) { if (document(this) === doc) location.set.call(this, v); },
     get URL() { return document(this) === doc ? url.call(this) : urls.get(this) || 'about:blank'; },
-    get documentURI() { return this.URL; },
+    get documentURI() { return Reflect.get(D, 'URL', this); },
     elementFromPoint(x, y) {
       const d = document(this);
       [x, y] = [num(x), num(y)];

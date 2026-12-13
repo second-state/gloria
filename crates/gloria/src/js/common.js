@@ -477,7 +477,7 @@
     get startTime() { return this.#v.startTime; }
     get duration() { return this.#v.duration; }
     get detail() { return this.#v.detail; }
-    toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration, detail: this.detail }; }
+    toJSON() { const v = this.#v; return { name: v.name, entryType: v.entryType, startTime: v.startTime, duration: v.duration, detail: v.detail }; }
   }
   class PerformanceMark extends PerformanceEntry {
     constructor(name, options) {

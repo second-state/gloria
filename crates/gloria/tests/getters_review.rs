@@ -98,3 +98,27 @@ fn the_other_bindings_read_no_member_of_a_script() {
         hit + ' ' + title";
     assert_eq!(eval(&mut h, code), "0 T");
 }
+
+/// A method of a binding object that a script holds read a public member of `this`: `which` and `charCode` of a
+/// keyboard event, `toString` of a token list and of `location`, `documentURI`, the default `toJSON` of the
+/// geometry objects and of a performance entry, and `scaleSelf` of a matrix. Web IDL says that the default
+/// `toJSON` uses the getters of the interface.
+#[test]
+fn a_method_of_a_binding_object_reads_no_own_member_of_this() {
+    let mut h = page();
+    let code = "globalThis.hit = 0; const spy = (v) => ({ get() { hit++; return v; }, configurable: true });
+        const own = (o, names) => { for (const n of names) Object.defineProperty(o, n, spy('no')); return o; };
+        const k = own(new KeyboardEvent('keypress', { key: 'a' }), ['keyCode', 'type']);
+        const tokens = own(document.body.classList, ['value']); document.body.className = 'x y';
+        const d = own(document.implementation.createHTMLDocument('t'), ['URL']);
+        const r = own(new DOMRect(1, 2, 3, 4), ['x', 'y', 'width', 'height', 'top', 'right', 'bottom', 'left']);
+        const p = own(new DOMPoint(1, 2), ['x', 'y', 'z', 'w']);
+        const m = own(new DOMMatrix(), ['translateSelf', 'scaleSelf', 'a', 'm11', 'is2D', 'isIdentity']);
+        m.scale3dSelf(2);
+        const mark = own(performance.mark('m'), ['name', 'entryType', 'startTime', 'duration', 'detail']);
+        const out = [k.which, k.charCode, String(tokens), d.documentURI === Object.getOwnPropertyDescriptor(Document.prototype, 'URL').get.call(d), JSON.stringify(r), JSON.stringify(p), JSON.stringify(m).length > 100, JSON.parse(JSON.stringify(m)).m11, JSON.stringify(mark).includes('\"name\":\"m\"')];
+        hit + ' ' + out.join()";
+    assert_eq!(eval(&mut h, code), r#"0 65,97,x y,true,{"x":1,"y":2,"width":3,"height":4,"top":2,"right":4,"bottom":6,"left":1},{"x":1,"y":2,"z":0,"w":1},true,2,true"#);
+    let code = "globalThis.hit = 0; Object.defineProperty(location, 'href', { get() { hit++; return 'no'; } }); hit + ' ' + String(location) + ' ' + hit";
+    assert_eq!(eval(&mut h, code), "0 http://a.test/ 0");
+}

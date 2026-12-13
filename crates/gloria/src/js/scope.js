@@ -92,7 +92,7 @@
 
   class WorkerLocation {
     constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
-    toString() { return this.href; }
+    toString() { return Reflect.get(WorkerLocation.prototype, 'href', this); }
   }
   ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach((part, i) => Object.defineProperty(WorkerLocation.prototype, part, {
     get() { const u = $.url(); return u ? u[i] : i === 0 ? $.documentURL() : ''; },

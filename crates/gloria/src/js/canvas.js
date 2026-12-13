@@ -33,7 +33,7 @@
     get z() { return this.#p[2]; }
     get w() { return this.#p[3]; }
     matrixTransform(matrix) { const m = DOMMatrixReadOnly.fromMatrix(matrix); return applyMatrix(m, this.#p.slice()); }
-    toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
+    toJSON() { const p = this.#p; return { x: p[0], y: p[1], z: p[2], w: p[3] }; }
     static fromPoint(p) { const [x, y, z, w] = pointInit(p); return new this(x, y, z, w); }
     static { setPoint = (o, i, v) => { o.#p[i] = num(v); }; }
   }
@@ -278,10 +278,12 @@
     }
     toJSON() {
       const out = {};
-      for (const alias of Object.keys(ALIASES)) out[alias] = this[alias];
-      for (const name of NAMES) out[name] = this[name];
-      out.is2D = this.is2D;
-      out.isIdentity = this.isIdentity;
+      // Web IDL, the default `toJSON`: the getters of the interface, also if the object has own properties.
+      const get = (k) => Reflect.get(DOMMatrixReadOnly.prototype, k, this);
+      for (const alias of Object.keys(ALIASES)) out[alias] = get(alias);
+      for (const name of NAMES) out[name] = get(name);
+      out.is2D = get('is2D');
+      out.isIdentity = get('isIdentity');
       return out;
     }
   }
@@ -305,11 +307,11 @@
       sx = num(sx);
       sy = sy === undefined ? sx : num(sy);
       [sz, ox, oy, oz] = [num(sz), num(ox), num(oy), num(oz)];
-      this.translateSelf(ox, oy, oz);
+      DOMMatrix.prototype.translateSelf.call(this, ox, oy, oz);
       this.#apply([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, 0, 0, 0, 1], sz === 1);
-      return this.translateSelf(-ox, -oy, -oz);
+      return DOMMatrix.prototype.translateSelf.call(this, -ox, -oy, -oz);
     }
-    scale3dSelf(scale = 1, ox = 0, oy = 0, oz = 0) { return this.scaleSelf(scale, scale, scale, ox, oy, oz); }
+    scale3dSelf(scale = 1, ox = 0, oy = 0, oz = 0) { return DOMMatrix.prototype.scaleSelf.call(this, scale, scale, scale, ox, oy, oz); }
     rotateSelf(rx = 0, ry, rz) {
       // One argument is a rotation around the z axis.
       if (ry === undefined && rz === undefined) { rz = rx; rx = 0; ry = 0; }

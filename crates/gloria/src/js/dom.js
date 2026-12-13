@@ -77,8 +77,8 @@
     constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, keyF); }
     static { props(this, keyF, (o) => o.#d); }
     get keyCode() { const k = this.#d.key; return keyCodes[k] || (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0); }
-    get which() { return this.keyCode; }
-    get charCode() { return this.type === 'keypress' && this.#d.key.length === 1 ? this.#d.key.charCodeAt(0) : 0; }
+    get which() { return Reflect.get(KeyboardEvent.prototype, 'keyCode', this); }
+    get charCode() { return Reflect.get(Event.prototype, 'type', this) === 'keypress' && this.#d.key.length === 1 ? this.#d.key.charCodeAt(0) : 0; }
     getModifierState(key) { return modifier(this, str(key)); }
   }
   const inputF = { data: null, inputType: '', isComposing: false };
@@ -368,7 +368,7 @@
     supports() { $.owner(this, 'tokens'); return true; },
     get value() { const t = tokensOf(this); return $.attr(t.el, t.attr) || ''; },
     set value(v) { $.owner(this, 'tokens'); v = str(v); const t = tokensOf(this); $.setAttr(t.el, t.attr, v); },
-    toString() { return this.value; },
+    toString() { const t = tokensOf(this); return $.attr(t.el, t.attr) || ''; },
   });
 
   // ---- Geometry ----
@@ -385,7 +385,8 @@
     get bottom() { return Math.max(this.#r[1], this.#r[1] + this.#r[3]); }
     get left() { return Math.min(this.#r[0], this.#r[0] + this.#r[2]); }
     get right() { return Math.max(this.#r[0], this.#r[0] + this.#r[2]); }
-    toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height, top: this.top, right: this.right, bottom: this.bottom, left: this.left }; }
+    // Web IDL, the default `toJSON`: the getters of the interface, also if the object has own properties.
+    toJSON() { const out = {}; for (const k of ['x', 'y', 'width', 'height', 'top', 'right', 'bottom', 'left']) out[k] = Reflect.get(DOMRectReadOnly.prototype, k, this); return out; }
     static fromRect(r) {
       // The members of `DOMRectInit`, in the order of Web IDL.
       const height = num(member(r, 'height') ?? 0), width = num(member(r, 'width') ?? 0), x = num(member(r, 'x') ?? 0), y = num(member(r, 'y') ?? 0);
@@ -1076,7 +1077,7 @@
     assign(url) { go(url); }
     replace(url) { go(url, true); }
     reload() { $.page('reload'); }
-    toString() { return this.href; }
+    toString() { return Reflect.get(Location.prototype, 'href', this); }
   }
   urlParts.forEach((part, i) => Object.defineProperty(Location.prototype, part, {
     get() { const u = $.url(); return u ? u[i] : i === 0 ? $.documentURL() : ''; },
