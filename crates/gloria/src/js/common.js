@@ -466,8 +466,11 @@
   // The page records only the marks and the measures of scripts. A `PerformanceObserver` of another entry type
   // (`resource`, `paint`, `longtask`, and the others) gets no entries.
 
+  // The state of an entry: a script holds the entries, and it can give an entry its own `name` or `entryType`.
+  let entryOf;
   class PerformanceEntry {
     #v;
+    static { entryOf = (e) => e.#v; }
     constructor(key, v) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       this.#v = v;
@@ -498,12 +501,12 @@
   // The entries of a list with a type, or with a name and a type, of a script.
   const byType = (list, type) => {
     const t = str(type);
-    return list.filter((e) => e.entryType === t);
+    return list.filter((e) => entryOf(e).entryType === t);
   };
   const byName = (list, name, type) => {
     const n = str(name);
     const t = type === undefined ? undefined : str(type);
-    return list.filter((e) => e.name === n && (t === undefined || e.entryType === t));
+    return list.filter((e) => entryOf(e).name === n && (t === undefined || entryOf(e).entryType === t));
   };
   const performanceObservers = new Set();
   const supported = Object.freeze(['mark', 'measure']);
@@ -536,7 +539,7 @@
         if (supported.includes(t)) this.#types.add(t);
       }
       if (this.#types.size !== 0) performanceObservers.add(this);
-      if (type !== undefined && buffered) for (const e of timeline) if (e.entryType === type) PerformanceObserver.#add(this, e);
+      if (type !== undefined && buffered) for (const e of timeline) if (entryOf(e).entryType === type) PerformanceObserver.#add(this, e);
     }
     disconnect() { performanceObservers.delete(this); this.#types.clear(); this.#records = []; }
     takeRecords() { const r = this.#records; this.#records = []; return r; }
@@ -546,13 +549,14 @@
       o.#due = true;
       setTimer(false, () => {
         o.#due = false;
-        const records = o.takeRecords();
+        const records = o.#records;
+        o.#records = [];
         if (records.length !== 0) o.#callback.call(o, new PerformanceObserverEntryList(secret, records), o);
       }, 0, []);
     }
     static queue(entry) {
       timeline.push(entry);
-      for (const o of [...performanceObservers]) if (o.#types.has(entry.entryType)) PerformanceObserver.#add(o, entry);
+      for (const o of [...performanceObservers]) if (o.#types.has(entryOf(entry).entryType)) PerformanceObserver.#add(o, entry);
       return entry;
     }
   }
@@ -565,8 +569,8 @@
   const markTime = (v) => {
     if (typeof v === 'number') return v;
     const name = v;
-    const mark = timeline.findLast((e) => e.entryType === 'mark' && e.name === name);
-    if (mark !== undefined) return mark.startTime;
+    const mark = timeline.findLast((e) => entryOf(e).entryType === 'mark' && entryOf(e).name === name);
+    if (mark !== undefined) return entryOf(mark).startTime;
     // A worker has no `performance.timing`.
     const timing = win.performance.timing;
     if (timing !== undefined && name in timing && name !== 'toJSON') return Math.max(0, timing[name] - timing.navigationStart);
@@ -577,7 +581,8 @@
   const clear = (type, name) => {
     const n = name === undefined ? undefined : str(name);
     for (let i = timeline.length - 1; i >= 0; i--) {
-      if (timeline[i].entryType === type && (n === undefined || timeline[i].name === n)) timeline.splice(i, 1);
+      const e = entryOf(timeline[i]);
+      if (e.entryType === type && (n === undefined || e.name === n)) timeline.splice(i, 1);
     }
   };
   Object.assign(win.performance, {
@@ -617,7 +622,7 @@
     },
     clearMarks(name) { clear('mark', name); },
     clearMeasures(name) { clear('measure', name); },
-    getEntries: () => [...timeline].sort((a, b) => a.startTime - b.startTime),
+    getEntries: () => [...timeline].sort((a, b) => entryOf(a).startTime - entryOf(b).startTime),
     getEntriesByType: (type) => byType(win.performance.getEntries(), type),
     getEntriesByName: (name, type) => byName(win.performance.getEntries(), name, type),
   });

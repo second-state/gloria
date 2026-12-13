@@ -122,3 +122,24 @@ fn a_method_of_a_binding_object_reads_no_own_member_of_this() {
     let code = "globalThis.hit = 0; Object.defineProperty(location, 'href', { get() { hit++; return 'no'; } }); hit + ' ' + String(location) + ' ' + hit";
     assert_eq!(eval(&mut h, code), "0 http://a.test/ 0");
 }
+
+/// The performance timeline holds the entries that a script holds. Before the fix, `getEntriesByName`,
+/// `measure`, `clearMarks`, and the observers read `name`, `entryType`, and `startTime` of the entries, and the
+/// delivery to an observer called its `takeRecords`.
+#[test]
+fn the_performance_timeline_reads_the_entries_from_their_private_names() {
+    let mut h = page();
+    let code = "globalThis.hit = 0; globalThis.seen = ''; const spy = (v) => ({ get() { hit++; return v; }, configurable: true });
+        const a = performance.mark('a', { startTime: 5 }); const b = performance.mark('b', { startTime: 9 });
+        for (const n of ['name', 'entryType', 'startTime']) { Object.defineProperty(a, n, spy(n === 'startTime' ? 100 : 'x')); Object.defineProperty(b, n, spy(n === 'startTime' ? 0 : 'a')); }
+        const o = new PerformanceObserver((list) => { seen += list.getEntries().length + list.getEntriesByName('c').length; });
+        o.takeRecords = () => { hit++; return []; };
+        o.observe({ type: 'mark' });
+        performance.mark('c');
+        const m = performance.measure('m', 'a', 'b');
+        const out = [performance.getEntriesByName('a').length, performance.getEntriesByType('mark').length, Object.getOwnPropertyDescriptor(PerformanceEntry.prototype, 'duration').get.call(m)];
+        performance.clearMarks('a');
+        out.push(performance.getEntriesByType('mark').length); hit + ' ' + out.join()";
+    assert_eq!(eval(&mut h, code), "0 1,3,4,2");
+    assert_eq!(eval(&mut h, "seen + ' ' + hit"), "2 0");
+}
