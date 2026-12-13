@@ -2023,10 +2023,15 @@ What rule 1 does not cover (the author of a binding must know it):
   A script can give it an own property with each name. Thus the bindings read internal state of an instance from
   a private name or from a `WeakMap` of the bindings, never from a public property (`blobType` in `net.js` is the
   model: `blob.type` of a `Blob` with an own `type` property is text of the script). A node is such an object
-  too. The bindings read the state of a node with `$.kind`, `$.isHtml`, `$.attr`, `$.control`, and the getters
-  of the start that the prelude shares (`S.parentOf`, `S.connected`, `S.ownerOf`, `S.nodeNameOf`,
-  `S.localNameOf`). The first test of `tests/bindings_hardening.rs` gives the nodes of its operations own
-  accessors (`own` in `SWEEP`), and it fails if a function of the bindings reads one of them.
+  too. The bindings read the state of a node with `$.kind`, `$.isHtml`, `$.attr`, `$.control`, `$.collection`,
+  and the getters of the start that the prelude shares (`S.parentOf`, `S.connected`, `S.ownerOf`, `S.nodeNameOf`,
+  `S.localNameOf`, `S.firstOf`, `S.lastOf`, `S.nextOf`, `S.previousOf`, `S.childNodesOf`, `S.childrenOf`,
+  `S.parentElementOf`, `S.nodeValueOf`, `S.dataOf`, `S.textOf`, and the setters `S.setDataOf` and `S.setTextOf`).
+  They call a method of a node through `S.tree` (`contains`, `clone`, `position`, `root`, `insertBefore`,
+  `appendChild`, `replaceChild`, `removeChild`, `attributeNames`, `clientRects`, `boundingRect`) or through its
+  interface (`P('Text').splitText.call(n, offset)`). The first test of `tests/bindings_hardening.rs` gives the
+  nodes of its operations an own property for each member of their interfaces (`own` in `SWEEP`), and it fails
+  if a function of the bindings reads or calls one of them.
 - `x instanceof Blob` tells nothing about `x`. Use a brand check with a private name (`#x in o`) or the host data.
 - The data of a guarded `Map`, `Set`, or array that a script can reach is not kept. No list of the bindings that
   holds a decision is reachable from a script.

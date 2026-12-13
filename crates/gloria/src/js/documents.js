@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, mix, fail, isNode, str, num, parentOf, ownerOf, nodeNameOf } = S;
+  const { secret, expose, mix, fail, isNode, str, num, parentOf, ownerOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, dataOf, setDataOf, tree } = S;
   const doc = win.document;
   const P = (name) => win[name].prototype;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -107,7 +107,7 @@
       data = str(data);
       if (d.contentType === 'text/html') fail('NotSupportedError', 'An HTML document has no CDATA sections');
       // A CDATA section is a text node here: the serializer writes its text with character references.
-      return this.createTextNode(data);
+      return P('Document').createTextNode.call(d, data);
     },
   });
   mix(P('DocumentType'), {
@@ -155,18 +155,18 @@
   // ---- Range ----
 
   const isData = (n) => $.kind(n) === 3 || $.kind(n) === 8 || $.kind(n) === 7;
-  const length = (n) => ($.kind(n) === 10 ? 0 : isData(n) ? n.data.length : n.childNodes.length);
+  const length = (n) => ($.kind(n) === 10 ? 0 : isData(n) ? dataOf(n).length : childNodesOf(n).length);
   const index = (n) => {
     let i = 0;
-    while ((n = n.previousSibling) !== null) i++;
+    while ((n = previousOf(n)) !== null) i++;
     return i;
   };
-  const rootOf = (n) => n.getRootNode();
+  const rootOf = (n) => tree.root(n);
   // The position of the boundary point (a, ao) relative to (b, bo): -1 is before, 0 is equal, 1 is after.
   const compare = (a, ao, b, bo) => {
     if (a === b) return ao === bo ? 0 : ao < bo ? -1 : 1;
-    if (b.compareDocumentPosition(a) & 4) return -compare(b, bo, a, ao);
-    if (a.contains(b)) {
+    if (tree.position(b, a) & 4) return -compare(b, bo, a, ao);
+    if (tree.contains(a, b)) {
       let child = b;
       while (parentOf(child) !== a) child = parentOf(child);
       if (index(child) < ao) return 1;
@@ -187,9 +187,9 @@
   };
   // The nodes after `n` in tree order. With `skip`, the children of `n` are not included.
   const next = (n, skip) => {
-    if (!skip && n.firstChild !== null) return n.firstChild;
+    if (!skip && firstOf(n) !== null) return firstOf(n);
     while (n !== null) {
-      if (n.nextSibling !== null) return n.nextSibling;
+      if (nextOf(n) !== null) return nextOf(n);
       n = parentOf(n);
     }
     return null;
@@ -208,7 +208,7 @@
     get collapsed() { return this.#s === this.#e && this.#so === this.#eo; }
     get commonAncestorContainer() {
       let c = this.#s;
-      while (!c.contains(this.#e)) c = parentOf(c);
+      while (!tree.contains(c, this.#e)) c = parentOf(c);
       return c;
     }
     setStart(n, offset) {
@@ -277,32 +277,32 @@
     // The nodes of the range in tree order: each node whose start is in the range.
     *#nodes() {
       const s = this.#s, e = this.#e;
-      const stop = isData(e) || this.#eo >= e.childNodes.length ? next(e, true) : e.childNodes[this.#eo];
-      let n = isData(s) ? s : this.#so < s.childNodes.length ? s.childNodes[this.#so] : next(s, true);
+      const stop = isData(e) || this.#eo >= childNodesOf(e).length ? next(e, true) : childNodesOf(e)[this.#eo];
+      let n = isData(s) ? s : this.#so < childNodesOf(s).length ? childNodesOf(s)[this.#so] : next(s, true);
       for (; n !== null && n !== stop; n = next(n, false)) yield n;
     }
     toString() {
       let out = '';
       for (const n of this.#nodes()) {
         if ($.kind(n) !== 3) continue;
-        const from = n === this.#s ? this.#so : 0, to = n === this.#e ? this.#eo : n.data.length;
-        out += n.data.substring(from, to);
+        const from = n === this.#s ? this.#so : 0, to = n === this.#e ? this.#eo : dataOf(n).length;
+        out += dataOf(n).substring(from, to);
       }
       return out;
     }
     // `cloneContents` (`move` false) and `extractContents`: the algorithms of the DOM Standard, section 5.5.
     #contents(move) {
       const s = this.#s, so = this.#so, e = this.#e, eo = this.#eo;
-      const fragment = ($.kind(s) === 9 ? s : ownerOf(s)).createDocumentFragment();
+      const fragment = P('Document').createDocumentFragment.call($.kind(s) === 9 ? s : ownerOf(s));
       if (this.collapsed) return fragment;
       const part = (n, from, to) => {
-        const copy = n.cloneNode(false);
-        copy.data = n.data.substring(from, to);
-        if (move) n.replaceData(from, to - from, '');
+        const copy = tree.clone(n, false);
+        setDataOf(copy, dataOf(n).substring(from, to));
+        if (move) P('CharacterData').replaceData.call(n, from, to - from, '');
         return copy;
       };
       if (s === e && isData(s)) {
-        fragment.appendChild(part(s, so, eo));
+        tree.appendChild(fragment, part(s, so, eo));
         return fragment;
       }
       const common = this.commonAncestorContainer;
@@ -310,15 +310,15 @@
         while (parentOf(n) !== common) n = parentOf(n);
         return n;
       };
-      const first = s.contains(e) ? null : childWith(s);
-      const last = e.contains(s) ? null : childWith(e);
+      const first = tree.contains(s, e) ? null : childWith(s);
+      const last = tree.contains(e, s) ? null : childWith(e);
       const from = first === null ? so : index(first) + 1, to = last === null ? eo : index(last);
-      const contained = Array.prototype.slice.call(common.childNodes, from, to);
+      const contained = Array.prototype.slice.call(childNodesOf(common), from, to);
       if (contained.some((c) => $.kind(c) === 10)) fail('HierarchyRequestError', 'The range contains a doctype');
       let after = [s, so];
-      if (!s.contains(e)) {
+      if (!tree.contains(s, e)) {
         let ref = s;
-        while (parentOf(ref) !== null && !parentOf(ref).contains(e)) ref = parentOf(ref);
+        while (parentOf(ref) !== null && !tree.contains(parentOf(ref), e)) ref = parentOf(ref);
         after = [parentOf(ref), index(ref) + 1];
       }
       const sub = (a, ao, b, bo) => {
@@ -326,11 +326,11 @@
         r.#s = a; r.#so = ao; r.#e = b; r.#eo = bo;
         return r.#contents(move);
       };
-      if (first !== null && isData(first)) fragment.appendChild(part(s, so, length(s)));
-      else if (first !== null) fragment.appendChild(first.cloneNode(false)).appendChild(sub(s, so, first, length(first)));
-      for (const c of contained) fragment.appendChild(move ? c : c.cloneNode(true));
-      if (last !== null && isData(last)) fragment.appendChild(part(e, 0, eo));
-      else if (last !== null) fragment.appendChild(last.cloneNode(false)).appendChild(sub(last, 0, e, eo));
+      if (first !== null && isData(first)) tree.appendChild(fragment, part(s, so, length(s)));
+      else if (first !== null) tree.appendChild(tree.appendChild(fragment, tree.clone(first, false)), sub(s, so, first, length(first)));
+      for (const c of contained) tree.appendChild(fragment, move ? c : tree.clone(c, true));
+      if (last !== null && isData(last)) tree.appendChild(fragment, part(e, 0, eo));
+      else if (last !== null) tree.appendChild(tree.appendChild(fragment, tree.clone(last, false)), sub(last, 0, e, eo));
       if (move) {
         this.#s = this.#e = after[0];
         this.#so = this.#eo = after[1];
@@ -345,18 +345,18 @@
       const s = this.#s;
       if ($.kind(s) === 7 || $.kind(s) === 8 || ($.kind(s) === 3 && parentOf(s) === null) || s === n) fail('HierarchyRequestError', 'The node cannot be inserted at the start of the range');
       const collapsed = this.collapsed;
-      let ref = $.kind(s) === 3 ? s : s.childNodes[this.#so] || null;
+      let ref = $.kind(s) === 3 ? s : childNodesOf(s)[this.#so] || null;
       const parent = ref === null ? s : parentOf(ref);
       if ($.kind(s) === 3) {
-        ref = s.splitText(this.#so);
+        ref = P('Text').splitText.call(s, this.#so);
         // The range is not live: the split moves the text after the start into the new node.
         if (this.#e === s) { this.#e = ref; this.#eo -= this.#so; }
       }
-      if (n === ref) ref = ref.nextSibling;
-      if (parentOf(n) !== null) parentOf(n).removeChild(n);
+      if (n === ref) ref = nextOf(ref);
+      if (parentOf(n) !== null) tree.removeChild(parentOf(n), n);
       let offset = ref === null ? length(parent) : index(ref);
       offset += $.kind(n) === 11 ? length(n) : 1;
-      parent.insertBefore(n, ref);
+      tree.insertBefore(parent, n, ref);
       if (collapsed) { this.#e = parent; this.#eo = offset; }
     }
     surroundContents(parent) {
@@ -365,9 +365,9 @@
       if (outer(this.#s) !== outer(this.#e)) fail('InvalidStateError', 'The range contains a part of a node that is not text');
       if ([9, 10, 11].includes($.kind(parent))) fail('InvalidNodeTypeError', 'The new parent cannot be this kind of node');
       const fragment = this.extractContents();
-      parent.replaceChildren();
+      P('Element').replaceChildren.call(parent);
       this.insertNode(parent);
-      parent.appendChild(fragment);
+      tree.appendChild(parent, fragment);
       this.selectNode(parent);
     }
     createContextualFragment(text) {
@@ -384,7 +384,7 @@
       let inner = null;
       for (const n of this.#nodes()) {
         // An element that the range has in full includes the boxes of its descendants.
-        if (inner !== null && inner.contains(n)) continue;
+        if (inner !== null && tree.contains(inner, n)) continue;
         inner = null;
         let r = null;
         if ($.kind(n) === 3) r = $.textRect(n);

@@ -9,7 +9,7 @@
   const win = globalThis;
   const doc = win.document;
   const Event = win.Event;
-  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf } = S;
+  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, tree } = S;
   // A member that writes a public property of `this` needs this check first: without it, a script calls the
   // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
   // A member of a dictionary of a script with an enumeration type: the value, or `undefined` if it is not present.
@@ -28,6 +28,7 @@
   };
   const EP = P('Element');
   const getAttribute = EP.getAttribute, setAttribute = EP.setAttribute, removeAttribute = EP.removeAttribute, hasAttribute = EP.hasAttribute;
+  const attributesOf = Object.getOwnPropertyDescriptor(EP, 'attributes').get, documentElementOf = Object.getOwnPropertyDescriptor(P('Document'), 'documentElement').get;
   const contains = P('Node').contains;
 
   // ---- The events of the user interface ----
@@ -164,13 +165,13 @@
     Object.defineProperty(Node.prototype, name, { value: nodeConstants[name], enumerable: true });
   }
   const equal = (a, b) => {
-    if ($.kind(a) !== $.kind(b) || nodeNameOf(a) !== nodeNameOf(b) || a.nodeValue !== b.nodeValue) return false;
+    if ($.kind(a) !== $.kind(b) || nodeNameOf(a) !== nodeNameOf(b) || nodeValueOf(a) !== nodeValueOf(b)) return false;
     if ($.kind(a) === 1) {
-      const names = a.getAttributeNames();
-      if (names.length !== b.getAttributeNames().length) return false;
+      const names = tree.attributeNames(a);
+      if (names.length !== tree.attributeNames(b).length) return false;
       for (const n of names) if (getAttribute.call(a, n) !== getAttribute.call(b, n)) return false;
     }
-    const x = a.childNodes, y = b.childNodes;
+    const x = childNodesOf(a), y = childNodesOf(b);
     if (x.length !== y.length) return false;
     for (let i = 0; i < x.length; i++) if (!equal(x[i], y[i])) return false;
     return true;
@@ -193,11 +194,11 @@
   };
   const parentNode = {
     append(...nodes) { node(this); $.insert(this, toNode(texts(nodes)), null); },
-    prepend(...nodes) { node(this); $.insert(this, toNode(texts(nodes)), this.firstChild); },
+    prepend(...nodes) { node(this); $.insert(this, toNode(texts(nodes)), firstOf(this)); },
     replaceChildren(...nodes) {
       node(this);
       const n = toNode(texts(nodes));
-      for (const c of [...node(this).childNodes]) $.remove(c);
+      for (const c of [...childNodesOf(node(this))]) $.remove(c);
       $.insert(this, n, null);
     },
   };
@@ -208,18 +209,18 @@
       nodes = texts(nodes);
       const parent = parentOf(this);
       if (!parent) return;
-      let prev = this.previousSibling;
-      while (prev && nodes.includes(prev)) prev = prev.previousSibling;
+      let prev = previousOf(this);
+      while (prev && nodes.includes(prev)) prev = previousOf(prev);
       const n = toNode(nodes);
-      $.insert(parent, n, prev ? prev.nextSibling : parent.firstChild);
+      $.insert(parent, n, prev ? nextOf(prev) : firstOf(parent));
     },
     after(...nodes) {
       node(this);
       nodes = texts(nodes);
       const parent = parentOf(this);
       if (!parent) return;
-      let next = this.nextSibling;
-      while (next && nodes.includes(next)) next = next.nextSibling;
+      let next = nextOf(this);
+      while (next && nodes.includes(next)) next = nextOf(next);
       $.insert(parent, toNode(nodes), next);
     },
     replaceWith(...nodes) {
@@ -227,10 +228,10 @@
       nodes = texts(nodes);
       const parent = parentOf(this);
       if (!parent) return;
-      let next = this.nextSibling;
-      while (next && nodes.includes(next)) next = next.nextSibling;
+      let next = nextOf(this);
+      while (next && nodes.includes(next)) next = nextOf(next);
       const n = toNode(nodes);
-      if (parentOf(this) === parent) parent.replaceChild(n, this);
+      if (parentOf(this) === parent) tree.replaceChild(parent, n, this);
       else $.insert(parent, n, next);
     },
     remove() { if (parentOf(node(this))) $.remove(this); },
@@ -241,43 +242,43 @@
 
   const units = (v) => num(v) >>> 0;
   mix(P('CharacterData'), {
-    get length() { return this.data.length; },
+    get length() { return dataOf(this).length; },
     substringData(offset, count) {
       offset = units(offset);
       count = units(count);
-      const d = this.data;
+      const d = dataOf(this);
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
       return d.substring(offset, offset + count);
     },
-    appendData(text) { node(this); text = str(text); this.data = this.data + text; },
-    insertData(offset, text) { this.replaceData(offset, 0, text); },
-    deleteData(offset, count) { this.replaceData(offset, count, ''); },
+    appendData(text) { node(this); text = str(text); setDataOf(this, dataOf(this) + text); },
+    insertData(offset, text) { P('CharacterData').replaceData.call(this, offset, 0, text); },
+    deleteData(offset, count) { P('CharacterData').replaceData.call(this, offset, count, ''); },
     replaceData(offset, count, text) {
       node(this);
       offset = units(offset);
       count = units(count);
       text = str(text);
-      const d = this.data;
+      const d = dataOf(this);
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
-      this.data = d.substring(0, offset) + text + d.substring(offset + count);
+      setDataOf(this, d.substring(0, offset) + text + d.substring(offset + count));
     },
   });
   mix(P('Text'), {
     get wholeText() {
       let first = node(this);
-      while (first.previousSibling && $.kind(first.previousSibling) === 3) first = first.previousSibling;
+      while (previousOf(first) && $.kind(previousOf(first)) === 3) first = previousOf(first);
       let text = '';
-      for (let n = first; n && $.kind(n) === 3; n = n.nextSibling) text += n.data;
+      for (let n = first; n && $.kind(n) === 3; n = nextOf(n)) text += dataOf(n);
       return text;
     },
     splitText(offset) {
       node(this);
       offset = units(offset);
-      const d = this.data;
+      const d = dataOf(this);
       if (offset > d.length) fail('IndexSizeError', 'The offset is larger than the length of the data');
       const rest = doc.createTextNode(d.substring(offset));
-      this.data = d.substring(0, offset);
-      if (parentOf(this)) $.insert(parentOf(this), rest, this.nextSibling);
+      setDataOf(this, d.substring(0, offset));
+      if (parentOf(this)) $.insert(parentOf(this), rest, nextOf(this));
       return rest;
     },
   });
@@ -410,8 +411,8 @@
   const isViewportElement = (el) => el === doc.documentElement || el === doc.body;
   const offsetParent = (el) => {
     if (el === doc.body || isRoot(el) || computed(el, 'position') === 'fixed') return null;
-    let p = el.parentElement;
-    while (p && p !== doc.body && computed(p, 'position') === 'static' && !['td', 'th', 'table'].includes(localNameOf(p))) p = p.parentElement;
+    let p = parentElementOf(el);
+    while (p && p !== doc.body && computed(p, 'position') === 'static' && !['td', 'th', 'table'].includes(localNameOf(p))) p = parentElementOf(p);
     return p;
   };
   // The arguments of `scrollTo` and of the functions like it: two numbers, or `ScrollToOptions`. A member that
@@ -477,9 +478,9 @@
   const adjacent = (el, where, n) => {
     switch (where.toLowerCase()) {
       case 'beforebegin': if (parentOf(el)) $.insert(parentOf(el), n, el); else return false; break;
-      case 'afterbegin': $.insert(el, n, el.firstChild); break;
+      case 'afterbegin': $.insert(el, n, firstOf(el)); break;
       case 'beforeend': $.insert(el, n, null); break;
-      case 'afterend': if (parentOf(el)) $.insert(parentOf(el), n, el.nextSibling); else return false; break;
+      case 'afterend': if (parentOf(el)) $.insert(parentOf(el), n, nextOf(el)); else return false; break;
       default: fail('SyntaxError', 'The position is not valid');
     }
     return true;
@@ -505,7 +506,7 @@
       }
       adjacent(this, w, $.parseFragment($.kind(context) === 1 ? context : doc.body || this, text));
     },
-    getAttributeNode(name) { name = str(name); return this.attributes.getNamedItem(name); },
+    getAttributeNode(name) { name = str(name); return P('NamedNodeMap').getNamedItem.call(attributesOf.call(this), name); },
     getAttributeNS(ns, name) { nsArg(ns); return getAttribute.call(this, str(name)); },
     setAttributeNS(ns, name, value) { ns = nsArg(ns); const n = str(name); value = str(value); setAttribute.call(this, n.includes(':') && ns !== null ? n.slice(n.indexOf(':') + 1) : n, value); },
     removeAttributeNS(ns, name) { nsArg(ns); removeAttribute.call(this, str(name)); },
@@ -587,10 +588,11 @@
 
   // ---- HTML elements ----
 
+  const anchorHref = Object.getOwnPropertyDescriptor(P('HTMLAnchorElement'), 'href').get;
   const urlParts = ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
   const anchor = {
     get relList() { return $.collection(this, 'rel'); },
-    toString() { return this.href; },
+    toString() { return anchorHref.call(this); },
   };
   urlParts.slice(1).forEach((part, i) => Object.defineProperty(anchor, part, {
     get() { const u = $.url($.attr(this, 'href') ?? ''); return u && $.attr(this, 'href') !== null ? u[i + 1] : ''; },
@@ -598,7 +600,7 @@
     configurable: true,
   }));
   mix(P('HTMLAnchorElement'), anchor);
-  mix(P('HTMLAnchorElement'), { get text() { return this.textContent; }, set text(v) { node(this).textContent = str(v); } });
+  mix(P('HTMLAnchorElement'), { get text() { return textOf(this); }, set text(v) { setTextOf(node(this), str(v)); } });
   mix(P('HTMLAreaElement'), anchor);
   mix(P('HTMLLinkElement'), { get relList() { return $.collection(this, 'rel'); } });
 
@@ -612,7 +614,7 @@
         if (i > 0) $.insert(f, doc.createElement('br'), null);
         if (line !== '') $.insert(f, doc.createTextNode(line), null);
       });
-      for (const c of [...this.childNodes]) $.remove(c);
+      for (const c of [...childNodesOf(this)]) $.remove(c);
       $.insert(this, f, null);
     },
     get outerText() { return $.innerText(this); },
@@ -634,7 +636,7 @@
     set tabIndex(v) { $.setAttr(this, 'tabindex', String(Math.trunc(num(v)) || 0)); },
     focus(options) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
-    get ownerSVGElement() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 ? p.closest('svg') : null; },
+    get ownerSVGElement() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 ? EP.closest.call(p, 'svg') : null; },
   });
   for (const kind of elementHandlers) handlerAccessor(P('SVGElement'), kind);
 
@@ -647,19 +649,20 @@
     $.insert(parent, el, i === -1 || i === list.length ? null : list[i]);
     return el;
   };
+  const removeChildNamed = (el, name) => { const c = childNamed(el, name); if (c !== null) $.remove(c); };
   const deleteAt = (list, index) => {
     let i = Math.trunc(num(index)) || 0;
     if (i < -1 || i >= list.length) fail('IndexSizeError', 'The index is not in the range of the rows or the cells');
     if (i === -1) i = list.length - 1;
     if (i >= 0) $.remove(list[i]);
   };
-  const childNamed = (el, name) => [...el.children].find((c) => localNameOf(c) === name) ?? null;
+  const childNamed = (el, name) => [...childrenOf(el)].find((c) => localNameOf(c) === name) ?? null;
   const section = (table, name) => {
     let el = childNamed(table, name);
     if (el === null) {
       el = doc.createElement(name);
       // A `thead` goes before the first row group, a `caption` is the first child, and a `tfoot` is the last child.
-      const before = name === 'caption' ? table.firstChild : name === 'thead' ? [...table.children].find((c) => !['caption', 'colgroup'].includes(localNameOf(c))) ?? null : null;
+      const before = name === 'caption' ? firstOf(table) : name === 'thead' ? [...childrenOf(table)].find((c) => !['caption', 'colgroup'].includes(localNameOf(c))) ?? null : null;
       $.insert(table, el, before);
     }
     return el;
@@ -674,21 +677,21 @@
     createTHead() { $.attr(this, 'id'); return section(this, 'thead'); },
     createTFoot() { $.attr(this, 'id'); return section(this, 'tfoot'); },
     createTBody() {
-      const el = doc.createElement('tbody'), bodies = this.tBodies;
-      $.insert(this, el, bodies.length === 0 ? null : bodies[bodies.length - 1].nextSibling);
+      const el = doc.createElement('tbody'), bodies = $.collection(this, 'tBodies');
+      $.insert(this, el, bodies.length === 0 ? null : nextOf(bodies[bodies.length - 1]));
       return el;
     },
-    deleteCaption() { childNamed(this, 'caption')?.remove(); },
-    deleteTHead() { childNamed(this, 'thead')?.remove(); },
-    deleteTFoot() { childNamed(this, 'tfoot')?.remove(); },
+    deleteCaption() { removeChildNamed(this, 'caption'); },
+    deleteTHead() { removeChildNamed(this, 'thead'); },
+    deleteTFoot() { removeChildNamed(this, 'tfoot'); },
     insertRow(index) {
       const i = index === undefined ? -1 : Math.trunc(num(index)) || 0;
-      const rows = this.rows;
+      const rows = $.collection(this, 'tableRows');
       if (i < -1 || i > rows.length) fail('IndexSizeError', 'The index is not in the range of the rows');
       const row = doc.createElement('tr');
       if (rows.length === 0) {
-        const bodies = this.tBodies;
-        $.insert(bodies.length === 0 ? this.createTBody() : bodies[bodies.length - 1], row, null);
+        const bodies = $.collection(this, 'tBodies');
+        $.insert(bodies.length === 0 ? P('HTMLTableElement').createTBody.call(this) : bodies[bodies.length - 1], row, null);
       } else if (i === -1 || i === rows.length) {
         $.insert(parentOf(rows[rows.length - 1]), row, null);
       } else {
@@ -696,23 +699,23 @@
       }
       return row;
     },
-    deleteRow(index) { deleteAt(this.rows, index); },
+    deleteRow(index) { deleteAt($.collection(this, 'tableRows'), index); },
   });
   mix(P('HTMLTableSectionElement'), {
     get rows() { return $.collection(this, 'sectionRows'); },
-    insertRow(index) { return insertAt(this, this.rows, index, () => doc.createElement('tr')); },
-    deleteRow(index) { deleteAt(this.rows, index); },
+    insertRow(index) { return insertAt(this, $.collection(this, 'sectionRows'), index, () => doc.createElement('tr')); },
+    deleteRow(index) { deleteAt($.collection(this, 'sectionRows'), index); },
   });
   const tableOf = (row) => { const p = parentOf(row); return p === null ? null : $.kind(p) === 1 && localNameOf(p) === 'table' ? p : parentOf(p); };
   mix(P('HTMLTableRowElement'), {
     get cells() { return $.collection(this, 'cells'); },
-    get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && $.kind(t) === 1 && localNameOf(t) === 'table' ? indexIn(t.rows, this) : -1; },
-    get sectionRowIndex() { $.attr(this, 'id'); const p = parentOf(this); return p === null ? -1 : indexIn([...p.children].filter((c) => localNameOf(c) === 'tr'), this); },
-    insertCell(index) { return insertAt(this, this.cells, index, () => doc.createElement('td')); },
-    deleteCell(index) { deleteAt(this.cells, index); },
+    get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && $.kind(t) === 1 && localNameOf(t) === 'table' ? indexIn($.collection(t, 'tableRows'), this) : -1; },
+    get sectionRowIndex() { $.attr(this, 'id'); const p = parentOf(this); return p === null ? -1 : indexIn([...childrenOf(p)].filter((c) => localNameOf(c) === 'tr'), this); },
+    insertCell(index) { return insertAt(this, $.collection(this, 'cells'), index, () => doc.createElement('td')); },
+    deleteCell(index) { deleteAt($.collection(this, 'cells'), index); },
   });
   mix(P('HTMLTableCellElement'), {
-    get cellIndex() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 && localNameOf(p) === 'tr' ? indexIn(p.cells, this) : -1; },
+    get cellIndex() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 && localNameOf(p) === 'tr' ? indexIn($.collection(p, 'cells'), this) : -1; },
   });
 
   // A `details` element. Rust records each change of the `open` attribute and keeps the name groups
@@ -866,9 +869,9 @@
     // The engine has no direction of a selection; `direction` is converted only.
     setSelectionRange(start, end, direction) { [start, end] = [num(start), num(end)]; if (direction !== undefined) str(direction); $.page('setSelection', this, start, end); },
     get selectionStart() { return $.page('selection', this)[0]; },
-    set selectionStart(v) { v = num(v); $.page('setSelection', this, v, Math.max(v, this.selectionEnd)); },
+    set selectionStart(v) { v = num(v); $.page('setSelection', this, v, Math.max(v, $.page('selection', this)[1])); },
     get selectionEnd() { return $.page('selection', this)[1]; },
-    set selectionEnd(v) { v = num(v); $.page('setSelection', this, Math.min(v, this.selectionStart), v); },
+    set selectionEnd(v) { v = num(v); $.page('setSelection', this, Math.min(v, $.page('selection', this)[0]), v); },
   };
   mix(P('HTMLInputElement'), selection);
   mix(P('HTMLTextAreaElement'), selection);
@@ -889,31 +892,40 @@
     get type() { $.attr(this, 'id'); return 'textarea'; },
     get value() { return $.control(this, 'value'); },
     set value(v) { $.setControl(this, 'value', v === null ? '' : str(v)); },
-    get defaultValue() { return this.textContent; },
-    set defaultValue(v) { node(this).textContent = str(v); },
+    get defaultValue() { return textOf(this); },
+    set defaultValue(v) { setTextOf(node(this), str(v)); },
     get textLength() { return $.control(this, 'value').length; },
   });
   mix(P('HTMLButtonElement'), {});
   const optionsOf = (select) => $.collection(select, 'options');
+  // The selected option of a select element, and the text and the selectedness of an option, with the functions of
+  // the start: a script can give an element its own `size`, `selectedIndex`, or `textContent`.
+  const selectSize = Object.getOwnPropertyDescriptor(P('HTMLSelectElement'), 'size').get;
+  const selectedIndexOf = (select) => {
+    const list = [...optionsOf(select)];
+    const i = list.findIndex((o) => $.control(o, 'selected'));
+    if (i >= 0 || $.attr(select, 'multiple') !== null || selectSize.call(select) > 1) return i;
+    return list.findIndex((o) => $.attr(o, 'disabled') === null);
+  };
+  const optionText = (o) => textOf(o).trim().split(/\s+/).join(' ');
+  const optionSelected = (o) => {
+    const s = selectOf(o);
+    return s ? [...optionsOf(s)][selectedIndexOf(s)] === o || $.control(o, 'selected') : $.control(o, 'selected');
+  };
   mix(P('HTMLSelectElement'), {
     get type() { return $.attr(this, 'multiple') !== null ? 'select-multiple' : 'select-one'; },
     get options() { return optionsOf(this); },
     get length() { return optionsOf(this).length; },
     item(i) { i = num(i) >>> 0; return optionsOf(this)[i] ?? null; },
-    get selectedOptions() { return [...optionsOf(this)].filter((o) => o.selected); },
-    get selectedIndex() {
-      const list = [...optionsOf(this)];
-      const i = list.findIndex((o) => $.control(o, 'selected'));
-      if (i >= 0 || $.attr(this, 'multiple') !== null || this.size > 1) return i;
-      return list.findIndex((o) => $.attr(o, 'disabled') === null);
-    },
+    get selectedOptions() { return [...optionsOf(this)].filter((o) => optionSelected(o)); },
+    get selectedIndex() { return selectedIndexOf(this); },
     set selectedIndex(v) {
       v = num(v) | 0;
       const list = [...optionsOf(this)];
       for (const o of list) $.setControl(o, 'selected', false);
       if (list[v]) $.setControl(list[v], 'selected', true);
     },
-    get value() { const o = optionsOf(this)[this.selectedIndex]; return o ? $.control(o, 'value') : ''; },
+    get value() { const o = optionsOf(this)[selectedIndexOf(this)]; return o ? $.control(o, 'value') : ''; },
     set value(v) {
       v = str(v);
       const list = [...optionsOf(this)];
@@ -937,11 +949,11 @@
   mix(P('HTMLOptionElement'), {
     get value() { return $.control(this, 'value'); },
     set value(v) { $.setAttr(this, 'value', str(v)); },
-    get text() { return this.textContent.trim().split(/\s+/).join(' '); },
-    set text(v) { node(this).textContent = str(v); },
-    get label() { return $.attr(this, 'label') ?? this.text; },
+    get text() { return optionText(this); },
+    set text(v) { setTextOf(node(this), str(v)); },
+    get label() { return $.attr(this, 'label') ?? optionText(this); },
     set label(v) { $.setAttr(this, 'label', str(v)); },
-    get selected() { const s = selectOf(this); return s ? [...optionsOf(s)][s.selectedIndex] === this || $.control(this, 'selected') : $.control(this, 'selected'); },
+    get selected() { return optionSelected(this); },
     set selected(v) { $.setControl(this, 'selected', Boolean(v)); },
     get index() { const s = selectOf(this); return s ? [...optionsOf(s)].indexOf(this) : 0; },
   });
@@ -971,7 +983,7 @@
       $.page('resetForm', this);
     },
   });
-  Object.defineProperty(P('HTMLFormElement'), Symbol.iterator, { value() { return items(this.elements); }, writable: true, configurable: true });
+  Object.defineProperty(P('HTMLFormElement'), Symbol.iterator, { value() { return items($.collection(this, 'formElements')); }, writable: true, configurable: true });
   const imageSrc = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'src');
   const imageSrcset = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'srcset');
   const imageSizes = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'sizes');
@@ -1000,20 +1012,20 @@
           return true;
         };
         if (check()) return;
-        const done = () => { this.removeEventListener('load', done); this.removeEventListener('error', done); check(); };
-        this.addEventListener('load', done);
-        this.addEventListener('error', done);
+        const done = () => { removeListener.call(this, 'load', done); removeListener.call(this, 'error', done); check(); };
+        addListener.call(this, 'load', done);
+        addListener.call(this, 'error', done);
       });
     },
     get currentSrc() { return $.image('info', this)[3]; },
   });
   mix(P('HTMLScriptElement'), {
-    get text() { return this.textContent; },
-    set text(v) { node(this).textContent = str(v); },
+    get text() { return textOf(this); },
+    set text(v) { setTextOf(node(this), str(v)); },
     get async() { return $.attr(this, 'async') !== null; },
     set async(v) { $.setAttr(this, 'async', v ? '' : null); },
   });
-  mix(P('HTMLTitleElement'), { get text() { return this.textContent; }, set text(v) { node(this).textContent = str(v); } });
+  mix(P('HTMLTitleElement'), { get text() { return textOf(this); }, set text(v) { setTextOf(node(this), str(v)); } });
   mix(P('HTMLTemplateElement'), { get content() { return $.templateContent(this); } });
   const elementConstructor = (name, tag, init) => {
     const C = function (...args) {
@@ -1100,7 +1112,7 @@
     get inputEncoding() { return 'UTF-8'; },
     get hidden() { return false; },
     get visibilityState() { return 'visible'; },
-    get scrollingElement() { return this.documentElement; },
+    get scrollingElement() { return documentElementOf.call(this); },
     hasFocus() { return true; },
     createEvent(name) {
       const C = createEventNames[str(name).toLowerCase()];
