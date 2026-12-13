@@ -340,6 +340,82 @@ The page (`cargo run --release -p gloria-ref --example update_time`, and `--exam
 The differences of the page are in the range of two runs of the same build. `guard_realm` reads each object of
 the realm one time (23189 heap items for a page).
 
+## The cost of the safety work, measured again
+
+The work after the trusted code made the interpreter slower again: the review of the trusted code (`Heap::through`),
+the guest part of the heap, the tables of the DOM tree, and the collection of the shapes. Before is commit `d567959`
+(the commit before the trusted code, `95d2ae7`). `d377e82` is the commit before this work. Each binary ran each
+program 9 times with `--runs 1`, the binaries in turns; the table shows the median in milliseconds. The cycles are
+the median of 5 runs of one process for each program (`/usr/bin/time -l`, "cycles elapsed"). Measured on
+2026-12-13, Apple M2 Ultra, rustc 1.98.0.
+
+| Program | Before (ms) | `d377e82` (ms) | `d74381c` (ms) | `33a52da` (ms) | `33a52da` / before |
+|---|---:|---:|---:|---:|---:|
+| `alloc` | 80.8 | 86.0 | 82.8 | 81.0 | +0.2 % |
+| `array-dense` | 42.8 | 41.9 | 41.7 | 41.4 | -3.3 % |
+| `array-push-pop` | 39.0 | 40.0 | 39.6 | 40.2 | +3.1 % |
+| `array-sort` | 86.4 | 88.0 | 85.5 | 86.7 | +0.3 % |
+| `build-string` | 35.2 | 35.5 | 35.4 | 35.2 | +0.0 % |
+| `classes` | 61.8 | 64.6 | 62.5 | 63.0 | +1.9 % |
+| `closures` | 85.5 | 94.3 | 88.3 | 86.6 | +1.3 % |
+| `fib` | 35.2 | 36.5 | 35.4 | 35.5 | +0.9 % |
+| `generators` | 75.5 | 77.4 | 74.8 | 75.3 | -0.3 % |
+| `json` | 73.5 | 74.8 | 73.6 | 73.4 | -0.1 % |
+| `map-set` | 77.4 | 79.5 | 76.8 | 77.3 | -0.1 % |
+| `method-calls` | 61.5 | 65.5 | 63.8 | 62.9 | +2.3 % |
+| `mixed-constraints` | 169.8 | 181.3 | 173.4 | 168.9 | -0.5 % |
+| `mixed-nbody` | 93.1 | 97.7 | 95.5 | 93.4 | +0.3 % |
+| `mixed-raytrace` | 54.9 | 59.4 | 56.9 | 55.8 | +1.6 % |
+| `mixed-scheduler` | 280.6 | 302.9 | 293.9 | 292.9 | +4.4 % |
+| `mixed-tokenizer` | 126.4 | 134.4 | 129.1 | 128.4 | +1.6 % |
+| `num-double` | 34.3 | 34.7 | 34.8 | 34.3 | +0.0 % |
+| `num-int` | 66.5 | 69.3 | 70.2 | 68.5 | +3.0 % |
+| `prop-access` | 43.7 | 45.8 | 46.8 | 45.0 | +3.0 % |
+| `regexp` | 146.0 | 148.1 | 150.8 | 147.7 | +1.2 % |
+| `string-charcode` | 53.0 | 54.1 | 53.3 | 52.5 | -0.9 % |
+| `string-concat` | 55.3 | 53.1 | 52.6 | 52.4 | -5.2 % |
+| `string-split-join` | 26.7 | 25.9 | 25.8 | 26.0 | -2.6 % |
+| `try-catch` | 32.7 | 34.6 | 32.8 | 32.3 | -1.2 % |
+| Total | 1937.6 | 2025.3 | 1976.1 | 1956.6 | +1.0 % |
+
+| Measurement | Before | `d377e82` | `d74381c` | `33a52da` |
+|---|---:|---:|---:|---:|
+| Sum of the cycles (millions) | 6839.9 | 7120.6 | 6966.9 | 6941.8 |
+| Change | | +4.1 % | +1.9 % | +1.5 % |
+
+What the two commits changed:
+
+- `d74381c`. A write through an inline cache read `Heap::trusted` at each hit. The compiler then kept fewer values
+  in registers in the whole fast loop: the pointer to the code went to the stack, and each dispatch read it again.
+  The write now tests only the marks of the object (`ic.rs`, `guarded_or_kept`). `Heap::view` was a call in each
+  property read of the slow paths; the test of the mode is now inline.
+- `33a52da`. The interpreter sets the mode at each change of the frame, and it can call the boundary hook there.
+  After that call the compiler read the frame, the stack, and the code again on each call and each return. The
+  mode now comes first, and the frame is read after it.
+
+The cost that stays, measured with builds that remove one part (not correct code; 9 runs in turns, the sum of the
+medians, before = 1942.8 ms, `33a52da` = 1962.9 ms, +1.0 %):
+
+| Build | Sum (ms) | Change |
+|---|---:|---:|
+| Without the mode at the change of the frame | 1934.0 | -0.5 % |
+| Without the test of the marks at a cached write | 1951.0 | +0.4 % |
+| Without `through` and the boundary test in `call_native` | 1974.7 | +1.6 % |
+| Without the three | 1946.8 | +0.2 % |
+
+The mode at each call and each return is the largest part. It is two loads, two stores, and a test, and it cannot
+go away: the mode must be correct before the first instruction of a frame. The build without the test in
+`call_native` is slower than the build with it; the probable cause is a different position of the code of the
+fast loop. A build of `d567959` with one extra instruction in a slow path differs from `d567959` by up to 0.3 % in
+the sum. Thus a difference of less than 0.5 % in the sum is noise.
+
+What was measured and not kept:
+
+- `call_native` that changes `through` only when it is set: +1.3 % against before, and `33a52da` +1.4 % in the
+  same run. The difference is in the noise.
+- `call_native` as an inline function: 2 % more instructions in `num-int` and `array-dense`
+  (`/usr/bin/time -l`, "instructions retired").
+
 ## The update of a page after a small change
 
 2026-12-11. Apple M2 Ultra, rustc 1.98.0.

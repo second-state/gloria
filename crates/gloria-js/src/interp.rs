@@ -1826,16 +1826,18 @@ impl Vm {
     #[inline(always)]
     fn run_loop(&mut self, entry: usize, pending: &mut u64) -> JsResult<Value> {
         'outer: loop {
-            let fi = self.frames.len() - 1;
-            let proto = self.frames[fi].proto.clone();
-            // Each change of the top frame comes here before the next instruction runs.
-            self.heap.trusted = proto.trusted;
-            self.heap.through = proto.trusted;
-            if self.boundary_due && !proto.trusted {
+            // Each change of the top frame comes here before the next instruction runs. The mode comes first:
+            // the boundary hook can change the list of the frames, but not the top frame.
+            let trusted = self.frames.last().is_some_and(|f| f.proto.trusted);
+            self.heap.trusted = trusted;
+            self.heap.through = trusted;
+            if self.boundary_due && !trusted {
                 self.at_boundary();
                 self.heap.trusted = false;
                 self.heap.through = false;
             }
+            let fi = self.frames.len() - 1;
+            let proto = self.frames[fi].proto.clone();
             let base = self.frames[fi].base;
             let mut pc = self.frames[fi].pc;
             let code = &proto.code[..];
