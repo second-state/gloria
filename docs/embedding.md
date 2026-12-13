@@ -898,18 +898,22 @@ needs the size of that data two times (the object and its copy). Start with 8 Mi
 the Blob objects on a device with 256 MiB of memory, read `memory_peaks` with the pages that the device must
 show, and make the numbers larger if a page needs more.
 
-**A long task of a worker.** The task of a `message` event of a worker runs in slices: one call of `pump` runs
-at most one slice for each worker, and the next call continues the task. While a task is not at its end,
+**A long task of a worker.** The tasks of a worker run in slices (its classic script, a timer, the event of a
+request, and a `message` event): one call of `pump` runs at most one slice for each worker, and the next call
+continues the task. While a task is not at its end,
 `Pump::next_timer` is the current time, so a host that sleeps until `next_timer` calls `pump` again at once and
 needs no other code. A host that calls `pump` in a loop until the page has no work reads
 `Page::has_suspended_task()`. `Page::set_worker_budget(slice, task)` sets the steps of one slice (the default is
 1 000 000: about 5 ms on the machine of the measurements; a small device needs more time) and the steps of one
 whole task (the default is 10 000 000 000: about 45 s of work on that machine). A task that uses more than its
-budget stops, the `Worker` object gets an `error` event, and the worker continues with its next task. 0 means
+budget stops, the `Worker` object gets an `error` event, and the worker continues with its next task.
+The page stays responsive while such a task runs, but the processor works for the whole task budget. On a device
+that runs on a battery, use a smaller task budget: `set_worker_budget(1_000_000, 1_000_000_000)` stops a task
+that does not end after about 4.5 s of work on the machine of the measurements. 0 means
 no limit for each number; with a slice of 0, a task does not suspend. Select the slice from the time that one
-call of `pump` can have on the device. The other tasks of a worker (its first script, a timer, a message of a
-`MessagePort`) and a part of a task that cannot suspend (a callback of a native function) have the step budget
-of the page.
+call of `pump` can have on the device. The other tasks of a worker (a module script, a message of a
+`MessagePort` from another heap) and a part of a task that cannot suspend (a callback of a native function) have
+the step budget of the page.
 
 **Memory.** Each document has its own engine with its own heap. A navigation drops the engine of the old
 document with all its objects, timers, and listeners. The engine collects garbage on its own while scripts run.

@@ -214,12 +214,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `js/worker.rs`, `js/worker.js`, `js/scope.js`; tests: `tests/worker_*.rs`, `crates/gloria-ref/pages/worker.html`).
   A worker is an engine of its own on the thread of the page: `Page::pump` runs its tasks (`Page::run_workers`),
   and `Page::in_worker` puts the engine of the worker in the place of the engine of the page for a task.
-  The task of a `message` event of a worker runs in slices (`crates/gloria/src/worker_task.rs`,
-  `js::events::Steps`; tests: `tests/worker_long.rs`): `pump` runs one slice, the engine keeps the suspended
-  run, and `Pump::next_timer` is the current time until the task is at its end. `Page::set_worker_budget` sets
-  the steps of a slice and of a whole task; a task above its budget ends with an `error` event at the `Worker`
-  object, and the worker lives. The other tasks of a worker have the step budget of the page. A new entry into
-  the engine of a worker must wait while `WorkerVm::long` is active. A message is text and bytes; no value goes
+  The classic script, the timer callbacks, the events of requests, and the `message` events of a worker run in
+  slices (`crates/gloria/src/worker_task.rs`, `js::events::Steps`; tests: `tests/worker_long.rs`): `pump` runs
+  one slice, the engine keeps the suspended run, and `Pump::next_timer` is the current time until the task is at
+  its end. `Page::set_worker_budget` sets the steps of a slice and of a whole task; a task above its budget ends
+  with an `error` event at the `Worker` object, and the worker lives. A module script, the events of the `Worker`
+  objects of a worker, and the delivery of a port message from another heap have the step budget of the page.
+  A new entry into the engine of a worker must wait while `WorkerVm::long` is active. A message is text and bytes; no value goes
   from one heap to another. A `MessagePort` that goes to another heap becomes an end of a pipe of the hub
   (`worker::End`; tests: `tests/worker_ports.rs`). The bindings of a worker are the parts that need no document (`prelude.js`, `net.js`,
   `common.js`; `S.dom` is false there) and the internal functions of the list `WORKER_INTERNAL` in `js/mod.rs`.

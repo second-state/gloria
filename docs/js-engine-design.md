@@ -815,7 +815,7 @@ middle of its work and start again from the same data.
 |---|---|
 | `Vm::set_slice_budget(steps)` | The steps of one slice. 0 (the default): no run suspends. |
 | `Vm::call_sliced(f, this, args)` | Calls a function. Returns `RunState::Done(value)` or `RunState::Suspended`. |
-| `Vm::run_program_sliced(proto)`, `Engine::eval_script_sliced(source)` | The same for a script. |
+| `Vm::run_program_sliced(proto)`, `Engine::eval_script_sliced(source)` | The same for a script. `Vm::compile_script_at` compiles a script of the host for `run_program_sliced`. |
 | `Vm::run_jobs_sliced()` | Runs the promise jobs. `Done` says that the queue is empty. |
 | `Vm::resume()` | Continues the suspended run for one more slice. |
 | `Vm::cancel_suspended()` | Drops the suspended run: its frames go away. The jobs go away too if the run was `run_jobs_sliced`. |

@@ -683,8 +683,8 @@ impl Page {
     /// The time of the next task of a worker: now if a message or a script waits, or the time of a timer.
     pub(crate) fn workers_next_timer(&self) -> Option<f64> {
         let hub = &self.c.workers;
-        // A task that runs in slices continues in the next `pump`.
-        if self.workers.iter().any(|w| w.long.is_active()) {
+        // A task that runs in slices continues in the next `pump`, and the events of requests wait for their turn.
+        if self.workers.iter().any(|w| w.long.has_work()) {
             return Some(self.c.clock_now());
         }
         if hub.recs.iter().any(|r| r.life == Life::Ready || r.life == Life::Dead || !r.outbox.is_empty() || (r.life == Life::Running && r.evaluated && !r.inbox.is_empty()))
@@ -818,57 +818,50 @@ impl Page {
             ..Default::default()
         };
         self.workers.push(WorkerVm { id, engine: Some(engine), core: Box::new(core), gc_seen: 0, long: Default::default() });
+        self.c.workers.started += 1;
+        if !module {
+            // The script is the first task of the worker. It runs in slices (`run_worker`), and the heap is measured
+            // at its end (`Page::long_ended`).
+            if let Some(w) = self.workers.last_mut() {
+                w.long.set_script(source, url);
+            }
+            return;
+        }
+        // The evaluation of a module cannot suspend: the task runs whole.
         let heap = self.in_worker(id, move |page| {
-            if module {
-                page.task(move |vm| {
-                    match vm.start_module(&source, &url, 0, 0) {
-                        Ok(start) => {
-                            let on_fulfilled = vm.make_native_closure("", 1, module_ran, Vec::new());
-                            let on_rejected = vm.make_native_closure("", 1, module_failed, Vec::new());
-                            vm.promise_then(start.promise, on_fulfilled, on_rejected);
-                        }
-                        Err(e) => {
-                            evaluated(vm);
-                            js::events::report(vm, e)?;
-                        }
+            page.task(move |vm| {
+                match vm.start_module(&source, &url, 0, 0) {
+                    Ok(start) => {
+                        let on_fulfilled = vm.make_native_closure("", 1, module_ran, Vec::new());
+                        let on_rejected = vm.make_native_closure("", 1, module_failed, Vec::new());
+                        vm.promise_then(start.promise, on_fulfilled, on_rejected);
                     }
-                    Ok(())
-                });
-            } else {
-                page.task(move |vm| {
-                    let result = vm.eval_script_at(&source, &url, 0, 0);
-                    evaluated(vm);
-                    if let Err(e) = result {
+                    Err(e) => {
+                        evaluated(vm);
                         js::events::report(vm, e)?;
                     }
-                    Ok(())
-                });
-            }
+                }
+                Ok(())
+            });
             page.dom.engine().heap_size()
         });
-        let hub = &mut self.c.workers;
-        hub.started += 1;
-        hub.last_start_heap = heap.unwrap_or(0);
+        self.c.workers.last_start_heap = heap.unwrap_or(0);
     }
 
-    /// Runs the tasks of a worker that are due: its timers, then its messages. The task of a message runs in
-    /// slices (`crate::worker_task`). The tasks of the messages of one call use at most one slice together, so
-    /// that the page gets its turn. While a task is suspended, the worker runs no other task.
+    /// Runs the tasks of a worker that are due: the task that is suspended, the script, the events of its
+    /// requests, its timers, then its messages. These tasks run in slices (`crate::worker_task`). The tasks of
+    /// one call use at most one slice together, so that the page gets its turn. While a task is suspended, the
+    /// worker runs no other task.
     fn run_worker(&mut self, id: u32) {
         let mut left = self.worker_slice_steps();
         self.in_worker(id, |page| {
-            if !page.continue_long_task(id, &mut left) {
+            if !page.continue_long_task(id, &mut left) || !page.script_task(id, &mut left) || !page.worker_net_tasks(id, &mut left) {
                 return;
             }
             let running = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.life == Life::Running);
             let evaluated = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.evaluated);
-            // The timers and the messages of one call share the steps of one slice (the timers have the step
-            // budget of the page in `run_timers`).
-            if running(page) {
-                let steps = page.run_timers();
-                if left != u64::MAX {
-                    left = left.saturating_sub(steps);
-                }
+            if running(page) && !page.worker_timers(id, &mut left) {
+                return;
             }
             for _ in 0..MAX_TASKS {
                 if left == 0 || !running(page) || !evaluated(page) {

@@ -770,18 +770,22 @@ fn the_gc_keeps_a_worker_with_work_that_no_script_has_and_frees_it_after_the_wor
 #[test]
 #[ignore = "a measurement: the longest pump with the default limits"]
 fn measure_the_longest_pump() {
-    for count in [1, 8] {
-        let mut h = workers::page(&[("/spin.js", "onmessage = () => { for (;;) {} }; for (let i = 0; i < 20; i++) setTimeout(() => { for (;;) {} }, 0); for (;;) {}")]);
-        h.page.eval(&format!("globalThis.ws = []; for (let i = 0; i < {count}; i++) {{ const v = new Worker('/spin.js'); v.onerror = (e) => e.preventDefault(); for (let k = 0; k < 20; k++) v.postMessage(k); ws.push(v); }} 0")).unwrap();
-        let mut times = Vec::new();
-        for _ in 0..5 {
-            h.clock.advance(20.0);
-            let start = std::time::Instant::now();
-            h.page.pump();
-            times.push(start.elapsed().as_secs_f64());
+    let timers = "onmessage = () => { for (;;) {} }; for (let i = 0; i < 20; i++) setTimeout(() => { for (;;) {} }, 0);";
+    let cases = [("a script, 20 timers, and 20 messages", format!("{timers} for (;;) {{}}")), ("20 timers and 20 messages", timers.to_string())];
+    for (what, source) in &cases {
+        for count in [1, 8] {
+            let mut h = workers::page(&[("/spin.js", source)]);
+            h.page.eval(&format!("globalThis.ws = []; for (let i = 0; i < {count}; i++) {{ const v = new Worker('/spin.js'); v.onerror = (e) => e.preventDefault(); for (let k = 0; k < 20; k++) v.postMessage(k); ws.push(v); }} 0")).unwrap();
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                h.clock.advance(20.0);
+                let start = std::time::Instant::now();
+                h.page.pump();
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("{count} workers, each with {what} that do not end: the pumps took {times:.1?} ms");
+            h.page.take_log();
         }
-        println!("{count} workers, each with a script, 20 timers, and 20 messages that do not end: the pumps took {times:.2?} s");
-        h.page.take_log();
     }
 }
 

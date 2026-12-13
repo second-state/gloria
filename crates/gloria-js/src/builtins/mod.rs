@@ -235,7 +235,20 @@ impl Vm {
         self.heap.guard_realm();
     }
 
+    /// Parse and compile a script of the host as `eval_script_at` does, but do not run it. The host runs the
+    /// result with `run_program_sliced`, so that the script can suspend (docs/js-engine-design.md, section 5b).
+    /// A SyntaxError of the text is a thrown SyntaxError object with the position.
+    pub fn compile_script_at(&mut self, src: &str, name: &str, line: u32, column: u32) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
+        let name = self.heap.script_name(name);
+        self.compile_source_at(src, Vec::new(), false, Some((name, line, column)))
+    }
+
     fn eval_source_at(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Rc<str>, u32, u32)>) -> JsResult<Value> {
+        let proto = self.compile_source_at(src, lone_surrogates, is_eval, at)?;
+        self.run_program(proto)
+    }
+
+    fn compile_source_at(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Rc<str>, u32, u32)>) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
         use crate::parser::{parse_eval, EvalOuter, ParseError};
         // Text that a script gives while it runs is the text of an `eval`. Text of the host is a script.
         let site = match at {
@@ -262,11 +275,10 @@ impl Vm {
         self.heap.compile_trusted = false;
         self.heap.referrer = old;
         self.heap.origin = old_origin;
-        let proto = match proto {
-            Ok(p) => p,
-            Err(w) => return self.compile_failed(&w),
-        };
-        self.run_program(proto)
+        match proto {
+            Ok(p) => Ok(p),
+            Err(w) => self.compile_failed(&w),
+        }
     }
 
     /// CreateListFromArrayLike.
