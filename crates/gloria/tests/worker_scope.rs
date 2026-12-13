@@ -45,7 +45,7 @@ const FUNCTIONS: &str = "
     setTimeout clearTimeout setInterval clearInterval queueMicrotask structuredClone reportError atob btoa
     fetch XMLHttpRequest Headers Request Response FormData Blob File FileReader URL URLSearchParams URL.createObjectURL
     TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent
-    DOMException MessageChannel MessagePort Worker
+    DOMException MessageChannel MessagePort BroadcastChannel Worker
     WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator
     crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
     performance.now performance.mark performance.measure performance.getEntriesByType PerformanceObserver PerformanceEntry
@@ -66,7 +66,7 @@ const ABSENT: &str = "
     cancelAnimationFrame getComputedStyle matchMedia scrollTo open focus innerWidth screen CSS CSSStyleSheet customElements
     HTMLCanvasElement CanvasRenderingContext2D Path2D ImageData DOMMatrix DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
     StorageEvent PopStateEvent Navigator Location requestIdleCallback
-    SharedWorker ServiceWorker Worklet OffscreenCanvas BroadcastChannel WebSocket EventSource indexedDB caches
+    SharedWorker ServiceWorker Worklet OffscreenCanvas WebSocket EventSource indexedDB caches
     ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     createImageBitmap navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled
     performance.timing performance.navigation SharedWorkerGlobalScope ServiceWorkerGlobalScope FileReaderSync

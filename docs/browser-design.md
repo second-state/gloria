@@ -2475,6 +2475,7 @@ Each path between two documents uses them:
 | `Function.prototype.caller`, `arguments.callee`, `error.stack` | no function of the other realm calls a function of this realm; script text without a file has the URL of its own document as its name |
 | Module files, import maps | each document has its own table (`AllModuleFiles`) |
 | `blob:` URLs | only a document of the origin that made the URL reads it |
+| `BroadcastChannel` | nothing: a message goes only to the channels of the origin of the sender (section 9, "BroadcastChannel") |
 | `localStorage`, `sessionStorage` | the key is the origin of the document; a document with an opaque origin has a store of its own that the page does not save. This is also true for the document of the page (a `data:` URL, for example): its store goes away at the next navigation. The documents of local files share one store |
 | Cookies | the URL of the document; a frame of another site is a cross-site context for `SameSite` |
 | `fetch`, `XMLHttpRequest`, the `Referer` and `Origin` headers | the origin and the URL of the document of the frame |
@@ -2655,7 +2656,7 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
 - One identity for a cross-origin window. Each realm has its own object for the window of a frame. Thus two
   documents of one origin get two objects for the same window of another origin, and the two are not `===`.
 - A `MessagePort` in a message to a window of another origin. A name of a frame as a property of a cross-origin
-  window (it throws). `location.ancestorOrigins`. `BroadcastChannel` and the `storage` event.
+  window (it throws). `location.ancestorOrigins`. The `storage` event.
 - A frame with a `data:`, `blob:`, or `file:` document.
 - The content of `noscript` in a frame whose sandbox stops the scripts.
 - The check of the focus: `element.focus()` in a frame does not move the keyboard to the frame, so a frame
@@ -2754,9 +2755,10 @@ part that a worker loads must not use `document`.
 attributes (`onmessage`, `onmessageerror`, `onerror`, `onunhandledrejection`, `onrejectionhandled`, `ononline`,
 `onoffline`, `onlanguagechange`), the timers, `queueMicrotask`, `structuredClone`, `reportError`, `fetch`,
 `XMLHttpRequest`, `URL`, `Blob`, `FormData`, `TextEncoder`, `crypto`, `performance`, `console`, `atob`, `btoa`,
-`MessageChannel`, `AbortController`, `EventTarget`, `Event`, and `Worker`. `tests/worker_scope.rs` has the lists
-of the names that are implemented and of the names that are absent on purpose. A worker has no document, no
-node, no storage, and no `document.cookie`. `console` writes to the console log of the page.
+`MessageChannel`, `BroadcastChannel`, `AbortController`, `EventTarget`, `Event`, and `Worker`.
+`tests/worker_scope.rs` has the lists of the names that are implemented and of the names that are absent on
+purpose. A worker has no document, no node, no storage, and no `document.cookie`. `console` writes to the console
+log of the page.
 
 **The script.**
 
@@ -2841,9 +2843,10 @@ two engines of the measurement).
   removed, or the outer worker ends. The page cancels its requests.
 - The GC (HTML Standard, "protected worker" and "permissible worker", as far as a script can see it): the
   owner holds the `Worker` object while the worker can send a message. That is: the script loads, a message
-  waits, the worker has a timer or a request, or it has a worker of its own. When the worker has no work, the
-  owner holds the object with a weak reference. If no script has the object, the GC frees it; then no message
-  can go to the worker, and the page ends the worker in the next `pump` after the collection.
+  waits, the worker has a timer or a request, a port of a pipe, an open `BroadcastChannel`, or a worker of its
+  own. When the worker has no work, the owner holds the object with a weak reference. If no script has the
+  object, the GC frees it; then no message can go to the worker, and the page ends the worker in the next `pump`
+  after the collection.
 
 **Security.** A worker has the origin of the document that made it. A worker from a `data:` URL has an opaque
 origin of its own. The rules:
@@ -2890,8 +2893,8 @@ another origin cannot take the memory that the page needs.
 | The default limit | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`) | 256 MiB (`budget::DEFAULT_BLOB_BYTES`) |
 | The host sets it | `Page::set_message_limit` | `Page::set_blob_limit` |
 | The host reads the bytes | `Page::message_memory` | `Page::blob_memory` |
-| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
-| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends; the page navigates | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
+| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
+| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
 | Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob` and `File` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
 | The side that pays | The sender: a worker and its owner are foreign together, and so are the two ends of a pipe | The global scope whose script made the object |
 
@@ -2941,11 +2944,66 @@ The tests are `crates/gloria/tests/memory_limits.rs`.
 an object that a script keeps. The heap has its own limit ("The heap limit" below), and that section has the
 measurements of scripts that fill the heap.
 
-**Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `OffscreenCanvas`, `BroadcastChannel`,
-`FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
+**Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `OffscreenCanvas`, `FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
 (the message has a copy of the bytes), `worker-src`, the `Service-Worker-Allowed` and `Referrer-Policy` headers
 of the script, and the events `online`, `offline`, and `languagechange` in a worker (the handler attributes exist,
 and the page does not dispatch the events there).
+
+### BroadcastChannel
+
+`BroadcastChannel` (HTML Standard, section 9.5) is done for the documents of the page, the documents of its frames,
+and the dedicated workers. The code is `crates/gloria/src/broadcast.rs` (the records and the delivery),
+`js/broadcast.rs` (the native functions), and `js/common.js` (the interface). The tests are
+`tests/broadcast_channel.rs` and `a_broadcast_channel_of_a_worker_does_not_cross_an_origin` in
+`tests/worker_security.rs`.
+
+**The rule.** A message goes to each other open channel of the page with the same name and the same origin. The
+sender does not get its own message. Another channel of the same global scope gets it. The key is the origin
+(`DocOrigin::same`), as for `localStorage`. An opaque origin is the same only as itself: a sandboxed document
+without `allow-same-origin` and a worker from a `data:` URL share channels only with their own global scope.
+
+**The records.** Each channel is a record of Rust (`broadcast::Channels`, in `page::Core::channels`): the name, the
+origin, and the global scope (`worker::Home`). The channel object knows only the number of its record. The native
+functions take the origin and the global scope from `page::Core` of the caller, never from an argument. The number
+of a channel that the bindings give is not a fact: `postMessage` and `close` act only on a channel of the global
+scope of the caller.
+
+**The messages.**
+
+- `postMessage` makes the records of the structured clone (`serialize`) and gives the text and the bytes of the
+  ArrayBuffer objects to Rust, as a message to a worker does. No value goes from one realm or one heap to another.
+  The message has no transfer list, so a `MessagePort` in it throws `DataCloneError`.
+- Rust puts one entry for each receiver into one queue of the page, in the order of the creation of the receivers.
+  All receivers share one copy of the message.
+- `Page::give_broadcasts` (a stage of `pump`, after the workers) gives each entry to the global scope of its
+  channel in a task of its own. `hooks.broadcast` makes the value in the realm of the receiver and dispatches a
+  `message` event: a `MessageEvent` with `data` and `origin`; `source` is `null`, and `ports` is empty. The origin
+  is the origin of the sender in `page::Core`. If the receiver cannot make the value, the event is `messageerror`.
+  No script can make such a message, so no test reaches `messageerror`.
+- A message that a task of a `pump` sends waits for the next `pump`. At most 1024 tasks of channels run in one
+  `pump`; the other messages wait in their order.
+- A worker in a task that runs in slices gets its messages after the task. Its later messages wait behind them.
+- A message that waits goes away when its channel closes, when the global scope of the channel goes away
+  (`Core::release`: the frame shows another document or goes away, or the worker ends), and when the page
+  navigates. A worker that called `close()` gets no message.
+- A channel of a document that is not active (its frame shows another document) sends and gets nothing.
+
+**The limits.**
+
+| Limit | Value | What happens above it |
+|---|---|---|
+| The open channels of a page | 1024 (`broadcast::MAX_CHANNELS`). The foreign documents and their workers together get 512 | The constructor throws `QuotaExceededError` |
+| The messages that wait for one channel | 1024 messages and 64 MiB (`worker::MAX_QUEUE`, `MAX_QUEUE_BYTES`) | `postMessage` throws `QuotaExceededError`, and no channel gets the message |
+| The bytes of the messages that wait | The budget of the messages ("The memory of messages and of Blob objects" above). A message counts one time for all its receivers, and the sender pays. The name of each open channel counts also | The same |
+| The work of Rust for one call | `postMessage`: one step for each open channel, and one step for each 64 bytes of the names that it compares. `close`: one step for each open channel, and one step for each message in the queue of the page if a message waits for the channel (`Channels::post_steps`, `close_steps`) | The step budget ends the task |
+
+**The GC.** The bindings of a global scope hold each open channel (`channels` in `common.js`). Thus the GC does not
+free a channel that has a listener and is not closed. The GC also does not free an open channel without a
+listener: it lives until `close()` or until its global scope goes away. A worker with an open channel is not freed
+by the GC ("The end of a worker" above).
+
+**Not implemented.** A partition of the channels by the site of the top document (a storage key with the top
+site): a frame of the origin A in a frame of the origin B shares the channels of A with a document of A.
 
 ## 10. The reference backend
 
@@ -3192,7 +3250,9 @@ Not implemented:
   `Date`, and a cycle are correct states, and a later document of the entry reads the same value.
 - `MessageChannel` and `MessagePort` work in the one thread of the page. A message is a task. A port starts with
   `start()` or with an assignment to `onmessage`. A port that moves in a transfer list takes the messages that
-  wait in it. `window.postMessage` sends to the same window or to the window of a frame (section 9, "Frames"). `BroadcastChannel` is not defined.
+  wait in it. `window.postMessage` sends to the same window or to the window of a frame (section 9, "Frames").
+  `BroadcastChannel` sends to the channels of the origin in the documents and the workers of the page (section 9,
+  "BroadcastChannel").
 - The `storage` event does not fire: a page is one document, and the event is for the other documents of an origin.
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
@@ -3248,7 +3308,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate`, `attachInternals`, `ElementInternals` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
-| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, and the others of the list above | `WebSocket`, `EventSource`, `BroadcastChannel`, `navigator.serviceWorker` |
+| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest` (a byte stream is not implemented: `new ReadableStream({ type: 'bytes' })` throws a `NotSupportedError`) |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |

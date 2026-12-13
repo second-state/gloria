@@ -240,6 +240,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A new binding for a worker needs an attack test in `tests/worker_security.rs` and a name in the lists of
   `tests/worker_scope.rs`. `Page::set_worker_limit` sets the largest number of workers (default 8).
   `SharedWorker`, `ServiceWorker`, and `Worklet` are not defined.
+- `BroadcastChannel` is done for the documents of a page, of its frames, and of its workers (`crates/gloria/src/broadcast.rs`,
+  `js/broadcast.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "BroadcastChannel"; tests: `tests/broadcast_channel.rs`).
+  Rust takes the origin of a channel from `page::Core`; a message goes only to the other channels with the same name and origin, and it is in the budget of the messages.
 - A page has three budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`): the canvases, the
   messages that wait (`Page::set_message_limit`, default 128 MiB), and the Blob objects with the `blob:` URLs

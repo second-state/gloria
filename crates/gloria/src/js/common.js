@@ -341,6 +341,70 @@
   tag(MessageChannel, 'MessageChannel');
   expose('MessageChannel', MessageChannel);
 
+  // ---- BroadcastChannel ----
+
+  // A channel is a record of Rust (`broadcast.rs`): the object knows only the number of the record. Rust takes the
+  // origin and the global scope of the channel from the caller, and it gives each message to each other open
+  // channel with the same name and the same origin (`hooks.broadcast`). A message is text and bytes, as a message
+  // to a worker is. `channels` holds each open channel of this global scope, so the GC does not free a channel
+  // that can get a message.
+  const channels = new Map();
+  class BroadcastChannel extends win.EventTarget {
+    #c;
+    constructor(name) {
+      if (arguments.length < 1) throw new TypeError('A BroadcastChannel needs a name');
+      const text = str(name);
+      super();
+      const id = $.channelOpen(text);
+      if (typeof id === 'string') fail('QuotaExceededError', id);
+      // The number 0: the document is not active, and the channel gets and sends nothing.
+      this.#c = { id, name: text, closed: false };
+      if (id !== 0) channels.set(id, this);
+    }
+    get name() { return this.#c.name; }
+    postMessage(message) {
+      if (arguments.length < 1) throw new TypeError('The method postMessage needs a message');
+      const c = this.#c;
+      if (c.closed) fail('InvalidStateError', 'The channel is closed');
+      const [text, buffers] = packData(S.serialize(message, false, [], undefined));
+      if (!$.channelPost(c.id, text, buffers)) full();
+    }
+    close() {
+      const c = this.#c;
+      if (c.closed) return;
+      c.closed = true;
+      channels.delete(c.id);
+      $.channelClose(c.id);
+    }
+  }
+  S.handlerAccessor(BroadcastChannel.prototype, 'message');
+  S.handlerAccessor(BroadcastChannel.prototype, 'messageerror');
+  tag(BroadcastChannel, 'BroadcastChannel');
+  expose('BroadcastChannel', BroadcastChannel);
+  // The records of a message of a channel. A message of a channel has no port.
+  const channelData = (text, buffers) => {
+    const [root, records] = win.JSON.parse(text);
+    for (const r of records) {
+      if (r[0] === 'ArrayBuffer') r[1] = buffers[r[1]];
+      else if (r[0] === 'Port') throw new TypeError('A message of a channel has no port');
+    }
+    return { root, records, ports: [] };
+  };
+  // Rust gives a message to the channel `id` of this global scope (`Page::give_broadcasts`). A channel that closed
+  // gets nothing. `deserialize` makes only plain values from the text.
+  hooks.broadcast = (id, text, buffers, origin) => {
+    const channel = channels.get(id);
+    if (channel === undefined) return;
+    let value;
+    try {
+      value = S.deserialize(channelData(text, buffers));
+    } catch {
+      dispatch.call(channel, messageEvent('messageerror', { __proto__: null, origin }));
+      return;
+    }
+    dispatch.call(channel, messageEvent('message', { __proto__: null, data: value, origin }));
+  };
+
   // ---- crypto ----
 
   const integerArrays = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'BigInt64Array', 'BigUint64Array'];

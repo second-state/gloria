@@ -169,6 +169,26 @@ fn a_document_of_another_origin_cannot_use_the_scripts_or_the_workers_of_the_pag
 }
 
 #[test]
+fn a_broadcast_channel_of_a_worker_does_not_cross_an_origin() {
+    let listen = "var heard = []; var bc = new BroadcastChannel('x'); bc.onmessage = (e) => heard.push([e.data, e.origin]);";
+    let mut h = pair(&format!("<script>{listen} var w = new Worker('/eval.js');</script>"), None);
+    top(&mut h, &format!("{listen} var w = new Worker('/eval.js'); 0"));
+    // Each worker opens a channel with the name of the channels of the documents and keeps what it hears.
+    let open = "(self.heard = [], self.bc = new BroadcastChannel('x'), bc.onmessage = (e) => heard.push([e.data, e.origin]), 0)";
+    assert_eq!(ask_top(&mut h, open), "0");
+    assert_eq!(ask_frame(&mut h, open), "0");
+    ask_frame(&mut h, "(bc.postMessage('from the worker of b'), 0)");
+    ask_top(&mut h, "(bc.postMessage('from the worker of a'), 0)");
+    top(&mut h, "bc.postMessage('from a'); 0");
+    frame(&mut h, "bc.postMessage('from b'); 0");
+    // Each message stays in its origin, and its origin comes from the sender.
+    assert_eq!(json(&mut h, "heard"), r#"[["from the worker of a","http://a.test"]]"#);
+    assert_eq!(h.page.eval_in_frame(0, "JSON.stringify(heard)").unwrap(), r#"[["from the worker of b","http://b.test"]]"#);
+    assert_eq!(ask_top(&mut h, "heard"), r#"[["from a","http://a.test"]]"#);
+    assert_eq!(ask_frame(&mut h, "heard"), r#"[["from b","http://b.test"]]"#);
+}
+
+#[test]
 fn an_error_of_a_worker_of_another_origin_does_not_go_to_the_page() {
     let mut h = pair("<script>var w = new Worker('data:text/javascript,' + encodeURIComponent(\"setTimeout(() => { throw new Error('the secret of b'); }, 0)\"));</script>", None);
     tick(&mut h);

@@ -873,6 +873,8 @@ pub(crate) struct Core {
     pub(crate) messages: Vec<CrossMessage>,
     /// The workers of the page, as the native functions see them (`crate::worker`).
     pub(crate) workers: crate::worker::Hub,
+    /// The open `BroadcastChannel` objects of all global scopes of the page and their messages (`crate::broadcast`).
+    pub(crate) channels: crate::broadcast::Channels,
     /// The id of the frame of this state: 0 for the top frame. For the state of the global scope of a worker, it is
     /// the frame of the document that made the worker.
     pub(crate) frame_id: u32,
@@ -2144,6 +2146,7 @@ impl Page {
             max_frames: DEFAULT_FRAMES,
             messages: Vec::new(),
             workers: Default::default(),
+            channels: Default::default(),
             frame_id: 0,
             worker_id: 0,
             dead: false,
@@ -2837,6 +2840,7 @@ impl Page {
         core.frames_version = None;
         core.top_url = base_url.to_string();
         core.messages.clear();
+        core.channels.clear();
         core.doc_id = core.new_doc_id();
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
         core.origin_source = None;
@@ -3263,6 +3267,8 @@ impl Page {
         self.each_frame(true, |page| page.stage_before_update());
         // The workers run after the tasks of the documents, and their messages come before the update.
         self.run_workers();
+        // The messages of `BroadcastChannel` objects of the documents and of the workers.
+        self.give_broadcasts();
         self.run_later();
         self.each_frame(false, |page| {
             page.nav_before_update();
@@ -3305,8 +3311,8 @@ impl Page {
             let effect_timer = page.c.animator.next_wake().map(|t| page.c.time.wake_for(t));
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
         });
-        // A message to a window of another origin waits for the next call.
-        let next_timer = if self.c.messages.is_empty() { next_timer } else { Some(self.c.clock_now()) };
+        // A message to a window of another origin or to a `BroadcastChannel` waits for the next call.
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -3702,7 +3708,8 @@ impl Page {
     }
 
     /// The number of bytes of the messages that wait now: the messages for the workers, for the owners of the
-    /// workers, for the message ports whose other port is in another heap, and for the windows of other origins.
+    /// workers, for the message ports whose other port is in another heap, for the windows of other origins, and
+    /// for the `BroadcastChannel` objects, with the names of the open channels.
     pub fn message_memory(&self) -> usize {
         self.c.workers.memory.get()
     }

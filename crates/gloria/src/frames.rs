@@ -109,6 +109,8 @@ impl Core {
         self.module_files.borrow_mut().forget(old.doc_id);
         // The `blob:` URLs of a global scope go away with it (File API, "Lifetime of blob URLs").
         self.blobs.retain(|_, b| b.doc != old.doc_id);
+        // The `BroadcastChannel` objects of the global scope close.
+        self.channels.forget(old.doc_id);
         for id in old.loads.keys() {
             self.hosts.network.cancel(*id);
         }
