@@ -2569,10 +2569,11 @@ and the page stays single-threaded. The cost is that a worker does not make a pa
 keeps the page from its next task, as a task of the page does.
 
 **A long task of a worker runs in slices.** A worker often does its work in one long task (a proof of work, a
-hash). Such a task must not stop the page, and it must come to its end. Thus the task of a `message` event of the
-global scope of a worker runs in slices (`crates/gloria/src/worker_task.rs`; tests: `tests/worker_long.rs`):
+hash). Such a task must not stop the page, and it must come to its end. Thus these tasks of a worker run in
+slices: the classic script, the callback of a timer, the event of a request (`fetch`, `XMLHttpRequest`), and the
+`message` event of the global scope (`crates/gloria/src/worker_task.rs`; tests: `tests/worker_long.rs`):
 
-- One call of `pump` runs the message tasks of one worker for the steps of one slice
+- One call of `pump` runs the tasks of one worker for the steps of one slice
   (`Page::set_worker_budget`; the default is 1 000 000 steps, about 5 ms on the machine of the measurements).
   A task that needs more is suspended in the engine (`gloria_js::Vm::call_sliced`,
   docs/js-engine-design.md, section 5b), and the next call of `pump` continues it. A slice is not longer than
@@ -2593,18 +2594,25 @@ global scope of a worker runs in slices (`crates/gloria/src/worker_task.rs`; tes
   `pump` runs at most one slice and one step budget for each worker.
 - `terminate()`, a navigation, and the removal of the frame drop the engine of the worker with its suspended
   task. `close()` in a task lets the task run to its end.
-- The timer tasks of one worker in one `pump` use at most the step budget of one task together, and their steps
-  count for the slice of that `pump`. The other timers wait for the next `pump`.
+- The order of the tasks of one worker in one call of `pump`: the task that is suspended, the script, the events
+  of the requests, the timers that are due (in the order of their times), and then the messages. When the slice
+  has no steps left, or a task is suspended, the other tasks wait for the next call. A timer that repeats does
+  not start again while its last call is suspended.
 
 The page dispatches the `message` event in steps (`js::events::Steps`): it calls each listener from the host
 side, then it runs the microtasks (`Vm::run_jobs_sliced`), then it reports the rejected promises. Thus the call
 of a listener is the outermost run of the engine, and the engine can suspend it. An async listener suspends
 also after an `await`, and the handler of a promise reaction suspends if it is a function of the script.
+In the same way, the page calls the function of a timer itself (`hooks.timerCall`), and it compiles the classic
+script (`Vm::compile_script_at`) and runs it with `Vm::run_program_sliced`. For the event of a request, the
+bindings run in a short part, and then the microtasks (the reactions of `fetch`) run in slices.
 
-Not in slices: the first script of a worker (also a module and its imports), the callback of a timer, the
-`message` event of a `MessagePort`, and the events of `fetch` and `XMLHttpRequest`. Each of these tasks has the
-step budget of a task of the page, and it ends with the same `error` event above that budget. A worker still
-does not make a page faster: all engines share one thread.
+Not in slices: a module script and its imports (the engine cannot suspend the evaluation of a module), the
+events of the `Worker` objects of a worker of a worker, and the task that gives a `MessagePort` its message from
+another heap. Each of these tasks has the step budget of a task of the page, and it ends with the same `error`
+event above that budget. The listeners of a `MessagePort` and of an `XMLHttpRequest` run in a timer task or in
+the task of a request, but the dispatch is a native function: they are parts that cannot suspend. A worker
+still does not make a page faster: all engines share one thread.
 
 **The parts.**
 
@@ -2695,9 +2703,9 @@ a line. For a worker of a worker, the error goes to the outer worker first.
 | The messages that wait in all queues of the page | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`), or the number of `Page::set_message_limit`. The foreign documents and their workers together get one half | The same |
 | The name of a worker (`new Worker(url, { name })`) | Its bytes count in the budget of the messages while the worker lives | The constructor gives a worker that fails with an `error` event |
 | The message ports between two heaps | 512 pipes (`MAX_ENDS` is 1024 ends). The foreign documents and their workers together make at most 256 | `postMessage` throws `DataCloneError` |
-| The steps of one task of a `message` event of the global scope | 10 000 000 000 (`worker_task::DEFAULT_TASK`), or the number of `Page::set_worker_budget` | The task ends with an `error` event (see above) |
+| The steps of one task that runs in slices (the script, a timer, the event of a request, a `message` event of the global scope) | 10 000 000 000 (`worker_task::DEFAULT_TASK`), or the number of `Page::set_worker_budget` | The task ends with an `error` event (see above) |
 | The steps of each other task, and of a part of a task that cannot suspend | The step budget of the page | The same |
-| The steps of the message tasks of one worker in one `pump` | 1 000 000 (`worker_task::DEFAULT_SLICE`), or the number of `Page::set_worker_budget` | The task continues in the next `pump` |
+| The steps of the tasks of one worker in one `pump` | 1 000 000 (`worker_task::DEFAULT_SLICE`), or the number of `Page::set_worker_budget` | The task continues in the next `pump` |
 
 Measured in a release build on the machine of the other measurements
 (`cargo run --release -p gloria-ref --example worker_time`): 6.1 ms from the constructor to the first message
@@ -2744,8 +2752,10 @@ on purpose, and a new way from a worker to its owner needs a test there.
 The URL of the script of a worker gives the worker its origin for requests. Thus the script must come from the
 origin of the owner also when the host followed a redirect (section 8, "The host interfaces").
 `tests/worker_review.rs` has the attack tests of an independent review. Its measurements (a release build, the
-machine of the other measurements, the default limits): 8 workers whose tasks do not end keep one `pump` for
-6.6 s when their scripts start, and for 3.2 s after that (0.4 s for one step budget). The review measured two
+machine of the other measurements, the default limits): 8 workers whose tasks do not end kept one `pump` for
+6.6 s when their scripts started, and for 3.2 s after that (0.4 s for one step budget). The scripts and the timers
+run in slices now, and the same measurement (`measure_the_longest_pump`) gives 93 ms for the first `pump` (with
+the start of the 8 engines) and 16 ms after that. The review measured two
 kinds of memory without a limit for the page: 8 workers and 16 ports with 60 MiB in each queue held 1500 MiB, and
 a worker that made 4 `blob:` URLs of 50 MiB and ended left 401 MiB. The two budgets of the next paragraph are the
 answer, and the two measurements are tests with exact numbers now.
