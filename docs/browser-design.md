@@ -3239,6 +3239,7 @@ Not implemented:
   and a copy of the custom states. Thus `forms.rs` reads a form-associated custom element as it reads the other
   controls: the entry list, constraint validation, `form.elements`, the disabled state (`disabled` and a disabled
   `fieldset`), and `:disabled`. `:state(name)` matches an element whose `states` has the name.
+  The copy of the custom states is a set: a `:state()` rule does not walk the states of an element.
   - The reactions `formAssociatedCallback`, `formDisabledCallback`, and `formResetCallback` go into the queue of the
     custom element reactions. The prelude compares the form owner and the disabled state of an element after each
     change of the tree that can change them (`formChange` in `custom.js`): an insertion or a removal of the element

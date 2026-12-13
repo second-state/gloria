@@ -191,8 +191,9 @@ pub struct CustomData {
     pub message: String,
     /// The validation anchor of `setValidity`: the element that gets the focus for a report.
     pub anchor: Option<NodeId>,
-    /// The custom states (`internals.states`), in the order of their addition. `:state()` reads them.
-    pub states: Vec<String>,
+    /// The custom states (`internals.states`). `:state()` reads them for each rule and each element: a set gives
+    /// the answer without a walk of the states. The bindings keep the order of the addition.
+    pub states: std::collections::HashSet<String>,
 }
 
 /// The names of the validity flags of a form-associated custom element, in the order of `ValidityState`.

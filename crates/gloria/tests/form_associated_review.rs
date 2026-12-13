@@ -397,6 +397,21 @@ fn large_values_come_to_the_heap_limit() {
     assert!(memory.peak < 2 * memory.limit, "{} {}", memory.peak, memory.limit);
 }
 
+/// Many custom states and many `:state()` rules: a restyle of the element must not need the product of the two
+/// numbers (`:state()` is not a part of the steps of a script).
+#[test]
+fn many_custom_states_and_many_state_rules() {
+    let rules: String = (0..2000).map(|i| format!("x-field:state(r{i}) {{ color: rgb(0, 0, {}) }}\n", i % 256)).collect();
+    let mut h = page(&format!("<style>{rules}</style><x-field id=a></x-field>"));
+    eval(&mut h, "const s = document.getElementById('a').internals.states; for (let i = 0; i < 20000; i++) s.add('s' + i); return 0;");
+    let start = Instant::now();
+    eval(&mut h, "const a = document.getElementById('a'); const s = a.internals.states; for (let i = 0; i < 20; i++) { s.add('t' + i); getComputedStyle(a).color; } return 0;");
+    // Before the set of the states: about 1 s.
+    if std::env::var_os("GLORIA_GC_STRESS").is_none() {
+        assert!(start.elapsed() < Duration::from_millis(200), "{:?}", start.elapsed());
+    }
+}
+
 /// The custom states, the form association, and the disabled state change at random. The incremental update gives
 /// the same styles as an update from nothing.
 #[test]

@@ -598,7 +598,7 @@ impl<'a> selectors::Element for El<'a> {
         })
     }
     fn has_custom_state(&self, name: &Ident) -> bool {
-        crate::dom::custom_data(self.dom, self.id).is_some_and(|c| c.states.iter().any(|s| s.as_str() == &*name.0))
+        crate::dom::custom_data(self.dom, self.id).is_some_and(|c| c.states.contains(&*name.0))
     }
     /// The name in the shadow tree of this host of the part that has the name `name` outside (`exportparts`).
     fn imported_part(&self, name: &Ident) -> Option<Ident> {

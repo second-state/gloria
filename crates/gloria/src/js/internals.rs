@@ -142,23 +142,18 @@ fn internals(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "states" => {
             let op = string(vm, arg(args, 2))?;
             let name = if op == "clear" { String::new() } else { string(vm, arg(args, 3))? };
-            let len = dom::custom_data(vm, el).map_or(0, |c| c.states.len());
-            vm.tick(len as u64 / 16)?;
+            if op == "clear" {
+                let len = dom::custom_data(vm, el).map_or(0, |c| c.states.len());
+                vm.tick(len as u64 / 16)?;
+            }
             if op == "add" {
                 vm.heap_room(name.len(), NO_MEMORY)?;
             }
             let size = name.len();
             let Some(c) = dom::custom_data_mut(vm, el) else { return Ok(Value::UNDEFINED) };
             let changed = match op.as_str() {
-                "add" if !c.states.contains(&name) => {
-                    c.states.push(name);
-                    true
-                }
-                "delete" => {
-                    let before = c.states.len();
-                    c.states.retain(|s| *s != name);
-                    c.states.len() != before
-                }
+                "add" => c.states.insert(name),
+                "delete" => c.states.remove(&name),
                 "clear" => !std::mem::take(&mut c.states).is_empty(),
                 _ => false,
             };
