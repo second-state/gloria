@@ -365,7 +365,7 @@
           const id = $.attr(v, 'id'), cls = $.attr(v, 'class');
           return `<${localNameOf(v)}${id ? '#' + id : ''}${cls ? '.' + cls.split(/\s+/).join('.') : ''}>`;
         }
-        return $.kind(v) === 3 ? `#text ${JSON.stringify(v.data)}` : nodeNameOf(v);
+        return $.kind(v) === 3 ? `#text ${JSON.stringify(dataOf(v))}` : nodeNameOf(v);
       }
       if (v instanceof Error) return (depth === 0 && typeof v.stack === 'string' && v.stack) || describe(v);
       if (seen.includes(v)) return '[Circular]';

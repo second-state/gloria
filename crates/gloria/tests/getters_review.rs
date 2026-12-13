@@ -83,3 +83,18 @@ fn request_submit_accepts_only_a_submit_button_of_the_form() {
     assert_eq!(eval(&mut h, code), "TypeError,ok,TypeError,TypeError,ok,ok,TypeError,TypeError,ok,NotFoundError,TypeError,TypeError,TypeError,TypeError,TypeError");
     assert_eq!(eval(&mut h, "String(submits)"), "4");
 }
+
+/// The other reads of a public member: `XMLHttpRequest.send` with a document, the title of a style sheet, and the
+/// text of a text node in the console log. A script can give the object its own member.
+#[test]
+fn the_other_bindings_read_no_member_of_a_script() {
+    let mut h = page();
+    let code = "globalThis.hit = 0; const spy = { get() { hit++; return null; }, configurable: true };
+        const d = document.implementation.createHTMLDocument('t'); Object.defineProperty(d, 'documentElement', spy);
+        const x = new XMLHttpRequest(); x.open('POST', '/post'); x.send(d);
+        const st = document.createElement('style'); st.title = 'T'; document.head.append(st); st.getAttribute = () => { hit++; return 'no'; };
+        const title = document.styleSheets[0].title;
+        const t = document.createTextNode('a'); Object.defineProperty(t, 'data', spy); console.log(t);
+        hit + ' ' + title";
+    assert_eq!(eval(&mut h, code), "0 T");
+}

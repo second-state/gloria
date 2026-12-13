@@ -10,6 +10,8 @@
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const getterOf = (name, key) => (dom ? Object.getOwnPropertyDescriptor(win[name].prototype, key).get : undefined);
+  const documentElementOf = getterOf('Document', 'documentElement'), outerHTMLOf = getterOf('Element', 'outerHTML');
 
   // ---- Bytes ----
 
@@ -1387,7 +1389,9 @@
       if (body !== null && body !== undefined && this.#method !== 'GET' && this.#method !== 'HEAD') {
         let type;
         if (isNode(body) && $.kind(body) === 9) {
-          bytes = utf8(body.documentElement ? body.documentElement.outerHTML : '');
+          // A script can give a document its own `documentElement`.
+          const root = documentElementOf.call(body);
+          bytes = utf8(root ? outerHTMLOf.call(root) : '');
           type = 'text/html;charset=UTF-8';
         } else {
           [bytes, type] = extractBody(body);

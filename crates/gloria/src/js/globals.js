@@ -600,7 +600,7 @@
     get parentStyleSheet() { this.#owner; return null; }
     get href() { this.#owner; return null; }
     get type() { this.#owner; return 'text/css'; }
-    get title() { return this.#owner === null ? null : this.#owner.getAttribute('title'); }
+    get title() { return this.#owner === null ? null : $.attr(this.#owner, 'title'); }
     get disabled() { return this.#disabled; }
     // The list is the list of the sheet: a script must not change it.
     get cssRules() { return this.#rules; }
