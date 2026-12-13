@@ -730,6 +730,26 @@ try {
   template.innerHTML = '<p>in</p>';
   own(template);
   say('template ' + template.content.firstChild.localName + ' ' + document.importNode(template.content, true).childNodes.length);
+  // A selection with a range of the script, and the paths of `surroundContents` and `insertNode` for a text
+  // boundary and for a node that has a parent.
+  const rg = own(document.createElement('div'));
+  rg.innerHTML = '<p>ab</p><p>cd</p>';
+  document.body.appendChild(rg);
+  own(rg);
+  const rgr = own(document.createRange());
+  rgr.setStart(rg.firstChild.firstChild, 1);
+  rgr.setEnd(rg.firstChild.firstChild, 2);
+  const rgs = getSelection();
+  rgs.removeAllRanges();
+  rgs.addRange(rgr);
+  say('selection3 ' + rgs.anchorNode.nodeName + ' ' + rgs.anchorOffset + ' ' + rgs.focusNode.nodeName + ' ' + rgs.focusOffset + ' ' + rgs.isCollapsed + ' ' + rgs.type + ' ' + rgs.direction);
+  rgs.setPosition(rg.lastChild, 0);
+  say('selection4 ' + rgs.anchorNode.nodeName + ' ' + rgs.type);
+  rgs.removeAllRanges();
+  rgr.surroundContents(own(document.createElement('u')));
+  rgr.collapse(true);
+  rgr.insertNode(rg.lastChild);
+  say('range3 ' + rg.innerHTML);
   // The members of the character data, of the documents that a script made, and of the other binding objects.
   const tx = own(document.createTextNode('abc'));
   const txLength = tx.length, txPart = tx.substringData(1, 1);
@@ -849,7 +869,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
         "own resize P", "own request the data 1 1", "own request copy the data", "own params posted",
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xhr document posted", "sheet title T",
-        "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError"] {
+        "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
+        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "range3 <p>a<p>cd</p><u>b</u></p>"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
