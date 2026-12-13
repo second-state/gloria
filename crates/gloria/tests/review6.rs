@@ -464,7 +464,6 @@ fn r4_tojson_of_the_script_does_not_change_the_text_of_the_message() {
 /// message throws a RangeError. The `postMessage` call fails, and the port and its message are lost. The comment
 /// of `serialize` says that an error before the transfer leaves each object with its owner.
 #[test]
-#[ignore = "defect: a queued message that is too long for JSON loses the port that postMessage did not move"]
 fn r4_a_queued_message_that_is_too_long_does_not_lose_the_port() {
     let mut h = port_page();
     h.page.set_heap_limit(64 * 1024 * 1024);

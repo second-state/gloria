@@ -114,9 +114,26 @@
   // The largest number of an end. A text with this number in the place of each end is at least as long as the
   // text with the true numbers.
   const LONGEST_END = 4294967295;
-  // The text, the buffers, and the ends of the ports of the records of `serialize`, for another heap. The page
-  // makes the text once before a port moves: `JSON.stringify` throws a RangeError for a text that is too long,
-  // and a port that left its global scope for a message that does not go waits in the page with its messages.
+  // The records of `serialize` for a text before the transfer: each port is `LONGEST_END`, and each ArrayBuffer is
+  // its number. The records do not change.
+  const trialRecords = (records) => {
+    let buffer = 0;
+    return records.map((r) => {
+      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port') return r;
+      const copy = r.slice();
+      copy[1] = r[0] === 'ArrayBuffer' ? buffer++ : LONGEST_END;
+      return copy;
+    });
+  };
+  // Makes each text that `packData` makes for a message: the text of the message, and the text of each message that
+  // waits in a port of the message (and in the ports of those messages). `JSON.stringify` throws a RangeError for a
+  // text that is too long.
+  const trialTexts = (root, records, ports) => {
+    win.JSON.stringify([root, trialRecords(records), ports.map(() => LONGEST_END)]);
+    for (const port of ports) for (const queued of S.ports.queue(port)) trialTexts(queued.root, queued.records, queued.ports);
+  };
+  // The text, the buffers, and the ends of the ports of the records of `serialize`, for another heap. `pipesReady`
+  // made each text before the transfer, so the texts do not throw here.
   const packData = (data) => {
     const buffers = [];
     const portRecords = [];
@@ -130,7 +147,6 @@
       }
     }
     if (data.ports.length === 0) return [win.JSON.stringify([data.root, data.records, []]), buffers, []];
-    win.JSON.stringify([data.root, data.records, data.ports.map(() => LONGEST_END)]);
     const ends = data.ports.map((port) => S.ports.out(port));
     for (const [r, i] of portRecords) r[1] = ends[i];
     return [win.JSON.stringify([data.root, data.records, ends]), buffers, ends];
@@ -145,13 +161,16 @@
     }
     return { root, records, ports };
   };
-  // A port that goes to another heap needs a pipe of the page, and the page has a limit for the pipes. `serialize`
-  // calls this function before it moves a port: a message that the page cannot carry leaves each port, and each
-  // ArrayBuffer, with its owner.
-  const pipesReady = (list) => {
+  // `serialize` calls this function with the transfer list and the records before the transfer. If the function
+  // throws, the message does not go, and each port and each ArrayBuffer stays with its owner. A port that goes to
+  // another heap needs a pipe of the page, and the page has a limit for the pipes. The texts of the message and of
+  // the messages that wait in its ports must not be too long for `JSON.stringify` (`trialTexts`).
+  const pipesReady = (list, root, records) => {
+    const portList = list.filter(S.ports.is);
     let count = 0;
-    for (const port of list) count += S.ports.pipes(port);
+    for (const port of portList) count += S.ports.pipes(port);
     if (!$.portRoom(count)) fail('DataCloneError', 'The page has too many message ports between a worker and its owner');
+    if (list.length !== 0) trialTexts(root, records, portList);
   };
   // A message for a worker, or for the owner of a worker: `[text, buffers, ends]`.
   S.pack = (message, options) => packData(S.serialize(message, false, transferOf(options), pipesReady));
@@ -260,6 +279,11 @@
         let count = 1;
         for (const data of s.queue) for (const p of data.ports) count += S.ports.pipes(p);
         return count;
+      };
+      // The messages that a port got and did not dispatch. They go with the port to another heap.
+      S.ports.queue = (port) => {
+        const s = port.#s;
+        return s === null ? [] : s.queue;
       };
       // Gives a port to another heap. The result is the number of the end that the port object of that heap gets.
       S.ports.out = (port) => {
