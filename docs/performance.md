@@ -497,6 +497,41 @@ The benchmark programs (`--runs 5`, three runs of each build in turns): the sum 
 in the noise (see "The cost of the safety work, measured again"). The call has one more test
 (`FunctionProto::argc_reg` in `push_frame`).
 
+### The copy of the dictionary of an event that the page makes
+
+2026-12-13. Apple M2 Ultra, rustc 1.98.0.
+
+A pointer move makes a `PointerEvent` and a `MouseEvent`. Their constructors run in the interpreter.
+The Time Profiler of Instruments, with a loop of pointer moves on `login.html` (47 microseconds for each move),
+gave these parts: `fire_with` 40 %, the JavaScript code under it 36 %, and `Vm::construct` with its callees
+18 %. The profiler does not separate the functions of the bindings, because the interpreter runs a call of a
+JavaScript function in the same Rust frame. Thus the parts were measured with changes of the code. With a
+plain `Event` in place of each event class, a move took 30 microseconds: the constructors of the subclasses
+took 17 of the 47 microseconds. Most of this was `fill`: for each class of the chain (`UIEvent`,
+`MouseEvent`, `PointerEvent`), it made a list of the members with `Object.keys`, read each member, and
+converted it.
+
+The dictionary of Rust (`events::event_init`) has values of the correct types, and no script has it. Now
+`fill` makes one object for it: the defaults of the class are its prototype, and the members of Rust are its
+own properties (`{ __proto__: defaults, ...init }`). A dictionary of a script goes through `member` and the
+conversions as before. The loop on `login.html`: 47.0 microseconds before, 39.7 with a copy of the defaults
+and of the members (`{ ...defaults, ...init }`), and 36.4 with the defaults as the prototype.
+
+`update_time`, five runs of each build in turns, the median of each page. The numbers are the sums of the
+seven small pages in microseconds. `3210676` is the commit before this change.
+
+| Build | full | hover | class |
+|---|---:|---:|---:|
+| `ec48e62` | 2266 | 298 | 1282 |
+| `3210676` | 2281 | 316 | 1283 |
+| This change | 2275 | 243 | 1284 |
+
+The sums of hover in the five runs: `ec48e62` 295 to 303, `3210676` 315 to 323, this change 240 to 248.
+The change takes back the 18 microseconds that the conversions added, and 55 microseconds more.
+
+The generated page in microseconds, `3210676` and this change: full 32261 and 33186, hover 3817 and 3751,
+class 2316 and 2308. These differences are in the noise of the runs.
+
 ## The Brotli decompressor and the WOFF2 decoder
 
 `crates/gloria/src/brotli.rs` and `crates/gloria/src/woff2.rs`. Measured on 2026-12-11 on an Apple M2 Ultra,
