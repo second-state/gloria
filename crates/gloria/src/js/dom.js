@@ -853,6 +853,7 @@
     mix(P(name), formOwner);
     mix(P(name), validation);
   }
+  const buttonType = Object.getOwnPropertyDescriptor(P('HTMLButtonElement'), 'type').get;
   const formThis = (v) => {
     if (!isNode(v) || !$.isHtml(v, 'form')) throw new TypeError('Illegal invocation');
     return v;
@@ -975,8 +976,14 @@
     },
     // The page submits the form after the current task (`Page::submit_now`, `Page::submit_form`).
     submit() { $.page('submit', this, null, false); },
+    // HTML Standard: the submitter is a submit button, and its form owner is this form.
     requestSubmit(submitter = null) {
-      if (submitter !== null && (!($.isHtml(submitter, 'button') || $.isHtml(submitter, 'input')) || $.control(submitter, 'form') !== this)) throw new TypeError('The submitter is not a submit button of this form');
+      formThis(this);
+      if (submitter !== null) {
+        const button = $.isHtml(submitter, 'button') ? buttonType.call(submitter) === 'submit' : $.isHtml(submitter, 'input') && ['submit', 'image'].includes(inputType(submitter));
+        if (!button) throw new TypeError('The submitter is not a submit button');
+        if ($.control(submitter, 'form') !== this) fail('NotFoundError', 'The submitter is not a button of this form');
+      }
       $.page('submit', this, submitter, true);
     },
     reset() {

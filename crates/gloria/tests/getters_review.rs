@@ -63,3 +63,23 @@ fn a_range_reads_the_children_without_the_members_of_the_list() {
         [hit, p.innerHTML, copy.childNodes.length, text, p.isEqualNode(q), q.isEqualNode(p), s.extractContents().childNodes.length, p.innerHTML].join()";
     assert_eq!(eval(&mut h, code), "0,ab<i></i>cd,3,abcd,true,true,3,");
 }
+
+/// HTML Standard, `requestSubmit`: a submitter that is not a submit button is a TypeError, and a submit button of
+/// another form is a NotFoundError. Before the fix, a text field and a button of the type `button` submitted the
+/// form, and the attributes `formaction` and `formmethod` of such an element went to the request.
+#[test]
+fn request_submit_accepts_only_a_submit_button_of_the_form() {
+    let mut h = page();
+    let code = "const f = document.createElement('form');
+        f.innerHTML = '<input name=a><input type=submit><button type=button>b</button><button type=reset>r</button><button>s</button><button type=SUBMIT>t</button><fieldset></fieldset><output></output><input type=image>';
+        document.body.append(f); globalThis.submits = 0; f.onsubmit = (e) => { submits++; e.preventDefault(); };
+        const g = document.createElement('form'); g.innerHTML = '<button>x</button>';
+        const out = [];
+        for (const c of [...f.children, g.firstChild, 5, {}, document.createTextNode('t')]) { try { f.requestSubmit(c); out.push('ok'); } catch (e) { out.push(e.name); } }
+        try { HTMLFormElement.prototype.requestSubmit.call(g.firstChild, null); } catch (e) { out.push(e.name); }
+        Object.defineProperty(f.children[0], 'type', { value: 'submit' });
+        try { f.requestSubmit(f.children[0]); out.push('ok'); } catch (e) { out.push(e.name); }
+        out.join()";
+    assert_eq!(eval(&mut h, code), "TypeError,ok,TypeError,TypeError,ok,ok,TypeError,TypeError,ok,NotFoundError,TypeError,TypeError,TypeError,TypeError,TypeError");
+    assert_eq!(eval(&mut h, "String(submits)"), "4");
+}
