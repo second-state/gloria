@@ -99,8 +99,12 @@ impl Core {
         self.module_files.borrow_mut().forget(old.doc_id);
         // The `blob:` URLs of a global scope go away with it (File API, "Lifetime of blob URLs").
         self.blobs.retain(|_, b| b.doc != old.doc_id);
-        for id in old.loads.keys().chain(old.fetches.keys()) {
+        for id in old.loads.keys() {
             self.hosts.network.cancel(*id);
+        }
+        // A `keepalive` request goes on (`end_fetch`).
+        for (id, load) in std::mem::take(&mut old.fetches) {
+            self.end_fetch(id, load.keepalive);
         }
         if let Some(parser) = old.parser.take() {
             self.keep_spare(parser.into_spare());
@@ -188,7 +192,7 @@ pub(crate) fn frame_window(vm: &mut Vm, id: u32) -> JsResult<Value> {
 
 /// The identity of a new document of a frame: its id, its origin, the URL that gives the origin if it is not
 /// the URL of the document, and its third-party state.
-fn doc_identity(core: &mut Core, at: usize, url: &str, asker: Option<(DocOrigin, String)>) -> (u64, DocOrigin, Option<String>, bool) {
+fn doc_identity(core: &mut Core, at: usize, url: &str, asker: Option<(DocOrigin, String)>, sandbox: Sandbox) -> (u64, DocOrigin, Option<String>, bool) {
     let id = core.new_doc_id();
     let rec = &core.frames[at];
     let (mut origin, mut source) = if url.starts_with("about:") {
@@ -208,11 +212,26 @@ fn doc_identity(core: &mut Core, at: usize, url: &str, asker: Option<(DocOrigin,
         _ => false,
     };
     let third_party = rec.parent_third_party || !same_site;
-    if rec.sandbox.origin {
+    if sandbox.origin {
         origin = DocOrigin::Opaque(id);
         source = Some("about:blank".to_string());
     }
     (id, origin, source, third_party)
+}
+
+/// The sandbox flags of a new document of a frame: the `sandbox` attribute that the `iframe` element has now,
+/// with the flags of the document around the frame (HTML Standard, "iframe sandboxing flag set").
+/// This is the one function that gives the flags of a new document of a frame. Each path that installs a
+/// document in a frame calls it at that time: a change of `src` or `srcdoc`, a navigation through `location` or
+/// a `target`, and a reload. The flags of the element at an earlier load do not apply.
+/// `core` is the state of the current realm. If the document around the frame went away, all flags are set.
+pub(crate) fn frame_sandbox(vm: &Vm, core: &Core, element: NodeId, parent: u32) -> Sandbox {
+    let around = if core.frame_id == parent {
+        (!core.dead).then_some(core.sandbox)
+    } else {
+        core.realm_of(parent).and_then(|r| dom::state(vm).frames.get(&r)).filter(|e| !e.core.dead).map(|e| e.core.sandbox)
+    };
+    Sandbox::parse(vm.attr(element, "sandbox"), around.unwrap_or_else(Sandbox::all))
 }
 
 /// The id of the frame that shows a document.
@@ -309,11 +328,7 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     if let Some(at) = core.frames.iter().position(|f| f.element == element) {
         return (core.frames[at].parent == parent).then_some(at);
     }
-    let (depth, inherited) = match core.frames.iter().find(|f| f.id == parent) {
-        Some(p) => (p.depth + 1, p.sandbox),
-        None => (1, Sandbox::default()),
-    };
-    let sandbox = Sandbox::parse(vm.attr(element, "sandbox"), inherited);
+    let depth = core.frames.iter().find(|f| f.id == parent).map_or(1, |p| p.depth + 1);
     let (parent_origin, parent_origin_url, parent_third_party) = doc_facts(vm, core, parent)?;
     // A frame that a foreign document makes is a foreign frame (`foreign_document`). The foreign frames are at
     // most one half of the frames of the page: a frame of another origin must not take the frames that the
@@ -330,7 +345,7 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     core.next_frame_id += 1;
     let element_root = vm.root(element.value());
     let name = vm.attr(element, "name").unwrap_or("").to_string();
-    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, sandbox, never, foreign, parent_origin, parent_origin_url, parent_third_party });
+    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, name, never, foreign, parent_origin, parent_origin_url, parent_third_party });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }
@@ -384,8 +399,9 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
     if rec.never.is_some() || (rec.key.is_some() && !force) {
         return None;
     }
-    let (id, parent, sandbox) = (rec.id, rec.parent, rec.sandbox);
-    let (doc_id, origin, origin_source, third_party) = doc_identity(core, at, "about:blank", None);
+    let (id, parent) = (rec.id, rec.parent);
+    let sandbox = frame_sandbox(vm, core, rec.element, parent);
+    let (doc_id, origin, origin_source, third_party) = doc_identity(core, at, "about:blank", None, sandbox);
     // The base URL of the document is the base URL of its parent.
     let base = if core.frame_id == parent {
         core.base_url.clone()
@@ -715,9 +731,6 @@ impl Page {
             self.unload_frame(id);
             return self.report_block(id, target, reason.to_string());
         }
-        // The `sandbox` attribute applies to each document that the attributes of the element load.
-        let inherited = self.c.sandbox;
-        self.c.frames[at].sandbox = Sandbox::parse(self.dom.attr(self.c.frames[at].element, "sandbox"), inherited);
         if Url::parse(&target, None).is_ok_and(|u| u.scheme() == "javascript") {
             // The script would run in the first document of the frame. The page does not run it.
             self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in the src attribute of a frame.".to_string());
@@ -822,13 +835,14 @@ impl Page {
         let old_realm = self.c.realm;
         let mut old = FrameCore { dead: true, frame_id: id, ..Default::default() };
         self.c.swap_frame(&mut old);
-        let (doc_id, origin, origin_source, third_party) = doc_identity(&mut self.c, at, url, asker);
+        let sandbox = frame_sandbox(&self.dom, &self.c, self.c.frames[at].element, self.c.frames[at].parent);
+        let (doc_id, origin, origin_source, third_party) = doc_identity(&mut self.c, at, url, asker, sandbox);
         let new_core = FrameCore {
             frame_id: id,
             url: url.to_string(),
             base_url: url.to_string(),
             viewport: old.viewport,
-            sandbox: self.c.frames[at].sandbox,
+            sandbox,
             doc_id,
             origin,
             origin_source,
@@ -1036,6 +1050,12 @@ impl Page {
             self.navigate_target(name, NavRequest::get(&url));
         } else if self.c.sandbox.popups {
             self.c.log(LogLevel::Warn, "The sandbox attribute of the frame does not allow a new view.".to_string());
+        } else if self.c.sandbox.popups_keep {
+            // The new view must get the sandbox flags of the document (HTML Standard, "sandbox propagates to
+            // auxiliary browsing contexts"). The host opens the URL without flags, so the page does not ask.
+            let reason = "a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host";
+            self.c.log(LogLevel::Warn, format!("The page did not open {url} in a new view: {reason}."));
+            self.events.push(PageEvent::FrameBlocked { url, reason: reason.to_string() });
         } else {
             self.events.push(PageEvent::OpenUrlRequest { url });
         }

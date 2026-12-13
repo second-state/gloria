@@ -195,8 +195,14 @@
     throwIfAborted() { if (this.#aborted) throw this.#reason; }
     static abort(reason) { const s = new AbortSignal(secret); abortSignal(s, reason); return s; }
     static timeout(ms) {
+      // `unsigned long long` with [EnforceRange] (DOM Standard): an integer from 0 to 2^53 - 1.
+      ms = num(ms);
+      if (!Number.isFinite(ms)) throw new TypeError('The time is not a finite number');
+      ms = Math.trunc(ms);
+      if (ms < 0 || ms > Number.MAX_SAFE_INTEGER) throw new TypeError('The time is out of range');
       const s = new AbortSignal(secret);
-      setTimer(false, () => abortSignal(s, new DOMException('The operation timed out', 'TimeoutError')), ms, []);
+      const id = $.setTimer(ms, false);
+      timers.set(id, { handler: () => abortSignal(s, new DOMException('The operation timed out', 'TimeoutError')), args: [], repeat: false });
       return s;
     }
     static any(signals) {
@@ -251,7 +257,8 @@
       const source = str(handler);
       handler = () => (0, eval)(source);
     }
-    const id = $.setTimer(num(delay) || 0, repeat);
+    // The delay is a `long` (HTML Standard): ToInt32. A fraction of a millisecond goes away.
+    const id = $.setTimer(num(delay) | 0, repeat);
     timers.set(id, { handler, args, repeat });
     return id;
   }
@@ -529,9 +536,15 @@
     return deserialize(serialize(value, false, transfer === undefined ? undefined : seq(transfer, objectItem)));
   });
 
+  // The time origin of the global scope does not change. The page reads it at the first use after the bindings
+  // (`$.timeOrigin` gives null while the page installs them).
+  let timeOrigin = null;
   expose('performance', {
     now: () => $.now(),
-    get timeOrigin() { return Date.now() - $.now(); },
+    get timeOrigin() {
+      if (timeOrigin === null) timeOrigin = $.timeOrigin();
+      return timeOrigin === null ? Date.now() : timeOrigin;
+    },
     mark() {},
     measure() {},
     getEntriesByName: () => [],

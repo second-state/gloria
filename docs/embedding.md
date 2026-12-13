@@ -421,6 +421,8 @@ request has `ResourceKind::Other`, and its method can be each HTTP method. **The
 sends the `Origin` header and the preflight, it reads the `Access-Control-*` headers of the response, and it hides
 a response that the other origin did not permit. The host does none of this: it gives each response as it is.
 The page follows the redirects of these requests also. `Page::is_loading` is true while such a request is open.
+A beacon and a `fetch` with `keepalive` go on when their document goes away: the page does not cancel them, and
+it drops their events (at most 32 such requests for a page).
 `data:` and `blob:` URLs do not go to the host.
 
 A synchronous `XMLHttpRequest` blocks the page: the page calls `Network::poll` in a loop until the request ends.
@@ -449,7 +451,7 @@ pub trait Clock {
 ```
 
 - `now` never goes back. Its zero point is free. Timers, the caret, `performance.now()`, and the times in `Pump`
-  use it.
+  use it. A script reads it with a precision of 0.1 ms: give the precise time, and the page floors it.
 - `unix_time` is the time of day. Only the expiry of cookies uses it. A device without a correct time of day
   still works, but persistent cookies can expire too early or too late.
 - `Date` and `Temporal` of scripts do not use this trait: they use the clock of the engine (section 3.5).
@@ -474,7 +476,8 @@ impl gloria_js::Engine {
 
 - `set_engine_setup` runs the function at once for the current engine, and again for each new document.
 - Without locale data, `Intl` has only the root locale. Without time zone data, a named time zone gives an error
-  in a script. Without a clock, the engine uses the clock of the system and the time zone `UTC`.
+  in a script. Without a clock, the engine uses the clock of the system and the time zone `UTC`. After the
+  function, the page floors the time of the clock of the engine to 0.1 ms: a script cannot read a finer time.
 - `gloria_ref::engine_setup()` is a complete setup with `gloria_locale_data::Cldr` and
   `gloria_tzif::ZoneInfo::system()`. A host with less storage implements `LocaleData` for the locales that it needs.
 - Do not use the setup function for other changes of the engine. The page sets the module loader and the step limit.
@@ -712,7 +715,7 @@ impl Page {
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
 | `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
-| `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), or the response forbids a frame (`X-Frame-Options`, `frame-ancestors`). The frame is an empty box. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
+| `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), or the response forbids a frame (`X-Frame-Options`, `frame-ancestors`). The frame is an empty box. A sandboxed frame without `allow-popups-to-escape-sandbox` called `window.open(url)`: the page does not give the host a view that must keep the sandbox, and the frame keeps its document. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
 | `ScriptError { message, url, line, column, stack }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the file that has the code. `line` and `column` start at 1; the line of an inline script and of an event handler attribute is a line of the document. They are `None` when the engine does not know the position (a promise that was rejected with a value that is not an Error object). `stack` is the text of `error.stack`: the message, then one line for each call (`    at name (url:line:column)`). | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
 | `OutOfMemory { url }` | A task of a script needed more memory than the heap limit of the page, and the page stopped the task. `url` is the document of the task. The script cannot catch this end. Or the styles and the layout of the document `url` needed more memory than the layout limit, and the page does not show that document ("The layout limit", below). | The page runs its next task, but the documents keep their memory, and the next task can end in the same way. Navigate away, or close the view, if the page must not stay in this state. |
 | `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
@@ -834,7 +837,8 @@ impl WebStorage {
 
 **Visibility and the end of a document.** `Page::set_visible(false)` tells the scripts that the host does not show
 the page (`visibilitychange`). Before a navigation the page dispatches `beforeunload`. If a listener cancels it,
-the page asks `Dialogs::confirm` whether to leave; without `Dialogs` the page leaves. A page that the host drops
+the page asks `Dialogs::confirm` whether to leave; without `Dialogs` the page leaves. The page asks only if the
+user did an action in the document (a pointer or key event) and the sandbox of a frame permits dialogs. A page that the host drops
 gets no `unload` event: call `set_visible(false)` first if the scripts must know.
 
 <!-- minimal_host: cookies -->

@@ -252,7 +252,9 @@ fn a_document_gets_the_events_of_its_life() {
     h.page.set_visible(true);
     assert_eq!(eval(&mut h, "return log;"), r#"["pageshow","hidden true","visible false"]"#);
 
-    // The listener asks to keep the document, and the user agrees: the page does not navigate.
+    // The listener asks to keep the document, and the user agrees: the page does not navigate. The question needs
+    // an action of the user in the document (sticky activation).
+    h.click(5.0, 5.0);
     h.page.set_dialogs(Box::new(Answer(false)));
     h.page.eval("window.keep = true; 0").unwrap();
     h.net.take_requests();

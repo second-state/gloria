@@ -64,10 +64,13 @@ pub(crate) fn prepare_script(vm: &mut Vm, node: NodeId) -> JsResult<()> {
 }
 
 /// `$.setTimer(delay, repeat)`: makes a timer and returns its id. The prelude keeps the callback.
+/// The delay is a whole number of milliseconds: `setTimeout` converts it with ToInt32 (HTML Standard, the
+/// argument is a `long`), and `AbortSignal.timeout` gives an integer. Rust drops a fraction again: timers with a
+/// fraction of a millisecond would let a script measure the clock more precisely than `Core::now`.
 fn set_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let delay = vm.to_number(arg(args, 0))?;
     let repeat = vm.to_boolean(arg(args, 1));
-    let mut delay = if delay.is_finite() { delay.max(0.0) } else { 0.0 };
+    let mut delay = if delay.is_finite() { delay.max(0.0).trunc() } else { 0.0 };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
     // A timer that a timer made is nested. After five levels, the delay is 4 ms or more (HTML Standard, "timers").
     let nesting = c.timer_nesting + 1;
@@ -100,6 +103,13 @@ fn request_frame(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 
 fn now(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(Value::num(core(vm).map_or(0.0, |c| c.now())))
+}
+
+/// `$.timeOrigin()`: `performance.timeOrigin` (`Core::time_origin_wall`), or null if the global scope has no state
+/// yet. The prelude keeps the first number.
+fn time_origin(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    let wall = vm.zones.clock.now();
+    Ok(core(vm).map_or(Value::NULL, |c| Value::num(c.time_origin_wall(wall))))
 }
 
 /// `$.log(level, text)`: one line of the console log.
@@ -501,6 +511,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("clearTimer", 1, clear_timer),
         ("requestFrame", 0, request_frame),
         ("now", 0, now),
+        ("timeOrigin", 0, time_origin),
         ("log", 2, log),
         ("dialog", 3, dialog),
         ("viewport", 0, viewport),
