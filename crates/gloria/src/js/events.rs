@@ -979,6 +979,8 @@ pub(crate) fn fire(vm: &mut Vm, target: Value, interface: &str, kind: &str, bubb
 
 /// A new init dictionary for `fire_with`: an object without a prototype. A change of the prototype later would
 /// start a new epoch of the inline caches for each event.
+/// Each value must have the type of its member in the prelude (a number, a boolean, a string, a node, or
+/// null): the constructors of the prelude take the values without a conversion (`fill` in `prelude.js`).
 pub(crate) fn event_init(vm: &mut Vm) -> ObjId {
     vm.heap.alloc_object(Value::NULL, ObjectKind::Ordinary)
 }

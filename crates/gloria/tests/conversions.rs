@@ -232,3 +232,36 @@ fn a_cross_origin_message_checks_the_buffers_after_the_serialization() {
     assert_eq!(out, "DataCloneError undefined");
     assert_eq!(eval(&mut h, "(() => { const b = new ArrayBuffer(8); frames[0].postMessage({ b }, '*', [b]); return b.detached; })()"), "true");
 }
+
+/// The page makes the events of the user from a dictionary of Rust, and the constructors take its values
+/// without a conversion (`fill` in `prelude.js`). A member that Rust does not give gets its default from the
+/// bindings: a getter of the script on `Object.prototype` does not give the value, and it does not run.
+#[test]
+fn an_event_of_the_page_gets_its_defaults_from_the_bindings() {
+    let mut h = page("<div id=d style='width:100px;height:100px'>D</div><input id=i>");
+    eval(
+        &mut h,
+        "globalThis.got = []; globalThis.ran = 0;
+for (const n of ['width', 'height', 'pressure', 'tiltX', 'tiltY', 'relatedTarget', 'movementX', 'movementY', 'view', 'detail', 'location', 'repeat', 'isComposing', 'deltaZ', 'data', 'shiftKey'])
+  Object.defineProperty(Object.prototype, n, { get() { ran++; return 'script'; }, configurable: true });
+const line = (e, names) => got.push(e.type + ' ' + e.constructor.name + ' ' + names.map((n) => String(e[n])).join(' '));
+const d = document.getElementById('d'), i = document.getElementById('i');
+const mouse = ['clientX', 'clientY', 'relatedTarget', 'movementX', 'view', 'detail', 'button', 'buttons', 'ctrlKey', 'composed', 'isTrusted'];
+d.addEventListener('pointermove', (e) => line(e, [...mouse, 'pointerType', 'pointerId', 'isPrimary', 'width', 'height', 'pressure', 'tiltX']));
+d.addEventListener('mousemove', (e) => line(e, mouse));
+i.addEventListener('focus', (e) => line(e, ['relatedTarget', 'detail', 'view']));
+i.addEventListener('keydown', (e) => line(e, ['key', 'code', 'location', 'repeat', 'isComposing', 'shiftKey', 'keyCode']));
+0",
+    );
+    h.moved(50.0, 50.0);
+    eval(&mut h, "document.getElementById('i').focus(); 0");
+    h.key("a");
+    assert_eq!(
+        eval(&mut h, "got.join('\\n') + '\\nran ' + ran"),
+        "pointermove PointerEvent 50 50 null 0 null 0 0 0 false true true mouse 1 true 1 1 0 0
+mousemove MouseEvent 50 50 null 0 null 0 0 0 false true true
+focus FocusEvent null 0 null
+keydown KeyboardEvent a KeyA 0 false false false 65
+ran 0"
+    );
+}

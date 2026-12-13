@@ -54,10 +54,9 @@
     return str(type);
   };
   // The dictionary of an event that Rust makes (`hooks.makeEvent`) has no prototype and no accessor, and no
-  // script has it: a plain read gives the same values as `member`, with no call of a native function.
+  // script has it: the constructors read it with no call of a native function and with no conversion.
   let rustInit = null;
-  const initMember = (init, k) => (init === rustInit ? init[k] : member(init, k));
-  const eventInit = (init) => init === rustInit ? init : ({ __proto__: null, bubbles: !!initMember(init, 'bubbles'), cancelable: !!initMember(init, 'cancelable'), composed: !!initMember(init, 'composed') });
+  const eventInit = (init) => init === rustInit ? init : ({ __proto__: null, bubbles: !!member(init, 'bubbles'), cancelable: !!member(init, 'cancelable'), composed: !!member(init, 'composed') });
 
   // ---- DOMException ----
 
@@ -128,10 +127,14 @@
 
   const coerce = (v, d) => (typeof d === 'number' ? num(v) : typeof d === 'boolean' ? Boolean(v) : typeof d === 'string' ? str(v) : v);
   // The members of a dictionary of a script, converted to the types of the defaults.
+  // The values of the dictionary of Rust have the types of the defaults (`events::event_init`). The result
+  // has the defaults as its prototype: each member that Rust did not give comes from them. A copy member by
+  // member was the largest part of the time of the constructor of an event (`docs/performance.md`).
   const fill = (init, defaults) => {
+    if (init === rustInit) return { __proto__: defaults, ...init };
     const d = {};
     for (const k of Object.keys(defaults)) {
-      const v = initMember(init, k);
+      const v = member(init, k);
       d[k] = v === undefined ? defaults[k] : coerce(v, defaults[k]);
     }
     return d;
