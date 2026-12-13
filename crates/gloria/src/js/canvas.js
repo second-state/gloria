@@ -369,10 +369,16 @@
     // The engine has the color space sRGB only.
     if (space !== undefined && space !== 'srgb') throw new TypeError(`The color space '${space}' is not supported`);
   };
+  // The parts of an ImageData, and the brand check. A script can give an ImageData its own `data`, `width`, or
+  // `height`, and a typed array its own `buffer` or `byteOffset`.
+  let imageParts;
+  const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+  const bufferOf = Object.getOwnPropertyDescriptor(typedArrayProto, 'buffer').get, offsetOf = Object.getOwnPropertyDescriptor(typedArrayProto, 'byteOffset').get;
   class ImageData {
     #data;
     #width;
     #height;
+    static { imageParts = (v) => (v !== null && typeof v === 'object' && #data in v ? [v.#data, v.#width, v.#height] : null); }
     constructor(first, second, third, fourth) {
       if (arguments.length < 2) throw new TypeError('ImageData needs 2 arguments');
       if (first instanceof Uint8ClampedArray) {
@@ -473,8 +479,9 @@
     createImageData(first, second, settings) {
       if (arguments.length < 1) throw new TypeError('createImageData needs 1 argument');
       if (arguments.length === 1) {
-        if (!(first instanceof ImageData)) throw new TypeError('The argument is not an ImageData');
-        return new ImageData(first.width, first.height);
+        const parts = imageParts(first);
+        if (parts === null) throw new TypeError('The argument is not an ImageData');
+        return new ImageData(parts[1], parts[2]);
       }
       const width = Math.abs(num(first) | 0), height = Math.abs(num(second) | 0);
       if (width === 0 || height === 0) fail('IndexSizeError', 'A side of the ImageData is zero');
@@ -492,14 +499,15 @@
     },
     putImageData(image, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
       if (arguments.length < 3) throw new TypeError('putImageData needs 3 arguments');
-      if (!(image instanceof ImageData)) throw new TypeError('The first argument is not an ImageData');
+      const parts = imageParts(image);
+      if (parts === null) throw new TypeError('The first argument is not an ImageData');
       if (arguments.length > 3 && arguments.length < 7) throw new TypeError('putImageData needs 3 or 7 arguments');
       [dx, dy] = [num(dx) | 0, num(dy) | 0];
-      const data = image.data;
-      let [x, y, w, h] = arguments.length >= 7 ? [num(dirtyX) | 0, num(dirtyY) | 0, num(dirtyWidth) | 0, num(dirtyHeight) | 0] : [0, 0, image.width, image.height];
+      const [data, width, height] = parts;
+      let [x, y, w, h] = arguments.length >= 7 ? [num(dirtyX) | 0, num(dirtyY) | 0, num(dirtyWidth) | 0, num(dirtyHeight) | 0] : [0, 0, width, height];
       if (w < 0) { x += w; w = -w; }
       if (h < 0) { y += h; h = -h; }
-      $.c2dPutImageData(this, data.buffer, data.byteOffset, image.width, image.height, dx, dy, x, y, w, h);
+      $.c2dPutImageData(this, bufferOf.call(data), offsetOf.call(data), width, height, dx, dy, x, y, w, h);
     },
   });
   mix(P('Path2D'), {

@@ -205,8 +205,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     a `WeakMap` of the bindings, or from host data, never from a public property (`blobType` in `net.js`).
     A node too: use `$.kind`, `$.isHtml`, `$.attr`, `$.control`, `$.collection`, the getters of the start
     (`S.parentOf`, `S.firstOf`, `S.dataOf`, `S.textOf`, and the others in `prelude.js`), and the methods of the
-    start (`S.tree`). The first test of `tests/bindings_hardening.rs` gives the nodes of its operations an own
-    property for each member (`own`), and it fails if a binding reads or calls one of them.
+    start (`S.tree`). A collection: `S.listLength`, `S.listItem`, `S.listArray`. A range, a signal, an
+    `ImageData`, a rule: the functions of their classes that read the private names (`rangeState`,
+    `S.reasonOf`, `imageParts`, `ruleText`). The first test of `tests/bindings_hardening.rs` gives the nodes
+    and the other objects of its operations an own property for each member (`own`), and it fails if a binding
+    reads or calls one of them.
     `instanceof` is not a brand check.
   - A native function does not trust an argument from the bindings for a decision of security: it reads the
     identity of the caller from `page::Core`, and it checks a method, a header, a URL, and a size itself.

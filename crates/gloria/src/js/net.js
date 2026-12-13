@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, str, usv, num, member, seq, record, eventType, eventInit } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, reasonOf, follow, str, usv, num, member, seq, record, eventType, eventInit } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -37,7 +37,7 @@
 
   // ---- URLSearchParams ----
 
-  let paramsReset, paramsAttach, isParams;
+  let paramsReset, paramsAttach, isParams, paramsText;
   class URLSearchParams {
     #list = [];
     // The function of the URL that owns this object. It gets the new query.
@@ -102,6 +102,7 @@
       paramsReset = (p, query) => { p.#list = $.formDecode(query); };
       paramsAttach = (p, owner) => { p.#owner = owner; };
       isParams = (v) => v !== null && typeof v === 'object' && #list in v;
+      paramsText = (p) => $.formEncode(p.#list);
     }
   }
   Object.defineProperty(URLSearchParams.prototype, Symbol.iterator, { value: URLSearchParams.prototype.entries, writable: true, configurable: true });
@@ -641,7 +642,7 @@
   const extractBody = (value) => {
     if (typeof value === 'string') return [utf8(usv(value)), 'text/plain;charset=UTF-8'];
     if (isBlob(value)) return [blobBytes(value), blobType(value) || null];
-    if (isParams(value)) return [utf8(value.toString()), 'application/x-www-form-urlencoded;charset=UTF-8'];
+    if (isParams(value)) return [utf8(paramsText(value)), 'application/x-www-form-urlencoded;charset=UTF-8'];
     if (isFormData(value)) {
       const [boundary, bytes] = $.multipartEncode(nativeEntries(value));
       return [new U8(bytes), `multipart/form-data; boundary=${boundary}`];
@@ -799,8 +800,8 @@
       // The signal of the request follows the signal of the init. `AbortSignal.any` would convert a list of the bindings.
       const controller = new win.AbortController();
       if (signal) {
-        if (isAborted(signal)) controller.abort(signal.reason);
-        else follow(signal, () => controller.abort(signal.reason));
+        if (isAborted(signal)) controller.abort(reasonOf(signal));
+        else follow(signal, () => controller.abort(reasonOf(signal)));
       }
       s.signal = controller.signal;
       const guard = s.mode === 'no-cors' ? 'request-no-cors' : 'request';
@@ -1243,7 +1244,7 @@
   expose('fetch', (input, init) => new Promise((resolve, reject) => {
     const s = requestState(new Request(input, init));
     const signal = s.signal;
-    if (isAborted(signal)) return reject(signal.reason);
+    if (isAborted(signal)) return reject(reasonOf(signal));
     let response = null;
     let body = null;
     let settle = null;
@@ -1268,7 +1269,7 @@
     });
     follow(signal, () => {
       stop();
-      if (settle) settle.no(signal.reason); else reject(signal.reason);
+      if (settle) settle.no(reasonOf(signal)); else reject(reasonOf(signal));
     });
   }));
 

@@ -261,7 +261,7 @@
     }
     get onmessage() { return $.handler(this, 'message'); }
     // The first handler starts the port, as the HTML Standard says.
-    set onmessage(f) { $.setHandler(this, 'message', f); this.start(); }
+    set onmessage(f) { $.setHandler(this, 'message', f); MessagePort.prototype.start.call(this); }
     static {
       S.ports.is = (v) => typeof v === 'object' && v !== null && #s in v;
       S.ports.move = (port) => {

@@ -9,7 +9,7 @@
   const win = globalThis;
   const doc = win.document;
   const Event = win.Event;
-  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, tree } = S;
+  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree } = S;
   // A member that writes a public property of `this` needs this check first: without it, a script calls the
   // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
   // A member of a dictionary of a script with an enumeration type: the value, or `undefined` if it is not present.
@@ -198,7 +198,7 @@
     replaceChildren(...nodes) {
       node(this);
       const n = toNode(texts(nodes));
-      for (const c of [...childNodesOf(node(this))]) $.remove(c);
+      for (const c of listArray(childNodesOf(node(this)))) $.remove(c);
       $.insert(this, n, null);
     },
   };
@@ -285,14 +285,15 @@
 
   // ---- Collections ----
 
+  // A collection is an object that a script holds: the bindings read it with `S.listLength` and `S.listItem`.
   function* items(list) {
-    for (let i = 0; i < list.length; i++) yield list[i];
+    for (let i = 0; i < listLength(list); i++) yield listItem(list, i);
   }
   function* entries(list) {
-    for (let i = 0; i < list.length; i++) yield [i, list[i]];
+    for (let i = 0; i < listLength(list); i++) yield [i, listItem(list, i)];
   }
   function* keys(list) {
-    for (let i = 0; i < list.length; i++) yield i;
+    for (let i = 0; i < listLength(list); i++) yield i;
   }
   const iterable = {
     values() { $.owner(this, 'list'); return items(this); },
@@ -300,7 +301,7 @@
     keys() { $.owner(this, 'list'); return keys(this); },
     forEach(callback, thisArg) {
       $.owner(this, 'list');
-      for (let i = 0; i < this.length; i++) callback.call(thisArg, this[i], i, this);
+      for (let i = 0; i < listLength(this); i++) callback.call(thisArg, listItem(this, i), i, this);
     },
   };
   for (const name of ['NodeList', 'DOMTokenList']) {
@@ -614,7 +615,7 @@
         if (i > 0) $.insert(f, doc.createElement('br'), null);
         if (line !== '') $.insert(f, doc.createTextNode(line), null);
       });
-      for (const c of [...childNodesOf(this)]) $.remove(c);
+      for (const c of listArray(childNodesOf(this))) $.remove(c);
       $.insert(this, f, null);
     },
     get outerText() { return $.innerText(this); },
@@ -656,13 +657,13 @@
     if (i === -1) i = list.length - 1;
     if (i >= 0) $.remove(list[i]);
   };
-  const childNamed = (el, name) => [...childrenOf(el)].find((c) => localNameOf(c) === name) ?? null;
+  const childNamed = (el, name) => listArray(childrenOf(el)).find((c) => localNameOf(c) === name) ?? null;
   const section = (table, name) => {
     let el = childNamed(table, name);
     if (el === null) {
       el = doc.createElement(name);
       // A `thead` goes before the first row group, a `caption` is the first child, and a `tfoot` is the last child.
-      const before = name === 'caption' ? firstOf(table) : name === 'thead' ? [...childrenOf(table)].find((c) => !['caption', 'colgroup'].includes(localNameOf(c))) ?? null : null;
+      const before = name === 'caption' ? firstOf(table) : name === 'thead' ? listArray(childrenOf(table)).find((c) => !['caption', 'colgroup'].includes(localNameOf(c))) ?? null : null;
       $.insert(table, el, before);
     }
     return el;
@@ -710,7 +711,7 @@
   mix(P('HTMLTableRowElement'), {
     get cells() { return $.collection(this, 'cells'); },
     get rowIndex() { $.attr(this, 'id'); const t = tableOf(this); return t !== null && $.kind(t) === 1 && localNameOf(t) === 'table' ? indexIn($.collection(t, 'tableRows'), this) : -1; },
-    get sectionRowIndex() { $.attr(this, 'id'); const p = parentOf(this); return p === null ? -1 : indexIn([...childrenOf(p)].filter((c) => localNameOf(c) === 'tr'), this); },
+    get sectionRowIndex() { $.attr(this, 'id'); const p = parentOf(this); return p === null ? -1 : indexIn(listArray(childrenOf(p)).filter((c) => localNameOf(c) === 'tr'), this); },
     insertCell(index) { return insertAt(this, $.collection(this, 'cells'), index, () => doc.createElement('td')); },
     deleteCell(index) { deleteAt($.collection(this, 'cells'), index); },
   });
@@ -763,7 +764,7 @@
   handlerAccessor(P('HTMLDialogElement'), 'cancel');
 
   // Form controls.
-  hooks.patternMismatch = (form) => [...$.collection(form, 'formElements')].find((el) => $.isHtml(el, 'input') && check(el)[0].patternMismatch) ?? null;
+  hooks.patternMismatch = (form) => listArray($.collection(form, 'formElements')).find((el) => $.isHtml(el, 'input') && check(el)[0].patternMismatch) ?? null;
   const formOwner = { get form() { return $.control(this, 'form'); } };
   // The document or the shadow root that has the node. The labels of a control are in the tree of the control.
   // The functions of the start read the tree: a script can give a node its own `getRootNode` or `control`.
@@ -786,7 +787,7 @@
     }
     return null;
   };
-  const labels = (el) => [...querySelectorAll.call(scope(el), 'label')].filter((l) => labelControl(l) === el);
+  const labels = (el) => listArray(querySelectorAll.call(scope(el), 'label')).filter((l) => labelControl(l) === el);
   // `ElementInternals.labels` (`custom.js`).
   S.labels = labels;
   // The page checks the constraints (`forms::validate`). The pattern is checked here: the engine has the RegExp.
@@ -902,7 +903,7 @@
   // the start: a script can give an element its own `size`, `selectedIndex`, or `textContent`.
   const selectSize = Object.getOwnPropertyDescriptor(P('HTMLSelectElement'), 'size').get;
   const selectedIndexOf = (select) => {
-    const list = [...optionsOf(select)];
+    const list = listArray(optionsOf(select));
     const i = list.findIndex((o) => $.control(o, 'selected'));
     if (i >= 0 || $.attr(select, 'multiple') !== null || selectSize.call(select) > 1) return i;
     return list.findIndex((o) => $.attr(o, 'disabled') === null);
@@ -910,25 +911,25 @@
   const optionText = (o) => textOf(o).trim().split(/\s+/).join(' ');
   const optionSelected = (o) => {
     const s = selectOf(o);
-    return s ? [...optionsOf(s)][selectedIndexOf(s)] === o || $.control(o, 'selected') : $.control(o, 'selected');
+    return s ? listArray(optionsOf(s))[selectedIndexOf(s)] === o || $.control(o, 'selected') : $.control(o, 'selected');
   };
   mix(P('HTMLSelectElement'), {
     get type() { return $.attr(this, 'multiple') !== null ? 'select-multiple' : 'select-one'; },
     get options() { return optionsOf(this); },
     get length() { return optionsOf(this).length; },
     item(i) { i = num(i) >>> 0; return optionsOf(this)[i] ?? null; },
-    get selectedOptions() { return [...optionsOf(this)].filter((o) => optionSelected(o)); },
+    get selectedOptions() { return listArray(optionsOf(this)).filter((o) => optionSelected(o)); },
     get selectedIndex() { return selectedIndexOf(this); },
     set selectedIndex(v) {
       v = num(v) | 0;
-      const list = [...optionsOf(this)];
+      const list = listArray(optionsOf(this));
       for (const o of list) $.setControl(o, 'selected', false);
       if (list[v]) $.setControl(list[v], 'selected', true);
     },
     get value() { const o = optionsOf(this)[selectedIndexOf(this)]; return o ? $.control(o, 'value') : ''; },
     set value(v) {
       v = str(v);
-      const list = [...optionsOf(this)];
+      const list = listArray(optionsOf(this));
       const hit = list.find((o) => $.control(o, 'value') === v);
       for (const o of list) $.setControl(o, 'selected', false);
       if (hit) $.setControl(hit, 'selected', true);
@@ -955,7 +956,7 @@
     set label(v) { $.setAttr(this, 'label', str(v)); },
     get selected() { return optionSelected(this); },
     set selected(v) { $.setControl(this, 'selected', Boolean(v)); },
-    get index() { const s = selectOf(this); return s ? [...optionsOf(s)].indexOf(this) : 0; },
+    get index() { const s = selectOf(this); return s ? listArray(optionsOf(s)).indexOf(this) : 0; },
   });
   mix(P('HTMLLabelElement'), {
     get control() { return labelControl(node(this)); },
@@ -963,9 +964,9 @@
   mix(P('HTMLFormElement'), {
     get elements() { return $.collection(this, 'formElements'); },
     get length() { return $.collection(this, 'formElements').length; },
-    checkValidity() { return [...$.collection(formThis(this), 'formElements')].map((e) => checkOne(e)).every(Boolean); },
+    checkValidity() { return listArray($.collection(formThis(this), 'formElements')).map((e) => checkOne(e)).every(Boolean); },
     reportValidity() {
-      const bad = [...$.collection(formThis(this), 'formElements')].filter((e) => !checkOne(e));
+      const bad = listArray($.collection(formThis(this), 'formElements')).filter((e) => !checkOne(e));
       if (bad.length > 0) {
         const el = bad[0], face = $.internals('associated', el);
         $.page('reportValidity', face ? $.internals('anchor', el) ?? el : el, face ? $.internals('validity', el)[1] : check(el)[1]);

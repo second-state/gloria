@@ -517,8 +517,11 @@
     return rules;
   };
   const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, supports: 12 };
+  // The text of a rule. A script can give a rule its own `cssText`.
+  let ruleText;
   class CSSRule {
     #text; #sheet;
+    static { ruleText = (r) => r.#text; }
     constructor(key, text, sheet) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       this.#text = text;
@@ -568,7 +571,7 @@
       const out = [];
       for (const s of list) {
         s.#adopters.add(ref);
-        if (!s.#disabled) out.push(s.#media, s.#rules.map((r) => r.cssText).join('\n'));
+        if (!s.#disabled) out.push(s.#media, s.#rules.map(ruleText).join('\n'));
       }
       $.setAdopted(root, out);
     }
@@ -603,7 +606,7 @@
     get cssRules() { return this.#rules; }
     get rules() { return this.#rules; }
     #changed() {
-      if (this.#owner !== null) $.setSheetRules(this.#owner, this.#source, this.#rules.map((r) => r.cssText).join('\n'));
+      if (this.#owner !== null) $.setSheetRules(this.#owner, this.#source, this.#rules.map(ruleText).join('\n'));
       for (const ref of [...this.#adopters]) {
         const root = ref.deref();
         if (root === undefined) this.#adopters.delete(ref);

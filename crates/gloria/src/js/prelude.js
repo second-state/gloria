@@ -36,6 +36,16 @@
   const dataOf = (n) => dataDesc.get.call(n), setDataOf = (n, v) => dataDesc.set.call(n, v);
   const textDesc = dom ? Object.getOwnPropertyDescriptor(P('Node'), 'textContent') : undefined;
   const textOf = (n) => textDesc.get.call(n), setTextOf = (n, v) => textDesc.set.call(n, v);
+  // A collection (NodeList, HTMLCollection, DOMTokenList, NamedNodeMap) is an object that a script holds. The
+  // getter `length` and the method `item` of the start work for each kind. `listArray` gives the items in a new
+  // array of the bindings.
+  const listLengthGet = getterOf('NodeList', 'length'), listItemFn = dom ? P('NodeList').item : undefined;
+  const listLength = (list) => listLengthGet.call(list), listItem = (list, i) => listItemFn.call(list, i);
+  const listArray = (list) => {
+    const out = [];
+    for (let i = 0, n = listLength(list); i < n; i++) out[i] = listItem(list, i);
+    return out;
+  };
   // The methods of the nodes. The bindings read a method from its interface when they call it: they see the
   // method of the start (a later part of the bindings can replace it, as `custom.js` does for `cloneNode`).
   const NodeP = dom ? P('Node') : undefined, ElementP = dom ? P('Element') : undefined;
@@ -218,7 +228,7 @@
   // ---- AbortController ----
 
   const secret = {};
-  let abortSignal, isAborted, isSignal, follow;
+  let abortSignal, isAborted, isSignal, follow, reasonOf;
   class AbortSignal extends win.EventTarget {
     #aborted = false;
     #reason = undefined;
@@ -246,13 +256,14 @@
       const list = seq(signals, (x) => { if (!isSignal(x)) throw new TypeError('A value is not an AbortSignal'); return x; });
       const s = new AbortSignal(secret);
       for (const other of list) {
-        if (isAborted(other)) { abortSignal(s, other.reason); break; }
-        follow(other, () => abortSignal(s, other.reason));
+        if (isAborted(other)) { abortSignal(s, reasonOf(other)); break; }
+        follow(other, () => abortSignal(s, reasonOf(other)));
       }
       return s;
     }
     static {
       isAborted = (s) => s.#aborted;
+      reasonOf = (s) => s.#reason;
       isSignal = (s) => s !== null && typeof s === 'object' && #aborted in s;
       follow = (s, step) => { s.#steps.push(step); };
       abortSignal = (s, reason) => {
@@ -603,7 +614,7 @@
 
   // The values that the other parts of the bindings use.
   hooks.shared = { dom, P, serialize, deserialize, ports, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
-    handlerAccessor, isNode, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
-    parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
+    handlerAccessor, isNode, reasonOf, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
+    parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
   return hooks;
 })

@@ -2029,9 +2029,17 @@ What rule 1 does not cover (the author of a binding must know it):
   `S.parentElementOf`, `S.nodeValueOf`, `S.dataOf`, `S.textOf`, and the setters `S.setDataOf` and `S.setTextOf`).
   They call a method of a node through `S.tree` (`contains`, `clone`, `position`, `root`, `insertBefore`,
   `appendChild`, `replaceChild`, `removeChild`, `attributeNames`, `clientRects`, `boundingRect`) or through its
-  interface (`P('Text').splitText.call(n, offset)`). The first test of `tests/bindings_hardening.rs` gives the
-  nodes of its operations an own property for each member of their interfaces (`own` in `SWEEP`), and it fails
-  if a function of the bindings reads or calls one of them.
+  interface (`P('Text').splitText.call(n, offset)`). A collection (`NodeList`, `HTMLCollection`, `DOMTokenList`,
+  `NamedNodeMap`) is such an object too: the bindings read it with `S.listLength`, `S.listItem`, and
+  `S.listArray`, not with `length`, an index, or its iterator. The other objects of the bindings that a script
+  holds give their state through a function of their class that reads the private names: `rangeState` for a
+  `Range` (`documents.js`; it is also the brand check), `S.reasonOf` for an `AbortSignal`, `imageParts` for an
+  `ImageData`, `ruleText` for a `CSSRule`. A method of such an object that calls another method of it uses the
+  method of the prototype (`Range.prototype.setStart.call(this, ...)`). The first test of
+  `tests/bindings_hardening.rs` gives the nodes and the other objects of its operations an own property for each
+  member of their prototypes (`own` in `SWEEP`), and it fails if a function of the bindings reads or calls one of
+  them. A conversion of a value of a script (a `Headers` object as `HeadersInit`, a `URL` object as a string)
+  reads the members of that value: the standards say so.
 - `x instanceof Blob` tells nothing about `x`. Use a brand check with a private name (`#x in o`) or the host data.
 - The data of a guarded `Map`, `Set`, or array that a script can reach is not kept. No list of the bindings that
   holds a decision is reachable from a script.

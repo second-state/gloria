@@ -11,7 +11,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, isAborted, follow, str, num, member } = S;
+  const { expose, fail, isAborted, reasonOf, follow, str, num, member } = S;
   const Promise = win.Promise, U8 = win.Uint8Array, WeakMap = win.WeakMap, Symbol = win.Symbol;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const internal = {};
@@ -688,7 +688,7 @@
     };
     if (signal !== undefined) {
       const abort = () => {
-        const error = signal.reason;
+        const error = reasonOf(signal);
         const actions = [];
         if (!preventAbort) actions.push(() => (dest.state === 'writable' ? wsAbort(dest, error) : resolved(undefined)));
         if (!preventCancel) actions.push(() => (source.state === 'readable' ? rsCancel(source, error) : resolved(undefined)));
