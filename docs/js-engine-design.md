@@ -584,6 +584,17 @@ The bytecode is **register-based**, not stack-based.
   - A local variable that an inner function uses is in a **box** in the heap. The register holds a reference to the box. The closure records the boxes that it uses.
   - A global `var` or function is a property of the global object. A top-level `let` or `const` is in the global declaration table.
 - Call: the callee, `this`, and the arguments are in consecutive registers. The frame of the callee starts at the arguments. The arguments are not copied.
+- The count of the arguments: a function that uses `arguments` only in the form `arguments.length` gets no
+  arguments object (`scope::arguments_only_length`). The call puts the count of the actual arguments into a
+  register of the frame (`FunctionProto::argc_reg`), and `arguments.length` reads that register. The register
+  is a variable of the kind `LKind::ArgCount`: an arrow function reads it as an upvalue, and a generator keeps
+  it in its saved registers. Each reference to `arguments` in the parameters, in the body, and in the arrow
+  functions in it must be a read of `arguments.length` that is not the target of an assignment, `++`, `--`,
+  or `delete`, and not the callee of a call, a `new`, or a tagged template. The function and its inner
+  functions have no direct `eval`, and the function and its arrow functions have no `with`. Each other
+  function keeps the arguments object. A different form of `arguments` that finds an `ArgCount` variable is an
+  internal error of the compiler, not a wrong value. A read of a fresh arguments object gives the same count:
+  no code can change the object before the read, because no code can get the object.
 - A call does not recurse into the interpreter. The interpreter is one loop. A call from JavaScript to JavaScript only pushes a frame. Only a native function that calls JavaScript enters the loop again.
 - Tail calls: in strict code, a call of a closure whose result the next instruction returns replaces the frame of the caller.
   The interpreter finds this at the call. The frame must have no handler, and must not be a generator or a `new` call.

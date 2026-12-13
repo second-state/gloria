@@ -330,6 +330,9 @@ pub struct FunctionProto {
     pub is_derived: bool,
     /// At call time, keep a separate copy of all arguments (the function uses `arguments` or a rest parameter).
     pub needs_args: bool,
+    /// The call puts the count of the actual arguments into this register. The function reads `arguments.length`
+    /// and uses `arguments` for nothing else, so it has no arguments object (`scope::arguments_only_length`).
+    pub argc_reg: Option<Reg>,
     /// Source text. `toString` uses it.
     pub source: Rc<str>,
     pub span: (u32, u32),

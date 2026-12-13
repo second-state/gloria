@@ -934,6 +934,9 @@ impl Vm {
         }
         let filled = argc.min(proto.nparams as usize);
         self.stack[base + filled..base + nregs].fill(Value::UNDEFINED);
+        if let Some(r) = proto.argc_reg {
+            self.stack[base + r as usize] = Value::int(argc as i32);
+        }
         self.frames.push(Frame { proto, func: Some(func), upvalues, base, pc: 0, ret_dst, this, new_target, args, is_entry, is_construct, gen: None });
         Ok(())
     }

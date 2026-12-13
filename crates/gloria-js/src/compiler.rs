@@ -92,6 +92,9 @@ enum LKind {
     FuncName,
     /// A simple `catch` parameter. It works like `let`. But a `var` of the same name in eval code is permitted (Annex B.3.4).
     Catch,
+    /// `arguments` of a function that only reads `arguments.length`: the variable holds the count of the actual
+    /// arguments, not the arguments object (`scope::arguments_only_length`). Only that read can use it.
+    ArgCount,
 }
 
 impl LKind {
@@ -186,6 +189,8 @@ struct Fs {
     var_global: bool,
     completion: Option<Reg>,
     needs_args: bool,
+    /// The register that gets the count of the actual arguments at the call (`FunctionProto::argc_reg`).
+    argc_reg: Option<Reg>,
     ntemplates: u32,
     /// All variables go into boxes: the function, or a function in it, contains a direct `eval`.
     box_all: bool,
@@ -223,12 +228,14 @@ pub struct Compiler<'h> {
     dyn_depth: u32,
     /// Where the source text is in its file. `Heap::origin` gives the values.
     origin: Rc<crate::bytecode::Origin>,
+    /// A read of `arguments.length` resolves `arguments` now: a variable of the kind `LKind::ArgCount` is permitted.
+    argc_read: bool,
 }
 
 /// Compile a program into one function. With `is_eval`, the top-level `let` and `const` are local.
 pub fn compile_program(heap: &mut Heap, program: &Program, source: Rc<str>, is_eval: bool) -> R<Rc<FunctionProto>> {
     let origin = heap.new_origin();
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin };
+    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin, argc_read: false };
     complete(c.program(program, is_eval))
 }
 
@@ -258,7 +265,7 @@ pub struct CompiledModule {
 /// Compile a module. `heap.referrer` must hold the name of the module.
 pub fn compile_module(heap: &mut Heap, module: &Module, source: Rc<str>) -> R<CompiledModule> {
     let origin = heap.new_origin();
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin };
+    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: None, dyn_depth: 0, origin, argc_read: false };
     complete(c.module(module))
 }
 
@@ -266,7 +273,7 @@ pub fn compile_module(heap: &mut Heap, module: &Module, source: Rc<str>) -> R<Co
 pub fn compile_eval(heap: &mut Heap, program: &Program, source: Rc<str>, site: &Rc<EvalSite>) -> R<Rc<FunctionProto>> {
     let dyn_depth = site.chain.iter().filter(|i| matches!(i, ChainItem::Dyn(..))).count() as u32;
     let origin = heap.new_origin();
-    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: Some(site.clone()), dyn_depth, origin };
+    let mut c = Compiler { heap, funcs: Vec::new(), source, eval_site: Some(site.clone()), dyn_depth, origin, argc_read: false };
     complete(c.program(program, true))
 }
 
@@ -277,6 +284,10 @@ fn complete<T>(r: R<T>) -> R<T> {
     }
     r
 }
+
+/// A use of `arguments` other than `arguments.length` found a variable of the kind `LKind::ArgCount`.
+/// `scope::arguments_only_length` and the compiler do not agree about the forms of a read.
+const ARGC_ERROR: &str = "internal error: `arguments` holds the count of the arguments";
 
 /// The name of the rest parameter of the default constructor of a derived class.
 const DEFAULT_CTOR_ARGS: &str = "%args";
@@ -397,6 +408,7 @@ impl<'h> Compiler<'h> {
             var_global: false,
             completion: None,
             needs_args: false,
+            argc_reg: None,
             ntemplates: 0,
             box_all: false,
             evalvars: None,
@@ -698,7 +710,7 @@ impl<'h> Compiler<'h> {
                 ChainItem::Name(n, k) if &**n == name => match k {
                     LKind::Let | LKind::Const | LKind::Func => return VarTarget::Conflict,
                     LKind::Var => return VarTarget::Static,
-                    LKind::Catch | LKind::FuncName => {}
+                    LKind::Catch | LKind::FuncName | LKind::ArgCount => {}
                 },
                 ChainItem::Blocked(n) if &**n == name => return VarTarget::Conflict,
                 ChainItem::FnTop => return VarTarget::New,
@@ -716,7 +728,7 @@ impl<'h> Compiler<'h> {
                 ChainItem::Name(n, k) if &**n == name => match k {
                     LKind::Let | LKind::Const | LKind::Func | LKind::Catch => return true,
                     LKind::Var => return false,
-                    LKind::FuncName => {}
+                    LKind::FuncName | LKind::ArgCount => {}
                 },
                 ChainItem::Blocked(n) if &**n == name => return true,
                 ChainItem::FnTop => return false,
@@ -846,9 +858,15 @@ impl<'h> Compiler<'h> {
     }
     fn resolve_in(&mut self, level: usize, name: &str) -> R<Loc> {
         if let Some(l) = self.find_local(level, name) {
+            if l.kind == LKind::ArgCount && !self.argc_read {
+                return Err(ARGC_ERROR.into());
+            }
             return Ok(if l.boxed { Loc::Box { reg: l.reg, kind: l.kind } } else { Loc::Reg { reg: l.reg, kind: l.kind, ready: l.ready } });
         }
         if let Some(i) = self.funcs[level].upval_names.iter().position(|(n, _)| &**n == name) {
+            if self.funcs[level].upval_names[i].1 == LKind::ArgCount && !self.argc_read {
+                return Err(ARGC_ERROR.into());
+            }
             return Ok(Loc::Upval { idx: i as u16, kind: self.funcs[level].upval_names[i].1 });
         }
         if level == 0 {
@@ -864,6 +882,17 @@ impl<'h> Compiler<'h> {
         f.upvals.push(desc);
         f.upval_names.push((name.into(), kind));
         Ok(Loc::Upval { idx: (f.upvals.len() - 1) as u16, kind })
+    }
+
+    /// `arguments` resolves to a variable of the kind `LKind::ArgCount`.
+    fn arguments_is_count(&mut self) -> R<bool> {
+        if !self.dyn_scopes("arguments").is_empty() {
+            return Ok(false);
+        }
+        self.argc_read = true;
+        let loc = self.resolve("arguments");
+        self.argc_read = false;
+        Ok(matches!(loc?, Loc::Reg { kind: LKind::ArgCount, .. } | Loc::Box { kind: LKind::ArgCount, .. } | Loc::Upval { kind: LKind::ArgCount, .. }))
     }
 
     /// Read a variable. Do not check "not initialized yet".
@@ -1282,6 +1311,7 @@ impl<'h> Compiler<'h> {
             is_class_ctor: matches!(kind, FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor),
             is_derived: kind == FunctionKind::DerivedConstructor,
             needs_args: fs.needs_args,
+            argc_reg: fs.argc_reg,
             source: self.source.clone(),
             span,
             ntemplates: fs.ntemplates,
@@ -1370,7 +1400,15 @@ impl<'h> Compiler<'h> {
             }
             let args: Name = "arguments".into();
             let has_param = f.params.iter().any(|p| matches!(&p.target, Pattern::Ident(n) if &**n == "arguments"));
-            if (f.uses_arguments || self.fs().captured.contains(&args)) && !has_param {
+            let uses = (f.uses_arguments || self.fs().captured.contains(&args)) && !has_param;
+            if uses && !self.fs().captured.contains(scope::EVAL_ANY) && scope::arguments_only_length(f) {
+                // The call puts the count into the register (`push_frame`). No arguments object exists.
+                let (r, boxed) = self.declare(&args, LKind::ArgCount)?;
+                if boxed {
+                    self.emit(Instr::MakeBox { reg: r });
+                }
+                self.fs().argc_reg = Some(r);
+            } else if uses {
                 let (r, boxed) = self.declare(&args, LKind::Var)?;
                 self.emit(Instr::CreateArguments { dst: r, unmapped: f.strict || !f.simple_params });
                 // A sloppy function with simple parameters: the arguments object and the parameters share values.
@@ -3061,6 +3099,12 @@ impl<'h> Compiler<'h> {
                     self.at(*pos);
                     self.emit(Instr::New { dst, base, argc: args.len() as u16 });
                 }
+            }
+            Expr::Member { .. } if scope::is_arguments_length(e) && self.arguments_is_count()? => {
+                self.argc_read = true;
+                let r = self.load_raw("arguments", dst);
+                self.argc_read = false;
+                r?;
             }
             Expr::Member { object, prop, optional, pos } => {
                 let obj = self.expr_any(object)?;

@@ -468,6 +468,35 @@ The numbers are the full update, the pointer move, and the class with colors on 
 - A change that needs layout runs layout for the full document: 10.9 ms on the generated page.
 - A change that needs only paint builds the display list of the full document again (2.0 ms on the generated page).
 
+### The count of the arguments without the arguments object
+
+2026-12-13. Apple M2 Ultra, rustc 1.98.0. The constructors of the events check the count of their arguments
+with `arguments.length`. Before, each call made an arguments object for this read. Now the call gives the
+count in a register (`docs/js-engine-design.md`, section 4, "The count of the arguments").
+
+`update_time`, five runs of each build in turns, the median of each page. The numbers are the sums of the
+seven small pages in microseconds. `ec48e62` is the commit before the conversions of the bindings (`ae68516`),
+`a779aed` is the commit before this change.
+
+| Build | full | hover | class |
+|---|---:|---:|---:|
+| `ec48e62` | 2306 | 299 | 1295 |
+| `a779aed` | 2298 | 329 | 1311 |
+| This change | 2310 | 319 | 1298 |
+
+The sums of hover in the five runs: `ec48e62` 299 to 306, `a779aed` 320 to 333, this change 317 to 321.
+The change takes back 10 of the 30 microseconds that the conversions added to hover. The other 20
+microseconds are the other work of the conversions in the constructors of the events (`eventType`,
+`eventInit`, `fill` with `initMember`); they were not measured one by one.
+
+The generated page in microseconds, `a779aed` and this change: full 33863 and 34126, hover 3990 and 3865,
+class 2419 and 2320. These differences are in the noise of the runs.
+
+The benchmark programs (`--runs 5`, three runs of each build in turns): the sum of the best times is 1930.6,
+1933.4, and 1949.1 ms before, and 1932.5, 1939.5, and 1958.2 ms after. The medians differ by 0.3 %, which is
+in the noise (see "The cost of the safety work, measured again"). The call has one more test
+(`FunctionProto::argc_reg` in `push_frame`).
+
 ## The Brotli decompressor and the WOFF2 decoder
 
 `crates/gloria/src/brotli.rs` and `crates/gloria/src/woff2.rs`. Measured on 2026-12-11 on an Apple M2 Ultra,

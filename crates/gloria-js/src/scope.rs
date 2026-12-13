@@ -30,6 +30,14 @@ pub trait Visitor {
     fn var_name(&mut self, _name: &Name) {}
     /// Function declarations in blocks (not at the top level of the function body).
     fn block_func(&mut self, _name: &Name) {}
+    /// An expression, before its parts. If the result is false, the walk does not go into its parts.
+    fn expr(&mut self, _e: &Expr) -> bool {
+        true
+    }
+    /// An expression that is the target of an assignment (in a pattern), before the walk goes into it.
+    fn target(&mut self, _e: &Expr) {}
+    /// A `with` statement is found.
+    fn with(&mut self) {}
 }
 
 thread_local! {
@@ -170,6 +178,7 @@ pub fn walk_stmt(v: &mut dyn Visitor, s: &Stmt) {
         }
         Stmt::Labeled { body, .. } => walk_stmt(v, body),
         Stmt::With { object, body } => {
+            v.with();
             walk_expr(v, object);
             walk_stmt(v, body);
         }
@@ -187,7 +196,10 @@ pub fn walk_pattern(v: &mut dyn Visitor, p: &Pattern, is_var: bool) {
                 v.var_name(n);
             }
         }
-        Pattern::Expr(e) => walk_expr(v, e),
+        Pattern::Expr(e) => {
+            v.target(e);
+            walk_expr(v, e)
+        }
         Pattern::Array { elems, rest } => {
             for e in elems.iter().flatten() {
                 walk_pattern(v, &e.target, is_var);
@@ -276,7 +288,7 @@ fn walk_member_prop(v: &mut dyn Visitor, p: &MemberProp) {
 }
 
 pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
-    if too_deep() {
+    if too_deep() || !v.expr(e) {
         return;
     }
     match e {
@@ -388,6 +400,62 @@ fn eval_names(set: &mut HashSet<Name>) {
     for n in [EVAL_ANY, THIS, NEW_TARGET, ACTIVE_FN, "arguments"] {
         set.insert(n.into());
     }
+}
+
+/// The expression is `arguments.length`, without `?.`.
+pub fn is_arguments_length(e: &Expr) -> bool {
+    matches!(e, Expr::Member { object, prop: MemberProp::Name(p), optional: false, .. }
+        if &**p == "length" && matches!(&**object, Expr::Ident(n) if &**n == "arguments"))
+}
+
+/// Find a use of `arguments` other than a read of `arguments.length`. The walk goes into arrow functions,
+/// because they use the `arguments` of the function around them. It does not go into other functions.
+struct OtherArgumentsUse(bool);
+
+impl Visitor for OtherArgumentsUse {
+    fn ident(&mut self, name: &Name) {
+        if &**name == "arguments" {
+            self.0 = true;
+        }
+    }
+    fn direct_eval(&mut self) {
+        self.0 = true;
+    }
+    fn with(&mut self) {
+        self.0 = true;
+    }
+    fn target(&mut self, e: &Expr) {
+        if is_arguments_length(e) {
+            self.0 = true;
+        }
+    }
+    fn expr(&mut self, e: &Expr) -> bool {
+        // These forms use the object (a call gets it as `this`) or change the property.
+        let other = match e {
+            Expr::Update { arg, .. } | Expr::Unary { op: UnaryOp::Delete, arg } => is_arguments_length(arg),
+            Expr::Call { callee, .. } | Expr::New { callee, .. } | Expr::TaggedTemplate { tag: callee, .. } => is_arguments_length(callee),
+            _ => false,
+        };
+        if other {
+            self.0 = true;
+        }
+        !is_arguments_length(e)
+    }
+    fn func(&mut self, f: &Rc<Function>) {
+        if f.kind == FunctionKind::Arrow {
+            walk_function(self, f);
+        }
+    }
+}
+
+/// The function uses its `arguments` object only to read `arguments.length`: in its parameters, in its body, and in
+/// the arrow functions in it. Then a read of the count of the actual arguments can replace the object.
+/// The caller also checks the conditions that this walk does not see: a direct `eval` in an inner function, and a
+/// parameter with the name `arguments`.
+pub fn arguments_only_length(f: &Function) -> bool {
+    let mut v = OtherArgumentsUse(false);
+    walk_function(&mut v, f);
+    !v.0
 }
 
 /// Collect all names that a function subtree mentions.
