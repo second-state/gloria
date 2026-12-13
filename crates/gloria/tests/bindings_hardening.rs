@@ -124,6 +124,7 @@ var own;
   const nodeName = getter(globalThis.Node, 'nodeName'), shadowRoot = getter(globalThis.Element, 'shadowRoot');
   const content = getter(globalThis.HTMLTemplateElement, 'content');
   const isTemplate = (n) => nodes && n instanceof HTMLTemplateElement;
+  const tagOf = Object.prototype.toString;
   for (let i = 0; i < work.length; i++) {
     let p = protoOf(work[i][0]);
     while (p !== null && !seen.has(p)) {
@@ -170,17 +171,17 @@ var own;
     }
     return undefined;
   };
-  const namesOf = (n) => {
+  const namesOf = (n, isNode) => {
     const list = [];
-    for (let i = 0; i < OWN.length; i++) list[list.length] = OWN[i];
+    if (isNode) for (let i = 0; i < OWN.length; i++) list[list.length] = OWN[i];
     for (let p = protoOf(n); p !== null && p !== Object.prototype; p = protoOf(p)) {
       const keys = ownKeys(p);
       for (let i = 0; i < keys.length; i++) if (keys[i] !== 'constructor') list[list.length] = keys[i];
     }
     return list;
   };
-  const member = (n, k) => {
-    const id = 'own:' + apply(nodeName, n, []) + '.' + label(k);
+  const member = (n, k, name) => {
+    const id = 'own:' + name + '.' + label(k);
     const d = lookup(n, k);
     if (d !== undefined && typeof d.value === 'function') {
       define(n, k, {
@@ -198,12 +199,18 @@ var own;
       configurable: true,
     });
   };
+  const objectName = (o) => apply(tagOf, o, []).slice(8, -1);
   own = (root) => {
+    if (!(nodes && root instanceof Node)) {
+      const names = namesOf(root, false), name = objectName(root);
+      for (let i = 0; i < names.length; i++) if (!getDesc(root, names[i])) member(root, names[i], name);
+      return root;
+    }
     const stack = [root];
     while (stack.length > 0) {
       const n = stack.pop();
-      const names = namesOf(n);
-      for (let i = 0; i < names.length; i++) if (!getDesc(n, names[i])) member(n, names[i]);
+      const names = namesOf(n, true), name = apply(nodeName, n, []);
+      for (let i = 0; i < names.length; i++) if (!getDesc(n, names[i])) member(n, names[i], name);
       for (let c = apply(firstChild, n, []); c !== null; c = apply(nextSibling, c, [])) stack.push(c);
       const shadow = n instanceof Element ? apply(shadowRoot, n, []) : null;
       if (shadow) stack.push(shadow);
@@ -485,7 +492,7 @@ try {
   while (walker.nextNode()) walked++;
   const iterator = document.createNodeIterator(div, NodeFilter.SHOW_ELEMENT, D({ acceptNode: P(() => NodeFilter.FILTER_ACCEPT) }));
   while (iterator.nextNode()) walked++;
-  const range = document.createRange();
+  const range = own(document.createRange());
   range.selectNodeContents(div.firstChild);
   say('walk ' + walked + ' ' + range.toString() + ' ' + getSelection().rangeCount);
   // The traversals, the ranges, the methods of the tree, the tables, the select elements, and the observers, with
@@ -509,22 +516,22 @@ try {
   while (ni.nextNode()) texts++;
   while (ni.previousNode()) texts++;
   say('traversal ' + steps + ' ' + texts);
-  const r = document.createRange();
+  const r = own(document.createRange());
   r.setStart(g1.firstChild, 2);
   r.setEnd(g2.firstChild, 2);
-  const rr = r.cloneRange();
+  const rr = own(r.cloneRange());
   rr.setStartBefore(g1);
   rr.setEndAfter(g2);
   say('range ' + r.toString() + ' ' + r.commonAncestorContainer.nodeName + ' ' + r.cloneContents().childNodes.length + ' ' + r.getClientRects().length + ' ' +
     r.intersectsNode(g1) + ' ' + r.comparePoint(g1, 0) + ' ' + r.isPointInRange(g2, 1) + ' ' + r.compareBoundaryPoints(Range.START_TO_END, rr) + ' ' +
     (r.getBoundingClientRect().width >= 0) + ' ' + r.createContextualFragment('<u>u</u>').firstChild.nodeName);
-  getSelection().selectAllChildren(g2);
+  own(getSelection()).selectAllChildren(g2);
   say('selection ' + getSelection().containsNode(g2.firstChild) + ' ' + getSelection().toString());
   getSelection().removeAllRanges();
   const cut = r.extractContents();
   r.insertNode(document.createElement('hr'));
   own(g);
-  const r3 = document.createRange();
+  const r3 = own(document.createRange());
   r3.selectNodeContents(g2);
   r3.surroundContents(document.createElement('em'));
   r3.selectNode(g2.firstChild);
@@ -566,6 +573,23 @@ try {
   sel.value = 'y';
   say('select ' + sel.selectedIndex + ' ' + sel.value + ' ' + sel.options[3].index + ' ' + sel.options[3].selected + ' ' + sel.options[3].text + ' ' + sel.options[3].label + ' ' + sel.selectedOptions.length + ' ' + sel.length);
   sel.selectedIndex = 0;
+  const sr = own(document.createRange());
+  sr.selectNodeContents(g2);
+  const selection = getSelection();
+  selection.removeAllRanges();
+  selection.addRange(sr);
+  selection.collapse(g2, 0);
+  selection.extend(g2, 1);
+  const extended = selection.toString();
+  selection.setBaseAndExtent(g1, 0, g2, 1);
+  say('selection2 ' + extended + ' ' + selection.anchorNode.nodeName + ' ' + selection.focusOffset + ' ' + selection.isCollapsed + ' ' + selection.type + ' ' + selection.direction + ' ' +
+    selection.getRangeAt(0).toString().length + ' ' + selection.containsNode(g1, true) + ' ' + selection.rangeCount);
+  own(selection.getRangeAt(0));
+  selection.collapseToEnd();
+  selection.collapseToStart();
+  selection.selectAllChildren(g1);
+  selection.deleteFromDocument();
+  selection.empty();
   own(g);
   new ResizeObserver(P((entries) => say('resize g ' + entries.length))).observe(g1);
   new IntersectionObserver(P((entries) => say('intersection g ' + entries.length)), D({ root: g })).observe(g1);
@@ -644,7 +668,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
-        "resize g 1", "intersection g 1"] {
+        "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
