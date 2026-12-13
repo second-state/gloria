@@ -69,7 +69,8 @@ fn port_home(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 /// `$.portLeave(end, waiting)`: a port of this global scope goes into a message. `waiting` is a list of
-/// `[text, buffers, ports]`: the messages that the port got and did not dispatch.
+/// `[text, buffers, ports]`: the messages that the port got and did not dispatch. The result is false if the page
+/// has no room for them: the end is closed then.
 fn port_leave(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let end = id_arg(vm, arg(args, 0))?;
     let mut waiting = Vec::new();
@@ -77,11 +78,14 @@ fn port_leave(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         let parts = super::net::list(vm, item)?;
         waiting.push(message(vm, arg(&parts, 0), arg(&parts, 1), arg(&parts, 2))?);
     }
-    if let Some(c) = core(vm) {
-        let doc = c.doc_id;
-        c.workers.leave_end(end, doc, waiting);
-    }
-    Ok(Value::UNDEFINED)
+    let ok = match core(vm) {
+        Some(c) => {
+            let doc = c.doc_id;
+            c.workers.leave_end(end, doc, waiting)
+        }
+        None => true,
+    };
+    Ok(Value::bool(ok))
 }
 
 /// `$.portPost(end, text, buffers, ports)`: a message from the port of the end `end` to the other end. The

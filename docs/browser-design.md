@@ -689,7 +689,9 @@ An animation wins over a transition of the same property.
 it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the
 style of the cascade (the base style) of each element that has an effect.
 
-**Time.** The time of the effects is the time of the Clock at the last `Animator::tick`. `Page::pump` calls `tick`
+**Time.** The time of the effects is the time of the Clock at the last `Animator::tick`, with the precision of the
+times of scripts (`Core::script_clock`; section 9, "The precision of time"): a script reads the sample through the
+computed styles and `elapsedTime`. `Page::pump` calls `tick`
 one time, after the timers and before the animation frame callbacks. `tick` makes the events, removes the
 transitions that ended, and writes the style with the effects into the slot of each element with an effect. It
 finds the damage of each property whose value changed, which says which stages must run again:
@@ -1721,6 +1723,7 @@ that time or until an input or network event comes. The timers of scripts, the a
 transitions and animations of CSS make timers. While a transition or an animation runs, the time is 16 ms after the time of the
 current `pump` (section 5, "Transitions and animations").
 The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the host sets it in the engine setup (section 9).
+The page floors the time of that clock to 0.1 ms after the setup (section 9, "The precision of time").
 
 ### What the interaction adds to the host interfaces
 
@@ -1936,7 +1939,9 @@ impl Page {
   evaluation of a module script goes to `window.onerror`, as an error of a classic script does.
 - **Timers.** `setTimeout` and `setInterval` use `Clock`. `pump` runs the timers that are due, in the order of their times,
   and then the callbacks of `requestAnimationFrame`, before style and layout. `Pump::next_timer` includes them. A timer
-  that is nested more than 5 levels has a delay of 4 ms or more.
+  that is nested more than 5 levels has a delay of 4 ms or more. A delay is a whole number of milliseconds:
+  `setTimeout` converts it with ToInt32 (`setTimeout(f, 0.5)` has the delay 0), and `AbortSignal.timeout` throws a
+  `TypeError` for a value outside of 0 to 2^53 - 1.
 - **Events before default actions.** `handle_event` dispatches the DOM events first. A listener that calls
   `preventDefault` stops the default action:
 
@@ -2228,6 +2233,28 @@ What the part does not stop:
 A host on a small device also sets a limit of the operating system for its process: the limits of the page do
 not bound each kind of memory, as the table shows.
 
+### The precision of time
+
+A script must not read a clock with a high precision. With such a clock a script measures how long an operation
+takes: the decode of an image of another origin, a cache hit, or an access to memory. That is a timing side
+channel. The page gives each time that a script reads with a precision of 0.1 ms (100 microseconds; High
+Resolution Time, "coarsen time", for a document that is not cross-origin isolated). The documents of the page, of
+the foreign frames, and of the workers use the same rule.
+
+- `Core::now` is the one function that gives a script a time: the time since the time origin, floored to a
+  multiple of 0.1 ms. `performance.now()`, `event.timeStamp`, the argument of an animation frame callback, the
+  marks and the measures, `timeRemaining()` of `requestIdleCallback`, and `console.time` use it.
+- The transitions and the animations sample at `Core::script_clock` (the time origin plus `Core::now`). Thus the
+  computed value of a running transition and `elapsedTime` do not show a finer time. The other internal times of
+  the page (the timers, the caret, the activation of the user) use the Clock of the host.
+- `performance.timeOrigin` is a constant of the global scope: the wall clock of the engine at the time origin,
+  floored to 0.1 ms (`Core::time_origin_wall`). The bindings read it one time.
+- The clock of the engine (`Date`, `Temporal.Now`) is the clock of the host floored to 0.1 ms
+  (`page::CoarseClock`). The page puts it in the place of the clock that the host set in its engine setup. `Date`
+  gives whole milliseconds.
+- A delay of a timer is a whole number of milliseconds ("Scripts", "Timers", above). A timer with a fraction of a
+  millisecond would let a script count the timers that ran and read a finer time.
+
 ### The length of a URL
 
 A URL has at most 2 MiB (`net::url::MAX_URL_LEN`, the limit of Chromium). The page keeps the URL of each
@@ -2480,6 +2507,7 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `the X-Frame-Options header of the response forbids the frame` | `DENY`, or a value that the page does not know |
 | `the X-Frame-Options header of the response permits only a frame in a document of its origin` | `SAMEORIGIN`, and one of the documents around the frame has another origin |
 | `the frame-ancestors directive of the response forbids the frame` | `Content-Security-Policy`: one of the documents around the frame is not in the source list |
+| `a new view of a sandboxed frame must keep the sandbox, and the page cannot give the sandbox to the host` | `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` (`Page::open_window`). The frame keeps its document; `url` is the URL of the new view |
 
 **Who navigates which frame** (`Page::may_navigate`). A document navigates its own frame and each frame in it.
 It navigates another frame only if it has the origin of the document of that frame or of the document around
@@ -2519,10 +2547,13 @@ More rules:
 - `sandbox` (`page::Sandbox`; `HTMLIFrameElement.sandbox` is a `DOMTokenList`). Without `allow-same-origin` the
   document has an opaque origin. Without `allow-scripts` the page runs no script of the document: no `script`
   element, no event handler attribute, and no `javascript:` URL. The page enforces `allow-forms`,
-  `allow-modals`, `allow-popups`, `allow-top-navigation`, and `allow-top-navigation-by-user-activation`. A
-  sandboxed document navigates only its own frame, the frames in it, and, with a token, the top frame. The
-  frames in the frame get the same limits. The page reads the attribute when the frame loads a document. The
-  other tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
+  `allow-modals` (also for the question of `beforeunload`), `allow-popups`, `allow-popups-to-escape-sandbox`,
+  `allow-top-navigation`, and `allow-top-navigation-by-user-activation`. A sandboxed document navigates only its
+  own frame, the frames in it, and, with a token, the top frame. The frames in the frame get the same limits.
+  `frames::frame_sandbox` is the one function that gives the flags of a new document of a frame: the attribute
+  that the element has when the document comes, with the flags of the document around the frame. Each path that
+  installs a document calls it: a change of `src` or `srcdoc`, `location`, a `target`, and a reload. The other
+  tokens are parsed and not used. A document with `allow-scripts` and `allow-same-origin` reaches the
   window of its parent of the same origin, so the other limits do not hold against it; the HTML Standard has
   the same warning.
 - `X-Frame-Options` and `frame-ancestors` of `Content-Security-Policy` (`navigate::frame_forbidden`) look at each
@@ -2599,6 +2630,9 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
   to the host without the origin of the frame.
 - The joint session history: `history.back()` in a frame moves through the history of that frame only.
 - `unload`, `pagehide`, and `beforeunload` events when a frame goes away.
+- A sandboxed new view. `PageEvent::OpenUrlRequest` has no sandbox flags, so the host cannot give them to the
+  new view. `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` opens
+  nothing: the host gets `FrameBlocked`, and `open()` returns `null`.
 - `<base target>`, the attributes `loading`, `allow`, `referrerpolicy`, and `csp` of `iframe`, and the elements
   `frame`, `frameset`, `object`, and `embed`.
 - `Page::cursor_at` does not look into a frame.
@@ -2853,8 +2887,10 @@ The rules:
   of a document of a frame when the frame shows another document or goes away, and the URLs of a worker when the
   worker ends (File API, "Lifetime of blob URLs"). A navigation of the page removes all of them.
 - A port that goes to another heap takes the messages that it got and did not dispatch into the queue of its end
-  (`Hub::leave_end`). The budget counts them without a check, because the port left its global scope already. If
-  they are over the limit, the `postMessage` that moves the port throws `QuotaExceededError`, and the port closes.
+  (`Hub::leave_end`). The budget and the limits of the queue check them. If they are over a limit, the end
+  closes with its messages, and the `postMessage` that moves the port throws `QuotaExceededError`.
+  `packData` in `common.js` makes the text of the message before a port moves: a text that is too long throws a
+  `RangeError` while each port is still with its owner.
 - `postMessage` asks for the pipes of the ports of its transfer list before `serialize` moves a port or detaches
   an ArrayBuffer (`pipesReady` in `common.js`, `$.portRoom`). Thus a call that throws `DataCloneError` at the limit
   of the pipes leaves each object with its owner. A call that throws `QuotaExceededError` does not: the page knows
@@ -3038,6 +3074,13 @@ Implemented:
   - `XMLHttpRequest`: asynchronous and synchronous, the events, `timeout`, `withCredentials`, `upload` (the
     events only), and the response types `text`, `json`, `arraybuffer`, `blob`.
   - `navigator.sendBeacon`, `onLine`, `language`, `languages`, `cookieEnabled`; `document.cookie`.
+  - `keepalive` (`fetch` with `keepalive: true`, and each beacon). The bodies of the `keepalive` requests of one
+    document that are not complete are at most 64 KiB (`js::net::KEEPALIVE_BYTES`; the preflight of such a request
+    holds the bytes of its body too). Above it `sendBeacon` gives false and `fetch` rejects with a `TypeError`.
+    `netStart` counts the bytes of the body itself. When the document goes away, its `keepalive` requests go on
+    (`Core::end_fetch`): the page drops their events and does not store the cookies of their responses. The
+    requests of the documents that went away are at most 32 for a page, with at most 256 KiB of bodies
+    (`KEPT_REQUESTS`, `KEPT_BYTES`); the page cancels a request above these limits.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
 - The Streams Standard (`js/streams.js`; the tests are `tests/streams.rs`). The table shows what the page has.
 
@@ -3071,7 +3114,8 @@ Implemented:
 - The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
   `localStorage` and `sessionStorage` (for each origin, with a quota of 5 MiB of UTF-16 code units),
   `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange`, the setters of `location`,
-  `location.replace` with its own navigation kind, `window.open`, `window.close`, `beforeunload`, `pagehide`,
+  `location.replace` with its own navigation kind, `window.open`, `window.close`, `beforeunload` (the host asks
+  the user only if the document has the sticky activation: an input event of the user came into it), `pagehide`,
   `unload`, `pageshow`, `visibilitychange`, `document.referrer`, the `pattern` attribute in the validation of a
   submission, and the `inputType` of deletions, of a paste, and of a cut.
 
@@ -3079,7 +3123,7 @@ Not implemented:
 
 - In the network interfaces: the body of a response in parts while the network sends it (`response.body` is a
   stream that gives its first chunk when the body is complete); a stream as the body of a request; readable
-  byte streams; the HTTP cache (`cache` is stored and not used); `integrity`; `keepalive` after the document goes away;
+  byte streams; the HTTP cache (`cache` is stored and not used); `integrity`; the cookies of the response of a `keepalive` request whose document went away;
   the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the referrer
   policies other than the default and `no-referrer`; `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte; the legacy multi-byte encodings in `TextDecoder`

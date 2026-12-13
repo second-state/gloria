@@ -1039,7 +1039,7 @@ impl Animator {
 /// Samples the effects of the page at the time of the Clock and marks the stages that must run again.
 /// `Page::pump` calls it before style and layout.
 pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
-    let now = core.hosts.clock.now();
+    let now = core.script_clock();
     let restyle_follows = core.full_restyle_follows(dom);
     let (damage, patches) = core.animator.tick(now, dom, restyle_follows);
     match damage {

@@ -509,9 +509,17 @@ pub(crate) struct Sandbox {
     pub top_with_activation: bool,
     pub modals: bool,
     pub popups: bool,
+    /// A new view of the document must have the same flags: the attribute has no
+    /// `allow-popups-to-escape-sandbox`. The page has one view, so it does not open such a view.
+    pub popups_keep: bool,
 }
 
 impl Sandbox {
+    /// The flags with each limit on.
+    pub(crate) fn all() -> Sandbox {
+        Sandbox { present: true, origin: true, scripts: true, forms: true, top_navigation: true, top_with_activation: true, modals: true, popups: true, popups_keep: true }
+    }
+
     /// Reads the attribute. No attribute gives the limits of the frame around this frame.
     pub(crate) fn parse(value: Option<&str>, inherited: Sandbox) -> Sandbox {
         let Some(value) = value else { return inherited };
@@ -526,9 +534,9 @@ impl Sandbox {
             top_with_activation: inherited.top_with_activation || top,
             modals: inherited.modals || !has("allow-modals"),
             popups: inherited.popups || !has("allow-popups"),
+            popups_keep: inherited.popups_keep || !has("allow-popups-to-escape-sandbox"),
         }
     }
-
 }
 
 /// The origin of a document. Two documents can read each other only if `same` is true for their origins.
@@ -623,7 +631,6 @@ pub(crate) struct FrameRec {
     pub(crate) key: Option<(Option<String>, Option<String>)>,
     /// The `name` attribute for which the window of the parent has a property.
     pub(crate) name: String,
-    pub sandbox: Sandbox,
     /// Why the frame never loads a document: it is too deep, or the page has too many frames.
     pub(crate) never: Option<&'static str>,
     /// True if a foreign document has the element (`frames::foreign_document`). The foreign frames are at most
@@ -988,6 +995,8 @@ pub(crate) struct Core {
     pub(crate) settings: crate::navigate::NavSettings,
     /// The requests of scripts (`fetch`, `XMLHttpRequest`). They are not in `loads`: the `load` event does not wait for them.
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
+    /// The `keepalive` requests of the documents that went away, and the bytes of their bodies (`Core::end_fetch`).
+    pub(crate) kept: HashMap<RequestId, usize>,
     /// The `blob:` URLs of the documents and of the workers of the page.
     pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
     /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
@@ -1073,10 +1082,59 @@ fn data_url(url: &str) -> Option<Vec<u8>> {
     crate::net::http::process_data_url(&url).map(|d| d.body)
 }
 
+/// The number of steps of the times that a script sees in one millisecond: the precision is 0.1 ms (100
+/// microseconds; High Resolution Time, "coarsen time", for a document that is not cross-origin isolated).
+const TIME_STEPS_PER_MS: f64 = 10.0;
+
+/// The same precision in nanoseconds, for the clock of the engine (`CoarseClock`).
+const TIME_STEP_NS: i128 = 100_000;
+
+/// Floors a time in milliseconds to a multiple of 0.1 ms. A precise clock lets a script measure how long an
+/// operation of another origin takes (a timing side channel). The term 1e-6 (0.1 nanoseconds) keeps a time that
+/// is on a step after a floating-point subtraction on that step.
+fn coarsen_time(ms: f64) -> f64 {
+    (ms * TIME_STEPS_PER_MS + 1e-6).floor() / TIME_STEPS_PER_MS
+}
+
+/// The clock that the page gives to the engine (`Date`, `Temporal.Now`): the clock of the host, floored to a
+/// multiple of 0.1 ms. `coarse_engine_clock` puts it in the place of the clock that the host set.
+struct CoarseClock(Box<dyn gloria_js::clock::Clock>);
+
+impl gloria_js::clock::Clock for CoarseClock {
+    fn now(&self) -> i128 {
+        self.0.now().div_euclid(TIME_STEP_NS) * TIME_STEP_NS
+    }
+    fn time_zone(&self) -> String {
+        self.0.time_zone()
+    }
+}
+
+/// Coarsens the clock of an engine after the setup of the host (`Page::set_engine_setup`).
+fn coarse_engine_clock(engine: &mut Engine) {
+    let zones = &mut engine.vm().zones;
+    let host = std::mem::replace(&mut zones.clock, Box::new(gloria_js::clock::SystemClock));
+    zones.clock = Box::new(CoarseClock(host));
+}
+
 impl Core {
-    /// The time of `performance.now()`.
+    /// The time since the time origin of the document or of the worker, as a script sees it: `performance.now()`,
+    /// `event.timeStamp`, the argument of an animation frame callback. This is the one function that gives a
+    /// script a time: each other time for a script comes from it (`script_clock`, `time_origin_wall`). Its
+    /// precision is 0.1 ms (`coarsen_time`).
     pub(crate) fn now(&self) -> f64 {
-        self.hosts.clock.now() - self.time_origin
+        coarsen_time(self.hosts.clock.now() - self.time_origin)
+    }
+
+    /// The time of the Clock at `now()`. The transitions and the animations sample at this time: a script reads
+    /// the sample through the computed styles and `elapsedTime`.
+    pub(crate) fn script_clock(&self) -> f64 {
+        self.time_origin + self.now()
+    }
+
+    /// `performance.timeOrigin`: the time of the time origin in milliseconds since 1970, from the wall clock of the
+    /// engine (`wall_ns`). The bindings read it one time and keep it. Its precision is 0.1 ms.
+    pub(crate) fn time_origin_wall(&self, wall_ns: i128) -> f64 {
+        coarsen_time(wall_ns as f64 / 1e6 - (self.hosts.clock.now() - self.time_origin))
     }
 
     pub(crate) fn clock_now(&self) -> f64 {
@@ -1634,7 +1692,7 @@ impl Core {
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
             // runs after it, so the old results go away first.
             self.drop_layout();
-            self.animator.sync(self.hosts.clock.now());
+            self.animator.sync(self.script_clock());
             crate::layout::meter::begin(self.style_room(dom, foreign));
             rules.style_document(dom, &self.scope_rules, Some(&mut self.animator));
             if self.styles_refused(dom, foreign) {
@@ -1643,7 +1701,7 @@ impl Core {
             styled = dom.composed_descendants(dom.document());
             self.layout_dirty = true;
         } else if !roots.is_empty() {
-            self.animator.sync(self.hosts.clock.now());
+            self.animator.sync(self.script_clock());
             crate::layout::meter::begin(self.style_room(dom, foreign));
             let changed = rules.restyle(dom, &self.scope_rules, &roots, Some(&mut self.animator));
             if self.styles_refused(dom, foreign) {
@@ -2168,6 +2226,7 @@ impl Page {
             cookies: crate::net::cookie::CookieJar::new(),
             settings: crate::navigate::NavSettings::default(),
             fetches: HashMap::new(),
+            kept: HashMap::new(),
             blobs: HashMap::new(),
             blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
@@ -2239,6 +2298,7 @@ impl Page {
     /// The function runs now for the current engine, and for each engine that the page makes later.
     pub fn set_engine_setup(&mut self, mut setup: EngineSetup) {
         setup(self.dom.engine());
+        coarse_engine_clock(self.dom.engine());
         self.engine_setup = Some(setup);
     }
 
@@ -2755,10 +2815,15 @@ impl Page {
         debug_assert!(self.frame_stack.is_empty(), "the document of the page changes while the page is not in a frame");
         // The workers go away with their documents.
         self.drop_workers();
-        // The frames go away with the engine. Their requests end here.
-        let open: Vec<RequestId> = dom::state(&self.dom).frames.values().flat_map(|e| e.core.loads.keys().chain(e.core.fetches.keys()).copied().collect::<Vec<_>>()).collect();
-        for id in open {
+        // The frames go away with the engine. Their requests end here; a `keepalive` request goes on.
+        let frames = &dom::state(&self.dom).frames;
+        let loads: Vec<RequestId> = frames.values().flat_map(|e| e.core.loads.keys().copied().collect::<Vec<_>>()).collect();
+        let fetches: Vec<(RequestId, Option<usize>)> = frames.values().flat_map(|e| e.core.fetches.iter().map(|(id, l)| (*id, l.keepalive)).collect::<Vec<_>>()).collect();
+        for id in loads {
             self.c.hosts.network.cancel(id);
+        }
+        for (id, keepalive) in fetches {
+            self.c.end_fetch(id, keepalive);
         }
         self.sides.clear();
         self.frame_loaded.clear();
@@ -3186,6 +3251,8 @@ impl Page {
                 self.in_frame(frame, move |page| page.net_event(id, event));
             } else if let Some(worker) = self.worker_of_request(id) {
                 self.worker_net_event(worker, id, event);
+            } else if self.c.kept.contains_key(&id) {
+                self.c.kept_event(id, &event);
             }
         }
         if std::mem::take(&mut self.modules_came) {
@@ -3234,7 +3301,9 @@ impl Page {
         let next_timer = self.min_over_frames(|page| {
             let script_timer = if page.c.frame_requested { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
             // While a transition or an animation runs, the page asks for the next frame.
-            let effect_timer = page.c.animator.next_wake();
+            // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
+            // next step of that time, so that a sample at the wake time sees it.
+            let effect_timer = page.c.animator.next_wake().map(|t| page.c.time_origin + (((t - page.c.time_origin) * TIME_STEPS_PER_MS - 1e-6).ceil() / TIME_STEPS_PER_MS));
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
         });
         // A message to a window of another origin waits for the next call.
@@ -4125,6 +4194,7 @@ fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> 
     if let Some(setup) = setup {
         setup(&mut engine);
     }
+    coarse_engine_clock(&mut engine);
     // `Math.random` is a fast generator. Its seed comes from the entropy of the host, so that two documents
     // and two runs do not get the same numbers.
     let mut seed = [0u8; 16];

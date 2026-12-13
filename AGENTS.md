@@ -159,7 +159,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `Core::frame_url_allowed` is the one check of the URL of a frame, and `Page::may_navigate` decides which
   document navigates which frame. The `sandbox` attribute is done. A new binding that gives a window, a node, or
   data of another frame must use `frame_window` or `frames::can_read`, and it needs an attack test in
-  `tests/frames_cross_origin.rs`. `docs/browser-design.md`, section 9 "Frames", has the rules, the reasons of
+  `tests/frames_cross_origin.rs`. A new path that installs a document in a frame gets its sandbox flags from `frames::frame_sandbox`.
+  `docs/browser-design.md`, section 9 "Frames", has the rules, the reasons of
   `PageEvent::FrameBlocked`, and what is not implemented (tests: `tests/frames.rs`, `tests/frames_security.rs`).
   A thing that waits for a frame (a navigation in `Page::later`, for example) must name the document that asked
   (`page::Asker`), not only the id of the frame: the frame can show a document of another origin when the thing
@@ -174,6 +175,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   with the realm of that document as the current realm. Rust code that puts memory into nodes outside of a
   task asks `Vm::guest_heap_room` first (`Core::style_room`). A new root of the collector that is a string
   and that a script controls counts for the page: give it an object of its realm as its owner.
+  The times that a script reads have a precision of 0.1 ms (`docs/browser-design.md`, section 9, "The precision
+  of time"). A new API that gives a script a time reads it from `Core::now`.
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host
   gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has only `digest` (`js/digest.rs`).
   `tests/dom_globals.rs` lists each usual global: it is implemented, or it is not defined on purpose. Keep the list

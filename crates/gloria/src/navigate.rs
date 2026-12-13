@@ -65,6 +65,8 @@ pub enum PageEvent {
     /// frame does not show, the page has too many frames, or a header of the response forbids a frame. A frame
     /// of another origin loads. `url` is the URL of the document and `reason` is a text for a person
     /// (`docs/browser-design.md`, section 9, "Frames", has the list). The console log has the same text.
+    /// A sandboxed frame that called `window.open(url)` also gives this event: the page does not open a view that
+    /// must keep the sandbox, and the frame keeps its document.
     FrameBlocked { url: String, reason: String },
 }
 
@@ -736,15 +738,18 @@ impl Page {
             return;
         }
         // `beforeunload`: a listener can ask to keep the document. The host shows the question (`Dialogs::confirm`).
-        // Without dialogs the page leaves the document.
+        // Without dialogs, or without the conditions of the question, the page leaves the document.
         if !self.nav.entries.is_empty() && !matches!(scheme.as_deref(), Some("javascript")) {
             self.nav.unloading = true;
             let canceled = self.state_event(&["beforeunload"]);
             self.nav.unloading = false;
             if canceled {
+                // The question needs a document that the user used (sticky activation: `activated` has a time) and
+                // a sandbox with `allow-modals` (HTML Standard, "checking if unloading is canceled").
+                let ask = self.c.activated.is_finite() && !self.c.sandbox.modals;
                 let leave = match &mut self.c.dialogs {
-                    Some(dialogs) => dialogs.confirm("Leave this page? The page says that it has changes that are not saved."),
-                    None => true,
+                    Some(dialogs) if ask => dialogs.confirm("Leave this page? The page says that it has changes that are not saved."),
+                    _ => true,
                 };
                 if !leave {
                     self.events.push(PageEvent::NavigationAborted { url });
