@@ -261,6 +261,9 @@ pub struct Vm {
     /// See `Vm::set_boundary_hook`.
     boundary_hook: Option<fn(&mut Vm)>,
     boundary_due: bool,
+    /// The number of frames when the innermost `in_script_view` started. The frames below this number, and the
+    /// frame at the top when the call started, run in the view of the scripts until the call returns.
+    view_floor: usize,
     handlers: Vec<Handler>,
     /// The number of native function layers that run now. When it is more than 0, a collection frees only
     /// items that are younger than the innermost mark in `gc_marks`.
@@ -400,6 +403,7 @@ impl Vm {
             next_trusted: false,
             boundary_hook: None,
             boundary_due: false,
+            view_floor: 0,
             handlers: Vec::new(),
             native_depth: 0,
             external_bytes: 0,
@@ -1087,8 +1091,25 @@ impl Vm {
     /// Rust code runs after a change of the frames: say if the innermost function is trusted code
     /// (docs/js-engine-design.md, section 2c). A suspended run has frames, but none of its code runs.
     pub(crate) fn sync_trust(&mut self) {
-        self.heap.trusted = !self.slice.suspended && self.frames.last().is_some_and(|f| f.proto.trusted);
+        self.heap.trusted = !self.slice.suspended && self.frames.len() > self.view_floor && self.frames.last().is_some_and(|f| f.proto.trusted);
         self.heap.through = false;
+    }
+
+    /// Run `f` in the view of the scripts (docs/js-engine-design.md, section 2c, "The view of the scripts"): the
+    /// reads and the calls that `f` makes see each guarded object as code that is not trusted sees it, also when
+    /// trusted code called the native function that calls this. A function that `f` calls runs in its own mode.
+    /// A host converts a value of a script with it: the conversions of Web IDL see the objects of the script as
+    /// the script sees them. A host must not give `f` a value of its own bindings.
+    pub fn in_script_view<T>(&mut self, f: impl FnOnce(&mut Vm) -> T) -> T {
+        let floor = std::mem::replace(&mut self.view_floor, self.frames.len());
+        let (trusted, through) = (self.heap.trusted, self.heap.through);
+        self.heap.trusted = false;
+        self.heap.through = false;
+        let r = f(self);
+        self.view_floor = floor;
+        self.heap.trusted = trusted;
+        self.heap.through = through;
+        r
     }
 
     pub(crate) fn run_nested(&mut self) -> JsResult<Value> {

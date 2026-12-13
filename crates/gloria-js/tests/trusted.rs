@@ -117,3 +117,37 @@ fn the_boundary_hook_runs_when_control_goes_back_to_the_script() {
     // A direct call from the script: the hook runs after the native function.
     assert_eq!(run(&mut e, "order.length = 0; ask(); order.push('script'); order.join()"), "hook,script");
 }
+
+/// ToString of the first argument, then a read of the member `m` of the second argument, in the view of the scripts.
+fn convert(vm: &mut Vm, _: Value, args: &[Value]) -> Result<Value, Value> {
+    let (a, b) = (args.first().copied().unwrap_or(Value::UNDEFINED), args.get(1).copied().unwrap_or(Value::UNDEFINED));
+    vm.in_script_view(|vm| {
+        let text = vm.to_rust_string(a)?;
+        let key = vm.key("m");
+        let m = match b.as_obj() {
+            Some(o) => vm.get(o, key, b)?,
+            None => Value::UNDEFINED,
+        };
+        let m = vm.to_rust_string(m)?;
+        Ok(vm.str(&format!("{text} {m}")))
+    })
+}
+
+#[test]
+fn a_conversion_in_the_view_of_the_scripts_sees_what_a_script_changed() {
+    let mut e = Engine::new();
+    let f = e.vm().make_native("convert", 2, convert, false);
+    let vm = e.vm();
+    let (key, global) = (vm.key("convert"), vm.realm.global);
+    vm.set(global, key, Value::obj(f), Value::obj(global)).map_err(|_| "failed").unwrap();
+    e.vm().eval_trusted_script("globalThis.both = (a, b) => convert(a, b) + ' ' + String(a) + ' ' + String(({}).m);", "").map_err(|_| "failed").unwrap();
+    e.vm().guard_realm();
+    assert_eq!(run(&mut e, "both({}, {})"), "[object Object] undefined [object Object] undefined");
+    // The conversion sees the changes. The trusted code after it does not. A callback in the middle of the
+    // conversion (the first `toString`) does not end the view of the scripts for the read after it.
+    run(&mut e, "Object.prototype.toString = function () { return 'mine'; }; Object.prototype.m = 'added'; 0");
+    assert_eq!(run(&mut e, "both({}, {})"), "mine added [object Object] undefined");
+    // A trusted function that a callback of the conversion calls runs in the trusted mode.
+    // The inner call gives "1 undefined 1 undefined": its trusted read of `m` does not see the member.
+    assert_eq!(run(&mut e, "both({ toString() { return both(1, 2); } }, {})"), "1 undefined 1 undefined added 1 undefined 1 undefined undefined");
+}
