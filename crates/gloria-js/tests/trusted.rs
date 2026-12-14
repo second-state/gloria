@@ -155,3 +155,14 @@ fn a_conversion_in_the_view_of_the_scripts_sees_what_a_script_changed() {
     // The inner call gives "1 undefined 1 undefined": its trusted read of `m` does not see the member.
     assert_eq!(run(&mut e, "both({ toString() { return both(1, 2); } }, {})"), "1 undefined 1 undefined added 1 undefined 1 undefined undefined");
 }
+
+/// Trusted code has no proper tail calls: its frame stays in the stack, so the host sees which function of it
+/// made a call. A strict script of a page has proper tail calls.
+#[test]
+fn trusted_code_keeps_its_frame_at_a_tail_call() {
+    let mut e = engine("'use strict'; globalThis.callIt = function callIt(f) { return f(); };");
+    let stack = run(&mut e, "callIt(function probe() { return new Error().stack; })");
+    assert!(stack.contains("at callIt"), "{stack}");
+    let stack = run(&mut e, "(function () { 'use strict'; function mine(f) { return f(); } return mine(function probe() { return new Error().stack; }); })()");
+    assert!(stack.contains("at probe") && !stack.contains("at mine"), "{stack}");
+}

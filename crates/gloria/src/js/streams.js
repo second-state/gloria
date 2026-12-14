@@ -11,7 +11,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, isAborted, reasonOf, follow, str, num, member } = S;
+  const { expose, fail, isAborted, reasonOf, isSignal, follow, str, num, member } = S;
   const Promise = win.Promise, U8 = win.Uint8Array, WeakMap = win.WeakMap, Symbol = win.Symbol;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const internal = {};
@@ -60,7 +60,7 @@
   // Calls a function of the page. The result is a promise, also if the function throws.
   const promiseCall = (f, self, ...args) => {
     try {
-      return resolved(f.apply(self, args));
+      return resolved(Reflect.apply(f, self, args));
     } catch (e) {
       return rejected(e);
     }
@@ -629,7 +629,7 @@
       this.#s = s;
       s.pub = this;
       wsSetup(s,
-        (controller) => (start === undefined ? undefined : start.call(source, controller)),
+        (controller) => (start === undefined ? undefined : Reflect.apply(start, source, [controller])),
         (chunk) => (write === undefined ? resolved(undefined) : promiseCall(write, source, chunk, s.ctl.pub)),
         () => (close === undefined ? resolved(undefined) : promiseCall(close, source)),
         (reason) => (abort === undefined ? resolved(undefined) : promiseCall(abort, source, reason)),
@@ -730,7 +730,7 @@
     const preventCancel = Boolean(member(o, 'preventCancel'));
     const preventClose = Boolean(member(o, 'preventClose'));
     const signal = member(o, 'signal');
-    if (signal !== undefined && !(signal instanceof win.AbortSignal)) throw new TypeError("'signal' is not an AbortSignal");
+    if (signal !== undefined && !isSignal(signal)) throw new TypeError("'signal' is not an AbortSignal");
     return [preventClose, preventAbort, preventCancel, signal];
   };
 
@@ -813,7 +813,7 @@
       this.#s = s;
       s.pub = this;
       rsSetup(s,
-        (controller) => (start === undefined ? undefined : start.call(self, controller)),
+        (controller) => (start === undefined ? undefined : Reflect.apply(start, self, [controller])),
         () => (pull === undefined ? resolved(undefined) : promiseCall(pull, self, s.ctl.pub)),
         (reason) => (cancel === undefined ? resolved(undefined) : promiseCall(cancel, self, reason)),
         hwm, size);
@@ -826,7 +826,7 @@
       const sync = make === undefined || make === null;
       if (sync) make = member(Object(iterable), Symbol.iterator);
       if (typeof make !== 'function') throw new TypeError('The value is not iterable');
-      const iterator = make.call(iterable);
+      const iterator = Reflect.apply(make, iterable, []);
       if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) throw new TypeError('The iterator is not an object');
       // The iterator and its results are objects of the script: the reads see them as the script sees them.
       const next = member(iterator, 'next');
@@ -1045,7 +1045,7 @@
         flush: () => (flush === undefined ? resolved(undefined) : promiseCall(flush, self, controller)),
         cancel: (reason) => (cancel === undefined ? resolved(undefined) : promiseCall(cancel, self, reason)),
       };
-      started.resolve(start === undefined ? undefined : start.call(self, controller));
+      started.resolve(start === undefined ? undefined : Reflect.apply(start, self, [controller]));
     }
     get readable() { return this.#t.readable.pub; }
     get writable() { return this.#t.writable.pub; }

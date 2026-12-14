@@ -551,7 +551,7 @@
         o.#due = false;
         const records = o.#records;
         o.#records = [];
-        if (records.length !== 0) o.#callback.call(o, new PerformanceObserverEntryList(secret, records), o);
+        if (records.length !== 0) Reflect.apply(o.#callback, o, [new PerformanceObserverEntryList(secret, records), o]);
       }, 0, []);
     }
     static queue(entry) {

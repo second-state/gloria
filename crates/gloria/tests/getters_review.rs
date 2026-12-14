@@ -169,3 +169,91 @@ fn a_buffer_source_is_read_with_the_getters_of_the_start() {
     assert_eq!(eval(&mut h, code), "0 hi!,5,3,120121122,TypeMismatchError,TypeError,2,TypeError,Int16Array3");
     assert_eq!(eval(&mut h, "String(globalThis.dig) + ' ' + hit"), "32 0");
 }
+
+/// A brand check of a signal and of a path. `instanceof` reads the prototype chain: a proxy runs a function of
+/// the script in the check, and an object with the prototype of the interface passes it. Before the fix, a
+/// false signal in `pipeTo` passed the check, the pipe locked the two streams, and then the pipe threw: the
+/// streams stayed locked.
+#[test]
+fn a_signal_and_a_path_have_a_brand_check() {
+    let mut h = page();
+    let code = "globalThis.hit = 0; const out = [];
+        const trap = (proto) => new Proxy({}, { getPrototypeOf() { hit++; return proto; } });
+        const rs = new ReadableStream(), ws = new WritableStream();
+        rs.pipeTo(ws, { signal: Object.create(AbortSignal.prototype) }).catch((e) => { globalThis.piped = e.name + rs.locked + ws.locked; });
+        try { rs.pipeThrough({ readable: new ReadableStream(), writable: new WritableStream() }, { signal: trap(AbortSignal.prototype) }); } catch (e) { out.push(e.name); }
+        for (const signal of [Object.create(AbortSignal.prototype), trap(AbortSignal.prototype)]) { try { new Request('/r', { signal }); out.push('ok'); } catch (e) { out.push(e.name); } }
+        const p = new Path2D();
+        for (const q of [Object.create(Path2D.prototype), trap(Path2D.prototype)]) { try { p.addPath(q, { get a() { hit++; return 1; } }); out.push('ok'); } catch (e) { out.push(e.name); } }
+        out.push(rs.locked); hit + ' ' + out.join()";
+    assert_eq!(eval(&mut h, code), "0 TypeError,TypeError,TypeError,TypeError,TypeError,false");
+    assert_eq!(eval(&mut h, "piped"), "TypeErrorfalsefalse");
+}
+
+/// A callback of a script with its own `call` and `apply`. Web IDL calls the function itself. Before the fix,
+/// the bindings called `callback.call(...)`: the own member of the script ran in the place of the callback.
+#[test]
+fn a_callback_is_called_without_its_own_call_member() {
+    let mut h = page();
+    let code = "globalThis.hit = 0; globalThis.got = [];
+        const cb = (name) => { const f = function (...a) { got.push(name + ':' + (this === globalThis ? 'w' : typeof this) + a.length); }; f.call = f.apply = () => { hit++; }; return f; };
+        const p = document.createElement('p'); p.append('a', 'b');
+        p.childNodes.forEach(cb('list'));
+        new Headers([['a', '1']]).forEach(cb('headers'));
+        new URLSearchParams('a=1').forEach(cb('params'));
+        const fd = new FormData(); fd.append('a', '1'); fd.forEach(cb('form'));
+        new MutationObserver(cb('mutation')).observe(p, { attributes: true }); p.title = 't';
+        new ResizeObserver(cb('resize')).observe(document.body);
+        new PerformanceObserver(cb('performance')).observe({ type: 'mark' }); performance.mark('m');
+        requestAnimationFrame(cb('frame'));
+        requestIdleCallback(cb('idle'));
+        setTimeout(cb('timeout'), 0, 'x');
+        const cv = document.createElement('canvas'); cv.width = cv.height = 1; cv.toBlob(cb('blob'));
+        new ReadableStream({ start: cb('rs-start'), pull: cb('rs-pull') });
+        new WritableStream({ start: cb('ws-start') });
+        new TransformStream({ start: cb('ts-start') });
+        const it = { [Symbol.iterator]: cb('from') };
+        try { ReadableStream.from(it); } catch (e) { got.push('from ' + e.name); }
+        0";
+    eval(&mut h, code);
+    let out = eval(&mut h, "hit + ' ' + got.sort().join()");
+    assert_eq!(out, "0 blob:w1,form:w3,frame:w1,from TypeError,from:object0,headers:w3,idle:w1,list:w3,list:w3,mutation:object2,params:w3,performance:object2,resize:object2,rs-pull:object1,rs-start:object1,timeout:w1,ts-start:object1,ws-start:object1");
+}
+
+/// HTML Standard: `type` is an enumerated attribute. The match is ASCII case-insensitive, and the value is not
+/// trimmed: `" reset "` is not a known type of a button (a submit button), and `" submit"` is not a known type of
+/// an input (a text field). Before the fix, Rust trimmed the value and the `type` getter did not: a click reset
+/// the form with the first button, and it submitted the form with the input, but `requestSubmit` disagreed.
+/// The getter used `toLowerCase`, so the Kelvin sign made `checkbox`.
+#[test]
+fn the_type_of_a_button_and_of_an_input_is_not_trimmed() {
+    let mut h = page();
+    let code = "globalThis.log = []; const out = [];
+        const f = document.createElement('form');
+        f.innerHTML = '<button type=\" reset \">b</button><input type=\" submit\" name=s><input type=\"chec\\u212Abox\"><button type=RESET>r</button>';
+        document.body.append(f);
+        f.onsubmit = (e) => { log.push('submit ' + (e.submitter ? e.submitter.localName : null)); e.preventDefault(); };
+        f.onreset = () => { log.push('reset'); };
+        const [b, i, c, r] = f.children;
+        out.push(b.type, i.type, c.type, r.type);
+        b.click(); i.click(); c.click(); out.push(c.checked); r.click();
+        try { f.requestSubmit(b); } catch (e) { out.push(e.name); }
+        try { f.requestSubmit(i); } catch (e) { out.push(e.name); }
+        out.join()";
+    assert_eq!(eval(&mut h, code), "submit,text,text,reset,false,TypeError");
+    assert_eq!(eval(&mut h, "log.sort().join()"), "reset,submit button,submit button");
+}
+
+/// The names of `createEvent` and the positions of `insertAdjacentHTML` are ASCII case-insensitive (DOM 4.5, 4.9):
+/// `toLowerCase` maps the Kelvin sign to `k`, so a name with it matched before.
+#[test]
+fn the_names_of_create_event_are_ascii_case_insensitive() {
+    let mut h = page();
+    let code = "const out = [];
+        out.push(document.createEvent('KEYBOARDEVENT').constructor.name);
+        try { document.createEvent('\\u212AeyboardEvent'); out.push('made'); } catch (e) { out.push(e.name); }
+        const d = document.createElement('div'); document.body.append(d);
+        d.insertAdjacentHTML('BeforeEnd', '<i></i>'); out.push(d.firstChild.localName);
+        out.join()";
+    assert_eq!(eval(&mut h, code), "KeyboardEvent,NotSupportedError,i");
+}

@@ -78,7 +78,7 @@ impl Page {
                 if let Some(form) = forms::form_owner(dom, n) {
                     self.submit_form(form, Some(n));
                 }
-            } else if dom.attr(n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("reset")) {
+            } else if dom.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("reset")) {
                 if let Some(form) = forms::form_owner(dom, n) {
                     self.reset_form(form);
                 }

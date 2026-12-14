@@ -400,7 +400,7 @@
     for (const o of [...intersectionObservers]) { const c = intersectionChanges(o); if (c) calls.push([o, c]); }
     for (const [o, [callback, entries]] of calls) {
       try {
-        callback.call(o, entries, o);
+        Reflect.apply(callback, o, [entries, o]);
       } catch (e) {
         report(e);
       }
@@ -417,7 +417,8 @@
     const timeout = member(options, 'timeout');
     if (timeout !== undefined) num(timeout);
     const start = win.performance.now();
-    return setTimer(false, () => callback.call(win, { didTimeout: false, timeRemaining: () => Math.max(0, Math.round((50 - (win.performance.now() - start)) * 10) / 10) }), 0, []);
+    const timeRemaining = () => Math.max(0, Math.round((50 - (win.performance.now() - start)) * 10) / 10);
+    return setTimer(false, () => Reflect.apply(callback, win, [{ didTimeout: false, timeRemaining }]), 0, []);
   });
   expose('cancelIdleCallback', (id) => clearTimer(id));
 

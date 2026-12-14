@@ -301,7 +301,7 @@
     keys() { $.owner(this, 'list'); return keys(this); },
     forEach(callback, thisArg) {
       $.owner(this, 'list');
-      for (let i = 0; i < listLength(this); i++) callback.call(thisArg, listItem(this, i), i, this);
+      for (let i = 0; i < listLength(this); i++) Reflect.apply(callback, thisArg, [listItem(this, i), i, this]);
     },
   };
   for (const name of ['NodeList', 'DOMTokenList']) {
@@ -478,7 +478,7 @@
 
   // `where` is a string that the caller converted.
   const adjacent = (el, where, n) => {
-    switch (where.toLowerCase()) {
+    switch (asciiLower(where)) {
       case 'beforebegin': if (parentOf(el)) $.insert(parentOf(el), n, el); else return false; break;
       case 'afterbegin': $.insert(el, n, firstOf(el)); break;
       case 'beforeend': $.insert(el, n, null); break;
@@ -499,7 +499,7 @@
     insertAdjacentText(where, text) { $.attr(this, 'id'); where = str(where); text = str(text); adjacent(this, where, doc.createTextNode(text)); },
     insertAdjacentHTML(where, text) {
       $.attr(this, 'id');
-      const w = str(where).toLowerCase();
+      const w = asciiLower(str(where));
       text = str(text);
       let context = this;
       if (w === 'beforebegin' || w === 'afterend') {
@@ -541,6 +541,8 @@
     if (!Number.isFinite(v)) throw new TypeError('The value is not a finite number');
     return v;
   };
+  // ASCII lowercase: `toLowerCase` maps more characters (the Kelvin sign gives `k`).
+  const asciiLower = (s) => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
   const reflectors = {
     str: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, str(v)); } }),
     bool: (attr) => ({ get() { return $.attr(this, attr) !== null; }, set(v) { $.setAttr(this, attr, v ? '' : null); } }),
@@ -553,14 +555,15 @@
       set(v) { $.setAttr(this, attr, str(v)); },
     }),
     // An enumerated attribute: the known values, the default for no attribute, and the default for a value that is not known.
+    // HTML Standard: the match is ASCII case-insensitive, and the value is not trimmed (`forms::input_type` of Rust).
     enum: (attr, values, missing, invalid = missing) => ({
-      get() { const a = $.attr(this, attr); if (a === null) return missing; const l = a.toLowerCase(); return values.includes(l) ? l : invalid; },
+      get() { const a = $.attr(this, attr); if (a === null) return missing; const l = asciiLower(a); return values.includes(l) ? l : invalid; },
       set(v) { $.setAttr(this, attr, str(v)); },
     }),
     // A CORS settings attribute (HTML, 2.5.4): null for no attribute, and `anonymous` for an empty or unknown value.
     // An assignment of null removes the attribute.
     cors: (attr) => ({
-      get() { const a = $.attr(this, attr); if (a === null) return null; const l = a.toLowerCase(); return l === 'use-credentials' ? l : 'anonymous'; },
+      get() { const a = $.attr(this, attr); if (a === null) return null; const l = asciiLower(a); return l === 'use-credentials' ? l : 'anonymous'; },
       set(v) { $.setAttr(this, attr, v === null ? null : str(v)); },
     }),
     // A string with `[LegacyNullToEmptyString]`: an assignment of null sets the empty string.
@@ -1328,7 +1331,7 @@
     get scrollingElement() { return documentElementOf.call(this); },
     hasFocus() { return true; },
     createEvent(name) {
-      const C = createEventNames[str(name).toLowerCase()];
+      const C = createEventNames[asciiLower(str(name))];
       if (!C) fail('NotSupportedError', 'The event interface is not supported');
       return new C('');
     },
@@ -1421,7 +1424,7 @@
           if (q.length === 0) continue;
           o.#queue = [];
           try {
-            o.#callback.call(o, q, o);
+            Reflect.apply(o.#callback, o, [q, o]);
           } catch (e) {
             report(e);
           }
@@ -1450,7 +1453,7 @@
     frames = [];
     for (const f of list) {
       try {
-        f.callback.call(win, now);
+        Reflect.apply(f.callback, win, [now]);
       } catch (e) {
         report(e);
       }
