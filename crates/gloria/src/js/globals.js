@@ -9,8 +9,10 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, transferOf, messageEvent, str, usv, num, member, seq, callOperation } = S;
+  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, parentOf, connected, firstOf, lastOf, nextOf, previousOf, textOf, tree, transferOf, messageEvent, str, usv, num, member, seq, callOperation } = S;
   const Event = win.Event, doc = win.document;
+  // The function of the start: a script can put its own function in the place of the global.
+  const getComputedStyle = win.getComputedStyle;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
 
   // ---- TreeWalker and NodeIterator ----
@@ -25,7 +27,7 @@
   // The answer of the filter of a traversal for a node. `state.active` stops a filter that calls the traversal.
   const accept = (state, node) => {
     if (state.active) fail('InvalidStateError', 'The filter of the traversal runs now');
-    if (!((1 << (node.nodeType - 1)) & state.whatToShow)) return 3;
+    if (!((1 << ($.kind(node) - 1)) & state.whatToShow)) return 3;
     const filter = state.filter;
     if (filter === null) return 1;
     state.active = true;
@@ -60,25 +62,25 @@
     parentNode() {
       let node = this.#current;
       while (node !== null && node !== this.#s.root) {
-        node = node.parentNode;
+        node = parentOf(node);
         if (node !== null && accept(this.#s, node) === 1) { this.#current = node; return node; }
       }
       return null;
     }
     #children(first) {
       const s = this.#s;
-      let node = first ? this.#current.firstChild : this.#current.lastChild;
+      let node = first ? firstOf(this.#current) : lastOf(this.#current);
       while (node !== null) {
         const result = accept(s, node);
         if (result === 1) { this.#current = node; return node; }
         if (result === 3) {
-          const child = first ? node.firstChild : node.lastChild;
+          const child = first ? firstOf(node) : lastOf(node);
           if (child !== null) { node = child; continue; }
         }
         while (node !== null) {
-          const sibling = first ? node.nextSibling : node.previousSibling;
+          const sibling = first ? nextOf(node) : previousOf(node);
           if (sibling !== null) { node = sibling; break; }
-          const parent = node.parentNode;
+          const parent = parentOf(node);
           if (parent === null || parent === s.root || parent === this.#current) return null;
           node = parent;
         }
@@ -90,15 +92,15 @@
       let node = this.#current;
       if (node === s.root) return null;
       for (;;) {
-        let sibling = next ? node.nextSibling : node.previousSibling;
+        let sibling = next ? nextOf(node) : previousOf(node);
         while (sibling !== null) {
           node = sibling;
           const result = accept(s, node);
           if (result === 1) { this.#current = node; return node; }
-          sibling = next ? node.firstChild : node.lastChild;
-          if (result === 2 || sibling === null) sibling = next ? node.nextSibling : node.previousSibling;
+          sibling = next ? firstOf(node) : lastOf(node);
+          if (result === 2 || sibling === null) sibling = next ? nextOf(node) : previousOf(node);
         }
-        node = node.parentNode;
+        node = parentOf(node);
         if (node === null || node === s.root) return null;
         if (accept(s, node) === 1) return null;
       }
@@ -111,19 +113,19 @@
       const s = this.#s;
       let node = this.#current;
       while (node !== s.root) {
-        let sibling = node.previousSibling;
+        let sibling = previousOf(node);
         while (sibling !== null) {
           node = sibling;
           let result = accept(s, node);
-          while (result !== 2 && node.lastChild !== null) {
-            node = node.lastChild;
+          while (result !== 2 && lastOf(node) !== null) {
+            node = lastOf(node);
             result = accept(s, node);
           }
           if (result === 1) { this.#current = node; return node; }
-          sibling = node.previousSibling;
+          sibling = previousOf(node);
         }
-        if (node === s.root || node.parentNode === null) return null;
-        node = node.parentNode;
+        if (node === s.root || parentOf(node) === null) return null;
+        node = parentOf(node);
         if (accept(s, node) === 1) { this.#current = node; return node; }
       }
       return null;
@@ -133,8 +135,8 @@
       let node = this.#current;
       let result = 1;
       for (;;) {
-        while (result !== 2 && node.firstChild !== null) {
-          node = node.firstChild;
+        while (result !== 2 && firstOf(node) !== null) {
+          node = firstOf(node);
           result = accept(s, node);
           if (result === 1) { this.#current = node; return node; }
         }
@@ -142,9 +144,9 @@
         let up = node;
         while (up !== null) {
           if (up === s.root) return null;
-          sibling = up.nextSibling;
+          sibling = nextOf(up);
           if (sibling !== null) { node = sibling; break; }
-          up = up.parentNode;
+          up = parentOf(up);
         }
         if (sibling === null) return null;
         result = accept(s, node);
@@ -175,8 +177,8 @@
       let before = this.#before;
       for (;;) {
         if (!before) {
-          let next = node.firstChild;
-          for (let up = node; next === null && up !== null && up !== root; up = up.parentNode) next = up.nextSibling;
+          let next = firstOf(node);
+          for (let up = node; next === null && up !== null && up !== root; up = parentOf(up)) next = nextOf(up);
           if (next === null) return null;
           node = next;
         } else {
@@ -195,9 +197,9 @@
       for (;;) {
         if (before) {
           if (node === root) return null;
-          let previous = node.previousSibling;
-          if (previous === null) previous = node.parentNode;
-          else while (previous.lastChild !== null) previous = previous.lastChild;
+          let previous = previousOf(node);
+          if (previous === null) previous = parentOf(node);
+          else while (lastOf(previous) !== null) previous = lastOf(previous);
           if (previous === null) return null;
           node = previous;
         } else {
@@ -228,7 +230,7 @@
   const resizeObservers = new Set(), intersectionObservers = new Set();
   const sync = () => $.observing(resizeObservers.size + intersectionObservers.size > 0);
   const elementArg = (target) => {
-    if (!isNode(target) || target.nodeType !== 1) throw new TypeError('The target is not an element');
+    if (!isNode(target) || $.kind(target) !== 1) throw new TypeError('The target is not an element');
     return target;
   };
   const rect = (x, y, width, height) => new win.DOMRectReadOnly(x, y, width, height);
@@ -266,9 +268,9 @@
         const entries = [];
         for (const [target, last] of o.#targets) {
           let border = [0, 0], content = [0, 0], origin = [0, 0];
-          if (target.isConnected && target.getClientRects().length > 0) {
-            const box = target.getBoundingClientRect();
-            const style = win.getComputedStyle(target);
+          if (connected(target) && tree.clientRects(target).length > 0) {
+            const box = tree.boundingRect(target);
+            const style = getComputedStyle(target);
             const left = px(style.paddingLeft), top = px(style.paddingTop);
             const edgeX = left + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth);
             const edgeY = top + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
@@ -316,7 +318,7 @@
       // The members of the dictionary, in the order of the standard: `root`, `rootMargin`, `threshold`.
       const given = member(options, 'root');
       const root = given === undefined ? null : given;
-      if (root !== null && !(isNode(root) && (root.nodeType === 1 || root.nodeType === 9))) throw new TypeError('The root is not an element or a document');
+      if (root !== null && !(isNode(root) && ($.kind(root) === 1 || $.kind(root) === 9))) throw new TypeError('The root is not an element or a document');
       const margin = member(options, 'rootMargin');
       const marginText = margin === undefined ? '0px' : str(margin);
       // `(double or sequence<double>)`.
@@ -352,10 +354,10 @@
     takeRecords() { return []; }
     static {
       intersectionChanges = (o) => {
-        const root = o.#root !== null && o.#root.nodeType === 1 ? o.#root : null;
+        const root = o.#root !== null && $.kind(o.#root) === 1 ? o.#root : null;
         let bounds;
         if (root) {
-          const r = root.getBoundingClientRect();
+          const r = tree.boundingRect(root);
           bounds = [r.left, r.top, r.right, r.bottom];
         } else {
           bounds = [0, 0, win.innerWidth, win.innerHeight];
@@ -366,9 +368,9 @@
         const entries = [];
         for (const [target, state] of o.#targets) {
           let box = rect(0, 0, 0, 0), overlap = rect(0, 0, 0, 0), intersecting = false;
-          const inRoot = root ? root.contains(target) && root !== target : true;
-          if (target.isConnected && inRoot && target.getClientRects().length > 0) {
-            box = target.getBoundingClientRect();
+          const inRoot = root ? tree.contains(root, target) && root !== target : true;
+          if (connected(target) && inRoot && tree.clientRects(target).length > 0) {
+            box = tree.boundingRect(target);
             const left = Math.max(box.left, bounds[0]), top = Math.max(box.top, bounds[1]);
             const right = Math.min(box.right, bounds[2]), bottom = Math.min(box.bottom, bounds[3]);
             // Boxes that only touch at an edge intersect.
@@ -515,8 +517,11 @@
     return rules;
   };
   const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, supports: 12 };
+  // The text of a rule. A script can give a rule its own `cssText`.
+  let ruleText;
   class CSSRule {
     #text; #sheet;
+    static { ruleText = (r) => r.#text; }
     constructor(key, text, sheet) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       this.#text = text;
@@ -542,7 +547,7 @@
     // `new CSSStyleSheet()` makes a sheet without an element.
     constructor(key, owner) {
       this.#owner = key === secret ? owner : null;
-      this.#source = this.#owner === null ? '' : owner.textContent;
+      this.#source = this.#owner === null ? '' : textOf(owner);
       this.#rules = splitRules(this.#source).map((text) => new CSSRule(secret, text, this));
       if (this.#owner === null) {
         // The members of `CSSStyleSheetInit` of a script, in the order of the standard. `baseURL` is not used.
@@ -566,7 +571,7 @@
       const out = [];
       for (const s of list) {
         s.#adopters.add(ref);
-        if (!s.#disabled) out.push(s.#media, s.#rules.map((r) => r.cssText).join('\n'));
+        if (!s.#disabled) out.push(s.#media, s.#rules.map(ruleText).join('\n'));
       }
       $.setAdopted(root, out);
     }
@@ -588,20 +593,20 @@
     static of(el) {
       let sheet = sheets.get(el);
       // A new text content makes a new sheet.
-      if (sheet === undefined || sheet.#source !== el.textContent) sheets.set(el, sheet = new CSSStyleSheet(secret, el));
+      if (sheet === undefined || sheet.#source !== textOf(el)) sheets.set(el, sheet = new CSSStyleSheet(secret, el));
       return sheet;
     }
     get ownerNode() { return this.#owner; }
     get parentStyleSheet() { this.#owner; return null; }
     get href() { this.#owner; return null; }
     get type() { this.#owner; return 'text/css'; }
-    get title() { return this.#owner === null ? null : this.#owner.getAttribute('title'); }
+    get title() { return this.#owner === null ? null : $.attr(this.#owner, 'title'); }
     get disabled() { return this.#disabled; }
     // The list is the list of the sheet: a script must not change it.
     get cssRules() { return this.#rules; }
     get rules() { return this.#rules; }
     #changed() {
-      if (this.#owner !== null) $.setSheetRules(this.#owner, this.#source, this.#rules.map((r) => r.cssText).join('\n'));
+      if (this.#owner !== null) $.setSheetRules(this.#owner, this.#source, this.#rules.map(ruleText).join('\n'));
       for (const ref of [...this.#adopters]) {
         const root = ref.deref();
         if (root === undefined) this.#adopters.delete(ref);
@@ -678,11 +683,12 @@
     });
   }
   for (const C of [CSSStyleSheet, CSSRule]) { tag(C, C.name); expose(C.name, C); }
-  Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return this.isConnected ? sheetOf(this) : null; }, enumerable: true, configurable: true });
+  Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   // The sheets of the `style` elements. The sheets of the `link` elements are not in the list.
   for (const name of ['Document', 'ShadowRoot']) {
-    Object.defineProperty(win[name].prototype, 'styleSheets', {
-      get() { return [...this.querySelectorAll('style')].filter((el) => el.namespaceURI === 'http://www.w3.org/1999/xhtml').map(sheetOf); },
+    const proto = win[name].prototype;
+    Object.defineProperty(proto, 'styleSheets', {
+      get() { return [...proto.querySelectorAll.call(this, 'style')].filter((el) => $.isHtml(el, 'style')).map(sheetOf); },
       enumerable: true, configurable: true,
     });
   }

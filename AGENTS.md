@@ -127,7 +127,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Interned property names are not collected. A full collection frees the shapes that no live object uses.
 - The interface for host objects is done (`docs/js-engine-design.md`, section 2a; `crates/gloria-js/src/host.rs`;
   the example is `crates/gloria-js/tests/host.rs`): host data in the heap with `trace`, host classes, host state,
-  handles, and hooks for calculated properties. No host uses it yet. `Object.defineProperty` has no hook.
+  handles, and hooks for calculated properties. `Object.defineProperty` of a calculated property calls the `set` hook.
 - The browser half has HTML, the DOM tree, CSS, layout, the display list, and the page (`crates/gloria`), and the reference
   backend (`crates/gloria-ref`). The design and the list of what is not implemented are in `docs/browser-design.md`.
 - The engine is connected to the page. The nodes of the DOM tree are host objects in the heap of the engine
@@ -203,6 +203,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     that file fails if a function of the bindings calls a function that a page can change.
   - An object that a script makes is not guarded. Read the internal state of an instance from a private name, from
     a `WeakMap` of the bindings, or from host data, never from a public property (`blobType` in `net.js`).
+    A node too: use `$.kind`, `$.isHtml`, `$.attr`, `$.control`, `$.collection`, the getters of the start
+    (`S.parentOf`, `S.firstOf`, `S.dataOf`, `S.textOf`, and the others in `prelude.js`), and the methods of the
+    start (`S.tree`). A collection: `S.listLength`, `S.listItem`, `S.listArray`. A range, a signal, an
+    `ImageData`, a rule: the functions of their classes that read the private names (`rangeState`,
+    `S.reasonOf`, `imageParts`, `ruleText`). A typed array, a DataView, or a buffer: `S.viewParts`,
+    `S.typedArrayName`, `S.isArrayBuffer`, `S.copyBuffer`. The first test of `tests/bindings_hardening.rs` gives the nodes
+    and the other objects of its operations an own property for each member (`own`), and it fails if a binding
+    reads or calls one of them.
     `instanceof` is not a brand check.
   - A native function does not trust an argument from the bindings for a decision of security: it reads the
     identity of the caller from `page::Core`, and it checks a method, a header, a URL, and a size itself.

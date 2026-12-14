@@ -10,7 +10,7 @@
   const doc = win.document, Event = win.Event;
   const P = (name) => win[name].prototype;
   const createElement = P('Document').createElement, importNode = P('Document').importNode, cloneNode = P('Node').cloneNode;
-  const getAttribute = P('Element').getAttribute;
+  const getAttribute = P('Element').getAttribute, getAttributeNames = P('Element').getAttributeNames;
   const report = (e) => hooks.reportError(e);
   // The getters of the start. A script can give a node its own `localName`, `isConnected`, or `ownerDocument`, and
   // some functions here run in an algorithm of the tree.
@@ -74,8 +74,8 @@
     $.customDefined(el);
     const face = def.formAssociated ? associate(el) : null;
     if (def.attributeChanged !== undefined) {
-      for (const attr of [...el.attributes]) {
-        if (def.observed.has(attr.name)) react(el, def.attributeChanged, [attr.name, null, attr.value, null]);
+      for (const name of getAttributeNames.call(el)) {
+        if (def.observed.has(name)) react(el, def.attributeChanged, [name, null, getAttribute.call(el, name), null]);
       }
     }
     if (shown(el)) react(el, def.connected, []);
@@ -366,7 +366,7 @@
   mix(P('Node'), {
     cloneNode() {
       const copy = cloneNode.call(this, arguments[0]);
-      if (byName.size !== 0 && $.isShown(copy.ownerDocument || copy)) {
+      if (byName.size !== 0 && $.isShown(ownerDocumentOf.call(copy) || copy)) {
         for (const el of elements(copy)) upgrade(el);
       }
       return copy;

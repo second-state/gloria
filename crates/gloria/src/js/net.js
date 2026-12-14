@@ -6,22 +6,19 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, follow, str, usv, num, member, seq, record, eventType, eventInit } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, reasonOf, follow, str, usv, num, member, seq, record, eventType, eventInit } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const getterOf = (name, key) => (dom ? Object.getOwnPropertyDescriptor(win[name].prototype, key).get : undefined);
+  const documentElementOf = getterOf('Document', 'documentElement'), outerHTMLOf = getterOf('Element', 'outerHTML');
 
   // ---- Bytes ----
 
-  const isBuffer = (v) => v instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && v instanceof SharedArrayBuffer);
-  const detachedOf = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
+  const isBuffer = (v) => S.isArrayBuffer(v) || S.isSharedBuffer(v);
   // A copy of the bytes of a buffer or of a view ("get a copy of the bytes held by the buffer source"). A
   // detached buffer holds no bytes: a conversion callback of a script can detach it before the copy.
-  const copyBytes = (v) => {
-    const buffer = isBuffer(v) ? v : v.buffer;
-    if (buffer instanceof ArrayBuffer && detachedOf.call(buffer)) return new U8(0);
-    return isBuffer(v) ? new U8(v.slice(0)) : new U8(v.buffer, v.byteOffset, v.byteLength).slice();
-  };
+  const copyBytes = (v) => new U8(S.copyBuffer(v));
   // The ArrayBuffer that has exactly the bytes of a Uint8Array. Rust reads only such a buffer.
   const exact = (bytes) => (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer ? bytes.buffer : bytes.slice().buffer);
   const utf8 = (text) => new U8($.utf8Encode(text));
@@ -37,7 +34,7 @@
 
   // ---- URLSearchParams ----
 
-  let paramsReset, paramsAttach, isParams;
+  let paramsReset, paramsAttach, isParams, paramsText;
   class URLSearchParams {
     #list = [];
     // The function of the URL that owns this object. It gets the new query.
@@ -102,6 +99,7 @@
       paramsReset = (p, query) => { p.#list = $.formDecode(query); };
       paramsAttach = (p, owner) => { p.#owner = owner; };
       isParams = (v) => v !== null && typeof v === 'object' && #list in v;
+      paramsText = (p) => $.formEncode(p.#list);
     }
   }
   Object.defineProperty(URLSearchParams.prototype, Symbol.iterator, { value: URLSearchParams.prototype.entries, writable: true, configurable: true });
@@ -376,13 +374,15 @@
     encode(input = '') { return utf8(usv(input)); }
     encodeInto(source, destination) {
       source = str(source);
-      if (!(destination instanceof U8)) throw new TypeError('The destination is not a Uint8Array');
+      if (!ArrayBuffer.isView(destination) || S.typedArrayName(destination) !== 'Uint8Array') throw new TypeError('The destination is not a Uint8Array');
+      // A script can give the array its own `length` or `set`.
+      const room = S.viewParts(destination)[4];
       let read = 0, written = 0;
       // One code point at a time: a code point that does not fit is not written in part.
       for (const ch of source) {
         const bytes = utf8(ch.toWellFormed());
-        if (written + bytes.length > destination.length) break;
-        destination.set(bytes, written);
+        if (written + bytes.length > room) break;
+        U8.prototype.set.call(destination, bytes, written);
         written += bytes.length;
         read += ch.length;
       }
@@ -641,7 +641,7 @@
   const extractBody = (value) => {
     if (typeof value === 'string') return [utf8(usv(value)), 'text/plain;charset=UTF-8'];
     if (isBlob(value)) return [blobBytes(value), blobType(value) || null];
-    if (isParams(value)) return [utf8(value.toString()), 'application/x-www-form-urlencoded;charset=UTF-8'];
+    if (isParams(value)) return [utf8(paramsText(value)), 'application/x-www-form-urlencoded;charset=UTF-8'];
     if (isFormData(value)) {
       const [boundary, bytes] = $.multipartEncode(nativeEntries(value));
       return [new U8(bytes), `multipart/form-data; boundary=${boundary}`];
@@ -799,8 +799,8 @@
       // The signal of the request follows the signal of the init. `AbortSignal.any` would convert a list of the bindings.
       const controller = new win.AbortController();
       if (signal) {
-        if (isAborted(signal)) controller.abort(signal.reason);
-        else follow(signal, () => controller.abort(signal.reason));
+        if (isAborted(signal)) controller.abort(reasonOf(signal));
+        else follow(signal, () => controller.abort(reasonOf(signal)));
       }
       s.signal = controller.signal;
       const guard = s.mode === 'no-cors' ? 'request-no-cors' : 'request';
@@ -1243,7 +1243,7 @@
   expose('fetch', (input, init) => new Promise((resolve, reject) => {
     const s = requestState(new Request(input, init));
     const signal = s.signal;
-    if (isAborted(signal)) return reject(signal.reason);
+    if (isAborted(signal)) return reject(reasonOf(signal));
     let response = null;
     let body = null;
     let settle = null;
@@ -1268,7 +1268,7 @@
     });
     follow(signal, () => {
       stop();
-      if (settle) settle.no(signal.reason); else reject(signal.reason);
+      if (settle) settle.no(reasonOf(signal)); else reject(reasonOf(signal));
     });
   }));
 
@@ -1385,8 +1385,10 @@
       const headers = this.#headers.map((h) => [h[0], h[1]]);
       if (body !== null && body !== undefined && this.#method !== 'GET' && this.#method !== 'HEAD') {
         let type;
-        if (isNode(body) && body.nodeType === 9) {
-          bytes = utf8(body.documentElement ? body.documentElement.outerHTML : '');
+        if (isNode(body) && $.kind(body) === 9) {
+          // A script can give a document its own `documentElement`.
+          const root = documentElementOf.call(body);
+          bytes = utf8(root ? outerHTMLOf.call(root) : '');
           type = 'text/html;charset=UTF-8';
         } else {
           [bytes, type] = extractBody(body);

@@ -5,7 +5,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { mix, dispatch, str, num, member, seq } = S;
+  const { mix, dispatch, str, num, member, seq, tree } = S;
   const P = (name) => win[name].prototype;
   const Event = win.Event;
   const setAttribute = P('Element').setAttribute;
@@ -28,7 +28,7 @@
   // The slot of a node. A slot in a shadow tree with the mode `closed` is not shown.
   const slotOf = (node) => {
     const slot = $.assignedSlot(node);
-    return slot !== null && isOpen(slot.getRootNode()) ? slot : null;
+    return slot !== null && isOpen(tree.root(slot)) ? slot : null;
   };
   const html = {
     getHTML(options) {
