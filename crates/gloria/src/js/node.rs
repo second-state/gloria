@@ -57,13 +57,17 @@ pub(crate) fn record(
         return Ok(());
     }
     let kind = vm.str(kind);
-    let added = Value::obj(vm.new_array(added.iter().map(|n| n.value()).collect()));
-    let removed = Value::obj(vm.new_array(removed.iter().map(|n| n.value()).collect()));
+    let (added_nodes, removed_nodes): (Vec<Value>, Vec<Value>) = (added.iter().map(|n| n.value()).collect(), removed.iter().map(|n| n.value()).collect());
     let (attr, old) = (opt_str(vm, attr), opt_str(vm, old));
-    let args = [kind, target.value(), added, removed, nv(prev), nv(next), attr, old];
     if observing {
-        hook(vm, "mutation", &args)?;
+        // `addedNodes` and `removedNodes` of a `MutationRecord` are static `NodeList` objects.
+        let added = collections::new(vm, target.value(), Kind::Static(added_nodes.clone()));
+        let removed = collections::new(vm, target.value(), Kind::Static(removed_nodes.clone()));
+        hook(vm, "mutation", &[kind, target.value(), added, removed, nv(prev), nv(next), attr, old])?;
     }
+    let added = Value::obj(vm.new_array(added_nodes));
+    let removed = Value::obj(vm.new_array(removed_nodes));
+    let args = [kind, target.value(), added, removed, nv(prev), nv(next), attr, old];
     // The reactions of custom elements wait until the function of the DOM returns to the script (`js::boundary`).
     if custom && hook(vm, "customReaction", &args)? == Value::TRUE {
         vm.request_boundary();

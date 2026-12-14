@@ -89,25 +89,35 @@ fn random_bytes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     vm.new_array_buffer(&bytes).map(Value::obj)
 }
 
-/// `$.btoa(text)`: the base64 text of a string that has one byte for each character, or `null` for a string
-/// with a character above U+00FF.
+/// `$.btoa(value)`: the base64 text of a string that has one byte for each character, or `null` for a string
+/// with a character above U+00FF. If `value` is an ArrayBuffer, the text has its bytes: the structured clone makes
+/// the text of the bytes of a Blob without a string for the bytes.
 fn btoa(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let text = string(vm, arg(args, 0))?;
-    let mut bytes = Vec::with_capacity(text.len());
-    for c in text.chars() {
-        match u8::try_from(c as u32) {
-            Ok(b) => bytes.push(b),
-            Err(_) => return Ok(Value::NULL),
+    let bytes = match vm.array_buffer_bytes(arg(args, 0)) {
+        Some(bytes) => bytes,
+        None => {
+            let text = string(vm, arg(args, 0))?;
+            let mut bytes = Vec::with_capacity(text.len());
+            for c in text.chars() {
+                match u8::try_from(c as u32) {
+                    Ok(b) => bytes.push(b),
+                    Err(_) => return Ok(Value::NULL),
+                }
+            }
+            bytes
         }
-    }
+    };
+    vm.check_str_len(bytes.len().div_ceil(3) * 4)?;
     Ok(vm.heap.str_from(&crate::net::http::base64_encode(&bytes)))
 }
 
-/// `$.atob(text)`: the string with one character for each byte of the base64 text (forgiving-base64 decode of
-/// the Infra Standard), or `null` for text that is not base64.
+/// `$.atob(text, buffer)`: the string with one character for each byte of the base64 text (forgiving-base64 decode
+/// of the Infra Standard), or `null` for text that is not base64. If `buffer` is true, the result is an ArrayBuffer
+/// with the bytes: the structured clone reads the bytes of a text record without a string for each byte.
 fn atob(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     match crate::net::http::forgiving_base64_decode(&text) {
+        Some(bytes) if arg(args, 1) == Value::TRUE => super::net::new_buffer(vm, &bytes),
         Some(bytes) => {
             let out: String = bytes.iter().map(|&b| b as char).collect();
             Ok(vm.heap.str_from(&out))

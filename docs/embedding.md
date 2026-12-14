@@ -889,7 +889,8 @@ limit for each of them, as it has for the canvases:
 
 | | The default | The host sets | The host reads | Above the limit |
 |---|---|---|---|---|
-| The messages that wait: `postMessage` to a worker, to its owner, to a message port in another heap, and to a window of another origin | 128 MiB | `Page::set_message_limit(bytes)` | `Page::message_memory()` | `postMessage` throws `QuotaExceededError`; a message for a window of another origin does not go, and the log gets a `Warn` line |
+| The messages that wait: `postMessage` to a worker, to its owner, to a message port in another heap, and to a window of another origin; the bodies of the requests that the host did not send | 128 MiB | `Page::set_message_limit(bytes)` | `Page::message_memory()` | `postMessage` throws `QuotaExceededError`; a message for a window of another origin does not go, and the log gets a `Warn` line; a request fails as a network error |
+| The states of the session history (`history.pushState`, `history.replaceState`) of the page and of its frames. The history stays when the page navigates, so this budget is apart from the messages: the states of an earlier site do not take the memory of the next site | 32 MiB | `Page::set_history_limit(bytes)` | `Page::history_memory()` | The page removes the oldest entries of other documents of the frame that have a state; if the states of the current document do not fit, `pushState` throws `DataCloneError` |
 | The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
 | The styles, the fragment trees, and the display lists of the documents | 256 MiB | `Page::set_layout_limit(bytes)` | `Page::layout_memory()` | The document shows nothing, and the host gets `PageEvent::OutOfMemory` ("The layout limit", below) |
 | The states of the compression streams (`CompressionStream`, `DecompressionStream`) | 64 MiB | No setter | `Page::stream_memory()` | The constructor throws a `RangeError` |
@@ -1088,7 +1089,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
 | `NavSettings` | Fields will come. |
-| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `set_layout_limit`, `layout_memory`, `memory_peaks`, `eval`, `gc` | Expected to change. |
+| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `set_history_limit`, `history_memory`, `set_layout_limit`, `layout_memory`, `memory_peaks`, `eval`, `gc` | Expected to change. |
 | `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |
 | The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
 | The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |

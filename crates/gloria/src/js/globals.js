@@ -236,6 +236,70 @@
   const rect = (x, y, width, height) => new win.DOMRectReadOnly(x, y, width, height);
   const px = (text) => parseFloat(text) || 0;
   let resizeChanges, intersectionChanges;
+
+  // The entries that the observers give to their callbacks. The key `made` marks a construction of the bindings.
+  const made = {};
+  const illegal = (key) => { if (key !== made) throw new TypeError('Illegal constructor'); };
+  let makeSize;
+  class ResizeObserverSize {
+    #s;
+    constructor(key) { illegal(key); }
+    get inlineSize() { return this.#s[0]; }
+    get blockSize() { return this.#s[1]; }
+    static { makeSize = (inline, block) => { const s = new ResizeObserverSize(made); s.#s = [inline, block]; return s; }; }
+  }
+  tag(ResizeObserverSize, 'ResizeObserverSize');
+  expose('ResizeObserverSize', ResizeObserverSize);
+  // The members of a `ResizeObserverEntry`. Each list of sizes is one frozen array, so a member gives the same array each time.
+  const resizeF = { target: null, contentRect: null, borderBoxSize: null, contentBoxSize: null, devicePixelContentBoxSize: null };
+  let makeResizeEntry;
+  class ResizeObserverEntry {
+    #e;
+    constructor(key) { illegal(key); }
+    static {
+      S.props(this, resizeF, (o) => o.#e);
+      makeResizeEntry = (fields) => { const e = new ResizeObserverEntry(made); e.#e = fields; return e; };
+    }
+  }
+  tag(ResizeObserverEntry, 'ResizeObserverEntry');
+  expose('ResizeObserverEntry', ResizeObserverEntry);
+  // `IntersectionObserverEntry` has a constructor with an `IntersectionObserverEntryInit` (Intersection Observer,
+  // section 2.3). Each member of the dictionary is required.
+  const intersectionF = { time: 0, rootBounds: null, boundingClientRect: null, intersectionRect: null, isIntersecting: false, intersectionRatio: 0, target: null };
+  const fromRect = win.DOMRectReadOnly.fromRect;
+  class IntersectionObserverEntry {
+    #e;
+    constructor(init, fields) {
+      if (init === made) {
+        this.#e = fields;
+        return;
+      }
+      if (arguments.length < 1) throw new TypeError('An IntersectionObserverEntry needs an IntersectionObserverEntryInit');
+      const required = (name) => {
+        const v = member(init, name);
+        if (v === undefined) throw new TypeError(`The member '${name}' of IntersectionObserverEntryInit is required`);
+        return v;
+      };
+      const double = (v) => {
+        v = num(v);
+        if (!Number.isFinite(v)) throw new TypeError('The value is not a finite number');
+        return v;
+      };
+      // The members in the order of Web IDL.
+      const boundingClientRect = fromRect.call(win.DOMRectReadOnly, required('boundingClientRect'));
+      const intersectionRatio = double(required('intersectionRatio'));
+      const intersectionRect = fromRect.call(win.DOMRectReadOnly, required('intersectionRect'));
+      const isIntersecting = Boolean(required('isIntersecting'));
+      const bounds = required('rootBounds');
+      const rootBounds = bounds === null ? null : fromRect.call(win.DOMRectReadOnly, bounds);
+      const target = elementArg(required('target'));
+      const time = double(required('time'));
+      this.#e = { __proto__: null, time, rootBounds, boundingClientRect, intersectionRect, isIntersecting, intersectionRatio, target };
+    }
+    static { S.props(this, intersectionF, (o) => o.#e); }
+  }
+  tag(IntersectionObserverEntry, 'IntersectionObserverEntry');
+  expose('IntersectionObserverEntry', IntersectionObserverEntry);
   class ResizeObserver {
     #callback;
     // The size of each target that the callback got last: the widths and the heights of the two boxes.
@@ -281,9 +345,9 @@
           const now = `${content[0]},${content[1]},${border[0]},${border[1]}`;
           if (now === last) continue;
           o.#targets.set(target, now);
-          const size = (s) => Object.freeze([Object.freeze({ inlineSize: s[0], blockSize: s[1] })]);
+          const size = (s) => Object.freeze([makeSize(s[0], s[1])]);
           const ratio = win.devicePixelRatio;
-          entries.push(Object.freeze({ target, contentRect: rect(origin[0], origin[1], content[0], content[1]), borderBoxSize: size(border), contentBoxSize: size(content),
+          entries.push(makeResizeEntry({ __proto__: null, target, contentRect: rect(origin[0], origin[1], content[0], content[1]), borderBoxSize: size(border), contentBoxSize: size(content),
             devicePixelContentBoxSize: size([Math.round(content[0] * ratio), Math.round(content[1] * ratio)]) }));
         }
         return entries.length ? [o.#callback, entries] : null;
@@ -384,7 +448,7 @@
           if (index === state.index && intersecting === state.intersecting) continue;
           state.index = index;
           state.intersecting = intersecting;
-          entries.push(Object.freeze({ time: win.performance.now(), target, rootBounds: rect(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]),
+          entries.push(new IntersectionObserverEntry(made, { __proto__: null, time: win.performance.now(), target, rootBounds: rect(bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]),
             boundingClientRect: box, intersectionRect: overlap, isIntersecting: intersecting, intersectionRatio: ratio }));
         }
         return entries.length ? [o.#callback, entries] : null;

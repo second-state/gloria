@@ -5,6 +5,7 @@
 //! A host that follows redirects in its `Network` gives the last response with the last URL: the page trusts
 //! that URL. Then the host must also process the `Set-Cookie` headers of the hops that the page does not see.
 
+use crate::budget::Charge;
 use crate::dom::{DomTree, ElementState, NodeId};
 use crate::forms::ValidationProblem;
 use crate::geom::Point;
@@ -15,6 +16,8 @@ use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
 use crate::frames::HandOff;
 use crate::page::{Core, Load, LogLevel, Page, Pending};
+use std::cell::{Ref, RefCell};
+use std::rc::{Rc, Weak};
 
 /// What the page tells the host. `Page::take_events` returns the events in the order in which they occurred.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +136,72 @@ pub(crate) struct PendingNav {
     data: Vec<u8>,
 }
 
+/// The largest number of entries of the session history of one frame. A script controls the number of entries
+/// (`history.pushState` in a loop), and each entry can have a state. Firefox (`browser.sessionhistory.max_entries`)
+/// and Chrome keep 50 entries: a new entry above the limit removes the oldest entry.
+pub(crate) const MAX_HISTORY_ENTRIES: usize = 50;
+
+/// The largest number of bytes of the URLs and of the referrers of the entries of the session history of one
+/// frame (`HistoryEntry::text_bytes`). A script controls them (`history.pushState`, `location.hash`), and one URL
+/// can have 2 MiB (`MAX_URL_LEN`): without this limit, 50 entries of a frame held 100 MiB that no budget counts.
+/// Usual entries have less than 1 KiB, so the limit removes entries only for long URLs. Above the limit the oldest
+/// entries go away, as above `MAX_HISTORY_ENTRIES`. The current entry stays.
+pub(crate) const MAX_HISTORY_TEXT_BYTES: usize = 2 << 20;
+
+/// The largest size of the state of one history entry: the bytes of its JSON text. Firefox has the same limit
+/// (`browser.history.maxStateObjectSize`). `history.pushState` with a larger state throws a `DataCloneError`.
+pub(crate) const MAX_STATE_BYTES: usize = 16 << 20;
+
+/// The state of a history entry (`history.pushState`): the JSON text of the structured clone. The text is in the
+/// budget of the session history of the page (`Core::history_held`) while an entry, the action queue, or a
+/// document holds it. The entries and the document share one copy.
+///
+/// A `pushState` without room discards the states of the oldest entries of other documents of its frame
+/// (`js::state`): the text and the bytes go at once, and the page removes the entries after the task
+/// (`Page::drop_discarded_entries`).
+pub(crate) struct HistoryState {
+    held: RefCell<Option<(String, Charge)>>,
+    bytes: usize,
+    foreign: bool,
+}
+
+impl HistoryState {
+    pub(crate) fn new(text: String, charge: Charge, foreign: bool) -> Rc<HistoryState> {
+        let bytes = charge.bytes();
+        Rc::new(HistoryState { held: RefCell::new(Some((text, charge))), bytes, foreign })
+    }
+
+    /// The JSON text, or the empty text (no state) if the state was discarded.
+    pub(crate) fn text(&self) -> Ref<'_, str> {
+        Ref::map(self.held.borrow(), |h| h.as_ref().map_or("", |(text, _)| text.as_str()))
+    }
+
+    /// The bytes in the budget, and true if a foreign document holds them. `None` if the state was discarded.
+    pub(crate) fn charge(&self) -> Option<(usize, bool)> {
+        self.held.borrow().as_ref().map(|_| (self.bytes, self.foreign))
+    }
+
+    pub(crate) fn discarded(&self) -> bool {
+        self.held.borrow().is_none()
+    }
+
+    pub(crate) fn discard(&self) {
+        self.held.borrow_mut().take();
+    }
+}
+
+impl PartialEq for HistoryState {
+    fn eq(&self, other: &HistoryState) -> bool {
+        *self.text() == *other.text()
+    }
+}
+
+impl std::fmt::Debug for HistoryState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HistoryState({} bytes)", self.bytes)
+    }
+}
+
 /// One entry of the session history.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HistoryEntry {
@@ -140,8 +209,8 @@ pub(crate) struct HistoryEntry {
     pub scroll: Point,
     /// The number of the document. Two entries with one number differ only in the fragment.
     pub document: u64,
-    /// The state of `history.pushState` (JSON text).
-    pub state: Option<String>,
+    /// The state of `history.pushState`.
+    pub state: Option<Rc<HistoryState>>,
     /// `document.referrer` of the document of the entry.
     pub referrer: String,
     /// For an `about:` document of a frame: its origin and the URL that gives the origin. A traversal to the
@@ -149,11 +218,19 @@ pub(crate) struct HistoryEntry {
     pub about_origin: Option<(crate::page::DocOrigin, String)>,
 }
 
+impl HistoryEntry {
+    /// The bytes of the text of the entry for `MAX_HISTORY_TEXT_BYTES`.
+    fn text_bytes(&self) -> usize {
+        self.url.len() + self.referrer.len() + self.about_origin.as_ref().map_or(0, |(_, url)| url.len())
+    }
+}
+
 pub(crate) struct NavState {
     /// `document.referrer` of the document that the page commits next.
     next_referrer: String,
-    /// True while the page dispatches `beforeunload` or `unload`: a script cannot start a navigation then.
-    unloading: bool,
+    /// True while the page dispatches `beforeunload`, `pagehide`, or `unload`: a script cannot start a navigation
+    /// then, and the session history does not change (`Page::frame_work`).
+    pub(crate) unloading: bool,
     pub entries: Vec<HistoryEntry>,
     pub index: usize,
     document: u64,
@@ -186,6 +263,11 @@ impl NavState {
         }
     }
 
+    /// The states of the entries of the other documents of the frame, the oldest first: a `pushState` without
+    /// room can discard them (`Core::history_old`).
+    pub(crate) fn old_states(&self) -> Vec<Weak<HistoryState>> {
+        self.entries.iter().filter(|e| e.document != self.document).filter_map(|e| e.state.as_ref().map(Rc::downgrade)).collect()
+    }
 }
 
 /// True if a navigation of a frame to this URL gives the URL to the host (`PageEvent::OpenUrlRequest`): the page
@@ -586,7 +668,8 @@ impl Page {
             self.nav.restore_scroll = Some(entry.scroll);
             self.c.paint_dirty = true;
             self.c.nav_state = entry.state.clone();
-            self.state_event(&["popstate", entry.state.as_deref().unwrap_or("")]);
+            let text = entry.state.as_ref().map(|s| s.text().to_string()).unwrap_or_default();
+            self.state_event(&["popstate", &text]);
             if fragment_of(&old_url) != fragment_of(&entry.url) {
                 self.state_event(&["hashchange", &old_url, &entry.url]);
             }
@@ -611,7 +694,7 @@ impl Page {
     }
 
     /// `history.pushState` and `history.replaceState`: the native function changed the URL of the document already.
-    pub(crate) fn push_state(&mut self, url: String, state: Option<String>, replace: bool) {
+    pub(crate) fn push_state(&mut self, url: String, state: Option<Rc<HistoryState>>, replace: bool) {
         if self.nav.entries.is_empty() {
             return;
         }
@@ -625,15 +708,90 @@ impl Page {
             entry.state = state.clone();
         } else {
             let scroll = self.c.scroll;
-            self.nav.entries.truncate(self.nav.index + 1);
             let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
-            self.nav.entries.push(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer, about_origin });
-            self.nav.index = self.nav.entries.len() - 1;
+            self.add_entry(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer, about_origin });
         }
         self.c.nav_state = state;
+        self.limit_history_text();
         if changed {
             self.events.push(PageEvent::UrlChanged { url });
         }
+    }
+
+    /// Adds an entry after the current entry, and the entries after the current entry go away. Above
+    /// `MAX_HISTORY_ENTRIES` the oldest entries go away. A traversal that waits for an entry that went away
+    /// makes a new entry (`remove_entries`).
+    fn add_entry(&mut self, entry: HistoryEntry) {
+        let current = self.nav.index;
+        if self.nav.entries.len() > current + 1 {
+            self.remove_entries(|i, _| i > current);
+        }
+        self.nav.entries.push(entry);
+        self.nav.index = self.nav.entries.len() - 1;
+        let extra = self.nav.entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
+        if extra > 0 {
+            self.remove_entries(|i, _| i < extra);
+        }
+        self.limit_history_text();
+    }
+
+    /// Removes the oldest entries before the current entry while the text of the entries is above
+    /// `MAX_HISTORY_TEXT_BYTES`. Each change of the URL of an entry calls this.
+    fn limit_history_text(&mut self) {
+        let mut over = self.nav.entries.iter().map(HistoryEntry::text_bytes).sum::<usize>().saturating_sub(MAX_HISTORY_TEXT_BYTES);
+        let mut extra = 0;
+        while over > 0 && extra < self.nav.index {
+            over = over.saturating_sub(self.nav.entries[extra].text_bytes());
+            extra += 1;
+        }
+        if extra > 0 {
+            self.remove_entries(|i, _| i < extra);
+        }
+    }
+
+    /// Removes the entries whose state a `pushState` without room discarded (`HistoryState::discard`). The
+    /// page calls this before it does the actions of a frame.
+    ///
+    /// A script of another frame can discard a state of this frame, and a traversal can go to its entry before
+    /// the frame does its actions. That entry is the current entry now: it stays without a state.
+    pub(crate) fn drop_discarded_entries(&mut self) {
+        let discarded = |e: &HistoryEntry| e.state.as_ref().is_some_and(|s| s.discarded());
+        if let Some(entry) = self.nav.entries.get_mut(self.nav.index).filter(|e| discarded(e)) {
+            entry.state = None;
+        }
+        if self.nav.entries.iter().any(discarded) {
+            self.remove_entries(|_, e| discarded(e));
+        }
+    }
+
+    /// Removes the entries for which `gone` is true. The current entry and a traversal that waits get the new
+    /// index of their entry; a traversal whose entry went away makes a new entry.
+    fn remove_entries(&mut self, gone: impl Fn(usize, &HistoryEntry) -> bool) {
+        let mut moved = Vec::with_capacity(self.nav.entries.len());
+        let mut next = 0;
+        for (i, e) in self.nav.entries.iter().enumerate() {
+            moved.push((!gone(i, e)).then(|| {
+                next += 1;
+                next - 1
+            }));
+        }
+        let mut i = 0;
+        self.nav.entries.retain(|_| {
+            i += 1;
+            moved[i - 1].is_some()
+        });
+        // The current entry is not removed: it is the new entry, or an entry of the current document.
+        self.nav.index = moved[..=self.nav.index.min(moved.len() - 1)].iter().rev().flatten().next().copied().unwrap_or(0);
+        let shift = |kind: &mut NavKind| {
+            if let NavKind::Traverse(index) = kind {
+                *index = moved.get(*index).copied().flatten().unwrap_or(usize::MAX);
+            }
+        };
+        if let Some(pending) = self.nav.pending.as_mut() {
+            shift(&mut pending.kind);
+        }
+        let frame = self.frame;
+        self.later.iter_mut().filter(|l| l.frame == frame).for_each(|l| shift(&mut l.kind));
     }
 
     fn save_scroll(&mut self) {
@@ -737,10 +895,9 @@ impl Page {
             // A navigation to the URL of the document makes no new entry.
             if kind == NavKind::Replace || old_url == url {
                 self.nav.entries[self.nav.index] = entry;
+                self.limit_history_text();
             } else {
-                self.nav.entries.truncate(self.nav.index + 1);
-                self.nav.entries.push(entry);
-                self.nav.index = self.nav.entries.len() - 1;
+                self.add_entry(entry);
             }
             self.set_url(&url);
             self.set_target(fragment_of(&url).map(str::to_string));
@@ -1204,14 +1361,9 @@ impl Page {
             NavKind::Replace if !self.nav.entries.is_empty() => {
                 self.nav.entries[self.nav.index] = HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None };
             }
-            _ => {
-                if !self.nav.entries.is_empty() {
-                    self.nav.entries.truncate(self.nav.index + 1);
-                }
-                self.nav.entries.push(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None });
-                self.nav.index = self.nav.entries.len() - 1;
-            }
+            _ => self.add_entry(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None }),
         }
+        self.limit_history_text();
         self.install_document(html, url);
         self.about_asker = None;
         if self.frame != 0 && url.starts_with("about:") {

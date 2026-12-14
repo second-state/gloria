@@ -1908,10 +1908,12 @@ impl Page {
     pub fn set_worker_heap_limit(&mut self, bytes: usize);        // the heap of each worker; 0 is no limit
     pub fn heap_memory(&mut self) -> HeapMemory;                  // the bytes now, the peak, the limits, and the part of the foreign documents
     pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
-    pub fn set_message_limit(&mut self, bytes: usize);            // the messages that wait; the default is 128 MiB
+    pub fn set_message_limit(&mut self, bytes: usize);            // the messages that wait and the request bodies; the default is 128 MiB
     pub fn message_memory(&self) -> usize;
     pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects and `blob:` URLs; the default is 256 MiB
     pub fn blob_memory(&self) -> usize;
+    pub fn set_history_limit(&mut self, bytes: usize);            // the states of the session history; the default is 32 MiB
+    pub fn history_memory(&self) -> usize;
     pub fn stream_memory(&self) -> usize;                         // the states of the compression streams
     pub fn set_layout_limit(&mut self, bytes: usize);             // styles, fragment trees, display lists; the default is 256 MiB
     pub fn layout_memory(&self) -> (usize, usize);                // the bytes now, and the largest value
@@ -2168,10 +2170,11 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 | The bitmaps of the canvases | `Page::set_canvas_limit` |
 | Decoded images | 64 * 1024 * 1024 pixels for one image; no limit for the sum |
 | The bodies of responses, and the cache of the files of modules | None |
-| The messages that wait, and the data of `blob:` URLs | `Page::set_message_limit`, `Page::set_blob_limit` ("The memory of messages and of Blob objects") |
+| The messages that wait, the bodies of requests that the host did not send, and the data of `blob:` URLs | `Page::set_message_limit`, `Page::set_blob_limit` ("The memory of messages and of Blob objects") |
+| The states of the session history | `Page::set_history_limit` ("The budget of the session history") |
 | The state of the compression streams | Its own limit (section 6, "DEFLATE and the compression streams") |
 | The style sheets and the names of elements and attributes | None |
-| The URL of each document and of each entry of the session history | 2 MiB for one URL ("The length of a URL" below); no limit for the number of entries |
+| The URL of each document and of each entry of the session history | 2 MiB for one URL ("The length of a URL" below); 50 entries in the session history of one frame (`navigate::MAX_HISTORY_ENTRIES`), and 2 MiB of URLs and referrers in these entries (`navigate::MAX_HISTORY_TEXT_BYTES`) |
 | The temporary data of a native function, and the free blocks that the system allocator keeps | `docs/js-engine-design.md`, section 2b, "The slack" |
 
 **The part of the foreign documents.** The foreign documents of a page (`frames::foreign_core`: the documents
@@ -2815,8 +2818,8 @@ goes to the other heap. An `ArrayBuffer` in the transfer list is detached in the
 a new buffer with the bytes. The page copies the bytes of each buffer two times (out of one heap, and into the
 other), with or without a transfer.
 A message that the owner sends before the script of the worker ran waits. The messages keep their order.
-No script can make a message that the receiver cannot read, so no test reaches `messageerror`; the handler
-attribute and the event exist.
+A message that the receiver cannot read gives a `messageerror` event: a Blob of the message that does not fit in
+the Blob budget of the page (`tests/blob_clone.rs`).
 
 **Message ports.** A `MessagePort` in the transfer list goes to the other heap. The two ports of a channel
 share a state object while they are in one heap. When one port goes to another heap, the hub makes a pipe with
@@ -2910,9 +2913,9 @@ kinds of memory without a limit for the page: 8 workers and 16 ports with 60 MiB
 a worker that made 4 `blob:` URLs of 50 MiB and ended left 401 MiB. The two budgets of the next paragraph are the
 answer, and the two measurements are tests with exact numbers now.
 
-**The memory of messages and of Blob objects.** A page has three budgets for memory that its scripts control
-(`crates/gloria/src/budget.rs`): the canvases (section 6, "Canvas"), the messages that wait, and the Blob objects
-with the `blob:` URLs. A `Budget` has the bytes that the page holds now and a limit. Each thing that holds bytes
+**The memory of messages and of Blob objects.** A page has four budgets for memory that its scripts control
+(`crates/gloria/src/budget.rs`): the canvases (section 6, "Canvas"), the messages that wait, the Blob objects
+with the `blob:` URLs, and the states of the session history ("The budget of the session history" below). A `Budget` has the bytes that the page holds now and a limit. Each thing that holds bytes
 owns a `Charge`, and the bytes go back when the `Charge` drops. Thus the number of a budget is always the sum of
 the things that exist, and no code path gives bytes back by hand. The foreign documents and their workers
 together hold at most one half of each limit (`frames::foreign_document`, `worker::Rec::foreign`), so a frame of
@@ -2923,10 +2926,78 @@ another origin cannot take the memory that the page needs.
 | The default limit | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`) | 256 MiB (`budget::DEFAULT_BLOB_BYTES`) |
 | The host sets it | `Page::set_message_limit` | `Page::set_blob_limit` |
 | The host reads the bytes | `Page::message_memory` | `Page::blob_memory` |
-| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
-| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
-| Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob` and `File` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
+| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
+| When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates. A body: the host gives the first event of the request, or the request ends or is canceled | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
+| Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning. A request does not go to the host: `fetch` rejects with a `TypeError`, an `XMLHttpRequest` gets a network error, and `sendBeacon` gives false | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob` and `File` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
 | The side that pays | The sender: a worker and its owner are foreign together, and so are the two ends of a pipe | The global scope whose script made the object |
+
+The rule for the bodies of requests: `net_start` reads the size of the body (`Vm::array_buffer_len`) and takes
+the `Charge` before it copies the bytes. Thus one Blob object as the body of many requests counts one time for
+each request, and a script cannot make Rust copy more than the budget. The `Charge` goes back with the first
+event of the request: then the host sent the body. A `keepalive` request has also its own limit of 64 KiB for the
+open bodies of a document (`KEEPALIVE_BYTES`, Fetch Standard).
+
+**The budget of the session history.** The states of `history.pushState` and `history.replaceState` have a budget
+of their own: `Page::set_history_limit`, `Page::history_memory`, and `budget::DEFAULT_HISTORY_BYTES` (32 MiB). The
+foreign documents get one half, as for the other budgets. The session history of the page stays when the page
+navigates. If the states were in the budget of the messages, the states of an earlier site could make the
+`fetch` and the `postMessage` of the next site fail, and the next site can be the login page of a network. The
+default has room for two states of the largest size: a `replaceState` holds the old state and the new state until
+the page does the action after the task. Usual pages keep states of a few KiB.
+
+| | The states of the session history |
+|---|---|
+| What counts | The JSON text of the state of each entry of the session history of each frame, and of each `pushState` or `replaceState` that waits for the end of its task (`navigate::HistoryState`) |
+| When the bytes go back | The entry goes away: a push removes the entries after the current entry, the oldest entry above 50 entries, an entry whose state a push discarded (below), the frame goes away |
+| Above the limit | The push first removes the oldest entries of other documents of its frame that have a state. `pushState` and `replaceState` throw a `DataCloneError` only if the states of the current document and the new state do not fit |
+| The side that pays | The document whose script called the function |
+
+The rules:
+
+- A state is the JSON text of the structured clone (`js/state.js`). A state of more than 16 MiB
+  (`navigate::MAX_STATE_BYTES`; Firefox has the same limit) throws a `DataCloneError`: the HTML Standard
+  serializes the state with StructuredSerializeForStorage, and that operation throws this error. The size check
+  comes before the check of the URL, as in the standard. Rust makes the check: `$.state('push')` gives the reason.
+- The session history of one frame has at most 50 entries (`navigate::MAX_HISTORY_ENTRIES`; Firefox
+  `browser.sessionhistory.max_entries` and Chrome have 50). A new entry above the limit removes the oldest entry
+  (`Page::add_entry`), as Firefox and Chrome do. Each new entry goes through `add_entry`: `pushState`, a navigation
+  to a fragment, and the commit of a document. A traversal that waits for its response gets the new index of its
+  entry; if its entry went away, the document gets a new entry (`Page::remove_entries`). This is also true for
+  the entries after the current entry that a new entry removes.
+- The URLs and the referrers of the entries of one frame have at most 2 MiB together
+  (`navigate::MAX_HISTORY_TEXT_BYTES`; `Page::limit_history_text`). One URL can have 2 MiB, so 50 entries held
+  100 MiB in each frame that no budget counted. Above the limit the oldest entries before the current entry go
+  away, as above 50 entries. Each change of the URL of an entry checks the limit: a new entry, `replaceState`, a
+  navigation to a fragment, and a commit. The queue of the actions of a task drops the pushes that this limit
+  removes (`queue_state`). Usual entries have less than 1 KiB: the limit removes entries only for long URLs.
+- A push without room removes entries, not only their states. The HTML Standard lets a user agent limit the
+  number of states in the session history of a page, and its rule for that limit removes an entry; it has no
+  entry that loses its state. Thus the budget removes the oldest entries of other
+  documents of the frame that have a state, as the limit of 50 entries removes the oldest entries. The entries
+  without a state stay: they hold no budget. The entries of the current document stay: the document uses them.
+- How: before each task of a frame, the page puts the states of the entries of the other documents of the frame
+  into `Core::history_old` (weak references, the oldest first; `NavState::old_states`). The native function
+  (`make_room` in `js/state.rs`) discards these states (`HistoryState::discard`) until the new state fits; it
+  discards nothing if the new state does not fit after all of them. For a foreign document whose part is full,
+  it skips the states of the other documents: they make no room in that part. The text and the bytes go at
+  once. The page removes the entries with a discarded state before it does the actions of the frame
+  (`Page::drop_discarded_entries` in `frame_work`). A script of another frame that calls `pushState` of a frame
+  uses the list of the last task of that frame; an entry that went away since then is not in it, and an entry
+  that came since then is not discarded. A traversal of that frame can go to an entry with a discarded state
+  before the frame does its actions: that entry stays as the current entry, without a state.
+- A navigation keeps the index of its entry while the page dispatches `beforeunload`, `pagehide`, and `unload`.
+  Thus `frame_work` keeps the `PushState` actions and the removal of the discarded entries until the events end
+  (`NavState::unloading`). If the document goes away, its actions go away with it.
+- The native function takes the `Charge` of a state before the action goes into the queue of the task, so a
+  loop of `pushState` in one task is in the budget. The queue keeps only the actions that have an effect
+  (`queue_state` in `js/state.rs`): a `replaceState` directly after a `replaceState` changes that action, a
+  `replaceState` directly after a `pushState` drops the state of the push, and of a run of `pushState` actions
+  only the last 50 stay. The host gets one `UrlChanged` event for a run of `replaceState` calls in one task.
+- The states of the current document count until the page removes their entries after the task. Thus a loop of
+  10 000 `pushState` calls with 1 MiB stores 31 states with the default limit, and the next calls throw a
+  `DataCloneError`; a loop with states of 100 KiB keeps 50 entries and stays below 6 MiB (`tests/memory_review.rs`).
+- The entries, the action, and the document (`Core::nav_state`) share one copy of a state (`Rc<HistoryState>`).
+- The session history of a frame goes away with the frame (`Page::destroy_frame`).
 
 What the two budgets do not count:
 
@@ -2945,6 +3016,24 @@ The rules:
 
 - A Blob object has its own copy of its bytes (a `Uint8Array` in a private field). `slice` copies. `createObjectURL`
   copies the bytes into `Core.blobs`, so a URL and its Blob object count two times, which is what the page holds.
+- The structured clone of a Blob object (HTML Standard, section 2.7) in one heap (`structuredClone`, a port of the
+  same heap, `postMessage` to a window of the same origin) does not copy the bytes: a Blob does not change, so the
+  copy keeps the same `Uint8Array` and the same host object of `$.blobHold`, and the budget has the bytes one time.
+  Each realm has its own `Blob` class. A Blob object of a frame of the same origin is found with `$.realmBlob`: Rust
+  enters the realm of the object, checks its origin, and calls `hooks.blobParts` of that realm.
+- A Blob object that goes to another heap (a worker, a port of a pipe, a `BroadcastChannel`) gives its bytes to
+  the message as one more buffer (`packData` in `common.js`), and the budget of the messages counts them. A message
+  for a window of another origin and the state of a history entry hold the bytes as base64 text (`$.btoa` and
+  `$.atob` read and make an ArrayBuffer: no string has one character for each byte). The receiver makes
+  a new Blob object, and the bytes count in the Blob budget of the receiver. If the receiver has no room for them,
+  the message gives a `messageerror` event; `history.pushState` throws the `RangeError`.
+- The copies of one Blob object in one heap share their bytes, so a script can make many copies for no memory. A
+  message with all the copies has the bytes one time for each copy. Thus the page reads the size of the buffers of
+  a message before it copies them (`js::worker::message`, `Vm::array_buffer_len`). A message, or the list of
+  messages that wait in a port that goes to another heap, that is larger than one queue (`MAX_QUEUE_BYTES`) gives
+  `QuotaExceededError`, and Rust copies none of its bytes (`tests/blob_review.rs`).
+- One File object can be the value of many entries of a `FormData`. The multipart body of the entries goes into
+  the heap, so `net::entries_of` checks the room of the heap before it copies each entry (a `RangeError`).
 - A Blob object keeps a host object with its `Charge` (`$.blobHold`, `js/net.rs`). The collector counts objects,
   not bytes. Thus the page asks the collector to run when the Blob objects hold more than one half of the limit,
   and again after each eighth of the limit more (`budget::much_memory`; the canvases have the same rule).
@@ -3182,7 +3271,10 @@ Implemented:
   `extractContents`, `deleteContents`, `insertNode`, `surroundContents`, `createContextualFragment`, `toString`,
   `getBoundingClientRect`, `getClientRects`) and `Selection` (`getSelection()`, one range, `addRange`,
   `removeAllRanges`, `selectAllChildren`, `collapse`, `extend`, `setBaseAndExtent`, `containsNode`,
-  `deleteFromDocument`, `toString`).
+  `deleteFromDocument`, `toString`). `AbstractRange` is the parent of `Range` and `StaticRange`. A `StaticRange`
+  keeps the four values of its `StaticRangeInit`; a doctype or an `Attr` object as a container throws an
+  `InvalidNodeTypeError`. `InputEvent.getTargetRanges()` gives the ranges of `targetRanges`; the events of the
+  text controls of the page have no target ranges.
 - The network interfaces (`js/net.js`, `js/net.rs`; the tests are `tests/dom_url.rs`, `tests/net_fetch.rs`,
   `tests/net_fetch_rules.rs`, `tests/net_xhr.rs`):
   - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileReader`, `TextEncoder`, `TextDecoder`,
@@ -3208,6 +3300,9 @@ Implemented:
     (`KEPT_REQUESTS`, `KEPT_BYTES`). The documents of one origin hold at most one half of each, so one site does
     not take the place of the beacons of the next sites. A kept fetch ends 30 seconds after its document went
     away (`KEPT_MS`, the Clock of the host). The page cancels a request above these limits.
+  - The body of each request is in the budget of the messages until the host gives the first event of the
+    request (section 9, "The memory of messages and of Blob objects"). Without room the request does not go:
+    `fetch` rejects with a `TypeError`, an `XMLHttpRequest` gets a network error, and `sendBeacon` gives false.
   A network event of such a request is one task of the page. The `load` event of the window does not wait for it.
 - The Streams Standard (`js/streams.js`; the tests are `tests/streams.rs`). The table shows what the page has.
 
@@ -3240,7 +3335,9 @@ Implemented:
   `import.meta.url`, `import.meta.resolve`, and import maps. The page asks for the file of a module one time.
 - The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
   `localStorage` and `sessionStorage` (for each origin, with a quota of 5 MiB of UTF-16 code units),
-  `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange`, the setters of `location`,
+  `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange` (the session history of a frame keeps
+  50 entries, a state has at most 16 MiB, and the states have a budget: section 9, "The budget of the session
+  history"), the setters of `location`,
   `location.replace` with its own navigation kind, `window.open`, `window.close`, `beforeunload` (the host asks
   the user only if the document has the sticky activation: an input event of the user came into it), `pagehide`,
   `unload`, `pageshow`, `visibilitychange`, `document.referrer`, the `pattern` attribute in the validation of a
@@ -3273,9 +3370,11 @@ Not implemented:
   structured clone algorithm (`serialize` and `deserialize` in `js/prelude.js`). It copies primitive values, plain
   objects, arrays, `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer`, typed arrays, `DataView`, Error objects,
   `DOMException`, the wrapper objects of primitive values, and cycles. Two views of one buffer share one buffer in
-  the copy. A function, a symbol, a DOM node, and each other platform object give `DataCloneError`. `Blob`,
-  `File`, and `FormData` are not copied yet: they give `DataCloneError`. The transfer list moves `ArrayBuffer`
-  objects and message ports.
+  the copy. `Blob` and `File` objects are copied with their type, their name, their time, and their bytes (see
+  "The memory of messages and of Blob objects" in section 9). A function, a symbol, a DOM node, `FormData`, and
+  each other platform object give `DataCloneError`. An object with the members or the prototype of a Blob is not a
+  Blob: the clone reads the private state of the object. The transfer list moves `ArrayBuffer` objects and
+  message ports.
 - The page keeps the state of a history entry as text: the record list of the clone as JSON. Thus a `Map`, a
   `Date`, and a cycle are correct states, and a later document of the entry reads the same value.
 - `MessageChannel` and `MessagePort` work in the one thread of the page. A message is a task. A port starts with
@@ -3364,7 +3463,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest` (a byte stream is not implemented: `new ReadableStream({ type: 'bytes' })` throws a `NotSupportedError`) |
@@ -3455,7 +3554,7 @@ Implemented:
   the DOM bindings").
 - Navigation: links, fragments with `:target`, cookies on documents and sub-resources, redirects (301, 302, 303, 307, 308),
   the `Refresh` header and `<meta http-equiv=refresh>`, text and image responses, error pages, the session history with
-  scroll offsets.
+  scroll offsets (at most 50 entries for each frame; a new entry above the limit removes the oldest entry).
 
 Not implemented:
 

@@ -215,6 +215,15 @@ impl Vm {
         Some(out)
     }
 
+    /// The number of bytes of an ArrayBuffer or of a SharedArrayBuffer. The function makes no copy: a host reads
+    /// the size of a list of buffers before it copies them. The result is `None` if the value is not such an
+    /// object. A detached buffer has no bytes.
+    pub fn array_buffer_len(&self, v: Value) -> Option<usize> {
+        let o = crate::builtins::arraybuffer::buffer_of(&self.heap, v)?;
+        let b = crate::builtins::arraybuffer::buf(&self.heap, o);
+        Some(if b.detached { 0 } else { b.len() })
+    }
+
     // ---- The hooks. `ops.rs` calls them. ----
 
     fn host_hooks(&self, o: ObjId) -> Option<&'static HostHooks> {

@@ -112,7 +112,7 @@
   const HREF = 0, PROTOCOL = 1, USERNAME = 2, PASSWORD = 3, SEARCH = 8, HASH = 9, ORIGIN = 10;
   const urlParts = ['href', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
   // `blobType` reads the type that the constructor made valid: the `type` property of an object is a value of the page.
-  let blobBytes, blobType, isBlob;
+  let blobBytes, blobType, isBlob, holdOf;
   class URL {
     #p;
     #params = null;
@@ -179,7 +179,9 @@
   // `$.blobHold`: the bytes go back to the page when the collector frees the two. `$.blobHold` throws a
   // `RangeError` if the page has no memory for the bytes.
   const holdBytes = (size) => (size === 0 ? null : $.blobHold(size));
-  // The key of the constructions of the bindings: they give the chunks and the type that they converted.
+  // The key of the constructions of the bindings: they give the chunks and the type that they converted. A
+  // construction can give `shared` instead of the chunks: `[bytes, hold]`, a Uint8Array that no script holds and
+  // the object of `$.blobHold` for it (the structured clone).
   const made = {};
   // The conversion of a `BlobPart` (`(BufferSource or Blob or USVString)`) when the iterator gives it.
   const blobPart = (part) => {
@@ -201,17 +203,22 @@
     #type;
     #hold;
     constructor(parts, options) {
-      let chunks, type;
-      if (parts === made) [chunks, type] = options;
+      let chunks, type, shared;
+      if (parts === made) [chunks, type, shared] = options;
       else {
         const list = parts === undefined ? [] : blobParts(parts);
         type = blobOptions(options);
         chunks = partBytes(list);
       }
-      let size = 0;
-      for (const c of chunks) size += c.length;
-      this.#hold = holdBytes(size);
-      this.#bytes = concat(chunks);
+      if (shared) {
+        this.#bytes = shared[0];
+        this.#hold = shared[1];
+      } else {
+        let size = 0;
+        for (const c of chunks) size += c.length;
+        this.#hold = holdBytes(size);
+        this.#bytes = concat(chunks);
+      }
       this.#type = /[^\x20-\x7E]/.test(type) ? '' : lower(type);
     }
     get size() { return this.#bytes.length; }
@@ -232,6 +239,7 @@
       blobBytes = (b) => b.#bytes;
       blobType = (b) => b.#type;
       isBlob = (v) => Blob.#is(v);
+      holdOf = (b) => b.#hold;
     }
   }
   tag(Blob, 'Blob');
@@ -240,8 +248,8 @@
     #name;
     #lastModified;
     constructor(bits, name, options) {
-      let chunks, fileName, type, time;
-      if (bits === made) [chunks, fileName, type, time] = name;
+      let chunks, fileName, type, time, shared;
+      if (bits === made) [chunks, fileName, type, time, shared] = name;
       else {
         if (arguments.length < 2) throw new TypeError('A File needs its parts and its name');
         const list = blobParts(bits);
@@ -251,7 +259,7 @@
         time = t === undefined ? Date.now() : num(t);
         chunks = partBytes(list);
       }
-      super(made, [chunks, type]);
+      super(made, [chunks, type, shared]);
       this.#name = fileName;
       this.#lastModified = Number.isFinite(time) ? Math.trunc(time) : 0;
     }
@@ -269,6 +277,16 @@
   const makeFile = (chunks, name, type, time) => new File(made, [chunks, name, type, time === undefined ? Date.now() : time]);
   // `canvas.js` makes the Blob of `toBlob` with it.
   S.makeBlob = makeBlob;
+  // The structured clone (`serialize` and `deserialize` of `prelude.js`). The state comes from the private names,
+  // so an object with the members of a Blob is not a Blob. A Blob of another realm of the heap (a frame with the
+  // same origin) has the brand of its own realm: Rust asks that realm (`$.realmBlob`, `hooks.blobParts`).
+  const cloneParts = (v) => (isBlob(v) ? [blobBytes(v), holdOf(v), blobType(v), isFile(v) ? fileName(v) : null, isFile(v) ? fileTime(v) : 0] : null);
+  hooks.blobParts = cloneParts;
+  S.blobs.parts = (v) => (isBlob(v) ? cloneParts(v) : $.realmBlob(v));
+  S.blobs.make = (bytes, hold, type, name, time) => {
+    const shared = [bytes, hold === undefined ? holdBytes(bytes.length) : hold];
+    return name === null ? new Blob(made, [null, type, shared]) : new File(made, [null, name, type, time, shared]);
+  };
   tag(File, 'File');
   expose('Blob', Blob);
   expose('File', File);
@@ -1008,6 +1026,10 @@
       on('error', 'The keepalive requests of the document that are not complete have more than 64 KiB of bodies', 'keepalive');
       return () => {};
     }
+    if (id === -2) {
+      on('error', 'The page has no memory for the body of the request', 'memory');
+      return () => {};
+    }
     let open = true;
     const handler = (kind, a, b, c) => {
       if (!open) return;
@@ -1592,12 +1614,13 @@
           }
         }
         // The page sends the request and does not read the response. The request outlives the document. The
-        // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB.
+        // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB, or if
+        // the page has no memory for the body.
         let refused = false;
         fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true }, null, {
           response() {},
           done() {},
-          fail(kind) { if (kind === 'keepalive') refused = true; },
+          fail(kind) { if (kind === 'keepalive' || kind === 'memory') refused = true; },
         });
         return !refused;
       },

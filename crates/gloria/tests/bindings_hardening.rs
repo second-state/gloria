@@ -255,6 +255,9 @@ onmessage = async (e) => {
     bc2.close();
     await new Promise((resolve) => setTimeout(resolve, 0));
     say('blob ' + (await new Blob(L('hello')).slice(1, 3).text()));
+    const wf = new File(L('wf'), 'w.txt', D({ type: 'a/b', lastModified: 2 }));
+    const wfc = structuredClone(D({ f: wf })).f;
+    say('blob clone ' + wfc.name + ' ' + wfc.type + ' ' + wfc.lastModified + ' ' + (await wfc.text()));
     const stream = new ReadableStream(D({ start(c) { c.enqueue('a'); c.close(); } }));
     say('read ' + (await stream.getReader().read()).value);
     const packed = new Blob(L('zzzzzzzzzz')).stream().pipeThrough(pair(new CompressionStream('gzip'))).pipeThrough(pair(new DecompressionStream('gzip')));
@@ -419,6 +422,8 @@ try {
   history.pushState({ n: [1] }, '', '/pushed');
   history.replaceState({ n: [2] }, '', '/replaced');
   say('state ' + localStorage.getItem('k') + localStorage.length + sessionStorage.getItem('k2') + ' ' + document.cookie + ' ' + history.state.n[0] + ' ' + location.pathname);
+  history.replaceState(D({ b: new Blob(L('hb')), a: new Uint8Array(L(5, 6)).buffer }), '');
+  say('state blob ' + history.state.b.size + ' ' + new Uint8Array(history.state.a)[1]);
   // Custom elements and shadow trees.
   let reactions = '';
   customElements.define('x-one', class extends HTMLElement {
@@ -648,6 +653,9 @@ try {
   say('own form ' + new URLSearchParams(L(L('k', fd.get('k')))).toString() + ' ' + [...fd.keys()].length);
   fetch('/post', D({ method: 'POST', body: fd })).then(P((r) => r.text())).then(P((t) => say('own form post ' + t)));
   new Blob(L(b2, 'x')).text().then(P((t) => say('own blob ' + t)));
+  const ofc = own(new File(L('of'), 'o.txt', D({ type: 'c/d', lastModified: 4 })));
+  const ocl = structuredClone(D({ list: L(b2, ofc) })).list;
+  Promise.all(ocl.map(P((x) => x.text()))).then(P((t) => say('own blob clone ' + t.join() + ' ' + ocl[1].name + ' ' + ocl[1].lastModified + ' ' + ocl[1].type)));
   b2.slice(4).text().then(P((t) => say('own slice ' + t)));
   const b2url = URL.createObjectURL(b2);
   fetch(b2url).then(P((r) => r.text())).then(P((t) => { say('own blob url ' + t); URL.revokeObjectURL(b2url); }));
@@ -720,6 +728,8 @@ try {
   new ResizeObserver(P((entries) => { own(entries[0]); say('own resize ' + entries[0].target.nodeName); })).observe(op);
   new MutationObserver(P((records) => { own(records[0]); say('own mutation ' + records[0].type); })).observe(op, D({ attributes: true }));
   op.setAttribute('lang', 'en');
+  const ioe = own(new IntersectionObserverEntry(D({ time: 1, rootBounds: null, boundingClientRect: D({ width: 2 }), intersectionRect: D({}), isIntersecting: true, intersectionRatio: 1, target: op })));
+  say('own entry ' + ioe.boundingClientRect.width + ' ' + ioe.target.nodeName + ' ' + ioe.rootBounds + ' ' + ioe.isIntersecting);
   // Documents.
   const parsed = new DOMParser().parseFromString('<a><b/></a>', 'application/xml');
   const made = own(document.implementation.createHTMLDocument('t'));
@@ -749,6 +759,9 @@ try {
   rgs.extend(rg.lastChild, 0);
   rgs.setPosition(rg.lastChild, 0);
   say('selection4 ' + rgs.anchorNode.nodeName + ' ' + rgs.type);
+  const srs = own(new StaticRange(D({ startContainer: rg.firstChild, startOffset: 1, endContainer: rg.lastChild, endOffset: 0 })));
+  const sre = own(new InputEvent('beforeinput', D({ targetRanges: L(srs) })));
+  say('static range ' + srs.startContainer.nodeName + ' ' + srs.startOffset + ' ' + srs.endOffset + ' ' + srs.collapsed + ' ' + sre.getTargetRanges().length + ' ' + rgr.collapsed);
   rgs.removeAllRanges();
   rgr.surroundContents(own(document.createElement('u')));
   rgr.collapse(true);
@@ -911,13 +924,13 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red }", "own more l 384 1",
-        "own mutation attributes", "own blob own blobx", "own slice blob", "own response blob own blob",
+        "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
-        "own resize P", "own request the data 1 1", "own request copy the data", "own params posted",
+        "own resize P", "own entry 2 P null true", "own request the data 1 1", "own request copy the data", "own params posted",
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xhr document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
-        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
+        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "lists 012012012AAL144n0p1np01er", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
@@ -1066,7 +1079,7 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     let (hits, plain) = run(false);
     assert_eq!(hits, "");
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "gzip zzzzzzzzzz", "read a", "blob el"] {
+    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "gzip zzzzzzzzzz", "read a", "blob el", "blob clone w.txt a/b 2 wf"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = run(true);

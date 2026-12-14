@@ -3,17 +3,97 @@
 //! and `window.close`. `state.js` has the classes.
 
 use super::{arg, core, string, R};
+use crate::budget::Charge;
+use crate::navigate::{HistoryState, MAX_HISTORY_ENTRIES, MAX_HISTORY_TEXT_BYTES, MAX_STATE_BYTES};
 use crate::net::url::Url;
 use crate::page::Action;
 use gloria_js::{ObjId, Value, Vm};
+use std::collections::VecDeque;
+use std::rc::Rc;
 
 fn opt_string(vm: &mut Vm, v: Value) -> gloria_js::JsResult<Option<String>> {
     Ok(if v.is_nullish() { None } else { Some(string(vm, v)?) })
 }
 
+/// Puts a `PushState` action into the queue of the actions that the page does after the task. A script can call
+/// `history.pushState` in a loop, and each action holds a state. The page keeps at most `MAX_HISTORY_ENTRIES`
+/// entries, so the queue keeps only the actions that have an effect:
+/// - A replacement directly after a replacement changes that action. A replacement directly after a push drops
+///   the state of the push: the replacement writes the state of the same entry. The host gets one `UrlChanged`
+///   event for a run of replacements.
+/// - Of a run of `PushState` actions at the end of the queue, only the last `MAX_HISTORY_ENTRIES` pushes and the
+///   actions after them have an effect: all entries before them go away when the page adds them. The same is
+///   true for the last pushes whose URLs have `MAX_HISTORY_TEXT_BYTES` (`Page::limit_history_text`). An action
+///   of another kind between two runs stays, and so do the runs before it.
+fn queue_state(actions: &mut VecDeque<Action>, url: String, state: Option<Rc<HistoryState>>, replace: bool) {
+    if replace {
+        match actions.back_mut() {
+            Some(Action::PushState { url: last_url, state: last_state, replace: true }) => {
+                *last_url = url;
+                *last_state = state;
+                return;
+            }
+            // The replacement writes the state of the entry of the push. The push stays for its URL.
+            Some(Action::PushState { state: last_state, .. }) => *last_state = None,
+            _ => {}
+        }
+    }
+    actions.push_back(Action::PushState { url, state, replace });
+    let run = actions.iter().rev().take_while(|a| matches!(a, Action::PushState { .. })).count();
+    let start = actions.len() - run;
+    let mut pushes = actions.range(start..).filter(|a| matches!(a, Action::PushState { replace: false, .. })).count();
+    let text = |a: &Action| if let Action::PushState { url, .. } = a { url.len() } else { 0 };
+    let mut bytes: usize = actions.range(start..).map(text).sum();
+    while pushes > MAX_HISTORY_ENTRIES || (pushes > 1 && bytes > MAX_HISTORY_TEXT_BYTES) {
+        let Some(action) = actions.remove(start) else { break };
+        bytes -= text(&action);
+        if let Action::PushState { replace: false, .. } = action {
+            pushes -= 1;
+        }
+    }
+}
+
+/// Makes room for a state of `bytes` bytes in the budget of the session history. If the budget has no room, the
+/// function discards the states of the oldest entries of the other documents of the frame (`Core::history_old`)
+/// until the state fits; the page removes these entries after the task. The states of the current document stay.
+/// The function discards nothing if the state does not fit after all of them. Returns true if the state fits.
+fn make_room(c: &mut crate::page::Core, bytes: usize, foreign: bool) -> bool {
+    let held = &c.history_held;
+    let fits = |freed: usize, foreign_freed: usize| {
+        held.get().saturating_sub(freed).saturating_add(bytes) <= held.limit()
+            && (!foreign || held.foreign().saturating_sub(foreign_freed).saturating_add(bytes) <= held.foreign_limit())
+    };
+    if fits(0, 0) {
+        return true;
+    }
+    let (mut freed, mut foreign_freed) = (0, 0);
+    let mut old = Vec::new();
+    for state in c.history_old.iter().filter_map(|w| w.upgrade()) {
+        let Some((size, is_foreign)) = state.charge() else { continue };
+        // If only the part of the foreign documents has no room, a state of another document does not help.
+        if !is_foreign && fits(freed, usize::MAX) {
+            continue;
+        }
+        freed += size;
+        if is_foreign {
+            foreign_freed += size;
+        }
+        old.push(state);
+        if fits(freed, foreign_freed) {
+            old.iter().for_each(|s| s.discard());
+            return true;
+        }
+    }
+    false
+}
+
 /// `$.state(what, ...)`.
-/// - `push`, state, url, replace: `history.pushState` and `history.replaceState`. The URL of the document changes
-///   at once. The page changes the session history after the task.
+/// - `push`, state, url, replace, same: `history.pushState` and `history.replaceState`. `same` is false if the
+///   prelude found that the document cannot have the URL. The URL of the document changes at once. The page
+///   changes the session history after the task. The result is `undefined`, or the reason of an error: `size`
+///   (the state is larger than `MAX_STATE_BYTES`), `memory` (the budget of the session history has no room for
+///   the states of the current document and this state), or `url` (`same` is false). The size comes first: the
+///   HTML Standard serializes the state before it parses the URL.
 /// - `initial`: the state of the history entry of this document (JSON text), or null.
 /// - `referrer`, `visible`: `document.referrer` and the visibility of the page.
 /// - `open`, url: `window.open`. `close`: `window.close`. The page sends an event to the host after the task.
@@ -21,26 +101,38 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let what = string(vm, arg(args, 0))?;
     match what.as_str() {
         "push" => {
-            let state = opt_string(vm, arg(args, 1))?;
+            let text = opt_string(vm, arg(args, 1))?;
             let url = string(vm, arg(args, 2))?;
             let replace = vm.to_boolean(arg(args, 3));
+            if text.as_ref().is_some_and(|t| t.len() > MAX_STATE_BYTES) {
+                return Ok(vm.str("size"));
+            }
+            if !vm.to_boolean(arg(args, 4)) {
+                return Ok(vm.str("url"));
+            }
+            let foreign = crate::frames::foreign_document(vm);
             // The prelude checked the URL. This is one more guard: the new URL must have the origin of the
             // document. The cookies and the requests of a document use its URL, so a URL of another origin
             // would give the document the cookies of that origin.
-            if let Some(c) = core(vm).filter(|c| c.url_has_own_origin(&url)) {
-                if c.base_url == c.url {
-                    c.base_url = url.clone();
-                }
-                c.url = url.clone();
-                if !replace {
-                    c.history_length += 1;
-                }
-                c.actions.push_back(Action::PushState { url, state, replace });
+            let Some(c) = core(vm).filter(|c| c.url_has_own_origin(&url)) else { return Ok(Value::UNDEFINED) };
+            let charge = |c: &mut crate::page::Core, bytes| make_room(c, bytes, foreign).then(|| Charge::take(&c.history_held, bytes, foreign)).flatten();
+            let state = match text.map(|text| (charge(c, text.len()), text)) {
+                Some((Some(charge), text)) => Some(HistoryState::new(text, charge, foreign)),
+                Some((None, _)) => return Ok(vm.str("memory")),
+                None => None,
+            };
+            if c.base_url == c.url {
+                c.base_url = url.clone();
             }
+            c.url = url.clone();
+            if !replace {
+                c.history_length = (c.history_length + 1).min(MAX_HISTORY_ENTRIES);
+            }
+            queue_state(&mut c.actions, url, state, replace);
             Ok(Value::UNDEFINED)
         }
         "initial" => match core(vm).and_then(|c| c.nav_state.clone()) {
-            Some(text) => Ok(vm.str(&text)),
+            Some(state) => Ok(vm.str(&state.text())),
             None => Ok(Value::NULL),
         },
         "encoding" => {
