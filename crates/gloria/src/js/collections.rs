@@ -95,15 +95,30 @@ impl HostObject for Collection {
 
 static HOOKS: HostHooks = HostHooks { get_own: Some(get_own), set: Some(set), delete: Some(delete), own_keys: Some(own_keys) };
 
-/// One attribute of an element: the object of `attributes[0]` and of `getAttributeNode`.
+/// An `Attr` object. An attribute of an element has one object (`attr_object`): its value is in the element.
+/// An attribute that no element has (`createAttribute`, or an attribute that its element removed) keeps its
+/// value and its node document here.
 pub(crate) struct AttrRef {
+    /// The element, or null.
     element: Value,
-    name: String,
+    /// The name of the attribute in the element: the local name. The tree has no namespaces of attributes
+    /// (`setAttributeNS` sets the local name).
+    local: String,
+    namespace: Option<String>,
+    prefix: Option<String>,
+    /// The value while the element is null.
+    value: String,
+    /// The node document while the element is null.
+    document: Value,
 }
 
 impl HostObject for AttrRef {
+    fn heap_size(&self) -> usize {
+        self.local.capacity() + self.value.capacity() + self.namespace.as_ref().map_or(0, String::capacity) + self.prefix.as_ref().map_or(0, String::capacity)
+    }
     fn trace(&self, tracer: &mut Tracer) {
         tracer.mark(self.element);
+        tracer.mark(self.document);
     }
 }
 
@@ -319,9 +334,75 @@ fn attr_names(vm: &Vm, c: &Collection) -> Vec<String> {
     root_node(vm, c).and_then(|n| vm.element(n)).map(|e| e.attrs.iter().map(|a| a.name.local.to_string()).collect()).unwrap_or_default()
 }
 
-fn attr_object(vm: &mut Vm, element: Value, name: &str) -> Value {
+/// The `Attr` object of the attribute `name` of an element. Each read gives the same object.
+pub(crate) fn attr_object(vm: &mut Vm, element: Value, name: &str) -> Value {
+    if let Some(a) = cached_attr(vm, element, name) {
+        return a;
+    }
     let proto = js(vm).proto("Attr");
-    Value::obj(vm.new_host_object(proto, Box::new(AttrRef { element, name: name.to_string() })))
+    let data = AttrRef { element, local: name.to_string(), namespace: None, prefix: None, value: String::new(), document: Value::NULL };
+    let a = Value::obj(vm.new_host_object(proto, Box::new(data)));
+    if let Some(d) = dom::js_data_mut(vm, element) {
+        d.attrs.push(a);
+    }
+    a
+}
+
+fn cached_attr(vm: &Vm, element: Value, name: &str) -> Option<Value> {
+    dom::js_data(vm, element)?.attrs.iter().copied().find(|a| vm.host_data::<AttrRef>(*a).is_some_and(|r| r.local == name))
+}
+
+/// The element removed its attribute `name`: the `Attr` object of the attribute keeps the value and the node
+/// document, and it has no element.
+pub(crate) fn attr_removed(vm: &mut Vm, element: NodeId, name: &str, value: &str) {
+    let Some(a) = cached_attr(vm, element.value(), name) else { return };
+    detach(vm, element, a, value.to_string());
+}
+
+fn detach(vm: &mut Vm, element: NodeId, a: Value, value: String) {
+    let document = vm.document_of(element).value();
+    if let Some(d) = dom::js_data_mut(vm, element.value()) {
+        d.attrs.retain(|x| *x != a);
+    }
+    vm.note_host_bytes(value.len());
+    let r = vm.host_data_mut::<AttrRef>(a).expect("an attribute");
+    r.element = Value::NULL;
+    r.value = value;
+    r.document = document;
+}
+
+/// A new `Attr` object without an element (`createAttribute`, `createAttributeNS`).
+pub(crate) fn new_attr(vm: &mut Vm, document: NodeId, namespace: Option<String>, prefix: Option<String>, local: String) -> Value {
+    let proto = js(vm).proto("Attr");
+    let data = AttrRef { element: Value::NULL, local, namespace, prefix, value: String::new(), document: document.value() };
+    Value::obj(vm.new_host_object(proto, Box::new(data)))
+}
+
+/// "Set an attribute" (DOM, section 4.9.2): `setAttributeNode`, `setAttributeNodeNS`, `setNamedItem`, and
+/// `setNamedItemNS`. The result is the `Attr` object that `attr` replaced, or null.
+pub(crate) fn set_attr_node(vm: &mut Vm, element: NodeId, attr: Value) -> R {
+    let Some(r) = vm.host_data::<AttrRef>(attr) else { return vm.type_err("The argument is not an Attr") };
+    if !r.element.is_null() && r.element != element.value() {
+        return super::dom_err(vm, "InUseAttributeError", "The attribute belongs to another element");
+    }
+    let local = r.local.clone();
+    let old = if vm.has_attr(element, &local) { Some(attr_object(vm, element.value(), &local)) } else { None };
+    if old == Some(attr) {
+        return Ok(attr);
+    }
+    if let Some(old) = old {
+        let value = vm.attr(element, &local).unwrap_or("").to_string();
+        detach(vm, element, old, value);
+    }
+    let r = vm.host_data_mut::<AttrRef>(attr).expect("an attribute");
+    let value = std::mem::take(&mut r.value);
+    r.element = element.value();
+    r.document = Value::NULL;
+    if let Some(d) = dom::js_data_mut(vm, element.value()) {
+        d.attrs.push(attr);
+    }
+    set_attribute(vm, element, &local, &value)?;
+    Ok(old.unwrap_or(Value::NULL))
 }
 
 /// `dataset.fooBar` is the attribute `data-foo-bar`.
@@ -879,8 +960,13 @@ fn named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let o = this_collection(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     if let Kind::Attrs = data(vm, o).expect("a collection").kind {
+        let root = data(vm, o).expect("a collection").root;
+        // "Get an attribute by name": the name in lower case for an HTML element in an HTML document.
+        let name = match NodeId::from_value(vm, root) {
+            Some(el) => super::node::html_name(vm, el, &name),
+            None => name,
+        };
         let c = data(vm, o).expect("a collection");
-        let root = c.root;
         return Ok(if attr_names(vm, c).contains(&name) { attr_object(vm, root, &name) } else { Value::NULL });
     }
     let list = nodes(vm, o);
@@ -997,36 +1083,84 @@ fn remove_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(vm.str(&old))
 }
 
-fn this_attr(vm: &mut Vm, this: Value) -> JsResult<(Value, String)> {
-    vm.check_host_this::<AttrRef>(this)?;
-    let a = vm.host_data::<AttrRef>(this).expect("an attribute");
-    Ok((a.element, a.name.clone()))
+fn this_attr(vm: &mut Vm, this: Value) -> JsResult<()> {
+    vm.check_host_this::<AttrRef>(this).map(|_| ())
+}
+
+fn attr_ref(vm: &Vm, this: Value) -> &AttrRef {
+    vm.host_data::<AttrRef>(this).expect("an attribute")
 }
 
 fn attr_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    let (_, name) = this_attr(vm, this)?;
+    this_attr(vm, this)?;
+    let a = attr_ref(vm, this);
+    let name = match &a.prefix {
+        Some(p) => format!("{p}:{}", a.local),
+        None => a.local.clone(),
+    };
+    Ok(vm.str(&name))
+}
+
+fn attr_local_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    this_attr(vm, this)?;
+    let name = attr_ref(vm, this).local.clone();
     Ok(vm.str(&name))
 }
 
 fn attr_value(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    let (el, name) = this_attr(vm, this)?;
-    let v = NodeId::from_value(vm, el).and_then(|el| vm.attr(el, &name)).unwrap_or("").to_string();
+    this_attr(vm, this)?;
+    let a = attr_ref(vm, this);
+    let v = match NodeId::from_value(vm, a.element) {
+        Some(el) => vm.attr(el, &a.local).unwrap_or("").to_string(),
+        None => a.value.clone(),
+    };
     Ok(vm.str(&v))
 }
 
+/// "Set an existing attribute value" (DOM, section 4.9.2).
 fn set_attr_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, name) = this_attr(vm, this)?;
+    this_attr(vm, this)?;
     let v = string(vm, arg(args, 0))?;
-    if let Some(el) = NodeId::from_value(vm, el) {
-        set_attribute(vm, el, &name, &v)?;
+    let a = attr_ref(vm, this);
+    match NodeId::from_value(vm, a.element) {
+        Some(el) => {
+            let local = a.local.clone();
+            set_attribute(vm, el, &local, &v)?;
+        }
+        None => {
+            vm.note_host_bytes(v.len());
+            vm.host_data_mut::<AttrRef>(this).expect("an attribute").value = v;
+        }
     }
     Ok(Value::UNDEFINED)
 }
 
 fn attr_owner(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    let (el, name) = this_attr(vm, this)?;
-    let has = NodeId::from_value(vm, el).is_some_and(|e| vm.has_attr(e, &name));
-    Ok(if has { el } else { nv(None) })
+    this_attr(vm, this)?;
+    let a = attr_ref(vm, this);
+    let has = NodeId::from_value(vm, a.element).is_some_and(|e| vm.has_attr(e, &a.local));
+    Ok(if has { a.element } else { nv(None) })
+}
+
+fn attr_owner_document(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    this_attr(vm, this)?;
+    let a = attr_ref(vm, this);
+    Ok(match NodeId::from_value(vm, a.element) {
+        Some(el) => vm.document_of(el).value(),
+        None => a.document,
+    })
+}
+
+fn attr_namespace(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    this_attr(vm, this)?;
+    let ns = attr_ref(vm, this).namespace.clone();
+    Ok(opt_str(vm, ns.as_deref()))
+}
+
+fn attr_prefix(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    this_attr(vm, this)?;
+    let prefix = attr_ref(vm, this).prefix.clone();
+    Ok(opt_str(vm, prefix.as_deref()))
 }
 
 fn attr_specified(vm: &mut Vm, this: Value, _: &[Value]) -> R {
@@ -1034,9 +1168,15 @@ fn attr_specified(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     Ok(Value::TRUE)
 }
 
-fn attr_null(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_attr(vm, this)?;
-    Ok(opt_str(vm, None))
+/// `setNamedItem` and `setNamedItemNS` of `NamedNodeMap`.
+fn set_named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let o = this_collection(vm, this)?;
+    let c = data(vm, o).expect("a collection");
+    let el = match (&c.kind, root_node(vm, c)) {
+        (Kind::Attrs, Some(el)) => el,
+        _ => return vm.type_err("Illegal invocation"),
+    };
+    set_attr_node(vm, el, arg(args, 0))
 }
 
 pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
@@ -1044,7 +1184,12 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
         define(vm, protos[name], &[("item", 1, item)], &[("length", length, None)]);
     }
     define(vm, protos["HTMLCollection"], &[("namedItem", 1, named_item)], &[]);
-    define(vm, protos["NamedNodeMap"], &[("getNamedItem", 1, named_item)], &[]);
+    define(
+        vm,
+        protos["NamedNodeMap"],
+        &[("getNamedItem", 1, named_item), ("setNamedItem", 1, set_named_item), ("setNamedItemNS", 1, set_named_item)],
+        &[],
+    );
     define(
         vm,
         protos["CSSStyleDeclaration"],
@@ -1063,14 +1208,15 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
         &[],
         &[
             ("name", attr_name, None),
-            ("localName", attr_name, None),
+            ("localName", attr_local_name, None),
             ("nodeName", attr_name, None),
             ("value", attr_value, Some(set_attr_value)),
             ("nodeValue", attr_value, Some(set_attr_value)),
             ("ownerElement", attr_owner, None),
+            ("ownerDocument", attr_owner_document, None),
             ("specified", attr_specified, None),
-            ("namespaceURI", attr_null, None),
-            ("prefix", attr_null, None),
+            ("namespaceURI", attr_namespace, None),
+            ("prefix", attr_prefix, None),
         ],
     );
     let _ = WRITABLE;

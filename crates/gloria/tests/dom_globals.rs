@@ -67,6 +67,8 @@ const FUNCTIONS: &str = "
     document.createDocumentFragment document.createEvent document.createTreeWalker document.createNodeIterator
     document.addEventListener document.write document.writeln document.open document.close document.hasFocus
     document.importNode document.adoptNode document.elementFromPoint document.execCommand
+    document.createAttribute document.createAttributeNS document.body.setAttributeNode document.body.setAttributeNodeNS
+    document.body.attributes.getNamedItem document.body.attributes.setNamedItem document.body.attributes.setNamedItemNS
     document.body.getBoundingClientRect document.body.getClientRects document.body.scrollIntoView document.body.focus document.body.click
     document.body.matches document.body.closest document.body.contains document.body.insertAdjacentHTML document.body.insertAdjacentElement
     document.body.append document.body.prepend document.body.remove document.body.replaceWith document.body.cloneNode

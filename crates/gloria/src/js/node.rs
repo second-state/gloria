@@ -303,7 +303,7 @@ fn attribute_changed(vm: &mut Vm, el: NodeId, name: &str) -> JsResult<()> {
     Ok(())
 }
 
-fn html_name(vm: &Vm, n: NodeId, name: &str) -> String {
+pub(crate) fn html_name(vm: &Vm, n: NodeId, name: &str) -> String {
     // An HTML element in an HTML document has attribute names in lower case.
     if vm.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html)) && vm.doc_data(vm.document_of(n)).html {
         name.to_ascii_lowercase()
@@ -993,6 +993,55 @@ fn create_element_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(vm.create_element_in(doc, name, Vec::<Attr>::new()).value())
 }
 
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+
+fn create_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let doc = this_doc(vm, this)?;
+    let name = string(vm, arg(args, 0))?;
+    if !valid_name(&name) {
+        return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid attribute name"));
+    }
+    let local = if vm.doc_data(doc).html { name.to_ascii_lowercase() } else { name };
+    Ok(super::collections::new_attr(vm, doc, None, None, local))
+}
+
+fn create_attribute_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let doc = this_doc(vm, this)?;
+    let ns = if arg(args, 0).is_nullish() { None } else { Some(string(vm, arg(args, 0))?) };
+    let name = string(vm, arg(args, 1))?;
+    let (ns, prefix, local) = validate_and_extract(vm, ns, &name)?;
+    Ok(super::collections::new_attr(vm, doc, ns, prefix, local))
+}
+
+/// "Validate and extract" (DOM, section 1.4) with the context "attribute": the namespace, the prefix, and the
+/// local name.
+fn validate_and_extract(vm: &mut Vm, ns: Option<String>, name: &str) -> JsResult<(Option<String>, Option<String>, String)> {
+    let ns = ns.filter(|n| !n.is_empty());
+    let (prefix, local) = match name.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name),
+    };
+    // A valid namespace prefix: at least one character, without ASCII whitespace, NULL, '/', and '>'.
+    if prefix.is_some_and(|p| p.is_empty() || p.contains(|c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '>'))) || !valid_name(local) {
+        return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid attribute name"));
+    }
+    let ns_is = |want: &str| ns.as_deref() == Some(want);
+    if (prefix.is_some() && ns.is_none())
+        || (prefix == Some("xml") && !ns_is(XML_NS))
+        || ((name == "xmlns" || prefix == Some("xmlns")) && !ns_is(XMLNS_NS))
+        || (ns_is(XMLNS_NS) && name != "xmlns" && prefix != Some("xmlns"))
+    {
+        return dom_err(vm, "NamespaceError", &format!("The namespace does not agree with '{name}'"));
+    }
+    Ok((ns, prefix.map(str::to_string), local.to_string()))
+}
+
+fn set_attribute_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    super::collections::set_attr_node(vm, el, arg(args, 0))
+}
+
 fn create_text_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let doc = this_doc(vm, this)?;
     let text = string(vm, arg(args, 0))?;
@@ -1423,6 +1472,8 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("toggleAttribute", 1, toggle_attribute),
             ("getAttributeNames", 0, get_attribute_names),
             ("hasAttributes", 0, has_attributes),
+            ("setAttributeNode", 1, set_attribute_node),
+            ("setAttributeNodeNS", 1, set_attribute_node),
             ("matches", 1, matches),
             ("webkitMatchesSelector", 1, matches),
             ("closest", 1, closest),
@@ -1451,6 +1502,8 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
         &[
             ("createElement", 1, create_element),
             ("createElementNS", 2, create_element_ns),
+            ("createAttribute", 1, create_attribute),
+            ("createAttributeNS", 2, create_attribute_ns),
             ("createTextNode", 1, create_text_node),
             ("createComment", 1, create_comment),
             ("createDocumentFragment", 0, create_document_fragment),

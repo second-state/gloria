@@ -472,6 +472,9 @@ pub struct Listener {
 pub struct JsData {
     pub listeners: Vec<Listener>,
     pub slots: Vec<Value>,
+    /// The `Attr` objects of the attributes of an element: one object for each attribute
+    /// (`js::collections::attr_object`).
+    pub attrs: Vec<Value>,
 }
 
 impl JsData {
@@ -479,7 +482,7 @@ impl JsData {
         for l in &self.listeners {
             tracer.mark(l.callback);
         }
-        for s in &self.slots {
+        for s in self.slots.iter().chain(&self.attrs) {
             tracer.mark(*s);
         }
     }
@@ -550,7 +553,7 @@ impl Node {
         let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK) / Rc::strong_count(s));
         let styles = style(&self.style) + self.pseudo_styles.iter().map(style).sum::<usize>();
         let js = self.js.as_ref().map_or(0, |js| {
-            std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + js.slots.capacity() * 8
+            std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + (js.slots.capacity() + js.attrs.capacity()) * 8
         });
         std::mem::size_of::<Node>() + data + styles + js
     }
@@ -2433,6 +2436,7 @@ pub trait DomTree {
                 let details = name == "open" && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
                 let named = name == "name" && can_give_name(e);
                 let table = table_of(name).map(|t| (t, Some(old.value.clone())));
+                crate::js::collections::attr_removed(self.vm_mut(), n, name, &old.value);
                 note(self.vm_mut(), Change::Attr { node: n, name: old.name.local, old: Some(old.value) });
                 if named {
                     state_mut(self.vm_mut()).names_version += 1;

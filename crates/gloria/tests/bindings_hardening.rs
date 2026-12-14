@@ -626,6 +626,15 @@ try {
   const computed = own(getComputedStyle(op));
   say('objects ' + style.cssText + ' ' + tokens.value + ' ' + [...tokens].length + ' ' + attrs.length + ' ' + op.getAttribute('title') + ' ' + computed.getPropertyValue('color') + ' ' +
     op.getAttributeNode('title').value + ' ' + op.hasAttribute('title'));
+  const attrNode = own(document.createAttribute('Lang'));
+  attrNode.value = 'en';
+  const replaced = op.setAttributeNode(attrNode);
+  const attrNodeNS = own(document.createAttributeNS('urn:x', 'x:dir'));
+  attrs.setNamedItem(attrNodeNS);
+  op.setAttributeNodeNS(own(document.createAttributeNS(null, 'data-n')));
+  attrs.setNamedItemNS(own(document.createAttribute('data-m')));
+  op.removeAttribute('lang');
+  say('attr nodes ' + replaced + ' ' + attrNode.value + ' ' + attrNode.ownerElement + ' ' + attrNodeNS.ownerElement.tagName + ' ' + attrNodeNS.ownerDocument.nodeType + ' ' + attrs.length);
   let ownEvents = '';
   od.addEventListener('own', P((e) => { own(e); ownEvents += e.type; }));
   od.addEventListener('own', P((e) => { ownEvents += e.detail; e.preventDefault(); }));
@@ -922,7 +931,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
-        "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
+        "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
