@@ -515,7 +515,7 @@
   mix(P('Path2D'), {
     roundRect,
     addPath(path, transform) {
-      if (!(path instanceof win.Path2D)) throw new TypeError('The argument of addPath is not a Path2D');
+      if (!$.isPath(path)) throw new TypeError('The argument of addPath is not a Path2D');
       $.pathAdd(this, path, ...init2d(transform));
     },
   });

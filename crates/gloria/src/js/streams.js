@@ -11,7 +11,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, fail, isAborted, reasonOf, follow, str, num, member } = S;
+  const { expose, fail, isAborted, reasonOf, isSignal, follow, str, num, member } = S;
   const Promise = win.Promise, U8 = win.Uint8Array, WeakMap = win.WeakMap, Symbol = win.Symbol;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const internal = {};
@@ -730,7 +730,7 @@
     const preventCancel = Boolean(member(o, 'preventCancel'));
     const preventClose = Boolean(member(o, 'preventClose'));
     const signal = member(o, 'signal');
-    if (signal !== undefined && !(signal instanceof win.AbortSignal)) throw new TypeError("'signal' is not an AbortSignal");
+    if (signal !== undefined && !isSignal(signal)) throw new TypeError("'signal' is not an AbortSignal");
     return [preventClose, preventAbort, preventCancel, signal];
   };
 

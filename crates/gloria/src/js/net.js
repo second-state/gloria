@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, reasonOf, follow, str, usv, num, member, seq, record, eventType, eventInit } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -793,7 +793,7 @@
       if (s.mode === 'no-cors' && !$.http('safelistedMethod', s.method)) throw new TypeError(`The method ${s.method} needs the mode cors`);
       let signal = inherited ? inherited.signal : null;
       if (init.signal !== undefined) {
-        if (init.signal !== null && !(init.signal instanceof win.AbortSignal)) throw new TypeError('The signal is not an AbortSignal');
+        if (init.signal !== null && !isSignal(init.signal)) throw new TypeError('The signal is not an AbortSignal');
         signal = init.signal;
       }
       // The signal of the request follows the signal of the init. `AbortSignal.any` would convert a list of the bindings.

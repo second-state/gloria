@@ -169,3 +169,23 @@ fn a_buffer_source_is_read_with_the_getters_of_the_start() {
     assert_eq!(eval(&mut h, code), "0 hi!,5,3,120121122,TypeMismatchError,TypeError,2,TypeError,Int16Array3");
     assert_eq!(eval(&mut h, "String(globalThis.dig) + ' ' + hit"), "32 0");
 }
+
+/// A brand check of a signal and of a path. `instanceof` reads the prototype chain: a proxy runs a function of
+/// the script in the check, and an object with the prototype of the interface passes it. Before the fix, a
+/// false signal in `pipeTo` passed the check, the pipe locked the two streams, and then the pipe threw: the
+/// streams stayed locked.
+#[test]
+fn a_signal_and_a_path_have_a_brand_check() {
+    let mut h = page();
+    let code = "globalThis.hit = 0; const out = [];
+        const trap = (proto) => new Proxy({}, { getPrototypeOf() { hit++; return proto; } });
+        const rs = new ReadableStream(), ws = new WritableStream();
+        rs.pipeTo(ws, { signal: Object.create(AbortSignal.prototype) }).catch((e) => { globalThis.piped = e.name + rs.locked + ws.locked; });
+        try { rs.pipeThrough({ readable: new ReadableStream(), writable: new WritableStream() }, { signal: trap(AbortSignal.prototype) }); } catch (e) { out.push(e.name); }
+        for (const signal of [Object.create(AbortSignal.prototype), trap(AbortSignal.prototype)]) { try { new Request('/r', { signal }); out.push('ok'); } catch (e) { out.push(e.name); } }
+        const p = new Path2D();
+        for (const q of [Object.create(Path2D.prototype), trap(Path2D.prototype)]) { try { p.addPath(q, { get a() { hit++; return 1; } }); out.push('ok'); } catch (e) { out.push(e.name); } }
+        out.push(rs.locked); hit + ' ' + out.join()";
+    assert_eq!(eval(&mut h, code), "0 TypeError,TypeError,TypeError,TypeError,TypeError,false");
+    assert_eq!(eval(&mut h, "piped"), "TypeErrorfalsefalse");
+}

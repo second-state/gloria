@@ -963,6 +963,12 @@ fn internal_round_rect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     with_path(vm, this, |p, m, _| p.round_rect(m, v[0], v[1], v[2], v[3], radii))
 }
 
+/// `$.isPath(value)`: true if the value is a `Path2D`. It is the brand check of the bindings: a script cannot
+/// make an object with the host data of a path.
+fn internal_is_path(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    Ok(Value::bool(vm.host_data::<PathObj>(arg(args, 0)).is_some()))
+}
+
 /// `$.pathAdd(target, path, a, b, c, d, e, f)`: `Path2D.addPath()`.
 fn internal_add_path(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let this = arg(args, 0);
@@ -1533,6 +1539,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("c2dGetImageData", 5, internal_get_image_data),
         ("c2dPutImageData", 11, internal_put_image_data),
         ("pathRoundRect", 13, internal_round_rect),
+        ("isPath", 1, internal_is_path),
         ("pathAdd", 8, internal_add_path),
         ("patternTransform", 7, internal_pattern_transform),
     ];
