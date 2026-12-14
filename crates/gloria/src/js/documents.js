@@ -427,9 +427,8 @@
     createContextualFragment(text) {
       text = str(text);
       const s = this.#s;
-      let context = $.kind(s) === 1 ? s : parentOf(s);
-      if (context === null || $.kind(context) !== 1 || $.isHtml(context, 'html')) context = doc.createElement('body');
-      return $.parseFragment(context, text);
+      // `$.parseFragment` makes a `body` element for a context that is not an element.
+      return $.parseFragment($.kind(s) === 1 ? s : parentOf(s) || s, text);
     }
     // The box around the text nodes and the elements of the range. The box of a text node is the box of all
     // its text: the offsets of the range in a text node do not make it smaller.

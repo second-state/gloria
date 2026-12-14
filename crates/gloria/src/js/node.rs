@@ -1191,18 +1191,35 @@ fn inner_html(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     serialize_fragment(vm, n, false)
 }
 
+/// The fragment parsing algorithm (DOM Parsing): HTML for a context of an HTML document, and XML for a context
+/// of an XML document (`crate::xml::parse_fragment`). XML that is not well-formed throws a "SyntaxError". The
+/// scripts of the fragment do not run.
+fn parse_fragment_for(vm: &mut Vm, context: NodeId, text: &str) -> JsResult<NodeId> {
+    let fragment = if vm.doc_data(vm.document_of(context)).html {
+        crate::html::parse_fragment(vm, context, text, true)
+    } else {
+        match crate::xml::parse_fragment(vm, context, text) {
+            Ok(f) => f,
+            Err(e) => {
+                let message = format!("The text is not well-formed XML: {} (line {}, column {})", e.message, e.line, e.column);
+                return dom_err(vm, "SyntaxError", &message);
+            }
+        }
+    };
+    for s in vm.descendants(fragment) {
+        if vm.is_html(s, "script") {
+            set_slot(vm, s.value(), SLOT_STARTED, Value::TRUE);
+        }
+    }
+    Ok(fragment)
+}
+
 fn set_inner_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_node(vm, this)?;
     let text = string_or_empty(vm, arg(args, 0))?;
     // The context of the parser for a shadow root is its host.
     let context = vm.shadow_host(n).unwrap_or(n);
-    let fragment = crate::html::parse_fragment(vm, context, &text, true);
-    // The scripts of `innerHTML` do not run.
-    for s in vm.descendants(fragment) {
-        if vm.is_html(s, "script") {
-            super::node::set_slot(vm, s.value(), SLOT_STARTED, Value::TRUE);
-        }
-    }
+    let fragment = parse_fragment_for(vm, context, &text)?;
     let target = vm.template_contents(n).unwrap_or(n);
     replace_all(vm, target, Some(fragment))?;
     Ok(Value::UNDEFINED)
@@ -1220,24 +1237,24 @@ fn set_outer_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if vm.kind(parent) == NodeKind::Document {
         return dom_err(vm, "NoModificationAllowedError", "The parent is a document");
     }
-    let fragment = crate::html::parse_fragment(vm, parent, &text, true);
+    let fragment = parse_fragment_for(vm, parent, &text)?;
     let next = vm.next_sibling(n);
     remove_node(vm, n)?;
     insert(vm, parent, fragment, next)?;
     Ok(Value::UNDEFINED)
 }
 
-/// `$.parseFragment(context, text)`: the nodes of HTML text, as a fragment. `insertAdjacentHTML` uses it.
+/// `$.parseFragment(context, text)`: the nodes of the text, as a fragment. `insertAdjacentHTML` and
+/// `Range.createContextualFragment` use it. A context that is not an element, and an `html` element of an HTML
+/// document, become a new `body` element of the document of the context.
 fn parse_fragment(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let context = node_arg(vm, arg(args, 0))?;
+    let mut context = node_arg(vm, arg(args, 0))?;
     let text = string(vm, arg(args, 1))?;
-    let fragment = crate::html::parse_fragment(vm, context, &text, true);
-    for s in vm.descendants(fragment) {
-        if vm.is_html(s, "script") {
-            set_slot(vm, s.value(), SLOT_STARTED, Value::TRUE);
-        }
+    let doc = vm.document_of(context);
+    if !vm.is_element(context) || (vm.doc_data(doc).html && vm.is_html(context, "html")) {
+        context = vm.create_element_in(doc, QualName::new(None, html5ever::ns!(html), LocalName::from("body")), Vec::new());
     }
-    Ok(fragment.value())
+    Ok(parse_fragment_for(vm, context, &text)?.value())
 }
 
 fn class_list(vm: &mut Vm, this: Value, _: &[Value]) -> R {

@@ -33,6 +33,14 @@ struct Parser<'a> {
 
 type Res<T> = Result<T, String>;
 
+/// An element whose end tag the parser did not read.
+struct Open {
+    node: NodeId,
+    name: String,
+    /// The size of the scope before the start tag.
+    scope: usize,
+}
+
 fn is_name_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_' || c == ':' || !c.is_ascii()
 }
@@ -230,89 +238,32 @@ impl<'a> Parser<'a> {
 
     /// Reads an element after its `<`, with its content and its end tag.
     fn element(&mut self, dom: &mut Dom, parent: NodeId) -> Res<()> {
+        self.nodes(dom, parent, false)
+    }
+
+    /// Reads nodes into `root`. Without `fragment`, the input starts after the `<` of one element, and the
+    /// function stops after its end tag. With `fragment`, the input is content (XML 1.0, production 43) until
+    /// its end.
+    fn nodes(&mut self, dom: &mut Dom, root: NodeId, fragment: bool) -> Res<()> {
         // Elements nest without a limit in the input, so the parser keeps its own stack.
-        struct Open {
-            node: NodeId,
-            name: String,
-            scope: usize,
-        }
         let mut open: Vec<Open> = Vec::new();
-        let mut parent = parent;
+        let mut parent = root;
         let mut text = String::new();
+        let mut start_tag = !fragment;
         loop {
-            // The start tag. `self.pos` is after the `<`.
-            let name = self.name()?.to_string();
-            let scope = self.scope.len();
-            let mut raw: Vec<(String, String)> = Vec::new();
-            let empty = loop {
-                let space = self.skip_space();
-                if self.eat("/>") {
-                    break true;
+            if start_tag {
+                if let Some(o) = self.start_tag(dom, parent)? {
+                    parent = o.node;
+                    open.push(o);
                 }
-                if self.eat(">") {
-                    break false;
-                }
-                if !space {
-                    return Err(format!("the start tag of '{name}' is not complete"));
-                }
-                let attr = self.name()?.to_string();
-                self.skip_space();
-                self.expect("=")?;
-                self.skip_space();
-                let value = self.attribute_value()?;
-                if raw.iter().any(|(n, _)| *n == attr) {
-                    return Err(format!("the attribute '{attr}' occurs two times"));
-                }
-                if attr == "xmlns" {
-                    self.scope.push((String::new(), value.clone()));
-                } else if let Some(prefix) = attr.strip_prefix("xmlns:") {
-                    if value.is_empty() {
-                        return Err(format!("the namespace of the prefix '{prefix}' is empty"));
-                    }
-                    self.scope.push((prefix.to_string(), value.clone()));
-                }
-                raw.push((attr, value));
-            };
-            let qualified = |p: &Parser, name: &str, is_attr: bool| -> Res<QualName> {
-                let (prefix, local) = match name.split_once(':') {
-                    Some((p, l)) if !p.is_empty() && !l.is_empty() && !l.contains(':') => (Some(p), l),
-                    Some(_) => return Err(format!("the name '{name}' is not a qualified name")),
-                    None => (None, name),
-                };
-                let ns = match prefix {
-                    Some(prefix) => p.namespace(prefix).ok_or_else(|| format!("the prefix '{prefix}' has no namespace"))?,
-                    // An attribute without a prefix has no namespace. `xmlns` is in the namespace of declarations.
-                    None if is_attr => {
-                        if name == "xmlns" {
-                            XMLNS_NS
-                        } else {
-                            ""
-                        }
-                    }
-                    None => p.namespace("").unwrap_or(""),
-                };
-                Ok(QualName::new(prefix.map(Prefix::from), Namespace::from(ns), LocalName::from(local)))
-            };
-            let element_name = qualified(self, &name, false)?;
-            let mut attrs = Vec::with_capacity(raw.len());
-            for (attr, value) in raw {
-                let name = qualified(self, &attr, true)?;
-                if attrs.iter().any(|a: &Attr| a.name.ns == name.ns && a.name.local == name.local) {
-                    return Err(format!("the attribute '{attr}' occurs two times"));
-                }
-                attrs.push(Attr { name, value });
             }
-            let node = dom.create_element_in(self.doc, element_name, attrs);
-            dom.append_child(parent, node);
-            if empty {
-                self.scope.truncate(scope);
-            } else {
-                open.push(Open { node, name, scope });
-                parent = node;
-            }
+            start_tag = true;
             // The content, until the next start tag or the end of the first element.
             loop {
-                let Some(top) = open.last() else { return Ok(()) };
+                let top = open.last();
+                if top.is_none() && !fragment {
+                    return Ok(());
+                }
                 let rest = self.rest();
                 let stop = rest.find(['<', '&']).unwrap_or(rest.len());
                 text.push_str(&rest[..stop]);
@@ -339,6 +290,7 @@ impl<'a> Parser<'a> {
                 } else if self.eat("</") {
                     flush(dom, &mut text, self.doc);
                     let end = self.name()?;
+                    let Some(top) = top else { return Err(format!("the end tag '{end}' has no start tag")) };
                     if end != top.name {
                         return Err(format!("the end tag '{end}' does not match the start tag '{}'", top.name));
                     }
@@ -348,15 +300,94 @@ impl<'a> Parser<'a> {
                     open.pop();
                     parent = match open.last() {
                         Some(o) => o.node,
+                        None if fragment => root,
                         None => return Ok(()),
                     };
                 } else if self.eat("<") {
                     flush(dom, &mut text, self.doc);
                     break;
-                } else {
+                } else if let Some(top) = top {
                     return Err(format!("the element '{}' has no end tag", top.name));
+                } else {
+                    // The end of the input of a fragment.
+                    flush(dom, &mut text, self.doc);
+                    return Ok(());
                 }
             }
+        }
+    }
+
+    /// Reads a start tag after its `<` and appends its element to `parent`. Gives the open element if the
+    /// element has content.
+    fn start_tag(&mut self, dom: &mut Dom, parent: NodeId) -> Res<Option<Open>> {
+        let name = self.name()?.to_string();
+        let scope = self.scope.len();
+        let mut raw: Vec<(String, String)> = Vec::new();
+        let empty = loop {
+            let space = self.skip_space();
+            if self.eat("/>") {
+                break true;
+            }
+            if self.eat(">") {
+                break false;
+            }
+            if !space {
+                return Err(format!("the start tag of '{name}' is not complete"));
+            }
+            let attr = self.name()?.to_string();
+            self.skip_space();
+            self.expect("=")?;
+            self.skip_space();
+            let value = self.attribute_value()?;
+            if raw.iter().any(|(n, _)| *n == attr) {
+                return Err(format!("the attribute '{attr}' occurs two times"));
+            }
+            if attr == "xmlns" {
+                self.scope.push((String::new(), value.clone()));
+            } else if let Some(prefix) = attr.strip_prefix("xmlns:") {
+                if value.is_empty() {
+                    return Err(format!("the namespace of the prefix '{prefix}' is empty"));
+                }
+                self.scope.push((prefix.to_string(), value.clone()));
+            }
+            raw.push((attr, value));
+        };
+        let qualified = |p: &Parser, name: &str, is_attr: bool| -> Res<QualName> {
+            let (prefix, local) = match name.split_once(':') {
+                Some((p, l)) if !p.is_empty() && !l.is_empty() && !l.contains(':') => (Some(p), l),
+                Some(_) => return Err(format!("the name '{name}' is not a qualified name")),
+                None => (None, name),
+            };
+            let ns = match prefix {
+                Some(prefix) => p.namespace(prefix).ok_or_else(|| format!("the prefix '{prefix}' has no namespace"))?,
+                // An attribute without a prefix has no namespace. `xmlns` is in the namespace of declarations.
+                None if is_attr => {
+                    if name == "xmlns" {
+                        XMLNS_NS
+                    } else {
+                        ""
+                    }
+                }
+                None => p.namespace("").unwrap_or(""),
+            };
+            Ok(QualName::new(prefix.map(Prefix::from), Namespace::from(ns), LocalName::from(local)))
+        };
+        let element_name = qualified(self, &name, false)?;
+        let mut attrs = Vec::with_capacity(raw.len());
+        for (attr, value) in raw {
+            let name = qualified(self, &attr, true)?;
+            if attrs.iter().any(|a: &Attr| a.name.ns == name.ns && a.name.local == name.local) {
+                return Err(format!("the attribute '{attr}' occurs two times"));
+            }
+            attrs.push(Attr { name, value });
+        }
+        let node = dom.create_element_in(self.doc, element_name, attrs);
+        dom.append_child(parent, node);
+        if empty {
+            self.scope.truncate(scope);
+            Ok(None)
+        } else {
+            Ok(Some(Open { node, name, scope }))
         }
     }
 
@@ -424,6 +455,56 @@ pub fn parse_into(dom: &mut Dom, doc: NodeId, text: &str) -> Result<(), XmlError
         let (line, column) = line_column(text, parser.pos);
         XmlError { message, line, column }
     })
+}
+
+/// The XML fragment parsing algorithm (HTML, 13.4 "Parsing XML fragments"): parses `text` as the content of an
+/// element that declares the namespaces in scope on `context`. Gives a new fragment of the document of `context`
+/// with the nodes. A context that is not an element is a `body` element of the HTML namespace. An error gives no
+/// fragment: the nodes that the parser made are garbage.
+pub fn parse_fragment(dom: &mut Dom, context: NodeId, text: &str) -> Result<NodeId, XmlError> {
+    let normal;
+    let text = if text.contains('\r') {
+        normal = text.replace("\r\n", "\n").replace('\r', "\n");
+        normal.as_str()
+    } else {
+        text
+    };
+    let doc = dom.document_of(context);
+    let result = dom.create_fragment_in(doc);
+    let scope = if dom.is_element(context) { in_scope(dom, context) } else { vec![(String::new(), html5ever::ns!(html).to_string())] };
+    let mut parser = Parser { text, pos: 0, doc, scope };
+    match parser.nodes(dom, result, true) {
+        Ok(()) => Ok(result),
+        Err(message) => {
+            let (line, column) = line_column(text, parser.pos);
+            Err(XmlError { message, line, column })
+        }
+    }
+}
+
+/// The namespace declarations in scope on an element, from the outermost (DOM, "locate a namespace"): for the
+/// element and each ancestor element, its `xmlns` attributes, then the prefix and the namespace of its name.
+fn in_scope(dom: &Dom, el: NodeId) -> Vec<(String, String)> {
+    let mut chain = vec![el];
+    while let Some(p) = dom.parent_element(*chain.last().expect("one element")) {
+        chain.push(p);
+    }
+    let mut scope = Vec::new();
+    for e in chain.into_iter().rev() {
+        let data = dom.element(e).expect("an element");
+        for a in data.attrs.iter().filter(|a| &*a.name.ns == XMLNS_NS) {
+            match &a.name.prefix {
+                None if &*a.name.local == "xmlns" => scope.push((String::new(), a.value.clone())),
+                Some(p) if &**p == "xmlns" && !a.value.is_empty() => scope.push((a.name.local.to_string(), a.value.clone())),
+                _ => {}
+            }
+        }
+        if !data.name.ns.is_empty() {
+            let prefix = data.name.prefix.as_ref().map(|p| p.to_string()).unwrap_or_default();
+            scope.push((prefix, data.name.ns.to_string()));
+        }
+    }
+    scope
 }
 
 /// Parses XML text into the empty document `doc`. After an error, the document has one `parsererror` element

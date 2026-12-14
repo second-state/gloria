@@ -522,7 +522,7 @@
         context = parentOf(this);
         if (!context || $.kind(context) === 9) fail('NoModificationAllowedError', 'The element has no parent element');
       }
-      adjacent(this, w, $.parseFragment($.kind(context) === 1 ? context : doc.body || this, text));
+      adjacent(this, w, $.parseFragment(context, text));
     },
     getAttributeNode(name) { name = str(name); return P('NamedNodeMap').getNamedItem.call(attributesOf.call(this), name); },
   });

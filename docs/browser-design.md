@@ -365,7 +365,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 - XML: `xml::parse_into` is a parser that does not validate. It reads elements, attributes, text, CDATA sections
   (as text nodes), comments, processing instructions, the five predefined entities, numeric character
   references, and namespaces by prefix. It skips the internal subset of a document type declaration. It keeps
-  its own stack, so the depth of the input has no limit. Text that is not well-formed gives a document with one
+  its own stack, so the depth of the input has no limit. `xml::parse_fragment` is the same parser for the
+  content of an element (the XML fragment parsing algorithm, section 12). Text that is not well-formed gives a document with one
   `parsererror` element (the namespace that Firefox uses) and the line and the column of the error.
   `xml::serialize` writes a node as XML and adds the namespace declarations that the text needs.
 - The page finds the `<title>` element, the `<style>` elements, the `<link rel=stylesheet>` elements, and `<base href>` after the parse.
@@ -3324,6 +3325,15 @@ Implemented:
   Parsing, issue 44): "generate a prefix" skips a prefix that the prefix map or the element has already, and the
   prefix that an element declares for itself goes into its local prefixes map. Thus an element never declares one
   prefix two times. The serializer uses a work list, not recursion.
+- The XML fragment parsing algorithm (HTML, 13.4; `xml::parse_fragment`; the tests are `tests/xml_fragment.rs`):
+  the setters of `innerHTML` and `outerHTML`, `insertAdjacentHTML`, and `Range.createContextualFragment` parse XML
+  when the context element is in an XML document (`parse_fragment_for` in `js/node.rs`). The parser starts with
+  the namespaces that are in scope on the context element: for the element and each ancestor element, its
+  `xmlns` attributes and the prefix and namespace of its name (DOM, "locate a namespace"). A context that is not
+  an element is a `body` element of the HTML namespace. The input is content (XML 1.0, production 43): no
+  document type declaration and no XML declaration. Input that is not well-formed throws a "SyntaxError"
+  DOMException, and the tree does not change. The scripts of the fragment do not run. `setHTMLUnsafe` always
+  parses HTML, as the standard says.
 - `XMLHttpRequest.send` of a document sends the whole document: HTML text for an HTML document and XML text
   without "require well-formed" for an XML document (`$.serializeDocument`; XHR, "send()"). The default
   `Content-Type` is `text/html;charset=UTF-8` or `application/xml;charset=UTF-8` (the test is
@@ -3420,8 +3430,7 @@ Not implemented:
 - Documents of a script: an XML document has no `CDATASection` nodes (a CDATA section is a text node), and no
   validation.
 - `adoptNode` of an `Attr` object of an element does not change its node document: the node document of such an
-  object is the node document of its element. The setters of `innerHTML` and `outerHTML` of an element of an XML
-  document parse HTML text, not XML. A type selector matches an XHTML element of an XML document without regard to the case of its name.
+  object is the node document of its element. A type selector matches an XHTML element of an XML document without regard to the case of its name.
   The entities of the internal subset of a document type declaration are not defined.
 - `Range` is not live: a change of the tree does not move the boundary points of a range that exists, except
   the changes that the range makes. The box of a range has the full box of each text node that the range
