@@ -2026,9 +2026,12 @@ pub trait DomTree {
     fn set_pseudo_style(&mut self, n: NodeId, pseudo: Pseudo, style: Option<Rc<ComputedStyle>>) {
         node_mut(self.vm_mut(), n).pseudo_styles[pseudo as usize] = style;
     }
-    /// The border box of the first box of the node, in page coordinates without scroll offsets.
+    /// The border box of the first box of the node, in page coordinates without scroll offsets. A node that is not
+    /// connected (`is_connected`) has no box: a layout empties the slots of the nodes of its document only, so the
+    /// slot of a node that went out of the document can keep an old box.
     fn layout_rect(&self, n: NodeId) -> Option<Rect> {
-        node(self.vm(), n).layout_rect
+        let node = node(self.vm(), n);
+        node.layout_rect.filter(|_| node.connected && self.doc_data(self.document_of(n)).shown)
     }
     fn set_layout_rect(&mut self, n: NodeId, rect: Option<Rect>) {
         node_mut(self.vm_mut(), n).layout_rect = rect;

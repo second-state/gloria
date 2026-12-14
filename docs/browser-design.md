@@ -3308,6 +3308,9 @@ Implemented:
   `elements`, `validity`).
 - Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `scrollTo`,
   `scrollIntoView`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
+  An element that is not connected, or that is in a document that the page does not show, has no box: its
+  rectangle is zero, and it has no offset parent (`DomTree::layout_rect`; a layout empties the layout slots of
+  its document only; tests: `crates/gloria/tests/dom_geometry_no_box.rs`).
 - `window`: timers, `requestAnimationFrame`, `queueMicrotask`, `console`, `alert`, `confirm`, `prompt`, `location`,
   `history` (`length`, `go`, `back`, `forward`), `navigator`, `performance.now`, `atob`, `btoa`, `structuredClone`.
 - `document.write` while the parser runs a script (the script sees the new nodes; section 4), `document.currentScript`,

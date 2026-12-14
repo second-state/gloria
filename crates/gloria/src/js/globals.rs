@@ -155,8 +155,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let el = super::this_el(vm, arg(args, 1))?;
     if what == "rendered" {
         super::with_core(vm, |vm, c| c.update_layout(vm));
-        // A layout does not clear the box of a node that went out of the document.
-        return Ok(Value::bool(vm.is_connected(el) && vm.layout_rect(el).is_some()));
+        return Ok(Value::bool(vm.layout_rect(el).is_some()));
     }
     if what == "load" {
         // The page holds the element until its event. The GC must keep it in this task also.

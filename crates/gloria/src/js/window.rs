@@ -195,8 +195,8 @@ pub(crate) fn scrolled(vm: &Vm, n: NodeId) -> Point {
     sum
 }
 
-/// `$.rect(el)`: the border box of the first box of an element in viewport coordinates, and its offset from the
-/// page: `[x, y, width, height, pageX, pageY]`. An element without a box gives zeros.
+/// `$.rect(el)`: the border box of the first box of an element in viewport coordinates, its offset from the
+/// page, and 1 if the element has a box: `[x, y, width, height, pageX, pageY, box]`. An element without a box gives zeros.
 fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let (scroll, sticky) = with_core(vm, |vm, c| {
@@ -211,9 +211,9 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let (sx, sy) = if fixed { (0.0, 0.0) } else { (scroll.x, scroll.y) };
             // A box with `position: sticky`, or a box in one, moves with the scroll offsets.
             let (r, page) = (r.translate(sticky.x, sticky.y), r);
-            [r.x - s.x - sx, r.y - s.y - sy, r.width, r.height, page.x, page.y]
+            [r.x - s.x - sx, r.y - s.y - sy, r.width, r.height, page.x, page.y, 1.0]
         }
-        None => [0.0; 6],
+        None => [0.0; 7],
     };
     Ok(numbers(vm, &v))
 }

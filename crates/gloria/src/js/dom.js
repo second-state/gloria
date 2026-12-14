@@ -429,8 +429,9 @@
   const px = (el, name) => parseFloat(computed(el, name)) || 0;
   const isRoot = (el) => el === doc.documentElement;
   const isViewportElement = (el) => el === doc.documentElement || el === doc.body;
-  const offsetParent = (el) => {
-    if (el === doc.body || isRoot(el) || computed(el, 'position') === 'fixed') return null;
+  // `r` is the result of `$.rect(el)`. An element without a box has no offset parent.
+  const offsetParent = (el, r) => {
+    if (r[6] === 0 || el === doc.body || isRoot(el) || computed(el, 'position') === 'fixed') return null;
     let p = parentElementOf(el);
     while (p && p !== doc.body && computed(p, 'position') === 'static' && !['td', 'th', 'table'].includes(localNameOf(p))) p = parentElementOf(p);
     return p;
@@ -458,8 +459,8 @@
     getClientRects() { const r = $.rect(this); return r[2] === 0 && r[3] === 0 ? [] : [new DOMRect(r[0], r[1], r[2], r[3])]; },
     get clientWidth() { return clientSize(this, 0); },
     get clientHeight() { return clientSize(this, 1); },
-    get clientLeft() { $.rect(this); return Math.round(px(this, 'border-left-width')); },
-    get clientTop() { $.rect(this); return Math.round(px(this, 'border-top-width')); },
+    get clientLeft() { return $.rect(this)[6] === 0 ? 0 : Math.round(px(this, 'border-left-width')); },
+    get clientTop() { return $.rect(this)[6] === 0 ? 0 : Math.round(px(this, 'border-top-width')); },
     // The size of the content of a scroll container that is not the viewport is not known here: the result is the client size.
     get scrollWidth() { return isRoot(this) ? $.viewport()[5] : clientSize(this, 0); },
     get scrollHeight() { return isRoot(this) ? $.viewport()[6] : clientSize(this, 1); },
@@ -485,11 +486,11 @@
     },
   });
   mix(P('HTMLElement'), {
-    get offsetParent() { $.rect(this); return offsetParent(this); },
+    get offsetParent() { return offsetParent(this, $.rect(this)); },
     get offsetWidth() { return Math.round($.rect(this)[2]); },
     get offsetHeight() { return Math.round($.rect(this)[3]); },
-    get offsetLeft() { const r = $.rect(this), p = offsetParent(this); return Math.round(r[4] - (p ? $.rect(p)[4] + px(p, 'border-left-width') : 0)); },
-    get offsetTop() { const r = $.rect(this), p = offsetParent(this); return Math.round(r[5] - (p ? $.rect(p)[5] + px(p, 'border-top-width') : 0)); },
+    get offsetLeft() { const r = $.rect(this), p = offsetParent(this, r); return Math.round(r[4] - (p ? $.rect(p)[4] + px(p, 'border-left-width') : 0)); },
+    get offsetTop() { const r = $.rect(this), p = offsetParent(this, r); return Math.round(r[5] - (p ? $.rect(p)[5] + px(p, 'border-top-width') : 0)); },
   });
 
   // ---- Element ----
