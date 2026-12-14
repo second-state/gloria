@@ -1,7 +1,8 @@
 //! A limit for one kind of memory that the scripts of a page control.
 //!
 //! A page has three budgets: the memory of the canvases (`Page::set_canvas_limit`), the messages that wait
-//! (`Page::set_message_limit`), and the Blob objects with the `blob:` URLs (`Page::set_blob_limit`).
+//! (`Page::set_message_limit`; also the states of the session history and the bodies of requests that the host
+//! did not send), and the Blob objects with the `blob:` URLs (`Page::set_blob_limit`).
 //! Each thing that holds bytes owns a `Charge`. The bytes go back to the budget when the `Charge` drops, so the
 //! number of a budget is always the sum of the things that exist.
 
