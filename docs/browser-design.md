@@ -3160,7 +3160,7 @@ Implemented:
 - `EventTarget`, `Event` and its subclasses (`CustomEvent`, `UIEvent`, `MouseEvent`, `PointerEvent`, `WheelEvent`,
   `KeyboardEvent`, `InputEvent`, `FocusEvent`, `SubmitEvent`, `ErrorEvent`), capture and bubble, `once`, `passive`,
   `signal`, `on*` properties and `on*` attributes, `AbortController`, `AbortSignal`.
-- `Node`, `Document`, `DocumentFragment`, `Element`, `HTMLElement` and one class for each HTML element, `Text`, `Comment`,
+- `Node`, `Document`, `DocumentFragment`, `Element`, `HTMLElement` and the class of each HTML element (section 12), `Text`, `Comment`,
   `CharacterData`, `Attr`, `DOMTokenList`, `NodeList`, `HTMLCollection` (live), `NamedNodeMap`, `DOMStringMap`
   (`dataset`), `DOMRect`, `DOMException`, `MutationObserver`.
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `textContent`, `innerText`, `querySelector`, `querySelectorAll`,
@@ -3364,7 +3364,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others) | `element.animate` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `Range`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest` (a byte stream is not implemented: `new ReadableStream({ type: 'bytes' })` throws a `NotSupportedError`) |
@@ -3387,6 +3387,15 @@ Notes on the table:
   "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
   `disabled` has no setter.
   `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.
+- The element interfaces are in `js/mod.rs` (`INTERFACES`, `ELEMENTS`, and `PLAIN`), and their members are in
+  `js/dom.js`. The `audio` and `video` elements are `HTMLElement`. An `object` or an `embed` element loads no content:
+  `contentDocument`, `contentWindow`, and `getSVGDocument()` give `null`. A `track` element does not load
+  (`readyState` is `NONE`). The `fieldset`, `object`, and `output` elements are barred from constraint validation:
+  `willValidate` is false, `checkValidity()` gives true, and `setCustomValidity` shows only in `validity.customError`.
+  The `form` getter of a `label` gives the form owner of its labeled control, of an `option` the form owner of its
+  `select` element, and of a `legend` the form owner of its parent `fieldset` element. The default value override
+  of an `output` element is in the bindings; the reset of a form resets it (`js::internals::queue_form_resets`).
+  The tests are `tests/dom_elements.rs`.
 - `dialog.showModal()` shows the dialog as `show()` does. The top layer, the backdrop, and the inert state of the
   rest of the document are not implemented.
 - `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same

@@ -453,8 +453,10 @@ impl Page {
         reset(&mut self.dom, form);
         self.input.composition = None;
         self.c.paint_dirty = true;
-        // The `formResetCallback` reactions run in a task: they are scripts of the page.
-        if !form_associated_controls(&self.dom, form).is_empty() && self.c.is_here() {
+        // The `formResetCallback` reactions run in a task: they are scripts of the page. The bindings reset the
+        // `output` elements: they keep the default value overrides.
+        let in_script = |n: &NodeId| is_form_associated(&self.dom, *n) || self.dom.is_html(*n, "output");
+        if owned_by_form(&self.dom, form).iter().any(in_script) && self.c.is_here() {
             self.task(move |vm| crate::js::queue_form_resets(vm, form));
         }
     }

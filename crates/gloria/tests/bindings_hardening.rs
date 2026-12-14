@@ -841,6 +841,26 @@ try {
   say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + f.reportValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(L(...entries)).toString());
   say('controls ' + input.labels.length + ' ' + (f.querySelector('label').control === input) + ' ' + input.validity.valid + ' ' + input.validationMessage.length + ' ' + input.value + ' ' +
     f.querySelector('select').value + ' ' + f.querySelector('option').selected + ' ' + f.querySelector('option').index + ' ' + f.querySelector('textarea').textLength + ' ' + input.form.localName);
+  // The elements of the forms that are not controls, and the other element interfaces.
+  const ef = document.createElement('form');
+  ef.innerHTML = '<fieldset><legend>L</legend><label>M <meter min=0 max=10 low=2 high=8 optimum=5 value=4></meter></label><output for=a>o</output>' +
+    '<object data=/x></object><select><option>s</option></select></fieldset><progress value=1 max=4></progress><datalist><option>d</option></datalist>' +
+    '<map><area></map><table><colgroup span=2></colgroup></table><q cite=/c></q>';
+  own(ef);
+  document.body.appendChild(ef);
+  const fs = ef.querySelector('fieldset'), meter = ef.querySelector('meter'), output = ef.querySelector('output'), progress = ef.querySelector('progress');
+  meter.value = 6;
+  output.defaultValue = 'dv';
+  output.value = 'now';
+  output.setCustomValidity('x');
+  progress.max = 8;
+  say('elements ' + fs.elements.length + ' ' + fs.type + ' ' + ef.querySelector('legend').form.localName + ' ' + ef.querySelector('label').form + ' ' +
+    ef.querySelector('option').form.localName + ' ' + [meter.value, meter.min, meter.max, meter.low, meter.high, meter.optimum].join() + ' ' + meter.labels.length + ' ' +
+    output.htmlFor.value + ' ' + output.defaultValue + ' ' + output.value + ' ' + output.validity.customError + ' ' + output.checkValidity() + ' ' + output.form.localName + ' ' +
+    progress.position + ' ' + ef.querySelector('datalist').options.length + ' ' + ef.querySelector('map').areas.length + ' ' + ef.querySelector('colgroup').span + ' ' +
+    ef.querySelector('q').cite + ' ' + ef.querySelector('object').data + ' ' + ef.querySelector('object').form.localName);
+  ef.reset();
+  say('output reset ' + output.value + ' ' + output.defaultValue);
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
 }
@@ -866,7 +886,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     assert!(!plain.contains("ERROR"), "{plain}");
     for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
-        "controls 1 true true 0 1 o true 0 1 form", "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
+        "controls 1 true true 0 1 o true 0 1 form", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
+        "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",

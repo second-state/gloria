@@ -1278,6 +1278,10 @@ fn internal_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "checked" => Value::bool(vm.checked(el)),
         "selected" => Value::bool(vm.option_selected(el)),
         "form" => nv(vm.form_owner(el)),
+        "customValidity" => {
+            let v = vm.custom_validity(el).unwrap_or("").to_string();
+            vm.str(&v)
+        }
         "dirty" => Value::bool(vm.has_changed_value(el)),
         _ => Value::UNDEFINED,
     })

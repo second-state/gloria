@@ -54,6 +54,10 @@ const FUNCTIONS: &str = "
     performance.getEntries performance.clearMarks performance.clearMeasures
     PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
     CSSStyleSheet CSSRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
+    HTMLOutputElement HTMLMeterElement HTMLProgressElement HTMLLegendElement HTMLObjectElement HTMLEmbedElement HTMLDataListElement
+    HTMLTableCaptionElement HTMLTableColElement HTMLDListElement HTMLQuoteElement HTMLModElement HTMLTimeElement HTMLDataElement HTMLMapElement
+    HTMLPictureElement HTMLSourceElement HTMLTrackElement HTMLParamElement HTMLMenuElement HTMLDirectoryElement HTMLFontElement HTMLFrameSetElement
+    HTMLUnknownElement document.createElement('output').checkValidity document.createElement('fieldset').checkValidity
     console.log console.error console.warn console.info console.debug console.table console.group console.groupEnd console.time console.timeEnd console.assert console.trace
     navigator.sendBeacon navigator.javaEnabled
     history.pushState history.replaceState history.back history.forward history.go
@@ -123,6 +127,7 @@ const ABSENT: &str = "
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
     crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey
     document.createElement('video').canPlayType document.all
+    HTMLMediaElement HTMLMarqueeElement HTMLFrameElement document.createElement('track').track
 ";
 
 fn names(list: &str) -> Vec<&str> {

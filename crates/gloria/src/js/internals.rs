@@ -16,9 +16,15 @@ const NO_MEMORY: &str = "The page has no memory for the state of the element";
 /// The bits of all validity flags (`dom::VALIDITY_FLAGS`).
 const ALL_FLAGS: u16 = (1 << dom::VALIDITY_FLAGS.len()) - 1;
 
-/// Queues the `formResetCallback` reactions of the form-associated custom elements of a form. They run at the
-/// boundary (`js::boundary`) or at the end of the task.
+/// The parts of the reset of a form that are in the bindings. The function resets the `output` elements of the form,
+/// and it queues the `formResetCallback` reactions of the form-associated custom elements of the form. The reactions
+/// run at the boundary (`js::boundary`) or at the end of the task.
 pub(crate) fn queue_form_resets(vm: &mut Vm, form: NodeId) -> JsResult<()> {
+    // The reset algorithm of an `output` element replaces its children. The bindings keep its default value override.
+    let outputs: Vec<NodeId> = crate::forms::owned_by_form(vm, form).into_iter().filter(|n| vm.is_html(*n, "output")).collect();
+    for el in outputs {
+        hook(vm, "outputReset", &[el.value()])?;
+    }
     for el in crate::forms::form_associated_controls(vm, form) {
         hook(vm, "formReset", &[el.value()])?;
     }
