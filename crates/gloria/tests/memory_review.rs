@@ -144,6 +144,43 @@ fn a_loop_of_replace_state_holds_one_state() {
 }
 
 #[test]
+fn a_replacement_in_the_same_task_releases_the_state_that_waits() {
+    let mut h = page("");
+    h.page.set_history_limit(3 * MIB);
+    // The second call replaces the state of the first call. The page does not hold the two states together.
+    let code = "const two = 'x'.repeat(2 * 1024 * 1024); [attempt(() => history.replaceState(two, '', '/r1')), attempt(() => history.replaceState(two + 'y', '', '/r2'))].join()";
+    assert_eq!(eval(&mut h, code), "undefined,undefined");
+    let held = h.page.history_memory();
+    assert!((2 * MIB..3 * MIB).contains(&held), "{held}");
+    run(&mut h);
+    let held = h.page.history_memory();
+    assert!((2 * MIB..3 * MIB).contains(&held), "{held}");
+    assert_eq!(eval(&mut h, "[history.length, history.state.length, location.pathname].join()"), "1,2097153,/r2");
+}
+
+#[test]
+fn a_replacement_after_a_push_in_the_same_task_releases_the_state_of_the_push() {
+    let mut h = page("");
+    h.page.set_history_limit(3 * MIB);
+    let code = "const two = 'x'.repeat(2 * 1024 * 1024); [attempt(() => history.pushState(two, '', '/p1')), attempt(() => history.replaceState(two + 'z', '', '/p2'))].join()";
+    assert_eq!(eval(&mut h, code), "undefined,undefined");
+    run(&mut h);
+    let held = h.page.history_memory();
+    assert!((2 * MIB..3 * MIB).contains(&held), "{held}");
+    assert_eq!(eval(&mut h, "[history.length, history.state.length, location.pathname].join()"), "2,2097153,/p2");
+}
+
+#[test]
+fn a_failed_replacement_keeps_the_state_that_waits() {
+    let mut h = page("");
+    h.page.set_history_limit(3 * MIB);
+    let code = "const two = 'x'.repeat(2 * 1024 * 1024); [attempt(() => history.replaceState(two, '', '/r1')), attempt(() => history.replaceState(two + two, '', '/r2')), location.pathname].join()";
+    assert_eq!(eval(&mut h, code), "undefined,throws DataCloneError,/r1");
+    run(&mut h);
+    assert_eq!(eval(&mut h, "[history.state.length, location.pathname].join()"), "2097152,/r1");
+}
+
+#[test]
 fn a_state_above_16_mib_throws_a_data_clone_error() {
     let mut h = page("");
     // The size check comes before the check of the URL: the HTML Standard serializes the state first.
@@ -250,6 +287,37 @@ fn xhr_and_send_beacon_without_room_fail_as_a_network_error() {
     assert_eq!(h.page.message_memory(), 0);
     // A beacon has room now.
     assert_eq!(eval(&mut h, "String(navigator.sendBeacon('/up', 'x'.repeat(100)))"), "true");
+}
+
+/// A `keepalive` body above 64 KiB fails before the page copies it. The page takes the bytes from the budget of the
+/// messages directly before the copy, so the peak of the budget shows a copy.
+#[test]
+fn a_keepalive_body_over_64_kib_fails_before_the_page_copies_it() {
+    let mut h = page("");
+    h.net.take_requests();
+    let code = "globalThis.failed = []; const body = new Blob([big]);
+        for (let i = 0; i < 100; i++) fetch('/up', { method: 'POST', body, keepalive: true }).catch((e) => { failed.push(e.name); });
+        0";
+    eval(&mut h, code);
+    assert_eq!(h.page.memory_peaks().0, 0);
+    assert_eq!(h.net.take_requests().len(), 0);
+    run(&mut h);
+    assert_eq!(eval(&mut h, "[failed.length, new Set(failed).size, failed[0]].join()"), "100,1,TypeError");
+}
+
+/// The page keeps a copy of the body of a `keepalive` request for the fetch after the document went away
+/// (`keepalive.rs`). The copy is in the budget of the messages until the request ends.
+#[test]
+fn a_keepalive_request_that_waits_counts_its_copy_of_the_body() {
+    let mut h = page("");
+    h.net.hold("POST", &format!("{A}/up"));
+    eval(&mut h, "globalThis.sent = 'no'; fetch('/up', { method: 'POST', body: 'x'.repeat(60 * 1024), keepalive: true }).then(() => { sent = 'yes'; }); 0");
+    // The body for the host, and the copy of the page.
+    assert_eq!(h.page.message_memory(), 2 * 60 * 1024);
+    h.net.release("POST", &format!("{A}/up"));
+    run(&mut h);
+    assert_eq!(eval(&mut h, "sent"), "yes");
+    assert_eq!(h.page.message_memory(), 0);
 }
 
 #[test]
