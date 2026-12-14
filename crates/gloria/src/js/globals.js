@@ -417,7 +417,8 @@
     const timeout = member(options, 'timeout');
     if (timeout !== undefined) num(timeout);
     const start = win.performance.now();
-    return setTimer(false, () => Reflect.apply(callback, win, [{ didTimeout: false, timeRemaining: () => Math.max(0, Math.round((50 - (win.performance.now() - start)) * 10) / 10) }]), 0, []);
+    const timeRemaining = () => Math.max(0, Math.round((50 - (win.performance.now() - start)) * 10) / 10);
+    return setTimer(false, () => Reflect.apply(callback, win, [{ didTimeout: false, timeRemaining }]), 0, []);
   });
   expose('cancelIdleCallback', (id) => clearTimer(id));
 
