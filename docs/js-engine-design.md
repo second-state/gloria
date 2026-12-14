@@ -858,8 +858,23 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   `yield_expr`, and the others), and the frame is 272 bytes and 80 bytes. In a debug build, one level of a
   unary operator now needs 3.7 KB (21.8 KB before), and one level of `**` or of an assignment 6.2 KB to
   6.4 KB (19.7 KB to 24.4 KB before). In a release build, one level of a unary operator needs 0.3 KB (0.6 KB
-  before), and one level of `**` or of an assignment 0.5 KB to 0.6 KB (0.6 KB before). `Compiler::stmt_inner` (8.9 KB in a debug build) and `Compiler::class_inner` (11.2 KB) are
-  not split yet.
+  before), and one level of `**` or of an assignment 0.5 KB to 0.6 KB (0.6 KB before).
+  `Compiler::stmt_inner` and `Compiler::class_inner` follow the same rule. Each level of a statement goes through
+  `stmt_inner`, and each class goes through `class_inner`. Each statement form is a function with
+  `#[inline(never)]` (`if_stmt`, `for_stmt`, `switch_stmt`, and the others). The body of a class is a sequence of
+  steps, with one function for each kind of member (`class_constructor`, `class_member`, `class_method`,
+  `class_field`, and the others). The frames, before and after (rustc 1.100.1; rustc 1.96.0 gives the same frames
+  in a debug build and frames within 32 bytes in a release build): `stmt_inner` 8.9 KB and 0.9 KB in a debug
+  build, 384 bytes and 64 bytes in a release build; `class_inner` 11.2 KB and 1.7 KB in a debug build. In a
+  release build, `class_inner` is inlined into `class`: 832 bytes for the two before, 368 bytes now.
+  The stack of the compiler for one level (measured with the parse outside of the budget): in a debug build
+  2.3 KB for a block (10.7 KB before), 2.0 KB for `if` and `while` (9.8 KB), 3.1 KB for `for` (9.7 KB), 3.3 KB for
+  `switch` (9.9 KB), 4.4 KB for `try` (12.6 KB), and 16.5 KB for a class in a static block (33.0 KB); in a release
+  build 0.4 KB for a block (0.8 KB), 0.6 KB for `try` (0.8 KB), and 3.1 KB for a class (3.8 KB). Now the parser
+  is the limit of each of these forms in a debug build. On the thread of 2 MB of a debug test, 380 levels of
+  blocks compile (174 before), 309 levels of `while` (190), and 234 levels of `try` (147). The largest frame on
+  the recursive path of the compiler is now `Compiler::function`: 10.4 KB in a debug build and 2.2 KB in a release
+  build. One level of a nested function or class goes through it.
 - The test runner, the agents of `$262.agent`, and the tests of the count limits run on threads with large
   stacks, and they state the size. Thus the count limits are the limits there, and the results of Test262 do
   not depend on the guard.

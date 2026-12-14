@@ -330,6 +330,49 @@ fn is_anon_fn(e: &Expr) -> bool {
     }
 }
 
+/// The state of the compile of one class body (`Compiler::class_inner`).
+struct ClassBuild {
+    ctor: Reg,
+    proto: Reg,
+    /// The array of the records of the decorated elements.
+    elements: Option<Reg>,
+    /// The field list. Its entries are triples: kind, key, value. Kinds: 0 public field, 1 private field,
+    /// 2 private method, 3 private getter, 4 private setter. Private methods come first.
+    fields: Option<Reg>,
+    /// Static fields and static blocks: the register of the key (`None` for a block), the index of the function,
+    /// "the value gets the name of the key at run time", and "the key is a private name".
+    statics: Vec<(Option<Reg>, Option<u32>, bool, bool)>,
+    /// For the static field of an accessor (the index in `statics`): the register of the key that gives its
+    /// name to an anonymous function.
+    static_names: Vec<(usize, Option<Reg>)>,
+    /// The functions of decorated private methods stay in registers until the record is made: the index of the
+    /// member, the kind, the register.
+    kept: Vec<(usize, u8, Reg)>,
+}
+
+/// The constructor of a class that has no constructor in its source.
+#[inline(never)]
+fn default_constructor(c: &Class) -> Function {
+    let derived = c.super_class.is_some();
+    // The name cannot occur in source text. `args_array` passes this array on without an iteration.
+    let args: Name = DEFAULT_CTOR_ARGS.into();
+    Function {
+        name: None,
+        kind: if derived { FunctionKind::DerivedConstructor } else { FunctionKind::ClassConstructor },
+        is_async: false,
+        is_generator: false,
+        params: Vec::new(),
+        rest: if derived { Some(Pattern::Ident(args.clone())) } else { None },
+        body: if derived { vec![Stmt::Expr(Expr::SuperCall(vec![Arg::Spread(Expr::Ident(args))]))] } else { Vec::new() },
+        strict: true,
+        simple_params: !derived,
+        has_direct_eval: false,
+        uses_arguments: false,
+        uses_this: true,
+        span: c.span,
+    }
+}
+
 fn pattern_names(p: &Pattern, out: &mut Vec<Name>) {
     if scope::too_deep() {
         return;
@@ -1778,6 +1821,7 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    #[inline(never)]
     fn block(&mut self, stmts: &[Stmt]) -> R<()> {
         self.push_scope();
         self.declare_block(stmts, false)?;
@@ -1859,14 +1903,20 @@ impl<'h> Compiler<'h> {
         let m = self.mark();
         let is_loop = matches!(s, Stmt::For { .. } | Stmt::ForIn { .. } | Stmt::ForOf { .. } | Stmt::While { .. } | Stmt::DoWhile { .. });
         if !labels.is_empty() && !is_loop && !matches!(s, Stmt::Labeled { .. }) {
-            self.fs().ctl.push(Ctl::Target { labels, is_loop: false, plain_break: false, breaks: Vec::new(), continues: Vec::new(), iter: None });
-            self.stmt_inner(s, Vec::new())?;
-            self.end_target(None)?;
+            self.label_target(s, labels)?;
         } else {
             self.stmt_inner(s, labels)?;
         }
         self.release(m);
         Ok(())
+    }
+
+    /// A statement with labels that is not a loop: a `break` with one of the labels jumps to its end.
+    #[inline(never)]
+    fn label_target(&mut self, s: &Stmt, labels: Vec<Name>) -> R<()> {
+        self.fs().ctl.push(Ctl::Target { labels, is_loop: false, plain_break: false, breaks: Vec::new(), continues: Vec::new(), iter: None });
+        self.stmt_inner(s, Vec::new())?;
+        self.end_target(None)
     }
 
     /// Pop the top jump target. Patch `break` to here and `continue` to `cont`.
@@ -1961,6 +2011,7 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    #[inline(never)]
     fn break_continue(&mut self, label: &Option<Name>, is_continue: bool) -> R<()> {
         let idx = self.fs().ctl.iter().rposition(|c| match c {
             Ctl::Target { labels, is_loop, plain_break, .. } => match label {
@@ -2014,6 +2065,9 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// Compile one statement. This function only dispatches. Each form with local values is a function with
+    /// `#[inline(never)]`: one level of nesting then has only the frame of the form that runs on the stack, not the
+    /// locals of all forms (`docs/js-engine-design.md`, section 5a).
     fn stmt_inner(&mut self, s: &Stmt, labels: Vec<Name>) -> R<()> {
         if matches!(
             s,
@@ -2022,240 +2076,292 @@ impl<'h> Compiler<'h> {
             self.reset_completion();
         }
         match s {
-            Stmt::Empty | Stmt::Debugger => {}
-            Stmt::Pos(pos) => self.at(*pos),
-            Stmt::Expr(e) => match self.fs().completion {
-                Some(c) => {
-                    let t = self.alloc()?;
-                    self.expr(e, t)?;
-                    self.emit(Instr::Move { dst: c, src: t });
-                }
-                None => self.expr_discard(e)?,
-            },
-            Stmt::Block(b) => self.block(b)?,
-            Stmt::VarDecl(d) => self.var_decl(d)?,
-            Stmt::Function(f) => {
-                // It is already created at the start of the block. In sloppy mode, when execution gets here, copy it to the `var` of the same name at the function level.
-                if !self.fs().strict {
-                    let n = f.name.as_ref().unwrap();
-                    let top = self.funcs.len() - 1;
-                    let nscopes = self.funcs[top].scopes.len();
-                    let inner = (1..nscopes).rev().find_map(|s| self.find_in_scope(top, s, n).map(|l| (l.reg, l.boxed, l.kind)));
-                    let skip = self.fs().blocked.contains(&Rc::as_ptr(f)) || self.fs().no_hoist.contains(n);
-                    if let (Some((reg, boxed, LKind::Func)), false) = (inner, skip) {
-                        let t = self.alloc()?;
-                        if boxed {
-                            self.emit(Instr::GetBox { dst: t, boxr: reg });
-                        } else {
-                            self.emit(Instr::Move { dst: t, src: reg });
-                        }
-                        if let Some(outer) = self.find_in_scope(top, 0, n).map(|l| (l.reg, l.boxed, l.kind)) {
-                            if outer.2 == LKind::Var {
-                                if outer.1 {
-                                    self.emit(Instr::SetBox { boxr: outer.0, src: t });
-                                } else {
-                                    self.emit(Instr::Move { dst: outer.0, src: t });
-                                }
-                            }
-                        } else if matches!(self.fs().eval_mode, EvalMode::Function(_)) {
-                            self.eval_var_store(n, t)?;
-                        } else if self.fs().var_global {
-                            let flag = self.fs().annexb_flags.iter().find(|(f, _)| f == n).map(|(_, r)| *r);
-                            let skip = flag.map(|cond| self.emit(Instr::JmpFalse { cond, target: 0 }));
-                            let name = self.atom(n);
-                            self.emit(Instr::SetGlobal { name, src: t, ic: 0 });
-                            if let Some(j) = skip {
-                                self.patch_here(j);
-                            }
-                        }
-                    }
-                }
+            Stmt::Empty | Stmt::Debugger => Ok(()),
+            Stmt::Pos(pos) => {
+                self.at(*pos);
+                Ok(())
             }
-            Stmt::Class(c) => {
+            Stmt::Expr(e) => self.expr_stmt(e),
+            Stmt::Block(b) => self.block(b),
+            Stmt::VarDecl(d) => self.var_decl(d),
+            Stmt::Function(f) => self.function_stmt(f),
+            Stmt::Class(c) => self.class_stmt(c),
+            Stmt::If { test, cons, alt } => self.if_stmt(test, cons, alt.as_deref()),
+            Stmt::While { test, body } => self.while_stmt(test, body, labels),
+            Stmt::DoWhile { body, test } => self.do_while_stmt(body, test, labels),
+            Stmt::For { init, test, update, body } => self.for_stmt(init.as_ref(), test.as_ref(), update.as_ref(), body, labels),
+            Stmt::ForIn { left, right, body } => self.for_in_of(left, right, body, labels, 0),
+            Stmt::ForOf { left, right, body, is_await } => self.for_of(left, right, body, labels, *is_await),
+            Stmt::Return(e) => self.return_stmt(e.as_ref()),
+            Stmt::Break(l) => self.break_continue(l, false),
+            Stmt::Continue(l) => self.break_continue(l, true),
+            Stmt::Throw(e) => self.throw_stmt(e),
+            Stmt::Try { block, handler, finalizer } => self.try_stmt(block, handler, finalizer),
+            Stmt::Switch { disc, cases } => self.switch_stmt(disc, cases, labels),
+            Stmt::Labeled { label, body } => self.labeled_stmt(label, body, labels),
+            Stmt::With { object, body } => self.with_stmt(object, body),
+        }
+    }
+
+    /// An expression statement. If the code has a completion value, the value of the expression becomes it.
+    #[inline(never)]
+    fn expr_stmt(&mut self, e: &Expr) -> R<()> {
+        match self.fs().completion {
+            Some(c) => {
                 let t = self.alloc()?;
-                self.class(c, t, None)?;
-                self.init_lexical(c.name.as_ref().unwrap(), t)?;
+                self.expr(e, t)?;
+                self.emit(Instr::Move { dst: c, src: t });
             }
-            Stmt::If { test, cons, alt } => {
-                let j = self.jump_if_false(test)?;
-                self.if_branch(cons)?;
-                if let Some(a) = alt {
-                    let j2 = self.jmp();
-                    self.patch_here(j);
-                    self.if_branch(a)?;
-                    self.patch_here(j2);
+            None => self.expr_discard(e)?,
+        }
+        Ok(())
+    }
+
+    /// A function declaration. It is already created at the start of the block. In sloppy mode, when execution
+    /// gets here, copy it to the `var` of the same name at the function level.
+    #[inline(never)]
+    fn function_stmt(&mut self, f: &Rc<Function>) -> R<()> {
+        if !self.fs().strict {
+            let n = f.name.as_ref().unwrap();
+            let top = self.funcs.len() - 1;
+            let nscopes = self.funcs[top].scopes.len();
+            let inner = (1..nscopes).rev().find_map(|s| self.find_in_scope(top, s, n).map(|l| (l.reg, l.boxed, l.kind)));
+            let skip = self.fs().blocked.contains(&Rc::as_ptr(f)) || self.fs().no_hoist.contains(n);
+            if let (Some((reg, boxed, LKind::Func)), false) = (inner, skip) {
+                let t = self.alloc()?;
+                if boxed {
+                    self.emit(Instr::GetBox { dst: t, boxr: reg });
                 } else {
-                    self.patch_here(j);
+                    self.emit(Instr::Move { dst: t, src: reg });
                 }
-            }
-            Stmt::While { test, body } => {
-                let top = self.here();
-                let m = self.mark();
-                let j = self.jump_if_false(test)?;
-                self.release(m);
-                self.push_loop(labels, None);
-                self.stmt(body)?;
-                self.jmp_to(top);
-                self.end_target(Some(top))?;
-                self.patch_here(j);
-            }
-            Stmt::DoWhile { body, test } => {
-                let top = self.here();
-                self.push_loop(labels, None);
-                self.stmt(body)?;
-                let cont = self.here();
-                let t = self.expr_any(test)?;
-                self.emit(Instr::JmpTrue { cond: t, target: top as u32 });
-                self.end_target(Some(cont))?;
-            }
-            Stmt::For { init, test, update, body } => {
-                self.push_scope();
-                let mut loop_vars: Vec<Name> = Vec::new();
-                let mut dispose = None;
-                match init {
-                    Some(ForInit::VarDecl(d)) => {
-                        if d.kind.is_using() {
-                            dispose = Some(self.dispose_begin(d.kind == VarKind::AwaitUsing)?);
+                if let Some(outer) = self.find_in_scope(top, 0, n).map(|l| (l.reg, l.boxed, l.kind)) {
+                    if outer.2 == LKind::Var {
+                        if outer.1 {
+                            self.emit(Instr::SetBox { boxr: outer.0, src: t });
+                        } else {
+                            self.emit(Instr::Move { dst: outer.0, src: t });
                         }
-                        if d.kind != VarKind::Var {
-                            d.decls.iter().for_each(|d| pattern_names(&d.target, &mut loop_vars));
-                            for n in &loop_vars {
-                                self.declare_init(n, lkind(d.kind), true)?;
-                            }
-                        }
-                        self.var_decl(d)?;
                     }
-                    Some(ForInit::Expr(e)) => self.expr_discard(e)?,
-                    None => {}
-                }
-                // Each iteration has its own copy of the loop variables. The first copy is made after the
-                // initializer: a closure from the initializer keeps the variables of the initializer.
-                let lvl = self.funcs.len() - 1;
-                let boxed: Vec<u16> = loop_vars.iter().filter_map(|n| self.find_local(lvl, n)).filter(|l| l.boxed).map(|l| l.reg).collect();
-                for reg in &boxed {
-                    self.emit(Instr::CopyBox { reg: *reg });
-                }
-                let top = self.here();
-                let mut exit = None;
-                if let Some(t) = test {
-                    let m = self.mark();
-                    exit = Some(self.jump_if_false(t)?);
-                    self.release(m);
-                }
-                self.push_loop(labels, None);
-                self.stmt(body)?;
-                let cont = self.here();
-                for reg in &boxed {
-                    self.emit(Instr::CopyBox { reg: *reg });
-                }
-                if let Some(u) = update {
-                    self.expr_discard(u)?;
-                }
-                self.jmp_to(top);
-                self.end_target(Some(cont))?;
-                if let Some(e) = exit {
-                    self.patch_here(e);
-                }
-                if let Some(d) = dispose {
-                    self.dispose_end(d);
-                }
-                self.pop_scope();
-            }
-            Stmt::ForIn { left, right, body } => self.for_in_of(left, right, body, labels, 0)?,
-            Stmt::ForOf { left, right, body, is_await } => {
-                if *is_await && !self.fs().is_async {
-                    return Err("for await outside an async function".into());
-                }
-                self.for_in_of(left, right, body, labels, if *is_await { 2 } else { 1 })?
-            }
-            Stmt::Return(e) => {
-                let t = self.alloc()?;
-                match e {
-                    Some(e) => self.expr(e, t)?,
-                    None => {
-                        self.emit(Instr::LoadUndef { dst: t });
+                } else if matches!(self.fs().eval_mode, EvalMode::Function(_)) {
+                    self.eval_var_store(n, t)?;
+                } else if self.fs().var_global {
+                    let flag = self.fs().annexb_flags.iter().find(|(f, _)| f == n).map(|(_, r)| *r);
+                    let skip = flag.map(|cond| self.emit(Instr::JmpFalse { cond, target: 0 }));
+                    let name = self.atom(n);
+                    self.emit(Instr::SetGlobal { name, src: t, ic: 0 });
+                    if let Some(j) = skip {
+                        self.patch_here(j);
                     }
                 }
-                if e.is_some() && self.fs().is_async && self.fs().is_generator {
-                    self.alloc()?;
-                    self.emit_await(t);
-                }
-                self.unwind_ctl(0)?;
-                self.emit_return(t)?;
-            }
-            Stmt::Break(l) => self.break_continue(l, false)?,
-            Stmt::Continue(l) => self.break_continue(l, true)?,
-            Stmt::Throw(e) => {
-                let t = self.expr_any(e)?;
-                self.emit(Instr::Throw { src: t });
-            }
-            Stmt::Try { block, handler, finalizer } => self.try_stmt(block, handler, finalizer)?,
-            Stmt::Switch { disc, cases } => {
-                let d = self.alloc()?;
-                self.expr(disc, d)?;
-                self.push_scope();
-                self.fs().scopes.last_mut().unwrap().in_switch = true;
-                for c in cases {
-                    self.declare_block(&c.body, false)?;
-                }
-                let mut jumps = Vec::new();
-                for c in cases {
-                    if let Some(t) = &c.test {
-                        let m = self.mark();
-                        let r = self.expr_any(t)?;
-                        let cmp = self.alloc()?;
-                        self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: cmp, a: d, b: r });
-                        jumps.push(Some(self.emit(Instr::JmpTrue { cond: cmp, target: 0 })));
-                        self.release(m);
-                    } else {
-                        jumps.push(None);
-                    }
-                }
-                let default_jump = self.jmp();
-                self.fs().ctl.push(Ctl::Target { labels, is_loop: false, plain_break: true, breaks: Vec::new(), continues: Vec::new(), iter: None });
-                let mut default_at = None;
-                for (c, j) in cases.iter().zip(&jumps) {
-                    match j {
-                        Some(j) => self.patch_here(*j),
-                        None => default_at = Some(self.here()),
-                    }
-                    self.stmts(&c.body)?;
-                }
-                match default_at {
-                    Some(at) => self.patch(default_jump, at),
-                    None => self.patch_here(default_jump),
-                }
-                // A continue in a switch belongs to the outer loop. It is not recorded here.
-                self.end_target(None)?;
-                self.pop_scope();
-            }
-            Stmt::Labeled { label, body } => {
-                let mut labels = labels;
-                labels.push(label.clone());
-                self.stmt_labeled(body, labels)?;
-            }
-            Stmt::With { object, body } => {
-                let t = self.alloc()?;
-                self.expr(object, t)?;
-                self.emit(Instr::ToObject { dst: t, src: t });
-                if let Some(c) = self.fs().completion {
-                    self.emit(Instr::LoadUndef { dst: c });
-                }
-                self.push_scope();
-                let reg = self.alloc()?;
-                self.emit(Instr::Move { dst: reg, src: t });
-                let var = self.declare_hidden("%w", reg);
-                self.fs().scopes.last_mut().unwrap().with_var = Some(var);
-                self.dyn_depth += 1;
-                let r = self.stmt(body);
-                self.dyn_depth -= 1;
-                self.pop_scope();
-                r?;
             }
         }
         Ok(())
     }
 
+    #[inline(never)]
+    fn class_stmt(&mut self, c: &Class) -> R<()> {
+        let t = self.alloc()?;
+        self.class(c, t, None)?;
+        self.init_lexical(c.name.as_ref().unwrap(), t)
+    }
+
+    #[inline(never)]
+    fn if_stmt(&mut self, test: &Expr, cons: &Stmt, alt: Option<&Stmt>) -> R<()> {
+        let j = self.jump_if_false(test)?;
+        self.if_branch(cons)?;
+        if let Some(a) = alt {
+            let j2 = self.jmp();
+            self.patch_here(j);
+            self.if_branch(a)?;
+            self.patch_here(j2);
+        } else {
+            self.patch_here(j);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn while_stmt(&mut self, test: &Expr, body: &Stmt, labels: Vec<Name>) -> R<()> {
+        let top = self.here();
+        let m = self.mark();
+        let j = self.jump_if_false(test)?;
+        self.release(m);
+        self.push_loop(labels, None);
+        self.stmt(body)?;
+        self.jmp_to(top);
+        self.end_target(Some(top))?;
+        self.patch_here(j);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn do_while_stmt(&mut self, body: &Stmt, test: &Expr, labels: Vec<Name>) -> R<()> {
+        let top = self.here();
+        self.push_loop(labels, None);
+        self.stmt(body)?;
+        let cont = self.here();
+        let t = self.expr_any(test)?;
+        self.emit(Instr::JmpTrue { cond: t, target: top as u32 });
+        self.end_target(Some(cont))
+    }
+
+    #[inline(never)]
+    fn for_stmt(&mut self, init: Option<&ForInit>, test: Option<&Expr>, update: Option<&Expr>, body: &Stmt, labels: Vec<Name>) -> R<()> {
+        self.push_scope();
+        let mut loop_vars: Vec<Name> = Vec::new();
+        let mut dispose = None;
+        match init {
+            Some(ForInit::VarDecl(d)) => {
+                if d.kind.is_using() {
+                    dispose = Some(self.dispose_begin(d.kind == VarKind::AwaitUsing)?);
+                }
+                if d.kind != VarKind::Var {
+                    d.decls.iter().for_each(|d| pattern_names(&d.target, &mut loop_vars));
+                    for n in &loop_vars {
+                        self.declare_init(n, lkind(d.kind), true)?;
+                    }
+                }
+                self.var_decl(d)?;
+            }
+            Some(ForInit::Expr(e)) => self.expr_discard(e)?,
+            None => {}
+        }
+        // Each iteration has its own copy of the loop variables. The first copy is made after the
+        // initializer: a closure from the initializer keeps the variables of the initializer.
+        let lvl = self.funcs.len() - 1;
+        let boxed: Vec<u16> = loop_vars.iter().filter_map(|n| self.find_local(lvl, n)).filter(|l| l.boxed).map(|l| l.reg).collect();
+        for reg in &boxed {
+            self.emit(Instr::CopyBox { reg: *reg });
+        }
+        let top = self.here();
+        let mut exit = None;
+        if let Some(t) = test {
+            let m = self.mark();
+            exit = Some(self.jump_if_false(t)?);
+            self.release(m);
+        }
+        self.push_loop(labels, None);
+        self.stmt(body)?;
+        let cont = self.here();
+        for reg in &boxed {
+            self.emit(Instr::CopyBox { reg: *reg });
+        }
+        if let Some(u) = update {
+            self.expr_discard(u)?;
+        }
+        self.jmp_to(top);
+        self.end_target(Some(cont))?;
+        if let Some(e) = exit {
+            self.patch_here(e);
+        }
+        if let Some(d) = dispose {
+            self.dispose_end(d);
+        }
+        self.pop_scope();
+        Ok(())
+    }
+
+    fn for_of(&mut self, left: &ForTarget, right: &Expr, body: &Stmt, labels: Vec<Name>, is_await: bool) -> R<()> {
+        if is_await && !self.fs().is_async {
+            return Err("for await outside an async function".into());
+        }
+        self.for_in_of(left, right, body, labels, if is_await { 2 } else { 1 })
+    }
+
+    #[inline(never)]
+    fn return_stmt(&mut self, e: Option<&Expr>) -> R<()> {
+        let t = self.alloc()?;
+        match e {
+            Some(e) => self.expr(e, t)?,
+            None => {
+                self.emit(Instr::LoadUndef { dst: t });
+            }
+        }
+        if e.is_some() && self.fs().is_async && self.fs().is_generator {
+            self.alloc()?;
+            self.emit_await(t);
+        }
+        self.unwind_ctl(0)?;
+        self.emit_return(t)
+    }
+
+    #[inline(never)]
+    fn throw_stmt(&mut self, e: &Expr) -> R<()> {
+        let t = self.expr_any(e)?;
+        self.emit(Instr::Throw { src: t });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn switch_stmt(&mut self, disc: &Expr, cases: &[SwitchCase], labels: Vec<Name>) -> R<()> {
+        let d = self.alloc()?;
+        self.expr(disc, d)?;
+        self.push_scope();
+        self.fs().scopes.last_mut().unwrap().in_switch = true;
+        for c in cases {
+            self.declare_block(&c.body, false)?;
+        }
+        let mut jumps = Vec::new();
+        for c in cases {
+            if let Some(t) = &c.test {
+                let m = self.mark();
+                let r = self.expr_any(t)?;
+                let cmp = self.alloc()?;
+                self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: cmp, a: d, b: r });
+                jumps.push(Some(self.emit(Instr::JmpTrue { cond: cmp, target: 0 })));
+                self.release(m);
+            } else {
+                jumps.push(None);
+            }
+        }
+        let default_jump = self.jmp();
+        self.fs().ctl.push(Ctl::Target { labels, is_loop: false, plain_break: true, breaks: Vec::new(), continues: Vec::new(), iter: None });
+        let mut default_at = None;
+        for (c, j) in cases.iter().zip(&jumps) {
+            match j {
+                Some(j) => self.patch_here(*j),
+                None => default_at = Some(self.here()),
+            }
+            self.stmts(&c.body)?;
+        }
+        match default_at {
+            Some(at) => self.patch(default_jump, at),
+            None => self.patch_here(default_jump),
+        }
+        // A continue in a switch belongs to the outer loop. It is not recorded here.
+        self.end_target(None)?;
+        self.pop_scope();
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn labeled_stmt(&mut self, label: &Name, body: &Stmt, labels: Vec<Name>) -> R<()> {
+        let mut labels = labels;
+        labels.push(label.clone());
+        self.stmt_labeled(body, labels)
+    }
+
+    #[inline(never)]
+    fn with_stmt(&mut self, object: &Expr, body: &Stmt) -> R<()> {
+        let t = self.alloc()?;
+        self.expr(object, t)?;
+        self.emit(Instr::ToObject { dst: t, src: t });
+        if let Some(c) = self.fs().completion {
+            self.emit(Instr::LoadUndef { dst: c });
+        }
+        self.push_scope();
+        let reg = self.alloc()?;
+        self.emit(Instr::Move { dst: reg, src: t });
+        let var = self.declare_hidden("%w", reg);
+        self.fs().scopes.last_mut().unwrap().with_var = Some(var);
+        self.dyn_depth += 1;
+        let r = self.stmt(body);
+        self.dyn_depth -= 1;
+        self.pop_scope();
+        r
+    }
+
+    #[inline(never)]
     fn var_decl(&mut self, d: &VarDecl) -> R<()> {
         let mode = if d.kind == VarKind::Var { Bind::Assign } else { Bind::Lex };
         for decl in &d.decls {
@@ -2305,6 +2411,7 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    #[inline(never)]
     fn for_in_of(&mut self, left: &ForTarget, right: &Expr, body: &Stmt, labels: Vec<Name>, of_kind: u8) -> R<()> {
         // 0 is for-in, 1 is for-of, 2 is for-await-of.
         let is_of = of_kind != 0;
@@ -2418,6 +2525,7 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    #[inline(never)]
     fn try_stmt(&mut self, block: &[Stmt], handler: &Option<CatchClause>, finalizer: &Option<Rc<Vec<Stmt>>>) -> R<()> {
         let exc = self.alloc()?;
         let mut fin_handler = None;
@@ -4107,8 +4215,38 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// Compile the body of a class. This function only calls the steps. Each step is a function with
+    /// `#[inline(never)]`, and each kind of member too: a class in a class then has only the frames of the steps that
+    /// run on the stack (`docs/js-engine-design.md`, section 5a).
     fn class_inner(&mut self, c: &Class, dst: Reg, hint: Option<&str>, class_decorators: Option<Reg>) -> R<()> {
         self.push_scope();
+        let elements = self.class_private_names(c, class_decorators)?;
+        let name = c.name.as_deref().or(hint).unwrap_or("");
+        let parent = self.alloc()?;
+        match &c.super_class {
+            Some(sc) => self.expr(sc, parent)?,
+            None => {
+                self.emit(Instr::LoadEmpty { dst: parent });
+            }
+        }
+        let ctor = self.alloc()?;
+        let proto = self.alloc()?;
+        let name_atom = self.class_constructor(c, name, ctor, parent, proto)?;
+        let mut b = ClassBuild { ctor, proto, elements, fields: None, statics: Vec::new(), static_names: Vec::new(), kept: Vec::new() };
+        self.class_private_methods(c, &mut b)?;
+        for (i, m) in c.members.iter().enumerate() {
+            self.class_member(&mut b, i, m)?;
+        }
+        self.class_end(c, b, class_decorators, name_atom)?;
+        self.emit(Instr::Move { dst, src: ctor });
+        self.pop_scope();
+        Ok(())
+    }
+
+    /// Declare the name of the class and its private names. Return the register of the array of the records of the
+    /// decorated elements, if the class has decorators.
+    #[inline(never)]
+    fn class_private_names(&mut self, c: &Class, class_decorators: Option<Reg>) -> R<Option<Reg>> {
         if let Some(n) = &c.name {
             self.declare_init(n, LKind::Const, true)?;
         }
@@ -4126,7 +4264,7 @@ impl<'h> Compiler<'h> {
             }
         }
         // The records of the decorated elements. The functions of decorated private methods stay in registers
-        // until the record is made: the index of the member, the kind, the register.
+        // until the record is made (`ClassBuild::kept`).
         let decorated = class_decorators.is_some() || c.members.iter().any(|m| !m.decorators.is_empty());
         let elements = if decorated {
             let a = self.alloc()?;
@@ -4135,7 +4273,6 @@ impl<'h> Compiler<'h> {
         } else {
             None
         };
-        let mut kept: Vec<(usize, u8, Reg)> = Vec::new();
         for v in &private_names {
             self.declare_init(v, LKind::Const, true)?;
             let mk = self.mark();
@@ -4145,38 +4282,18 @@ impl<'h> Compiler<'h> {
             self.init_lexical(v, t)?;
             self.release(mk);
         }
-        let name = c.name.as_deref().or(hint).unwrap_or("");
-        let parent = self.alloc()?;
-        match &c.super_class {
-            Some(sc) => self.expr(sc, parent)?,
-            None => {
-                self.emit(Instr::LoadEmpty { dst: parent });
-            }
-        }
-        let ctor = self.alloc()?;
-        let proto = self.alloc()?;
-        let derived = c.super_class.is_some();
+        Ok(elements)
+    }
+
+    /// Compile the constructor and make the class: the constructor goes into `ctor`, the prototype into `proto`.
+    /// Return the atom of the name of the class.
+    #[inline(never)]
+    fn class_constructor(&mut self, c: &Class, name: &str, ctor: Reg, parent: Reg, proto: Reg) -> R<Atom> {
         let synthesized;
         let ctor_fn: &Function = match &c.constructor {
             Some(f) => f,
             None => {
-                // The name cannot occur in source text. `args_array` passes this array on without an iteration.
-                let args: Name = DEFAULT_CTOR_ARGS.into();
-                synthesized = Function {
-                    name: None,
-                    kind: if derived { FunctionKind::DerivedConstructor } else { FunctionKind::ClassConstructor },
-                    is_async: false,
-                    is_generator: false,
-                    params: Vec::new(),
-                    rest: if derived { Some(Pattern::Ident(args.clone())) } else { None },
-                    body: if derived { vec![Stmt::Expr(Expr::SuperCall(vec![Arg::Spread(Expr::Ident(args))]))] } else { Vec::new() },
-                    strict: true,
-                    simple_params: !derived,
-                    has_direct_eval: false,
-                    uses_arguments: false,
-                    uses_this: true,
-                    span: c.span,
-                };
+                synthesized = default_constructor(c);
                 &synthesized
             }
         };
@@ -4189,17 +4306,13 @@ impl<'h> Compiler<'h> {
         }
         self.emit(Instr::Closure { dst: ctor, idx });
         self.emit(Instr::ClassSetup { ctor, parent, proto });
+        Ok(name_atom)
+    }
 
-        let mut fields: Option<Reg> = None;
-        // Static fields and static blocks: the register of the key (`None` for a block), the index of the function,
-        // "the value gets the name of the key at run time", and "the key is a private name".
-        let mut statics: Vec<(Option<Reg>, Option<u32>, bool, bool)> = Vec::new();
-        // For the static field of an accessor (the index in `statics`): the register of the key that gives its
-        // name to an anonymous function.
-        let mut static_names: Vec<(usize, Option<Reg>)> = Vec::new();
-        // The entries of the field list are triples: kind, key, value.
-        // Kinds: 0 public field, 1 private field, 2 private method, 3 private getter, 4 private setter.
-        // Private methods come first: an instance gets them before any field initializer runs.
+    /// The private methods, getters, and setters. They come before the other members in the field list: an
+    /// instance gets them before any field initializer runs.
+    #[inline(never)]
+    fn class_private_methods(&mut self, c: &Class, b: &mut ClassBuild) -> R<()> {
         let mut private_fns: Vec<(usize, &ClassMember, &Rc<Function>, u8)> = Vec::new();
         for (i, m) in c.members.iter().enumerate() {
             if !matches!(m.key, PropName::Private(_)) {
@@ -4218,218 +4331,265 @@ impl<'h> Compiler<'h> {
             }
         }
         for (i, m, f, kind) in private_fns {
-            let keep = if m.decorators.is_empty() {
-                None
-            } else {
-                let r = self.alloc()?;
-                kept.push((i, kind, r));
-                Some(r)
-            };
+            self.class_private_method(b, i, m, f, kind)?;
+        }
+        Ok(())
+    }
+
+    /// One private method (`kind` 1), getter (2), or setter (3).
+    #[inline(never)]
+    fn class_private_method(&mut self, b: &mut ClassBuild, i: usize, m: &ClassMember, f: &Function, kind: u8) -> R<()> {
+        let (ctor, proto) = (b.ctor, b.proto);
+        let keep = if m.decorators.is_empty() {
+            None
+        } else {
+            let r = self.alloc()?;
+            b.kept.push((i, kind, r));
+            Some(r)
+        };
+        let mk = self.mark();
+        let k = self.prop_key_reg(&m.key)?;
+        let fr = self.alloc()?;
+        let PropName::Private(pn) = &m.key else { unreachable!() };
+        let fname = match kind {
+            1 => format!("#{pn}"),
+            2 => format!("get #{pn}"),
+            _ => format!("set #{pn}"),
+        };
+        let idx = self.function(f, Some(&fname), false)?;
+        self.emit(Instr::Closure { dst: fr, idx });
+        self.emit(Instr::SetHome { func: fr, home: if m.is_static { ctor } else { proto } });
+        if m.is_static {
+            self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: fr, kind });
+            if let Some(r) = keep {
+                self.emit(Instr::Move { dst: r, src: fr });
+            }
+            self.release(mk);
+        } else {
+            self.release(mk);
+            let arr = self.class_fields(b)?;
             let mk = self.mark();
+            let t = self.alloc()?;
+            self.emit(Instr::LoadInt { dst: t, v: kind as i32 + 1 });
+            self.emit(Instr::ArrayPush { arr, src: t });
             let k = self.prop_key_reg(&m.key)?;
-            let fr = self.alloc()?;
-            let PropName::Private(pn) = &m.key else { unreachable!() };
-            let fname = match kind {
-                1 => format!("#{pn}"),
-                2 => format!("get #{pn}"),
-                _ => format!("set #{pn}"),
-            };
+            self.emit(Instr::ArrayPush { arr, src: k });
             let idx = self.function(f, Some(&fname), false)?;
-            self.emit(Instr::Closure { dst: fr, idx });
-            self.emit(Instr::SetHome { func: fr, home: if m.is_static { ctor } else { proto } });
-            if m.is_static {
-                self.emit(Instr::DefinePrivate { obj: ctor, key: k, src: fr, kind });
-                if let Some(r) = keep {
-                    self.emit(Instr::Move { dst: r, src: fr });
+            self.emit(Instr::Closure { dst: t, idx });
+            self.emit(Instr::SetHome { func: t, home: proto });
+            self.emit(Instr::ArrayPush { arr, src: t });
+            if let Some(r) = keep {
+                self.emit(Instr::Move { dst: r, src: t });
+            }
+            self.release(mk);
+        }
+        Ok(())
+    }
+
+    /// The register of the field list of the class. The first call makes the list.
+    fn class_fields(&mut self, b: &mut ClassBuild) -> R<Reg> {
+        Ok(match b.fields {
+            Some(a) => a,
+            None => {
+                let a = self.alloc()?;
+                self.emit(Instr::NewArray { dst: a });
+                b.fields = Some(a);
+                a
+            }
+        })
+    }
+
+    /// One member of the class, in the order of the source.
+    #[inline(never)]
+    fn class_member(&mut self, b: &mut ClassBuild, i: usize, m: &ClassMember) -> R<()> {
+        // The decorators of an element are evaluated before its key.
+        let record = match b.elements {
+            Some(_) if !m.decorators.is_empty() => Some(self.decorator_list(&m.decorators)?),
+            _ => None,
+        };
+        match &m.kind {
+            ClassMemberKind::Method(_) | ClassMemberKind::Getter(_) | ClassMemberKind::Setter(_) if matches!(m.key, PropName::Private(_)) => {
+                if let (Some(e), Some(r)) = (b.elements, record) {
+                    let f = b.kept.iter().find(|k| k.0 == i).map(|k| k.2);
+                    self.decorator_record(e, r, m, None, [f, None])?;
                 }
-                self.release(mk);
-            } else {
-                self.release(mk);
-                let arr = match fields {
-                    Some(a) => a,
-                    None => {
-                        let a = self.alloc()?;
-                        self.emit(Instr::NewArray { dst: a });
-                        fields = Some(a);
-                        a
-                    }
-                };
-                let mk = self.mark();
-                let t = self.alloc()?;
-                self.emit(Instr::LoadInt { dst: t, v: kind as i32 + 1 });
+                Ok(())
+            }
+            ClassMemberKind::Method(f) | ClassMemberKind::Getter(f) | ClassMemberKind::Setter(f) => self.class_method(b, m, f, record),
+            ClassMemberKind::Field(_) | ClassMemberKind::Accessor { .. } => self.class_field(b, i, m, record),
+            ClassMemberKind::StaticBlock(f) => {
+                let idx = self.function(f, None, false)?;
+                b.statics.push((None, Some(idx), false, false));
+                Ok(())
+            }
+        }
+    }
+
+    /// A public method, getter, or setter.
+    #[inline(never)]
+    fn class_method(&mut self, b: &mut ClassBuild, m: &ClassMember, f: &Function, record: Option<Reg>) -> R<()> {
+        let target = if m.is_static { b.ctor } else { b.proto };
+        let mk = self.mark();
+        let k = self.prop_key_reg(&m.key)?;
+        let fr = self.alloc()?;
+        let idx = self.function(f, None, false)?;
+        self.emit(Instr::Closure { dst: fr, idx });
+        self.emit(match &m.kind {
+            ClassMemberKind::Method(_) => Instr::DefineMethod { obj: target, key: k, func: fr, flags: WC },
+            ClassMemberKind::Getter(_) => Instr::DefineGetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
+            _ => Instr::DefineSetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
+        });
+        if let (Some(e), Some(r)) = (b.elements, record) {
+            self.decorator_record(e, r, m, Some(k), [Some(fr), None])?;
+        }
+        self.release(mk);
+        Ok(())
+    }
+
+    /// A field or an accessor (`accessor x`).
+    #[inline(never)]
+    fn class_field(&mut self, b: &mut ClassBuild, i: usize, m: &ClassMember, record: Option<Reg>) -> R<()> {
+        let (init, is_accessor) = match &m.kind {
+            ClassMemberKind::Accessor { init, .. } => (init, true),
+            ClassMemberKind::Field(init) => (init, false),
+            _ => unreachable!(),
+        };
+        // An anonymous function gets the name of the field. A key that is not a literal string gives the name at run time.
+        let fname = match &m.key {
+            PropName::Str(s) => Some(String::from_utf16_lossy(s)),
+            PropName::Private(n) => Some(format!("#{n}")),
+            _ => None,
+        };
+        let late_name = fname.is_none() && matches!(init.as_ref().map(|f| f.body.as_slice()), Some([Stmt::Return(Some(e))]) if is_anon_fn(e));
+        let init_idx = match init {
+            Some(f) => Some(self.function(f, fname.as_deref(), false)?),
+            None => None,
+        };
+        if is_accessor {
+            self.class_accessor(b, i, m, record, init_idx, late_name)
+        } else {
+            self.class_field_value(b, m, record, init_idx, late_name)
+        }
+    }
+
+    /// The getter, the setter, and the private field of an accessor. `init_idx` is the function of the initial
+    /// value.
+    #[inline(never)]
+    fn class_accessor(&mut self, b: &mut ClassBuild, i: usize, m: &ClassMember, record: Option<Reg>, init_idx: Option<u32>, late_name: bool) -> R<()> {
+        let (proto, elements) = (b.proto, b.elements);
+        let target = if m.is_static { b.ctor } else { proto };
+        let ClassMemberKind::Accessor { storage, getter, setter, .. } = &m.kind else { unreachable!() };
+        // The key of the accessor is evaluated one time. The getter and the setter go on the
+        // target as for `get` and `set`. The value is in a private field with the name `storage`.
+        let public = !matches!(m.key, PropName::Private(_));
+        if !m.is_static && b.fields.is_none() {
+            let a = self.alloc()?;
+            self.emit(Instr::NewArray { dst: a });
+            b.fields = Some(a);
+        }
+        // The register of a static key stays in use: the static field can need it for the name of a function.
+        let static_key = if public && m.is_static { Some(self.prop_key_reg(&m.key)?) } else { None };
+        let mk = self.mark();
+        let k = match static_key {
+            None if public => Some(self.prop_key_reg(&m.key)?),
+            k => k,
+        };
+        let kept_fn = |kind: u8| b.kept.iter().find(|k| k.0 == i && k.1 == kind).map(|k| k.2);
+        let (mut g, mut s) = (kept_fn(2), kept_fn(3));
+        if let Some(k) = k {
+            let (gr, sr) = (self.alloc()?, self.alloc()?);
+            let idx = self.function(getter, None, false)?;
+            self.emit(Instr::Closure { dst: gr, idx });
+            self.emit(Instr::DefineGetter { obj: target, key: k, func: gr, flags: CONFIGURABLE });
+            let idx = self.function(setter, None, false)?;
+            self.emit(Instr::Closure { dst: sr, idx });
+            self.emit(Instr::DefineSetter { obj: target, key: k, func: sr, flags: CONFIGURABLE });
+            (g, s) = (Some(gr), Some(sr));
+        }
+        if let (Some(e), Some(r)) = (elements, record) {
+            self.decorator_record(e, r, m, k, [g, s])?;
+        }
+        let storage_key = PropName::Private(storage.clone());
+        // The key that gives its name to an anonymous function, if the name is not known now.
+        let name_key = if late_name { k } else { None };
+        if m.is_static {
+            self.release(mk);
+            let sk = self.prop_key_reg(&storage_key)?;
+            b.static_names.push((b.statics.len(), name_key));
+            b.statics.push((Some(sk), init_idx, false, true));
+        } else if let Some(arr) = b.fields {
+            let t = self.alloc()?;
+            if let Some(k) = name_key {
+                self.emit(Instr::LoadInt { dst: t, v: 5 });
                 self.emit(Instr::ArrayPush { arr, src: t });
-                let k = self.prop_key_reg(&m.key)?;
                 self.emit(Instr::ArrayPush { arr, src: k });
-                let idx = self.function(f, Some(&fname), false)?;
-                self.emit(Instr::Closure { dst: t, idx });
-                self.emit(Instr::SetHome { func: t, home: proto });
-                self.emit(Instr::ArrayPush { arr, src: t });
-                if let Some(r) = keep {
-                    self.emit(Instr::Move { dst: r, src: t });
-                }
-                self.release(mk);
+                self.emit(Instr::ArrayPush { arr, src: k });
             }
-        }
-        for (i, m) in c.members.iter().enumerate() {
-            let target = if m.is_static { ctor } else { proto };
-            // The decorators of an element are evaluated before its key.
-            let record = match elements {
-                Some(_) if !m.decorators.is_empty() => Some(self.decorator_list(&m.decorators)?),
-                _ => None,
-            };
-            let kept_fn = |kind: u8| kept.iter().find(|k| k.0 == i && k.1 == kind).map(|k| k.2);
-            match &m.kind {
-                ClassMemberKind::Method(_) | ClassMemberKind::Getter(_) | ClassMemberKind::Setter(_) if matches!(m.key, PropName::Private(_)) => {
-                    if let (Some(e), Some(r)) = (elements, record) {
-                        let f = kept.iter().find(|k| k.0 == i).map(|k| k.2);
-                        self.decorator_record(e, r, m, None, [f, None])?;
-                    }
+            self.emit(Instr::LoadInt { dst: t, v: 1 });
+            self.emit(Instr::ArrayPush { arr, src: t });
+            let sk = self.prop_key_reg(&storage_key)?;
+            self.emit(Instr::ArrayPush { arr, src: sk });
+            match init_idx {
+                Some(idx) => {
+                    self.emit(Instr::Closure { dst: t, idx });
+                    self.emit(Instr::SetHome { func: t, home: proto });
                 }
-                ClassMemberKind::Method(f) | ClassMemberKind::Getter(f) | ClassMemberKind::Setter(f) => {
-                    let mk = self.mark();
-                    let k = self.prop_key_reg(&m.key)?;
-                    let fr = self.alloc()?;
-                    let idx = self.function(f, None, false)?;
+                None => {
+                    self.emit(Instr::LoadUndef { dst: t });
+                }
+            }
+            self.emit(Instr::ArrayPush { arr, src: t });
+            self.release(mk);
+        }
+        Ok(())
+    }
+
+    /// The key and the initial value of a field. `init_idx` is the function of the initial value.
+    #[inline(never)]
+    fn class_field_value(&mut self, b: &mut ClassBuild, m: &ClassMember, record: Option<Reg>, init_idx: Option<u32>, late_name: bool) -> R<()> {
+        let (proto, elements) = (b.proto, b.elements);
+        if m.is_static {
+            let k = self.prop_key_reg(&m.key)?;
+            if let (Some(e), Some(r)) = (elements, record) {
+                self.decorator_record(e, r, m, Some(k), [None, None])?;
+            }
+            b.statics.push((Some(k), init_idx, late_name, matches!(m.key, PropName::Private(_))));
+        } else {
+            let arr = self.class_fields(b)?;
+            let mk = self.mark();
+            let t = self.alloc()?;
+            let kind = if matches!(m.key, PropName::Private(_)) { 1 } else { 0 };
+            self.emit(Instr::LoadInt { dst: t, v: if late_name { kind | 8 } else { kind } });
+            self.emit(Instr::ArrayPush { arr, src: t });
+            let k = self.prop_key_reg(&m.key)?;
+            self.emit(Instr::ArrayPush { arr, src: k });
+            if let (Some(e), Some(r)) = (elements, record) {
+                self.decorator_record(e, r, m, Some(k), [None, None])?;
+            }
+            let fr = self.alloc()?;
+            match init_idx {
+                Some(idx) => {
                     self.emit(Instr::Closure { dst: fr, idx });
-                    self.emit(match &m.kind {
-                        ClassMemberKind::Method(_) => Instr::DefineMethod { obj: target, key: k, func: fr, flags: WC },
-                        ClassMemberKind::Getter(_) => Instr::DefineGetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
-                        _ => Instr::DefineSetter { obj: target, key: k, func: fr, flags: CONFIGURABLE },
-                    });
-                    if let (Some(e), Some(r)) = (elements, record) {
-                        self.decorator_record(e, r, m, Some(k), [Some(fr), None])?;
-                    }
-                    self.release(mk);
+                    self.emit(Instr::SetHome { func: fr, home: proto });
                 }
-                ClassMemberKind::Field(_) | ClassMemberKind::Accessor { .. } => {
-                    let (init, accessor) = match &m.kind {
-                        ClassMemberKind::Accessor { storage, init, getter, setter } => (init, Some((storage, getter, setter))),
-                        ClassMemberKind::Field(init) => (init, None),
-                        _ => unreachable!(),
-                    };
-                    // An anonymous function gets the name of the field. A key that is not a literal string gives the name at run time.
-                    let fname = match &m.key {
-                        PropName::Str(s) => Some(String::from_utf16_lossy(s)),
-                        PropName::Private(n) => Some(format!("#{n}")),
-                        _ => None,
-                    };
-                    let late_name = fname.is_none() && matches!(init.as_ref().map(|f| f.body.as_slice()), Some([Stmt::Return(Some(e))]) if is_anon_fn(e));
-                    let init_idx = match init {
-                        Some(f) => Some(self.function(f, fname.as_deref(), false)?),
-                        None => None,
-                    };
-                    if let Some((storage, getter, setter)) = accessor {
-                        // The key of the accessor is evaluated one time. The getter and the setter go on the
-                        // target as for `get` and `set`. The value is in a private field with the name `storage`.
-                        let public = !matches!(m.key, PropName::Private(_));
-                        if !m.is_static && fields.is_none() {
-                            let a = self.alloc()?;
-                            self.emit(Instr::NewArray { dst: a });
-                            fields = Some(a);
-                        }
-                        // The register of a static key stays in use: the static field can need it for the name of a function.
-                        let static_key = if public && m.is_static { Some(self.prop_key_reg(&m.key)?) } else { None };
-                        let mk = self.mark();
-                        let k = match static_key {
-                            None if public => Some(self.prop_key_reg(&m.key)?),
-                            k => k,
-                        };
-                        let (mut g, mut s) = (kept_fn(2), kept_fn(3));
-                        if let Some(k) = k {
-                            let (gr, sr) = (self.alloc()?, self.alloc()?);
-                            let idx = self.function(getter, None, false)?;
-                            self.emit(Instr::Closure { dst: gr, idx });
-                            self.emit(Instr::DefineGetter { obj: target, key: k, func: gr, flags: CONFIGURABLE });
-                            let idx = self.function(setter, None, false)?;
-                            self.emit(Instr::Closure { dst: sr, idx });
-                            self.emit(Instr::DefineSetter { obj: target, key: k, func: sr, flags: CONFIGURABLE });
-                            (g, s) = (Some(gr), Some(sr));
-                        }
-                        if let (Some(e), Some(r)) = (elements, record) {
-                            self.decorator_record(e, r, m, k, [g, s])?;
-                        }
-                        let storage_key = PropName::Private(storage.clone());
-                        // The key that gives its name to an anonymous function, if the name is not known now.
-                        let name_key = if late_name { k } else { None };
-                        if m.is_static {
-                            self.release(mk);
-                            let sk = self.prop_key_reg(&storage_key)?;
-                            static_names.push((statics.len(), name_key));
-                            statics.push((Some(sk), init_idx, false, true));
-                        } else if let Some(arr) = fields {
-                            let t = self.alloc()?;
-                            if let Some(k) = name_key {
-                                self.emit(Instr::LoadInt { dst: t, v: 5 });
-                                self.emit(Instr::ArrayPush { arr, src: t });
-                                self.emit(Instr::ArrayPush { arr, src: k });
-                                self.emit(Instr::ArrayPush { arr, src: k });
-                            }
-                            self.emit(Instr::LoadInt { dst: t, v: 1 });
-                            self.emit(Instr::ArrayPush { arr, src: t });
-                            let sk = self.prop_key_reg(&storage_key)?;
-                            self.emit(Instr::ArrayPush { arr, src: sk });
-                            match init_idx {
-                                Some(idx) => {
-                                    self.emit(Instr::Closure { dst: t, idx });
-                                    self.emit(Instr::SetHome { func: t, home: proto });
-                                }
-                                None => {
-                                    self.emit(Instr::LoadUndef { dst: t });
-                                }
-                            }
-                            self.emit(Instr::ArrayPush { arr, src: t });
-                            self.release(mk);
-                        }
-                    } else if m.is_static {
-                        let k = self.prop_key_reg(&m.key)?;
-                        if let (Some(e), Some(r)) = (elements, record) {
-                            self.decorator_record(e, r, m, Some(k), [None, None])?;
-                        }
-                        statics.push((Some(k), init_idx, late_name, matches!(m.key, PropName::Private(_))));
-                    } else {
-                        let arr = match fields {
-                            Some(a) => a,
-                            None => {
-                                let a = self.alloc()?;
-                                self.emit(Instr::NewArray { dst: a });
-                                fields = Some(a);
-                                a
-                            }
-                        };
-                        let mk = self.mark();
-                        let t = self.alloc()?;
-                        let kind = if matches!(m.key, PropName::Private(_)) { 1 } else { 0 };
-                        self.emit(Instr::LoadInt { dst: t, v: if late_name { kind | 8 } else { kind } });
-                        self.emit(Instr::ArrayPush { arr, src: t });
-                        let k = self.prop_key_reg(&m.key)?;
-                        self.emit(Instr::ArrayPush { arr, src: k });
-                        if let (Some(e), Some(r)) = (elements, record) {
-                            self.decorator_record(e, r, m, Some(k), [None, None])?;
-                        }
-                        let fr = self.alloc()?;
-                        match init_idx {
-                            Some(idx) => {
-                                self.emit(Instr::Closure { dst: fr, idx });
-                                self.emit(Instr::SetHome { func: fr, home: proto });
-                            }
-                            None => {
-                                self.emit(Instr::LoadUndef { dst: fr });
-                            }
-                        }
-                        self.emit(Instr::ArrayPush { arr, src: fr });
-                        self.release(mk);
-                    }
-                }
-                ClassMemberKind::StaticBlock(f) => {
-                    let idx = self.function(f, None, false)?;
-                    statics.push((None, Some(idx), false, false));
+                None => {
+                    self.emit(Instr::LoadUndef { dst: fr });
                 }
             }
+            self.emit(Instr::ArrayPush { arr, src: fr });
+            self.release(mk);
         }
-        if let Some(arr) = fields {
+        Ok(())
+    }
+
+    /// The end of a class: the field list, the decorators, the name of the class, and the static fields and blocks.
+    #[inline(never)]
+    fn class_end(&mut self, c: &Class, b: ClassBuild, class_decorators: Option<Reg>, name_atom: Atom) -> R<()> {
+        let ctor = b.ctor;
+        if let Some(arr) = b.fields {
             self.emit(Instr::SetFields { ctor, func: arr });
         }
-        if let Some(elements) = elements {
+        if let Some(elements) = b.elements {
             // The decorators run after the elements are defined, and before the name of the class is initialized.
             let mk = self.mark();
             let class_decorators = match class_decorators {
@@ -4451,8 +4611,8 @@ impl<'h> Compiler<'h> {
         if let Some(n) = &c.name {
             self.init_lexical(n, ctor)?;
         }
-        for (i, (k, idx, late_name, is_private)) in statics.into_iter().enumerate() {
-            let name_key = static_names.iter().find(|n| n.0 == i).and_then(|n| n.1);
+        for (i, (k, idx, late_name, is_private)) in b.statics.into_iter().enumerate() {
+            let name_key = b.static_names.iter().find(|n| n.0 == i).and_then(|n| n.1);
             let mk = self.mark();
             let base = self.alloc()?;
             let this = self.alloc()?;
@@ -4483,8 +4643,6 @@ impl<'h> Compiler<'h> {
             }
             self.release(mk);
         }
-        self.emit(Instr::Move { dst, src: ctor });
-        self.pop_scope();
         Ok(())
     }
 }

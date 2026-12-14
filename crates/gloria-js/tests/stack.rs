@@ -97,6 +97,56 @@ fn a_long_access_chain_runs_on_a_small_stack() {
 }
 
 #[test]
+fn deep_statements_and_classes_run_on_a_small_stack() {
+    // Compiler::stmt_inner and Compiler::class_inner only dispatch: each form is a function with #[inline(never)].
+    // Before, the compile of one level of a block needed 10.9 KB of stack in a debug build (2.4 KB now), and 175
+    // nested blocks on the 2 MB thread gave "nesting too deep". The parser of a debug build reaches more than 230
+    // levels of each statement here; the parser of a release build reaches more than 130 levels on its 256 KB thread.
+    let n = if cfg!(debug_assertions) { 200 } else { 100 };
+    let labels: String = (0..n).map(|i| format!("L{i}: ")).collect();
+    let sources = vec![
+        format!("var s = 0; {}{}; s", "{ let a = 1; s += a; ".repeat(n), "}".repeat(n)),
+        format!("var c = 0; {}c += 1000; c", "if (c++ >= 0) ".repeat(n)),
+        format!("var a = 1, c = 0; {}a = 0; c", "while (a && ++c) ".repeat(n)),
+        format!("var c = 0; {}c++;{} c", "do ".repeat(n), " while (false);".repeat(n)),
+        format!("var c = 0; {}{}", "switch (1) { case 1: c++; ".repeat(n), "}".repeat(n)) + "; c",
+        format!("var r; try {{ {}throw 0; {} }} catch (e) {{ r = e }} r", "try { ".repeat(n), "} catch (e) { throw e + 1 } ".repeat(n)),
+        format!("var s = ''; try {{ {}throw 'x'; {} }} catch (e) {{ s += e }} s", "try { ".repeat(n), "} finally { s += 1 } ".repeat(n)),
+        format!("var c = 0; {labels}{{ c++; break L0; c++ }} c"),
+        format!("var o = {{v: 7}}; {}v", "with (o) ".repeat(n)),
+        format!("var c = 0; {}c++; c", "for (var i = 0; i < 1; i++) ".repeat(n / 2)),
+        format!("var c = 0; {}c++; c", "for (let k of [1]) ".repeat(n / 2)),
+        format!("var c = 0; {}c++; c", "for (var k in {a: 1}) ".repeat(n / 2)),
+        format!("var c = 0; {}c++; {}; c", "(class { static { c++; ".repeat(15), "} })".repeat(15)),
+        format!("var C = {}Object{}; new C() instanceof Object", "(class extends ".repeat(15), " {})".repeat(15)),
+        format!("{}1{}", "new (class { f = ".repeat(15), " })().f".repeat(15)),
+        format!("var c = 0; {}c++{}; c", "(class { m() { ".repeat(15), " } }).prototype.m.call(); ".repeat(15)),
+    ];
+    let results = eval_small(sources);
+    let expected = [
+        n.to_string(),
+        (n + 1000).to_string(),
+        n.to_string(),
+        "1".to_string(),
+        n.to_string(),
+        n.to_string(),
+        "1".repeat(n) + "x",
+        "1".to_string(),
+        "7".to_string(),
+        "1".to_string(),
+        "1".to_string(),
+        "1".to_string(),
+        "16".to_string(),
+        "true".to_string(),
+        "1".to_string(),
+        "1".to_string(),
+    ];
+    for (i, (r, e)) in results.iter().zip(&expected).enumerate() {
+        assert_eq!(r.as_deref(), Ok(e.as_str()), "source {i}");
+    }
+}
+
+#[test]
 fn a_script_can_catch_the_error_of_deep_source() {
     let src = format!("try {{ eval('{}') }} catch (e) {{ e.name + ': ' + e.message }}", nested("(", "1", ")", 1900));
     let function = format!("try {{ new Function('{}') }} catch (e) {{ e.name }}", nested("[", "1", "]", 1900));
