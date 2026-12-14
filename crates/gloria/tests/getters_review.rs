@@ -219,3 +219,27 @@ fn a_callback_is_called_without_its_own_call_member() {
     let out = eval(&mut h, "hit + ' ' + got.sort().join()");
     assert_eq!(out, "0 blob:w1,form:w3,frame:w1,from TypeError,from:object0,headers:w3,idle:w1,list:w3,list:w3,mutation:object2,params:w3,performance:object2,resize:object2,rs-pull:object1,rs-start:object1,timeout:w1,ts-start:object1,ws-start:object1");
 }
+
+/// HTML Standard: `type` is an enumerated attribute. The match is ASCII case-insensitive, and the value is not
+/// trimmed: `" reset "` is not a known type of a button (a submit button), and `" submit"` is not a known type of
+/// an input (a text field). Before the fix, Rust trimmed the value and the `type` getter did not: a click reset
+/// the form with the first button, and it submitted the form with the input, but `requestSubmit` disagreed.
+/// The getter used `toLowerCase`, so the Kelvin sign made `checkbox`.
+#[test]
+fn the_type_of_a_button_and_of_an_input_is_not_trimmed() {
+    let mut h = page();
+    let code = "globalThis.log = []; const out = [];
+        const f = document.createElement('form');
+        f.innerHTML = '<button type=\" reset \">b</button><input type=\" submit\" name=s><input type=\"chec\\u212Abox\"><button type=RESET>r</button>';
+        document.body.append(f);
+        f.onsubmit = (e) => { log.push('submit ' + (e.submitter ? e.submitter.localName : null)); e.preventDefault(); };
+        f.onreset = () => { log.push('reset'); };
+        const [b, i, c, r] = f.children;
+        out.push(b.type, i.type, c.type, r.type);
+        b.click(); i.click(); c.click(); out.push(c.checked); r.click();
+        try { f.requestSubmit(b); } catch (e) { out.push(e.name); }
+        try { f.requestSubmit(i); } catch (e) { out.push(e.name); }
+        out.join()";
+    assert_eq!(eval(&mut h, code), "submit,text,text,reset,false,TypeError");
+    assert_eq!(eval(&mut h, "log.sort().join()"), "reset,submit button,submit button");
+}

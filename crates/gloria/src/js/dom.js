@@ -517,6 +517,8 @@
 
   // ---- Reflected attributes ----
 
+  // ASCII lowercase: `toLowerCase` maps more characters (the Kelvin sign gives `k`).
+  const asciiLower = (s) => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
   const reflectors = {
     str: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, str(v)); } }),
     bool: (attr) => ({ get() { return $.attr(this, attr) !== null; }, set(v) { $.setAttr(this, attr, v ? '' : null); } }),
@@ -529,14 +531,15 @@
       set(v) { $.setAttr(this, attr, str(v)); },
     }),
     // An enumerated attribute: the known values, the default for no attribute, and the default for a value that is not known.
+    // HTML Standard: the match is ASCII case-insensitive, and the value is not trimmed (`forms::input_type` of Rust).
     enum: (attr, values, missing, invalid = missing) => ({
-      get() { const a = $.attr(this, attr); if (a === null) return missing; const l = a.toLowerCase(); return values.includes(l) ? l : invalid; },
+      get() { const a = $.attr(this, attr); if (a === null) return missing; const l = asciiLower(a); return values.includes(l) ? l : invalid; },
       set(v) { $.setAttr(this, attr, str(v)); },
     }),
     // A CORS settings attribute (HTML, 2.5.4): null for no attribute, and `anonymous` for an empty or unknown value.
     // An assignment of null removes the attribute.
     cors: (attr) => ({
-      get() { const a = $.attr(this, attr); if (a === null) return null; const l = a.toLowerCase(); return l === 'use-credentials' ? l : 'anonymous'; },
+      get() { const a = $.attr(this, attr); if (a === null) return null; const l = asciiLower(a); return l === 'use-credentials' ? l : 'anonymous'; },
       set(v) { $.setAttr(this, attr, v === null ? null : str(v)); },
     }),
   };

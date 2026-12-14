@@ -15,9 +15,11 @@ use crate::net::form::{build_submission, generate_boundary, Entry, FormEnctype, 
 use crate::net::url::{serialize_urlencoded, Url};
 use crate::page::Page;
 
-/// The type of an `input` element in lowercase. An element without the attribute has the type `text`.
+/// The type of an `input` element in ASCII lowercase. An element without the attribute has the type `text`.
+/// HTML Standard: `type` is an enumerated attribute, so the value is not trimmed. A value with spaces is not a
+/// known type, as for the `type` getter of the bindings.
 pub fn input_type(dom: &Dom, n: NodeId) -> String {
-    dom.attr(n, "type").unwrap_or("text").trim().to_ascii_lowercase()
+    dom.attr(n, "type").unwrap_or("text").to_ascii_lowercase()
 }
 
 /// True for a form-associated custom element: an autonomous custom element whose definition has `formAssociated`.
@@ -45,7 +47,7 @@ pub fn is_button(dom: &Dom, n: NodeId) -> bool {
 /// True for a button that submits its form.
 pub fn is_submit_button(dom: &Dom, n: NodeId) -> bool {
     if dom.is_html(n, "button") {
-        !matches!(dom.attr(n, "type").map(|t| t.trim().to_ascii_lowercase()).as_deref(), Some("reset" | "button"))
+        !matches!(dom.attr(n, "type").map(|t| t.to_ascii_lowercase()).as_deref(), Some("reset" | "button"))
     } else {
         is_input_of(dom, n, &["submit", "image"])
     }
