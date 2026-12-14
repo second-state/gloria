@@ -1132,8 +1132,6 @@
     get indeterminate() { return $.slot(this, 9) === true; },
     set indeterminate(v) { $.attr(this, 'id'); $.setSlot(this, 9, Boolean(v)); },
     get files() { $.attr(this, 'id'); return null; },
-    get width() { return Math.round($.rect(this)[2]); },
-    get height() { return Math.round($.rect(this)[3]); },
   });
   mix(P('HTMLTextAreaElement'), {
     get type() { $.attr(this, 'id'); return 'textarea'; },
@@ -1256,6 +1254,15 @@
     const n = nonNegative($.attr(el, i === 0 ? 'width' : 'height'));
     return n !== null && n <= MAX ? n : $.image('info', el)[1 + i];
   };
+  // HTML Standard, section 4.10.5.1.20: an image button follows the rules of `img`. An `input` element of another
+  // type has no image, so it gives 0, as in Chrome and Firefox.
+  const inputImageSize = (el, i) => inputType(el) === 'image' ? imageSize(el, i) : 0;
+  mix(P('HTMLInputElement'), {
+    get width() { return inputImageSize(node(this), 0); },
+    set width(v) { imageWidth.set.call(this, v); },
+    get height() { return inputImageSize(node(this), 1); },
+    set height(v) { imageHeight.set.call(this, v); },
+  });
   mix(P('HTMLImageElement'), {
     get width() { return imageSize(node(this), 0); },
     set width(v) { imageWidth.set.call(this, v); },

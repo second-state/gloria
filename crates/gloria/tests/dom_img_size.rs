@@ -76,3 +76,44 @@ fn an_image_that_is_not_in_the_document_gives_the_attributes_then_the_natural_si
     );
     assert_eq!(out, "[[40,30],[0,0],[5,6]]");
 }
+
+/// HTML Standard, section 4.10.5.1.20: the `width` and `height` of an image button follow the rules of `img`.
+#[test]
+fn an_image_button_gives_the_size_of_img() {
+    let mut h = load(
+        "<input type=image id=a src='/a.gif'>
+         <input type=image id=b src='/a.gif' style='padding:5px;border:3px solid;width:50px;height:20px'>
+         <input type=image id=c src='/a.gif' width=10 style='display:none'>
+         <input type=image id=d src='/a.gif'>
+         <input type=image id=e style='display:none'>",
+    );
+    let out = eval(
+        &mut h,
+        &format!(
+            "{SIZE}
+             const d = document.getElementById('d');
+             d.remove();
+             return [size('a'), size('b'), size('c'), [d.width, d.height], size('e')];"
+        ),
+    );
+    assert_eq!(out, "[[40,30],[50,20],[10,30],[40,30],[0,0]]");
+}
+
+/// An `input` element of another type has no image: its `width` and `height` are 0, as in Chrome and Firefox.
+/// The setters set the attributes.
+#[test]
+fn an_input_that_is_not_an_image_button_gives_zero() {
+    let mut h = load("<input id=a style='width:100px'>");
+    let out = eval(
+        &mut h,
+        &format!(
+            "{SIZE}
+             const a = document.getElementById('a');
+             const text = size('a');
+             a.width = 7;
+             a.height = 8;
+             return [text, a.getAttribute('width'), a.getAttribute('height')];"
+        ),
+    );
+    assert_eq!(out, "[[0,0],\"7\",\"8\"]");
+}

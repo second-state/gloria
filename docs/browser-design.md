@@ -1023,7 +1023,8 @@ by the density: an image of 200 pixels with the descriptor `2x` is 100 CSS pixel
 `naturalHeight`, and `currentSrc` give the same values to scripts. `img.width` and `img.height` give the size of
 the content box of a rendered image (HTML Standard, section 4.8.4.4). For an image that is not rendered, they give
 the `width` and `height` attributes, else the natural size, else 0: the standard does not name the attributes, but
-Chrome and Firefox read them (tests: `tests/dom_img_size.rs`). A change of the viewport, of the device pixel
+Chrome and Firefox read them (tests: `tests/dom_img_size.rs`). `width` and `height` of an `input type=image`
+follow the same rules (section 4.10.5.1.20); an `input` of another type gives 0, as in Chrome and Firefox. A change of the viewport, of the device pixel
 ratio, or of one of the attributes selects again; if the new source is not loaded, the page loads it and the element
 gets a `load` or an `error` event. `input type=image` and the images of CSS have only one URL.
 

@@ -1371,7 +1371,11 @@ impl Core {
 
     /// The image source that an `img` element shows on this device: the URL, and the pixel density of the image.
     /// The selection reads `src`, `srcset`, `sizes`, and the `source` elements of a `picture` (`crate::srcset`).
+    /// An image button (`input`) has only `src`, with the density 1.
     pub(crate) fn element_source(&self, dom: &Dom, node: NodeId) -> Option<(String, f32)> {
+        if dom.is_html(node, "input") {
+            return dom.attr(node, "src").filter(|s| !s.is_empty()).map(|src| (resolve(&self.base_url, src), 1.0));
+        }
         let choice = crate::srcset::select(dom, node, &self.device())?;
         Some((resolve(&self.base_url, &choice.url), choice.density))
     }
