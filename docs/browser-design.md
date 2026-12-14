@@ -2926,16 +2926,18 @@ another origin cannot take the memory that the page needs.
 | The default limit | 128 MiB (`budget::DEFAULT_MESSAGE_BYTES`) | 256 MiB (`budget::DEFAULT_BLOB_BYTES`) |
 | The host sets it | `Page::set_message_limit` | `Page::set_blob_limit` |
 | The host reads the bytes | `Page::message_memory` | `Page::blob_memory` |
-| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
+| What counts | The text and the ArrayBuffer bytes of each message in the queue of a worker, of the owner of a worker, and of an end of a pipe (`worker::Queue`); the text of each error of a worker that waits for its owner; the text of each message for a window of another origin (`CrossMessage`); the text and the bytes of each message of a `BroadcastChannel` that waits (one time for all its receivers), and the name of each open channel; the body of each request of `fetch`, `XMLHttpRequest`, and `sendBeacon` until the first event of the request (`FetchLoad::body`); the copy of the body of a `keepalive` exchange for the fetch after the document went away, until the request ends (`KeptFetch`) | The bytes of each Blob object and File object; for each `blob:` URL, the copy of the bytes, the text of the URL, and the text of the type |
 | When the bytes go back | The page takes the message out of the queue for its task; the receiver ends or closes its channel; the page navigates. A body: the host gives the first event of the request, or the request ends or is canceled | The collector frees the Blob object; `revokeObjectURL`; the global scope that made the URL goes away |
 | Above the limit | `postMessage` throws `QuotaExceededError`, as it does for a full queue. A message for a window of another origin does not go, and the console log gets a warning. A request does not go to the host: `fetch` rejects with a `TypeError`, an `XMLHttpRequest` gets a network error, and `sendBeacon` gives false | The script gets a `RangeError` ("The page has no memory for the Blob"), as it does for an ArrayBuffer that the engine cannot make: the `Blob` and `File` constructors, `slice`, and `createObjectURL` throw; the promise of `blob()` of a response is rejected; `response` of an `XMLHttpRequest` with the type `blob` throws; `toBlob` calls its callback with `null` |
 | The side that pays | The sender: a worker and its owner are foreign together, and so are the two ends of a pipe | The global scope whose script made the object |
 
-The rule for the bodies of requests: `net_start` reads the size of the body (`Vm::array_buffer_len`) and takes
-the `Charge` before it copies the bytes. Thus one Blob object as the body of many requests counts one time for
-each request, and a script cannot make Rust copy more than the budget. The `Charge` goes back with the first
-event of the request: then the host sent the body. A `keepalive` request has also its own limit of 64 KiB for the
-open bodies of a document (`KEEPALIVE_BYTES`, Fetch Standard).
+The rule for the bodies of requests: `net_start` reads the size of the body (`Vm::array_buffer_len`), makes all
+checks that can refuse the request, and takes the `Charge` before it copies the bytes. Thus one Blob object as the
+body of many requests counts one time for each request, and a script cannot make Rust copy more than the budget.
+The `Charge` goes back with the first event of the request: then the host sent the body. A `keepalive` request
+has also its own limit of 64 KiB for the open bodies of a document (`KEEPALIVE_BYTES`, Fetch Standard). Its
+second copy of the body (`KeptFetch`) has its own `Charge`, which goes back when the request ends or when the
+document goes away (then `KEPT_BYTES` limits the requests that go on).
 
 **The budget of the session history.** The states of `history.pushState` and `history.replaceState` have a budget
 of their own: `Page::set_history_limit`, `Page::history_memory`, and `budget::DEFAULT_HISTORY_BYTES` (32 MiB). The
@@ -2993,6 +2995,8 @@ The rules:
   (`queue_state` in `js/state.rs`): a `replaceState` directly after a `replaceState` changes that action, a
   `replaceState` directly after a `pushState` drops the state of the push, and of a run of `pushState` actions
   only the last 50 stay. The host gets one `UrlChanged` event for a run of `replaceState` calls in one task.
+  The `replaceState` drops the state of that action before it takes its `Charge`, so a second `replaceState` in
+  one task has the room of the first. If the new state does not fit, the state of the action stays.
 - The states of the current document count until the page removes their entries after the task. Thus a loop of
   10 000 `pushState` calls with 1 MiB stores 31 states with the default limit, and the next calls throw a
   `DataCloneError`; a loop with states of 100 KiB keeps 50 entries and stays below 6 MiB (`tests/memory_review.rs`).

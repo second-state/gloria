@@ -57,16 +57,22 @@ fn queue_state(actions: &mut VecDeque<Action>, url: String, state: Option<Rc<His
 /// function discards the states of the oldest entries of the other documents of the frame (`Core::history_old`)
 /// until the state fits; the page removes these entries after the task. The states of the current document stay.
 /// The function discards nothing if the state does not fit after all of them. Returns true if the state fits.
-fn make_room(c: &mut crate::page::Core, bytes: usize, foreign: bool) -> bool {
+/// `waiting` is the charge of the state of the last action of the queue if the new state replaces it
+/// (`queue_state`): the caller drops that state before it takes the charge, so its bytes count as free.
+fn make_room(c: &mut crate::page::Core, bytes: usize, foreign: bool, waiting: Option<(usize, bool)>) -> bool {
     let held = &c.history_held;
     let fits = |freed: usize, foreign_freed: usize| {
         held.get().saturating_sub(freed).saturating_add(bytes) <= held.limit()
             && (!foreign || held.foreign().saturating_sub(foreign_freed).saturating_add(bytes) <= held.foreign_limit())
     };
-    if fits(0, 0) {
+    let (mut freed, mut foreign_freed) = match waiting {
+        Some((size, true)) => (size, size),
+        Some((size, false)) => (size, 0),
+        None => (0, 0),
+    };
+    if fits(freed, foreign_freed) {
         return true;
     }
-    let (mut freed, mut foreign_freed) = (0, 0);
     let mut old = Vec::new();
     for state in c.history_old.iter().filter_map(|w| w.upgrade()) {
         let Some((size, is_foreign)) = state.charge() else { continue };
@@ -115,10 +121,25 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             // document. The cookies and the requests of a document use its URL, so a URL of another origin
             // would give the document the cookies of that origin.
             let Some(c) = core(vm).filter(|c| c.url_has_own_origin(&url)) else { return Ok(Value::UNDEFINED) };
-            let charge = |c: &mut crate::page::Core, bytes| make_room(c, bytes, foreign).then(|| Charge::take(&c.history_held, bytes, foreign)).flatten();
-            let state = match text.map(|text| (charge(c, text.len()), text)) {
-                Some((Some(charge), text)) => Some(HistoryState::new(text, charge, foreign)),
-                Some((None, _)) => return Ok(vm.str("memory")),
+            // A replacement drops the state of the last action of the queue (`queue_state`). The page does not hold
+            // that state and the new state together: a second `replaceState` in one task has the room of the first.
+            let waiting = match c.actions.back() {
+                Some(Action::PushState { state: Some(state), .. }) if replace => state.charge(),
+                _ => None,
+            };
+            let state = match text {
+                Some(text) => {
+                    if !make_room(c, text.len(), foreign, waiting) {
+                        return Ok(vm.str("memory"));
+                    }
+                    if let (Some(_), Some(Action::PushState { state, .. })) = (waiting, c.actions.back_mut()) {
+                        *state = None;
+                    }
+                    match Charge::take(&c.history_held, text.len(), foreign) {
+                        Some(charge) => Some(HistoryState::new(text, charge, foreign)),
+                        None => return Ok(vm.str("memory")),
+                    }
+                }
                 None => None,
             };
             if c.base_url == c.url {

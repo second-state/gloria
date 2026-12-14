@@ -34,6 +34,9 @@ pub(crate) struct FetchLoad {
     /// The bytes of the body of the request in the budget of the messages (`Hub::memory`). The host holds the
     /// body until it sent it, so the bytes go back with the first event of the request or when the request ends.
     body: Option<Charge>,
+    /// The bytes of the body in `fetch` in the budget of the messages. They go back when the request ends or when
+    /// the document goes away; then `KEPT_BYTES` limits the requests that go on (`Core::end_fetch`).
+    _kept: Option<Charge>,
 }
 
 /// The largest sum of the bodies of the `keepalive` requests of one document that are not complete (Fetch Standard,
@@ -159,13 +162,12 @@ pub(crate) fn out_values(vm: &mut Vm, out: FetchOut) -> JsResult<Vec<Value>> {
 
 /// The state of the fetch of a `keepalive` exchange (`fetching` of `net.js`): `[preflight, method, headers, body,
 /// mode, credentials, redirect, tainting, taintedOrigin, redirects, unsafeNames]`. The method, the headers, and the
-/// body are those of the request, also for its preflight. The page adds the document from `Core`.
-fn kept_fetch(vm: &mut Vm, v: Value, url: &str) -> JsResult<KeptFetch> {
-    let parts = list(vm, v)?;
-    let text = |vm: &mut Vm, i: usize| string(vm, arg(&parts, i));
+/// body are those of the request, also for its preflight. The page adds the document from `Core`. The body stays
+/// empty: `net_start` copies it after its checks.
+fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
+    let text = |vm: &mut Vm, i: usize| string(vm, arg(parts, i));
     let method = text(vm, 1)?;
-    let headers = pairs(vm, arg(&parts, 2))?;
-    let body = buffer_bytes(vm, arg(&parts, 3));
+    let headers = pairs(vm, arg(parts, 2))?;
     let mode = match text(vm, 4)?.as_str() {
         "same-origin" => Mode::SameOrigin,
         "no-cors" => Mode::NoCors,
@@ -186,22 +188,22 @@ fn kept_fetch(vm: &mut Vm, v: Value, url: &str) -> JsResult<KeptFetch> {
         "opaque" => Tainting::Opaque,
         _ => Tainting::Basic,
     };
-    let redirects = vm.to_number(arg(&parts, 9))?;
+    let redirects = vm.to_number(arg(parts, 9))?;
     let mut unsafe_names = Vec::new();
-    for name in list(vm, arg(&parts, 10))? {
+    for name in list(vm, arg(parts, 10))? {
         unsafe_names.push(string(vm, name)?);
     }
     Ok(KeptFetch {
-        preflight: vm.to_boolean(arg(&parts, 0)),
+        preflight: vm.to_boolean(arg(parts, 0)),
         method,
         url: url.to_string(),
         headers,
-        body,
+        body: Vec::new(),
         mode,
         credentials,
         redirect,
         tainting,
-        tainted_origin: vm.to_boolean(arg(&parts, 8)),
+        tainted_origin: vm.to_boolean(arg(parts, 8)),
         redirects: if redirects.is_finite() && redirects > 0.0 { redirects.min(100.0) as u32 } else { 0 },
         unsafe_names,
         referrer: String::new(),
@@ -236,28 +238,26 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         None if keep.is_nullish() => None,
         None => Some(buffer_len(vm, keep)),
     };
-    let mut fetch = match keepalive {
-        Some(_) if arg(args, 7).as_obj().is_some() => Some(Box::new(kept_fetch(vm, arg(args, 7), &target)?)),
+    let parts = match keepalive {
+        Some(_) if arg(args, 7).as_obj().is_some() => Some(list(vm, arg(args, 7))?),
         _ => None,
     };
+    let mut fetch = match &parts {
+        Some(parts) => Some(Box::new(kept_fetch(vm, parts, &target)?)),
+        None => None,
+    };
+    // The page keeps a copy of the body for the fetch after the document went away. The copy counts in the limit
+    // of the `keepalive` requests too: Rust does not trust that it has the size of `keep`.
+    let kept_body = parts.as_deref().map_or(Value::UNDEFINED, |parts| arg(parts, 3));
+    let kept_len = buffer_len(vm, kept_body);
+    let keepalive = keepalive.map(|bytes| bytes.max(kept_len));
     // `net.js` makes these checks before the call. Rust makes them again: the host must not get a request line
     // or a header that a script built with a line break, and a document of the web must not read a local file.
     let headers_ok = headers.iter().all(|(n, v)| http::is_header_name(n) && !v.bytes().any(|b| matches!(b, 0 | b'\n' | b'\r')));
     if !http::is_method(&method) || http::is_forbidden_method(&method) || !headers_ok {
         return vm.type_err("The method or a header of the request is not valid");
     }
-    // The body is a copy in Rust until the host sent it. A script can give one large Blob object as the body
-    // of many requests, so the page counts the copies before it makes them. The result -2: no room.
     let foreign = super::worker::foreign(vm);
-    let Some(held) = core(vm).map(|c| c.workers.memory.clone()) else { return Ok(Value::int(0)) };
-    let charge = match body_len {
-        0 => None,
-        n => match Charge::take(&held, n, foreign) {
-            Some(charge) => Some(charge),
-            None => return Ok(Value::int(-2)),
-        },
-    };
-    let body = buffer_bytes(vm, arg(args, 3));
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
     let scheme_ok = match Url::parse(&target, None) {
         Ok(u) => matches!(u.scheme(), "http" | "https") || (u.scheme() == "file" && c.origin_url().starts_with("file:")),
@@ -266,6 +266,23 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     if !scheme_ok {
         return vm.type_err("The page cannot load this URL");
     }
+    if let Some(bytes) = keepalive {
+        let open: usize = c.fetches.values().filter_map(|l| l.keepalive).sum();
+        if open + bytes > KEEPALIVE_BYTES {
+            return Ok(Value::int(-1));
+        }
+    }
+    // The body is a copy in Rust until the host sent it, and the copy for a `keepalive` fetch stays until the
+    // request ends. A script can give one large Blob object as the body of many requests, so the page makes all
+    // checks and counts the copies before it makes them. The result -2: no room.
+    let held = c.workers.memory.clone();
+    let take = |bytes: usize| if bytes == 0 { Some(None) } else { Charge::take(&held, bytes, foreign).map(Some) };
+    let (Some(charge), Some(kept_charge)) = (take(body_len), take(kept_len)) else { return Ok(Value::int(-2)) };
+    let body = buffer_bytes(vm, arg(args, 3));
+    if let Some(fetch) = fetch.as_mut() {
+        fetch.body = buffer_bytes(vm, kept_body);
+    }
+    let Some(c) = core(vm) else { return Ok(Value::int(0)) };
     for (name, value) in c.common_headers("*/*") {
         if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
             headers.push((name, value));
@@ -291,14 +308,8 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             }
         }
     }
-    if let Some(bytes) = keepalive {
-        let open: usize = c.fetches.values().filter_map(|l| l.keepalive).sum();
-        if open + bytes > KEEPALIVE_BYTES {
-            return Ok(Value::int(-1));
-        }
-    }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge });
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other });
     Ok(Value::num(id.0 as f64))
 }
