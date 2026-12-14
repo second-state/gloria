@@ -232,3 +232,28 @@ fn the_text_of_a_blob_needs_little_heap() {
     assert_eq!(out, "1 1048576");
     assert!(h.page.heap_memory().peak <= 64 << 20);
 }
+
+/// `$.realmBlob` gives the parts of a Blob of a frame as an array of the realm of the frame. The bindings of the
+/// page must not call the iterator of that array: a script of the frame can change it. (The guard of the
+/// built-in objects also covers the objects of another realm; this test keeps it so.)
+#[test]
+fn the_clone_of_a_blob_of_a_frame_calls_no_function_of_the_frame() {
+    let mut h = page(&format!("<iframe src='{A}/frame'></iframe>"));
+    h.page
+        .eval_in_frame(
+            0,
+            "window.mine = new File(['zz'], 'z.txt'); window.hits = 0;
+             const it = [][Symbol.iterator], proto = Object.getPrototypeOf(it.call([])), next = proto.next;
+             Array.prototype[Symbol.iterator] = function () { hits++; return it.call(this); };
+             proto.next = function () { hits++; return next.call(this); };
+             0",
+        )
+        .unwrap();
+    // The last destructuring is of a script of the page: it calls the iterator of the frame.
+    let out = result(
+        &mut h,
+        "const c = structuredClone(frames[0].mine); const during = frames[0].hits; const [one] = frames[0].eval('[1]');
+         c.text().then((t) => { result = [t, c.name, during, frames[0].hits > 0, one]; })",
+    );
+    assert_eq!(out, r#"["zz","z.txt",0,true,1]"#);
+}
