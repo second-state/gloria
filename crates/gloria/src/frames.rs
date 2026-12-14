@@ -837,6 +837,9 @@ impl Page {
         }
         self.frame_loaded.retain(|f| *f != id);
         self.frame_blocked.retain(|b| b.0 != id);
+        // The session history of the frame goes away with the frame, and with it the states of its entries
+        // (`navigate::HistoryState`): they are in the budget of the messages.
+        self.sides.remove(&id);
     }
 
     /// Replaces the document of the current frame, which is not the frame of the page. The frame gets a new

@@ -482,8 +482,8 @@ pub(crate) enum Action {
     Traverse(i32),
     /// The `content` of a `meta` element with `http-equiv="refresh"` that a script put into the document.
     Refresh(String),
-    /// `history.pushState` and `history.replaceState`. `state` is JSON text.
-    PushState { url: String, state: Option<String>, replace: bool },
+    /// `history.pushState` and `history.replaceState`.
+    PushState { url: String, state: Option<Rc<crate::navigate::HistoryState>>, replace: bool },
     /// `window.open(url, name)`. The sandbox is the sandbox of the entry document if a script of another frame
     /// called the function (`parent.open()`).
     Open(String, String, Option<Sandbox>),
@@ -754,7 +754,7 @@ frame_core! {
     referrer: String = String::new(),
     encoding: &'static str = "UTF-8",
     next_encoding: Option<&'static str> = None,
-    nav_state: Option<String> = None,
+    nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
     sheet_done: Vec<(usize, bool)> = Vec::new(),
@@ -1037,8 +1037,8 @@ pub(crate) struct Core {
     pub(crate) encoding: &'static str,
     /// The encoding of the document that the next commit shows.
     pub(crate) next_encoding: Option<&'static str>,
-    /// The state of the history entry of the document (JSON text): `history.state` of a document that comes back.
-    pub(crate) nav_state: Option<String>,
+    /// The state of the history entry of the document: `history.state` of a document that comes back.
+    pub(crate) nav_state: Option<Rc<crate::navigate::HistoryState>>,
     /// False while the host does not show the page (`Page::set_visible`).
     pub(crate) visible: bool,
     /// The items of `localStorage` and of `sessionStorage`.
@@ -3709,7 +3709,8 @@ impl Page {
 
     /// The number of bytes of the messages that wait now: the messages for the workers, for the owners of the
     /// workers, for the message ports whose other port is in another heap, for the windows of other origins, and
-    /// for the `BroadcastChannel` objects, with the names of the open channels.
+    /// for the `BroadcastChannel` objects, with the names of the open channels. The number has also the states of
+    /// the session history and the bodies of the requests that the host did not send.
     pub fn message_memory(&self) -> usize {
         self.c.workers.memory.get()
     }
@@ -3722,8 +3723,10 @@ impl Page {
 
     /// Sets the largest number of bytes of the messages that wait. The default is
     /// `crate::budget::DEFAULT_MESSAGE_BYTES`. A `postMessage` that needs more throws a `QuotaExceededError`; a
-    /// message for a window of another origin does not go, and the console log gets a line. The messages that
-    /// wait already stay. The documents whose origin is not the origin of the document of the page, and their
+    /// message for a window of another origin does not go, and the console log gets a line. The same budget has
+    /// the states of the session history (`history.pushState` throws a `DataCloneError` without room) and the
+    /// bodies of the requests that the host did not send (the request fails as a network error). The messages
+    /// that wait already stay. The documents whose origin is not the origin of the document of the page, and their
     /// workers, hold at most one half of the number (`crate::budget::Budget`).
     pub fn set_message_limit(&mut self, bytes: usize) {
         self.c.workers.memory.set_limit(bytes);

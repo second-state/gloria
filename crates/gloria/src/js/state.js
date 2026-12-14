@@ -110,15 +110,20 @@
     }
     const here = $.urlParse($.documentURL());
     let target = here ? here[0] : $.documentURL();
+    let same = true;
     if (url !== undefined && url !== null) {
       const base = $.url('');
       const u = $.urlParse(url, base ? base[0] : undefined);
       // The new URL can differ from the URL of the document only in the path, the query, and the fragment.
-      const same = u !== null && here !== null && [1, 2, 3, 4].every((i) => u[i] === here[i]) && (here[10] !== 'null' || (u[7] === here[7] && u[8] === here[8]));
-      if (!same) fail('SecurityError', `A history entry of this document cannot have the URL '${url}'`);
-      target = u[0];
+      same = u !== null && here !== null && [1, 2, 3, 4].every((i) => u[i] === here[i]) && (here[10] !== 'null' || (u[7] === here[7] && u[8] === here[8]));
+      if (same) target = u[0];
     }
-    $.state('push', text, target, replace);
+    // Rust checks the size of the state and the room for it before the URL (`js/state.rs`).
+    switch ($.state('push', text, target, replace, same)) {
+      case 'size': fail('DataCloneError', 'The state is larger than 16 MiB');
+      case 'memory': fail('DataCloneError', 'The page has no memory for the state');
+      case 'url': fail('SecurityError', `A history entry of this document cannot have the URL '${url}'`);
+    }
     current = copy;
     loaded = true;
   };

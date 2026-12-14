@@ -130,10 +130,13 @@ fn a_timer_that_fills_the_heap_ends_each_time() {
         h.clock.advance(10.0);
         run(&mut h);
     }
-    // The first call fills the heap: a RangeError that the callback does not catch. The page reports each
-    // call, and the heap stays below the limit. The test counts the calls in the console log: the heap is full,
-    // and a script of the test can need more than the room that the last array left.
-    assert_eq!(h.page.take_log().iter().filter(|l| l.text == "call").count(), 3);
+    // The first call fills the heap: a RangeError that the callback does not catch. The page reports the end of
+    // each call, and the heap stays below the limit. A later call ends with the RangeError, or at the heap limit
+    // before its first statement: the heap is full, and the room that the last array left depends on the bytes
+    // of the bindings. Thus the test counts the ends, not the lines of the console log.
+    let ends = h.page.take_events().into_iter().filter(|e| matches!(e, PageEvent::ScriptError { .. } | PageEvent::OutOfMemory { .. })).count();
+    assert_eq!(ends, 3);
+    assert!(h.page.take_log().iter().any(|l| l.text == "call"));
     let heap = h.page.heap_memory();
     assert!(heap.peak <= LIMIT + SLACK, "{heap:?}");
 }

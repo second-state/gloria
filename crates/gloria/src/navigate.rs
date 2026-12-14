@@ -5,6 +5,7 @@
 //! A host that follows redirects in its `Network` gives the last response with the last URL: the page trusts
 //! that URL. Then the host must also process the `Set-Cookie` headers of the hops that the page does not see.
 
+use crate::budget::Charge;
 use crate::dom::{DomTree, ElementState, NodeId};
 use crate::forms::ValidationProblem;
 use crate::geom::Point;
@@ -15,6 +16,7 @@ use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
 use crate::frames::HandOff;
 use crate::page::{Core, Load, LogLevel, Page, Pending};
+use std::rc::Rc;
 
 /// What the page tells the host. `Page::take_events` returns the events in the order in which they occurred.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +135,41 @@ pub(crate) struct PendingNav {
     data: Vec<u8>,
 }
 
+/// The largest number of entries of the session history of one frame. A script controls the number of entries
+/// (`history.pushState` in a loop), and each entry can have a state. Firefox (`browser.sessionhistory.max_entries`)
+/// and Chrome keep 50 entries: a new entry above the limit removes the oldest entry.
+pub(crate) const MAX_HISTORY_ENTRIES: usize = 50;
+
+/// The largest size of the state of one history entry: the bytes of its JSON text. Firefox has the same limit
+/// (`browser.history.maxStateObjectSize`). `history.pushState` with a larger state throws a `DataCloneError`.
+pub(crate) const MAX_STATE_BYTES: usize = 16 << 20;
+
+/// The state of a history entry (`history.pushState`): the JSON text of the structured clone. The text is in the
+/// budget of the messages of the page (`Hub::memory`) while an entry, the action queue, or a document holds it.
+/// The entries and the document share one copy.
+pub(crate) struct HistoryState {
+    pub text: String,
+    _charge: Charge,
+}
+
+impl HistoryState {
+    pub(crate) fn new(text: String, charge: Charge) -> Rc<HistoryState> {
+        Rc::new(HistoryState { text, _charge: charge })
+    }
+}
+
+impl PartialEq for HistoryState {
+    fn eq(&self, other: &HistoryState) -> bool {
+        self.text == other.text
+    }
+}
+
+impl std::fmt::Debug for HistoryState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HistoryState({} bytes)", self.text.len())
+    }
+}
+
 /// One entry of the session history.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HistoryEntry {
@@ -140,8 +177,8 @@ pub(crate) struct HistoryEntry {
     pub scroll: Point,
     /// The number of the document. Two entries with one number differ only in the fragment.
     pub document: u64,
-    /// The state of `history.pushState` (JSON text).
-    pub state: Option<String>,
+    /// The state of `history.pushState`.
+    pub state: Option<Rc<HistoryState>>,
     /// `document.referrer` of the document of the entry.
     pub referrer: String,
     /// For an `about:` document of a frame: its origin and the URL that gives the origin. A traversal to the
@@ -586,7 +623,7 @@ impl Page {
             self.nav.restore_scroll = Some(entry.scroll);
             self.c.paint_dirty = true;
             self.c.nav_state = entry.state.clone();
-            self.state_event(&["popstate", entry.state.as_deref().unwrap_or("")]);
+            self.state_event(&["popstate", entry.state.as_ref().map_or("", |s| s.text.as_str())]);
             if fragment_of(&old_url) != fragment_of(&entry.url) {
                 self.state_event(&["hashchange", &old_url, &entry.url]);
             }
@@ -611,7 +648,7 @@ impl Page {
     }
 
     /// `history.pushState` and `history.replaceState`: the native function changed the URL of the document already.
-    pub(crate) fn push_state(&mut self, url: String, state: Option<String>, replace: bool) {
+    pub(crate) fn push_state(&mut self, url: String, state: Option<Rc<HistoryState>>, replace: bool) {
         if self.nav.entries.is_empty() {
             return;
         }
@@ -625,15 +662,38 @@ impl Page {
             entry.state = state.clone();
         } else {
             let scroll = self.c.scroll;
-            self.nav.entries.truncate(self.nav.index + 1);
             let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
-            self.nav.entries.push(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer, about_origin });
-            self.nav.index = self.nav.entries.len() - 1;
+            self.add_entry(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer, about_origin });
         }
         self.c.nav_state = state;
         if changed {
             self.events.push(PageEvent::UrlChanged { url });
         }
+    }
+
+    /// Adds an entry after the current entry, and the entries after the current entry go away. Above
+    /// `MAX_HISTORY_ENTRIES` the oldest entries go away; a traversal that waits gets the new index of its entry,
+    /// or a new entry if its entry went away.
+    fn add_entry(&mut self, entry: HistoryEntry) {
+        if !self.nav.entries.is_empty() {
+            self.nav.entries.truncate(self.nav.index + 1);
+        }
+        self.nav.entries.push(entry);
+        let extra = self.nav.entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
+        if extra > 0 {
+            self.nav.entries.drain(..extra);
+            let shift = |kind: &mut NavKind| {
+                if let NavKind::Traverse(index) = kind {
+                    *index = index.checked_sub(extra).unwrap_or(usize::MAX);
+                }
+            };
+            if let Some(pending) = self.nav.pending.as_mut() {
+                shift(&mut pending.kind);
+            }
+            let frame = self.frame;
+            self.later.iter_mut().filter(|l| l.frame == frame).for_each(|l| shift(&mut l.kind));
+        }
+        self.nav.index = self.nav.entries.len() - 1;
     }
 
     fn save_scroll(&mut self) {
@@ -738,9 +798,7 @@ impl Page {
             if kind == NavKind::Replace || old_url == url {
                 self.nav.entries[self.nav.index] = entry;
             } else {
-                self.nav.entries.truncate(self.nav.index + 1);
-                self.nav.entries.push(entry);
-                self.nav.index = self.nav.entries.len() - 1;
+                self.add_entry(entry);
             }
             self.set_url(&url);
             self.set_target(fragment_of(&url).map(str::to_string));
@@ -1204,13 +1262,7 @@ impl Page {
             NavKind::Replace if !self.nav.entries.is_empty() => {
                 self.nav.entries[self.nav.index] = HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None };
             }
-            _ => {
-                if !self.nav.entries.is_empty() {
-                    self.nav.entries.truncate(self.nav.index + 1);
-                }
-                self.nav.entries.push(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None });
-                self.nav.index = self.nav.entries.len() - 1;
-            }
+            _ => self.add_entry(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None }),
         }
         self.install_document(html, url);
         self.about_asker = None;
