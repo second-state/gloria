@@ -3599,8 +3599,11 @@ Implemented:
   sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). A change of the
   state of the `type` attribute runs the steps of section 4.10.5 (`forms::type_changed`): the value modes `value`,
   `default`, `default/on`, and `filename`, the dirty value flag, and the cursor of a control that becomes a text
-  control. The state of a radio button group does not change with the type (tests:
-  `crates/gloria/tests/dom_input_type_change.rs`). The text that the
+  control (tests: `crates/gloria/tests/dom_input_type_change.rs`). A radio button that is checked after a change
+  of its checkedness, its `checked` attribute (while it is not dirty), its name, its `form` attribute, its type, or
+  its tree unchecks the other buttons of its group (`dom::radio_changed`, `forms::uncheck_group`; tests:
+  `crates/gloria/tests/dom_radio_group.rs`). The loss of the checkedness does not make a button dirty. A change of
+  the form owner by a change of the `id` of a form does not run the rule. The text that the
   user types in a number field stays, and text that is not a number gives the empty value and `badInput`. A range
   control clamps its value and puts it on a step. A color control accepts each CSS color and gives `#rrggbb`; the
   `alpha` and `colorspace` attributes are not implemented. `rowspan=0` is one row, not the rest of the row group.

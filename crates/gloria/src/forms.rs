@@ -8,7 +8,7 @@
 //! validity come from its `ElementInternals` object (`dom::CustomData`, `js/custom.js`).
 
 use crate::page::{DomEvent, EventField};
-use crate::dom::{DomTree, Dom, FormValue, NodeId, Table};
+use crate::dom::{DomTree, Dom, ElementState, FormValue, NodeId, Table};
 use crate::input::edit::utf16_len;
 use crate::navigate::{NavRequest, PageEvent};
 use crate::net::form::{build_submission, generate_boundary, Entry, FormEnctype, FormMethod};
@@ -167,15 +167,39 @@ pub fn form_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
         .collect()
 }
 
-/// The radio button group of a radio button: the radio buttons with the same name and the same form owner.
-/// A radio button without a name is alone in its group.
+/// The radio button group of a radio button: the radio buttons in the same tree with the same name and the same
+/// form owner, in tree order. A radio button without a name is alone in its group.
 pub fn radio_group(dom: &Dom, n: NodeId) -> Vec<NodeId> {
     let name = dom.attr(n, "name").unwrap_or("");
     if name.is_empty() {
         return vec![n];
     }
     let owner = form_owner(dom, n);
-    owned_by(dom, dom.document(), owner).into_iter().filter(|r| is_radio(dom, *r) && dom.attr(*r, "name") == Some(name)).collect()
+    let same = |r: NodeId| is_radio(dom, r) && dom.attr(r, "name") == Some(name);
+    if crate::dom::in_doc(dom, n) {
+        // The table of the names of the document gives the candidates: the search does not walk the document.
+        let doc = dom.document_of(n);
+        let mut group: Vec<NodeId> =
+            crate::dom::indexed(dom, doc, Table::Name, name).filter(|r| crate::dom::in_doc(dom, *r) && same(*r) && form_owner(dom, *r) == owner).collect();
+        group.sort_by(|a, b| match () {
+            _ if a == b => std::cmp::Ordering::Equal,
+            _ if crate::js::node::precedes(dom, *a, *b) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Greater,
+        });
+        group
+    } else {
+        owned_by(dom, dom.root_of(n), owner).into_iter().filter(|r| same(*r)).collect()
+    }
+}
+
+/// Unchecks the other buttons of the radio button group of `n`. Their dirty checkedness flags do not change
+/// (HTML Standard, section 4.10.5.1.18).
+pub(crate) fn uncheck_group(dom: &mut Dom, n: NodeId) {
+    for other in radio_group(dom, n) {
+        if other != n && dom.checked(other) {
+            dom.set_state(other, ElementState::CHECKED, false);
+        }
+    }
 }
 
 /// The default button of a form: its first submit button in tree order.
@@ -435,6 +459,10 @@ pub(crate) fn type_changed(dom: &mut Dom, n: NodeId, old: Option<&str>) {
     // A control that becomes a text control has its text entry cursor at the start.
     if !has_selection(&from) && has_selection(&to) {
         dom.set_selection(n, 0, 0);
+    }
+    // The type change of a radio button: a checked button unchecks the others of its group.
+    if to == "radio" {
+        crate::dom::radio_changed(dom, n);
     }
 }
 
