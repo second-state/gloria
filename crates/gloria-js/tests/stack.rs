@@ -49,6 +49,25 @@ fn long_chain_is_a_syntax_error() {
 }
 
 #[test]
+fn a_long_operator_chain_runs_on_a_small_stack() {
+    // The scope analysis and the compiler read a chain of binary or logical operators with a loop. A recursive
+    // compile needed 19.7 KB of stack for each link in a debug build and 0.4 KB in a release build.
+    let sources = vec![
+        format!("var a = 1; a{}", " + a".repeat(600)),
+        format!("var n = 0; function f() {{ return ++n }} f(){}", " - f()".repeat(600)),
+        format!("var a = 0; a{} || 'end'", " || a".repeat(600)),
+        format!("var a = 1; a{} && 'end'", " && a * 2 + 1".repeat(600)),
+        "new Function('return 1' + ' + 1'.repeat(600))()".to_string(),
+    ];
+    let results = eval_small(sources);
+    assert_eq!(results[0], Ok("601".to_string()));
+    assert_eq!(results[1], Ok("-180899".to_string()));
+    assert_eq!(results[2], Ok("end".to_string()));
+    assert_eq!(results[3], Ok("end".to_string()));
+    assert_eq!(results[4], Ok("601".to_string()));
+}
+
+#[test]
 fn a_script_can_catch_the_error_of_deep_source() {
     let src = format!("try {{ eval('{}') }} catch (e) {{ e.name + ': ' + e.message }}", nested("(", "1", ")", 1900));
     let function = format!("try {{ new Function('{}') }} catch (e) {{ e.name }}", nested("[", "1", "]", 1900));

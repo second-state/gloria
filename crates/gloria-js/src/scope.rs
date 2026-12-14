@@ -330,8 +330,20 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
             walk_expr(v, arg)
         }
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-            walk_expr(v, left);
-            walk_expr(v, right);
+            // A chain `a + b + c` is a loop: the left side of each link is the link before it.
+            let mut rights = vec![&**right];
+            let mut first = &**left;
+            while let Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } = first {
+                if !v.expr(first) {
+                    break;
+                }
+                rights.push(right);
+                first = left;
+            }
+            if !matches!(first, Expr::Binary { .. } | Expr::Logical { .. }) {
+                walk_expr(v, first);
+            }
+            rights.iter().rev().for_each(|e| walk_expr(v, e));
         }
         Expr::Assign { target, value, .. } => {
             walk_pattern(v, target, false);
