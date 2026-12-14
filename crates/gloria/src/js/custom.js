@@ -10,7 +10,7 @@
   const doc = win.document, Event = win.Event;
   const P = (name) => win[name].prototype;
   const createElement = P('Document').createElement, importNode = P('Document').importNode, cloneNode = P('Node').cloneNode;
-  const getAttribute = P('Element').getAttribute, getAttributeNames = P('Element').getAttributeNames;
+  const getAttributeNS = P('Element').getAttributeNS;
   const report = (e) => hooks.reportError(e);
   // The getters of the start. A script can give a node its own `localName`, `isConnected`, or `ownerDocument`, and
   // some functions here run in an algorithm of the tree.
@@ -75,8 +75,10 @@
     $.customDefined(el);
     const face = def.formAssociated ? associate(el) : null;
     if (def.attributeChanged !== undefined) {
-      for (const name of getAttributeNames.call(el)) {
-        if (def.observed.has(name)) react(el, def.attributeChanged, [name, null, getAttribute.call(el, name), null]);
+      // Each attribute of the list, with its local name, its value, and its namespace.
+      const list = $.attrList(el);
+      for (let i = 0; i < list.length; i += 3) {
+        if (def.observed.has(list[i + 1])) react(el, def.attributeChanged, [list[i + 1], null, list[i + 2], list[i]]);
       }
     }
     if (shown(el)) react(el, def.connected, []);
@@ -205,12 +207,13 @@
   };
 
   // A change of the tree (`node::record` of Rust). The result is true if a reaction waits.
-  hooks.customReaction = (kind, target, added, removed, prev, next, attr, old) => {
-    if (formDefinitions !== 0) formChange(kind, target, added, removed, attr);
+  hooks.customReaction = (kind, target, added, removed, prev, next, attr, old, ns) => {
+    // Only an attribute without a namespace is a `form` or a `disabled` attribute.
+    if (formDefinitions !== 0) formChange(kind, target, added, removed, ns === null ? attr : null);
     if (kind === 'attributes') {
       const def = state.get(target);
       if (def && def.observed.has(attr)) {
-        const args = [attr, old, getAttribute.call(target, attr), null];
+        const args = [attr, old, getAttributeNS.call(target, ns, attr), ns];
         reactions.push(() => react(target, def.attributeChanged, args));
       }
       return reactions.length > 0;

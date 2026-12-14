@@ -27,7 +27,6 @@
     return v;
   };
   const EP = P('Element');
-  const getAttribute = EP.getAttribute, setAttribute = EP.setAttribute, removeAttribute = EP.removeAttribute, hasAttribute = EP.hasAttribute;
   const attributesOf = Object.getOwnPropertyDescriptor(EP, 'attributes').get, documentElementOf = Object.getOwnPropertyDescriptor(P('Document'), 'documentElement').get;
   const contains = P('Node').contains;
 
@@ -181,9 +180,14 @@
     if ($.kind(a) === 2) return attrNamespace.call(a) === attrNamespace.call(b) && attrLocalName.call(a) === attrLocalName.call(b) && attrValue.call(a) === attrValue.call(b);
     if (nodeNameOf(a) !== nodeNameOf(b) || nodeValueOf(a) !== nodeValueOf(b)) return false;
     if ($.kind(a) === 1) {
-      const names = tree.attributeNames(a);
-      if (names.length !== tree.attributeNames(b).length) return false;
-      for (const n of names) if (getAttribute.call(a, n) !== getAttribute.call(b, n)) return false;
+      // Each attribute of one element has an attribute with the same namespace, local name, and value in the other.
+      const x = $.attrList(a), y = $.attrList(b);
+      if (x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i += 3) {
+        let found = false;
+        for (let j = 0; j < y.length && !found; j += 3) found = x[i] === y[j] && x[i + 1] === y[j + 1] && x[i + 2] === y[j + 2];
+        if (!found) return false;
+      }
     }
     const x = listArray(childNodesOf(a)), y = listArray(childNodesOf(b));
     if (x.length !== y.length) return false;
@@ -501,8 +505,6 @@
     }
     return true;
   };
-  // A namespace argument (`DOMString?`).
-  const nsArg = (ns) => (ns === null || ns === undefined ? null : str(ns));
   mix(EP, {
     insertAdjacentElement(where, el) {
       $.attr(this, 'id');
@@ -523,17 +525,6 @@
       adjacent(this, w, $.parseFragment($.kind(context) === 1 ? context : doc.body || this, text));
     },
     getAttributeNode(name) { name = str(name); return P('NamedNodeMap').getNamedItem.call(attributesOf.call(this), name); },
-    getAttributeNS(ns, name) { nsArg(ns); return getAttribute.call(this, str(name)); },
-    setAttributeNS(ns, name, value) {
-      $.attr(this, 'id');
-      ns = nsArg(ns);
-      const n = str(name);
-      value = str(value);
-      // "Validate and extract" (DOM, section 1.4). The tree keeps the local name.
-      setAttribute.call(this, $.validateAndExtract(ns, n)[2], value);
-    },
-    removeAttributeNS(ns, name) { nsArg(ns); removeAttribute.call(this, str(name)); },
-    hasAttributeNS(ns, name) { nsArg(ns); return hasAttribute.call(this, str(name)); },
   });
 
   // ---- Reflected attributes ----
@@ -1426,12 +1417,13 @@
       return q;
     }
     static {
-      notify = (type, target, added, removed, prev, next, attributeName, old) => {
+      notify = (type, target, added, removed, prev, next, attributeName, old, attributeNamespace) => {
         for (const o of observers) {
           let match = false, oldValue = null;
           for (const t of o.#targets) {
             if (t.node !== target && !(t.opts.subtree && contains.call(t.node, target))) continue;
-            if (type === 'attributes' && (!t.opts.attributes || (t.opts.attributeFilter && !t.opts.attributeFilter.includes(attributeName)))) continue;
+            // An attribute filter matches only attributes without a namespace (DOM, "queue a mutation record").
+            if (type === 'attributes' && (!t.opts.attributes || (t.opts.attributeFilter && (attributeNamespace !== null || !t.opts.attributeFilter.includes(attributeName))))) continue;
             if (type === 'characterData' && !t.opts.characterData) continue;
             if (type === 'childList' && !t.opts.childList) continue;
             match = true;
@@ -1440,7 +1432,7 @@
           if (!match) continue;
           const record = makeRecord({
             __proto__: null, type, target, addedNodes: added, removedNodes: removed, previousSibling: prev, nextSibling: next, attributeName,
-            attributeNamespace: null, oldValue,
+            attributeNamespace, oldValue,
           });
           o.#queue.push(record);
           if (!deliveryPending) {

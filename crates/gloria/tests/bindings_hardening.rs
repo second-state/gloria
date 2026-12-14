@@ -650,10 +650,12 @@ try {
     op.compareDocumentPosition(n1) + ' ' + n1.contains(n1) + ' ' + n1.getRootNode().nodeType + ' ' + attrEvents + ' ' + attrError + ' ' + document.importNode(n1).value + ' ' +
     n1.lookupNamespaceURI(null) + ' ' + op.lookupPrefix('urn:none') + ' ' + document.isDefaultNamespace('http://www.w3.org/1999/xhtml'));
   op.setAttributeNS('urn:x', 'x:ns', 'v');
+  const nsRead = op.getAttributeNS('urn:x', 'ns') + ' ' + op.hasAttributeNS('urn:x', 'ns');
+  op.removeAttributeNS('urn:none', 'ns');
   const removedNode = op.removeAttributeNode(n1);
   const removedItem = attrs.removeNamedItem('data-m');
-  const removedNS = attrs.removeNamedItemNS(null, 'ns');
-  say('attr removed ' + (removedNode === n1) + ' ' + removedItem.value + ' ' + removedNS.value + ' ' + attrs.length + ' ' + op.hasAttribute('data-n'));
+  const removedNS = attrs.removeNamedItemNS('urn:x', 'ns');
+  say('attr removed ' + (removedNode === n1) + ' ' + removedItem.value + ' ' + removedNS.value + ' ' + attrs.length + ' ' + op.hasAttribute('data-n') + ' ' + nsRead);
   let ownEvents = '';
   od.addEventListener('own', P((e) => { own(e); ownEvents += e.type; }));
   od.addEventListener('own', P((e) => { ownEvents += e.detail; e.preventDefault(); }));
@@ -951,7 +953,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
-        "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
+        "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",

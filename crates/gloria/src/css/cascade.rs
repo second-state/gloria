@@ -1269,7 +1269,8 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
             }
         }
     }
-    for a in &el.attrs {
+    // The presentational hints of HTML are attributes without a namespace.
+    for a in el.attrs.iter().filter(|a| a.name.ns.is_empty()) {
         let value = a.value.as_str();
         match (&*a.name.local, name) {
             ("width" | "height", "img") if sizer != node => {}
