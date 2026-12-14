@@ -2952,7 +2952,8 @@ The rules:
   enters the realm of the object, checks its origin, and calls `hooks.blobParts` of that realm.
 - A Blob object that goes to another heap (a worker, a port of a pipe, a `BroadcastChannel`) gives its bytes to
   the message as one more buffer (`packData` in `common.js`), and the budget of the messages counts them. A message
-  for a window of another origin and the state of a history entry hold the bytes as base64 text. The receiver makes
+  for a window of another origin and the state of a history entry hold the bytes as base64 text (`$.btoa` and
+  `$.atob` read and make an ArrayBuffer: no string has one character for each byte). The receiver makes
   a new Blob object, and the bytes count in the Blob budget of the receiver. If the receiver has no room for them,
   the message gives a `messageerror` event; `history.pushState` throws the `RangeError`.
 - The copies of one Blob object in one heap share their bytes, so a script can make many copies for no memory. A

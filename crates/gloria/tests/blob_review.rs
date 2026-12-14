@@ -211,3 +211,24 @@ fn a_form_data_with_one_file_many_times_does_not_fill_the_memory() {
     );
     assert_eq!(out, r#"["RangeError",true]"#);
 }
+
+/// The state of a history entry and a message to a window of another origin hold the bytes of a Blob as base64
+/// text. The text of a Blob of 1 MiB took more than 64 MiB of heap: a string with one character for each byte
+/// grew by `+=`, and the decode made a string for each byte. The task then stopped with no `catch`.
+#[test]
+fn the_text_of_a_blob_needs_little_heap() {
+    let mut h = page(&format!("<iframe src='{B}/frame'></iframe>"));
+    h.page.set_heap_limit(64 << 20);
+    let out = result(
+        &mut h,
+        "const big = new Blob([new Uint8Array(1 << 20).fill(7)], { type: 'a/b' });
+         history.pushState({ big, buffer: new Uint8Array(1 << 20).fill(8).buffer }, '');
+         const s = history.state;
+         frames[0].postMessage(big, '*');
+         s.big.bytes().then((b) => { result = [s.big.size, s.big.type, b[0], b[b.length - 1], s.buffer.byteLength, new Uint8Array(s.buffer)[5]]; })",
+    );
+    assert_eq!(out, "[1048576,\"a/b\",7,7,1048576,8]");
+    let out = h.page.eval_in_frame(0, "heard.length + ' ' + heard[0].size").unwrap();
+    assert_eq!(out, "1 1048576");
+    assert!(h.page.heap_memory().peak <= 64 << 20);
+}

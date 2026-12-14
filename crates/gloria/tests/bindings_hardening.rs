@@ -423,6 +423,8 @@ try {
   history.pushState({ n: [1] }, '', '/pushed');
   history.replaceState({ n: [2] }, '', '/replaced');
   say('state ' + localStorage.getItem('k') + localStorage.length + sessionStorage.getItem('k2') + ' ' + document.cookie + ' ' + history.state.n[0] + ' ' + location.pathname);
+  history.replaceState(D({ b: new Blob(L('hb')), a: new Uint8Array(L(5, 6)).buffer }), '');
+  say('state blob ' + history.state.b.size + ' ' + new Uint8Array(history.state.a)[1]);
   // Custom elements and shadow trees.
   let reactions = '';
   customElements.define('x-one', class extends HTMLElement {
@@ -882,7 +884,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red }", "own more l 384 1",
-        "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "own slice blob", "own response blob own blob",
+        "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
         "own resize P", "own entry 2 P null true", "own request the data 1 1", "own request copy the data", "own params posted",

@@ -479,12 +479,13 @@
   // with these bytes; `hold` undefined takes the bytes from the budget of the page.
   const blobs = { parts: () => null, make: null };
   // The text of a list of bytes for a record of the session history, and the bytes of such a text.
+  // `$.btoa` reads the bytes of the buffer. A string with one character for each byte, and an array with one
+  // string for each byte, filled the heap for a Blob of a few MiB.
   const base64Of = (bytes) => {
-    let binary = '';
-    for (let k = 0; k < bytes.length; k += 4096) binary += String.fromCharCode.apply(null, bytes.subarray(k, k + 4096));
-    return $.btoa(binary);
+    const [, buffer, offset, length] = viewParts(bytes);
+    return $.btoa(offset === 0 && length === bufferBytes.call(buffer) ? buffer : copyBuffer(bytes));
   };
-  const bytesOf = (text) => Uint8Array.from($.atob(text) || '', (c) => c.charCodeAt(0));
+  const bytesOf = (text) => new Uint8Array($.atob(text, true) || new ArrayBuffer(0));
   const transferOfBuffer = ArrayBuffer.prototype.transfer;
   // The cross-origin windows of this realm (`cross.js`). A window cannot be cloned.
   const crossWindows = new WeakSet();
