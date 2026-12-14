@@ -61,6 +61,34 @@ fn an_element_without_a_declared_prefix_gets_a_declaration() {
     );
 }
 
+/// "Generate a prefix" skips a prefix that the prefix map or the element has already, as the browsers do
+/// (DOM Parsing, issue 44). Each output parses again as XML.
+#[test]
+fn a_generated_prefix_does_not_collide() {
+    let out = run(
+        "const d = document.implementation.createDocument(null, null, null);
+         const own = d.createElementNS(null, 'r');
+         own.setAttributeNS(XMLNS, 'xmlns:ns1', 'urn:x');
+         own.setAttributeNS('urn:a', 'a', '1');
+         const x = xml('<r xmlns:ns1=\"urn:x\"><c/></r>');
+         x.documentElement.firstChild.setAttributeNS('urn:a', 'a', '1');
+         const named = d.createElementNS('urn:a', 'ns1:e');
+         named.setAttributeNS('urn:b', 'b', '1');
+         const element = d.createElementNS('urn:p', 'p:e');
+         element.setAttributeNS('urn:q', 'p:x', '1');
+         const later = d.createElementNS(null, 'r');
+         later.setAttributeNS('urn:a', 'a', '1');
+         later.setAttributeNS('urn:b', 'ns1:b', '2');
+         const texts = [own, x, named, element, later].map((n) => s.serializeToString(n));
+         const wellFormed = texts.every((t) => xml(t).getElementsByTagName('parsererror').length === 0);
+         return [texts, wellFormed];",
+    );
+    assert_eq!(
+        out,
+        r#"[["<r xmlns:ns1=\"urn:x\" xmlns:ns2=\"urn:a\" ns2:a=\"1\"/>","<r xmlns:ns1=\"urn:x\"><c xmlns:ns2=\"urn:a\" ns2:a=\"1\"/></r>","<ns1:e xmlns:ns1=\"urn:a\" xmlns:ns2=\"urn:b\" ns2:b=\"1\"/>","<p:e xmlns:p=\"urn:p\" xmlns:ns1=\"urn:q\" ns1:x=\"1\"/>","<r xmlns:ns1=\"urn:a\" ns1:a=\"1\" xmlns:ns2=\"urn:b\" ns2:b=\"2\"/>"],true]"#
+    );
+}
+
 #[test]
 fn the_xml_prefix_is_never_declared() {
     let out = run(

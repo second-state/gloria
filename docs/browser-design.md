@@ -3314,9 +3314,10 @@ Implemented:
   namespace gets a generated prefix (`ns1`, `ns2`, ...). A redundant declaration is not written, and the `xml`
   prefix is never declared. `innerHTML` and `outerHTML` require well-formed XML: a node that XML cannot show (a
   comment with `--`, a character that XML does not allow, a local name with `:`) gives an `InvalidStateError`.
-  `XMLSerializer` does not check. "Generate a prefix" does not look for a prefix that the tree uses already, as
-  the standard says (its issue 44): an element can then get two declarations of one prefix. The serializer uses a
-  work list, not recursion.
+  `XMLSerializer` does not check. Two steps are not in the standard, and they follow Chrome and Firefox (DOM
+  Parsing, issue 44): "generate a prefix" skips a prefix that the prefix map or the element has already, and the
+  prefix that an element declares for itself goes into its local prefixes map. Thus an element never declares one
+  prefix two times. The serializer uses a work list, not recursion.
 - `Range` (the boundary points, `selectNode`, `selectNodeContents`, `collapse`, the comparisons, `cloneContents`,
   `extractContents`, `deleteContents`, `insertNode`, `surroundContents`, `createContextualFragment`, `toString`,
   `getBoundingClientRect`, `getClientRects`) and `Selection` (`getSelection()`, one range, `addRange`,

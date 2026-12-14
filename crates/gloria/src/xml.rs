@@ -463,13 +463,15 @@ type Ser<T> = Result<T, NotWellFormed>;
 struct PrefixMap {
     /// For each namespace: the prefixes in order, and the number of times that each prefix is in the list.
     lists: HashMap<String, (Vec<String>, HashMap<String, u32>)>,
+    /// The number of times that each prefix is in a list, for all namespaces.
+    used: HashMap<String, u32>,
     /// The namespace of each `add`, in order.
     undo: Vec<String>,
 }
 
 impl PrefixMap {
     fn new() -> PrefixMap {
-        let mut map = PrefixMap { lists: HashMap::new(), undo: Vec::new() };
+        let mut map = PrefixMap { lists: HashMap::new(), used: HashMap::new(), undo: Vec::new() };
         map.add("xml", XML_NS);
         map
     }
@@ -479,12 +481,18 @@ impl PrefixMap {
         let (list, counts) = self.lists.entry(ns.to_string()).or_default();
         list.push(prefix.to_string());
         *counts.entry(prefix.to_string()).or_default() += 1;
+        *self.used.entry(prefix.to_string()).or_default() += 1;
         self.undo.push(ns.to_string());
     }
 
     /// The prefix "is found in" the map for the namespace.
     fn has(&self, prefix: &str, ns: &str) -> bool {
         self.lists.get(ns).is_some_and(|(_, counts)| counts.contains_key(prefix))
+    }
+
+    /// The prefix is in the list of a namespace.
+    fn uses(&self, prefix: &str) -> bool {
+        self.used.contains_key(prefix)
     }
 
     /// "Retrieving a preferred prefix string".
@@ -506,10 +514,12 @@ impl PrefixMap {
             let ns = self.undo.pop().expect("an entry");
             let Some((list, counts)) = self.lists.get_mut(&ns) else { continue };
             if let Some(prefix) = list.pop() {
-                if let Some(count) = counts.get_mut(&prefix) {
-                    *count -= 1;
-                    if *count == 0 {
-                        counts.remove(&prefix);
+                for counts in [counts, &mut self.used] {
+                    if let Some(count) = counts.get_mut(&prefix) {
+                        *count -= 1;
+                        if *count == 0 {
+                            counts.remove(&prefix);
+                        }
                     }
                 }
             }
@@ -641,12 +651,18 @@ impl<'a> Serializer<'a> {
         Ok(())
     }
 
-    /// "Generate a prefix".
-    fn generate_prefix(&mut self, ns: &str) -> String {
-        let prefix = format!("ns{}", self.prefix_index);
-        self.prefix_index += 1;
-        self.map.add(&prefix, ns);
-        prefix
+    /// "Generate a prefix". The standard takes the next `ns` + index without a check (DOM Parsing, issue 44).
+    /// As Chrome and Firefox do, this skips a prefix that the prefix map has for a namespace or that the element
+    /// declares, so that an element never declares one prefix two times.
+    fn generate_prefix(&mut self, ns: &str, local_prefixes: &HashMap<String, String>) -> String {
+        loop {
+            let prefix = format!("ns{}", self.prefix_index);
+            self.prefix_index += 1;
+            if !self.map.uses(&prefix) && !local_prefixes.contains_key(&prefix) {
+                self.map.add(&prefix, ns);
+                return prefix;
+            }
+        }
     }
 
     /// The XML serialization algorithm for one node. An element adds its children and its end tag to the work list.
@@ -739,8 +755,11 @@ impl<'a> Serializer<'a> {
                 }
                 self.out.push_str(&qualified);
             } else if let Some(p) = prefix.take() {
-                let p = if local_prefixes.contains_key(&p) { self.generate_prefix(ns) } else { p };
+                let p = if local_prefixes.contains_key(&p) { self.generate_prefix(ns, &local_prefixes) } else { p };
                 self.map.add(&p, ns);
+                // Not in the standard: the element declares the prefix, so an attribute must not declare it again
+                // for another namespace (DOM Parsing, issue 44; the browsers do the same).
+                local_prefixes.insert(p.clone(), ns.to_string());
                 qualified = format!("{p}:{local}");
                 self.out.push_str(&qualified);
                 self.out.push_str(" xmlns:");
@@ -829,7 +848,7 @@ impl<'a> Serializer<'a> {
                 } else if candidate_prefix.is_none() {
                     let candidate = match prefix {
                         Some(p) if !local_prefixes.contains_key(p) => p.to_string(),
-                        _ => self.generate_prefix(attribute_namespace),
+                        _ => self.generate_prefix(attribute_namespace, local_prefixes),
                     };
                     self.map.add(&candidate, attribute_namespace);
                     local_prefixes.insert(candidate.clone(), attribute_namespace.to_string());
