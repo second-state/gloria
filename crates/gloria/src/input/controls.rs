@@ -458,7 +458,7 @@ impl Page {
                         radii: Radii::ZERO,
                     });
                 }
-                if label.chars().all(char::is_whitespace) {
+                if label.chars().all(gloria_js::unicode::is_white_space) {
                     continue;
                 }
                 let color = match (on, enabled) {

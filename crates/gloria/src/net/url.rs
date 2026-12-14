@@ -26,7 +26,7 @@
 //!     (U+0386 to U+03CE), Cyrillic (U+0400 to U+045F), Hiragana, Katakana, the CJK ideographs
 //!     of the basic block and of Extension A, U+3005 to U+3007, and Hangul syllables.
 //!     These code points are stable in NFC when no combining mark is present, and
-//!     `char::to_lowercase` gives the UTS 46 mapping for them.
+//!     the lowercase mapping of Unicode (`gloria_js::unicode::lowercase`) gives the UTS 46 mapping for them.
 //!   - The full-width forms of ASCII (U+FF01 to U+FF5E), the three ideographic full stops, and
 //!     a small number of code points that UTS 46 ignores (U+00AD, U+200B, U+2060, U+FEFF,
 //!     U+FE00 to U+FE0F).
@@ -332,7 +332,7 @@ fn idna_known_valid(c: char) -> bool {
         '\u{100}'..='\u{17E}' => {
             // UTS 46 maps these code points to other letters.
             !matches!(c, '\u{132}' | '\u{133}' | '\u{13F}' | '\u{140}' | '\u{149}')
-                && c.to_lowercase().eq(std::iter::once(c))
+                && gloria_js::unicode::lowercase(c).eq(std::iter::once(c))
         }
         '\u{3AC}'..='\u{3CE}' => true,
         '\u{430}'..='\u{45F}' => true,
@@ -388,7 +388,7 @@ pub fn domain_to_ascii(domain: &str) -> Result<String, ParseError> {
             }
             '\u{FFFD}' => return Err(ParseError::InvalidHost),
             _ => {
-                let mut lower = c.to_lowercase();
+                let mut lower = gloria_js::unicode::lowercase(c);
                 match (lower.next(), lower.next()) {
                     (Some(l), None) if idna_known_valid(l) => mapped.push(l),
                     _ => return Err(ParseError::IdnaNotSupported),

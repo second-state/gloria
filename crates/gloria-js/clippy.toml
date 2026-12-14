@@ -1,0 +1,14 @@
+# The Unicode functions of the standard library have the Unicode version of the compiler.
+# The engine uses the tables of `gloria_js::unicode` (Unicode 17.0.0).
+disallowed-methods = [
+    { path = "char::to_lowercase", reason = "use gloria_js::unicode::lowercase" },
+    { path = "char::to_uppercase", reason = "use gloria_js::unicode::uppercase" },
+    { path = "str::to_lowercase", reason = "use gloria_js::unicode::lowercase_text" },
+    { path = "str::to_uppercase", reason = "use gloria_js::unicode::uppercase_text" },
+    { path = "char::is_alphabetic", reason = "use gloria_js::unicode::is_alphabetic" },
+    { path = "char::is_alphanumeric", reason = "use gloria_js::unicode::is_alphanumeric" },
+    { path = "char::is_whitespace", reason = "use gloria_js::unicode::is_white_space" },
+    { path = "char::is_lowercase", reason = "the Unicode version of the standard library is the version of the compiler" },
+    { path = "char::is_uppercase", reason = "the Unicode version of the standard library is the version of the compiler" },
+    { path = "char::is_numeric", reason = "the Unicode version of the standard library is the version of the compiler" },
+]

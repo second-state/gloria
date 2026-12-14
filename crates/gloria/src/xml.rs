@@ -32,7 +32,7 @@ struct Parser<'a> {
 type Res<T> = Result<T, String>;
 
 fn is_name_start(c: char) -> bool {
-    c.is_alphabetic() || c == '_' || c == ':' || !c.is_ascii()
+    c.is_ascii_alphabetic() || c == '_' || c == ':' || !c.is_ascii()
 }
 
 fn is_name_char(c: char) -> bool {

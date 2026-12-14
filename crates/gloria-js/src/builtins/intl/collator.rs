@@ -93,7 +93,7 @@ fn digit_value(c: u32) -> Option<u32> {
 fn lower(c: u32) -> u32 {
     match char::from_u32(c) {
         Some(ch) => {
-            let mut it = ch.to_lowercase();
+            let mut it = crate::unicode::lowercase(ch);
             match (it.next(), it.next()) {
                 (Some(l), None) => l as u32,
                 _ => c,
@@ -138,7 +138,7 @@ impl Collator {
         if let Some(v) = digit_value(c) {
             return self.plain(key, DIGIT | v);
         }
-        if char::from_u32(c).is_some_and(char::is_whitespace) {
+        if char::from_u32(c).is_some_and(crate::unicode::is_white_space) {
             return self.variable(key, SPACE | c);
         }
         if has_property("P", c) {

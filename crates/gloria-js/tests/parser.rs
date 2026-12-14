@@ -305,7 +305,7 @@ fn expr(e: &Expr) -> String {
 fn var_decl(d: &VarDecl) -> String {
     format!(
         "({} {})",
-        format!("{:?}", d.kind).to_lowercase(),
+        format!("{:?}", d.kind).to_ascii_lowercase(),
         list(&d.decls, |d| with_default(pat(&d.target), &d.init))
     )
 }
@@ -315,7 +315,7 @@ fn for_target(t: &ForTarget) -> String {
         ForTarget::Decl { kind, target, init } => {
             format!(
                 "({} {})",
-                format!("{kind:?}").to_lowercase(),
+                format!("{kind:?}").to_ascii_lowercase(),
                 with_default(pat(target), init)
             )
         }

@@ -4,6 +4,8 @@
 //! marks of the common scripts, variation selectors, emoji sequences with U+200D, flags, and Hangul syllables.
 //! Words are runs of one class: letters and digits, ideographs and kana, white space, other characters.
 
+use gloria_js::unicode;
+
 /// True for a character that continues the cluster of the character before it.
 fn is_extend(c: char) -> bool {
     let u = c as u32;
@@ -120,11 +122,11 @@ enum Class {
 }
 
 fn class(c: char) -> Class {
-    if c.is_whitespace() {
+    if unicode::is_white_space(c) {
         Class::Space
     } else if matches!(c as u32, 0x2E80..=0x2FFF | 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF) {
         Class::Ideograph
-    } else if c.is_alphanumeric() || c == '_' || is_extend(c) {
+    } else if unicode::is_alphanumeric(c) || c == '_' || is_extend(c) {
         Class::Word
     } else {
         Class::Other

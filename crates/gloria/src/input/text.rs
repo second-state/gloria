@@ -5,6 +5,7 @@
 //! The layout tree keeps a text child for the control: it gives only the baseline of the box.
 
 use super::edit;
+use gloria_js::unicode;
 use crate::geom::{Color, Point, Radii, Rect};
 use crate::host::{FontId, FontQuery, TextHost};
 use crate::layout::linebreak::is_wide;
@@ -228,14 +229,14 @@ fn wrap(host: &mut dyn TextHost, font: FontId, size: f32, text: &str, base: usiz
         // One token: a word (or one wide character) and the white space after it.
         let mut word_end = pos;
         for (i, c) in text[pos..].char_indices() {
-            if c.is_whitespace() || (i > 0 && (is_wide(c) || text[pos..pos + i].chars().next_back().is_some_and(is_wide))) {
+            if unicode::is_white_space(c) || (i > 0 && (is_wide(c) || text[pos..pos + i].chars().next_back().is_some_and(is_wide))) {
                 break;
             }
             word_end = pos + i + c.len_utf8();
         }
         let mut end = word_end;
         for c in text[word_end..].chars() {
-            if !c.is_whitespace() {
+            if !unicode::is_white_space(c) {
                 break;
             }
             end += c.len_utf8();
@@ -311,7 +312,7 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
     }
     for line in layout.lines.iter().filter(|l| visible(l)) {
         let text = &layout.display[line.start..line.end];
-        if text.chars().all(char::is_whitespace) {
+        if text.chars().all(unicode::is_white_space) {
             continue;
         }
         // The selected text has its own color if `::selection` gives one: then the line is three runs of text.
@@ -324,7 +325,7 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
             None => vec![(line.start, line.end, p.color)],
         };
         for (start, end, color) in runs {
-            if layout.display[start..end].chars().all(char::is_whitespace) {
+            if layout.display[start..end].chars().all(unicode::is_white_space) {
                 continue;
             }
             let x = layout.measure(host, line.start, start);

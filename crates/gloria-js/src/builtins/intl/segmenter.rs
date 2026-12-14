@@ -206,7 +206,7 @@ fn word_breaks(cps: &[u32]) -> Vec<bool> {
 /// A segment is word-like when it has a letter, a digit, or an ideograph.
 fn is_word_like(cps: &[u32]) -> bool {
     use wb::*;
-    cps.iter().any(|&c| matches!(class(&WORD, c), ALETTER | HEBREW_LETTER | NUMERIC | KATAKANA) || char::from_u32(c).is_some_and(char::is_alphanumeric))
+    cps.iter().any(|&c| matches!(class(&WORD, c), ALETTER | HEBREW_LETTER | NUMERIC | KATAKANA) || char::from_u32(c).is_some_and(crate::unicode::is_alphanumeric))
 }
 
 // ---- Sentences (UAX 29, section 5.1) ----

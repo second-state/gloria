@@ -174,7 +174,7 @@ impl DateTimeFormat {
                 let half = if x.hour < 12 { "am" } else { "pm" };
                 let flexible = if letter == 'B' { self.day_period(x, w, exact) } else { None };
                 let name = flexible.and_then(|p| named(&data.day_periods[w], p)).or_else(|| named(&data.day_periods[w], half));
-                ("dayPeriod", name.map_or_else(|| half.to_uppercase(), str::to_string))
+                ("dayPeriod", name.map_or_else(|| half.to_ascii_uppercase(), str::to_string))
             }
             'h' => ("hour", self.number(if x.hour % 12 == 0 { 12 } else { x.hour % 12 }, len as usize)),
             'K' => ("hour", self.number(x.hour % 12, len as usize)),

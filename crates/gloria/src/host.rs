@@ -445,7 +445,7 @@ impl TextHost for FixedText {
         let mut buffer = [0u8; 4];
         for c in text.chars() {
             let width = self.measure(font, size, c.encode_utf8(&mut buffer));
-            if width > 0.0 && !c.is_whitespace() {
+            if width > 0.0 && !gloria_js::unicode::is_white_space(c) {
                 let top = -size * 0.8;
                 out.extend([OutlineCommand::MoveTo(x, top), OutlineCommand::LineTo(x + width, top), OutlineCommand::LineTo(x + width, 0.0), OutlineCommand::LineTo(x, 0.0), OutlineCommand::Close]);
             }

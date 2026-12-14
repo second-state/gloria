@@ -326,13 +326,13 @@ pub(crate) fn map_case(vm: &mut Vm, this: Value, upper: bool) -> JsResult<Value>
         match char::from_u32(cp) {
             Some(c) => {
                 if upper {
-                    for u in c.to_uppercase() {
+                    for u in crate::unicode::uppercase(c) {
                         out.extend_from_slice(u.encode_utf16(&mut buf));
                     }
                 } else if c == 'Σ' {
                     out.push(if final_sigma(&s, i) { 0x03C2 } else { 0x03C3 });
                 } else {
-                    for u in c.to_lowercase() {
+                    for u in crate::unicode::lowercase(c) {
                         out.extend_from_slice(u.encode_utf16(&mut buf));
                     }
                 }

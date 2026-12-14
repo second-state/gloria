@@ -95,6 +95,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   function runs in the frame of its caller (`GenStart` and `Yield` in `interp.rs`), so it can suspend too.
   `cargo run --release -p test262 -- --slice 37` runs each test in slices; the results must be the same.
 - Inline caches are implemented for named properties and global variables (`ic.rs`). The numbers are in `docs/performance.md`.
+- The Unicode data of the engine and of the browser is Unicode 17.0.0, with each compiler. Do not use the Unicode
+  functions of the standard library (`char::to_lowercase`, `is_alphabetic`, `is_whitespace`, and the others): their
+  version is the version of the compiler. Use `gloria_js::unicode` (`lowercase`, `uppercase`, `lowercase_text`,
+  `simple_fold`, `is_alphabetic`, `is_alphanumeric`, `is_white_space`). `clippy.toml` of `gloria-js` and `gloria`
+  forbids the functions of the standard library. `scripts/gen-case-tables.py` writes `case_tables.rs` from the files
+  of `scripts/get-ucd.sh` (`docs/js-engine-design.md`, section 5).
 - An error has a position (`docs/js-engine-design.md`, section 4a; `stack.rs`; `tests/positions.rs`): each function has
   a position table, an Error object records the active calls, `error.stack` has the format of V8, and
   `EngineError` and `Vm::error_report` give the file, the line, the column, and the stack. The host names its scripts

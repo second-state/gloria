@@ -425,7 +425,8 @@ pub(crate) fn initialize(vm: &mut Vm, locales: Value, options: Value) -> JsResul
 
 /// The value of a string as a number (StringToNumber, with the exact decimal value).
 pub(crate) fn num_from_text(text: &str) -> Num {
-    let t = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    // StrWhiteSpaceChar: the white space and the line terminators of JS.
+    let t = text.trim_matches(|c: char| crate::unicode::is_whitespace(c) || crate::unicode::is_line_terminator(c));
     if t.is_empty() {
         return Num::Finite(Decimal::zero(false));
     }

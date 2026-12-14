@@ -137,30 +137,8 @@ fn one(mut it: impl Iterator<Item = char>) -> Option<char> {
 }
 
 /// Simple case folding: the `scf` function of the Unicode standard (the C and S lines of CaseFolding.txt).
-///
-/// The repository has no copy of CaseFolding.txt. This function calculates the value from the case
-/// mappings of the standard library (Unicode 17): lowercase of uppercase, with the known exceptions.
 pub(super) fn scf(c: u32) -> u32 {
-    match c {
-        // ASCII.
-        0x41..=0x5A => c + 32,
-        0..=0x7F => c,
-        // These two have only Turkic (T) lines.
-        0x130 | 0x131 => c,
-        // The lines that Unicode 15.1 added. Their uppercase has more than one character.
-        0x1FD3 => 0x390,
-        0x1FE3 => 0x3B0,
-        0xFB05 => 0xFB06,
-        // Cherokee folds to uppercase.
-        0x13A0..=0x13F5 => c,
-        0x13F8..=0x13FD => c - 8,
-        0xAB70..=0xABBF => c - 0xAB70 + 0x13A0,
-        _ => {
-            let Some(ch) = char::from_u32(c) else { return c };
-            let up = one(ch.to_uppercase()).unwrap_or(ch);
-            one(up.to_lowercase()).unwrap_or(up) as u32
-        }
-    }
+    crate::unicode::simple_fold(c)
 }
 
 /// Canonicalize without the u and v flags (ES2025 22.2.2.7.3). `c` is a code unit.
@@ -169,7 +147,7 @@ pub(super) fn upper_canon(c: u32) -> u32 {
         return if (0x61..=0x7A).contains(&c) { c - 32 } else { c };
     }
     let Some(ch) = char::from_u32(c) else { return c };
-    match one(ch.to_uppercase()) {
+    match one(crate::unicode::uppercase(ch)) {
         Some(u) if (u as u32) >= 128 && (u as u32) <= 0xFFFF => u as u32,
         _ => c,
     }
