@@ -2962,7 +2962,8 @@ The rules:
   `browser.sessionhistory.max_entries` and Chrome have 50). A new entry above the limit removes the oldest entry
   (`Page::add_entry`), as Firefox and Chrome do. Each new entry goes through `add_entry`: `pushState`, a navigation
   to a fragment, and the commit of a document. A traversal that waits for its response gets the new index of its
-  entry; if its entry went away, the document gets a new entry (`Page::remove_entries`).
+  entry; if its entry went away, the document gets a new entry (`Page::remove_entries`). This is also true for
+  the entries after the current entry that a new entry removes.
 - A push without room removes entries, not only their states. The HTML Standard lets a user agent limit the
   number of states in the session history of a page, and its rule for that limit removes an entry; it has no
   entry that loses its state. Thus the budget removes the oldest entries of other
@@ -2971,11 +2972,16 @@ The rules:
 - How: before each task of a frame, the page puts the states of the entries of the other documents of the frame
   into `Core::history_old` (weak references, the oldest first; `NavState::old_states`). The native function
   (`make_room` in `js/state.rs`) discards these states (`HistoryState::discard`) until the new state fits; it
-  discards nothing if the new state does not fit after all of them. The text and the bytes go at once. The page
-  removes the entries with a discarded state before it does the actions of the frame
+  discards nothing if the new state does not fit after all of them. For a foreign document whose part is full,
+  it skips the states of the other documents: they make no room in that part. The text and the bytes go at
+  once. The page removes the entries with a discarded state before it does the actions of the frame
   (`Page::drop_discarded_entries` in `frame_work`). A script of another frame that calls `pushState` of a frame
   uses the list of the last task of that frame; an entry that went away since then is not in it, and an entry
-  that came since then is not discarded.
+  that came since then is not discarded. A traversal of that frame can go to an entry with a discarded state
+  before the frame does its actions: that entry stays as the current entry, without a state.
+- A navigation keeps the index of its entry while the page dispatches `beforeunload`, `pagehide`, and `unload`.
+  Thus `frame_work` keeps the `PushState` actions and the removal of the discarded entries until the events end
+  (`NavState::unloading`). If the document goes away, its actions go away with it.
 - The native function takes the `Charge` of a state before the action goes into the queue of the task, so a
   loop of `pushState` in one task is in the budget. The queue keeps only the actions that have an effect
   (`queue_state` in `js/state.rs`): a `replaceState` directly after a `replaceState` changes that action, a
