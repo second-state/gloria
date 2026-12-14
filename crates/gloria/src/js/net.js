@@ -1026,6 +1026,10 @@
       on('error', 'The keepalive requests of the document that are not complete have more than 64 KiB of bodies', 'keepalive');
       return () => {};
     }
+    if (id === -2) {
+      on('error', 'The page has no memory for the body of the request', 'memory');
+      return () => {};
+    }
     let open = true;
     const handler = (kind, a, b, c) => {
       if (!open) return;
@@ -1610,12 +1614,13 @@
           }
         }
         // The page sends the request and does not read the response. The request outlives the document. The
-        // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB.
+        // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB, or if
+        // the page has no memory for the body.
         let refused = false;
         fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true }, null, {
           response() {},
           done() {},
-          fail(kind) { if (kind === 'keepalive') refused = true; },
+          fail(kind) { if (kind === 'keepalive' || kind === 'memory') refused = true; },
         });
         return !refused;
       },

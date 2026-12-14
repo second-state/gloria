@@ -31,6 +31,9 @@ pub(crate) struct FetchLoad {
     pub(crate) keepalive: Option<usize>,
     /// The state of the fetch of a `keepalive` request, for the page when the document went away (`keepalive.rs`).
     pub(crate) fetch: Option<Box<KeptFetch>>,
+    /// The bytes of the body of the request in the budget of the messages (`Hub::memory`). The host holds the
+    /// body until it sent it, so the bytes go back with the first event of the request or when the request ends.
+    body: Option<Charge>,
 }
 
 /// The largest sum of the bodies of the `keepalive` requests of one document that are not complete (Fetch Standard,
@@ -50,6 +53,7 @@ impl Core {
         match event {
             NetworkEvent::Response { status, headers, url } => {
                 let load = self.fetches.get_mut(&id)?;
+                load.body = None;
                 // The response of a preflight: the page needs it if the document goes away before the end.
                 if let Some(fetch) = load.fetch.as_mut().filter(|f| f.preflight) {
                     fetch.status = status;
@@ -62,7 +66,9 @@ impl Core {
                 Some(FetchOut::Response { status, headers, url })
             }
             NetworkEvent::Data(bytes) => {
-                self.fetches.get_mut(&id)?.data.extend_from_slice(&bytes);
+                let load = self.fetches.get_mut(&id)?;
+                load.body = None;
+                load.data.extend_from_slice(&bytes);
                 None
             }
             NetworkEvent::Done => Some(FetchOut::Done(self.fetches.remove(&id)?.data)),
@@ -208,7 +214,8 @@ fn kept_fetch(vm: &mut Vm, v: Value, url: &str) -> JsResult<KeptFetch> {
 }
 
 /// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch)`: starts a request and returns its id.
-/// The result is -1 if a `keepalive` request does not fit in `KEEPALIVE_BYTES`: the page does not send it.
+/// The result is -1 if a `keepalive` request does not fit in `KEEPALIVE_BYTES`, and -2 if the budget of the
+/// messages has no room for the body: the page does not send the request.
 /// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
 /// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL, or empty for none), and
 /// `Cookie` (if `credentials` is true). The script gets the events through `hooks.netEvent`.
@@ -216,7 +223,7 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let method = string(vm, arg(args, 0))?;
     let target = string(vm, arg(args, 1))?;
     let mut headers = pairs(vm, arg(args, 2))?;
-    let body = buffer_bytes(vm, arg(args, 3));
+    let body_len = buffer_len(vm, arg(args, 3));
     let credentials = vm.to_boolean(arg(args, 4));
     let referrer = string(vm, arg(args, 5))?;
     // `fetch`: the state of the fetch of a `keepalive` exchange (`kept_fetch`), or null.
@@ -225,9 +232,9 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let keep = arg(args, 6);
     let keepalive = match keep.as_bool() {
         Some(false) => None,
-        Some(true) => Some(body.len()),
+        Some(true) => Some(body_len),
         None if keep.is_nullish() => None,
-        None => Some(buffer_bytes(vm, keep).len()),
+        None => Some(buffer_len(vm, keep)),
     };
     let mut fetch = match keepalive {
         Some(_) if arg(args, 7).as_obj().is_some() => Some(Box::new(kept_fetch(vm, arg(args, 7), &target)?)),
@@ -239,6 +246,18 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     if !http::is_method(&method) || http::is_forbidden_method(&method) || !headers_ok {
         return vm.type_err("The method or a header of the request is not valid");
     }
+    // The body is a copy in Rust until the host sent it. A script can give one large Blob object as the body
+    // of many requests, so the page counts the copies before it makes them. The result -2: no room.
+    let foreign = super::worker::foreign(vm);
+    let Some(held) = core(vm).map(|c| c.workers.memory.clone()) else { return Ok(Value::int(0)) };
+    let charge = match body_len {
+        0 => None,
+        n => match Charge::take(&held, n, foreign) {
+            Some(charge) => Some(charge),
+            None => return Ok(Value::int(-2)),
+        },
+    };
+    let body = buffer_bytes(vm, arg(args, 3));
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
     let scheme_ok = match Url::parse(&target, None) {
         Ok(u) => matches!(u.scheme(), "http" | "https") || (u.scheme() == "file" && c.origin_url().starts_with("file:")),
@@ -279,7 +298,7 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         }
     }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge });
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other });
     Ok(Value::num(id.0 as f64))
 }
