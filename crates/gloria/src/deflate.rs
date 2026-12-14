@@ -778,8 +778,8 @@ impl Prefix {
         self.counts[0] = 0;
         let total: u32 = self.counts.iter().map(|c| u32::from(*c)).sum();
         let mut left = 1i32;
-        for l in 1..16 {
-            left = (left << 1) - i32::from(self.counts[l]);
+        for &count in &self.counts[1..16] {
+            left = (left << 1) - i32::from(count);
             if left < 0 {
                 return bad("a prefix code has too many codes");
             }

@@ -143,7 +143,8 @@ impl Channels {
         let gone: Vec<u32> = self.list.iter().filter(|c| c.home.doc == doc).map(|c| c.id).collect();
         if !gone.is_empty() {
             self.list.retain(|c| c.home.doc != doc);
-            self.queue.retain(|(to, _)| !gone.contains(to));
+            // `list` has the order of the numbers, so `gone` is sorted: a search keeps the removal linear in the queue.
+            self.queue.retain(|(to, _)| gone.binary_search(to).is_err());
         }
     }
 
