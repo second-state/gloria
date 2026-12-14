@@ -345,6 +345,12 @@ impl<'a> Parser<'a> {
         lx.next_token().unwrap_or_else(|_| self.eof_token())
     }
 
+    /// The kind of the next token. The token is in the frame of this function, not in the frame of the caller.
+    #[inline(never)]
+    fn peek_kind(&self) -> Tk {
+        self.peek().kind
+    }
+
     /// Look at the token after the next one.
     fn peek2(&self) -> Token {
         let mut lx = self.lx.clone();

@@ -70,10 +70,13 @@ impl<'a> Parser<'a> {
         r
     }
 
+    /// The frame of this function is on the stack once for each level of nested statements. Thus each arm only
+    /// calls a function: the locals of the arms are in the frames of those functions, and only the frame of the
+    /// arm that runs is on the stack (docs/js-engine-design.md, section 5a).
     fn parse_statement_inner(&mut self, ctx: Ctx) -> R<Stmt> {
         let start = self.tok.start;
         match self.tok.kind {
-            Tk::LBrace => return Ok(Stmt::Block(self.parse_block()?)),
+            Tk::LBrace => return self.parse_block_stmt(),
             Tk::Semi => {
                 self.next()?;
                 return Ok(Stmt::Empty);
@@ -85,227 +88,279 @@ impl<'a> Parser<'a> {
             Tk::Ident => {}
             _ => return self.parse_expr_stmt(),
         }
-        if !self.tok.kw.is_reserved() && self.peek().kind == Tk::Colon {
+        if !self.tok.kw.is_reserved() && self.peek_kind() == Tk::Colon {
             return self.parse_labeled(ctx);
         }
         if self.tok.escaped {
             return self.parse_expr_stmt();
         }
         match self.tok.kw {
-            Kw::Var => {
-                self.next()?;
-                let decls = self.parse_declarators(VarKind::Var)?;
-                self.check_inits(VarKind::Var, &decls, start)?;
-                self.declare_decls(VarKind::Var, &decls, start)?;
-                self.semicolon()?;
-                Ok(Stmt::VarDecl(VarDecl {
-                    kind: VarKind::Var,
-                    decls,
-                }))
-            }
-            Kw::Let => {
-                let pk = self.peek();
-                if ctx == Ctx::List && self.let_starts_decl(&pk) {
-                    return self.parse_lexical(VarKind::Let, start);
-                }
-                if pk.kind == Tk::LBracket {
-                    return self.err(start, "a `let` declaration is not permitted here");
-                }
-                self.parse_expr_stmt()
-            }
+            Kw::Var => self.parse_var(start),
+            Kw::Let => self.parse_let(ctx, start),
             Kw::Const => {
                 if ctx != Ctx::List {
                     return self.err(start, "a `const` declaration is not permitted here");
                 }
                 self.parse_lexical(VarKind::Const, start)
             }
-            Kw::Function => {
-                match ctx {
-                    Ctx::List => {}
-                    Ctx::IfBody | Ctx::LabelList if !self.f.strict => {
-                        if self.peek().kind == Tk::Star {
-                            return self
-                                .err(start, "a generator declaration is not permitted here");
-                        }
-                    }
-                    _ => return self.err(start, "a function declaration is not permitted here"),
-                }
-                self.parse_function_decl(start, false, ctx)
-            }
-            Kw::Async => {
-                let pk = self.peek();
-                if pk.is_kw(Kw::Function) && !pk.nl_before {
-                    if ctx != Ctx::List {
-                        return self.err(start, "a function declaration is not permitted here");
-                    }
-                    self.next()?;
-                    return self.parse_function_decl(start, true, ctx);
-                }
-                self.parse_expr_stmt()
-            }
-            Kw::Class => {
-                if ctx != Ctx::List {
-                    return self.err(start, "a class declaration is not permitted here");
-                }
-                let c = self.parse_class(true)?;
-                if let Some(n) = &c.name {
-                    self.declare_lex(n, start, Bind::Lexical)?;
-                }
-                Ok(Stmt::Class(c))
-            }
-            Kw::If => {
-                self.next()?;
-                let test = self.parse_paren_expr()?;
-                let cons = self.parse_statement(Ctx::IfBody)?;
-                let alt = if self.eat_kw(Kw::Else)? {
-                    Some(Box::new(self.parse_statement(Ctx::IfBody)?))
-                } else {
-                    None
-                };
-                Ok(Stmt::If {
-                    test,
-                    cons: Box::new(cons),
-                    alt,
-                })
-            }
+            Kw::Function => self.parse_function_stmt(ctx, start),
+            Kw::Async => self.parse_async_stmt(ctx, start),
+            Kw::Class => self.parse_class_stmt(ctx, start),
+            Kw::If => self.parse_if(),
             Kw::For => self.parse_for(),
-            Kw::While => {
-                self.next()?;
-                let test = self.parse_paren_expr()?;
-                let body = self.parse_loop_body()?;
-                Ok(Stmt::While {
-                    test,
-                    body: Box::new(body),
-                })
-            }
-            Kw::Do => {
-                self.next()?;
-                let body = self.parse_loop_body()?;
-                self.expect_kw(Kw::While)?;
-                let test = self.parse_paren_expr()?;
-                // The semicolon after `do ... while (x)` is always optional.
-                self.eat(Tk::Semi)?;
-                Ok(Stmt::DoWhile {
-                    body: Box::new(body),
-                    test,
-                })
-            }
-            Kw::Return => {
-                if !self.f.in_function {
-                    return self.err(start, "`return` is permitted only in a function");
-                }
-                self.next()?;
-                let arg = if self.is(Tk::Semi)
-                    || self.is(Tk::RBrace)
-                    || self.is(Tk::Eof)
-                    || self.tok.nl_before
-                {
-                    None
-                } else {
-                    Some(self.parse_expression(None)?)
-                };
-                self.semicolon()?;
-                Ok(Stmt::Return(arg))
-            }
-            Kw::Break | Kw::Continue => {
-                let is_break = self.tok.kw == Kw::Break;
-                self.next()?;
-                let mut label = None;
-                if self.is_ident() && !self.tok.nl_before {
-                    let name = self.tok.name();
-                    match self.f.labels.iter().find(|l| l.0 == name) {
-                        None => {
-                            return self
-                                .err(self.tok.start, &format!("label `{name}` does not exist"))
-                        }
-                        Some((_, false)) if !is_break => {
-                            return self.err(
-                                self.tok.start,
-                                &format!("label `{name}` does not mark a loop"),
-                            );
-                        }
-                        _ => {}
-                    }
-                    self.next()?;
-                    label = Some(name);
-                } else if is_break && self.f.breakable == 0 {
-                    return self.err(start, "`break` is permitted only in a loop or a `switch`");
-                } else if !is_break && self.f.loops == 0 {
-                    return self.err(start, "`continue` is permitted only in a loop");
-                }
-                self.semicolon()?;
-                Ok(if is_break {
-                    Stmt::Break(label)
-                } else {
-                    Stmt::Continue(label)
-                })
-            }
-            Kw::Throw => {
-                self.next()?;
-                if self.tok.nl_before {
-                    return self.err(
-                        self.tok.start,
-                        "a line break is not permitted after `throw`",
-                    );
-                }
-                let arg = self.parse_expression(None)?;
-                self.semicolon()?;
-                Ok(Stmt::Throw(arg))
-            }
+            Kw::While => self.parse_while(),
+            Kw::Do => self.parse_do_while(),
+            Kw::Return => self.parse_return(start),
+            Kw::Break | Kw::Continue => self.parse_break(start),
+            Kw::Throw => self.parse_throw(),
             Kw::Try => self.parse_try(),
             Kw::Switch => self.parse_switch(),
-            Kw::With => {
-                if self.f.strict {
-                    return self.err(start, "strict mode does not permit `with`");
-                }
-                self.next()?;
-                let object = self.parse_paren_expr()?;
-                let body = self.parse_statement(Ctx::Body)?;
-                Ok(Stmt::With {
-                    object,
-                    body: Box::new(body),
-                })
-            }
+            Kw::With => self.parse_with(start),
             Kw::Debugger => {
                 self.next()?;
                 self.semicolon()?;
                 Ok(Stmt::Debugger)
             }
-            Kw::Import => {
-                let pk = self.peek();
-                if pk.kind == Tk::LParen || pk.kind == Tk::Dot {
-                    return self.parse_expr_stmt();
-                }
-                self.err(
-                    start,
-                    "an `import` declaration is permitted only in a module",
-                )
-            }
+            Kw::Import => self.parse_import_stmt(start),
             Kw::Export => self.err(
                 start,
                 "an `export` declaration is permitted only in a module",
             ),
-            Kw::Using if ctx == Ctx::List => {
-                let pk = self.peek();
-                if pk.kind == Tk::Ident && !pk.kw.is_reserved() && !pk.nl_before {
-                    return self.parse_using(VarKind::Using, start);
-                }
-                self.parse_expr_stmt()
-            }
-            Kw::Await if self.f.await_kw && ctx == Ctx::List => {
-                let pk = self.peek();
-                if pk.is_kw(Kw::Using) && !pk.nl_before && !pk.escaped {
-                    let pk2 = self.peek2();
-                    if pk2.kind == Tk::Ident && !pk2.kw.is_reserved() && !pk2.nl_before {
-                        self.note_top_level_await();
-                        self.next()?;
-                        return self.parse_using(VarKind::AwaitUsing, start);
-                    }
-                }
-                self.parse_expr_stmt()
-            }
+            Kw::Using if ctx == Ctx::List => self.parse_using_stmt(start),
+            Kw::Await if self.f.await_kw && ctx == Ctx::List => self.parse_await_stmt(start),
             _ => self.parse_expr_stmt(),
         }
+    }
+
+    #[inline(never)]
+    fn parse_block_stmt(&mut self) -> R<Stmt> {
+        Ok(Stmt::Block(self.parse_block()?))
+    }
+
+    #[inline(never)]
+    fn parse_var(&mut self, start: u32) -> R<Stmt> {
+        self.next()?;
+        let decls = self.parse_declarators(VarKind::Var)?;
+        self.check_inits(VarKind::Var, &decls, start)?;
+        self.declare_decls(VarKind::Var, &decls, start)?;
+        self.semicolon()?;
+        Ok(Stmt::VarDecl(VarDecl {
+            kind: VarKind::Var,
+            decls,
+        }))
+    }
+
+    #[inline(never)]
+    fn parse_let(&mut self, ctx: Ctx, start: u32) -> R<Stmt> {
+        let pk = self.peek();
+        if ctx == Ctx::List && self.let_starts_decl(&pk) {
+            return self.parse_lexical(VarKind::Let, start);
+        }
+        if pk.kind == Tk::LBracket {
+            return self.err(start, "a `let` declaration is not permitted here");
+        }
+        self.parse_expr_stmt()
+    }
+
+    #[inline(never)]
+    fn parse_function_stmt(&mut self, ctx: Ctx, start: u32) -> R<Stmt> {
+        match ctx {
+            Ctx::List => {}
+            Ctx::IfBody | Ctx::LabelList if !self.f.strict => {
+                if self.peek_kind() == Tk::Star {
+                    return self
+                        .err(start, "a generator declaration is not permitted here");
+                }
+            }
+            _ => return self.err(start, "a function declaration is not permitted here"),
+        }
+        self.parse_function_decl(start, false, ctx)
+    }
+
+    #[inline(never)]
+    fn parse_async_stmt(&mut self, ctx: Ctx, start: u32) -> R<Stmt> {
+        let pk = self.peek();
+        if pk.is_kw(Kw::Function) && !pk.nl_before {
+            if ctx != Ctx::List {
+                return self.err(start, "a function declaration is not permitted here");
+            }
+            self.next()?;
+            return self.parse_function_decl(start, true, ctx);
+        }
+        self.parse_expr_stmt()
+    }
+
+    #[inline(never)]
+    fn parse_class_stmt(&mut self, ctx: Ctx, start: u32) -> R<Stmt> {
+        if ctx != Ctx::List {
+            return self.err(start, "a class declaration is not permitted here");
+        }
+        let c = self.parse_class(true)?;
+        if let Some(n) = &c.name {
+            self.declare_lex(n, start, Bind::Lexical)?;
+        }
+        Ok(Stmt::Class(c))
+    }
+
+    #[inline(never)]
+    fn parse_if(&mut self) -> R<Stmt> {
+        self.next()?;
+        let test = self.parse_paren_expr()?;
+        let cons = self.parse_statement(Ctx::IfBody)?;
+        let alt = if self.eat_kw(Kw::Else)? {
+            Some(Box::new(self.parse_statement(Ctx::IfBody)?))
+        } else {
+            None
+        };
+        Ok(Stmt::If {
+            test,
+            cons: Box::new(cons),
+            alt,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_while(&mut self) -> R<Stmt> {
+        self.next()?;
+        let test = self.parse_paren_expr()?;
+        let body = self.parse_loop_body()?;
+        Ok(Stmt::While {
+            test,
+            body: Box::new(body),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_do_while(&mut self) -> R<Stmt> {
+        self.next()?;
+        let body = self.parse_loop_body()?;
+        self.expect_kw(Kw::While)?;
+        let test = self.parse_paren_expr()?;
+        // The semicolon after `do ... while (x)` is always optional.
+        self.eat(Tk::Semi)?;
+        Ok(Stmt::DoWhile {
+            body: Box::new(body),
+            test,
+        })
+    }
+
+    #[inline(never)]
+    fn parse_return(&mut self, start: u32) -> R<Stmt> {
+        if !self.f.in_function {
+            return self.err(start, "`return` is permitted only in a function");
+        }
+        self.next()?;
+        let arg = if self.is(Tk::Semi)
+            || self.is(Tk::RBrace)
+            || self.is(Tk::Eof)
+            || self.tok.nl_before
+        {
+            None
+        } else {
+            Some(self.parse_expression(None)?)
+        };
+        self.semicolon()?;
+        Ok(Stmt::Return(arg))
+    }
+
+    /// `break` or `continue`.
+    #[inline(never)]
+    fn parse_break(&mut self, start: u32) -> R<Stmt> {
+        let is_break = self.tok.kw == Kw::Break;
+        self.next()?;
+        let mut label = None;
+        if self.is_ident() && !self.tok.nl_before {
+            let name = self.tok.name();
+            match self.f.labels.iter().find(|l| l.0 == name) {
+                None => {
+                    return self
+                        .err(self.tok.start, &format!("label `{name}` does not exist"))
+                }
+                Some((_, false)) if !is_break => {
+                    return self.err(
+                        self.tok.start,
+                        &format!("label `{name}` does not mark a loop"),
+                    );
+                }
+                _ => {}
+            }
+            self.next()?;
+            label = Some(name);
+        } else if is_break && self.f.breakable == 0 {
+            return self.err(start, "`break` is permitted only in a loop or a `switch`");
+        } else if !is_break && self.f.loops == 0 {
+            return self.err(start, "`continue` is permitted only in a loop");
+        }
+        self.semicolon()?;
+        Ok(if is_break {
+            Stmt::Break(label)
+        } else {
+            Stmt::Continue(label)
+        })
+    }
+
+    #[inline(never)]
+    fn parse_throw(&mut self) -> R<Stmt> {
+        self.next()?;
+        if self.tok.nl_before {
+            return self.err(
+                self.tok.start,
+                "a line break is not permitted after `throw`",
+            );
+        }
+        let arg = self.parse_expression(None)?;
+        self.semicolon()?;
+        Ok(Stmt::Throw(arg))
+    }
+
+    #[inline(never)]
+    fn parse_with(&mut self, start: u32) -> R<Stmt> {
+        if self.f.strict {
+            return self.err(start, "strict mode does not permit `with`");
+        }
+        self.next()?;
+        let object = self.parse_paren_expr()?;
+        let body = self.parse_statement(Ctx::Body)?;
+        Ok(Stmt::With {
+            object,
+            body: Box::new(body),
+        })
+    }
+
+    /// `import` in a script: only `import(...)` and `import.meta` are expressions.
+    #[inline(never)]
+    fn parse_import_stmt(&mut self, start: u32) -> R<Stmt> {
+        let kind = self.peek_kind();
+        if kind == Tk::LParen || kind == Tk::Dot {
+            return self.parse_expr_stmt();
+        }
+        self.err(
+            start,
+            "an `import` declaration is permitted only in a module",
+        )
+    }
+
+    #[inline(never)]
+    fn parse_using_stmt(&mut self, start: u32) -> R<Stmt> {
+        let pk = self.peek();
+        if pk.kind == Tk::Ident && !pk.kw.is_reserved() && !pk.nl_before {
+            return self.parse_using(VarKind::Using, start);
+        }
+        self.parse_expr_stmt()
+    }
+
+    #[inline(never)]
+    fn parse_await_stmt(&mut self, start: u32) -> R<Stmt> {
+        let pk = self.peek();
+        if pk.is_kw(Kw::Using) && !pk.nl_before && !pk.escaped {
+            let pk2 = self.peek2();
+            if pk2.kind == Tk::Ident && !pk2.kw.is_reserved() && !pk2.nl_before {
+                self.note_top_level_await();
+                self.next()?;
+                return self.parse_using(VarKind::AwaitUsing, start);
+            }
+        }
+        self.parse_expr_stmt()
     }
 
     fn parse_expr_stmt(&mut self) -> R<Stmt> {
@@ -494,6 +549,7 @@ impl<'a> Parser<'a> {
         Ok(Stmt::Function(f))
     }
 
+    #[inline(never)]
     fn parse_labeled(&mut self, ctx: Ctx) -> R<Stmt> {
         let first = self.f.labels.len();
         // Read adjacent labels together: they mark the same statement.

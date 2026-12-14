@@ -820,11 +820,21 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   `STACK_RESERVE` is 48 KB in a release build and 192 KB in a debug build. The default budget of a debug
   build is 1.5 MB, for the threads of `cargo test` (2 MB). The largest frames of the release build: `RuleSet::restyle` 9.9 KB,
   `RuleSet::style_document` 9.7 KB, `RuleSet::context` 7.8 KB, `Vm::new` 5.1 KB, `Builder::element` 4.1 KB,
-  `Compiler::function` 2.2 KB, `Parser::parse_statement_inner` 1.6 KB, `Vm::run` 0.5 KB. The image decoders
+  `Compiler::function` 2.2 KB, `Vm::run` 0.5 KB. The image decoders
   have larger frames (12.7 KB), but no recursive function calls them.
-- **The stack for one level** (release build, AArch64): 3.5 to 4.5 KB for a pair of parentheses, 12 to 16 KB
-  for a nested function expression, 7 to 9 KB for a nested object literal, 0.6 KB for a unary operator. The
-  frames of the parser are small; one level of the grammar goes through 10 to 20 of them.
+- **The stack for one level** (release build, AArch64, rustc 1.100.1): 3.4 KB for a pair of parentheses, an
+  array literal, or an object literal, 10.4 KB for a nested function expression, 1.2 KB for a block, 0.3 KB for
+  a unary operator. The frames of the parser are small; one level of the grammar goes through 10 to 20 of them.
+- **A function with many arms on a recursive path only dispatches.** A compiler can give each arm its own stack
+  slots, so the frame is the sum of the locals of all arms, not the largest of them. rustc 1.100 does this more
+  than rustc 1.96: the frame of `Parser::parse_statement_inner` grew from 1.5 KB to 2.6 KB, and the frame of
+  `Parser::parse_unary` from 0.3 KB to 0.7 KB. The parse of the scripts of the bindings then needed more than
+  the 76 KB that the guard gives on the thread of 128 KB of the probe. Now each arm of these functions is a call
+  of a function with `#[inline(never)]` (`parse_if`, `parse_prefix`, `parse_postfix`, and the others), and only
+  the frame of the arm that runs is on the stack. `parse_statement_inner` has a frame of 0.2 KB, and
+  `parse_unary` has no frame. At the deepest point of the parse of the largest script of the bindings, the probe
+  thread uses 67 KB with rustc 1.100.1 and 68 KB with rustc 1.96.0 (85 KB and 75 KB before the change). A new
+  arm of these functions calls a function.
 - The test runner, the agents of `$262.agent`, and the tests of the count limits run on threads with large
   stacks, and they state the size. Thus the count limits are the limits there, and the results of Test262 do
   not depend on the guard.
