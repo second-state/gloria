@@ -517,6 +517,30 @@
 
   // ---- Reflected attributes ----
 
+  // The rules for parsing non-negative integers (HTML, 2.3.4.1): the number, or null for an error.
+  const nonNegative = (text) => {
+    if (text === null) return null;
+    const m = /^[\t\n\f\r ]*([-+]?)(\d+)/.exec(text);
+    if (m === null) return null;
+    const n = Number(m[2]);
+    return m[1] === '-' && n !== 0 ? null : n;
+  };
+  // The rules for parsing floating-point number values (HTML, 2.3.4.3): the number, or null for an error. The
+  // characters after the number do not count.
+  const floatValue = (text) => {
+    if (text === null) return null;
+    const m = /^[\t\n\f\r ]*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?)/.exec(text);
+    if (m === null) return null;
+    const n = Number(m[1]);
+    // The result is not -0, and a value that rounds to an infinity is an error.
+    return Number.isFinite(n) ? n + 0 : null;
+  };
+  // A `double` of Web IDL: an infinity or NaN is a TypeError.
+  const finite = (v) => {
+    v = num(v);
+    if (!Number.isFinite(v)) throw new TypeError('The value is not a finite number');
+    return v;
+  };
   const reflectors = {
     str: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, str(v)); } }),
     bool: (attr) => ({ get() { return $.attr(this, attr) !== null; }, set(v) { $.setAttr(this, attr, v ? '' : null); } }),
@@ -538,6 +562,19 @@
     cors: (attr) => ({
       get() { const a = $.attr(this, attr); if (a === null) return null; const l = a.toLowerCase(); return l === 'use-credentials' ? l : 'anonymous'; },
       set(v) { $.setAttr(this, attr, v === null ? null : str(v)); },
+    }),
+    // A string with `[LegacyNullToEmptyString]`: an assignment of null sets the empty string.
+    nstr: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, v === null ? '' : str(v)); } }),
+    // An `unsigned long` (HTML, 2.6.1): a value that is not a non-negative integer or that is larger than 2147483647
+    // gives the default. An assignment of such a value sets the default.
+    uint: (attr, dflt = 0) => ({
+      get() { const n = nonNegative($.attr(this, attr)); return n === null || n > 2147483647 ? dflt : n; },
+      set(v) { v = num(v) >>> 0; $.setAttr(this, attr, String(v > 2147483647 ? dflt : v)); },
+    }),
+    // An `unsigned long` that is clamped to the range [lo, hi].
+    clamped: (attr, dflt, lo, hi) => ({
+      get() { const n = nonNegative($.attr(this, attr)); return n === null ? dflt : n < lo ? lo : n > hi ? hi : n; },
+      set(v) { v = num(v) >>> 0; $.setAttr(this, attr, String(v > 2147483647 ? dflt : v)); },
     }),
   };
   const reflect = (name, table) => {
@@ -586,6 +623,31 @@
   reflect('HTMLTextAreaElement', {
     name: 'str', disabled: 'bool', readOnly: 'bool', required: 'bool', placeholder: 'str', rows: ['int', 'rows', 2], cols: ['int', 'cols', 20],
     maxLength: ['int', 'maxlength', -1], minLength: ['int', 'minlength', -1], wrap: 'str', autofocus: 'bool',
+  });
+  reflect('HTMLDataElement', { value: 'str' });
+  reflect('HTMLDirectoryElement', { compact: 'bool' });
+  reflect('HTMLDListElement', { compact: 'bool' });
+  reflect('HTMLEmbedElement', { src: 'url', type: 'str', width: 'str', height: 'str', align: 'str', name: 'str' });
+  reflect('HTMLFontElement', { color: 'nstr', face: 'str', size: 'str' });
+  reflect('HTMLFrameSetElement', { cols: 'str', rows: 'str' });
+  reflect('HTMLLegendElement', { align: 'str' });
+  reflect('HTMLMapElement', { name: 'str' });
+  reflect('HTMLMenuElement', { compact: 'bool' });
+  reflect('HTMLModElement', { cite: 'url', dateTime: ['str', 'datetime'] });
+  reflect('HTMLObjectElement', {
+    data: 'url', type: 'str', name: 'str', useMap: 'str', width: 'str', height: 'str', align: 'str', archive: 'str', code: 'str', declare: 'bool',
+    hspace: 'uint', standby: 'str', vspace: 'uint', codeBase: ['url', 'codebase'], codeType: ['str', 'codetype'], border: 'nstr',
+  });
+  reflect('HTMLOutputElement', { name: 'str' });
+  reflect('HTMLParamElement', { name: 'str', value: 'str', type: 'str', valueType: ['str', 'valuetype'] });
+  reflect('HTMLQuoteElement', { cite: 'url' });
+  reflect('HTMLSourceElement', { src: 'url', type: 'str', srcset: 'str', sizes: 'str', media: 'str', width: 'uint', height: 'uint' });
+  reflect('HTMLTableCaptionElement', { align: 'str' });
+  reflect('HTMLTableColElement', { span: ['clamped', 'span', 1, 1, 1000], align: 'str', ch: ['str', 'char'], chOff: ['str', 'charoff'], vAlign: ['str', 'valign'], width: 'str' });
+  reflect('HTMLTimeElement', { dateTime: ['str', 'datetime'] });
+  reflect('HTMLTrackElement', {
+    kind: ['enum', 'kind', ['subtitles', 'captions', 'descriptions', 'chapters', 'metadata'], 'subtitles', 'metadata'], src: 'url', srclang: 'str',
+    label: 'str', default: 'bool',
   });
 
   // ---- HTML elements ----
@@ -813,9 +875,10 @@
   };
   const problems = { ValueMissing: 'valueMissing', TypeMismatch: 'typeMismatch', BadInput: 'badInput', TooShort: 'tooShort', TooLong: 'tooLong',
     RangeUnderflow: 'rangeUnderflow', RangeOverflow: 'rangeOverflow', CustomError: 'customError' };
+  const noFlags = () => ({ valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
+    rangeOverflow: false, stepMismatch: false, badInput: false, customError: false });
   const check = (el) => {
-    const v = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
-      rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
+    const v = noFlags();
     let message = '';
     const found = $.isHtml(el, 'button') ? null : $.page('validate', el);
     if (found) {
@@ -865,7 +928,146 @@
     if ($.internals('associated', el)) return S.face.check(el, false);
     return ['input', 'textarea', 'select', 'button'].some((name) => $.isHtml(el, name)) ? validation.checkValidity.call(el) : true;
   };
-  for (const name of ['HTMLLabelElement', 'HTMLFieldSetElement', 'HTMLOptionElement']) mix(P(name), formOwner);
+  // The `fieldset`, `object`, and `output` elements are barred from constraint validation (HTML, 4.10.20.1):
+  // `checkValidity` gives true, and the message is empty. The custom error shows in `validity`.
+  const barred = {
+    get willValidate() { $.attr(this, 'id'); return false; },
+    get validity() {
+      const v = noFlags();
+      v.customError = $.control(this, 'customValidity') !== '';
+      v.valid = !v.customError;
+      return Object.freeze(v);
+    },
+    get validationMessage() { $.attr(this, 'id'); return ''; },
+    checkValidity() { $.attr(this, 'id'); return true; },
+    reportValidity() { $.attr(this, 'id'); return true; },
+    setCustomValidity(message) { $.setControl(this, 'customValidity', str(message)); },
+  };
+  for (const name of ['HTMLFieldSetElement', 'HTMLObjectElement', 'HTMLOutputElement']) {
+    mix(P(name), formOwner);
+    mix(P(name), barred);
+  }
+  const labelsMember = { get labels() { $.attr(this, 'id'); return labels(this); } };
+  for (const name of ['HTMLMeterElement', 'HTMLOutputElement', 'HTMLProgressElement']) mix(P(name), labelsMember);
+  // HTML, 4.10.4: the form owner of the labeled control, if that control is a form-associated element.
+  mix(P('HTMLLabelElement'), {
+    get form() {
+      const c = labelControl(node(this));
+      return c === null || $.isHtml(c, 'meter') || $.isHtml(c, 'progress') ? null : $.control(c, 'form');
+    },
+  });
+  // HTML, 4.10.16: the form owner of the parent `fieldset` element.
+  mix(P('HTMLLegendElement'), {
+    get form() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.isHtml(p, 'fieldset') ? $.control(p, 'form') : null; },
+  });
+  // The collections with `[SameObject]`: one object for each element and kind.
+  const sameLists = new WeakMap();
+  const sameList = (el, kind) => {
+    let lists = sameLists.get(el);
+    if (lists === undefined) {
+      lists = new Map();
+      sameLists.set(el, lists);
+    }
+    let list = lists.get(kind);
+    if (list === undefined) {
+      list = $.collection(el, kind);
+      lists.set(kind, list);
+    }
+    return list;
+  };
+  // The interface of `this`: a node with one of the names, or a TypeError (the brand check of WebIDL).
+  const html = (v, name) => {
+    if (!isNode(v) || !$.isHtml(v, name)) throw new TypeError('Illegal invocation');
+    return v;
+  };
+  mix(P('HTMLFieldSetElement'), {
+    get type() { $.attr(this, 'id'); return 'fieldset'; },
+    get elements() { return sameList(html(this, 'fieldset'), 'listed'); },
+  });
+  mix(P('HTMLDataListElement'), { get options() { return sameList(html(this, 'datalist'), 'datalistOptions'); } });
+  mix(P('HTMLMapElement'), { get areas() { return sameList(html(this, 'map'), 'areas'); } });
+
+  // An `output` element (HTML, 4.10.12). The default value override is in `outputDefaults`; without it, the
+  // default value is the text of the element.
+  const outputDefaults = new WeakMap();
+  const outputDefault = (el) => { const v = outputDefaults.get(el); return v === undefined ? textOf(el) : v; };
+  mix(P('HTMLOutputElement'), {
+    get htmlFor() { return sameList(html(this, 'output'), 'htmlFor'); },
+    set htmlFor(v) { html(this, 'output'); $.setAttr(this, 'for', str(v)); },
+    get type() { html(this, 'output'); return 'output'; },
+    get defaultValue() { return outputDefault(html(this, 'output')); },
+    set defaultValue(v) {
+      html(this, 'output');
+      v = str(v);
+      if (outputDefaults.has(this)) outputDefaults.set(this, v);
+      else setTextOf(this, v);
+    },
+    get value() { return textOf(html(this, 'output')); },
+    set value(v) {
+      html(this, 'output');
+      v = str(v);
+      outputDefaults.set(this, outputDefault(this));
+      setTextOf(this, v);
+    },
+  });
+  // The reset algorithm of an `output` element. Rust calls it for each `output` element of a form that resets.
+  hooks.outputReset = (el) => {
+    setTextOf(el, outputDefault(el));
+    outputDefaults.delete(el);
+  };
+
+  // A `meter` element (HTML, 4.10.14): the values that the attributes give, with the rules that keep them in order.
+  const floatAttr = (el, name) => floatValue($.attr(el, name));
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const meterValues = (el) => {
+    html(el, 'meter');
+    const min = floatAttr(el, 'min') ?? 0;
+    const max = Math.max(min, floatAttr(el, 'max') ?? 1);
+    const low = clamp(floatAttr(el, 'low') ?? min, min, max);
+    return {
+      value: clamp(floatAttr(el, 'value') ?? 0, min, max), min, max, low,
+      high: clamp(floatAttr(el, 'high') ?? max, low, max), optimum: clamp(floatAttr(el, 'optimum') ?? (min + max) / 2, min, max),
+    };
+  };
+  for (const name of ['value', 'min', 'max', 'low', 'high', 'optimum']) {
+    Object.defineProperty(P('HTMLMeterElement'), name, {
+      get() { return meterValues(this)[name]; },
+      set(v) { html(this, 'meter'); $.setAttr(this, name, String(finite(v))); },
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  // A `progress` element (HTML, 4.10.13). Without a `value` attribute, the progress bar is indeterminate.
+  const progressMax = (el) => { const max = floatAttr(html(el, 'progress'), 'max'); return max !== null && max > 0 ? max : 1; };
+  const progressValue = (el) => {
+    const max = progressMax(el);
+    return $.attr(el, 'value') === null ? 0 : clamp(floatAttr(el, 'value') ?? 0, 0, max);
+  };
+  mix(P('HTMLProgressElement'), {
+    get value() { return progressValue(this); },
+    set value(v) { html(this, 'progress'); $.setAttr(this, 'value', String(finite(v))); },
+    get max() { return progressMax(this); },
+    // The attribute is limited to only positive numbers: an assignment of zero or less does nothing.
+    set max(v) { html(this, 'progress'); v = finite(v); if (v > 0) $.setAttr(this, 'max', String(v)); },
+    get position() { const v = progressValue(this); return $.attr(this, 'value') === null ? -1 : v / progressMax(this); },
+  });
+
+  // The `object` and `embed` elements. The page does not load their content: no document and no plug-in.
+  mix(P('HTMLObjectElement'), {
+    get contentDocument() { html(this, 'object'); return null; },
+    get contentWindow() { html(this, 'object'); return null; },
+    getSVGDocument() { html(this, 'object'); return null; },
+  });
+  mix(P('HTMLEmbedElement'), { getSVGDocument() { html(this, 'embed'); return null; } });
+  // A `track` element. The page has no media elements: a track does not load (`NONE`). `track` (a `TextTrack`)
+  // is not defined.
+  const trackStates = { NONE: 0, LOADING: 1, LOADED: 2, ERROR: 3 };
+  for (const name of Object.keys(trackStates)) {
+    Object.defineProperty(win.HTMLTrackElement, name, { value: trackStates[name], enumerable: true });
+    Object.defineProperty(P('HTMLTrackElement'), name, { value: trackStates[name], enumerable: true });
+  }
+  mix(P('HTMLTrackElement'), { get readyState() { html(this, 'track'); return 0; } });
+  for (const kind of windowHandlers) handlerAccessor(P('HTMLFrameSetElement'), kind, win);
 
   const selection = {
     select() { $.page('setSelection', this, 0, $.control(this, 'value').length); },
@@ -950,6 +1152,8 @@
     return p && $.isHtml(p, 'select') ? p : null;
   };
   mix(P('HTMLOptionElement'), {
+    // HTML, 4.10.10: the form owner of the `select` element of the option.
+    get form() { $.attr(this, 'id'); const s = selectOf(this); return s === null ? null : $.control(s, 'form'); },
     get value() { return $.control(this, 'value'); },
     set value(v) { $.setAttr(this, 'value', str(v)); },
     get text() { return optionText(this); },

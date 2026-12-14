@@ -29,6 +29,8 @@ pub(crate) enum Kind {
     Tags(&'static [&'static str], bool),
     /// `form.elements`.
     FormElements,
+    /// `fieldset.elements`: the listed elements below the root.
+    Listed,
     /// `select.options`.
     Options,
     /// The child elements with one of these names: `table.tBodies`, the `rows` of a table section, `row.cells`.
@@ -108,7 +110,7 @@ impl HostObject for AttrRef {
 pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
     let name = match kind {
         Kind::ChildNodes | Kind::Name(_) | Kind::Static(_) => "NodeList",
-        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
+        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
@@ -153,7 +155,7 @@ enum Walk {
 fn walk_of(kind: &Kind) -> Walk {
     match kind {
         Kind::ChildNodes | Kind::Children | Kind::ChildTags(_) => Walk::Children,
-        Kind::Tag(_) | Kind::Class(_) | Kind::Name(_) | Kind::Tags(..) | Kind::Options => Walk::Descendants,
+        Kind::Tag(_) | Kind::Class(_) | Kind::Name(_) | Kind::Tags(..) | Kind::Options | Kind::Listed => Walk::Descendants,
         _ => Walk::Full,
     }
 }
@@ -187,6 +189,7 @@ fn in_collection(vm: &Vm, kind: &Kind, n: NodeId) -> bool {
         Kind::Name(name) => e.attr("name") == Some(name.as_str()),
         Kind::Tags(tags, href) => tags.iter().any(|t| e.is_html(t)) && (!href || e.attr("href").is_some()),
         Kind::Options => e.is_html("option"),
+        Kind::Listed => LISTED.iter().any(|t| e.is_html(t)) || crate::forms::is_form_associated(vm, n),
         Kind::ChildTags(tags) => tags.iter().any(|t| e.is_html(t)),
         _ => false,
     }
@@ -683,7 +686,7 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         }
         (Kind::Style | Kind::Computed, _) => None,
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
-        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
+        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
             // The check of the prototypes is first: a read of `length` must not search the nodes.
             if !named_shows(vm, o, key) {
@@ -911,6 +914,10 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let kind = match string(vm, arg(args, 1))?.as_str() {
         "formElements" => Kind::FormElements,
         "options" => Kind::Options,
+        "listed" => Kind::Listed,
+        "datalistOptions" => Kind::Tags(&["option"], false),
+        "areas" => Kind::Tags(&["area"], false),
+        "htmlFor" => Kind::Tokens("for"),
         "tBodies" => Kind::ChildTags(&["tbody"]),
         "sectionRows" => Kind::ChildTags(&["tr"]),
         "cells" => Kind::ChildTags(&["td", "th"]),
