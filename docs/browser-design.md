@@ -3615,7 +3615,9 @@ Implemented:
   sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). A change of the
   state of the `type` attribute runs the steps of section 4.10.5 (`forms::type_changed`): the value modes `value`,
   `default`, `default/on`, and `filename`, the dirty value flag, and the cursor of a control that becomes a text
-  control (tests: `crates/gloria/tests/dom_input_type_change.rs`). A radio button that is checked after a change
+  control (tests: `crates/gloria/tests/dom_input_type_change.rs`). The `value` setter of a text control sets the
+  dirty value flag also for the same value; a different value puts the text entry cursor at the end of the text
+  (tests: `crates/gloria/tests/dom_value_setter.rs`). A radio button that is checked after a change
   of its checkedness, its `checked` attribute (while it is not dirty), its name, its `form` attribute, its type, or
   its tree unchecks the other buttons of its group (`dom::radio_changed`, `forms::uncheck_group`; tests:
   `crates/gloria/tests/dom_radio_group.rs`). The loss of the checkedness does not make a button dirty. An element
