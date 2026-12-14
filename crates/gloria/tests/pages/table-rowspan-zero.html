@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<title>table rowspan=0</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+table{border-spacing:2px} td{padding:1px}
+</style>
+<!-- The cell #a spans the four rows of the tbody. The cell #f grows to the end of the second tbody, not into the tfoot. -->
+<table id=t1>
+<tbody id=g1>
+<tr><td id=a rowspan=0>aa</td><td id=b>b1</td></tr>
+<tr><td id=c>c1</td></tr>
+<tr><td id=d>d1</td></tr>
+<tr><td id=e>e1</td></tr>
+</tbody>
+<tbody id=g2>
+<tr><td id=f rowspan=0>ff</td><td id=g>g1</td></tr>
+<tr><td id=h>h1</td></tr>
+</tbody>
+<tfoot><tr><td id=i>i1</td><td id=j>j1</td></tr></tfoot>
+</table>
+<!-- A `rowspan` larger than the rows that are left in the group stops at the end of the group. -->
+<table id=t2>
+<tbody><tr><td id=k rowspan=5>kk</td><td id=l>l1</td></tr><tr><td id=m>m1</td></tr></tbody>
+<tbody><tr><td id=n>n1</td><td id=o>o1</td></tr></tbody>
+</table>
+<!-- Rows that are children of the table make one row group. The cell #p spans the two rows before the tbody. -->
+<table id=t3></table>
+<script>
+var t = document.getElementById('t3');
+function row(parent, cells) {
+  var tr = document.createElement('tr');
+  for (var c of cells) {
+    var td = document.createElement('td');
+    td.id = c[0];
+    td.textContent = c[0] + c[0];
+    if (c[1] !== undefined) td.setAttribute('rowspan', c[1]);
+    tr.appendChild(td);
+  }
+  parent.appendChild(tr);
+}
+row(t, [['p', '0'], ['q']]);
+row(t, [['r']]);
+var body = document.createElement('tbody');
+t.appendChild(body);
+row(body, [['s'], ['u']]);
+</script>

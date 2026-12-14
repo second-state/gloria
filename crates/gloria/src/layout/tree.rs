@@ -1,7 +1,7 @@
 //! The box tree: the boxes that the elements and the text nodes of the DOM tree make.
 
 use super::fragment::{FragKind, Fragment};
-use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo};
+use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::paint::ImageId;
 use crate::css::counter::{counter_text, is_bullet, suffix};
 use crate::style::*;
@@ -115,7 +115,8 @@ pub struct LayoutBox {
     pub kind: BoxKind,
     pub children: Vec<LayoutBox>,
     pub control: Option<Control>,
-    /// `colspan` and `rowspan` of a table cell; the `span` of a column.
+    /// `colspan` and `rowspan` of a table cell; the `span` of a column. A `rowspan` of 0 is a cell that grows
+    /// downward to the end of its row group.
     pub span: (u32, u32),
 }
 
@@ -695,7 +696,11 @@ impl Builder<'_> {
             b.control = Some(Control::Button);
         }
         if b.kind == BoxKind::Cell {
-            b.span = (self.attr_u32(node, "colspan", 1).min(1000), self.attr_u32(node, "rowspan", 1).min(65534));
+            // HTML, "forming a table": `rowspan="0"` makes a cell that grows downward, but not in quirks mode.
+            let rowspan = self.dom.attr(node, "rowspan").and_then(crate::microsyntax::parse_non_negative_integer);
+            let grows_down = rowspan == Some(0) && self.dom.quirks_mode() != QuirksMode::Quirks;
+            let rowspan = if grows_down { 0 } else { self.attr_u32(node, "rowspan", 1).min(65534) };
+            b.span = (self.attr_u32(node, "colspan", 1).min(1000), rowspan);
         }
         if matches!(b.kind, BoxKind::Column | BoxKind::ColumnGroup) {
             b.span = (self.attr_u32(node, "span", 1).min(1000), 1);

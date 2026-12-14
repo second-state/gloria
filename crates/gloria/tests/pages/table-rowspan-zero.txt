@@ -1,0 +1,85 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x214
+    block <body> 0,0 400x214
+      table <table#t1> 0,0 30x114
+        row-group <tbody#g1> 2,2 26x62
+          row <tr> 2,2 26x14
+            cell <td#a> 2,2 12x62
+              line 3,27 10x12
+                text "aa" 3,28 10x10
+            cell <td#b> 16,2 12x14
+              line 17,3 10x12
+                text "b1" 17,4 10x10
+          row <tr> 2,18 26x14
+            cell <td#c> 16,18 12x14
+              line 17,19 10x12
+                text "c1" 17,20 10x10
+          row <tr> 2,34 26x14
+            cell <td#d> 16,34 12x14
+              line 17,35 10x12
+                text "d1" 17,36 10x10
+          row <tr> 2,50 26x14
+            cell <td#e> 16,50 12x14
+              line 17,51 10x12
+                text "e1" 17,52 10x10
+        row-group <tbody#g2> 2,66 26x30
+          row <tr> 2,66 26x14
+            cell <td#f> 2,66 12x30
+              line 3,75 10x12
+                text "ff" 3,76 10x10
+            cell <td#g> 16,66 12x14
+              line 17,67 10x12
+                text "g1" 17,68 10x10
+          row <tr> 2,82 26x14
+            cell <td#h> 16,82 12x14
+              line 17,83 10x12
+                text "h1" 17,84 10x10
+        row-group <tfoot> 2,98 26x14
+          row <tr> 2,98 26x14
+            cell <td#i> 2,98 12x14
+              line 3,99 10x12
+                text "i1" 3,100 10x10
+            cell <td#j> 16,98 12x14
+              line 17,99 10x12
+                text "j1" 17,100 10x10
+      table <table#t2> 0,114 30x50
+        row-group <tbody> 2,116 26x30
+          row <tr> 2,116 26x14
+            cell <td#k> 2,116 12x30
+              line 3,125 10x12
+                text "kk" 3,126 10x10
+            cell <td#l> 16,116 12x14
+              line 17,117 10x12
+                text "l1" 17,118 10x10
+          row <tr> 2,132 26x14
+            cell <td#m> 16,132 12x14
+              line 17,133 10x12
+                text "m1" 17,134 10x10
+        row-group <tbody> 2,148 26x14
+          row <tr> 2,148 26x14
+            cell <td#n> 2,148 12x14
+              line 3,149 10x12
+                text "n1" 3,150 10x10
+            cell <td#o> 16,148 12x14
+              line 17,149 10x12
+                text "o1" 17,150 10x10
+      table <table#t3> 0,164 30x50
+        row <tr> 2,166 26x14
+          cell <td#p> 2,166 12x30
+            line 3,167 10x12
+              text "pp" 3,168 10x10
+          cell <td#q> 16,166 12x14
+            line 17,167 10x12
+              text "qq" 17,168 10x10
+        row <tr> 2,182 26x14
+          cell <td#r> 16,182 12x14
+            line 17,183 10x12
+              text "rr" 17,184 10x10
+        row-group <tbody> 2,198 26x14
+          row <tr> 2,198 26x14
+            cell <td#s> 2,198 12x14
+              line 3,199 10x12
+                text "ss" 3,200 10x10
+            cell <td#u> 16,198 12x14
+              line 17,199 10x12
+                text "uu" 17,200 10x10

@@ -880,6 +880,9 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
 ### Table layout
 
 - The table makes a grid from row groups, rows, and cells with `colspan` and `rowspan`.
+  A cell does not span rows of the next row group. `rowspan="0"` spans to the end of the row group
+  (HTML, "the algorithm for growing downward-growing cells"); in quirks mode it is 1. The rows that are
+  children of the table make one row group with the rows next to them.
 - `table-layout: auto`: each column gets a minimum and a maximum content width. The table width is distributed in proportion.
 - `table-layout: fixed`: the widths come from the columns and the cells of the first row.
 - `border-spacing` applies. `border-collapse: collapse` is an approximation: the spacing is zero and one of two borders that touch is not drawn.
@@ -3593,7 +3596,7 @@ Implemented:
   sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). The text that the
   user types in a number field stays, and text that is not a number gives the empty value and `badInput`. A range
   control clamps its value and puts it on a step. A color control accepts each CSS color and gives `#rrggbb`; the
-  `alpha` and `colorspace` attributes are not implemented. `rowspan=0` is one row, not the rest of the row group.
+  `alpha` and `colorspace` attributes are not implemented.
 - Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the
   `form` attribute, image buttons, reset.
 - Form-associated custom elements take part in the entry list, in validation, and in reset (section 12, "Scripts and
