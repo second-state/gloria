@@ -1147,9 +1147,18 @@
   const observers = new Set();
   let deliveryPending = false;
   let notify, deliver;
+  // The members of a record. The attributes are getters of the prototype, as Web IDL says.
+  const recordF = { type: '', target: null, addedNodes: null, removedNodes: null, previousSibling: null, nextSibling: null, attributeName: null, attributeNamespace: null, oldValue: null };
+  let makeRecord;
   class MutationRecord {
+    #r;
     constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
+    static {
+      props(this, recordF, (o) => o.#r);
+      makeRecord = (fields) => { const r = new MutationRecord(secret); r.#r = fields; return r; };
+    }
   }
+  Object.defineProperty(MutationRecord.prototype, Symbol.toStringTag, { value: 'MutationRecord', configurable: true });
   class MutationObserver {
     #callback;
     #targets = [];
@@ -1208,8 +1217,8 @@
             if ((type === 'attributes' && t.opts.attributeOldValue) || (type === 'characterData' && t.opts.characterDataOldValue)) oldValue = old;
           }
           if (!match) continue;
-          const record = Object.assign(new MutationRecord(secret), {
-            type, target, addedNodes: added, removedNodes: removed, previousSibling: prev, nextSibling: next, attributeName,
+          const record = makeRecord({
+            __proto__: null, type, target, addedNodes: added, removedNodes: removed, previousSibling: prev, nextSibling: next, attributeName,
             attributeNamespace: null, oldValue,
           });
           o.#queue.push(record);

@@ -721,6 +721,8 @@ try {
   new ResizeObserver(P((entries) => { own(entries[0]); say('own resize ' + entries[0].target.nodeName); })).observe(op);
   new MutationObserver(P((records) => { own(records[0]); say('own mutation ' + records[0].type); })).observe(op, D({ attributes: true }));
   op.setAttribute('lang', 'en');
+  const ioe = own(new IntersectionObserverEntry(D({ time: 1, rootBounds: null, boundingClientRect: D({ width: 2 }), intersectionRect: D({}), isIntersecting: true, intersectionRatio: 1, target: op })));
+  say('own entry ' + ioe.boundingClientRect.width + ' ' + ioe.target.nodeName + ' ' + ioe.rootBounds + ' ' + ioe.isIntersecting);
   // Documents.
   const parsed = new DOMParser().parseFromString('<a><b/></a>', 'application/xml');
   const made = own(document.implementation.createHTMLDocument('t'));
@@ -877,7 +879,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own mutation attributes", "own blob own blobx", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own pipe abort AbortError", "own pipe", "own reader own blob", "own port 1 1",
-        "own resize P", "own request the data 1 1", "own request copy the data", "own params posted",
+        "own resize P", "own entry 2 P null true", "own request the data 1 1", "own request copy the data", "own params posted",
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xhr document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>"] {

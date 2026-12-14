@@ -31,7 +31,7 @@ const FUNCTIONS: &str = "
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
     CustomElementRegistry customElements.define customElements.whenDefined
     ElementInternals CustomStateSet document.body.attachInternals ElementInternals.prototype.setFormValue ElementInternals.prototype.setValidity
-    MutationObserver IntersectionObserver ResizeObserver
+    MutationObserver IntersectionObserver ResizeObserver MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
     Image Option
     HTMLCanvasElement CanvasRenderingContext2D CanvasGradient CanvasPattern Path2D ImageData TextMetrics
     DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
@@ -237,6 +237,71 @@ fn the_observers_of_the_layout_report_real_changes() {
     h.settle();
     assert_eq!(eval(&mut h, "return [log, io.rootMargin, io.thresholds];"), r#"[[],"0px 0px 0px 0px",[0,1]]"#);
     assert_eq!(eval(&mut h, "try { new IntersectionObserver(() => {}, { threshold: 2 }); } catch (e) { return e.name; }"), r#""RangeError""#);
+}
+
+#[test]
+fn the_observers_give_instances_of_the_entry_interfaces() {
+    let mut h = harness(&format!(
+        "{}<div id=box style='width:100px;height:40px'>box</div>
+         <script>
+           var got = [];
+           const box = document.getElementById('box');
+           const own = (o, name) => Object.hasOwn(o, name);
+           new ResizeObserver((entries) => {{
+             const e = entries[0], s = e.borderBoxSize[0];
+             got.push(['resize', e instanceof ResizeObserverEntry, s instanceof ResizeObserverSize, own(e, 'target'), own(s, 'inlineSize'), e.target === box,
+                       e.borderBoxSize === e.borderBoxSize, Object.isFrozen(e.contentBoxSize), s.inlineSize, s.blockSize, Object.prototype.toString.call(e),
+                       Object.prototype.toString.call(s), e.contentRect.width]);
+           }}).observe(box);
+           new IntersectionObserver((entries) => {{
+             const e = entries[0];
+             got.push(['intersection', e instanceof IntersectionObserverEntry, own(e, 'target'), e.target === box, e.isIntersecting, e.intersectionRatio,
+                       e.boundingClientRect.width, e.rootBounds !== null, typeof e.time, Object.prototype.toString.call(e)]);
+           }}).observe(box);
+           new MutationObserver((records) => {{
+             const r = records[0];
+             got.push(['mutation', r instanceof MutationRecord, own(r, 'type'), r.type, r.addedNodes instanceof NodeList, r.addedNodes.length, r.addedNodes[0].nodeName,
+                       r.removedNodes.length, r.removedNodes.item(0), r.previousSibling.nodeName, r.nextSibling, Object.prototype.toString.call(r),
+                       Object.getOwnPropertyNames(MutationRecord.prototype).sort().join()]);
+           }}).observe(box, {{ childList: true }});
+           box.append(document.createElement('i'));
+         </script>",
+        common::PLAIN
+    ));
+    h.settle();
+    assert_eq!(
+        eval(&mut h, "return got;"),
+        r##"[["mutation",true,false,"childList",true,1,"I",0,null,"#text",null,"[object MutationRecord]","addedNodes,attributeName,attributeNamespace,constructor,nextSibling,oldValue,previousSibling,removedNodes,target,type"],["resize",true,true,false,false,true,true,true,100,40,"[object ResizeObserverEntry]","[object ResizeObserverSize]",100],["intersection",true,false,true,true,1,100,true,"number","[object IntersectionObserverEntry]"]]"##
+    );
+    // The constructors: only `IntersectionObserverEntry` has one.
+    let out = eval(
+        &mut h,
+        "const box = document.getElementById('box');
+         const init = { time: 5, rootBounds: null, boundingClientRect: { x: 1, width: 10, height: 20 }, intersectionRect: { width: 3 }, isIntersecting: 1,
+                        intersectionRatio: 0.5, target: box };
+         const e = new IntersectionObserverEntry(init);
+         const made = [e.time, e.rootBounds, e.boundingClientRect.x, e.boundingClientRect.height, e.boundingClientRect instanceof DOMRectReadOnly,
+                       e.intersectionRect.width, e.isIntersecting, e.intersectionRatio, e.target === box, e.boundingClientRect === e.boundingClientRect,
+                       new IntersectionObserverEntry({ ...init, rootBounds: { width: 7 } }).rootBounds.width];
+         const errors = [];
+         for (const f of [() => new IntersectionObserverEntry(), () => new IntersectionObserverEntry({ ...init, time: undefined }),
+                          () => new IntersectionObserverEntry({ ...init, target: document }), () => new IntersectionObserverEntry({ ...init, time: NaN }),
+                          () => new IntersectionObserverEntry({ ...init, boundingClientRect: 5 }), () => new ResizeObserverEntry(box), () => new ResizeObserverSize(),
+                          () => new MutationRecord(), () => Object.getOwnPropertyDescriptor(MutationRecord.prototype, 'type').get.call({}),
+                          () => Object.getOwnPropertyDescriptor(IntersectionObserverEntry.prototype, 'target').get.call({})]) {
+           try { f(); errors.push('no error'); } catch (x) { errors.push(x.name); }
+         }
+         // The members are read in the order of Web IDL.
+         const order = [];
+         const spy = {};
+         for (const name of Object.keys(init)) Object.defineProperty(spy, name, { get() { order.push(name); return init[name]; } });
+         new IntersectionObserverEntry(spy);
+         return [made, errors, order];",
+    );
+    assert_eq!(
+        out,
+        r#"[[5,null,1,20,true,3,true,0.5,true,true,7],["TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError"],["boundingClientRect","intersectionRatio","intersectionRect","isIntersecting","rootBounds","target","time"]]"#
+    );
 }
 
 #[test]
