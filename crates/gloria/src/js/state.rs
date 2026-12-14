@@ -65,6 +65,10 @@ fn make_room(c: &mut crate::page::Core, bytes: usize, foreign: bool) -> bool {
     let mut old = Vec::new();
     for state in c.history_old.iter().filter_map(|w| w.upgrade()) {
         let Some((size, is_foreign)) = state.charge() else { continue };
+        // If only the part of the foreign documents has no room, a state of another document does not help.
+        if !is_foreign && fits(freed, usize::MAX) {
+            continue;
+        }
         freed += size;
         if is_foreign {
             foreign_freed += size;

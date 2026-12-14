@@ -268,3 +268,45 @@ fn the_body_of_a_request_of_a_worker_goes_back() {
     run(&mut h);
     assert_eq!(h.page.message_memory(), 0);
 }
+
+#[test]
+fn a_frame_does_not_discard_the_state_of_the_document_of_its_parent() {
+    let mut h = page("", "");
+    h.page.set_history_limit(4 * MIB);
+    eval(&mut h, "for (let n = 0; n < 3; n++) history.pushState({ n, big }, '', '/p' + n); 0");
+    run(&mut h);
+    h.page.navigate(&format!("{A}/two"));
+    run(&mut h);
+    // The document of `/p2` that comes back has no script, and its frame pushes into its session history.
+    h.net.respond("GET", &format!("{A}/p2"), ScriptedResponse::html(&format!("<!doctype html><iframe src='{A}/frame'></iframe>")));
+    h.page.go_back();
+    run(&mut h);
+    assert_eq!(h.page.url(), format!("{A}/p2"));
+    let out = eval_frame(&mut h, 0, "let out = []; for (let i = 0; i < 3; i++) out.push(attempt(() => parent.history.pushState({ i, big }, ''))); out.join()");
+    run(&mut h);
+    // The state of `/p2` belongs to the document of the page: it stays, and the third push has no room.
+    assert_eq!(out, "undefined,undefined,throws DataCloneError");
+    eval(&mut h, "history.go(-2); 0");
+    run(&mut h);
+    assert_eq!(eval(&mut h, "[location.pathname, history.state.n].join()"), "/p2,2");
+}
+
+#[test]
+fn a_foreign_document_discards_only_states_that_make_room_in_its_part() {
+    let mut h = page(&format!("<iframe src='{A}/frame'></iframe>"), "");
+    h.page.set_history_limit(8 * MIB);
+    // The frame shows a document of `a.test` with two states, then two documents of `b.test`.
+    eval_frame(&mut h, 0, "for (let n = 0; n < 2; n++) history.pushState({ n, big }, '', '/a' + n); location.href = 'http://b.test/p0'; 0");
+    run(&mut h);
+    eval_frame(&mut h, 0, "for (let n = 0; n < 2; n++) history.pushState({ n, big }, '', '/b' + n); location.href = 'http://b.test/p1'; 0");
+    run(&mut h);
+    let before = h.page.history_memory();
+    // The part of the foreign documents is 4 MiB. The second push needs room in that part, not in the budget.
+    let out = eval_frame(&mut h, 0, "let out = []; for (let n = 0; n < 2; n++) out.push(attempt(() => history.pushState({ n, big }, '', '/c' + n))); out.join()");
+    assert_eq!(out, "undefined,undefined");
+    run(&mut h);
+    // The states of `a.test` do not make room in the part of the foreign documents: they stay.
+    let after = h.page.history_memory();
+    assert!(after > before + MIB / 2, "{before} {after}");
+    assert_eq!(eval_frame(&mut h, 0, "history.length"), "8");
+}
