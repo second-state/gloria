@@ -356,11 +356,13 @@ fn a_script_that_asks_again_for_a_block_that_does_not_fit_ends() {
     // The script keeps something small each time: the heap becomes full, and the call ends.
     runs_out("var keep = []; for (;;) { try { keep.push(new Uint8Array(1 << 20).fill(1)); } catch (e) { keep.push({ e: e }); } }");
     // The script keeps nothing: each collection counts as steps for the items of the heap, so the step limit
-    // ends the call after a small number of collections.
+    // ends the call after a small number of collections. Each collection counts more than 400000 steps: the
+    // limit stops the loop after 116 requests. Without the count, the 1000 requests need fewer steps than
+    // the limit, and the loop comes to its end.
     let mut e = engine();
     e.set_step_limit(50_000_000);
-    let start = std::time::Instant::now();
-    let r = e.eval_script("var keep = []; for (var i = 0; i < 200000; i++) keep.push({ i: i }); for (;;) { try { new Uint8Array(64 << 20); } catch (e) { } }");
+    let r = e.eval_script("var keep = []; for (var i = 0; i < 200000; i++) keep.push({ i: i }); for (var n = 0; n < 1000; n++) { try { new Uint8Array(64 << 20); } catch (e) { } }");
     assert!(matches!(r, Err(EngineError::StepLimit)), "{r:?}");
-    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+    let requests: usize = e.eval_script("n").unwrap().parse().unwrap();
+    assert!(requests < 500, "the step limit stopped the loop after {requests} requests");
 }

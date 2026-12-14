@@ -359,20 +359,23 @@ fn the_form_attribute_does_not_make_the_changes_quadratic() {
         for (var i = 0; i < N; i++) b.appendChild(document.createElement('div')); b.appendChild(document.createElement('form')).id = 'f'";
     linear(1500, fill, "for (var i = 0; i < N; i++) { var e = document.createElement('x-q'); e.setAttribute('form', 'f'); b.appendChild(e); }");
     let many = format!("{fill}; for (var i = 0; i < 200; i++) {{ var e = document.createElement('x-q'); e.setAttribute('form', 'f'); b.appendChild(e); }}");
-    linear(1500, &many, "for (var i = 0; i < N; i++) b.firstChild.id = 'i' + i");
+    // Each change of the id checks the 200 elements: a smaller number keeps the time of the debug build short.
+    linear(500, &many, "for (var i = 0; i < N; i++) b.firstChild.id = 'i' + i");
     // The getter of the form of a control with a `form` attribute.
     linear(1500, &format!("{fill}; var c = b.appendChild(document.createElement('input')); c.setAttribute('form', 'f')"), "for (var i = 0; i < N; i++) c.form");
-    // Two elements have the id: the search walks the document, and the walk counts as steps. The loop comes to the
-    // step limit of the task before it uses much time (without the count: about 20 s).
+    // Two elements have the id: the search walks the document, and the walk counts as steps. Each change of the
+    // id makes 200 walks of 6400 nodes: the loop comes to the step limit of the task after 14 changes. Without
+    // the count, the loop makes 175 changes.
     if std::env::var_os("GLORIA_GC_STRESS").is_some() {
         return;
     }
     let mut h = page("");
+    h.page.set_step_budget(20_000_000);
     h.page.eval(&format!("var N = 6000; var b = document.body; {many}; b.appendChild(document.createElement('p')).id = 'f'; 0")).unwrap();
-    let start = Instant::now();
-    let out = h.page.eval("for (var i = 0; i < 1e7; i++) b.firstChild.id = i % 2 ? 'f' : 'g'; 'done'");
+    let out = h.page.eval("for (var i = 0; i < 1000; i++) b.firstChild.id = i % 2 ? 'f' : 'g'; 'done'");
     assert!(out.is_err(), "{out:?}");
-    assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+    let changes: usize = h.page.eval("i").unwrap().parse().unwrap();
+    assert!(changes < 50, "the loop stopped after {changes} changes");
 }
 
 /// Rust holds the submission values and the custom states of the elements. The heap limit counts them: a loop
@@ -402,13 +405,20 @@ fn large_values_come_to_the_heap_limit() {
 #[test]
 fn many_custom_states_and_many_state_rules() {
     let rules: String = (0..2000).map(|i| format!("x-field:state(r{i}) {{ color: rgb(0, 0, {}) }}\n", i % 256)).collect();
-    let mut h = page(&format!("<style>{rules}</style><x-field id=a></x-field>"));
-    eval(&mut h, "const s = document.getElementById('a').internals.states; for (let i = 0; i < 20000; i++) s.add('s' + i); return 0;");
-    let start = Instant::now();
-    eval(&mut h, "const a = document.getElementById('a'); const s = a.internals.states; for (let i = 0; i < 20; i++) { s.add('t' + i); getComputedStyle(a).color; } return 0;");
-    // Before the set of the states: about 1 s.
+    // The time of 20 updates of the style of an element with `states` custom states.
+    let restyles = |&states: &usize| {
+        let mut h = page(&format!("<style>{rules}</style><x-field id=a></x-field>"));
+        eval(&mut h, &format!("const s = document.getElementById('a').internals.states; for (let i = 0; i < {states}; i++) s.add('s' + i); return 0;"));
+        let start = Instant::now();
+        eval(&mut h, "const a = document.getElementById('a'); const s = a.internals.states; for (let i = 0; i < 20; i++) { s.add('t' + i); getComputedStyle(a).color; } return 0;");
+        start.elapsed()
+    };
+    let (small, large) = common::smallest_times(2500, 20000, restyles);
+    // With a set, the time does not grow with the number of the states. Before the set, the time grew with the
+    // product of the two numbers: 20000 states took 1.13 s (release build), and 8 times the states took 5 to 8
+    // times the time.
     if std::env::var_os("GLORIA_GC_STRESS").is_none() {
-        assert!(start.elapsed() < Duration::from_millis(200), "{:?}", start.elapsed());
+        assert!(large < small * 3 + Duration::from_millis(10), "2500 states: {small:?}, 20000 states: {large:?}");
     }
 }
 
