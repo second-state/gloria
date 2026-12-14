@@ -25,11 +25,9 @@
   // The URL of a document that the page does not show: the URL of the document that made it.
   const urls = new WeakMap();
   S.documentURLs = urls;
-  const qualified = (ns, name) => {
-    const parts = name.split(':');
-    if (name === '' || parts.length > 2 || parts.some((p) => p === '' || /[\s<>&"'/=]/.test(p) || /^[-.0-9]/.test(p))) fail('InvalidCharacterError', `'${name}' is not a qualified name`);
-    const prefix = parts.length === 2 ? parts[0] : null;
-    if ((prefix !== null && ns === null) || (prefix === 'xml' && ns !== 'http://www.w3.org/XML/1998/namespace')) fail('NamespaceError', `The prefix of '${name}' has no namespace`);
+  // A valid doctype name (DOM, section 1.4): no ASCII white space, NULL, and '>'. The empty string is valid.
+  const doctypeName = (name) => {
+    if (/[\t\n\f\r \0>]/.test(name)) fail('InvalidCharacterError', `'${name}' is not a valid doctype name`);
   };
   class DOMImplementation {
     #document;
@@ -40,7 +38,7 @@
     createDocumentType(name, publicId, systemId) {
       if (arguments.length < 3) throw new TypeError('createDocumentType needs 3 arguments');
       [name, publicId, systemId] = [str(name), str(publicId), str(systemId)];
-      qualified('', name);
+      doctypeName(name);
       return $.createDoctype(this.#document, name, publicId, systemId);
     }
     createDocument(namespace, qualifiedName, doctype = null) {
@@ -48,12 +46,13 @@
       const ns = namespace === null || namespace === undefined ? null : str(namespace) || null;
       const name = qualifiedName === null ? '' : str(qualifiedName);
       const type = ns === HTML ? 'application/xhtml+xml' : ns === 'http://www.w3.org/2000/svg' ? 'image/svg+xml' : 'application/xml';
-      if (name !== '') qualified(ns, name);
       if (doctype !== null) node(doctype);
       const d = $.createDocument(false, type);
       urls.set(d, this.#document.URL);
+      // `createElementNS` checks the name ("validate and extract") before the document takes the doctype.
+      const root = name !== '' ? d.createElementNS(ns, name) : null;
       if (doctype !== null) d.appendChild(doctype);
-      if (name !== '') d.appendChild(d.createElementNS(ns, name));
+      if (root !== null) d.appendChild(root);
       return d;
     }
     createHTMLDocument(title) {
@@ -205,12 +204,6 @@
     if (p === null) throw new TypeError('Illegal invocation');
     return p;
   };
-  // The brand check of an `Attr` object: the getter of `name` throws for another object.
-  const attrName = Object.getOwnPropertyDescriptor(P('Attr'), 'name').get;
-  const isAttr = (v) => {
-    if (v === null || typeof v !== 'object') return false;
-    try { attrName.call(v); return true; } catch { return false; }
-  };
   class AbstractRange {
     constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
     get startContainer() { return points(this)[0]; }
@@ -237,11 +230,9 @@
         if (v === undefined) throw new TypeError(`The member '${name}' of StaticRangeInit is required`);
         return v;
       };
-      // An `Attr` object is not a node of the tree here, but the standard says that it is a `Node`.
-      const container = (v) => (isAttr(v) ? v : node(v));
-      const ec = container(required('endContainer')), eo = num(required('endOffset')) >>> 0;
-      const sc = container(required('startContainer')), so = num(required('startOffset')) >>> 0;
-      if ([sc, ec].some((n) => isAttr(n) || $.kind(n) === 10)) fail('InvalidNodeTypeError', 'A doctype or an attribute cannot be a boundary point');
+      const ec = node(required('endContainer')), eo = num(required('endOffset')) >>> 0;
+      const sc = node(required('startContainer')), so = num(required('startOffset')) >>> 0;
+      if ([sc, ec].some((n) => $.kind(n) === 2 || $.kind(n) === 10)) fail('InvalidNodeTypeError', 'A doctype or an attribute cannot be a boundary point');
       super(secret);
       this.#s = sc; this.#so = so; this.#e = ec; this.#eo = eo;
     }

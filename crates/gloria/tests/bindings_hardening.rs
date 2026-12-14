@@ -635,6 +635,25 @@ try {
   attrs.setNamedItemNS(own(document.createAttribute('data-m')));
   op.removeAttribute('lang');
   say('attr nodes ' + replaced + ' ' + attrNode.value + ' ' + attrNode.ownerElement + ' ' + attrNodeNS.ownerElement.tagName + ' ' + attrNodeNS.ownerDocument.nodeType + ' ' + attrs.length);
+  // An `Attr` object is a node.
+  const n1 = own(op.getAttributeNodeNS(null, 'data-n'));
+  const n2 = own(attrs.getNamedItemNS(null, 'data-m'));
+  n1.nodeValue = 'nv';
+  n2.textContent = 'tc';
+  const attrCopy = own(n1.cloneNode());
+  let attrEvents = 0;
+  n1.addEventListener('own', P(() => { attrEvents++; }));
+  n1.dispatchEvent(new Event('own'));
+  let attrError = '';
+  try { od.appendChild(n1); } catch (e) { attrError = e.name; }
+  say('attr as node ' + n1.nodeType + ' ' + n1.nodeName + ' ' + n1.parentNode + ' ' + n1.childNodes.length + ' ' + n1.isEqualNode(attrCopy) + ' ' + n1.compareDocumentPosition(n2) + ' ' +
+    op.compareDocumentPosition(n1) + ' ' + n1.contains(n1) + ' ' + n1.getRootNode().nodeType + ' ' + attrEvents + ' ' + attrError + ' ' + document.importNode(n1).value + ' ' +
+    n1.lookupNamespaceURI(null) + ' ' + op.lookupPrefix('urn:none') + ' ' + document.isDefaultNamespace('http://www.w3.org/1999/xhtml'));
+  op.setAttributeNS('urn:x', 'x:ns', 'v');
+  const removedNode = op.removeAttributeNode(n1);
+  const removedItem = attrs.removeNamedItem('data-m');
+  const removedNS = attrs.removeNamedItemNS(null, 'ns');
+  say('attr removed ' + (removedNode === n1) + ' ' + removedItem.value + ' ' + removedNS.value + ' ' + attrs.length + ' ' + op.hasAttribute('data-n'));
   let ownEvents = '';
   od.addEventListener('own', P((e) => { own(e); ownEvents += e.type; }));
   od.addEventListener('own', P((e) => { ownEvents += e.detail; e.preventDefault(); }));
@@ -931,7 +950,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
-        "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
+        "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
+        "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",

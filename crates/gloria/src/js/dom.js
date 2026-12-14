@@ -173,8 +173,13 @@
     Object.defineProperty(Node, name, { value: nodeConstants[name], enumerable: true });
     Object.defineProperty(Node.prototype, name, { value: nodeConstants[name], enumerable: true });
   }
+  const attrGet = (name) => Object.getOwnPropertyDescriptor(P('Attr'), name).get;
+  const attrNamespace = attrGet('namespaceURI'), attrLocalName = attrGet('localName'), attrValue = attrGet('value');
   const equal = (a, b) => {
-    if ($.kind(a) !== $.kind(b) || nodeNameOf(a) !== nodeNameOf(b) || nodeValueOf(a) !== nodeValueOf(b)) return false;
+    if ($.kind(a) !== $.kind(b)) return false;
+    // Two attributes are equal if their namespace, local name, and value are equal (DOM, section 4.4).
+    if ($.kind(a) === 2) return attrNamespace.call(a) === attrNamespace.call(b) && attrLocalName.call(a) === attrLocalName.call(b) && attrValue.call(a) === attrValue.call(b);
+    if (nodeNameOf(a) !== nodeNameOf(b) || nodeValueOf(a) !== nodeValueOf(b)) return false;
     if ($.kind(a) === 1) {
       const names = tree.attributeNames(a);
       if (names.length !== tree.attributeNames(b).length) return false;
@@ -519,7 +524,14 @@
     },
     getAttributeNode(name) { name = str(name); return P('NamedNodeMap').getNamedItem.call(attributesOf.call(this), name); },
     getAttributeNS(ns, name) { nsArg(ns); return getAttribute.call(this, str(name)); },
-    setAttributeNS(ns, name, value) { ns = nsArg(ns); const n = str(name); value = str(value); setAttribute.call(this, n.includes(':') && ns !== null ? n.slice(n.indexOf(':') + 1) : n, value); },
+    setAttributeNS(ns, name, value) {
+      $.attr(this, 'id');
+      ns = nsArg(ns);
+      const n = str(name);
+      value = str(value);
+      // "Validate and extract" (DOM, section 1.4). The tree keeps the local name.
+      setAttribute.call(this, $.validateAndExtract(ns, n)[2], value);
+    },
     removeAttributeNS(ns, name) { nsArg(ns); removeAttribute.call(this, str(name)); },
     hasAttributeNS(ns, name) { nsArg(ns); return hasAttribute.call(this, str(name)); },
   });

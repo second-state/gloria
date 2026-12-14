@@ -41,7 +41,8 @@
   const shown = (n) => isConnectedOf.call(n) && $.isShown(ownerDocumentOf.call(n) || n);
   // The elements of a subtree and of the shadow trees in it, in the order of the tree. The node type comes from
   // Rust: the function runs in an algorithm of the tree, and a node can have an own `nodeType` of a script.
-  const elements = (root) => ($.kind(root) === 1 ? [root] : []).concat($.composedDescendants(root).filter((n) => $.kind(n) === 1));
+  // An `Attr` object has no descendants.
+  const elements = (root) => ($.kind(root) === 2 ? [] : ($.kind(root) === 1 ? [root] : []).concat($.composedDescendants(root).filter((n) => $.kind(n) === 1)));
 
   // Calls a reaction. An error goes to the error handler of the window, not to the script that changed the tree.
   const react = (el, callback, args) => {

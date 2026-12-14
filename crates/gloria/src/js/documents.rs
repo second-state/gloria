@@ -59,6 +59,9 @@ fn serialize_xml(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.importNode(document, node, deep)`: a copy of the node that the document owns.
 fn import_node(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let doc = doc_arg(vm, arg(args, 0))?;
+    if super::collections::attr_data(vm, arg(args, 1)).is_some() {
+        return Ok(super::collections::clone_attr(vm, arg(args, 1), doc));
+    }
     let n = node_arg(vm, arg(args, 1))?;
     if vm.kind(n) == NodeKind::Document {
         return dom_err(vm, "NotSupportedError", "A document cannot be imported");
@@ -70,6 +73,10 @@ fn import_node(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.adoptNode(document, node)`: removes the node from its parent and gives it to the document.
 fn adopt_node(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let doc = doc_arg(vm, arg(args, 0))?;
+    if super::collections::attr_data(vm, arg(args, 1)).is_some() {
+        super::collections::adopt_attr(vm, arg(args, 1), doc);
+        return Ok(arg(args, 1));
+    }
     let n = node_arg(vm, arg(args, 1))?;
     if vm.kind(n) == NodeKind::Document {
         return dom_err(vm, "NotSupportedError", "A document cannot be adopted");

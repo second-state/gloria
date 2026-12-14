@@ -1402,7 +1402,8 @@
     get statusText() { return ''; }
     get responseURL() { return this.#responseURL; }
     send(body = null) {
-      if (body !== null && body !== undefined && !isNode(body)) body = bodyInit(body);
+      // `(Document or XMLHttpRequestBodyInit)?`: another node converts to a string.
+      if (body !== null && body !== undefined && !(isNode(body) && $.kind(body) === 9)) body = bodyInit(body);
       if (this.#state !== 1 || this.#sent) fail('InvalidStateError', 'The request is not open');
       let bytes = null;
       const headers = this.#headers.map((h) => [h[0], h[1]]);

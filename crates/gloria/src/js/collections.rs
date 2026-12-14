@@ -110,16 +110,53 @@ pub(crate) struct AttrRef {
     value: String,
     /// The node document while the element is null.
     document: Value,
+    /// The listeners and the slots of the object: an `Attr` is a `Node`, and thus an `EventTarget`. The slot
+    /// `SLOT_CHILD_NODES` has its `childNodes`.
+    pub(crate) js: dom::JsData,
+}
+
+impl AttrRef {
+    /// The element of the attribute, or `None`.
+    pub(crate) fn element(&self, vm: &Vm) -> Option<NodeId> {
+        NodeId::from_value(vm, self.element)
+    }
+
+    pub(crate) fn local(&self) -> &str {
+        &self.local
+    }
+
+    /// The qualified name: `name` and `nodeName`.
+    pub(crate) fn qualified_name(&self) -> String {
+        match &self.prefix {
+            Some(p) => format!("{p}:{}", self.local),
+            None => self.local.clone(),
+        }
+    }
 }
 
 impl HostObject for AttrRef {
     fn heap_size(&self) -> usize {
-        self.local.capacity() + self.value.capacity() + self.namespace.as_ref().map_or(0, String::capacity) + self.prefix.as_ref().map_or(0, String::capacity)
+        self.local.capacity()
+            + self.value.capacity()
+            + self.namespace.as_ref().map_or(0, String::capacity)
+            + self.prefix.as_ref().map_or(0, String::capacity)
+            + self.js.listeners.capacity() * std::mem::size_of::<dom::Listener>()
+            + self.js.slots.capacity() * std::mem::size_of::<Value>()
     }
     fn trace(&self, tracer: &mut Tracer) {
         tracer.mark(self.element);
         tracer.mark(self.document);
+        self.js.trace(tracer);
     }
+}
+
+/// The data of an `Attr` object, or `None` for another value.
+pub(crate) fn attr_data(vm: &Vm, v: Value) -> Option<&AttrRef> {
+    vm.host_data::<AttrRef>(v)
+}
+
+pub(crate) fn attr_data_mut(vm: &mut Vm, v: Value) -> Option<&mut AttrRef> {
+    vm.host_data_mut::<AttrRef>(v)
 }
 
 pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
@@ -340,7 +377,7 @@ pub(crate) fn attr_object(vm: &mut Vm, element: Value, name: &str) -> Value {
         return a;
     }
     let proto = js(vm).proto("Attr");
-    let data = AttrRef { element, local: name.to_string(), namespace: None, prefix: None, value: String::new(), document: Value::NULL };
+    let data = AttrRef { element, local: name.to_string(), namespace: None, prefix: None, value: String::new(), document: Value::NULL, js: dom::JsData::default() };
     let a = Value::obj(vm.new_host_object(proto, Box::new(data)));
     if let Some(d) = dom::js_data_mut(vm, element) {
         d.attrs.push(a);
@@ -374,8 +411,58 @@ fn detach(vm: &mut Vm, element: NodeId, a: Value, value: String) {
 /// A new `Attr` object without an element (`createAttribute`, `createAttributeNS`).
 pub(crate) fn new_attr(vm: &mut Vm, document: NodeId, namespace: Option<String>, prefix: Option<String>, local: String) -> Value {
     let proto = js(vm).proto("Attr");
-    let data = AttrRef { element: Value::NULL, local, namespace, prefix, value: String::new(), document: document.value() };
+    let data = AttrRef { element: Value::NULL, local, namespace, prefix, value: String::new(), document: document.value(), js: dom::JsData::default() };
     Value::obj(vm.new_host_object(proto, Box::new(data)))
+}
+
+/// The value of an `Attr` object.
+pub(crate) fn attr_text(vm: &Vm, a: &AttrRef) -> String {
+    match a.element(vm) {
+        Some(el) => vm.attr(el, &a.local).unwrap_or("").to_string(),
+        None => a.value.clone(),
+    }
+}
+
+/// The node document of an `Attr` object.
+pub(crate) fn attr_document(vm: &Vm, a: &AttrRef) -> Value {
+    match a.element(vm) {
+        Some(el) => vm.document_of(el).value(),
+        None => a.document,
+    }
+}
+
+/// "Set an existing attribute value" (DOM, section 4.9.2).
+pub(crate) fn set_attr_text(vm: &mut Vm, attr: Value, v: String) -> JsResult<()> {
+    let a = attr_data(vm, attr).expect("an attribute");
+    match a.element(vm) {
+        Some(el) => {
+            let local = a.local.clone();
+            set_attribute(vm, el, &local, &v)
+        }
+        None => {
+            vm.note_host_bytes(v.len());
+            attr_data_mut(vm, attr).expect("an attribute").value = v;
+            Ok(())
+        }
+    }
+}
+
+/// A copy of an `Attr` object without an element, in the document `document` ("clone a node", DOM, section 4.4).
+pub(crate) fn clone_attr(vm: &mut Vm, attr: Value, document: NodeId) -> Value {
+    let a = attr_data(vm, attr).expect("an attribute");
+    let (namespace, prefix, local, value) = (a.namespace.clone(), a.prefix.clone(), a.local.clone(), attr_text(vm, a));
+    vm.note_host_bytes(value.len());
+    let copy = new_attr(vm, document, namespace, prefix, local);
+    attr_data_mut(vm, copy).expect("an attribute").value = value;
+    copy
+}
+
+/// `adoptNode` of an `Attr` object. An attribute of an element gets its node document from the element.
+pub(crate) fn adopt_attr(vm: &mut Vm, attr: Value, document: NodeId) {
+    let a = attr_data_mut(vm, attr).expect("an attribute");
+    if a.element.is_null() {
+        a.document = document.value();
+    }
 }
 
 /// "Set an attribute" (DOM, section 4.9.2): `setAttributeNode`, `setAttributeNodeNS`, `setNamedItem`, and
@@ -1093,11 +1180,7 @@ fn attr_ref(vm: &Vm, this: Value) -> &AttrRef {
 
 fn attr_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     this_attr(vm, this)?;
-    let a = attr_ref(vm, this);
-    let name = match &a.prefix {
-        Some(p) => format!("{p}:{}", a.local),
-        None => a.local.clone(),
-    };
+    let name = attr_ref(vm, this).qualified_name();
     Ok(vm.str(&name))
 }
 
@@ -1109,46 +1192,22 @@ fn attr_local_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn attr_value(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     this_attr(vm, this)?;
-    let a = attr_ref(vm, this);
-    let v = match NodeId::from_value(vm, a.element) {
-        Some(el) => vm.attr(el, &a.local).unwrap_or("").to_string(),
-        None => a.value.clone(),
-    };
+    let v = attr_text(vm, attr_ref(vm, this));
     Ok(vm.str(&v))
 }
 
-/// "Set an existing attribute value" (DOM, section 4.9.2).
 fn set_attr_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     this_attr(vm, this)?;
     let v = string(vm, arg(args, 0))?;
-    let a = attr_ref(vm, this);
-    match NodeId::from_value(vm, a.element) {
-        Some(el) => {
-            let local = a.local.clone();
-            set_attribute(vm, el, &local, &v)?;
-        }
-        None => {
-            vm.note_host_bytes(v.len());
-            vm.host_data_mut::<AttrRef>(this).expect("an attribute").value = v;
-        }
-    }
+    set_attr_text(vm, this, v)?;
     Ok(Value::UNDEFINED)
 }
 
 fn attr_owner(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     this_attr(vm, this)?;
     let a = attr_ref(vm, this);
-    let has = NodeId::from_value(vm, a.element).is_some_and(|e| vm.has_attr(e, &a.local));
+    let has = a.element(vm).is_some_and(|e| vm.has_attr(e, &a.local));
     Ok(if has { a.element } else { nv(None) })
-}
-
-fn attr_owner_document(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    this_attr(vm, this)?;
-    let a = attr_ref(vm, this);
-    Ok(match NodeId::from_value(vm, a.element) {
-        Some(el) => vm.document_of(el).value(),
-        None => a.document,
-    })
 }
 
 fn attr_namespace(vm: &mut Vm, this: Value, _: &[Value]) -> R {
@@ -1168,14 +1227,83 @@ fn attr_specified(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     Ok(Value::TRUE)
 }
 
-/// `setNamedItem` and `setNamedItemNS` of `NamedNodeMap`.
-fn set_named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+/// The element of a `NamedNodeMap`.
+fn this_attr_map(vm: &mut Vm, this: Value) -> JsResult<NodeId> {
     let o = this_collection(vm, this)?;
     let c = data(vm, o).expect("a collection");
-    let el = match (&c.kind, root_node(vm, c)) {
-        (Kind::Attrs, Some(el)) => el,
-        _ => return vm.type_err("Illegal invocation"),
-    };
+    match (&c.kind, root_node(vm, c)) {
+        (Kind::Attrs, Some(el)) => Ok(el),
+        _ => vm.type_err("Illegal invocation"),
+    }
+}
+
+/// A namespace argument (`DOMString?`). The tree keeps no namespace for an attribute: the functions with a
+/// namespace find the attribute by its local name, as `getAttributeNS` does. The conversion runs.
+fn namespace_arg(vm: &mut Vm, v: Value) -> JsResult<()> {
+    if !v.is_nullish() {
+        string(vm, v)?;
+    }
+    Ok(())
+}
+
+/// `getNamedItemNS` of `NamedNodeMap`.
+fn get_named_item_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_attr_map(vm, this)?;
+    namespace_arg(vm, arg(args, 0))?;
+    let local = string(vm, arg(args, 1))?;
+    Ok(if vm.has_attr(el, &local) { attr_object(vm, el.value(), &local) } else { Value::NULL })
+}
+
+/// Removes the attribute `name` of an element and gives its `Attr` object, or throws a `NotFoundError`.
+fn remove_by_name(vm: &mut Vm, el: NodeId, name: &str) -> R {
+    if !vm.has_attr(el, name) {
+        return super::dom_err(vm, "NotFoundError", &format!("The element has no attribute '{name}'"));
+    }
+    let a = attr_object(vm, el.value(), name);
+    remove_attribute(vm, el, name)?;
+    Ok(a)
+}
+
+/// `removeNamedItem` of `NamedNodeMap`: "remove an attribute by name".
+fn remove_named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_attr_map(vm, this)?;
+    let name = string(vm, arg(args, 0))?;
+    let name = super::node::html_name(vm, el, &name);
+    remove_by_name(vm, el, &name)
+}
+
+/// `removeNamedItemNS` of `NamedNodeMap`.
+fn remove_named_item_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_attr_map(vm, this)?;
+    namespace_arg(vm, arg(args, 0))?;
+    let local = string(vm, arg(args, 1))?;
+    remove_by_name(vm, el, &local)
+}
+
+/// `getAttributeNodeNS` of `Element`.
+fn get_attribute_node_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    namespace_arg(vm, arg(args, 0))?;
+    let local = string(vm, arg(args, 1))?;
+    Ok(if vm.has_attr(el, &local) { attr_object(vm, el.value(), &local) } else { Value::NULL })
+}
+
+/// `removeAttributeNode` of `Element`.
+fn remove_attribute_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let attr = arg(args, 0);
+    let Some(a) = attr_data(vm, attr) else { return vm.type_err("The argument is not an Attr") };
+    if a.element != el.value() {
+        return super::dom_err(vm, "NotFoundError", "The attribute is not an attribute of this element");
+    }
+    let local = a.local.clone();
+    remove_attribute(vm, el, &local)?;
+    Ok(attr)
+}
+
+/// `setNamedItem` and `setNamedItemNS` of `NamedNodeMap`.
+fn set_named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_attr_map(vm, this)?;
     set_attr_node(vm, el, arg(args, 0))
 }
 
@@ -1187,9 +1315,17 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
     define(
         vm,
         protos["NamedNodeMap"],
-        &[("getNamedItem", 1, named_item), ("setNamedItem", 1, set_named_item), ("setNamedItemNS", 1, set_named_item)],
+        &[
+            ("getNamedItem", 1, named_item),
+            ("getNamedItemNS", 2, get_named_item_ns),
+            ("setNamedItem", 1, set_named_item),
+            ("setNamedItemNS", 1, set_named_item),
+            ("removeNamedItem", 1, remove_named_item),
+            ("removeNamedItemNS", 2, remove_named_item_ns),
+        ],
         &[],
     );
+    define(vm, protos["Element"], &[("getAttributeNodeNS", 2, get_attribute_node_ns), ("removeAttributeNode", 1, remove_attribute_node)], &[]);
     define(
         vm,
         protos["CSSStyleDeclaration"],
@@ -1209,11 +1345,8 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
         &[
             ("name", attr_name, None),
             ("localName", attr_local_name, None),
-            ("nodeName", attr_name, None),
             ("value", attr_value, Some(set_attr_value)),
-            ("nodeValue", attr_value, Some(set_attr_value)),
             ("ownerElement", attr_owner, None),
-            ("ownerDocument", attr_owner_document, None),
             ("specified", attr_specified, None),
             ("namespaceURI", attr_namespace, None),
             ("prefix", attr_prefix, None),
