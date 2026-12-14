@@ -1243,11 +1243,22 @@
   const imageSrcset = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'srcset');
   const imageSizes = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'sizes');
   const imageWidth = reflectors.uint('width'), imageHeight = reflectors.uint('height');
+  // HTML Standard, section 4.8.4.4: the size of the content box if the image is rendered, else the natural size,
+  // else 0. Chrome and Firefox give the attribute before the natural size when the image is not rendered, so the
+  // getters do the same. `i` is 0 for the width and 1 for the height.
+  const imageSize = (el, i) => {
+    if ($.image('rendered', el)) {
+      const [a, b, c, d] = i === 0 ? ['border-left-width', 'border-right-width', 'padding-left', 'padding-right']
+        : ['border-top-width', 'border-bottom-width', 'padding-top', 'padding-bottom'];
+      return Math.max(0, Math.round($.rect(el)[2 + i] - px(el, a) - px(el, b) - px(el, c) - px(el, d)));
+    }
+    const n = nonNegative($.attr(el, i === 0 ? 'width' : 'height'));
+    return n !== null && n <= MAX ? n : $.image('info', el)[1 + i];
+  };
   mix(P('HTMLImageElement'), {
-    // The attribute as an `unsigned long`, else the size of the box.
-    get width() { const n = nonNegative($.attr(this, 'width')); return n !== null && n <= MAX ? n : Math.round($.rect(this)[2]); },
+    get width() { return imageSize(node(this), 0); },
     set width(v) { imageWidth.set.call(this, v); },
-    get height() { const n = nonNegative($.attr(this, 'height')); return n !== null && n <= MAX ? n : Math.round($.rect(this)[3]); },
+    get height() { return imageSize(node(this), 1); },
     set height(v) { imageHeight.set.call(this, v); },
     get complete() { return $.image('info', this)[0]; },
     get naturalWidth() { return $.image('info', this)[1]; },

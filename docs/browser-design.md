@@ -1020,7 +1020,10 @@ decoder as a PNG file.
 
 The page loads only the source that the element shows. The natural size of the image is its size in pixels divided
 by the density: an image of 200 pixels with the descriptor `2x` is 100 CSS pixels wide. `naturalWidth`,
-`naturalHeight`, and `currentSrc` give the same values to scripts. A change of the viewport, of the device pixel
+`naturalHeight`, and `currentSrc` give the same values to scripts. `img.width` and `img.height` give the size of
+the content box of a rendered image (HTML Standard, section 4.8.4.4). For an image that is not rendered, they give
+the `width` and `height` attributes, else the natural size, else 0: the standard does not name the attributes, but
+Chrome and Firefox read them (tests: `tests/dom_img_size.rs`). A change of the viewport, of the device pixel
 ratio, or of one of the attributes selects again; if the new source is not loaded, the page loads it and the element
 gets a `load` or an `error` event. `input type=image` and the images of CSS have only one URL.
 
