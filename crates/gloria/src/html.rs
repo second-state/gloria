@@ -4,6 +4,7 @@
 //! runs the script before the next step (`DocumentParser`). The bindings parse a fragment in one call (`innerHTML`).
 
 use crate::dom::{Attr, Dom, DomTree, NodeId, NodeKind, QuirksMode};
+use crate::xml::{XML_NS, XMLNS_NS};
 use gloria_js::Vm;
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
@@ -14,6 +15,8 @@ use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
 /// How a sink gets the DOM tree. html5ever gives the sink only a shared reference to itself.
 trait Access {
@@ -641,7 +644,16 @@ fn serialize_work(dom: &Dom, mut work: Vec<Work>, out: &mut String, shadow: Opti
                 out.push_str(name);
                 for a in &e.attrs {
                     out.push(' ');
-                    if let Some(p) = &a.name.prefix {
+                    // The serialized name of an attribute (HTML, section 13.3, "serializing HTML fragments").
+                    let prefix = match &*a.name.ns {
+                        "" => None,
+                        XML_NS => Some("xml"),
+                        XMLNS_NS if &*a.name.local == "xmlns" => None,
+                        XMLNS_NS => Some("xmlns"),
+                        XLINK_NS => Some("xlink"),
+                        _ => a.name.prefix.as_deref(),
+                    };
+                    if let Some(p) = prefix {
                         out.push_str(p);
                         out.push(':');
                     }

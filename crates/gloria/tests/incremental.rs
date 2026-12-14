@@ -89,6 +89,11 @@ if (!window.__ready) {
     case 9: document.documentElement.setAttribute('style', pick(['', 'font-size:20px', 'font-size:12px', 'color:navy'], c)); break;
     case 10: if (e.querySelectorAll('*').length < 8) f.parentNode.insertBefore(e.cloneNode(true), f); break;
     case 11: if (c % 2) e.value = pick(['', 'abc'], c >> 1); else e.checked = !e.checked; break;
+    case 12:
+        var spaces = ['urn:x', 'http://www.w3.org/1999/xlink'];
+        if (c % 3) e.setAttributeNS(pick(spaces, c), pick(['x:', 'xlink:'], c) + pick(attrs, c >> 2), pick(values, c >> 5));
+        else e.removeAttributeNS(pick(spaces, c >> 1), pick(attrs, c >> 2));
+        break;
     }
 })"#;
 
@@ -302,6 +307,19 @@ fn selector_cases() {
 }
 
 /// A document in quirks mode: classes and ids match without case.
+#[test]
+fn attributes_with_a_namespace() {
+    // An attribute with a namespace changes the selectors with `*|`, and not the selectors without a namespace.
+    const OPS: [u32; 10] = [0, 2, 3, 3, 12, 12, 12, 12, 5, 7];
+    let html = "<!DOCTYPE html><style>[title] { color: red } [*|title] { background: lime } [*|href='x'] { margin: 3px } [*|width] p { padding: 2px }
+                [class~=a][*|hidden] { display: none } [href] { border: 1px solid }</style>
+                <div class=a><p title=t>one</p><a href=x>two</a></div><p>three</p><div><span class=b>four</span></div>";
+    for round in 0..3 * rounds() {
+        let mut h = common::harness(html);
+        h.mutate_with("attributes with a namespace", round as u64 + 500, 60, MUTATE, &OPS);
+    }
+}
+
 #[test]
 fn quirks_mode() {
     const QUIRKS: &str =

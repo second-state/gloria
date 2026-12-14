@@ -6,7 +6,7 @@ use crate::css::select::{parse_selectors, Impl, Matcher};
 use crate::dom::{self, Attr, DomTree, NodeId, NodeKind, QuirksMode, ReadyState};
 use gloria_js::heap::WEC;
 use gloria_js::{JsResult, ObjId, Value, Vm};
-use html5ever::{LocalName, QualName};
+use html5ever::{LocalName, Namespace, Prefix, QualName};
 use selectors::parser::SelectorList;
 use std::collections::HashMap;
 
@@ -47,7 +47,7 @@ pub(crate) fn record(
     removed: &[NodeId],
     prev: Option<NodeId>,
     next: Option<NodeId>,
-    attr: Option<&str>,
+    attr: Option<(&str, &str)>,
     old: Option<&str>,
 ) -> JsResult<()> {
     // A change of the tree can change the nodes of a slot.
@@ -58,16 +58,21 @@ pub(crate) fn record(
     }
     let kind = vm.str(kind);
     let (added_nodes, removed_nodes): (Vec<Value>, Vec<Value>) = (added.iter().map(|n| n.value()).collect(), removed.iter().map(|n| n.value()).collect());
-    let (attr, old) = (opt_str(vm, attr), opt_str(vm, old));
+    // The local name of the attribute and its namespace (null for no namespace).
+    let (ns, attr) = match attr {
+        Some((ns, local)) => (opt_str(vm, Some(ns).filter(|n| !n.is_empty())), vm.str(local)),
+        None => (Value::NULL, Value::NULL),
+    };
+    let old = opt_str(vm, old);
     if observing {
         // `addedNodes` and `removedNodes` of a `MutationRecord` are static `NodeList` objects.
         let added = collections::new(vm, target.value(), Kind::Static(added_nodes.clone()));
         let removed = collections::new(vm, target.value(), Kind::Static(removed_nodes.clone()));
-        hook(vm, "mutation", &[kind, target.value(), added, removed, nv(prev), nv(next), attr, old])?;
+        hook(vm, "mutation", &[kind, target.value(), added, removed, nv(prev), nv(next), attr, old, ns])?;
     }
     let added = Value::obj(vm.new_array(added_nodes));
     let removed = Value::obj(vm.new_array(removed_nodes));
-    let args = [kind, target.value(), added, removed, nv(prev), nv(next), attr, old];
+    let args = [kind, target.value(), added, removed, nv(prev), nv(next), attr, old, ns];
     // The reactions of custom elements wait until the function of the DOM returns to the script (`js::boundary`).
     if custom && hook(vm, "customReaction", &args)? == Value::TRUE {
         vm.request_boundary();
@@ -257,19 +262,37 @@ pub(crate) fn replace_all(vm: &mut Vm, parent: NodeId, node: Option<NodeId>) -> 
     }
 }
 
-/// Sets an attribute, with a record for the observers. All bindings set attributes with this function.
+/// Sets the attribute without a namespace whose local name is `name`, with a record for the observers.
 pub(crate) fn set_attribute(vm: &mut Vm, el: NodeId, name: &str, value: &str) -> JsResult<()> {
-    let old = vm.attr(el, name).map(str::to_string);
-    vm.set_attr(el, name, value);
-    attribute_changed(vm, el, name)?;
-    record(vm, "attributes", el, &[], &[], None, None, Some(name), old.as_deref())
+    set_attribute_ns(vm, el, QualName::new(None, html5ever::ns!(), LocalName::from(name)), value)
 }
 
+/// Sets the attribute with the namespace and the local name of `name` (`DomTree::set_attr_ns`), with a record
+/// for the observers. All bindings set attributes with this function.
+pub(crate) fn set_attribute_ns(vm: &mut Vm, el: NodeId, name: QualName, value: &str) -> JsResult<()> {
+    let (ns, local) = (name.ns.clone(), name.local.clone());
+    let old = vm.element(el).and_then(|e| e.attr_ns(&ns, &local)).map(str::to_string);
+    vm.set_attr_ns(el, name, value);
+    if ns.is_empty() {
+        attribute_changed(vm, el, &local)?;
+    }
+    record(vm, "attributes", el, &[], &[], None, None, Some((&ns, &local)), old.as_deref())
+}
+
+/// Removes the attribute without a namespace whose local name is `name`, with a record for the observers.
 pub(crate) fn remove_attribute(vm: &mut Vm, el: NodeId, name: &str) -> JsResult<()> {
-    let old = vm.attr(el, name).map(str::to_string);
-    if vm.remove_attr(el, name) {
-        attribute_changed(vm, el, name)?;
-        record(vm, "attributes", el, &[], &[], None, None, Some(name), old.as_deref())?;
+    remove_attribute_ns(vm, el, "", name)
+}
+
+/// Removes the attribute with the namespace `ns` ("" for no namespace) and the local name `local`, with a record
+/// for the observers.
+pub(crate) fn remove_attribute_ns(vm: &mut Vm, el: NodeId, ns: &str, local: &str) -> JsResult<()> {
+    let old = vm.element(el).and_then(|e| e.attr_ns(ns, local)).map(str::to_string);
+    if vm.remove_attr_ns(el, ns, local) {
+        if ns.is_empty() {
+            attribute_changed(vm, el, local)?;
+        }
+        record(vm, "attributes", el, &[], &[], None, None, Some((ns, local)), old.as_deref())?;
     }
     Ok(())
 }
@@ -648,11 +671,14 @@ pub(crate) fn precedes(vm: &Vm, a: NodeId, b: NodeId) -> bool {
     }
 }
 
-/// A node for `compareDocumentPosition`: the node, or the element of an `Attr` object, and the local name of
-/// the attribute. An `Attr` object without an element has no node.
-fn position_node(vm: &mut Vm, v: Value, this: bool) -> JsResult<(Option<NodeId>, Option<String>)> {
+/// The namespace ("" for no namespace) and the local name of an attribute.
+type AttrKey = (String, String);
+
+/// A node for `compareDocumentPosition`: the node, or the element of an `Attr` object, and the namespace and the
+/// local name of the attribute. An `Attr` object without an element has no node.
+fn position_node(vm: &mut Vm, v: Value, this: bool) -> JsResult<(Option<NodeId>, Option<AttrKey>)> {
     if let Some(a) = collections::attr_data(vm, v) {
-        return Ok((a.element(vm), Some(a.local().to_string())));
+        return Ok((a.element(vm), Some((a.ns().to_string(), a.local().to_string()))));
     }
     let n = if this { this_node(vm, v)? } else { node_arg(vm, v)? };
     Ok((Some(n), None))
@@ -673,12 +699,12 @@ fn compare_document_position(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if let (Some(attr1), Some(attr2)) = (&attr1, &attr2) {
         if node1 == node2 {
             // Two attributes of one element: the order of the attribute list.
-            let names = vm.element(node2).expect("an element").attrs.iter().map(|a| a.name.local.to_string());
-            for name in names {
-                if name == *attr1 {
+            let is = |a: &Attr, key: &AttrKey| *a.name.ns == *key.0 && *a.name.local == *key.1;
+            for a in &vm.element(node2).expect("an element").attrs {
+                if is(a, attr1) {
                     return Ok(Value::int(32 | 2));
                 }
-                if name == *attr2 {
+                if is(a, attr2) {
                     return Ok(Value::int(32 | 4));
                 }
             }
@@ -1027,7 +1053,7 @@ fn get_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     let name = html_name(vm, el, &name);
-    let value = vm.attr(el, &name).map(str::to_string);
+    let value = vm.element(el).expect("an element").find_qualified(&name).map(|a| a.value.clone());
     Ok(opt_str(vm, value.as_deref()))
 }
 
@@ -1039,15 +1065,21 @@ fn set_attribute_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         return dom_err(vm, "InvalidCharacterError", "The attribute name is not valid");
     }
     let name = html_name(vm, el, &name);
-    set_attribute(vm, el, &name, &value)?;
+    // The first attribute with the qualified name changes. Else the element gets an attribute without a
+    // namespace (DOM, section 4.9, `setAttribute`).
+    match vm.element(el).expect("an element").find_qualified(&name).map(|a| a.name.clone()) {
+        Some(q) => set_attribute_ns(vm, el, q, &value)?,
+        None => set_attribute(vm, el, &name, &value)?,
+    }
     Ok(Value::UNDEFINED)
 }
 
 fn remove_attribute_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let name = html_name(vm, el, &name);
-    remove_attribute(vm, el, &name)?;
+    if let Some((ns, local)) = collections::attr_by_name(vm, el, &name) {
+        remove_attribute_ns(vm, el, &ns, &local)?;
+    }
     Ok(Value::UNDEFINED)
 }
 
@@ -1055,7 +1087,46 @@ fn has_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     let name = html_name(vm, el, &name);
-    Ok(Value::bool(vm.has_attr(el, &name)))
+    Ok(Value::bool(vm.element(el).expect("an element").find_qualified(&name).is_some()))
+}
+
+fn get_attribute_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let ns = collections::namespace_arg(vm, arg(args, 0))?;
+    let local = string(vm, arg(args, 1))?;
+    let value = vm.element(el).expect("an element").attr_ns(&ns, &local).map(str::to_string);
+    Ok(opt_str(vm, value.as_deref()))
+}
+
+fn set_attribute_ns_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let ns = if arg(args, 0).is_nullish() { None } else { Some(string(vm, arg(args, 0))?) };
+    let name = string(vm, arg(args, 1))?;
+    let value = string(vm, arg(args, 2))?;
+    let (ns, prefix, local) = validate_and_extract(vm, ns, &name, false)?;
+    let ns = ns.unwrap_or_default();
+    // "Set an attribute value": an attribute that exists keeps its prefix.
+    let prefix = match vm.element(el).expect("an element").find_ns(&ns, &local) {
+        Some(a) => a.name.prefix.clone(),
+        None => prefix.map(|p| Prefix::from(&*p)),
+    };
+    set_attribute_ns(vm, el, QualName::new(prefix, Namespace::from(ns), LocalName::from(local)), &value)?;
+    Ok(Value::UNDEFINED)
+}
+
+fn remove_attribute_ns_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let ns = collections::namespace_arg(vm, arg(args, 0))?;
+    let local = string(vm, arg(args, 1))?;
+    remove_attribute_ns(vm, el, &ns, &local)?;
+    Ok(Value::UNDEFINED)
+}
+
+fn has_attribute_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, this)?;
+    let ns = collections::namespace_arg(vm, arg(args, 0))?;
+    let local = string(vm, arg(args, 1))?;
+    Ok(Value::bool(vm.element(el).expect("an element").find_ns(&ns, &local).is_some()))
 }
 
 fn toggle_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -1065,19 +1136,19 @@ fn toggle_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         return dom_err(vm, "InvalidCharacterError", "The attribute name is not valid");
     }
     let name = html_name(vm, el, &name);
-    let has = vm.has_attr(el, &name);
-    let want = if arg(args, 1).is_undefined() { !has } else { vm.to_boolean(arg(args, 1)) };
-    if want && !has {
-        set_attribute(vm, el, &name, "")?;
-    } else if !want && has {
-        remove_attribute(vm, el, &name)?;
+    let found = collections::attr_by_name(vm, el, &name);
+    let want = if arg(args, 1).is_undefined() { found.is_none() } else { vm.to_boolean(arg(args, 1)) };
+    match found {
+        None if want => set_attribute(vm, el, &name, "")?,
+        Some((ns, local)) if !want => remove_attribute_ns(vm, el, &ns, &local)?,
+        _ => {}
     }
     Ok(Value::bool(want))
 }
 
 fn get_attribute_names(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let el = this_el(vm, this)?;
-    let names: Vec<String> = vm.element(el).expect("an element").attrs.iter().map(|a| a.name.local.to_string()).collect();
+    let names: Vec<String> = vm.element(el).expect("an element").attrs.iter().map(Attr::qualified_name).collect();
     let values = names.iter().map(|n| vm.str(n)).collect();
     Ok(Value::obj(vm.new_array(values)))
 }
@@ -1514,12 +1585,18 @@ fn internal_kind(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::int(0))
 }
 
-/// `$.validateAndExtract(namespace, qualifiedName)` for an attribute: `[namespace, prefix, localName]`.
-fn internal_validate_and_extract(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let ns = if arg(args, 0).is_nullish() { None } else { Some(string(vm, arg(args, 0))?) };
-    let name = string(vm, arg(args, 1))?;
-    let (ns, prefix, local) = validate_and_extract(vm, ns, &name, false)?;
-    let parts = vec![opt_str(vm, ns.as_deref()), opt_str(vm, prefix.as_deref()), vm.str(&local)];
+/// `$.attrList(el)`: the attribute list of an element as `[namespace, localName, value, ...]`, with null for no
+/// namespace.
+fn internal_attr_list(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let attrs: Vec<(String, String, String)> =
+        vm.element(el).expect("an element").attrs.iter().map(|a| (a.name.ns.to_string(), a.name.local.to_string(), a.value.clone())).collect();
+    let mut parts = Vec::with_capacity(attrs.len() * 3);
+    for (ns, local, value) in attrs {
+        parts.push(opt_str(vm, Some(ns.as_str()).filter(|n| !n.is_empty())));
+        parts.push(vm.str(&local));
+        parts.push(vm.str(&value));
+    }
     Ok(Value::obj(vm.new_array(parts)))
 }
 
@@ -1727,6 +1804,10 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("toggleAttribute", 1, toggle_attribute),
             ("getAttributeNames", 0, get_attribute_names),
             ("hasAttributes", 0, has_attributes),
+            ("getAttributeNS", 2, get_attribute_ns),
+            ("setAttributeNS", 3, set_attribute_ns_native),
+            ("removeAttributeNS", 2, remove_attribute_ns_native),
+            ("hasAttributeNS", 2, has_attribute_ns),
             ("setAttributeNode", 1, set_attribute_node),
             ("setAttributeNodeNS", 1, set_attribute_node),
             ("matches", 1, matches),
@@ -1794,9 +1875,9 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("insert", 3, internal_insert),
         ("remove", 1, internal_remove),
         ("kind", 1, internal_kind),
-        ("validateAndExtract", 2, internal_validate_and_extract),
         ("isHtml", 2, internal_is_html),
         ("attr", 2, internal_attr),
+        ("attrList", 1, internal_attr_list),
         ("setAttr", 3, internal_set_attr),
         ("slot", 2, internal_slot),
         ("setSlot", 3, internal_set_slot),

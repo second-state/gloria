@@ -117,7 +117,7 @@ fn set_attribute_node_attaches_the_attribute() {
 }
 
 #[test]
-fn a_namespaced_attribute_attaches_with_its_local_name() {
+fn a_namespaced_attribute_keeps_its_qualified_name() {
     let mut h = harness("<body><p id=p>");
     let out = eval(
         &mut h,
@@ -131,7 +131,7 @@ fn a_namespaced_attribute_attaches_with_its_local_name() {
          return [p.attributes[1] === a, p.getAttributeNode('Foo'), a.name, a.namespaceURI, a.ownerElement === p, p.hasAttribute('bar'), p.getAttributeNames().join(),
                  b.ownerElement === p];",
     );
-    assert_eq!(out, r#"[true,null,"x:Foo","urn:x",true,false,"id,Foo,Bar",true]"#);
+    assert_eq!(out, r#"[true,null,"x:Foo","urn:x",true,false,"id,x:Foo,Bar",true]"#);
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn a_page_that_changes_the_prototypes_does_not_change_the_bindings() {
          try { new StaticRange({ startContainer: a, startOffset: 0, endContainer: p, endOffset: 0 }); } catch (e) { rangeError = e.name; }
          return [old, value.get.call(a), owner.call(a) === p, owner.call(b) === p, p.outerHTML, rangeError, calls];",
     );
-    assert_eq!(out, r#"[null,"v",true,true,"<p id=\"p\" title=\"v\" lang=\"\"></p>","InvalidNodeTypeError",0]"#);
+    assert_eq!(out, r#"[null,"v",true,true,"<p id=\"p\" title=\"v\" x:lang=\"\"></p>","InvalidNodeTypeError",0]"#);
 }
 
 /// `Attr` inherits from `Node` (DOM, section 4.9.2): it is a node without a parent and without children.
@@ -444,7 +444,7 @@ fn names_follow_the_dom_standard() {
     let docs = list(&[(ok, 3), (ice, 3), (ok, 1), (ice, 1), (nse, 1), (ok, 1)]);
     assert_eq!(
         out,
-        format!("[[{}],[{}],[{}],[{}],[{}],\"id,a\\u000bb,1:a,2x,na\",[{docs}],\"NamespaceError true null\"]", expected[0], expected[1], expected[2], expected[3], expected[4])
+        format!("[[{}],[{}],[{}],[{}],[{}],\"id,a\\u000bb,1:a,2x,q:Na\",[{docs}],\"NamespaceError true null\"]", expected[0], expected[1], expected[2], expected[3], expected[4])
     );
 }
 

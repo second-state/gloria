@@ -9,7 +9,7 @@ use crate::geom::{Point, Rect};
 use crate::net::form::{Entry, EntryValue};
 use crate::style::ComputedStyle;
 use gloria_js::{HostHooks, HostObject, ObjId, Tracer, Value, Vm};
-use html5ever::{LocalName, QualName};
+use html5ever::{LocalName, Namespace, QualName};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -79,10 +79,31 @@ impl ElementState {
     }
 }
 
+/// An attribute of an element (DOM, section 4.9.2): a namespace, a prefix, a local name, and a value. The
+/// namespace and the local name identify the attribute in its element.
 #[derive(Clone, Debug)]
 pub struct Attr {
     pub name: QualName,
     pub value: String,
+}
+
+impl Attr {
+    /// True if the qualified name of the attribute is `name`: the local name, or the prefix, ':', and the local
+    /// name. The comparison makes no string.
+    pub fn has_qualified_name(&self, name: &str) -> bool {
+        match &self.name.prefix {
+            None => &*self.name.local == name,
+            Some(p) => name.strip_prefix(&**p).and_then(|r| r.strip_prefix(':')) == Some(&*self.name.local),
+        }
+    }
+
+    /// The qualified name: the local name, or the prefix, ':', and the local name.
+    pub fn qualified_name(&self) -> String {
+        match &self.name.prefix {
+            None => self.name.local.to_string(),
+            Some(p) => format!("{p}:{}", self.name.local),
+        }
+    }
 }
 
 /// The pseudo-elements that have a style slot.
@@ -149,8 +170,23 @@ impl ElementData {
     pub fn classes(&self) -> &[String] {
         &self.classes
     }
+    /// The value of the attribute without a namespace whose local name is `name`. The engine reads the
+    /// attributes of HTML, CSS, and SVG with this function.
     pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find(|a| a.name.ns.is_empty() && &*a.name.local == name).map(|a| a.value.as_str())
+        self.attr_ns("", name)
+    }
+    /// The value of the attribute with the namespace `ns` ("" for no namespace) and the local name `local`.
+    pub fn attr_ns(&self, ns: &str, local: &str) -> Option<&str> {
+        self.find_ns(ns, local).map(|a| a.value.as_str())
+    }
+    /// "Get an attribute by namespace and local name" (DOM, section 4.9.2). `ns` is "" for no namespace.
+    pub fn find_ns(&self, ns: &str, local: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|a| &*a.name.ns == ns && &*a.name.local == local)
+    }
+    /// The first attribute whose qualified name is `name` ("get an attribute by name", DOM, section 4.9.2,
+    /// after the change of the name to lower case).
+    pub fn find_qualified(&self, name: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|a| a.has_qualified_name(name))
     }
     pub fn is_html(&self, name: &str) -> bool {
         self.name.ns == html5ever::ns!(html) && &*self.name.local == name
@@ -391,8 +427,8 @@ pub(crate) fn is_custom_name(name: &str) -> bool {
 /// (`crate::css::invalidate`).
 #[derive(Clone, Debug)]
 pub(crate) enum Change {
-    /// An attribute changed. `old` is its value before the change.
-    Attr { node: NodeId, name: LocalName, old: Option<String> },
+    /// An attribute changed. `ns` is its namespace ("" for no namespace), and `old` is its value before the change.
+    Attr { node: NodeId, ns: Namespace, name: LocalName, old: Option<String> },
     /// The state of an element changed. `old` is the state before the change.
     State { node: NodeId, old: ElementState },
     /// `child` is a new child of `parent`.
@@ -2390,39 +2426,52 @@ pub trait DomTree {
         }
     }
 
+    /// Sets the attribute without a namespace whose local name is `name`.
     fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
+        self.set_attr_ns(n, QualName::new(None, html5ever::ns!(), LocalName::from(name)), value);
+    }
+
+    /// Sets the attribute with the namespace and the local name of `name`. An attribute that exists gets the
+    /// value and the prefix of `name`, and it keeps its place in the list. Else the element gets a new attribute
+    /// at the end of the list.
+    fn set_attr_ns(&mut self, n: NodeId, name: QualName, value: &str) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
-            let local = LocalName::from(name);
-            let old_id = if name == "id" { e.id.take() } else { None };
-            let old = match e.attrs.iter_mut().find(|a| a.name.ns.is_empty() && a.name.local == local) {
-                Some(a) => Some(std::mem::replace(&mut a.value, value.to_string())),
+            // Only an attribute without a namespace has a meaning for HTML. The name "" matches no rule below.
+            let (ns, local) = (name.ns.clone(), name.local.clone());
+            let key: &str = if ns.is_empty() { &local } else { "" };
+            let old_id = if key == "id" { e.id.take() } else { None };
+            let old = match e.attrs.iter_mut().find(|a| a.name.ns == name.ns && a.name.local == name.local) {
+                Some(a) => {
+                    a.name.prefix = name.prefix;
+                    Some(std::mem::replace(&mut a.value, value.to_string()))
+                }
                 None => {
-                    e.attrs.push(Attr { name: QualName::new(None, html5ever::ns!(), local.clone()), value: value.to_string() });
+                    e.attrs.push(Attr { name, value: value.to_string() });
                     None
                 }
             };
             e.refresh();
-            let details = matches!(name, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
+            let details = matches!(key, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
             let was_open = old.is_some();
-            let named = name == "name" && can_give_name(e);
-            let table = table_of(name).map(|t| (t, old.clone()));
+            let named = key == "name" && can_give_name(e);
+            let table = table_of(key).map(|t| (t, old.clone()));
             self.vm_mut().note_host_bytes(value.len() + if old.is_none() { std::mem::size_of::<Attr>() + 16 } else { 0 });
-            note(self.vm_mut(), Change::Attr { node: n, name: local, old });
+            note(self.vm_mut(), Change::Attr { node: n, ns, name: local.clone(), old });
             if named {
                 let s = state_mut(self.vm_mut());
                 s.has_named = true;
                 s.names_version += 1;
             }
-            if name == "id" {
+            if key == "id" {
                 id_changed(self.vm_mut(), n, old_id);
             }
             if let Some((t, old)) = table {
                 indexed_changed(self.vm_mut(), n, t, old);
             }
-            if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
-                slots_after_attr(self.vm_mut(), n, name);
+            if matches!(key, "slot" | "name") && state(self.vm()).has_shadow {
+                slots_after_attr(self.vm_mut(), n, key);
             }
-            match name {
+            match key {
                 "open" if details => details_after_open(self.vm_mut(), n, was_open),
                 "name" if details => details_joins_group(self.vm_mut(), n),
                 "width" | "height" => crate::canvas::size_attr_changed(self.vm_mut(), n),
@@ -2432,38 +2481,47 @@ pub trait DomTree {
         }
     }
 
-    /// Removes an attribute. Returns true if the element had the attribute.
+    /// Removes the attribute without a namespace whose local name is `name`. Returns true if the element had the
+    /// attribute.
     fn remove_attr(&mut self, n: NodeId, name: &str) -> bool {
+        self.remove_attr_ns(n, "", name)
+    }
+
+    /// Removes the attribute with the namespace `ns` ("" for no namespace) and the local name `local`. Returns
+    /// true if the element had the attribute.
+    fn remove_attr_ns(&mut self, n: NodeId, ns: &str, local: &str) -> bool {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
-            if let Some(at) = e.attrs.iter().position(|a| a.name.ns.is_empty() && &*a.name.local == name) {
+            let same = |a: &Attr| &*a.name.ns == ns && &*a.name.local == local;
+            if let Some(at) = e.attrs.iter().position(same) {
                 let old = e.attrs.remove(at);
-                e.attrs.retain(|a| !(a.name.ns.is_empty() && &*a.name.local == name));
-                let old_id = if name == "id" { e.id.take() } else { None };
+                e.attrs.retain(|a| !same(a));
+                let key = if ns.is_empty() { local } else { "" };
+                let old_id = if key == "id" { e.id.take() } else { None };
                 e.refresh();
-                let details = name == "open" && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
-                let named = name == "name" && can_give_name(e);
-                let table = table_of(name).map(|t| (t, Some(old.value.clone())));
-                crate::js::collections::attr_removed(self.vm_mut(), n, name, &old.value);
-                note(self.vm_mut(), Change::Attr { node: n, name: old.name.local, old: Some(old.value) });
+                let details = key == "open" && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
+                let named = key == "name" && can_give_name(e);
+                let table = table_of(key).map(|t| (t, Some(old.value.clone())));
+                crate::js::collections::attr_removed(self.vm_mut(), n, ns, local, &old.value);
+                note(self.vm_mut(), Change::Attr { node: n, ns: old.name.ns, name: old.name.local, old: Some(old.value) });
                 if named {
                     state_mut(self.vm_mut()).names_version += 1;
                 }
-                if name == "id" {
+                if key == "id" {
                     id_changed(self.vm_mut(), n, old_id);
                 }
                 if let Some((t, old)) = table {
                     indexed_changed(self.vm_mut(), n, t, old);
                 }
-                if matches!(name, "slot" | "name") && state(self.vm()).has_shadow {
-                    slots_after_attr(self.vm_mut(), n, name);
+                if matches!(key, "slot" | "name") && state(self.vm()).has_shadow {
+                    slots_after_attr(self.vm_mut(), n, key);
                 }
                 if details {
                     details_after_open(self.vm_mut(), n, true);
                 }
-                if matches!(name, "width" | "height") {
+                if matches!(key, "width" | "height") {
                     crate::canvas::size_attr_changed(self.vm_mut(), n);
                 }
-                if name == "type" {
+                if key == "type" {
                     crate::forms::type_changed(self.vm_mut(), n);
                 }
                 return true;

@@ -328,14 +328,15 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
     let mut states_seen = HashSet::new();
     for change in changes {
         match change {
-            Change::Attr { node, name, old } => {
-                let new = dom.attr(*node, name);
-                if !attrs_seen.insert((*node, name)) || old.as_deref() == new || !dom.is_connected(*node) {
+            Change::Attr { node, ns, name, old } => {
+                let new = dom.element(*node).and_then(|e| e.attr_ns(ns, name));
+                if !attrs_seen.insert((*node, ns, name)) || old.as_deref() == new || !dom.is_connected(*node) {
                     continue;
                 }
                 let (old, new) = (old.as_deref().unwrap_or(""), new.unwrap_or(""));
                 let mut reach = Features::of(&features.attrs, name);
-                match &**name {
+                // Only an attribute without a namespace is a class, an id, or a style. The name "" is not one.
+                match if ns.is_empty() { &**name } else { "" } {
                     "class" => {
                         let (a, b): (Vec<&str>, Vec<&str>) = (old.split_ascii_whitespace().collect(), new.split_ascii_whitespace().collect());
                         for class in a.iter().filter(|c| !b.contains(c)).chain(b.iter().filter(|c| !a.contains(c))) {

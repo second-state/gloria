@@ -3272,7 +3272,20 @@ Implemented:
   `textContent` are its value, an insertion of it or into it throws a `HierarchyRequestError`, and
   `compareDocumentPosition` has the steps for attributes. `$.kind` gives 2, so `S.isNode` is true for it.
 - `lookupNamespaceURI`, `lookupPrefix`, and `isDefaultNamespace` (`js/node.rs`) read the namespace declarations of
-  the tree: the attributes in the XMLNS namespace that the XML parser makes.
+  the tree: the attributes in the XMLNS namespace that the XML parser or `setAttributeNS` makes.
+- An attribute of the tree has a namespace, a prefix, and a local name (`dom::Attr`; DOM, section 4.9.2; the tests
+  are `tests/dom_attr_ns.rs`). The namespace and the local name identify the attribute in its element. The functions
+  with a qualified name (`getAttribute`, `setAttribute`, `hasAttribute`, `removeAttribute`, `toggleAttribute`,
+  `getAttributeNode`, `getNamedItem`, `removeNamedItem`) find the first attribute whose qualified name is the name,
+  after the change to lower case for an HTML element in an HTML document (`ElementData::find_qualified`). The
+  functions with a namespace argument find the namespace and the local name (`ElementData::find_ns`). The engine
+  reads the attributes of HTML, CSS, and SVG without a namespace (`ElementData::attr`, `DomTree::attr`): an
+  attribute with a namespace has no meaning for HTML, it is not a class, an id, or a presentational hint, and
+  `dataset` does not show it. A change of an attribute (`dom::Change::Attr`) has its namespace for the incremental
+  style. `MutationRecord.attributeNamespace` and the fourth argument of `attributeChangedCallback` are the namespace.
+  `outerHTML` writes the names `xml:`, `xmlns:`, and `xlink:` for the attributes of these namespaces (HTML, section
+  13.3). An attribute selector without a namespace prefix matches only an attribute without a namespace;
+  `[*|name]` matches each namespace (Selectors 4, section 6.1; `select.rs`, `attr_matches`).
 - The names of `createElement`, `createElementNS`, `createAttribute`, `createAttributeNS`, `setAttribute`,
   `setAttributeNS`, `toggleAttribute`, and `createDocumentType` follow the rules of the DOM Standard of 2025 ("valid
   element local name", "valid attribute local name", "valid namespace prefix", "valid doctype name";
@@ -3381,13 +3394,10 @@ Not implemented:
 - `document.write` after the end of the parse, or in a script that the parser did not start (a timer, a listener,
   an `async` script): the call does nothing. The standard replaces the document in that case (`document.open`).
   A script with `defer` that `document.write` adds runs when its file is complete, not after the parse.
-- Documents of a script: an XML document has no `CDATASection` nodes (a CDATA section is a text node), no
-  `Attr` nodes with a namespace in `getAttributeNS`, and no validation.
-- The tree keeps no namespace for an attribute that a script sets. `setAttributeNS`, and `setAttributeNode` of an
-  `Attr` object with a namespace, set the local name; the `Attr` object keeps its namespace and its prefix.
-  The functions with a namespace argument (`getAttributeNodeNS`, `getNamedItemNS`, `removeNamedItemNS`) find the
-  attribute by its local name, as `getAttributeNS` does. Thus `lookupNamespaceURI` does not see a declaration that
-  `setAttributeNS` makes. `adoptNode` of an `Attr` object of an element does not change its node document: the
+- Documents of a script: an XML document has no `CDATASection` nodes (a CDATA section is a text node), and no
+  validation.
+- `XMLSerializer` writes an attribute with a namespace and without a prefix without a prefix: the standard makes a
+  prefix (`ns1`) for it. `adoptNode` of an `Attr` object of an element does not change its node document: the
   node document of such an object is the node document of its element. `innerHTML` of an element of an XML
   document reads and writes HTML text. A type selector matches an XHTML element of an XML document without regard to the case of its name.
   The entities of the internal subset of a document type declaration are not defined.
