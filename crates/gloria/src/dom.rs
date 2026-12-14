@@ -2092,14 +2092,21 @@ pub trait DomTree {
         self.element(n).is_some_and(|e| e.value.is_some())
     }
 
-    /// Makes the value of a text control come from the content again. A form reset uses this function.
+    /// Makes the value, the checkedness, and the selectedness of a control come from the content again: the dirty
+    /// flags become false. A form reset uses this function. A radio button that the `checked` attribute checks
+    /// unchecks the other buttons of its group.
     fn reset_control_value(&mut self, n: NodeId) {
-        if let Some(e) = self.element_mut(n) {
-            let dirty = std::mem::take(&mut e.checked_dirty);
-            if e.value.take().is_some() | e.selected.take().is_some() | dirty {
-                e.refresh();
-                e.refresh_checked();
-                note(self.vm_mut(), Change::Value(n));
+        let Some(e) = self.element_mut(n) else { return };
+        let dirty = std::mem::take(&mut e.checked_dirty);
+        let (input, checked) = (e.is_html("input"), e.attr("checked").is_some());
+        if e.value.take().is_some() | e.selected.take().is_some() | dirty {
+            note(self.vm_mut(), Change::Value(n));
+        }
+        // A button that its group unchecked is not dirty, so the checkedness can be different without a flag.
+        if input {
+            self.set_state(n, ElementState::CHECKED, checked);
+            if checked {
+                radio_changed(self.vm_mut(), n);
             }
         }
     }

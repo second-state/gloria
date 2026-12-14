@@ -3603,7 +3603,10 @@ Implemented:
   of its checkedness, its `checked` attribute (while it is not dirty), its name, its `form` attribute, its type, or
   its tree unchecks the other buttons of its group (`dom::radio_changed`, `forms::uncheck_group`; tests:
   `crates/gloria/tests/dom_radio_group.rs`). The loss of the checkedness does not make a button dirty. A change of
-  the form owner by a change of the `id` of a form does not run the rule. The text that the
+  the form owner by a change of the `id` of a form does not run the rule. A form reset sets the dirty value flag and
+  the dirty checkedness flag of each `input` to false, and the value and the checkedness come from the attributes
+  (`DomTree::reset_control_value`); of two buttons of one group with the `checked` attribute, the last in tree order
+  stays checked. The text that the
   user types in a number field stays, and text that is not a number gives the empty value and `badInput`. A range
   control clamps its value and puts it on a step. A color control accepts each CSS color and gives `#rrggbb`; the
   `alpha` and `colorspace` attributes are not implemented. `rowspan=0` is one row, not the rest of the row group.

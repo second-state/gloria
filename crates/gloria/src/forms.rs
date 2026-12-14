@@ -623,14 +623,14 @@ pub fn reset(dom: &mut Dom, form: NodeId) {
         if is_form_associated(dom, n) {
             continue;
         }
-        if is_checkbox(dom, n) || is_radio(dom, n) {
-            let on = dom.has_attr(n, "checked");
-            dom.set_checked(n, on);
-        } else if dom.is_html(n, "select") {
+        if dom.is_html(n, "select") {
             for o in dom.select_options(n) {
                 dom.reset_control_value(o);
             }
         } else {
+            // The reset algorithm of `input` and `textarea` (HTML Standard, sections 4.10.5 and 4.10.11): the dirty
+            // flags become false, and the value and the checkedness come from the attributes. The value of an
+            // `input` gets the value sanitization algorithm when it is read (`DomTree::control_value`).
             dom.reset_control_value(n);
             dom.set_selection(n, 0, 0);
         }

@@ -140,3 +140,46 @@ fn a_canceled_click_gives_the_group_its_old_state() {
     );
     assert_eq!(out, "[[false,true],[true,false]]");
 }
+
+#[test]
+fn a_reset_makes_the_buttons_follow_their_attributes_again() {
+    let mut h = harness("<body><form id=f><input type=radio name=g id=a checked><input type=radio name=g id=b><input type=checkbox id=c></form>");
+    let out = eval(
+        &mut h,
+        &format!(
+            "{ON}
+             b.checked = true;
+             c.checked = true;
+             f.reset();
+             const reset = on('a', 'b', 'c');
+             // The dirty checkedness flags are false after the reset: the attributes change the buttons again.
+             b.setAttribute('checked', '');
+             c.setAttribute('checked', '');
+             const set = on('a', 'b', 'c');
+             c.removeAttribute('checked');
+             return [reset, set, on('a', 'b', 'c')];"
+        ),
+    );
+    assert_eq!(out, "[[true,false,false],[false,true,true],[false,true,false]]");
+}
+
+#[test]
+fn a_reset_keeps_the_last_checked_button_of_a_group() {
+    let mut h = harness("<body><form id=f><input type=radio name=g id=a><input type=radio name=g id=b><input type=radio name=g id=c></form>");
+    let out = eval(
+        &mut h,
+        &format!(
+            "{ON}
+             b.checked = false;
+             c.checked = false;
+             a.checked = true;
+             // The attributes of a dirty button do not change it.
+             b.setAttribute('checked', '');
+             c.setAttribute('checked', '');
+             const before = on('a', 'b', 'c');
+             f.reset();
+             return [before, on('a', 'b', 'c')];"
+        ),
+    );
+    assert_eq!(out, "[[true,false,false],[false,false,true]]");
+}
