@@ -183,3 +183,52 @@ fn a_reset_keeps_the_last_checked_button_of_a_group() {
     );
     assert_eq!(out, "[[true,false,false],[false,false,true]]");
 }
+
+#[test]
+fn a_new_id_moves_a_button_with_a_form_attribute_into_another_group() {
+    let mut h = harness("<body><form id=o><input type=radio name=g id=a checked></form><input type=radio name=g form=f id=b checked>");
+    let out = eval(
+        &mut h,
+        &format!(
+            "{ON}
+             const before = on('a', 'b');
+             // The form `o` gets the id that the `form` attribute of `b` names: `b` comes into the group of `a`.
+             o.id = 'f';
+             const set = on('a', 'b');
+             a.checked = true;
+             // The form loses the id: `b` is alone in a group again, and `a` stays checked.
+             o.removeAttribute('id');
+             const removed = on('a', 'b');
+             b.checked = true;
+             return [before, set, removed, on('a', 'b')];"
+        ),
+    );
+    assert_eq!(out, "[[true,true],[false,true],[true,false],[true,true]]");
+}
+
+#[test]
+fn an_element_with_the_id_that_comes_or_goes_changes_the_group_of_a_button() {
+    let mut h = harness(
+        "<body><form id=f><input type=radio name=g id=a></form><input type=radio name=g form=f id=b checked>
+         <input type=radio name=g id=c checked>",
+    );
+    let out = eval(
+        &mut h,
+        &format!(
+            "{ON}
+             const before = on('a', 'b', 'c');
+             // The first element with the id `f` is not a form now: `b` has no form owner, and it comes into the
+             // group of `c`.
+             const d = document.createElement('div');
+             d.id = 'f';
+             document.body.prepend(d);
+             const inserted = on('a', 'b', 'c');
+             a.checked = true;
+             const checked = on('a', 'b', 'c');
+             // The form is the first element with the id again: `b` comes back into the group of `a`.
+             d.remove();
+             return [before, inserted, checked, on('a', 'b', 'c')];"
+        ),
+    );
+    assert_eq!(out, "[[false,true,true],[false,true,false],[true,true,false],[false,true,false]]");
+}

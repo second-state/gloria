@@ -170,32 +170,40 @@ pub fn form_controls(dom: &Dom, form: NodeId) -> Vec<NodeId> {
 /// The radio button group of a radio button: the radio buttons in the same tree with the same name and the same
 /// form owner, in tree order. A radio button without a name is alone in its group.
 pub fn radio_group(dom: &Dom, n: NodeId) -> Vec<NodeId> {
+    let (mut group, sorted) = group_members(dom, n);
+    if !sorted {
+        group.sort_by(|a, b| match () {
+            _ if a == b => std::cmp::Ordering::Equal,
+            _ if crate::js::node::precedes(dom, *a, *b) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Greater,
+        });
+    }
+    group
+}
+
+/// The buttons of the radio button group of `n`, and true if they are in tree order. The order of the buttons of a
+/// group in a document is not known: a comparison of tree positions can walk a long list of siblings.
+fn group_members(dom: &Dom, n: NodeId) -> (Vec<NodeId>, bool) {
     let name = dom.attr(n, "name").unwrap_or("");
     if name.is_empty() {
-        return vec![n];
+        return (vec![n], true);
     }
     let owner = form_owner(dom, n);
     let same = |r: NodeId| is_radio(dom, r) && dom.attr(r, "name") == Some(name);
     if crate::dom::in_doc(dom, n) {
         // The table of the names of the document gives the candidates: the search does not walk the document.
         let doc = dom.document_of(n);
-        let mut group: Vec<NodeId> =
-            crate::dom::indexed(dom, doc, Table::Name, name).filter(|r| crate::dom::in_doc(dom, *r) && same(*r) && form_owner(dom, *r) == owner).collect();
-        group.sort_by(|a, b| match () {
-            _ if a == b => std::cmp::Ordering::Equal,
-            _ if crate::js::node::precedes(dom, *a, *b) => std::cmp::Ordering::Less,
-            _ => std::cmp::Ordering::Greater,
-        });
-        group
+        let group = crate::dom::indexed(dom, doc, Table::Name, name).filter(|r| crate::dom::in_doc(dom, *r) && same(*r) && form_owner(dom, *r) == owner).collect();
+        (group, false)
     } else {
-        owned_by(dom, dom.root_of(n), owner).into_iter().filter(|r| same(*r)).collect()
+        (owned_by(dom, dom.root_of(n), owner).into_iter().filter(|r| same(*r)).collect(), true)
     }
 }
 
 /// Unchecks the other buttons of the radio button group of `n`. Their dirty checkedness flags do not change
-/// (HTML Standard, section 4.10.5.1.18).
+/// (HTML Standard, section 4.10.5.1.18). The order of the buttons has no effect, so the function does not sort them.
 pub(crate) fn uncheck_group(dom: &mut Dom, n: NodeId) {
-    for other in radio_group(dom, n) {
+    for other in group_members(dom, n).0 {
         if other != n && dom.checked(other) {
             dom.set_state(other, ElementState::CHECKED, false);
         }

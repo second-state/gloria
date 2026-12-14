@@ -980,6 +980,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
             return;
         }
     }
+    let checked = state(vm).has_checked;
+    // The ids that came into a document or went out of it (`radios_after_id`).
+    let mut ids = Vec::new();
     let mut stack = vec![(n, in_doc)];
     while let Some((x, in_doc)) = stack.pop() {
         let node = node_mut(vm, x);
@@ -996,6 +999,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
             for (t, value) in Table::ALL.into_iter().zip(values) {
                 if let Some(value) = value {
                     index_value(vm, document, t, x, &value, in_doc);
+                    if checked && t == Table::Id {
+                        ids.push((document, value));
+                    }
                 }
             }
         }
@@ -1005,6 +1011,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
         }
         // The root of a shadow tree is not a document.
         stack.extend(shadow.map(|s| (s, false)));
+    }
+    for (document, id) in ids {
+        radios_after_id(vm, document, &id);
     }
 }
 
@@ -1074,9 +1083,34 @@ fn table_of(name: &str) -> Option<Table> {
     }
 }
 
-/// The `id` attribute of `n` was `old`. The table of the ids of the document gets the new id.
+/// The `id` attribute of `n` was `old`. The table of the ids of the document gets the new id, and the radio
+/// buttons whose `form` attribute names the old or the new id can have another form owner (`radios_after_id`).
 fn id_changed(vm: &mut Vm, n: NodeId, old: Option<String>) {
+    let node = node(vm, n);
+    let ids = match (state(vm).has_checked && node.in_doc, node.document, &node.data) {
+        (true, Some(document), NodeData::Element(e)) if e.id() != old.as_deref() => Some((document, [old.clone(), e.id().map(str::to_string)])),
+        _ => None,
+    };
     indexed_changed(vm, n, Table::Id, old);
+    for (document, id) in ids.into_iter().flat_map(|(d, ids)| ids.into_iter().flatten().map(move |id| (d, id))) {
+        radios_after_id(vm, document, &id);
+    }
+}
+
+/// An element with the id `id` came into the tree of `document`, went out of it, or got or lost the id. The form
+/// owner of each control whose `form` attribute names the id can be different (HTML Standard, "reset the form
+/// owner"), so each checked radio button among them unchecks the other buttons of its new group. The table of the
+/// `form` attributes gives the controls: the function does not walk the document. While no element was checked,
+/// the function does nothing. The order of the buttons has no effect: two of them that come into one group had the
+/// same name and the same form owner before, so at most one of them is checked.
+fn radios_after_id(vm: &mut Vm, document: NodeId, id: &str) {
+    if !state(vm).has_checked {
+        return;
+    }
+    let radios: Vec<NodeId> = indexed(vm, document, Table::Form, id).filter(|r| in_doc(vm, *r) && vm.checked(*r) && vm.attr(*r, "form") == Some(id)).collect();
+    for r in radios {
+        radio_changed(vm, r);
+    }
 }
 
 /// The elements of the tree of `document` whose attribute of the table `t` has the value `value`, in no order.

@@ -3618,8 +3618,11 @@ Implemented:
   control (tests: `crates/gloria/tests/dom_input_type_change.rs`). A radio button that is checked after a change
   of its checkedness, its `checked` attribute (while it is not dirty), its name, its `form` attribute, its type, or
   its tree unchecks the other buttons of its group (`dom::radio_changed`, `forms::uncheck_group`; tests:
-  `crates/gloria/tests/dom_radio_group.rs`). The loss of the checkedness does not make a button dirty. A change of
-  the form owner by a change of the `id` of a form does not run the rule. A form reset sets the dirty value flag and
+  `crates/gloria/tests/dom_radio_group.rs`). The loss of the checkedness does not make a button dirty. An element
+  that gets or loses an id, or that comes into the document or goes out of it with an id, can give a button with a
+  `form` attribute another form owner: the rule runs for the checked buttons whose `form` attribute names the id
+  (`dom::radios_after_id`; the table of the `form` attributes gives them, so the change does not walk the
+  document). A form reset sets the dirty value flag and
   the dirty checkedness flag of each `input` to false, and the value and the checkedness come from the attributes
   (`DomTree::reset_control_value`); of two buttons of one group with the `checked` attribute, the last in tree order
   stays checked. The text that the
