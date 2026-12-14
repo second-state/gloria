@@ -101,6 +101,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `simple_fold`, `is_alphabetic`, `is_alphanumeric`, `is_white_space`). `clippy.toml` of `gloria-js` and `gloria`
   forbids the functions of the standard library. `scripts/gen-case-tables.py` writes `case_tables.rs` from the files
   of `scripts/get-ucd.sh` (`docs/js-engine-design.md`, section 5).
+- The browser removes only the white space that the standard names, never the Unicode White_Space
+  (`crates/gloria/src/ascii.rs`; tests: `crates/gloria/tests/ascii_whitespace.rs`). HTML and CSS: ASCII white space
+  (`str::trim_ascii`, `split_ascii_whitespace`). Fetch: `ascii::trim_http`, `trim_http_tab_space`. URL:
+  `ascii::trim_c0_space`. An enumerated attribute and a target name are not stripped. `clippy.toml` of `gloria`
+  forbids `str::trim` and `split_whitespace`. In `js/*.js`, use `S.trimAscii`, `S.trimHttp`, and `[\t\n\f\r ]`,
+  not `trim()` and `\s`.
 - An error has a position (`docs/js-engine-design.md`, section 4a; `stack.rs`; `tests/positions.rs`): each function has
   a position table, an Error object records the active calls, `error.stack` has the format of V8, and
   `EngineError` and `Vm::error_report` give the file, the line, the column, and the stack. The host names its scripts

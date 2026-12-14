@@ -338,7 +338,7 @@ fn host_context_as_host(text: &str) -> Option<String> {
             }
         }
         let end = end?;
-        let argument = text[open..end].trim();
+        let argument = text[open..end].trim_ascii();
         // The argument is one compound selector.
         if argument.is_empty() || argument.contains([',', ' ', '>', '+', '~']) {
             return None;
@@ -605,8 +605,8 @@ impl<'a> selectors::Element for El<'a> {
         let list = self.dom.attr(self.id, "exportparts")?;
         list.split(',').find_map(|item| {
             let (inner, outer) = match item.split_once(':') {
-                Some((inner, outer)) => (inner.trim(), outer.trim()),
-                None => (item.trim(), item.trim()),
+                Some((inner, outer)) => (inner.trim_ascii(), outer.trim_ascii()),
+                None => (item.trim_ascii(), item.trim_ascii()),
             };
             (outer == &*name.0 && !inner.is_empty()).then(|| Ident::from(inner))
         })

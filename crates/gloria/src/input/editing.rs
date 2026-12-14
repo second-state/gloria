@@ -78,7 +78,7 @@ impl Page {
     }
 
     fn max_length(&self, n: NodeId) -> Option<usize> {
-        self.dom.attr(n, "maxlength")?.trim().parse().ok()
+        self.dom.attr(n, "maxlength")?.trim_ascii().parse().ok()
     }
 
     fn is_multiline(&self, n: NodeId) -> bool {

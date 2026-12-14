@@ -132,7 +132,6 @@ impl Core {
     /// of this state. `None`: the name is `_blank`, or no frame has the name.
     pub(crate) fn target_frame(&self, target: &str) -> Option<u32> {
         let me = self.frame_id;
-        let target = target.trim();
         if target.is_empty() || target.eq_ignore_ascii_case("_self") {
             Some(me)
         } else if target.eq_ignore_ascii_case("_parent") {
@@ -735,7 +734,7 @@ impl Page {
         self.c.frames[at].key = Some(key.clone());
         let (src, srcdoc) = key;
         let mut target = match &src {
-            Some(s) if !s.trim().is_empty() => resolve(&self.c.base_url, s.trim()),
+            Some(s) if !crate::ascii::trim_c0_space(s).is_empty() => resolve(&self.c.base_url, crate::ascii::trim_c0_space(s)),
             _ => "about:blank".to_string(),
         };
         // A URL that does not parse gives `about:blank` (HTML Standard, "shared attribute processing steps").
@@ -1072,7 +1071,7 @@ impl Page {
     /// of the entry document if a script of another frame called the function.
     pub(crate) fn open_window(&mut self, url: String, name: &str, entry: Option<Sandbox>) {
         let url = resolve(&self.c.base_url, &url);
-        let blank = name.trim().is_empty() || name.trim().eq_ignore_ascii_case("_blank");
+        let blank = name.is_empty() || name.eq_ignore_ascii_case("_blank");
         if !blank && self.target_frame(name).is_some() {
             self.navigate_target(name, NavRequest::get(&url));
         } else {

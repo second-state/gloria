@@ -556,7 +556,7 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::Svg(name) => {
             let start = input.position();
             while input.next().is_ok() {}
-            let text = input.slice_from(start).trim();
+            let text = input.slice_from(start).trim_ascii();
             if crate::svg::style::is_valid(name, text) {
                 Ok(Sv::Str(text.to_string()))
             } else {

@@ -607,7 +607,7 @@ fn get_filter(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 /// `filter`: the engine has no filters for a canvas. The value stays `none`, as for a value that does not parse.
 fn set_filter(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     cx(vm, this)?;
-    if string(vm, arg(args, 0))?.trim() != "none" {
+    if string(vm, arg(args, 0))?.trim_ascii() != "none" {
         cx(vm, this)?.warn(Warn::Filter);
         done(vm, this)?;
     }

@@ -108,7 +108,7 @@ impl Node {
 
     /// The id that `href` or `xlink:href` names, if the reference is in the same document.
     fn href(&self) -> Option<&str> {
-        self.attr("href").or_else(|| self.attr("xlink:href"))?.trim().strip_prefix('#')
+        self.attr("href").or_else(|| self.attr("xlink:href")).map(crate::ascii::trim_c0_space)?.strip_prefix('#')
     }
 }
 

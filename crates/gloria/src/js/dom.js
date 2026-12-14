@@ -9,7 +9,7 @@
   const win = globalThis;
   const doc = win.document;
   const Event = win.Event;
-  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree } = S;
+  const { P, expose, mix, isNode, addListener, removeListener, dispatch, DOMException, fail, report, fill, props, CustomEvent, exposeEvents, secret, handlerAccessor, setTimer, str, usv, num, member, seq, eventType, eventInit, parentOf, connected, localNameOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, childrenOf, parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, trimAscii } = S;
   // A member that writes a public property of `this` needs this check first: without it, a script calls the
   // member with a guarded object (`Object.prototype`) as `this`, and the write goes to the kept copy also.
   // A member of a dictionary of a script with an enumeration type: the value, or `undefined` if it is not present.
@@ -1124,7 +1124,8 @@
     if (i >= 0 || $.attr(select, 'multiple') !== null || selectSize.call(select) > 1) return i;
     return list.findIndex((o) => $.attr(o, 'disabled') === null);
   };
-  const optionText = (o) => textOf(o).trim().split(/\s+/).join(' ');
+  // HTML Standard: strip and collapse ASCII white space.
+  const optionText = (o) => trimAscii(textOf(o)).split(/[\t\n\f\r ]+/).join(' ');
   const optionSelected = (o) => {
     const s = selectOf(o);
     return s ? listArray(optionsOf(s))[selectedIndexOf(s)] === o || $.control(o, 'selected') : $.control(o, 'selected');

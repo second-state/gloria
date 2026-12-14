@@ -478,12 +478,12 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
     if super::nests_too_deep(raw) {
         return None;
     }
-    let mut value = raw.trim();
+    let mut value = raw.trim_ascii();
     let mut important = false;
     if let Some(bang) = value.rfind('!') {
-        if value[bang + 1..].trim().eq_ignore_ascii_case("important") {
+        if value[bang + 1..].trim_ascii().eq_ignore_ascii_case("important") {
             important = true;
-            value = value[..bang].trim_end();
+            value = value[..bang].trim_ascii_end();
         }
     }
     if name.starts_with("--") {
@@ -806,7 +806,7 @@ impl<'i> DeclarationParser<'i> for FontFaceParser {
         while input.next().is_ok() {}
         Ok((
             name.to_ascii_lowercase(),
-            input.slice_from(start).trim().to_string(),
+            input.slice_from(start).trim_ascii().to_string(),
         ))
     }
 }

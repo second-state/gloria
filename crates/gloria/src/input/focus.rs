@@ -12,7 +12,7 @@ use crate::style::Visibility;
 
 /// The value of the `tabindex` attribute, if it is an integer.
 fn tab_index(dom: &Dom, n: NodeId) -> Option<i32> {
-    dom.attr(n, "tabindex")?.trim().parse().ok()
+    dom.attr(n, "tabindex")?.trim_ascii().parse().ok()
 }
 
 /// True for a `summary` that is the first `summary` child of a `details` element.

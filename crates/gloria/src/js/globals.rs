@@ -70,7 +70,7 @@ fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let first = string(vm, arg(args, 0))?;
     let ok = if args.len() >= 2 {
         let value = string(vm, arg(args, 1))?;
-        crate::css::sheet::supports_declaration(first.trim(), &value)
+        crate::css::sheet::supports_declaration(&first, &value)
     } else {
         // The text is a condition of `@supports`, or one declaration without its parentheses.
         crate::css::sheet::supports_text(&first) || crate::css::sheet::supports_text(&format!("({first})"))

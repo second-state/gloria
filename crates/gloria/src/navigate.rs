@@ -522,7 +522,7 @@ pub(crate) fn frame_forbidden(headers: &[(String, String)], url: &str, ancestors
     if has_ancestors {
         return None;
     }
-    let options: Vec<String> = header_values(headers, "x-frame-options").into_iter().flat_map(|v| v.split(',')).map(|t| t.trim().to_ascii_lowercase()).collect();
+    let options: Vec<String> = header_values(headers, "x-frame-options").into_iter().flat_map(|v| v.split(',')).map(|t| crate::ascii::trim_http_tab_space(t).to_ascii_lowercase()).collect();
     if options.iter().any(|t| t == "deny") {
         return Some("the X-Frame-Options header of the response forbids the frame");
     }
@@ -836,7 +836,7 @@ impl Page {
     /// page has one view. The `download` attribute is not read.
     pub fn follow_link(&mut self, link: NodeId) {
         let Some(href) = self.dom.attr(link, "href") else { return };
-        let url = resolve(&self.c.base_url, href.trim());
+        let url = resolve(&self.c.base_url, crate::ascii::trim_c0_space(href));
         let target = self.dom.attr(link, "target").unwrap_or("").to_string();
         self.navigate_target(&target, NavRequest::get(&url));
     }
@@ -1394,7 +1394,7 @@ impl Page {
         let meta = dom
             .descendants(dom.document())
             .into_iter()
-            .filter(|n| dom.is_html(*n, "meta") && dom.attr(*n, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")))
+            .filter(|n| dom.is_html(*n, "meta") && dom.attr(*n, "http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh")))
             .find_map(|n| dom.attr(n, "content").and_then(http::parse_refresh));
         if let Some(refresh) = meta {
             self.schedule_refresh(&refresh);

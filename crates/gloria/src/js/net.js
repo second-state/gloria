@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlerAccessor, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit, trimHttp } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -703,8 +703,8 @@
     const mime = type === null ? null : $.mime(type);
     if (mime && mime[0] === 'application/x-www-form-urlencoded') return formDataFrom($.formDecode(utf8Text(bytes)));
     if (mime && mime[0] === 'multipart/form-data') {
-      const boundary = /;\s*boundary=("([^"]*)"|[^;]*)/i.exec(type);
-      const entries = boundary && $.multipartDecode(exact(bytes), boundary[2] !== undefined ? boundary[2] : boundary[1].trim());
+      // Fetch Standard: the `boundary` parameter of the MIME type.
+      const entries = mime[4] !== null && $.multipartDecode(exact(bytes), mime[4]);
       if (entries) return formDataFrom(entries);
     }
     throw new TypeError('The body is not form data');
@@ -1052,7 +1052,8 @@
   };
 
   const blocked = (url, origin, reason) => $.log('error', `The request to '${url}' from the origin '${origin}' is blocked by the CORS rules: ${reason}`);
-  const splitList = (value) => (value === null ? [] : value.split(',').map((v) => v.trim()).filter((v) => v !== ''));
+  // "Get, decode, and split" of the Fetch Standard removes the HTTP tab or space.
+  const splitList = (value) => (value === null ? [] : value.split(',').map(trimHttp).filter((v) => v !== ''));
   const withoutFragment = (url) => { const at = url.indexOf('#'); return at < 0 ? url : url.slice(0, at); };
 
   // Runs the fetch algorithm of the Fetch Standard (sections 4.1 to 4.4, and the CORS protocol of section 3.2) for one
@@ -1574,7 +1575,7 @@
   // ---- navigator ----
 
   const languages = () => {
-    const list = $.env()[1].split(',').map((item) => item.split(';')[0].trim()).filter((item) => item !== '' && item !== '*');
+    const list = $.env()[1].split(',').map((item) => trimHttp(item.split(';')[0])).filter((item) => item !== '' && item !== '*');
     return list.length ? list : ['en'];
   };
   let languageList = null;

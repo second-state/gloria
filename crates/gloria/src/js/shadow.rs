@@ -216,7 +216,7 @@ fn set_adopted(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 string_or_empty(vm, v)
             };
             let (media, text) = (item(vm, i)?, item(vm, i + 1)?);
-            sheets.push((std::rc::Rc::from(media.trim()), std::rc::Rc::from(text.as_str())));
+            sheets.push((std::rc::Rc::from(media.trim_ascii()), std::rc::Rc::from(text.as_str())));
         }
     }
     vm.set_adopted_sheets(root, sheets);

@@ -233,7 +233,7 @@ fn connected(vm: &mut Vm, root: NodeId) -> JsResult<()> {
 /// A `meta` element with `http-equiv="refresh"` that a script put into the document, or whose attributes a script
 /// set: the page starts the refresh after the task, as it does for an element of the parser.
 fn meta_refresh(vm: &mut Vm, el: NodeId) {
-    if !vm.is_connected(el) || !vm.attr(el, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")) {
+    if !vm.is_connected(el) || !vm.attr(el, "http-equiv").is_some_and(|v| v.eq_ignore_ascii_case("refresh")) {
         return;
     }
     let Some(content) = vm.attr(el, "content").map(str::to_string) else { return };
@@ -1153,7 +1153,7 @@ fn write(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         }
         let script = parser.step_written(vm);
         let blocks = script.is_some_and(|s| {
-            let ty = vm.attr(s, "type").map(|t| t.trim().to_ascii_lowercase());
+            let ty = vm.attr(s, "type").map(|t| t.trim_ascii().to_ascii_lowercase());
             let classic = ty.as_deref().is_none_or(|t| t.is_empty() || crate::net::mime::is_javascript_mime_type_essence_match(t));
             classic && vm.has_attr(s, "src") && !vm.has_attr(s, "async") && !vm.has_attr(s, "defer") && vm.is_connected(s)
         });

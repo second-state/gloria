@@ -34,14 +34,14 @@ impl Len {
 
 /// Parses a length: a number with an optional unit.
 pub fn parse_len(text: &str) -> Option<Len> {
-    let text = text.trim();
+    let text = text.trim_ascii();
     let end = text.find(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E') || c == '%').unwrap_or(text.len());
     // The letter `e` starts an exponent or the unit `em` or `ex`.
     let (number, unit) = match text[..end].rfind(['e', 'E']) {
         Some(at) if text[at..].eq_ignore_ascii_case("em") || text[at..].eq_ignore_ascii_case("ex") => text.split_at(at),
         _ => text.split_at(end),
     };
-    let v: f32 = number.trim().parse().ok()?;
+    let v: f32 = number.trim_ascii().parse().ok()?;
     if !v.is_finite() {
         return None;
     }
@@ -92,14 +92,14 @@ pub enum PaintSpec {
 
 /// The id of `url(#id)`, and the text after it. A reference to another file gives an empty id.
 fn parse_url(text: &str) -> Option<(&str, &str)> {
-    let rest = text.trim().strip_prefix("url(").or_else(|| text.trim().strip_prefix("URL("))?;
+    let rest = text.trim_ascii().strip_prefix("url(").or_else(|| text.trim_ascii().strip_prefix("URL("))?;
     let (inside, after) = rest.split_once(')')?;
-    let inside = inside.trim().trim_matches(['"', '\'']).trim();
-    Some((inside.strip_prefix('#').unwrap_or(""), after.trim()))
+    let inside = inside.trim_ascii().trim_matches(['"', '\'']).trim_ascii();
+    Some((inside.strip_prefix('#').unwrap_or(""), after.trim_ascii()))
 }
 
 pub fn parse_paint(text: &str) -> Option<PaintSpec> {
-    let text = text.trim();
+    let text = text.trim_ascii();
     if let Some((id, after)) = parse_url(text) {
         let fallback = match parse_color(after) {
             Some(CssColor::Rgba(c)) => Some(c),
@@ -178,9 +178,9 @@ pub const PRESENTATION: &[&str] = &[
 pub const MAX_DASHES: usize = 64;
 
 fn parse_opacity(text: &str) -> Option<f32> {
-    let text = text.trim();
+    let text = text.trim_ascii();
     let v = match text.strip_suffix('%') {
-        Some(p) => p.trim().parse::<f32>().ok()? / 100.0,
+        Some(p) => p.trim_ascii().parse::<f32>().ok()? / 100.0,
         None => text.parse::<f32>().ok()?,
     };
     v.is_finite().then_some(v.clamp(0.0, 1.0))
@@ -188,7 +188,7 @@ fn parse_opacity(text: &str) -> Option<f32> {
 
 /// Parses the value of `stroke-dasharray`. `none` is an empty list.
 pub fn parse_dashes(text: &str) -> Option<Shared<Len>> {
-    if text.trim().eq_ignore_ascii_case("none") {
+    if text.trim_ascii().eq_ignore_ascii_case("none") {
         return Some(Rc::from([]));
     }
     let lens: Option<Vec<Len>> = text.split([',', ' ', '\t', '\n', '\r']).filter(|p| !p.is_empty()).take(MAX_DASHES).map(parse_len).collect();
@@ -198,7 +198,7 @@ pub fn parse_dashes(text: &str) -> Option<Shared<Len>> {
 impl Spec {
     /// Sets a property from the text of its value. A value that is not valid changes nothing.
     pub fn set(&mut self, name: &str, value: &str) {
-        let value = value.trim();
+        let value = value.trim_ascii();
         if value.eq_ignore_ascii_case("inherit") {
             return;
         }
@@ -292,7 +292,7 @@ pub fn parse_transform(text: &str) -> Tf {
         rest = after;
         let v = numbers(args, 7);
         let arg = |i: usize| v.get(i).copied();
-        let op = match (name.trim(), v.len()) {
+        let op = match (name.trim_ascii(), v.len()) {
             ("matrix", 6) => Tf { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] },
             ("translate", 1 | 2) => Tf::translate(v[0], arg(1).unwrap_or(0.0)),
             ("scale", 1 | 2) => Tf::scale(v[0], arg(1).unwrap_or(v[0])),
@@ -414,7 +414,7 @@ fn parse_sheet(text: &str, rules: &mut Vec<Rule>, blocks: &mut Vec<Vec<(String, 
     let mut rest = clean.as_str();
     while rules.len() < MAX_RULES {
         let Some(at) = rest.find(['{', ';']) else { break };
-        let prelude = rest[..at].trim();
+        let prelude = rest[..at].trim_ascii();
         let is_block = rest.as_bytes()[at] == b'{';
         rest = &rest[at + 1..];
         if !is_block {
@@ -443,10 +443,10 @@ fn parse_declarations(text: &str) -> Vec<(String, String, bool)> {
     for declaration in text.split(';') {
         let Some((name, value)) = declaration.split_once(':') else { continue };
         let (value, important) = match value.rsplit_once('!') {
-            Some((v, flag)) if flag.trim().eq_ignore_ascii_case("important") => (v, true),
+            Some((v, flag)) if flag.trim_ascii().eq_ignore_ascii_case("important") => (v, true),
             _ => (value, false),
         };
-        out.push((name.trim().to_ascii_lowercase(), value.trim().to_string(), important));
+        out.push((name.trim_ascii().to_ascii_lowercase(), value.trim_ascii().to_string(), important));
     }
     out
 }
@@ -492,7 +492,7 @@ fn matches(tree: &Tree, node: u32, ancestors: &[u32], selector: &Selector) -> bo
 pub fn apply_sheets(tree: &mut Tree) {
     let (mut rules, mut blocks) = (Vec::new(), Vec::new());
     for node in &tree.nodes {
-        let is_css = node.attr("type").is_none_or(|t| t.trim().is_empty() || t.trim().eq_ignore_ascii_case("text/css"));
+        let is_css = node.attr("type").is_none_or(|t| t.trim_ascii().is_empty() || t.trim_ascii().eq_ignore_ascii_case("text/css"));
         if &*node.name == "style" && is_css {
             parse_sheet(&node.text, &mut rules, &mut blocks);
         }

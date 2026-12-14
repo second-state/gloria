@@ -319,7 +319,7 @@ impl Renderer<'_> {
             None => (tf.then(&Tf::translate(x, y)), Viewport { w, h }),
         };
         // The viewport clips its content, unless `overflow` is `visible`. The buffer clips the outermost one.
-        let overflow = n.attr("overflow").map(str::trim);
+        let overflow = n.attr("overflow").map(str::trim_ascii);
         let clips = !root && !matches!(overflow, Some("visible" | "auto")) && !self.covers_buffer(&tf, x, y, w, h);
         let mut shape = None;
         if clips {
@@ -511,7 +511,7 @@ impl Renderer<'_> {
             return Some(Paint::Solid(last));
         }
         // The coordinates are parts of the bounding box, or lengths in the coordinates of the shape.
-        let boxed = attr("gradientUnits").map(str::trim) != Some("userSpaceOnUse");
+        let boxed = attr("gradientUnits").map(str::trim_ascii) != Some("userSpaceOnUse");
         let [bx, by, bw, bh] = bounds;
         if boxed && !(bw > 0.0 && bh > 0.0) {
             return None;
@@ -540,7 +540,7 @@ impl Renderer<'_> {
             }
             GradientKind::Linear { x1, y1, x2, y2 }
         };
-        let spread = match attr("spreadMethod").map(str::trim) {
+        let spread = match attr("spreadMethod").map(str::trim_ascii) {
             Some("reflect") => Spread::Reflect,
             Some("repeat") => Spread::Repeat,
             _ => Spread::Pad,
@@ -558,7 +558,7 @@ impl Renderer<'_> {
     /// The transform from the content of a `clipPath` or a `mask` element to pixels. With the units
     /// `objectBoundingBox`, the content is in parts of the bounding box of the element that uses it.
     fn units(&mut self, n: &Node, attr: &str, user: u32, tf: Tf, st: &State, vp: Viewport) -> Option<Tf> {
-        if n.attr(attr).map(str::trim) != Some("objectBoundingBox") {
+        if n.attr(attr).map(str::trim_ascii) != Some("objectBoundingBox") {
             return Some(tf);
         }
         let [x, y, w, h] = self.bounds(user, Tf::IDENTITY, st, vp, true)?;

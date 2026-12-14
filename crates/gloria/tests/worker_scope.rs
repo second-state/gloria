@@ -77,12 +77,12 @@ const ABSENT: &str = "
 #[test]
 fn each_global_of_a_worker_is_implemented_or_absent() {
     let mut h = eval_worker(&[]);
-    let list = |names: &str| names.split_whitespace().map(workers::quote).collect::<Vec<_>>().join(",");
+    let list = |names: &str| names.split_ascii_whitespace().map(workers::quote).collect::<Vec<_>>().join(",");
     let kinds = |h: &mut workers::Harness, names: &str| -> Vec<(String, String)> {
         let code = format!("[{}].map((x) => {{ try {{ const v = (0, eval)(x); return v === null ? 'null' : typeof v; }} catch (e) {{ return 'throws ' + e.name; }} }})", list(names));
         let found: String = ask(h, &code);
         let found: Vec<String> = found.trim_matches(|c| c == '[' || c == ']').split(',').map(|s| s.trim_matches('"').to_string()).collect();
-        names.split_whitespace().map(str::to_string).zip(found).collect()
+        names.split_ascii_whitespace().map(str::to_string).zip(found).collect()
     };
     let mut wrong = Vec::new();
     for (name, kind) in kinds(&mut h, FUNCTIONS) {

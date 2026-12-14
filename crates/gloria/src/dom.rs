@@ -2056,7 +2056,7 @@ pub trait DomTree {
         if let Some(i) = options.iter().position(|o| self.option_selected(*o)) {
             return Some(i);
         }
-        let list_box = self.has_attr(select, "multiple") || self.attr(select, "size").and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|s| s > 1);
+        let list_box = self.has_attr(select, "multiple") || self.attr(select, "size").and_then(|s| s.trim_ascii().parse::<u32>().ok()).is_some_and(|s| s > 1);
         if list_box {
             return None;
         }

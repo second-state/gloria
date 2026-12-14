@@ -108,6 +108,19 @@
   const str = (v) => (typeof v === 'string' ? v : $.toStr(v));
   const usv = (v) => str(v).toWellFormed();
   const num = (v) => (typeof v === 'number' ? v : $.toNum(v));
+
+  // The white space of the standards. `String.prototype.trim` and `\s` of a RegExp match more: U+00A0, U+3000,
+  // U+FEFF, and the other white space of JavaScript. `trimAscii` removes the ASCII white space of HTML (tab, LF,
+  // FF, CR, and space); the white space of CSS is the same set. `trimHttp` removes the HTTP tab or space of the
+  // Fetch Standard. In a RegExp, use `[\t\n\f\r ]` for the ASCII white space.
+  const trimWith = (s, space) => {
+    let start = 0, end = s.length;
+    while (start < end && space(s.charCodeAt(start))) start++;
+    while (end > start && space(s.charCodeAt(end - 1))) end--;
+    return s.slice(start, end);
+  };
+  const trimAscii = (s) => trimWith(s, (c) => c === 9 || c === 10 || c === 12 || c === 13 || c === 32);
+  const trimHttp = (s) => trimWith(s, (c) => c === 9 || c === 32);
   // `member(dictionary, name)`. `undefined` and `null` are an empty dictionary.
   const member = $.member;
   // `seq(value, kind)`: the values of a Web IDL sequence in a new array. `kind` is `'string'`, `'strings'`,
@@ -397,7 +410,7 @@
       if (isNode(v)) {
         if ($.kind(v) === 1) {
           const id = $.attr(v, 'id'), cls = $.attr(v, 'class');
-          return `<${localNameOf(v)}${id ? '#' + id : ''}${cls ? '.' + cls.split(/\s+/).join('.') : ''}>`;
+          return `<${localNameOf(v)}${id ? '#' + id : ''}${cls ? '.' + trimAscii(cls).split(/[\t\n\f\r ]+/).join('.') : ''}>`;
         }
         return $.kind(v) === 3 ? `#text ${JSON.stringify(dataOf(v))}` : nodeNameOf(v);
       }
@@ -683,6 +696,6 @@
   // The values that the other parts of the bindings use.
   hooks.shared = { dom, P, serialize, deserialize, ports, blobs, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
     handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, isSignal, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
-    parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
+    parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem, trimAscii, trimHttp };
   return hooks;
 })

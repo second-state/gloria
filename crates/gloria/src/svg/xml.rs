@@ -13,6 +13,8 @@ pub const MAX_NODES: usize = 100_000;
 pub const MAX_DEPTH: usize = 512;
 const MAX_ENTITIES: usize = 64;
 const MAX_ENTITY_LENGTH: usize = 1024;
+/// The white space of XML (`S`, XML 1.0, section 2.3).
+const XML_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 
 struct Reader<'a> {
     s: &'a str,
@@ -34,7 +36,7 @@ impl<'a> Reader<'a> {
     }
 
     fn skip_space(&mut self) {
-        self.i += self.rest().len() - self.rest().trim_start_matches([' ', '\t', '\n', '\r']).len();
+        self.i += self.rest().len() - self.rest().trim_start_matches(XML_SPACE).len();
     }
 
     /// Skips the text up to and with `end`.
@@ -158,7 +160,7 @@ pub fn parse(text: &str) -> Option<Tree> {
         // Text up to the next tag.
         let rest = r.rest();
         let Some(at) = rest.find('<') else {
-            if !rest.trim().is_empty() {
+            if !rest.trim_matches(XML_SPACE).is_empty() {
                 return None;
             }
             break;
@@ -170,7 +172,7 @@ pub fn parse(text: &str) -> Option<Tree> {
                 let text = r.unescape(text)?;
                 nodes[parent as usize].text.push_str(&text);
             }
-            None if !text.trim().is_empty() => return None,
+            None if !text.trim_matches(XML_SPACE).is_empty() => return None,
             _ => {}
         }
         if r.eat("<!--") {
