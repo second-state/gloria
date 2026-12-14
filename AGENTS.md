@@ -264,8 +264,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   documents and their workers get one half of each.
   A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.
   A `blob:` URL goes away with the global scope that made it (`Core::release`).
-  The session history of a frame keeps at most 50 entries, and a state has at most 16 MiB
-  (`navigate::MAX_HISTORY_ENTRIES`, `MAX_STATE_BYTES`); each new entry goes through `Page::add_entry`. The session
+  The session history of a frame keeps at most 50 entries with at most 2 MiB of URLs and referrers, and a state has
+  at most 16 MiB (`navigate::MAX_HISTORY_ENTRIES`, `MAX_HISTORY_TEXT_BYTES`, `MAX_STATE_BYTES`); each new entry
+  goes through `Page::add_entry`, and each change of the URL of an entry calls `Page::limit_history_text`. The session
   history stays when the page navigates, so its states have their own budget: a push without room removes the
   oldest entries of other documents of its frame (`make_room` in `js/state.rs`, `Page::drop_discarded_entries`).
   The heap has its own limit ("The heap limit" in the same section).

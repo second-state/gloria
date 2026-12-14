@@ -4,7 +4,7 @@
 
 use super::{arg, core, string, R};
 use crate::budget::Charge;
-use crate::navigate::{HistoryState, MAX_HISTORY_ENTRIES, MAX_STATE_BYTES};
+use crate::navigate::{HistoryState, MAX_HISTORY_ENTRIES, MAX_HISTORY_TEXT_BYTES, MAX_STATE_BYTES};
 use crate::net::url::Url;
 use crate::page::Action;
 use gloria_js::{ObjId, Value, Vm};
@@ -22,8 +22,9 @@ fn opt_string(vm: &mut Vm, v: Value) -> gloria_js::JsResult<Option<String>> {
 ///   the state of the push: the replacement writes the state of the same entry. The host gets one `UrlChanged`
 ///   event for a run of replacements.
 /// - Of a run of `PushState` actions at the end of the queue, only the last `MAX_HISTORY_ENTRIES` pushes and the
-///   actions after them have an effect: all entries before them go away when the page adds them. An action of
-///   another kind between two runs stays, and so do the runs before it.
+///   actions after them have an effect: all entries before them go away when the page adds them. The same is
+///   true for the last pushes whose URLs have `MAX_HISTORY_TEXT_BYTES` (`Page::limit_history_text`). An action
+///   of another kind between two runs stays, and so do the runs before it.
 fn queue_state(actions: &mut VecDeque<Action>, url: String, state: Option<Rc<HistoryState>>, replace: bool) {
     if replace {
         match actions.back_mut() {
@@ -41,8 +42,12 @@ fn queue_state(actions: &mut VecDeque<Action>, url: String, state: Option<Rc<His
     let run = actions.iter().rev().take_while(|a| matches!(a, Action::PushState { .. })).count();
     let start = actions.len() - run;
     let mut pushes = actions.range(start..).filter(|a| matches!(a, Action::PushState { replace: false, .. })).count();
-    while pushes > MAX_HISTORY_ENTRIES {
-        if let Some(Action::PushState { replace: false, .. }) = actions.remove(start) {
+    let text = |a: &Action| if let Action::PushState { url, .. } = a { url.len() } else { 0 };
+    let mut bytes: usize = actions.range(start..).map(text).sum();
+    while pushes > MAX_HISTORY_ENTRIES || (pushes > 1 && bytes > MAX_HISTORY_TEXT_BYTES) {
+        let Some(action) = actions.remove(start) else { break };
+        bytes -= text(&action);
+        if let Action::PushState { replace: false, .. } = action {
             pushes -= 1;
         }
     }

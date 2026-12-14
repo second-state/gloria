@@ -310,3 +310,36 @@ fn a_foreign_document_discards_only_states_that_make_room_in_its_part() {
     assert!(after > before + MIB / 2, "{before} {after}");
     assert_eq!(eval_frame(&mut h, 0, "history.length"), "8");
 }
+
+/// The bytes of the URLs of the session history of the page.
+fn url_bytes(h: &Harness) -> usize {
+    h.page.history().0.iter().map(|u| u.len()).sum()
+}
+
+#[test]
+fn the_urls_of_the_session_history_have_a_limit() {
+    let mut h = page("", "");
+    // Entries with a URL of almost 2 MiB. Before the limit, Rust kept 50 of them: 100 MiB for one frame. The test
+    // makes 4: 8 MiB.
+    let code = "const long = 'x'.repeat(2 * 1024 * 1024 - 100); for (let i = 0; i < 4; i++) history.pushState(null, '', '/?' + i + long); history.length";
+    eval(&mut h, code);
+    run(&mut h);
+    assert!(url_bytes(&h) <= 5 * MIB, "{}", url_bytes(&h));
+    assert_eq!(eval(&mut h, "location.search.slice(0, 3)"), "?3x");
+    // A replaceState with a long URL after each short push.
+    let code = "const long2 = 'y'.repeat(2 * 1024 * 1024 - 100); for (let i = 0; i < 4; i++) { history.pushState(null, '', '/s' + i); history.replaceState(null, '', '/?' + i + long2); } 0";
+    eval(&mut h, code);
+    run(&mut h);
+    assert!(url_bytes(&h) <= 5 * MIB, "{}", url_bytes(&h));
+    // A loop of fragment navigations.
+    eval(&mut h, "const long3 = 'z'.repeat(2 * 1024 * 1024 - 100); globalThis.n = 0; history.pushState(null, '', '/h'); 0");
+    for _ in 0..4 {
+        eval(&mut h, "location.hash = (n++) + long3; 0");
+        run(&mut h);
+    }
+    assert!(url_bytes(&h) <= 5 * MIB, "{}", url_bytes(&h));
+    // Short URLs keep 50 entries.
+    eval(&mut h, "for (let i = 0; i < 60; i++) history.pushState(null, '', '/t' + i); 0");
+    run(&mut h);
+    assert_eq!(h.page.history().0.len(), 50);
+}

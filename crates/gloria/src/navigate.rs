@@ -141,6 +141,13 @@ pub(crate) struct PendingNav {
 /// and Chrome keep 50 entries: a new entry above the limit removes the oldest entry.
 pub(crate) const MAX_HISTORY_ENTRIES: usize = 50;
 
+/// The largest number of bytes of the URLs and of the referrers of the entries of the session history of one
+/// frame (`HistoryEntry::text_bytes`). A script controls them (`history.pushState`, `location.hash`), and one URL
+/// can have 2 MiB (`MAX_URL_LEN`): without this limit, 50 entries of a frame held 100 MiB that no budget counts.
+/// Usual entries have less than 1 KiB, so the limit removes entries only for long URLs. Above the limit the oldest
+/// entries go away, as above `MAX_HISTORY_ENTRIES`. The current entry stays.
+pub(crate) const MAX_HISTORY_TEXT_BYTES: usize = 2 << 20;
+
 /// The largest size of the state of one history entry: the bytes of its JSON text. Firefox has the same limit
 /// (`browser.history.maxStateObjectSize`). `history.pushState` with a larger state throws a `DataCloneError`.
 pub(crate) const MAX_STATE_BYTES: usize = 16 << 20;
@@ -209,6 +216,13 @@ pub(crate) struct HistoryEntry {
     /// For an `about:` document of a frame: its origin and the URL that gives the origin. A traversal to the
     /// entry makes a document with this origin, so the state of the entry stays with the origin that wrote it.
     pub about_origin: Option<(crate::page::DocOrigin, String)>,
+}
+
+impl HistoryEntry {
+    /// The bytes of the text of the entry for `MAX_HISTORY_TEXT_BYTES`.
+    fn text_bytes(&self) -> usize {
+        self.url.len() + self.referrer.len() + self.about_origin.as_ref().map_or(0, |(_, url)| url.len())
+    }
 }
 
 pub(crate) struct NavState {
@@ -698,6 +712,7 @@ impl Page {
             self.add_entry(HistoryEntry { url: url.clone(), scroll, document, state: state.clone(), referrer, about_origin });
         }
         self.c.nav_state = state;
+        self.limit_history_text();
         if changed {
             self.events.push(PageEvent::UrlChanged { url });
         }
@@ -714,6 +729,21 @@ impl Page {
         self.nav.entries.push(entry);
         self.nav.index = self.nav.entries.len() - 1;
         let extra = self.nav.entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
+        if extra > 0 {
+            self.remove_entries(|i, _| i < extra);
+        }
+        self.limit_history_text();
+    }
+
+    /// Removes the oldest entries before the current entry while the text of the entries is above
+    /// `MAX_HISTORY_TEXT_BYTES`. Each change of the URL of an entry calls this.
+    fn limit_history_text(&mut self) {
+        let mut over = self.nav.entries.iter().map(HistoryEntry::text_bytes).sum::<usize>().saturating_sub(MAX_HISTORY_TEXT_BYTES);
+        let mut extra = 0;
+        while over > 0 && extra < self.nav.index {
+            over = over.saturating_sub(self.nav.entries[extra].text_bytes());
+            extra += 1;
+        }
         if extra > 0 {
             self.remove_entries(|i, _| i < extra);
         }
@@ -865,6 +895,7 @@ impl Page {
             // A navigation to the URL of the document makes no new entry.
             if kind == NavKind::Replace || old_url == url {
                 self.nav.entries[self.nav.index] = entry;
+                self.limit_history_text();
             } else {
                 self.add_entry(entry);
             }
@@ -1332,6 +1363,7 @@ impl Page {
             }
             _ => self.add_entry(HistoryEntry { url: url.to_string(), scroll: Point::default(), document, state, referrer, about_origin: None }),
         }
+        self.limit_history_text();
         self.install_document(html, url);
         self.about_asker = None;
         if self.frame != 0 && url.starts_with("about:") {

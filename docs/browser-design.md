@@ -2174,7 +2174,7 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 | The states of the session history | `Page::set_history_limit` ("The budget of the session history") |
 | The state of the compression streams | Its own limit (section 6, "DEFLATE and the compression streams") |
 | The style sheets and the names of elements and attributes | None |
-| The URL of each document and of each entry of the session history | 2 MiB for one URL ("The length of a URL" below); 50 entries in the session history of one frame (`navigate::MAX_HISTORY_ENTRIES`) |
+| The URL of each document and of each entry of the session history | 2 MiB for one URL ("The length of a URL" below); 50 entries in the session history of one frame (`navigate::MAX_HISTORY_ENTRIES`), and 2 MiB of URLs and referrers in these entries (`navigate::MAX_HISTORY_TEXT_BYTES`) |
 | The temporary data of a native function, and the free blocks that the system allocator keeps | `docs/js-engine-design.md`, section 2b, "The slack" |
 
 **The part of the foreign documents.** The foreign documents of a page (`frames::foreign_core`: the documents
@@ -2964,6 +2964,12 @@ The rules:
   to a fragment, and the commit of a document. A traversal that waits for its response gets the new index of its
   entry; if its entry went away, the document gets a new entry (`Page::remove_entries`). This is also true for
   the entries after the current entry that a new entry removes.
+- The URLs and the referrers of the entries of one frame have at most 2 MiB together
+  (`navigate::MAX_HISTORY_TEXT_BYTES`; `Page::limit_history_text`). One URL can have 2 MiB, so 50 entries held
+  100 MiB in each frame that no budget counted. Above the limit the oldest entries before the current entry go
+  away, as above 50 entries. Each change of the URL of an entry checks the limit: a new entry, `replaceState`, a
+  navigation to a fragment, and a commit. The queue of the actions of a task drops the pushes that this limit
+  removes (`queue_state`). Usual entries have less than 1 KiB: the limit removes entries only for long URLs.
 - A push without room removes entries, not only their states. The HTML Standard lets a user agent limit the
   number of states in the session history of a page, and its rule for that limit removes an entry; it has no
   entry that loses its state. Thus the budget removes the oldest entries of other
