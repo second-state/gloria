@@ -349,25 +349,56 @@ pub fn walk_expr(v: &mut dyn Visitor, e: &Expr) {
             walk_pattern(v, target, false);
             walk_expr(v, value);
         }
-        Expr::Cond { test, cons, alt } => {
-            walk_expr(v, test);
-            walk_expr(v, cons);
-            walk_expr(v, alt);
-        }
-        Expr::Call { callee, args, optional, .. } => {
-            if is_direct_eval(callee, *optional) {
-                v.direct_eval();
+        Expr::Cond { .. } => {
+            // A chain `a ? b : c ? d : e` is a loop: the third operand of each link is the next link.
+            let mut x = e;
+            while let Expr::Cond { test, cons, alt } = x {
+                walk_expr(v, test);
+                walk_expr(v, cons);
+                if !matches!(**alt, Expr::Cond { .. }) {
+                    walk_expr(v, alt);
+                } else if v.expr(alt) {
+                    x = alt;
+                    continue;
+                }
+                break;
             }
-            walk_expr(v, callee);
-            walk_args(v, args);
+        }
+        Expr::Call { .. } | Expr::Member { .. } => {
+            // A chain `a.b(c).d` is a loop: the object or the callee of each link is the link before it.
+            let mut links = vec![e];
+            let mut first = e;
+            loop {
+                if let Expr::Call { callee, optional, .. } = first {
+                    if is_direct_eval(callee, *optional) {
+                        v.direct_eval();
+                    }
+                }
+                first = match first {
+                    Expr::Call { callee, .. } => callee,
+                    Expr::Member { object, .. } => object,
+                    _ => unreachable!(),
+                };
+                if !matches!(first, Expr::Call { .. } | Expr::Member { .. }) {
+                    walk_expr(v, first);
+                    break;
+                }
+                if !v.expr(first) {
+                    break;
+                }
+                links.push(first);
+            }
+            for link in links.iter().rev() {
+                match link {
+                    Expr::Call { args, .. } => walk_args(v, args),
+                    Expr::Member { prop, .. } => walk_member_prop(v, prop),
+                    _ => unreachable!(),
+                }
+            }
         }
         Expr::New { callee, args, .. } => {
             walk_expr(v, callee);
             walk_args(v, args);
-        }
-        Expr::Member { object, prop, .. } => {
-            walk_expr(v, object);
-            walk_member_prop(v, prop);
         }
         Expr::SuperMember(p) => {
             v.this();
