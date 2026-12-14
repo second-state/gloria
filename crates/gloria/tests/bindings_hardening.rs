@@ -903,6 +903,23 @@ try {
     ef.querySelector('q').cite + ' ' + ef.querySelector('object').data + ' ' + ef.querySelector('object').form.localName);
   ef.reset();
   say('output reset ' + output.value + ' ' + output.defaultValue);
+  // The reflected numbers (`$.parseNumber`) and a change of the type of an input.
+  const nums = document.createElement('div');
+  nums.innerHTML = '<table><tr><td colspan=0 rowspan=70000>c</td></tr></table><input maxlength=-1 size=0 value=a><textarea cols=0></textarea><ol start=" 3"><li value=x></li></ol>' +
+    '<img width=5px hspace=-1><pre width=80></pre><span tabindex=" 2"></span><button tabindex=x></button>';
+  own(nums);
+  const td = nums.querySelector('td'), numInput = nums.querySelector('input'), ta = nums.querySelector('textarea'), img = nums.querySelector('img');
+  let numErrors = '';
+  try { numInput.size = 0; } catch (e) { numErrors += e.name; }
+  try { numInput.maxLength = -1; } catch (e) { numErrors += ' ' + e.name; }
+  ta.cols = 0;
+  img.width = -1;
+  nums.querySelector('span').tabIndex = 4;
+  numInput.value = 'typed';
+  numInput.type = 'hidden';
+  say('numbers ' + [td.colSpan, td.rowSpan, numInput.maxLength, numInput.size, ta.cols, ta.getAttribute('cols'), nums.querySelector('ol').start, nums.querySelector('li').value,
+    img.getAttribute('width'), img.hspace, nums.querySelector('pre').width, nums.querySelector('span').tabIndex, nums.querySelector('button').tabIndex,
+    numInput.getAttribute('value')].join() + ' ' + numErrors);
   // The iterable members of a node list and of a token list, and the members of the links.
   const lists = own(document.createElement('div'));
   lists.innerHTML = '<a href="http://a.test/x/y?q=1#h" rel="next prev">a</a><area href="/z" rel=r><link rel=icon>';
@@ -949,6 +966,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
     for line in ["fetch the data", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "form 4 true true o a=1&s=o&t=x",
         "controls 1 true true 0 1 o true 0 1 form", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
+        "numbers 1,65534,-1,20,20,20,3,0,0,0,80,4,0,typed IndexSizeError IndexSizeError",
         "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 4 true -1 false 1 true U",
         "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",

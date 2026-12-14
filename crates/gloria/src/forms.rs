@@ -15,11 +15,24 @@ use crate::net::form::{build_submission, generate_boundary, Entry, FormEnctype, 
 use crate::net::url::{serialize_urlencoded, Url};
 use crate::page::Page;
 
-/// The type of an `input` element in ASCII lowercase. An element without the attribute has the type `text`.
+/// The type of an `input` element in ASCII lowercase. An element without the attribute, or with a value that is not
+/// a known type, has the type `text`.
 /// HTML Standard: `type` is an enumerated attribute, so the value is not trimmed. A value with spaces is not a
 /// known type, as for the `type` getter of the bindings.
 pub fn input_type(dom: &Dom, n: NodeId) -> String {
-    dom.attr(n, "type").unwrap_or("text").to_ascii_lowercase()
+    type_state(dom.attr(n, "type"))
+}
+
+/// The types of the `input` element (HTML Standard, section 4.10.5).
+const INPUT_TYPES: &[&str] = &[
+    "hidden", "text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number", "range",
+    "color", "checkbox", "radio", "file", "submit", "image", "reset", "button",
+];
+
+/// The state of a value of the `type` attribute.
+fn type_state(value: Option<&str>) -> String {
+    let t = value.unwrap_or("text").to_ascii_lowercase();
+    if INPUT_TYPES.contains(&t.as_str()) { t } else { "text".to_string() }
 }
 
 /// True for a form-associated custom element: an autonomous custom element whose definition has `formAssociated`.
@@ -269,9 +282,14 @@ pub fn value(dom: &Dom, n: NodeId) -> String {
 /// The value sanitization algorithm of the type of an `input` element. The function is idempotent.
 /// Not implemented: the `alpha` and `colorspace` attributes of a color control (the value is always `#rrggbb`).
 pub fn sanitize(dom: &Dom, n: NodeId, value: &str) -> String {
+    sanitize_as(dom, n, &input_type(dom, n), value)
+}
+
+/// The value sanitization algorithm of the type `ty`.
+fn sanitize_as(dom: &Dom, n: NodeId, ty: &str, value: &str) -> String {
     use crate::microsyntax as m;
     let strip_newlines = |v: &str| v.replace(['\n', '\r'], "");
-    match input_type(dom, n).as_str() {
+    match ty {
         "text" | "search" | "tel" | "password" => strip_newlines(value),
         "email" if dom.has_attr(n, "multiple") => value.split(',').map(str::trim_ascii).collect::<Vec<_>>().join(","),
         "email" | "url" => strip_newlines(value).trim_ascii().to_string(),
@@ -346,15 +364,77 @@ fn color_value(value: &str) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
 }
 
-/// The `type` attribute of an `input` element changed: the value that the user or a script gave gets the value
-/// sanitization algorithm of the new type.
-pub(crate) fn type_changed(dom: &mut Dom, n: NodeId) {
-    if dom.is_html(n, "input") && dom.has_changed_value(n) {
+/// The mode of the `value` IDL attribute of a type of `input` (HTML Standard, section 4.10.5.4).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueMode {
+    /// The value of the element: the value that the user or a script gave, else the `value` attribute.
+    Value,
+    /// The `value` attribute.
+    Default,
+    /// The `value` attribute, or "on".
+    DefaultOn,
+    /// The names of the selected files.
+    Filename,
+}
+
+fn value_mode(ty: &str) -> ValueMode {
+    match ty {
+        "hidden" | "submit" | "image" | "reset" | "button" => ValueMode::Default,
+        "checkbox" | "radio" => ValueMode::DefaultOn,
+        "file" => ValueMode::Filename,
+        _ => ValueMode::Value,
+    }
+}
+
+/// True for a type to which `setRangeText()` applies (HTML Standard, section 4.10.5.6).
+fn has_selection(ty: &str) -> bool {
+    matches!(ty, "text" | "search" | "url" | "tel" | "password")
+}
+
+/// The `type` attribute of an `input` element changed. `old` is the value of the attribute before the change.
+/// The steps are those of HTML Standard, section 4.10.5, for a change of the state of the attribute.
+/// In the DOM tree, a value of the element (`ElementData::value`) means that the dirty value flag is true. Without
+/// it, the value comes from the `value` attribute.
+pub(crate) fn type_changed(dom: &mut Dom, n: NodeId, old: Option<&str>) {
+    if !dom.is_html(n, "input") {
+        return;
+    }
+    let (from, to) = (type_state(old), input_type(dom, n));
+    if from == to {
+        return;
+    }
+    let (was, now) = (value_mode(&from), value_mode(&to));
+    if was == ValueMode::Value && matches!(now, ValueMode::Default | ValueMode::DefaultOn) {
+        // The value of the element goes into the `value` attribute, if it is not empty.
+        let value = if dom.has_changed_value(n) {
+            dom.control_value(n)
+        } else {
+            let attr = dom.attr(n, "value").unwrap_or("").to_string();
+            sanitize_as(dom, n, &from, &attr)
+        };
+        if !value.is_empty() {
+            dom.set_attr(n, "value", &value);
+        }
+    } else if was != ValueMode::Value && now == ValueMode::Value {
+        // The value comes from the `value` attribute, and the dirty value flag becomes false.
+        crate::dom::clear_dirty_value(dom, n);
+    } else if was != ValueMode::Filename && now == ValueMode::Filename && dom.has_changed_value(n) {
+        // The value becomes empty. A value that comes from the attribute stays: no part of a file control reads it,
+        // and the next change to the mode `value` reads the attribute again.
+        dom.set_control_value(n, "");
+    }
+    // The value sanitization algorithm of the new type. A value that comes from the attribute gets it when it is
+    // read (`DomTree::control_value`).
+    if dom.has_changed_value(n) {
         let raw = dom.control_value(n);
-        let clean = sanitize(dom, n, &raw);
+        let clean = sanitize_as(dom, n, &to, &raw);
         if clean != raw {
             dom.set_control_value(n, &clean);
         }
+    }
+    // A control that becomes a text control has its text entry cursor at the start.
+    if !has_selection(&from) && has_selection(&to) {
+        dom.set_selection(n, 0, 0);
     }
 }
 

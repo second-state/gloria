@@ -290,6 +290,16 @@ pub(crate) fn note_custom(vm: &mut Vm, n: NodeId) {
     note(vm, Change::Custom(n));
 }
 
+/// Makes the value of an `input` come from its `value` attribute again: the dirty value flag becomes false. The
+/// checkedness stays (`DomTree::reset_control_value` resets both).
+pub(crate) fn clear_dirty_value(vm: &mut Vm, n: NodeId) {
+    if let NodeData::Element(e) = &mut node_mut(vm, n).data {
+        if e.value.take().is_some() {
+            note(vm, Change::Value(n));
+        }
+    }
+}
+
 /// The states of `document.readyState`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadyState {
@@ -2455,6 +2465,7 @@ pub trait DomTree {
             let was_open = old.is_some();
             let named = key == "name" && can_give_name(e);
             let table = table_of(key).map(|t| (t, old.clone()));
+            let old_type = if key == "type" { old.clone() } else { None };
             self.vm_mut().note_host_bytes(value.len() + if old.is_none() { std::mem::size_of::<Attr>() + 16 } else { 0 });
             note(self.vm_mut(), Change::Attr { node: n, ns, name: local.clone(), old });
             if named {
@@ -2475,7 +2486,7 @@ pub trait DomTree {
                 "open" if details => details_after_open(self.vm_mut(), n, was_open),
                 "name" if details => details_joins_group(self.vm_mut(), n),
                 "width" | "height" => crate::canvas::size_attr_changed(self.vm_mut(), n),
-                "type" => crate::forms::type_changed(self.vm_mut(), n),
+                "type" => crate::forms::type_changed(self.vm_mut(), n, old_type.as_deref()),
                 _ => {}
             }
         }
@@ -2501,6 +2512,7 @@ pub trait DomTree {
                 let details = key == "open" && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
                 let named = key == "name" && can_give_name(e);
                 let table = table_of(key).map(|t| (t, Some(old.value.clone())));
+                let old_type = (key == "type").then(|| old.value.clone());
                 crate::js::collections::attr_removed(self.vm_mut(), n, ns, local, &old.value);
                 note(self.vm_mut(), Change::Attr { node: n, ns: old.name.ns, name: old.name.local, old: Some(old.value) });
                 if named {
@@ -2522,7 +2534,7 @@ pub trait DomTree {
                     crate::canvas::size_attr_changed(self.vm_mut(), n);
                 }
                 if key == "type" {
-                    crate::forms::type_changed(self.vm_mut(), n);
+                    crate::forms::type_changed(self.vm_mut(), n, old_type.as_deref());
                 }
                 return true;
             }
