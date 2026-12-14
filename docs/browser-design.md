@@ -2815,8 +2815,8 @@ goes to the other heap. An `ArrayBuffer` in the transfer list is detached in the
 a new buffer with the bytes. The page copies the bytes of each buffer two times (out of one heap, and into the
 other), with or without a transfer.
 A message that the owner sends before the script of the worker ran waits. The messages keep their order.
-No script can make a message that the receiver cannot read, so no test reaches `messageerror`; the handler
-attribute and the event exist.
+A message that the receiver cannot read gives a `messageerror` event: a Blob of the message that does not fit in
+the Blob budget of the page (`tests/blob_clone.rs`).
 
 **Message ports.** A `MessagePort` in the transfer list goes to the other heap. The two ports of a channel
 share a state object while they are in one heap. When one port goes to another heap, the hub makes a pipe with
@@ -2945,6 +2945,16 @@ The rules:
 
 - A Blob object has its own copy of its bytes (a `Uint8Array` in a private field). `slice` copies. `createObjectURL`
   copies the bytes into `Core.blobs`, so a URL and its Blob object count two times, which is what the page holds.
+- The structured clone of a Blob object (HTML Standard, section 2.7) in one heap (`structuredClone`, a port of the
+  same heap, `postMessage` to a window of the same origin) does not copy the bytes: a Blob does not change, so the
+  copy keeps the same `Uint8Array` and the same host object of `$.blobHold`, and the budget has the bytes one time.
+  Each realm has its own `Blob` class. A Blob object of a frame of the same origin is found with `$.realmBlob`: Rust
+  enters the realm of the object, checks its origin, and calls `hooks.blobParts` of that realm.
+- A Blob object that goes to another heap (a worker, a port of a pipe, a `BroadcastChannel`) gives its bytes to
+  the message as one more buffer (`packData` in `common.js`), and the budget of the messages counts them. A message
+  for a window of another origin and the state of a history entry hold the bytes as base64 text. The receiver makes
+  a new Blob object, and the bytes count in the Blob budget of the receiver. If the receiver has no room for them,
+  the message gives a `messageerror` event; `history.pushState` throws the `RangeError`.
 - A Blob object keeps a host object with its `Charge` (`$.blobHold`, `js/net.rs`). The collector counts objects,
   not bytes. Thus the page asks the collector to run when the Blob objects hold more than one half of the limit,
   and again after each eighth of the limit more (`budget::much_memory`; the canvases have the same rule).
@@ -3276,9 +3286,11 @@ Not implemented:
   structured clone algorithm (`serialize` and `deserialize` in `js/prelude.js`). It copies primitive values, plain
   objects, arrays, `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer`, typed arrays, `DataView`, Error objects,
   `DOMException`, the wrapper objects of primitive values, and cycles. Two views of one buffer share one buffer in
-  the copy. A function, a symbol, a DOM node, and each other platform object give `DataCloneError`. `Blob`,
-  `File`, and `FormData` are not copied yet: they give `DataCloneError`. The transfer list moves `ArrayBuffer`
-  objects and message ports.
+  the copy. `Blob` and `File` objects are copied with their type, their name, their time, and their bytes (see
+  "The memory of messages and of Blob objects" in section 9). A function, a symbol, a DOM node, `FormData`, and
+  each other platform object give `DataCloneError`. An object with the members or the prototype of a Blob is not a
+  Blob: the clone reads the private state of the object. The transfer list moves `ArrayBuffer` objects and
+  message ports.
 - The page keeps the state of a history entry as text: the record list of the clone as JSON. Thus a `Map`, a
   `Date`, and a cycle are correct states, and a later document of the entry reads the same value.
 - `MessageChannel` and `MessagePort` work in the one thread of the page. A message is a task. A port starts with

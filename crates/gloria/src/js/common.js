@@ -114,16 +114,25 @@
   // The largest number of an end. A text with this number in the place of each end is at least as long as the
   // text with the true numbers.
   const LONGEST_END = 4294967295;
-  // The records of `serialize` for a text before the transfer: each port is `LONGEST_END`, and each ArrayBuffer is
-  // its number. The records do not change.
+  // A record of a Blob or a File has its bytes in the place 1 and its part of the budget in the place 2.
+  const isBlobRecord = (r) => r[0] === 'Blob' || r[0] === 'File';
+  // The records of `serialize` for a text before the transfer: each port is `LONGEST_END`, and each ArrayBuffer and
+  // the bytes of each Blob are a number. The records do not change.
   const trialRecords = (records) => {
     let buffer = 0;
     return records.map((r) => {
-      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port') return r;
+      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port' && !isBlobRecord(r)) return r;
       const copy = r.slice();
-      copy[1] = r[0] === 'ArrayBuffer' ? buffer++ : LONGEST_END;
+      copy[1] = r[0] === 'Port' ? LONGEST_END : buffer++;
+      if (isBlobRecord(r)) copy[2] = null;
       return copy;
     });
+  };
+  // The buffer of the bytes of a Blob record. The bytes of a Blob object fill their buffer, and the page copies
+  // the buffer, so the message makes no copy here.
+  const blobBuffer = (bytes) => {
+    const [, buffer, offset, length] = S.viewParts(bytes);
+    return offset === 0 && length === new win.Uint8Array(buffer).length ? buffer : S.copyBuffer(bytes);
   };
   // Makes each text that `packData` makes for a message: the text of the message, and the text of each message that
   // waits in a port of the message (and in the ports of those messages). `JSON.stringify` throws a RangeError for a
@@ -141,6 +150,10 @@
       if (r[0] === 'ArrayBuffer') {
         buffers.push(r[1]);
         r[1] = buffers.length - 1;
+      } else if (isBlobRecord(r)) {
+        buffers.push(blobBuffer(r[1]));
+        r[1] = buffers.length - 1;
+        r[2] = null;
       } else if (r[0] === 'Port') {
         portRecords.push([r, data.ports.indexOf(r[1])]);
         r[1] = LONGEST_END;
@@ -156,7 +169,7 @@
     const [root, records, ends] = win.JSON.parse(text);
     const ports = ends.map((end) => S.ports.arrive(end));
     for (const r of records) {
-      if (r[0] === 'ArrayBuffer') r[1] = buffers[r[1]];
+      if (r[0] === 'ArrayBuffer' || isBlobRecord(r)) r[1] = buffers[r[1]];
       else if (r[0] === 'Port') r[1] = ports[ends.indexOf(r[1])];
     }
     return { root, records, ports };
@@ -385,7 +398,7 @@
   const channelData = (text, buffers) => {
     const [root, records] = win.JSON.parse(text);
     for (const r of records) {
-      if (r[0] === 'ArrayBuffer') r[1] = buffers[r[1]];
+      if (r[0] === 'ArrayBuffer' || isBlobRecord(r)) r[1] = buffers[r[1]];
       else if (r[0] === 'Port') throw new TypeError('A message of a channel has no port');
     }
     return { root, records, ports: [] };

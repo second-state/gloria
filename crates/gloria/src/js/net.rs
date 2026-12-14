@@ -743,6 +743,26 @@ fn blob_hold(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::obj(hold))
 }
 
+/// `$.realmBlob(value)`: the parts of a Blob object of another realm of the heap for the structured clone, or
+/// `null`. Each realm has its own `Blob` class, so the brand check of the bindings finds only the Blob objects of
+/// its own realm. A script has the objects of another realm only if the two documents have the same origin; this
+/// function also checks the origin, and it asks only a realm with bindings (`hooks.blobParts` of `net.js`).
+fn realm_blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let v = arg(args, 0);
+    let Some(o) = v.as_obj() else { return Ok(Value::NULL) };
+    let realm = vm.object_realm(o);
+    if realm == vm.current_realm() {
+        return Ok(Value::NULL);
+    }
+    let Some(origin) = core(vm).map(|c| c.origin.clone()) else { return Ok(Value::NULL) };
+    let from = vm.enter_realm(realm);
+    let state = crate::dom::state(vm);
+    let ready = state.current == realm && state.js.is_some() && core(vm).is_some_and(|c| c.origin.same(&origin));
+    let parts = if ready { super::hook(vm, "blobParts", &[v]) } else { Ok(Value::NULL) };
+    vm.leave_realm(from);
+    parts
+}
+
 /// `$.blob(what, ...)`: `create(bytes, type)` gives a new `blob:` URL, `revoke(url)` removes it, and `get(url)`
 /// gives `[type, bytes]` or `null`.
 fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -863,6 +883,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("formEntries", 2, form_entries),
         ("blob", 3, blob),
         ("blobHold", 1, blob_hold),
+        ("realmBlob", 1, realm_blob),
         ("env", 0, env),
         ("cookie", 0, cookie),
         ("setCookie", 1, set_cookie),

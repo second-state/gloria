@@ -125,14 +125,15 @@ fn a_timer_that_fills_the_heap_ends_each_time() {
         return;
     }
     let mut h = limited();
-    eval(&mut h, "globalThis.keep = []; globalThis.calls = 0; setInterval(() => { calls++; for (;;) keep.push(new Float64Array(1000)); }, 10); 0");
+    eval(&mut h, "globalThis.keep = []; setInterval(() => { console.log('call'); for (;;) keep.push(new Float64Array(1000)); }, 10); 0");
     for _ in 0..3 {
         h.clock.advance(10.0);
         run(&mut h);
     }
     // The first call fills the heap: a RangeError that the callback does not catch. The page reports each
-    // call, and the heap stays below the limit.
-    assert_eq!(json(&mut h, "calls"), "3");
+    // call, and the heap stays below the limit. The test counts the calls in the console log: the heap is full,
+    // and a script of the test can need more than the room that the last array left.
+    assert_eq!(h.page.take_log().iter().filter(|l| l.text == "call").count(), 3);
     let heap = h.page.heap_memory();
     assert!(heap.peak <= LIMIT + SLACK, "{heap:?}");
 }

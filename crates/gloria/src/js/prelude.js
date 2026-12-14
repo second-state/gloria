@@ -474,6 +474,18 @@
   const errorTypes = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
   const boxed = { Boolean, Number, String, BigInt };
   const ports = { is: () => false, move: null };
+  // `net.js` sets the two functions. `parts(value)`: `[bytes, hold, type, name, lastModified]` of a Blob or a
+  // File object (`name` is null for a Blob), or null. `make(bytes, hold, type, name, lastModified)`: a new object
+  // with these bytes; `hold` undefined takes the bytes from the budget of the page.
+  const blobs = { parts: () => null, make: null };
+  // The text of a list of bytes for a record of the session history, and the bytes of such a text.
+  const base64Of = (bytes) => {
+    let binary = '';
+    for (let k = 0; k < bytes.length; k += 4096) binary += String.fromCharCode.apply(null, bytes.subarray(k, k + 4096));
+    return $.btoa(binary);
+  };
+  const bytesOf = (text) => Uint8Array.from($.atob(text) || '', (c) => c.charCodeAt(0));
+  const transferOfBuffer = ArrayBuffer.prototype.transfer;
   // The cross-origin windows of this realm (`cross.js`). A window cannot be cloned.
   const crossWindows = new WeakSet();
   const noClone = (what) => fail('DataCloneError', `${what} cannot be cloned`);
@@ -505,6 +517,17 @@
       const r = [];
       records.push(r);
       ids.set(v, id);
+      // A Blob and a File (HTML Standard, section 2.7.3; File API, section 4.3): the type, the name, the time, and
+      // the bytes. In one heap the record has the bytes and the part of the budget of the object: a Blob does not
+      // change, so the copy uses the same bytes. `packData` (`common.js`) gives the bytes to another heap. The
+      // check comes before the tag: the tag of a Blob can be an own member of the script.
+      const blob = blobs.parts(v);
+      if (blob !== null) {
+        const [bytes, hold, type, name, time] = blob;
+        r.push(name === null ? 'Blob' : 'File', text ? base64Of(bytes) : bytes, text ? null : hold, type);
+        if (name !== null) r.push(name, time);
+        return [id];
+      }
       const tag = Object.prototype.toString.call(v).slice(8, -1);
       const entries = () => Object.keys(v).map((k) => [k, enc(v[k])]);
       switch (tag) {
@@ -514,10 +537,7 @@
         case 'ArrayBuffer':
           if (v.detached) noClone('A detached ArrayBuffer');
           if (text) {
-            const bytes = new Uint8Array(v);
-            let binary = '';
-            for (let k = 0; k < bytes.length; k += 4096) binary += String.fromCharCode.apply(null, bytes.subarray(k, k + 4096));
-            r.push('ArrayBuffer', $.btoa(binary));
+            r.push('ArrayBuffer', base64Of(new Uint8Array(v)));
           } else {
             r.push('ArrayBuffer', moving.has(v) ? v : v.slice(0));
           }
@@ -579,7 +599,7 @@
         case 'RegExp': return (made[id] = new RegExp(r[1], r[2]));
         case 'ArrayBuffer':
           if (typeof r[1] !== 'string') return (made[id] = r[1]);
-          return (made[id] = Uint8Array.from($.atob(r[1]) || '', (c) => c.charCodeAt(0)).buffer);
+          return (made[id] = bytesOf(r[1]).buffer);
         case 'Port': return (made[id] = r[1]);
         case 'Array':
           out = made[id] = new Array(r[1]);
@@ -606,6 +626,18 @@
           if (r[4] !== null) Object.defineProperty(out, 'cause', { value: dec(r[4][0]), writable: true, enumerable: false, configurable: true });
           return out;
         case 'DOMException': return (made[id] = new DOMException(r[1], r[2]));
+        case 'Blob': case 'File': {
+          const file = r[0] === 'File';
+          if (typeof r[3] !== 'string' || (file && (typeof r[4] !== 'string' || typeof r[5] !== 'number'))) break;
+          // A Uint8Array comes only from `serialize` in this heap: the new object uses its bytes and its part of
+          // the budget. The bytes of another heap (an ArrayBuffer of `packData`, or a text) are new bytes.
+          let bytes, hold;
+          if (typedArrayName(r[1]) === 'Uint8Array') [bytes, hold] = [r[1], r[2]];
+          else if (isArrayBuffer(r[1])) bytes = new Uint8Array(transferOfBuffer.call(r[1]));
+          else if (typeof r[1] === 'string') bytes = bytesOf(r[1]);
+          else break;
+          return (made[id] = blobs.make(bytes, hold, r[3], file ? r[4] : null, file ? r[5] : 0));
+        }
         case 'View': {
           if (!viewTypes.has(r[1])) break;
           const buffer = dec(r[2]);
@@ -648,7 +680,7 @@
   expose('navigator', navigator);
 
   // The values that the other parts of the bindings use.
-  hooks.shared = { dom, P, serialize, deserialize, ports, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
+  hooks.shared = { dom, P, serialize, deserialize, ports, blobs, crossWindows, describe, secret, expose, mix, fail, DOMException, report, setTimer, clearTimer, dispatch, addListener, removeListener,
     handlerAccessor, isNode, viewParts, typedArrayName, isArrayBuffer, isSharedBuffer, isDetached, copyBuffer, reasonOf, parentOf, connected, ownerOf, nodeNameOf, localNameOf, firstOf, lastOf, nextOf, previousOf, childNodesOf, childrenOf,
     parentElementOf, nodeValueOf, dataOf, setDataOf, textOf, setTextOf, listLength, listItem, listArray, tree, isAborted, follow, fill, props, CustomEvent, exposeEvents, str, usv, num, member, seq, record, callOperation, eventType, eventInit, objectItem };
   return hooks;

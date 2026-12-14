@@ -107,6 +107,21 @@ fn a_buffer_that_was_not_transferred_is_not_shared() {
 }
 
 #[test]
+fn a_blob_of_a_message_is_a_copy_and_a_forged_blob_does_not_go() {
+    let mut h = pair("", None);
+    top(&mut h, "var w = new Worker('/eval.js'); 0");
+    // An object with the members and the prototype of a Blob is not a Blob: the worker cannot make the page read
+    // bytes that the object does not have.
+    let forged = "[{ __proto__: Blob.prototype, size: 3, type: 'x' }, Object.create(File.prototype), { [Symbol.toStringTag]: 'File', name: 'n', size: 1 }]
+                  .map((v) => { try { postMessage(v); return 'sent'; } catch (e) { return e.name; } })";
+    assert_eq!(ask_top(&mut h, forged), r#"["DataCloneError","DataCloneError","DataCloneError"]"#);
+    // The worker gets its own Blob: a URL of it has the origin of the worker, and the page keeps its Blob.
+    top(&mut h, "var mine = new Blob(['of the page'], { type: 'text/plain' }); w.postMessage('(onmessage = async (e) => { postMessage([e.data instanceof Blob, URL.createObjectURL(e.data).startsWith(\"blob:http://a.test/\"), await e.data.text()]); }, 0)'); 0");
+    top(&mut h, "w.postMessage(mine); 0");
+    assert_eq!(json(&mut h, "answer"), r#"[true,true,"of the page"]"#);
+}
+
+#[test]
 fn a_worker_cannot_reach_the_internal_functions_or_the_page() {
     let mut h = pair("", None);
     top(&mut h, "var w = new Worker('/eval.js'); 0");
