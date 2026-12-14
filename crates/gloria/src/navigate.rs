@@ -721,10 +721,16 @@ impl Page {
 
     /// Removes the entries whose state a `pushState` without room discarded (`HistoryState::discard`). The
     /// page calls this before it does the actions of a frame.
+    ///
+    /// A script of another frame can discard a state of this frame, and a traversal can go to its entry before
+    /// the frame does its actions. That entry is the current entry now: it stays without a state.
     pub(crate) fn drop_discarded_entries(&mut self) {
-        let gone = |_: usize, e: &HistoryEntry| e.state.as_ref().is_some_and(|s| s.discarded());
-        if self.nav.entries.iter().enumerate().any(|(i, e)| gone(i, e)) {
-            self.remove_entries(gone);
+        let discarded = |e: &HistoryEntry| e.state.as_ref().is_some_and(|s| s.discarded());
+        if let Some(entry) = self.nav.entries.get_mut(self.nav.index).filter(|e| discarded(e)) {
+            entry.state = None;
+        }
+        if self.nav.entries.iter().any(discarded) {
+            self.remove_entries(|_, e| discarded(e));
         }
     }
 

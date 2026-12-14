@@ -109,6 +109,34 @@ fn an_entry_that_a_waiting_traversal_targets_can_go_away() {
 }
 
 #[test]
+fn a_state_that_another_frame_discards_while_a_traversal_waits_keeps_the_current_entry() {
+    // `/two` has a frame of `a.test` and a frame of `b.test`. The frame of `a.test` pushes into the session
+    // history of the page when it gets a message. A message from a frame of another origin comes in `pump`
+    // before the responses of the network.
+    let frames = format!("<iframe src='{A}/frame'></iframe><iframe src='{B}/frame'></iframe>");
+    let mut h = page("", &frames);
+    h.page.set_history_limit(4 * MIB);
+    eval(&mut h, "for (let n = 0; n < 3; n++) history.pushState({ n, big }, '', '/p' + n); 0");
+    run(&mut h);
+    h.page.navigate(&format!("{A}/two"));
+    run(&mut h);
+    eval_frame(&mut h, 0, "onmessage = () => { parent.history.pushState({ big }, ''); }; 0");
+    h.net.hold("GET", &format!("{A}/p0"));
+    eval(&mut h, "history.go(-3); 0");
+    h.page.pump();
+    eval_frame(&mut h, 1, "parent.frames[0].postMessage('go', '*'); 0");
+    h.net.release("GET", &format!("{A}/p0"));
+    run(&mut h);
+    assert_eq!(h.page.url(), format!("{A}/p0"));
+    // The page shows the document of the current entry.
+    assert_eq!(current(&h), format!("{A}/p0"));
+    assert_eq!(eval(&mut h, "JSON.stringify(history.state)"), "null");
+    h.page.go_back();
+    run(&mut h);
+    assert_eq!(h.page.url(), format!("{A}/"));
+}
+
+#[test]
 fn pushes_of_an_unload_listener_do_not_move_the_entry_of_the_traversal() {
     let unload = "<script>addEventListener('unload', () => { for (let i = 0; i < 60; i++) history.pushState(null, '', '/u' + i); });</script>";
     let mut h = page("", unload);
