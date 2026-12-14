@@ -88,6 +88,16 @@ fn cases() -> Vec<(&'static str, String)> {
         ("parse-optional", js(format!("var a={{}};a.b=a;a{}", rep("?.b", 20000)))),
         ("parse-exponent", js(format!("{}1", rep("1**", 1900)))),
         ("parse-assign", js(format!("var a;{}1", rep("a=", 1900)))),
+        // Chains of assignments and of `**`: the parser, the scope analysis, and the compiler read them with a loop.
+        // The chains have fewer than 10000 links (`MAX_CHAIN`): they run on the stack of 8192 KB, and the chain
+        // limit (`CHAIN_LINK_STACK`) stops them on the small stacks.
+        ("parse-assign-chain", js(format!("var a,b={{}};{}7", rep("a=b.c=", 4900)))),
+        ("parse-compound-chain", js(format!("var a=0,o={{}};{}1", rep("a+=o.p??=a||=", 3200)))),
+        ("parse-pattern-chain", js(format!("var a,b;{}[b]=[7];a", rep("[a]=", 9000)))),
+        ("parse-exponent-chain", js(format!("{}1", rep("1**", 9900)))),
+        ("parse-exponent-chain-mixed", js(format!("var x=1;{}x", rep("x**(-x)**x++**", 3200)))),
+        ("parse-assign-chain-over-limit", js(format!("try{{eval('var a;{}1')}}catch(e){{e.name}}", rep("a=", 50000)))),
+        ("parse-exponent-chain-over-limit", js(format!("try{{eval('{}1')}}catch(e){{e.name}}", rep("1**", 50000)))),
         ("parse-comma-in-parens", js(format!("{}1{}", rep("(1,", 1900), rep(")", 1900)))),
         ("parse-try-finally", js(format!("{}{}", rep("try{", 600), rep("}finally{}", 600)))),
         ("parse-finally-chain", js(format!("L:{{{}break L;{}}}", rep("try{", 300), rep("}finally{1+1+1+1}", 300)))),
