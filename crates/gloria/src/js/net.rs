@@ -566,16 +566,28 @@ fn mime(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 // ---- Form data ----
 
 /// The entries of a script: `[name, text]` or `[name, fileName, type, bytes]`.
+///
+/// The bytes of the entries go into the heap: the body of `multipartEncode`, or the value of a form-associated
+/// custom element. One File object or one string can be the value of many entries of a FormData, so the entries
+/// can be much larger than the heap. The function checks the room of the heap before it copies each entry
+/// (a `RangeError`).
 pub(crate) fn entries_of(vm: &mut Vm, v: Value) -> JsResult<Vec<Entry>> {
+    const NO_MEMORY: &str = "The page has no memory for the entries of the form data";
     let mut out = Vec::new();
+    let mut size = 0usize;
     for item in list(vm, v)? {
         let parts = list(vm, item)?;
         let name = string(vm, arg(&parts, 0))?;
         if parts.len() >= 4 {
             let (file_name, content_type) = (string(vm, parts[1])?, string(vm, parts[2])?);
+            size = size.saturating_add(name.len() + file_name.len() + content_type.len()).saturating_add(buffer_len(vm, parts[3]));
+            vm.heap_room(size, NO_MEMORY)?;
             out.push(Entry::file(&name, &file_name, &content_type, &buffer_bytes(vm, parts[3])));
         } else {
-            out.push(Entry::text(&name, &string(vm, arg(&parts, 1))?));
+            let text = string(vm, arg(&parts, 1))?;
+            size = size.saturating_add(name.len() + text.len());
+            vm.heap_room(size, NO_MEMORY)?;
+            out.push(Entry::text(&name, &text));
         }
     }
     Ok(out)

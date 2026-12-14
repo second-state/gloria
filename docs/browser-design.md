@@ -2960,6 +2960,8 @@ The rules:
   a message before it copies them (`js::worker::message`, `Vm::array_buffer_len`). A message, or the list of
   messages that wait in a port that goes to another heap, that is larger than one queue (`MAX_QUEUE_BYTES`) gives
   `QuotaExceededError`, and Rust copies none of its bytes (`tests/blob_review.rs`).
+- One File object can be the value of many entries of a `FormData`. The multipart body of the entries goes into
+  the heap, so `net::entries_of` checks the room of the heap before it copies each entry (a `RangeError`).
 - A Blob object keeps a host object with its `Charge` (`$.blobHold`, `js/net.rs`). The collector counts objects,
   not bytes. Thus the page asks the collector to run when the Blob objects hold more than one half of the limit,
   and again after each eighth of the limit more (`budget::much_memory`; the canvases have the same rule).

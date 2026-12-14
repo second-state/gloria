@@ -192,3 +192,22 @@ fn a_copy_of_a_blob_of_a_frame_lives_after_the_frame_navigated() {
     assert_eq!(out, r#""of the frame""#);
     assert_eq!(h.page.blob_memory(), 12);
 }
+
+/// One File object can be the value of many entries of a FormData. The multipart body of the entries goes into the
+/// heap, so the page checks the room of the heap before it copies each entry: a script cannot make Rust hold the
+/// bytes of the File one time for each entry.
+#[test]
+fn a_form_data_with_one_file_many_times_does_not_fill_the_memory() {
+    let mut h = page("");
+    h.page.set_heap_limit(64 << 20);
+    let out = result(
+        &mut h,
+        "const f = new File([new Uint8Array(1 << 20)], 'f'); const fd = new FormData();
+         for (let i = 0; i < 200; i++) fd.append('a', f);
+         try { new Response(fd); result = 'made'; } catch (e) { result = e.name; }
+         // A FormData that fits gives its body.
+         const small = new FormData(); small.append('a', f); small.append('b', f);
+         new Response(small).arrayBuffer().then((b) => { result = [result, b.byteLength > 2 << 20]; })",
+    );
+    assert_eq!(out, r#"["RangeError",true]"#);
+}
