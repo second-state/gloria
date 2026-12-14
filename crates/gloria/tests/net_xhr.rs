@@ -211,6 +211,46 @@ fn a_request_sends_form_data_and_credentials() {
     assert!(requests.iter().all(|r| header(r, "Cookie").as_deref() == Some("own=1")));
 }
 
+/// XHR, "send()": a document body is the whole document, serialized with "require well-formed" false.
+#[test]
+fn a_request_sends_a_document() {
+    let mut h = page();
+    h.net.respond("POST", &format!("{ORIGIN}/doc"), json("1"));
+    let out = eval(
+        &mut h,
+        "const html = document.implementation.createHTMLDocument('t');
+         html.body.textContent = 'é';
+         const xml = new DOMParser().parseFromString('<?pi d?><r xmlns=\"urn:r\"/>', 'application/xml');
+         xml.documentElement.setAttributeNS('urn:a', 'x', '1');
+         // XML cannot show this comment. The send does not throw.
+         xml.documentElement.appendChild(xml.createComment('a--b'));
+         // A property of the script does not change the body.
+         Object.defineProperty(xml, 'documentElement', { value: null });
+         const empty = document.implementation.createDocument(null, null, null);
+         const typed = document.implementation.createHTMLDocument('u');
+         const sent = [];
+         for (const body of [html, xml, empty, typed]) {
+           const x = new XMLHttpRequest(); x.open('POST', '/doc');
+           if (body === typed) x.setRequestHeader('Content-Type', 'text/plain');
+           try { x.send(body); sent.push('sent'); } catch (e) { sent.push(e.name); }
+         }
+         return sent;",
+    );
+    assert_eq!(out, r#"["sent","sent","sent","sent"]"#);
+    h.settle();
+    let requests = h.net.take_requests();
+    let bodies: Vec<(Option<String>, String)> = requests.iter().map(|r| (header(r, "Content-Type"), String::from_utf8(r.body.clone()).expect("UTF-8"))).collect();
+    assert_eq!(
+        bodies,
+        [
+            (Some("text/html;charset=UTF-8".to_string()), "<!DOCTYPE html><html><head><title>t</title></head><body>é</body></html>".to_string()),
+            (Some("application/xml;charset=UTF-8".to_string()), r#"<?pi d?><r xmlns="urn:r" xmlns:ns1="urn:a" ns1:x="1"><!--a--b--></r>"#.to_string()),
+            (Some("application/xml;charset=UTF-8".to_string()), String::new()),
+            (Some("text/plain".to_string()), "<!DOCTYPE html><html><head><title>u</title></head><body></body></html>".to_string()),
+        ]
+    );
+}
+
 #[test]
 fn navigator_has_the_network_values_and_send_beacon() {
     let mut h = page();

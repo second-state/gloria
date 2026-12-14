@@ -10,8 +10,6 @@
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  const getterOf = (name, key) => (dom ? Object.getOwnPropertyDescriptor(win[name].prototype, key).get : undefined);
-  const documentElementOf = getterOf('Document', 'documentElement'), outerHTMLOf = getterOf('Element', 'outerHTML');
 
   // ---- Bytes ----
 
@@ -1410,10 +1408,10 @@
       if (body !== null && body !== undefined && this.#method !== 'GET' && this.#method !== 'HEAD') {
         let type;
         if (isNode(body) && $.kind(body) === 9) {
-          // A script can give a document its own `documentElement`.
-          const root = documentElementOf.call(body);
-          bytes = utf8(root ? outerHTMLOf.call(root) : '');
-          type = 'text/html;charset=UTF-8';
+          // XHR, "send()": the whole document, serialized without "require well-formed", converted, and encoded.
+          const [text, html] = $.serializeDocument(body);
+          bytes = utf8(text);
+          type = html ? 'text/html;charset=UTF-8' : 'application/xml;charset=UTF-8';
         } else {
           [bytes, type] = extractBody(body);
         }

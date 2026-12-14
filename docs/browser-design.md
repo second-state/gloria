@@ -3318,6 +3318,10 @@ Implemented:
   Parsing, issue 44): "generate a prefix" skips a prefix that the prefix map or the element has already, and the
   prefix that an element declares for itself goes into its local prefixes map. Thus an element never declares one
   prefix two times. The serializer uses a work list, not recursion.
+- `XMLHttpRequest.send` of a document sends the whole document: HTML text for an HTML document and XML text
+  without "require well-formed" for an XML document (`$.serializeDocument`; XHR, "send()"). The default
+  `Content-Type` is `text/html;charset=UTF-8` or `application/xml;charset=UTF-8` (the test is
+  `a_request_sends_a_document` in `tests/net_xhr.rs`).
 - `Range` (the boundary points, `selectNode`, `selectNodeContents`, `collapse`, the comparisons, `cloneContents`,
   `extractContents`, `deleteContents`, `insertNode`, `surroundContents`, `createContextualFragment`, `toString`,
   `getBoundingClientRect`, `getClientRects`) and `Selection` (`getSelection()`, one range, `addRange`,
