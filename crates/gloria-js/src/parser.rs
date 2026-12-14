@@ -12,7 +12,7 @@ mod stmt;
 
 use stmt::Ctx;
 
-use crate::ast::{Module, Name, Pattern, Program};
+use crate::ast::{Module, Name, Param, Pattern, Program};
 use crate::lexer::{Kw, Lexer, LoneSurrogates, Tk, Token};
 use std::collections::{HashMap, HashSet};
 
@@ -199,6 +199,27 @@ impl Track {
         self.await_expr = self.await_expr.or(o.await_expr);
         self.await_ident = self.await_ident.or(o.await_ident);
     }
+}
+
+/// The parameters of a function while the parser reads its body.
+#[derive(Default)]
+struct Params {
+    list: Vec<Param>,
+    rest: Option<Pattern>,
+    /// The names that the parameters bind.
+    names: Vec<Name>,
+    /// The parameters are simple: names without defaults and without a rest parameter.
+    simple: bool,
+    /// The position for an error of a parameter name.
+    pos: u32,
+}
+
+/// The state of the outer function while the parser reads an inner function or a class element. The end of the
+/// inner function puts it back.
+struct Outer {
+    f: FnState,
+    track: Track,
+    allow_in: bool,
 }
 
 struct Parser<'a> {

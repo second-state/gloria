@@ -1376,10 +1376,30 @@ impl<'h> Compiler<'h> {
     }
 
     /// Compile a function. Return its index in `protos` of the outer function.
+    ///
+    /// Each level of nested functions and classes goes through this function. Thus it is a sequence of steps, and
+    /// each step is a function with `#[inline(never)]`: the locals of a step are not on the stack while the body
+    /// is compiled (docs/js-engine-design.md, section 5a).
     fn function(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<u32> {
         if scope::too_deep() {
             return Err(TOO_DEEP.into());
         }
+        let (early_start, mapped_args) = self.function_start(f, is_decl)?;
+        let (param_names, length) = self.function_params(f, mapped_args)?;
+        self.function_decls(f, param_names, early_start)?;
+        match (f.kind, hint, f.body.as_slice()) {
+            // The initializer of a class field: an anonymous function gets the name of the field.
+            (FunctionKind::ClassFieldInit, Some(h), [Stmt::Return(Some(e))]) if is_anon_fn(e) => self.field_init_body(e, h)?,
+            _ => self.stmts_disposing(&f.body)?,
+        }
+        self.function_end(f, hint, length)
+    }
+
+    /// The start of a function: its state, the name of a function expression, `this`, `new.target`, `arguments`,
+    /// and the scope object of sloppy eval code. Give whether the function starts before its parameters get their
+    /// values (`GenStart`), and the register of a mapped arguments object.
+    #[inline(never)]
+    fn function_start(&mut self, f: &Function, is_decl: bool) -> R<(bool, Option<(Reg, bool)>)> {
         let captured = scope::captured_names(f);
         let mut fs = self.new_fs(captured, f.strict);
         fs.cur_pos = f.span.0;
@@ -1491,6 +1511,14 @@ impl<'h> Compiler<'h> {
             self.dyn_depth += 1;
         }
 
+        Ok((early_start, mapped_args))
+    }
+
+    /// The parameters of a function. Give the names that they bind, and the value of the `length` property.
+    #[inline(never)]
+    fn function_params(&mut self, f: &Function, mapped_args: Option<(Reg, bool)>) -> R<(Vec<Name>, u16)> {
+        let is_arrow = f.kind == FunctionKind::Arrow;
+        let nparams = f.params.len() as u16;
         // Parameters.
         let mut param_names = Vec::new();
         f.params.iter().for_each(|p| pattern_names(&p.target, &mut param_names));
@@ -1638,7 +1666,14 @@ impl<'h> Compiler<'h> {
 
         self.fs().param_scope = None;
 
-        // `var`, functions in blocks (sloppy mode), top-level lexical declarations, function declarations.
+        Ok((param_names, length))
+    }
+
+    /// The declarations at the top of the body of a function: `var`, functions in blocks (sloppy mode), lexical
+    /// declarations, and function declarations.
+    #[inline(never)]
+    fn function_decls(&mut self, f: &Function, param_names: Vec<Name>, early_start: bool) -> R<()> {
+        let is_arrow = f.kind == FunctionKind::Arrow;
         let (vars, _) = scope::var_names(&f.body);
         let (mut block_funcs, blocked) = if f.strict { (Vec::new(), Vec::new()) } else { scope::block_funcs(&f.body) };
         self.fs().blocked = blocked;
@@ -1678,18 +1713,25 @@ impl<'h> Compiler<'h> {
             self.emit(Instr::GenStart);
         }
         self.declare_block(&f.body, true)?;
-        match (f.kind, hint, f.body.as_slice()) {
-            // The initializer of a class field: an anonymous function gets the name of the field.
-            (FunctionKind::ClassFieldInit, Some(h), [Stmt::Return(Some(e))]) if is_anon_fn(e) => {
-                let m = self.mark();
-                let t = self.alloc()?;
-                self.expr_named(e, t, h)?;
-                self.emit_return(t)?;
-                self.release(m);
-            }
-            _ => self.stmts_disposing(&f.body)?,
-        }
+        Ok(())
+    }
 
+    /// The body of the initializer of a class field that is an anonymous function: the function gets the name of
+    /// the field.
+    #[inline(never)]
+    fn field_init_body(&mut self, e: &Expr, h: &str) -> R<()> {
+        let m = self.mark();
+        let t = self.alloc()?;
+        self.expr_named(e, t, h)?;
+        self.emit_return(t)?;
+        self.release(m);
+        Ok(())
+    }
+
+    /// The end of a function: the return at the end, and the compiled function in `protos` of the outer function.
+    #[inline(never)]
+    fn function_end(&mut self, f: &Function, hint: Option<&str>, length: u16) -> R<u32> {
+        let nparams = f.params.len() as u16;
         // The return at the end.
         let m = self.mark();
         let t = self.alloc()?;

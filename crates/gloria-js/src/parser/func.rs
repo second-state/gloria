@@ -1,9 +1,113 @@
 //! Functions, classes, binding patterns.
 
-use super::expr::{prop_key_start, str_eq};
+use super::expr::{prop_key_start, return_body, str_eq};
 use super::*;
 use crate::ast::*;
 use std::rc::Rc;
+
+/// A function kind that has a home object: `super.x` is permitted.
+fn is_method(kind: FunctionKind) -> bool {
+    matches!(
+        kind,
+        FunctionKind::Method
+            | FunctionKind::Getter
+            | FunctionKind::Setter
+            | FunctionKind::ClassConstructor
+            | FunctionKind::DerivedConstructor
+    )
+}
+
+/// What `parse_function_rest` knows about a function before its parameters.
+struct FnSig {
+    /// The name, its position, and whether it is the name of a declaration.
+    name: Option<(Name, u32, bool)>,
+    kind: FunctionKind,
+    is_async: bool,
+    is_gen: bool,
+    start: u32,
+}
+
+/// The start of a class, to the `{`.
+#[derive(Default)]
+struct ClassHead {
+    decorators: Vec<Expr>,
+    start: u32,
+    /// The strict mode of the code around the class.
+    old_strict: bool,
+    name: Option<Name>,
+    super_class: Option<Expr>,
+}
+
+/// The start of a member of a class: the decorators, the prefixes, and the key.
+struct MemberHead {
+    decorators: Vec<Expr>,
+    decorators_pos: u32,
+    is_static: bool,
+    start: u32,
+    is_async: bool,
+    is_gen: bool,
+    /// `Some(true)` is a getter. `Some(false)` is a setter.
+    accessor: Option<bool>,
+    /// `accessor x`.
+    auto_accessor: bool,
+    key_pos: u32,
+    key: PropName,
+}
+
+/// Add a method of a class to `members`, or record the constructor.
+#[inline(never)]
+fn add_method(
+    head: MemberHead,
+    kind: FunctionKind,
+    func: Rc<Function>,
+    constructor: &mut Option<Rc<Function>>,
+    members: &mut Vec<ClassMember>,
+) {
+    if matches!(kind, FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor) {
+        *constructor = Some(func);
+        return;
+    }
+    let kind = match head.accessor {
+        Some(true) => ClassMemberKind::Getter(func),
+        Some(false) => ClassMemberKind::Setter(func),
+        None => ClassMemberKind::Method(func),
+    };
+    members.push(ClassMember {
+        key: head.key,
+        is_static: head.is_static,
+        kind,
+        decorators: head.decorators,
+    });
+}
+
+impl Default for MemberHead {
+    fn default() -> MemberHead {
+        MemberHead {
+            decorators: Vec::new(),
+            decorators_pos: 0,
+            is_static: false,
+            start: 0,
+            is_async: false,
+            is_gen: false,
+            accessor: None,
+            auto_accessor: false,
+            key_pos: 0,
+            key: PropName::Num(0.0),
+        }
+    }
+}
+
+/// The key is the string `s`.
+fn key_is(key: &PropName, s: &str) -> bool {
+    matches!(key, PropName::Str(k) if str_eq(k, s))
+}
+
+/// A function while the parser reads its parameters and its body.
+struct FnBuild {
+    sig: FnSig,
+    outer: Outer,
+    p: Params,
+}
 
 impl<'a> Parser<'a> {
     /// A function that starts with `function`. The current token is `function`. If `decl` is true, this is a function declaration.
@@ -13,6 +117,25 @@ impl<'a> Parser<'a> {
         is_async: bool,
         decl: bool,
     ) -> R<Rc<Function>> {
+        let (name, is_gen, name_pos) = self.parse_function_name(decl)?;
+        let outer_strict = self.f.strict;
+        let f = self.parse_function_rest(
+            name.map(|n| (n, name_pos, decl)),
+            FunctionKind::Normal,
+            is_async,
+            is_gen,
+            start,
+        );
+        match f {
+            Ok(f) if decl && f.strict && !outer_strict => self.check_decl_name(f, name_pos),
+            r => r,
+        }
+    }
+
+    /// The `*` and the name after `function`. Give the name, whether the function is a generator, and the position
+    /// of the name.
+    #[inline(never)]
+    fn parse_function_name(&mut self, decl: bool) -> R<(Option<Name>, bool, u32)> {
         self.next()?;
         let is_gen = self.eat(Tk::Star)?;
         let name_pos = self.tok.start;
@@ -27,18 +150,14 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let outer_strict = self.f.strict;
-        let f = self.parse_function_rest(
-            name.map(|n| (n, name_pos, decl)),
-            FunctionKind::Normal,
-            is_async,
-            is_gen,
-            start,
-        )?;
-        if decl && f.strict && !outer_strict {
-            if let Some(n) = &f.name {
-                self.check_strict_name(n, name_pos)?;
-            }
+        Ok((name, is_gen, name_pos))
+    }
+
+    /// The body made a declaration strict: check its name with the strict rules.
+    #[inline(never)]
+    fn check_decl_name(&self, f: Rc<Function>, name_pos: u32) -> R<Rc<Function>> {
+        if let Some(n) = &f.name {
+            self.check_strict_name(n, name_pos)?;
         }
         Ok(f)
     }
@@ -57,6 +176,9 @@ impl<'a> Parser<'a> {
 
     /// The parameters and the body of a function. The current token is `(`.
     /// If the third item of `name` is true, the name is the name of a declaration (already checked).
+    ///
+    /// The frame of this function is on the stack while the body is parsed. Thus the work before and after the
+    /// body is in functions that are not inlined (docs/js-engine-design.md, section 5a).
     pub(super) fn parse_function_rest(
         &mut self,
         name: Option<(Name, u32, bool)>,
@@ -66,20 +188,24 @@ impl<'a> Parser<'a> {
         start: u32,
     ) -> R<Rc<Function>> {
         self.enter()?;
-        let method = matches!(
-            kind,
-            FunctionKind::Method
-                | FunctionKind::Getter
-                | FunctionKind::Setter
-                | FunctionKind::ClassConstructor
-                | FunctionKind::DerivedConstructor
-        );
+        let mut b = self.function_start(FnSig { name, kind, is_async, is_gen, start });
+        self.parse_params(kind, &mut b.p)?;
+        match self.parse_function_body(b.p.simple) {
+            Ok(body) => self.function_end(b, body),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Make the state of a new function the current state.
+    #[inline(never)]
+    fn function_start(&mut self, sig: FnSig) -> FnBuild {
+        let FnSig { kind, is_async, is_gen, .. } = sig;
         let state = FnState {
             strict: self.f.strict,
             yield_kw: is_gen,
             await_kw: is_async,
             in_function: true,
-            super_prop: method,
+            super_prop: is_method(kind),
             super_call: kind == FunctionKind::DerivedConstructor,
             new_target: true,
             ..FnState::default()
@@ -88,8 +214,12 @@ impl<'a> Parser<'a> {
         let saved_track = std::mem::take(&mut self.track);
         let old_in = std::mem::replace(&mut self.allow_in, true);
         self.push_scope(true);
+        FnBuild { sig, outer: Outer { f: outer, track: saved_track, allow_in: old_in }, p: Params::default() }
+    }
 
-        // Parameters.
+    /// The parameters of a function, to the `)`, and their names in the scope of the function. Put them into `out`.
+    #[inline(never)]
+    fn parse_params(&mut self, kind: FunctionKind, out: &mut Params) -> R<()> {
         let params_pos = self.tok.start;
         self.expect(Tk::LParen)?;
         let mut params = Vec::new();
@@ -146,16 +276,22 @@ impl<'a> Parser<'a> {
         for n in &names {
             self.declare_param(n);
         }
+        *out = Params { list: params, rest, names, simple, pos: params_pos };
+        Ok(())
+    }
 
-        let body = self.parse_function_body(simple)?;
-
+    /// Check the names of the parameters, put the state of the outer function back, and make the function.
+    #[inline(never)]
+    fn function_end(&mut self, b: FnBuild, body: Vec<Stmt>) -> R<Rc<Function>> {
+        let FnBuild { sig, outer, p } = b;
+        let FnSig { name, kind, is_async, is_gen, start } = sig;
         // The body can make the function strict. Thus the names are checked again here.
-        let unique = self.f.strict || !simple || method;
+        let unique = self.f.strict || !p.simple || is_method(kind);
         let mut seen = HashSet::new();
-        for n in &names {
-            self.check_ident(n, params_pos, true)?;
+        for n in &p.names {
+            self.check_ident(n, p.pos, true)?;
             if !seen.insert(n.clone()) && unique {
-                return self.err(params_pos, &format!("duplicate parameter `{n}`"));
+                return self.err(p.pos, &format!("duplicate parameter `{n}`"));
             }
         }
         if let Some((n, pos, false)) = &name {
@@ -163,20 +299,20 @@ impl<'a> Parser<'a> {
         }
 
         self.pop_scope();
-        self.allow_in = old_in;
-        self.track = saved_track;
-        let inner = std::mem::replace(&mut self.f, outer);
+        self.allow_in = outer.allow_in;
+        self.track = outer.track;
+        let inner = std::mem::replace(&mut self.f, outer.f);
         self.leave();
         Ok(Rc::new(Function {
             name: name.map(|n| n.0),
             kind,
             is_async,
             is_generator: is_gen,
-            params,
-            rest,
+            params: p.list,
+            rest: p.rest,
             body,
             strict: inner.strict,
-            simple_params: simple,
+            simple_params: p.simple,
             has_direct_eval: inner.has_direct_eval,
             uses_arguments: inner.uses_arguments,
             uses_this: inner.uses_this,
@@ -189,16 +325,38 @@ impl<'a> Parser<'a> {
         self.expect(Tk::LBrace)?;
         let old_in = std::mem::replace(&mut self.allow_in, true);
         let old_octal = self.octal_pos.take();
-        let body = self.parse_body(Tk::RBrace, simple)?;
-        self.octal_pos = old_octal;
-        self.allow_in = old_in;
-        self.next()?;
-        Ok(body)
+        let body = self.parse_body(Tk::RBrace, simple);
+        if body.is_ok() {
+            self.octal_pos = old_octal;
+            self.allow_in = old_in;
+            self.next()?;
+        }
+        body
     }
 
     /// A class. The current token is `class`. If `decl` is true, this is a class declaration: the name is necessary.
+    ///
+    /// The frame of this function is on the stack while the members are parsed. Thus the head and the end of the
+    /// class are functions that are not inlined.
     pub(super) fn parse_class(&mut self, decl: bool) -> R<Rc<Class>> {
         self.enter()?;
+        let mut head = ClassHead::default();
+        self.parse_class_head(decl, &mut head)?;
+        let derived = head.super_class.is_some();
+        let mut constructor = None;
+        let mut members = Vec::new();
+        while !self.is(Tk::RBrace) {
+            if self.eat(Tk::Semi)? {
+                continue;
+            }
+            self.parse_class_member(derived, &mut constructor, &mut members)?;
+        }
+        self.class_end(head, constructor, members)
+    }
+
+    /// The decorators, the name, and `extends` of a class, to the `{`. Put them into `out`.
+    #[inline(never)]
+    fn parse_class_head(&mut self, decl: bool, out: &mut ClassHead) -> R<()> {
         let decorators = std::mem::take(&mut self.pending_decorators);
         // The source text of a class starts at its decorators.
         let start = self.pending_decorators_start.take().unwrap_or(self.tok.start);
@@ -216,28 +374,26 @@ impl<'a> Parser<'a> {
             self.potential_arrow_at = u32::MAX;
             super_class = Some(self.parse_lhs(None)?);
         }
-        let derived = super_class.is_some();
         self.expect(Tk::LBrace)?;
         self.classes.push(ClassScope::default());
-        let mut constructor = None;
-        let mut members = Vec::new();
-        while !self.is(Tk::RBrace) {
-            if self.eat(Tk::Semi)? {
-                continue;
-            }
-            self.parse_class_member(derived, &mut constructor, &mut members)?;
-        }
+        *out = ClassHead { decorators, start, old_strict, name, super_class };
+        Ok(())
+    }
+
+    /// The `}` of a class: check the private names, and make the class.
+    #[inline(never)]
+    fn class_end(&mut self, head: ClassHead, constructor: Option<Rc<Function>>, members: Vec<ClassMember>) -> R<Rc<Class>> {
         self.next()?;
         self.pop_class()?;
-        self.f.strict = old_strict;
+        self.f.strict = head.old_strict;
         self.leave();
         Ok(Rc::new(Class {
-            name,
-            super_class,
+            name: head.name,
+            super_class: head.super_class,
             constructor,
             members,
-            decorators,
-            span: (start, self.prev_end),
+            decorators: head.decorators,
+            span: (head.start, self.prev_end),
         }))
     }
 
@@ -328,38 +484,68 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A member of a class. The frame of this function is on the stack while the body of a method, a static block,
+    /// or a field initializer is parsed. Thus the start of the member and each form are functions that are not
+    /// inlined.
     fn parse_class_member(
         &mut self,
         derived: bool,
         constructor: &mut Option<Rc<Function>>,
         members: &mut Vec<ClassMember>,
     ) -> R<()> {
+        let mut head = MemberHead::default();
+        self.parse_member_start(&mut head)?;
+        if head.is_static && self.is(Tk::LBrace) {
+            return self.class_static_block(head, members);
+        }
+        self.parse_member_key(&mut head)?;
+        if self.is(Tk::LParen) {
+            return self.class_method(head, derived, constructor, members);
+        }
+        self.class_field(head, members)
+    }
+
+    /// The decorators and `static` at the start of a member. Put them into `head`.
+    #[inline(never)]
+    fn parse_member_start(&mut self, head: &mut MemberHead) -> R<()> {
         let decorators_pos = self.tok.start;
         let decorators = if self.is(Tk::At) { self.parse_decorators()? } else { Vec::new() };
         let mut is_static = false;
-        if self.is_kw(Kw::Static) {
-            let pk = self.peek();
-            if !matches!(
-                pk.kind,
+        if self.is_kw(Kw::Static)
+            && !matches!(
+                self.peek_kind(),
                 Tk::LParen | Tk::Assign | Tk::Semi | Tk::RBrace | Tk::Eof
-            ) {
-                self.next()?;
-                is_static = true;
-                if self.is(Tk::LBrace) {
-                    if !decorators.is_empty() {
-                        return self.err(decorators_pos, "a static block must not have decorators");
-                    }
-                    let func = self.parse_static_block()?;
-                    members.push(ClassMember {
-                        key: PropName::Num(0.0),
-                        is_static: true,
-                        kind: ClassMemberKind::StaticBlock(func),
-                        decorators,
-                    });
-                    return Ok(());
-                }
-            }
+            )
+        {
+            self.next()?;
+            is_static = true;
         }
+        head.decorators = decorators;
+        head.decorators_pos = decorators_pos;
+        head.is_static = is_static;
+        Ok(())
+    }
+
+    /// `static { ... }`. The current token is `{`.
+    #[inline(never)]
+    fn class_static_block(&mut self, head: MemberHead, members: &mut Vec<ClassMember>) -> R<()> {
+        let MemberHead { decorators, decorators_pos, .. } = head;
+        if !decorators.is_empty() {
+            return self.err(decorators_pos, "a static block must not have decorators");
+        }
+        let func = self.parse_static_block()?;
+        members.push(ClassMember {
+            key: PropName::Num(0.0),
+            is_static: true,
+            kind: ClassMemberKind::StaticBlock(func),
+            decorators,
+        });
+        Ok(())
+    }
+
+    /// The prefixes and the key of a member, after `static`. Put them into `head`.
+    #[inline(never)]
+    fn parse_member_key(&mut self, head: &mut MemberHead) -> R<()> {
         let start = self.tok.start;
         let mut is_async = false;
         let mut is_gen = false;
@@ -394,101 +580,135 @@ impl<'a> Parser<'a> {
         }
         let key_pos = self.tok.start;
         let key = self.parse_prop_name(true)?;
-        let named = |s: &str| matches!(&key, PropName::Str(k) if str_eq(k, s));
-        let private_name = match &key {
-            PropName::Private(n) => Some(n.clone()),
-            _ => None,
-        };
-        let static_bit = if is_static { PRIV_STATIC } else { 0 };
+        head.start = start;
+        head.is_async = is_async;
+        head.is_gen = is_gen;
+        head.accessor = accessor;
+        head.auto_accessor = auto_accessor;
+        head.key_pos = key_pos;
+        head.key = key;
+        Ok(())
+    }
 
-        if self.is(Tk::LParen) {
-            if auto_accessor {
-                return self.unexpected();
+    /// A method, a getter, a setter, or the constructor. The current token is `(`.
+    #[inline(never)]
+    fn class_method(
+        &mut self,
+        head: MemberHead,
+        derived: bool,
+        constructor: &mut Option<Rc<Function>>,
+        members: &mut Vec<ClassMember>,
+    ) -> R<()> {
+        let kind = self.class_method_kind(&head, derived, constructor.is_some())?;
+        match self.parse_function_rest(None, kind, head.is_async, head.is_gen, head.start) {
+            Ok(func) => {
+                add_method(head, kind, func, constructor, members);
+                Ok(())
             }
-            if is_static && named("prototype") {
-                return self.err(
-                    key_pos,
-                    "a static method must not have the name `prototype`",
-                );
-            }
-            if !is_static && named("constructor") {
-                // The constructor.
-                if is_async || is_gen || accessor.is_some() {
-                    return self.err(
-                        key_pos,
-                        "a constructor must not be a getter, a setter, a generator or async",
-                    );
-                }
-                if constructor.is_some() {
-                    return self.err(key_pos, "a class can have only one constructor");
-                }
-                if !decorators.is_empty() {
-                    return self.err(decorators_pos, "a constructor must not have decorators");
-                }
-                let kind = if derived {
-                    FunctionKind::DerivedConstructor
-                } else {
-                    FunctionKind::ClassConstructor
-                };
-                *constructor = Some(self.parse_function_rest(None, kind, false, false, start)?);
-                return Ok(());
-            }
-            let (kind, bit) = match accessor {
-                Some(true) => (FunctionKind::Getter, PRIV_GET),
-                Some(false) => (FunctionKind::Setter, PRIV_SET),
-                None => (FunctionKind::Method, PRIV_OTHER),
-            };
-            if let Some(n) = &private_name {
-                self.declare_private(n, key_pos, bit | static_bit)?;
-            }
-            let func = self.parse_function_rest(None, kind, is_async, is_gen, start)?;
-            let kind = match accessor {
-                Some(true) => ClassMemberKind::Getter(func),
-                Some(false) => ClassMemberKind::Setter(func),
-                None => ClassMemberKind::Method(func),
-            };
-            members.push(ClassMember {
-                key,
-                is_static,
-                kind,
-                decorators,
-            });
-            return Ok(());
+            Err(e) => Err(e),
         }
-        if is_async || is_gen || accessor.is_some() {
+    }
+
+    /// Check a method before its parameters, declare its private name, and give the kind of its function.
+    #[inline(never)]
+    fn class_method_kind(&mut self, head: &MemberHead, derived: bool, has_constructor: bool) -> R<FunctionKind> {
+        let MemberHead { is_static, is_async, is_gen, accessor, key_pos, .. } = *head;
+        if head.auto_accessor {
             return self.unexpected();
         }
-
-        // A field.
-        if named("constructor") || (is_static && named("prototype")) {
-            return self.err(key_pos, "this name is not permitted for a field");
+        if is_static && key_is(&head.key, "prototype") {
+            return self.err(
+                key_pos,
+                "a static method must not have the name `prototype`",
+            );
         }
-        if let Some(n) = &private_name {
-            self.declare_private(n, key_pos, PRIV_OTHER | static_bit)?;
+        if !is_static && key_is(&head.key, "constructor") {
+            // The constructor.
+            if is_async || is_gen || accessor.is_some() {
+                return self.err(
+                    key_pos,
+                    "a constructor must not be a getter, a setter, a generator or async",
+                );
+            }
+            if has_constructor {
+                return self.err(key_pos, "a class can have only one constructor");
+            }
+            if !head.decorators.is_empty() {
+                return self.err(head.decorators_pos, "a constructor must not have decorators");
+            }
+            return Ok(if derived {
+                FunctionKind::DerivedConstructor
+            } else {
+                FunctionKind::ClassConstructor
+            });
         }
-        let init = if self.eat(Tk::Assign)? {
-            Some(self.parse_field_init()?)
-        } else {
-            None
+        let (kind, bit) = match accessor {
+            Some(true) => (FunctionKind::Getter, PRIV_GET),
+            Some(false) => (FunctionKind::Setter, PRIV_SET),
+            None => (FunctionKind::Method, PRIV_OTHER),
         };
+        if let PropName::Private(n) = &head.key {
+            let static_bit = if is_static { PRIV_STATIC } else { 0 };
+            self.declare_private(n, key_pos, bit | static_bit)?;
+        }
+        Ok(kind)
+    }
+
+    /// A field or an auto-accessor. The current token is the token after the key.
+    #[inline(never)]
+    fn class_field(&mut self, head: MemberHead, members: &mut Vec<ClassMember>) -> R<()> {
+        let init = match self.class_field_check(&head) {
+            Ok(true) => Some(self.parse_field_init()?),
+            Ok(false) => None,
+            Err(e) => return Err(e),
+        };
+        self.class_field_end(head, init, members)
+    }
+
+    /// The end of a field: the semicolon. Add the field to `members`.
+    #[inline(never)]
+    fn class_field_end(&mut self, head: MemberHead, init: Option<Rc<Function>>, members: &mut Vec<ClassMember>) -> R<()> {
         self.semicolon()?;
-        let kind = if auto_accessor {
-            // A private name with a space cannot occur in source text. The position makes it different for each accessor.
-            let storage: Name = format!("accessor {key_pos}").into();
-            let span = (start, self.prev_end);
-            let getter = self.accessor_function(&storage, true, span);
-            let setter = self.accessor_function(&storage, false, span);
-            ClassMemberKind::Accessor { storage, init, getter, setter }
+        let kind = if head.auto_accessor {
+            self.auto_accessor(head.start, head.key_pos, init)
         } else {
             ClassMemberKind::Field(init)
         };
         members.push(ClassMember {
-            key,
-            is_static,
+            key: head.key,
+            is_static: head.is_static,
             kind,
-            decorators,
+            decorators: head.decorators,
         });
         Ok(())
+    }
+
+    /// Check a field before its initializer, and declare its private name. Read the `=` of the initializer, and
+    /// give true if it is present.
+    #[inline(never)]
+    fn class_field_check(&mut self, head: &MemberHead) -> R<bool> {
+        if head.is_async || head.is_gen || head.accessor.is_some() {
+            return self.unexpected();
+        }
+        if key_is(&head.key, "constructor") || (head.is_static && key_is(&head.key, "prototype")) {
+            return self.err(head.key_pos, "this name is not permitted for a field");
+        }
+        if let PropName::Private(n) = &head.key {
+            let static_bit = if head.is_static { PRIV_STATIC } else { 0 };
+            self.declare_private(n, head.key_pos, PRIV_OTHER | static_bit)?;
+        }
+        self.eat(Tk::Assign)
+    }
+
+    /// The member of `accessor x`: a private field for the value, a getter, and a setter.
+    #[inline(never)]
+    fn auto_accessor(&self, start: u32, key_pos: u32, init: Option<Rc<Function>>) -> ClassMemberKind {
+        // A private name with a space cannot occur in source text. The position makes it different for each accessor.
+        let storage: Name = format!("accessor {key_pos}").into();
+        let span = (start, self.prev_end);
+        let getter = self.accessor_function(&storage, true, span);
+        let setter = self.accessor_function(&storage, false, span);
+        ClassMemberKind::Accessor { storage, init, getter, setter }
     }
 
     /// The function state for field initializers and static blocks.
@@ -502,43 +722,49 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A field initializer. It becomes a function whose body is one `Return`.
-    fn parse_field_init(&mut self) -> R<Rc<Function>> {
-        let start = self.tok.start;
-        let state = self.class_init_state();
+    /// Make the state of a field initializer or a static block the current state.
+    #[inline(never)]
+    fn class_init_start(&mut self, await_reserved: bool) -> Outer {
+        let mut state = self.class_init_state();
+        state.await_reserved = await_reserved;
         let outer = std::mem::replace(&mut self.f, state);
         let saved_track = std::mem::take(&mut self.track);
         let old_in = std::mem::replace(&mut self.allow_in, true);
         self.push_scope(true);
-        let e = self.parse_assign(None)?;
+        Outer { f: outer, track: saved_track, allow_in: old_in }
+    }
+
+    /// Put the state of the class back, and make the function of a field initializer or a static block.
+    #[inline(never)]
+    fn class_init_end(&mut self, outer: Outer, body: Vec<Stmt>, start: u32) -> Rc<Function> {
         self.pop_scope();
-        self.allow_in = old_in;
-        self.track = saved_track;
-        let inner = std::mem::replace(&mut self.f, outer);
-        Ok(self.class_init_function(vec![Stmt::Return(Some(e))], &inner, start))
+        self.allow_in = outer.allow_in;
+        self.track = outer.track;
+        let inner = std::mem::replace(&mut self.f, outer.f);
+        self.class_init_function(body, &inner, start)
+    }
+
+    /// A field initializer. It becomes a function whose body is one `Return`.
+    fn parse_field_init(&mut self) -> R<Rc<Function>> {
+        let start = self.tok.start;
+        let outer = self.class_init_start(false);
+        match self.parse_assign(None) {
+            Ok(e) => Ok(self.class_init_end(outer, return_body(e), start)),
+            Err(e) => Err(e),
+        }
     }
 
     /// `static { ... }`. The current token is `{`.
     fn parse_static_block(&mut self) -> R<Rc<Function>> {
         let start = self.tok.start;
         self.next()?;
-        let mut state = self.class_init_state();
-        state.await_reserved = true;
-        let outer = std::mem::replace(&mut self.f, state);
-        let saved_track = std::mem::take(&mut self.track);
-        let old_in = std::mem::replace(&mut self.allow_in, true);
-        self.push_scope(true);
+        let outer = self.class_init_start(true);
         let mut body = Vec::new();
         while !self.is(Tk::RBrace) {
-            body.push(Stmt::Pos(self.tok.start));
-            body.push(self.parse_statement(Ctx::List)?);
+            self.parse_list_item(&mut body)?;
         }
         self.next()?;
-        self.pop_scope();
-        self.allow_in = old_in;
-        self.track = saved_track;
-        let inner = std::mem::replace(&mut self.f, outer);
-        Ok(self.class_init_function(body, &inner, start))
+        Ok(self.class_init_end(outer, body, start))
     }
 
     fn class_init_function(&self, body: Vec<Stmt>, state: &FnState, start: u32) -> Rc<Function> {

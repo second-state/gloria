@@ -147,6 +147,35 @@ fn deep_statements_and_classes_run_on_a_small_stack() {
 }
 
 #[test]
+fn deep_functions_classes_and_loops_run_on_a_small_stack() {
+    // The functions of the parser on the path of a nested function, class, or `for` statement only dispatch, and
+    // Compiler::function is a sequence of steps (docs/js-engine-design.md, section 5a). Before, one level of a
+    // nested function expression needed 68 KB of stack to parse in a debug build and 10 KB in a release build, and
+    // one level of `for` 16 KB and 1.7 KB: 27 levels of functions and 113 levels of `for` gave "nesting too deep" on
+    // the 2 MB thread of a debug test.
+    let n = if cfg!(debug_assertions) { 80 } else { 25 };
+    let loops = if cfg!(debug_assertions) { 300 } else { 200 };
+    let sources = vec![
+        format!("{}7{}", "(function(){ return ".repeat(n), " })()".repeat(n)),
+        format!("{}return 7 }}{} f()", "function f() { ".repeat(n), " return f() }".repeat(n - 1)),
+        format!("{}7{}", "(() => { return ".repeat(n), " })()".repeat(n)),
+        format!("var f = {}7; f{}", "x => ".repeat(n), "(1)".repeat(n)),
+        format!("{}7{}", "({ m() { return ".repeat(n), " } }).m()".repeat(n)),
+        format!("{}7{}", "new (class { m() { return ".repeat(n), " } })().m()".repeat(n)),
+        format!("var c = 0; {}c++; {}; c", "(class { static { c++; ".repeat(n), "} })".repeat(n)),
+        // Not run: each construction runs the initializer of the next class in a native call.
+        format!("typeof {}7{}", "(class { f = ".repeat(n), " })".repeat(n)),
+        format!("var c = 0; {}c++; c", "for (let i = 0; i < 1; i++) ".repeat(loops)),
+        format!("var c = 0; {}c++; c", "for (var k of [1]) ".repeat(loops)),
+    ];
+    let results = eval_small(sources);
+    let expected = ["7", "7", "7", "7", "7", "7", &(n + 1).to_string(), "function", "1", "1"];
+    for (i, (r, e)) in results.iter().zip(expected).enumerate() {
+        assert_eq!(r.as_deref(), Ok(e), "source {i}");
+    }
+}
+
+#[test]
 fn a_script_can_catch_the_error_of_deep_source() {
     let src = format!("try {{ eval('{}') }} catch (e) {{ e.name + ': ' + e.message }}", nested("(", "1", ")", 1900));
     let function = format!("try {{ new Function('{}') }} catch (e) {{ e.name }}", nested("[", "1", "]", 1900));
