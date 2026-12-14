@@ -478,7 +478,7 @@ pub struct JsData {
 }
 
 impl JsData {
-    fn trace(&self, tracer: &mut Tracer) {
+    pub(crate) fn trace(&self, tracer: &mut Tracer) {
         for l in &self.listeners {
             tracer.mark(l.callback);
         }
@@ -1102,11 +1102,11 @@ pub(crate) fn changes_unknown(vm: &Vm) -> bool {
     vm.document_data().changes.is_none()
 }
 
-/// The listeners and the slots of an event target: a node or a `Target`.
+/// The listeners and the slots of an event target: a node, an `Attr` object, or a `Target`.
 pub fn js_data(vm: &Vm, target: Value) -> Option<&JsData> {
     match vm.host_data::<Node>(target) {
         Some(n) => n.js.as_deref(),
-        None => vm.host_data::<Target>(target).map(|t| &t.js),
+        None => vm.host_data::<Target>(target).map(|t| &t.js).or_else(|| crate::js::collections::attr_data(vm, target).map(|a| &a.js)),
     }
 }
 
@@ -1115,7 +1115,10 @@ pub fn js_data_mut(vm: &mut Vm, target: Value) -> Option<&mut JsData> {
     if vm.host_data::<Node>(target).is_some() {
         return vm.host_data_mut::<Node>(target).map(|n| &mut **n.js.get_or_insert_with(Default::default));
     }
-    vm.host_data_mut::<Target>(target).map(|t| &mut t.js)
+    if vm.host_data::<Target>(target).is_some() {
+        return vm.host_data_mut::<Target>(target).map(|t| &mut t.js);
+    }
+    crate::js::collections::attr_data_mut(vm, target).map(|a| &mut a.js)
 }
 
 pub struct Children<'a> {

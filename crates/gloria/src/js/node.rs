@@ -312,13 +312,40 @@ pub(crate) fn html_name(vm: &Vm, n: NodeId, name: &str) -> String {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+/// A valid attribute local name (DOM, section 1.4): at least one character, without ASCII white space, NULL,
+/// '/', '=', and '>'. `setAttribute` and `toggleAttribute` check the qualified name with this rule.
+fn valid_attribute_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(|c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '=' | '>'))
+}
+
+/// A valid element local name (DOM, section 1.4).
+fn valid_element_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return false };
+    if first.is_ascii_alphabetic() {
+        return !name.contains(|c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '>'));
+    }
+    let other = |c: char| matches!(c, ':' | '_') || c >= '\u{80}';
+    other(first) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.') || other(c))
+}
+
+/// A valid namespace prefix (DOM, section 1.4).
+fn valid_prefix(prefix: &str) -> bool {
+    !prefix.is_empty() && !prefix.contains(|c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '>'))
 }
 
 // ---- Node ----
 
+/// The data of `this` if it is an `Attr` object. An `Attr` is a node outside of each tree (DOM, section 4.9.2):
+/// it has no parent and no children. The functions of `Node` check for it first.
+fn attr_this(vm: &Vm, this: Value) -> Option<&collections::AttrRef> {
+    collections::attr_data(vm, this)
+}
+
 fn node_type(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    if attr_this(vm, this).is_some() {
+        return Ok(Value::int(2));
+    }
     let n = this_node(vm, this)?;
     Ok(Value::int(match vm.kind(n) {
         NodeKind::Element => 1,
@@ -345,6 +372,10 @@ fn tag_name_of(vm: &Vm, n: NodeId) -> String {
 }
 
 fn node_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    if let Some(a) = attr_this(vm, this) {
+        let name = a.qualified_name();
+        return Ok(vm.str(&name));
+    }
     let n = this_node(vm, this)?;
     let name = match vm.kind(n) {
         NodeKind::Element => tag_name_of(vm, n),
@@ -359,6 +390,10 @@ fn node_name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 }
 
 fn node_value(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    if let Some(a) = attr_this(vm, this) {
+        let v = collections::attr_text(vm, a);
+        return Ok(vm.str(&v));
+    }
     let n = this_node(vm, this)?;
     let text = vm.text(n).map(str::to_string);
     Ok(opt_str(vm, text.as_deref()))
@@ -371,6 +406,11 @@ pub(crate) fn set_data(vm: &mut Vm, n: NodeId, text: &str) -> JsResult<()> {
 }
 
 fn set_node_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    if attr_this(vm, this).is_some() {
+        let text = string_or_empty(vm, arg(args, 0))?;
+        collections::set_attr_text(vm, this, text)?;
+        return Ok(Value::UNDEFINED);
+    }
     let n = this_node(vm, this)?;
     if vm.text(n).is_some() {
         let text = string_or_empty(vm, arg(args, 0))?;
@@ -379,7 +419,10 @@ fn set_node_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-fn text_content(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+fn text_content(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    if attr_this(vm, this).is_some() {
+        return node_value(vm, this, args);
+    }
     let n = this_node(vm, this)?;
     match vm.kind(n) {
         NodeKind::Document | NodeKind::Doctype => Ok(Value::NULL),
@@ -395,6 +438,9 @@ fn text_content(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 }
 
 fn set_text_content(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    if attr_this(vm, this).is_some() {
+        return set_node_value(vm, this, args);
+    }
     let n = this_node(vm, this)?;
     let text = string_or_empty(vm, arg(args, 0))?;
     match vm.kind(n) {
@@ -408,9 +454,13 @@ fn set_text_content(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
+// An `Attr` object has no parent, no children, and no siblings.
 macro_rules! link {
     ($name:ident, $f:ident) => {
         fn $name(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+            if attr_this(vm, this).is_some() {
+                return Ok(Value::NULL);
+            }
             let n = this_node(vm, this)?;
             Ok(nv(vm.$f(n)))
         }
@@ -422,44 +472,95 @@ link!(first_child, first_child);
 link!(last_child, last_child);
 link!(previous_sibling, prev_sibling);
 link!(next_sibling, next_sibling);
-link!(owner_document, owner_document);
+
+fn owner_document(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    if let Some(a) = attr_this(vm, this) {
+        return Ok(collections::attr_document(vm, a));
+    }
+    let n = this_node(vm, this)?;
+    Ok(nv(vm.owner_document(n)))
+}
 
 fn is_connected(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    if attr_this(vm, this).is_some() {
+        return Ok(Value::FALSE);
+    }
     let n = this_node(vm, this)?;
     Ok(Value::bool(vm.in_document(n)))
 }
 
 fn has_child_nodes(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    if attr_this(vm, this).is_some() {
+        return Ok(Value::FALSE);
+    }
     let n = this_node(vm, this)?;
     Ok(Value::bool(vm.first_child(n).is_some()))
 }
 
 fn child_nodes(vm: &mut Vm, this: Value, _: &[Value]) -> R {
+    if attr_this(vm, this).is_some() {
+        return Ok(collections::cached(vm, this, SLOT_CHILD_NODES, Kind::Static(Vec::new())));
+    }
     this_node(vm, this)?;
     Ok(collections::cached(vm, this, SLOT_CHILD_NODES, Kind::ChildNodes))
 }
 
+/// A node argument of an insertion: `None` for an `Attr` object, which cannot be a child.
+fn child_arg(vm: &mut Vm, v: Value) -> JsResult<Option<NodeId>> {
+    if collections::attr_data(vm, v).is_some() {
+        return Ok(None);
+    }
+    node_arg(vm, v).map(Some)
+}
+
+/// The parent of an insertion or of a removal: `None` for an `Attr` object, which cannot have children.
+fn parent_this(vm: &mut Vm, this: Value) -> JsResult<Option<NodeId>> {
+    if attr_this(vm, this).is_some() {
+        return Ok(None);
+    }
+    this_node(vm, this).map(Some)
+}
+
+/// "Ensure pre-insert validity" (DOM, section 4.2.3) when the parent or the node is an `Attr` object.
+fn insert_attr_err(vm: &mut Vm, parent: Option<NodeId>, child: Option<NodeId>) -> R {
+    let Some(parent) = parent else { return dom_err(vm, "HierarchyRequestError", "This node cannot have children") };
+    if child.is_some_and(|c| vm.parent(c) != Some(parent)) {
+        return dom_err(vm, "NotFoundError", "The reference node is not a child of this node");
+    }
+    dom_err(vm, "HierarchyRequestError", "An attribute cannot be a child")
+}
+
 fn append_child(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let parent = this_node(vm, this)?;
-    let node = node_arg(vm, arg(args, 0))?;
+    let parent = parent_this(vm, this)?;
+    let node = child_arg(vm, arg(args, 0))?;
+    let (Some(parent), Some(node)) = (parent, node) else { return insert_attr_err(vm, parent, None) };
     insert(vm, parent, node, None)?;
     Ok(node.value())
 }
 
 fn insert_before(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let parent = this_node(vm, this)?;
-    let node = node_arg(vm, arg(args, 0))?;
+    let parent = parent_this(vm, this)?;
+    let node = child_arg(vm, arg(args, 0))?;
     if args.len() < 2 {
         return vm.type_err("insertBefore needs 2 arguments");
     }
-    let child = opt_node_arg(vm, arg(args, 1))?;
+    // An `Attr` object is never a child: as the reference child, it is not a child of the parent.
+    let attr_child = collections::attr_data(vm, arg(args, 1)).is_some();
+    let child = if attr_child { None } else { opt_node_arg(vm, arg(args, 1))? };
+    let (Some(parent), Some(node), false) = (parent, node, attr_child) else {
+        if parent.is_some() && attr_child {
+            return dom_err(vm, "NotFoundError", "The reference node is not a child of this node");
+        }
+        return insert_attr_err(vm, parent, child);
+    };
     insert(vm, parent, node, child)?;
     Ok(node.value())
 }
 
 fn remove_child(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let parent = this_node(vm, this)?;
-    let child = node_arg(vm, arg(args, 0))?;
+    let parent = parent_this(vm, this)?;
+    let child = child_arg(vm, arg(args, 0))?;
+    let (Some(parent), Some(child)) = (parent, child) else { return dom_err(vm, "NotFoundError", "The node is not a child of this node") };
     if vm.parent(child) != Some(parent) {
         return dom_err(vm, "NotFoundError", "The node is not a child of this node");
     }
@@ -468,9 +569,12 @@ fn remove_child(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 fn replace_child(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let parent = this_node(vm, this)?;
-    let node = node_arg(vm, arg(args, 0))?;
-    let child = node_arg(vm, arg(args, 1))?;
+    let parent = parent_this(vm, this)?;
+    let node = child_arg(vm, arg(args, 0))?;
+    let child = child_arg(vm, arg(args, 1))?;
+    let Some(parent) = parent else { return insert_attr_err(vm, None, None) };
+    let Some(child) = child else { return dom_err(vm, "NotFoundError", "The node is not a child of this node") };
+    let Some(node) = node else { return insert_attr_err(vm, Some(parent), Some(child)) };
     if vm.parent(child) != Some(parent) {
         return dom_err(vm, "NotFoundError", "The node is not a child of this node");
     }
@@ -487,6 +591,10 @@ fn replace_child(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 fn clone_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    if let Some(a) = attr_this(vm, this) {
+        let doc = NodeId::from_value(vm, collections::attr_document(vm, a)).expect("a document");
+        return Ok(collections::clone_attr(vm, this, doc));
+    }
     let n = this_node(vm, this)?;
     if vm.kind(n) == NodeKind::Document {
         return dom_err(vm, "NotSupportedError", "A document cannot be cloned");
@@ -496,6 +604,11 @@ fn clone_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 fn contains(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    // An `Attr` object contains only itself, and no node contains it.
+    if attr_this(vm, this).is_some() || collections::attr_data(vm, arg(args, 0)).is_some() {
+        parent_this(vm, this)?;
+        return Ok(Value::bool(vm.strict_equals(this, arg(args, 0))));
+    }
     let n = this_node(vm, this)?;
     Ok(Value::bool(match opt_node_arg(vm, arg(args, 0))? {
         Some(other) => contains_counted(vm, n, other)?,
@@ -535,21 +648,54 @@ pub(crate) fn precedes(vm: &Vm, a: NodeId, b: NodeId) -> bool {
     }
 }
 
+/// A node for `compareDocumentPosition`: the node, or the element of an `Attr` object, and the local name of
+/// the attribute. An `Attr` object without an element has no node.
+fn position_node(vm: &mut Vm, v: Value, this: bool) -> JsResult<(Option<NodeId>, Option<String>)> {
+    if let Some(a) = collections::attr_data(vm, v) {
+        return Ok((a.element(vm), Some(a.local().to_string())));
+    }
+    let n = if this { this_node(vm, v)? } else { node_arg(vm, v)? };
+    Ok((Some(n), None))
+}
+
+/// `compareDocumentPosition` (DOM, section 4.4), with the steps for the attributes.
 fn compare_document_position(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let a = this_node(vm, this)?;
-    let b = node_arg(vm, arg(args, 0))?;
-    count_ancestors(vm, a)?;
-    count_ancestors(vm, b)?;
-    let bits = if a == b {
-        0
-    } else if vm.root_of(a) != vm.root_of(b) {
-        // Disconnected, implementation specific, and an order that does not change.
-        1 | 32 | if a < b { 4 } else { 2 }
-    } else if vm.contains(b, a) {
+    let other = arg(args, 0);
+    let (node2, attr2) = position_node(vm, this, true)?;
+    let (node1, attr1) = position_node(vm, other, false)?;
+    if vm.strict_equals(this, other) {
+        return Ok(Value::int(0));
+    }
+    // Disconnected, implementation specific, and an order that does not change.
+    let id = |v: Value| v.as_obj().map_or(0, |o| o.0);
+    let disconnected = 1 | 32 | if id(this) < id(other) { 4 } else { 2 };
+    let (Some(node1), Some(node2)) = (node1, node2) else { return Ok(Value::int(disconnected)) };
+    if let (Some(attr1), Some(attr2)) = (&attr1, &attr2) {
+        if node1 == node2 {
+            // Two attributes of one element: the order of the attribute list.
+            let names = vm.element(node2).expect("an element").attrs.iter().map(|a| a.name.local.to_string());
+            for name in names {
+                if name == *attr1 {
+                    return Ok(Value::int(32 | 2));
+                }
+                if name == *attr2 {
+                    return Ok(Value::int(32 | 4));
+                }
+            }
+        }
+    }
+    count_ancestors(vm, node1)?;
+    count_ancestors(vm, node2)?;
+    let bits = if vm.root_of(node1) != vm.root_of(node2) {
+        disconnected
+    } else if node1 == node2 {
+        // One of the two is an attribute of the other: the element contains its attribute and precedes it.
+        if attr2.is_some() { 8 | 2 } else { 16 | 4 }
+    } else if attr1.is_none() && vm.contains(node1, node2) {
         8 | 2
-    } else if vm.contains(a, b) {
+    } else if attr2.is_none() && vm.contains(node2, node1) {
         16 | 4
-    } else if precedes(vm, b, a) {
+    } else if precedes(vm, node1, node2) {
         2
     } else {
         4
@@ -558,7 +704,7 @@ fn compare_document_position(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 fn normalize(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    let root = this_node(vm, this)?;
+    let Some(root) = parent_this(vm, this)? else { return Ok(Value::UNDEFINED) };
     let texts: Vec<NodeId> = vm.descendants(root).into_iter().filter(|n| vm.kind(*n) == NodeKind::Text).collect();
     for t in texts {
         if vm.parent(t).is_none() {
@@ -579,12 +725,12 @@ fn normalize(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 }
 
 fn is_same_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    this_node(vm, this)?;
+    parent_this(vm, this)?;
     Ok(Value::bool(vm.strict_equals(this, arg(args, 0))))
 }
 
 fn get_root_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let n = this_node(vm, this)?;
+    let n = parent_this(vm, this)?;
     // `{ composed: true }`: the root of the tree that has each shadow tree below its host.
     let composed = match arg(args, 0).as_obj() {
         Some(o) => {
@@ -594,8 +740,104 @@ fn get_root_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         }
         None => false,
     };
+    // An `Attr` object is the root of its own tree.
+    let Some(n) = n else { return Ok(this) };
     count_ancestors(vm, n)?;
     Ok(if composed { vm.composed_root(n) } else { vm.root_of(n) }.value())
+}
+
+/// The element where "locate a namespace" and "locate a namespace prefix" start (DOM, section 4.4): the element,
+/// the document element of a document, the element of an `Attr` object, or the parent element of another node.
+fn lookup_start(vm: &mut Vm, this: Value) -> JsResult<Option<NodeId>> {
+    if let Some(a) = attr_this(vm, this) {
+        return Ok(a.element(vm));
+    }
+    let n = this_node(vm, this)?;
+    let start = match vm.kind(n) {
+        NodeKind::Element => Some(n),
+        NodeKind::Document => vm.children(n).find(|c| vm.is_element(*c)),
+        NodeKind::Doctype | NodeKind::Fragment => None,
+        _ => vm.parent_element(n),
+    };
+    if let Some(s) = start {
+        count_ancestors(vm, s)?;
+    }
+    Ok(start)
+}
+
+/// "Locate a namespace" (DOM, section 4.4) from the element `start`.
+fn locate_namespace(vm: &Vm, start: Option<NodeId>, prefix: Option<&str>) -> Option<String> {
+    let mut cur = start;
+    while let Some(el) = cur {
+        match prefix {
+            Some("xml") => return Some(XML_NS.to_string()),
+            Some("xmlns") => return Some(XMLNS_NS.to_string()),
+            _ => {}
+        }
+        let e = vm.element(el).expect("an element");
+        if !e.name.ns.is_empty() && e.name.prefix.as_deref() == prefix {
+            return Some(e.name.ns.to_string());
+        }
+        // The declaration `xmlns:prefix="…"`, or `xmlns="…"` for no prefix.
+        let declares = |a: &&Attr| {
+            &*a.name.ns == XMLNS_NS
+                && match prefix {
+                    Some(p) => a.name.prefix.as_deref() == Some("xmlns") && &*a.name.local == p,
+                    None => a.name.prefix.is_none() && &*a.name.local == "xmlns",
+                }
+        };
+        if let Some(a) = e.attrs.iter().find(declares) {
+            return (!a.value.is_empty()).then(|| a.value.clone());
+        }
+        cur = vm.parent_element(el);
+    }
+    None
+}
+
+/// "Locate a namespace prefix" (DOM, section 4.4) from the element `start`.
+fn locate_prefix(vm: &Vm, start: Option<NodeId>, ns: &str) -> Option<String> {
+    let mut cur = start;
+    while let Some(el) = cur {
+        let e = vm.element(el).expect("an element");
+        if &*e.name.ns == ns {
+            if let Some(p) = &e.name.prefix {
+                return Some(p.to_string());
+            }
+        }
+        if let Some(a) = e.attrs.iter().find(|a| a.name.prefix.as_deref() == Some("xmlns") && a.value == ns) {
+            return Some(a.name.local.to_string());
+        }
+        cur = vm.parent_element(el);
+    }
+    None
+}
+
+/// A `DOMString?` argument, with `null` for the empty string.
+fn nonempty_arg(vm: &mut Vm, v: Value) -> JsResult<Option<String>> {
+    if v.is_nullish() {
+        return Ok(None);
+    }
+    Ok(Some(string(vm, v)?).filter(|s| !s.is_empty()))
+}
+
+fn lookup_namespace_uri(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let prefix = nonempty_arg(vm, arg(args, 0))?;
+    let start = lookup_start(vm, this)?;
+    let ns = locate_namespace(vm, start, prefix.as_deref());
+    Ok(opt_str(vm, ns.as_deref()))
+}
+
+fn lookup_prefix(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let ns = nonempty_arg(vm, arg(args, 0))?;
+    let start = lookup_start(vm, this)?;
+    let prefix = ns.and_then(|ns| locate_prefix(vm, start, &ns));
+    Ok(opt_str(vm, prefix.as_deref()))
+}
+
+fn is_default_namespace(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let ns = nonempty_arg(vm, arg(args, 0))?;
+    let start = lookup_start(vm, this)?;
+    Ok(Value::bool(locate_namespace(vm, start, None) == ns))
 }
 
 /// `new Text(data)`, `new Comment(data)`, `new DocumentFragment()`.
@@ -793,7 +1035,7 @@ fn set_attribute_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     let value = string(vm, arg(args, 1))?;
-    if !valid_name(&name) {
+    if !valid_attribute_name(&name) {
         return dom_err(vm, "InvalidCharacterError", "The attribute name is not valid");
     }
     let name = html_name(vm, el, &name);
@@ -819,7 +1061,7 @@ fn has_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn toggle_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    if !valid_name(&name) {
+    if !valid_attribute_name(&name) {
         return dom_err(vm, "InvalidCharacterError", "The attribute name is not valid");
     }
     let name = html_name(vm, el, &name);
@@ -962,7 +1204,7 @@ fn this_doc(vm: &mut Vm, this: Value) -> JsResult<NodeId> {
 fn create_element(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let doc = this_doc(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    if !valid_name(&name) || name.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.') {
+    if !valid_element_name(&name) {
         return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid element name"));
     }
     // An HTML document makes an HTML element with a name in lower case. An XML document makes an element
@@ -980,16 +1222,11 @@ fn create_element(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 
 fn create_element_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let doc = this_doc(vm, this)?;
-    let ns = if arg(args, 0).is_nullish() { String::new() } else { string(vm, arg(args, 0))? };
+    let ns = if arg(args, 0).is_nullish() { None } else { Some(string(vm, arg(args, 0))?) };
     let name = string(vm, arg(args, 1))?;
-    let (prefix, local) = match name.split_once(':') {
-        Some((p, l)) => (Some(html5ever::Prefix::from(p)), l),
-        None => (None, name.as_str()),
-    };
-    if !valid_name(local) {
-        return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid element name"));
-    }
-    let name = QualName::new(prefix, html5ever::Namespace::from(ns.as_str()), LocalName::from(local));
+    let (ns, prefix, local) = validate_and_extract(vm, ns, &name, true)?;
+    let ns = html5ever::Namespace::from(ns.as_deref().unwrap_or(""));
+    let name = QualName::new(prefix.map(html5ever::Prefix::from), ns, LocalName::from(local));
     Ok(vm.create_element_in(doc, name, Vec::<Attr>::new()).value())
 }
 
@@ -999,7 +1236,7 @@ const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 fn create_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let doc = this_doc(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    if !valid_name(&name) {
+    if !valid_attribute_name(&name) {
         return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid attribute name"));
     }
     let local = if vm.doc_data(doc).html { name.to_ascii_lowercase() } else { name };
@@ -1010,21 +1247,23 @@ fn create_attribute_ns(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let doc = this_doc(vm, this)?;
     let ns = if arg(args, 0).is_nullish() { None } else { Some(string(vm, arg(args, 0))?) };
     let name = string(vm, arg(args, 1))?;
-    let (ns, prefix, local) = validate_and_extract(vm, ns, &name)?;
+    let (ns, prefix, local) = validate_and_extract(vm, ns, &name, false)?;
     Ok(super::collections::new_attr(vm, doc, ns, prefix, local))
 }
 
-/// "Validate and extract" (DOM, section 1.4) with the context "attribute": the namespace, the prefix, and the
-/// local name.
-fn validate_and_extract(vm: &mut Vm, ns: Option<String>, name: &str) -> JsResult<(Option<String>, Option<String>, String)> {
+/// "Validate and extract" (DOM, section 1.4) with the context "element" or "attribute": the namespace, the
+/// prefix, and the local name.
+pub(crate) fn validate_and_extract(vm: &mut Vm, ns: Option<String>, name: &str, element: bool) -> JsResult<(Option<String>, Option<String>, String)> {
     let ns = ns.filter(|n| !n.is_empty());
+    // The prefix is the text before the first ':'. The local name can contain more ':'.
     let (prefix, local) = match name.split_once(':') {
         Some((p, l)) => (Some(p), l),
         None => (None, name),
     };
-    // A valid namespace prefix: at least one character, without ASCII whitespace, NULL, '/', and '>'.
-    if prefix.is_some_and(|p| p.is_empty() || p.contains(|c: char| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '>'))) || !valid_name(local) {
-        return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid attribute name"));
+    let valid_local = if element { valid_element_name(local) } else { valid_attribute_name(local) };
+    if prefix.is_some_and(|p| !valid_prefix(p)) || !valid_local {
+        let what = if element { "element" } else { "attribute" };
+        return dom_err(vm, "InvalidCharacterError", &format!("'{name}' is not a valid {what} name"));
     }
     let ns_is = |want: &str| ns.as_deref() == Some(want);
     if (prefix.is_some() && ns.is_none())
@@ -1063,7 +1302,7 @@ fn create_processing_instruction(vm: &mut Vm, this: Value, args: &[Value]) -> R 
     let doc = this_doc(vm, this)?;
     let target = string(vm, arg(args, 0))?;
     let data = string(vm, arg(args, 1))?;
-    if !valid_name(&target) || data.contains("?>") {
+    if !valid_attribute_name(&target) || data.contains("?>") {
         return dom_err(vm, "InvalidCharacterError", "The target or the data of the processing instruction is not valid");
     }
     Ok(vm.create_pi_in(doc, &target, &data).value())
@@ -1252,9 +1491,10 @@ fn scripts(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 /// `$.insert(parent, node, before)`.
 fn internal_insert(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let parent = node_arg(vm, arg(args, 0))?;
-    let node = node_arg(vm, arg(args, 1))?;
+    let parent = parent_this(vm, arg(args, 0))?;
+    let node = child_arg(vm, arg(args, 1))?;
     let before = opt_node_arg(vm, arg(args, 2))?;
+    let (Some(parent), Some(node)) = (parent, node) else { return insert_attr_err(vm, parent, before) };
     insert(vm, parent, node, before)?;
     Ok(Value::UNDEFINED)
 }
@@ -1268,10 +1508,19 @@ fn internal_remove(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 /// `$.kind(value)`: the node type of a node, or 0 for another value. The prelude uses it as a brand check.
 fn internal_kind(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    match NodeId::from_value(vm, arg(args, 0)) {
-        Some(_) => node_type(vm, arg(args, 0), &[]),
-        None => Ok(Value::int(0)),
+    if NodeId::from_value(vm, arg(args, 0)).is_some() || attr_this(vm, arg(args, 0)).is_some() {
+        return node_type(vm, arg(args, 0), &[]);
     }
+    Ok(Value::int(0))
+}
+
+/// `$.validateAndExtract(namespace, qualifiedName)` for an attribute: `[namespace, prefix, localName]`.
+fn internal_validate_and_extract(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let ns = if arg(args, 0).is_nullish() { None } else { Some(string(vm, arg(args, 0))?) };
+    let name = string(vm, arg(args, 1))?;
+    let (ns, prefix, local) = validate_and_extract(vm, ns, &name, false)?;
+    let parts = vec![opt_str(vm, ns.as_deref()), opt_str(vm, prefix.as_deref()), vm.str(&local)];
+    Ok(Value::obj(vm.new_array(parts)))
 }
 
 /// `$.isHtml(node, name)`.
@@ -1423,6 +1672,9 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("normalize", 0, normalize),
             ("isSameNode", 1, is_same_node),
             ("getRootNode", 0, get_root_node),
+            ("lookupNamespaceURI", 1, lookup_namespace_uri),
+            ("lookupPrefix", 1, lookup_prefix),
+            ("isDefaultNamespace", 1, is_default_namespace),
         ],
         &[
             ("nodeType", node_type, None),
@@ -1539,6 +1791,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("insert", 3, internal_insert),
         ("remove", 1, internal_remove),
         ("kind", 1, internal_kind),
+        ("validateAndExtract", 2, internal_validate_and_extract),
         ("isHtml", 2, internal_is_html),
         ("attr", 2, internal_attr),
         ("setAttr", 3, internal_set_attr),
