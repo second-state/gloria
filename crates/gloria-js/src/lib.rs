@@ -6,6 +6,7 @@ pub mod ast;
 pub mod bigint;
 pub mod builtins;
 pub mod bytecode;
+mod case_tables;
 pub mod clock;
 pub mod compiler;
 pub mod guard;

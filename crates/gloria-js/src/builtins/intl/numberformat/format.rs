@@ -274,14 +274,14 @@ fn parse_pattern(text: &str) -> Pattern {
 
 /// True for a character that is a symbol or a space: the currency spacing does not apply next to it.
 fn is_symbol_or_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{20a0}'..='\u{20cf}').contains(&c) || ('\u{ffe0}'..='\u{ffe6}').contains(&c) || "$\u{a2}\u{a3}\u{a4}\u{a5}+<=>^`|~\u{ac}\u{b1}\u{d7}\u{f7}\u{ff04}\u{60b}\u{9f2}\u{9f3}\u{af1}\u{e3f}\u{17db}\u{fdfc}".contains(c)
+    crate::unicode::is_white_space(c) || ('\u{20a0}'..='\u{20cf}').contains(&c) || ('\u{ffe0}'..='\u{ffe6}').contains(&c) || "$\u{a2}\u{a3}\u{a4}\u{a5}+<=>^`|~\u{ac}\u{b1}\u{d7}\u{f7}\u{ff04}\u{60b}\u{9f2}\u{9f3}\u{af1}\u{e3f}\u{17db}\u{fdfc}".contains(c)
 }
 
 /// Split text into parts: white space at the two ends is `literal`, the other text has the type `ty`.
 fn text_parts(text: &str, ty: &'static str, out: &mut Vec<Part>) {
-    let trimmed = text.trim_start();
+    let trimmed = text.trim_start_matches(crate::unicode::is_white_space);
     let lead = &text[..text.len() - trimmed.len()];
-    let body = trimmed.trim_end();
+    let body = trimmed.trim_end_matches(crate::unicode::is_white_space);
     let tail = &trimmed[body.len()..];
     for (t, s) in [("literal", lead), (ty, body), ("literal", tail)] {
         if !s.is_empty() {
@@ -624,10 +624,10 @@ impl Formatter {
         };
         let repeated = code_points(&a.inner) > 0 || (!collapse_middle && code_points(&a.middle) > 0) || (!collapse_outer && code_points(&a.outer) > 0);
         if repeated {
-            if !separator.starts_with(char::is_whitespace) {
+            if !separator.starts_with(crate::unicode::is_white_space) {
                 separator.insert(0, ' ');
             }
-            if !separator.ends_with(char::is_whitespace) {
+            if !separator.ends_with(crate::unicode::is_white_space) {
                 separator.push(' ');
             }
         }

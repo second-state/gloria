@@ -85,3 +85,11 @@ fn step_limit_stops_the_matcher() {
     let r = e.eval_script("/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!')");
     assert!(matches!(r, Err(EngineError::StepLimit)), "{r:?}");
 }
+
+/// The case mappings are the ones of Unicode 17.0.0 with each compiler. Unicode 18 maps U+A7DD to U+0277.
+#[test]
+fn case_mappings_have_the_unicode_version_of_the_engine() {
+    assert_eq!(eval(r"'꟝'.toLowerCase() === '꟝' && 'ɷ'.toUpperCase() === 'ɷ'"), "true");
+    assert_eq!(eval(r"/꟝/i.test('ɷ') || /꟝/iu.test('ɷ')"), "false");
+    assert_eq!(eval(r"'ΑΣ Σ'.toLowerCase() + 'ß'.toUpperCase() + 'İ'.toLowerCase().length"), "ας σSS2");
+}

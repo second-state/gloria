@@ -67,3 +67,11 @@ fn without_a_host_date_time_format_uses_the_root_data() {
     assert_eq!(eval(&mut e, &format!("{d}.toLocaleTimeString('en', {{ timeZone: 'UTC', hour12: true }})")), "3:04:05 PM");
     assert_eq!(eval(&mut e, "new Temporal.PlainDate(2024, 2, 29, 'hebrew').toLocaleString('en', { calendar: 'hebrew' })"), "am 5784-M05L-20");
 }
+
+/// A string value has the white space of StringToNumber: U+0085 is White_Space in Unicode, but not in JS.
+#[test]
+fn number_format_reads_the_white_space_of_js() {
+    let mut e = Engine::new();
+    assert_eq!(eval(&mut e, r"new Intl.NumberFormat().format(' ﻿ 12 　')"), "12");
+    assert_eq!(eval(&mut e, r"new Intl.NumberFormat().format('\u0085 12')"), "NaN");
+}

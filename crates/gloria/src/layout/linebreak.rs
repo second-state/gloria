@@ -77,7 +77,7 @@ pub fn can_break_between(a: char, b: char, break_all: bool) -> bool {
     }
     // A break is possible after a hyphen that follows a letter and before a letter: `well-known`.
     // A break is possible after a slash before a letter: the parts of a URL.
-    (a == '-' || a == '\u{2010}' || a == '/') && b.is_alphabetic()
+    (a == '-' || a == '\u{2010}' || a == '/') && gloria_js::unicode::is_alphabetic(b)
 }
 
 /// How white space behaves, from the `white-space` property.

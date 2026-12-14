@@ -5,6 +5,7 @@ use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo};
 use crate::paint::ImageId;
 use crate::css::counter::{counter_text, is_bullet, suffix};
 use crate::style::*;
+use gloria_js::unicode;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -317,18 +318,18 @@ struct Builder<'a> {
 fn transform_text(text: &str, transform: TextTransform) -> String {
     match transform {
         TextTransform::None => text.to_string(),
-        TextTransform::Uppercase => text.to_uppercase(),
-        TextTransform::Lowercase => text.to_lowercase(),
+        TextTransform::Uppercase => unicode::uppercase_text(text),
+        TextTransform::Lowercase => unicode::lowercase_text(text),
         TextTransform::Capitalize => {
             let mut out = String::with_capacity(text.len());
             let mut start = true;
             for c in text.chars() {
-                if start && c.is_alphabetic() {
-                    out.extend(c.to_uppercase());
+                if start && unicode::is_alphabetic(c) {
+                    out.extend(unicode::uppercase(c));
                 } else {
                     out.push(c);
                 }
-                start = !(c.is_alphanumeric() || c == '\'');
+                start = !(unicode::is_alphanumeric(c) || c == '\'');
             }
             out
         }
@@ -562,7 +563,7 @@ impl Builder<'_> {
             match &c.kind {
                 BoxKind::Marker(_) => continue,
                 BoxKind::Text(t) => {
-                    let start = t.len() - t.trim_start().len();
+                    let start = t.len() - t.trim_start_matches(unicode::is_white_space).len();
                     if start == t.len() {
                         continue;
                     }
@@ -573,7 +574,7 @@ impl Builder<'_> {
                     for (idx, ch) in rest.char_indices() {
                         if is_punctuation(ch) {
                             end = idx + ch.len_utf8();
-                        } else if !letter && !ch.is_whitespace() {
+                        } else if !letter && !unicode::is_white_space(ch) {
                             letter = true;
                             end = idx + ch.len_utf8();
                         } else {

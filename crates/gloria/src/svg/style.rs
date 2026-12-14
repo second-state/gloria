@@ -330,7 +330,7 @@ struct Selector {
 fn parse_compound(text: &str) -> Option<Compound> {
     let mut out = Compound::default();
     let mut rest = text;
-    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii();
+    let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii();
     let name_end = rest.find(|c| !is_name(c)).unwrap_or(rest.len());
     if name_end > 0 {
         out.name = Some(rest[..name_end].to_string());

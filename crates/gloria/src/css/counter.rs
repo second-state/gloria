@@ -33,7 +33,7 @@ fn roman(mut n: u32, upper: bool) -> String {
         }
     }
     if upper {
-        out.to_uppercase()
+        out.to_ascii_uppercase()
     } else {
         out
     }

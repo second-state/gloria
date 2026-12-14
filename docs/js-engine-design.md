@@ -672,6 +672,15 @@ active calls.
 - The built-ins are in Rust: `fn(vm: &mut Vm, this: Value, args: &[Value]) -> Result<Value, Value>`. The `Err` holds the thrown value.
 - Strings are UTF-16 (`[u16]`), as in the specification. Property names are interned in a table. A comparison of property names is a comparison of integers.
 - Number to string: the shortest decimal that reads back as the same number. The Rust standard library gives the digits. The engine puts them into the JavaScript format.
+- Unicode data has one version: 17.0.0. The Unicode functions of the standard library (`char::to_lowercase`,
+  `char::is_alphabetic`, `char::is_whitespace`, and the others) have the Unicode version of the compiler, so the
+  engine and the browser do not use them. `gloria_js::unicode` has the case mappings (`lowercase`, `uppercase`,
+  `lowercase_text` with Final_Sigma, `simple_fold`) and the properties (`is_alphabetic`, `is_alphanumeric`,
+  `is_white_space`). The case mappings are in `case_tables.rs` (11 KB of data); `scripts/gen-case-tables.py`
+  writes it from the files that `scripts/get-ucd.sh` fetches. The properties come from `regexp/tables.rs`.
+  `clippy.toml` of `gloria-js` and of `gloria` forbids the functions of the standard library. The test
+  `unicode::tests::case_mappings_match_the_ucd_files` compares each code point with the files of the Unicode
+  Character Database. To change the Unicode version, generate all tables of the engine again from one version.
 - Regular expressions: written for the engine, with backtracking (`regexp/`). The matcher does not use the interpreter.
   - The parser compiles the pattern of each literal one time. Thus an invalid literal is an early error.
     The compiled pattern is in the function (`FunctionProto::regexps`). Each evaluation makes a new object that shares it.

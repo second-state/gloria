@@ -1,8 +1,17 @@
-//! Tables of identifier characters: ID_Start and ID_Continue of Unicode 17.0.0.
+//! The Unicode properties and the case mappings of the engine: Unicode 17.0.0.
 //!
-//! Each table holds closed ranges `(first, last)`, sorted by code point. The lookup is a binary search.
+//! The engine does not use the Unicode functions of the standard library (`char::to_lowercase`,
+//! `char::is_alphabetic`, and the others). Their Unicode version is the version of the compiler, and the
+//! result of a script must not change with the compiler. The functions of this module read the tables of
+//! the engine: the case mappings in `case_tables.rs`, the properties in `regexp/tables.rs`.
+//!
+//! The tables of identifier characters in this file are ID_Start and ID_Continue. Each table holds closed
+//! ranges `(first, last)`, sorted by code point. The lookup is a binary search.
 //! The data comes from `property-escapes/generated/ID_Start.js` and `ID_Continue.js` in Test262.
 //! A script generates the tables. Do not edit them by hand.
+
+use crate::case_tables::{FOLD, LOWER, SPECIAL_LOWER, SPECIAL_UPPER, UPPER};
+use crate::regexp::has_property;
 
 fn in_table(table: &[(u32, u32)], c: u32) -> bool {
     table
@@ -46,6 +55,143 @@ pub fn is_whitespace(c: char) -> bool {
 /// JS line terminators: LF, CR, LS, PS.
 pub fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// The Unicode property White_Space. It is not the white space of JS: it has U+0085 and the line
+/// terminators, and it does not have U+FEFF.
+pub fn is_white_space(c: char) -> bool {
+    if c.is_ascii() {
+        return matches!(c, '\t'..='\r' | ' ');
+    }
+    has_property("White_Space", c as u32)
+}
+
+/// The Unicode property Alphabetic.
+pub fn is_alphabetic(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphabetic();
+    }
+    has_property("Alphabetic", c as u32)
+}
+
+/// The Unicode property Alphabetic, or the general category Number (Nd, Nl, No).
+pub fn is_alphanumeric(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric();
+    }
+    has_property("Alphabetic", c as u32) || has_property("N", c as u32)
+}
+
+/// The value of a range table of `case_tables.rs` for `c`. A code point outside of the ranges maps to itself.
+fn map_range(table: &[(u32, u32, u8, i32)], c: u32) -> u32 {
+    let i = table.partition_point(|r| r.0 <= c);
+    let Some(&(first, last, step, delta)) = i.checked_sub(1).map(|i| &table[i]) else { return c };
+    if c <= last && (c - first).is_multiple_of(step as u32) {
+        c.wrapping_add_signed(delta)
+    } else {
+        c
+    }
+}
+
+/// Simple case folding: the `scf` function of the Unicode standard (the C and S lines of CaseFolding.txt).
+pub fn simple_fold(c: u32) -> u32 {
+    if c < 0x80 {
+        return if (0x41..=0x5A).contains(&c) { c + 32 } else { c };
+    }
+    map_range(&FOLD, c)
+}
+
+/// The code points of a case mapping: one to three.
+#[derive(Clone, Debug)]
+pub struct CaseMapping {
+    chars: [char; 3],
+    next: u8,
+    len: u8,
+}
+
+impl CaseMapping {
+    fn one(c: char) -> CaseMapping {
+        CaseMapping { chars: [c, '\0', '\0'], next: 0, len: 1 }
+    }
+
+    fn full(c: char, special: &[(u32, [u32; 3])], simple: &[(u32, u32, u8, i32)]) -> CaseMapping {
+        if let Ok(i) = special.binary_search_by_key(&(c as u32), |e| e.0) {
+            let mut out = CaseMapping { chars: ['\0'; 3], next: 0, len: 0 };
+            for &u in special[i].1.iter().take_while(|&&u| u != 0) {
+                out.chars[out.len as usize] = char::from_u32(u).unwrap_or(c);
+                out.len += 1;
+            }
+            return out;
+        }
+        CaseMapping::one(char::from_u32(map_range(simple, c as u32)).unwrap_or(c))
+    }
+}
+
+impl Iterator for CaseMapping {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        if self.next == self.len {
+            return None;
+        }
+        self.next += 1;
+        Some(self.chars[self.next as usize - 1])
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = (self.len - self.next) as usize;
+        (n, Some(n))
+    }
+}
+
+impl ExactSizeIterator for CaseMapping {}
+
+/// The full lowercase mapping without a condition (UnicodeData.txt and SpecialCasing.txt). The caller
+/// applies the conditions: Final_Sigma, and the rules of a language.
+pub fn lowercase(c: char) -> CaseMapping {
+    if c.is_ascii() {
+        return CaseMapping::one(c.to_ascii_lowercase());
+    }
+    CaseMapping::full(c, &SPECIAL_LOWER, &LOWER)
+}
+
+/// The full uppercase mapping without a condition (UnicodeData.txt and SpecialCasing.txt).
+pub fn uppercase(c: char) -> CaseMapping {
+    if c.is_ascii() {
+        return CaseMapping::one(c.to_ascii_uppercase());
+    }
+    CaseMapping::full(c, &SPECIAL_UPPER, &UPPER)
+}
+
+/// The full lowercase mapping of a text, with the condition Final_Sigma (Unicode, section 3.13).
+pub fn lowercase_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        if c == '\u{3A3}' {
+            out.push(if final_sigma(text, i) { '\u{3C2}' } else { '\u{3C3}' });
+        } else {
+            out.extend(lowercase(c));
+        }
+    }
+    out
+}
+
+/// The full uppercase mapping of a text.
+pub fn uppercase_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        out.extend(uppercase(c));
+    }
+    out
+}
+
+/// The condition Final_Sigma for the capital sigma at byte `i`: a cased letter is before it, and no cased
+/// letter is after it. Code points that are Case_Ignorable do not count.
+fn final_sigma(text: &str, i: usize) -> bool {
+    fn cased_next(mut chars: impl Iterator<Item = char>) -> bool {
+        chars.find(|&c| !has_property("Case_Ignorable", c as u32)).is_some_and(|c| has_property("Cased", c as u32))
+    }
+    cased_next(text[..i].chars().rev()) && !cased_next(text[i + '\u{3A3}'.len_utf8()..].chars())
 }
 
 #[rustfmt::skip]
@@ -303,3 +449,101 @@ static ID_CONTINUE: [(u32, u32); 799] = [
     (0x2B820, 0x2CEAD), (0x2CEB0, 0x2EBE0), (0x2EBF0, 0x2EE5D), (0x2F800, 0x2FA1D), (0x30000, 0x3134A), (0x31350, 0x33479),
     (0xE0100, 0xE01EF),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn full(c: char, upper: bool) -> Vec<u32> {
+        let m = if upper { uppercase(c) } else { lowercase(c) };
+        m.map(|c| c as u32).collect()
+    }
+
+    /// Compare each code point with UnicodeData.txt, SpecialCasing.txt, and CaseFolding.txt, when
+    /// scripts/get-ucd.sh fetched them.
+    #[test]
+    fn case_mappings_match_the_ucd_files() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/ucd");
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        let (Some(data), Some(special), Some(folding)) = (read("UnicodeData.txt"), read("SpecialCasing.txt"), read("CaseFolding.txt")) else {
+            return;
+        };
+        assert!(special.starts_with("# SpecialCasing-17.0.0.txt"));
+        assert!(folding.starts_with("# CaseFolding-17.0.0.txt"));
+        let hex = |s: &str| u32::from_str_radix(s.trim(), 16).unwrap();
+        let fields = |text: &str| -> Vec<Vec<String>> {
+            text.lines()
+                .map(|l| l.split('#').next().unwrap().trim())
+                .filter(|l| !l.is_empty())
+                .map(|l| l.split(';').map(|f| f.trim().to_string()).collect())
+                .collect()
+        };
+        let mut lower: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut upper: HashMap<u32, Vec<u32>> = HashMap::new();
+        for f in fields(&data) {
+            if !f[13].is_empty() {
+                lower.insert(hex(&f[0]), vec![hex(&f[13])]);
+            }
+            if !f[12].is_empty() {
+                upper.insert(hex(&f[0]), vec![hex(&f[12])]);
+            }
+        }
+        for f in fields(&special) {
+            if f.len() > 5 && !f[4].is_empty() {
+                continue;
+            }
+            lower.insert(hex(&f[0]), f[1].split_whitespace().map(hex).collect());
+            upper.insert(hex(&f[0]), f[3].split_whitespace().map(hex).collect());
+        }
+        let mut fold: HashMap<u32, u32> = HashMap::new();
+        for f in fields(&folding) {
+            if f[1] == "C" || f[1] == "S" {
+                fold.insert(hex(&f[0]), hex(&f[2]));
+            }
+        }
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let cp = c as u32;
+            assert_eq!(full(c, false), *lower.get(&cp).unwrap_or(&vec![cp]), "lowercase of U+{cp:04X}");
+            assert_eq!(full(c, true), *upper.get(&cp).unwrap_or(&vec![cp]), "uppercase of U+{cp:04X}");
+        }
+        for cp in 0..=0x10FFFF {
+            assert_eq!(simple_fold(cp), *fold.get(&cp).unwrap_or(&cp), "folding of U+{cp:04X}");
+        }
+    }
+
+    /// The tables give the result of the standard library when the two have the same Unicode version.
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn same_as_std_of_the_same_version() {
+        if char::UNICODE_VERSION != (17, 0, 0) {
+            return;
+        }
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            assert!(lowercase(c).eq(c.to_lowercase()), "U+{:04X}", c as u32);
+            assert!(uppercase(c).eq(c.to_uppercase()), "U+{:04X}", c as u32);
+            assert_eq!(is_white_space(c), c.is_whitespace(), "U+{:04X}", c as u32);
+            assert_eq!(is_alphabetic(c), c.is_alphabetic(), "U+{:04X}", c as u32);
+            assert_eq!(is_alphanumeric(c), c.is_alphanumeric(), "U+{:04X}", c as u32);
+        }
+        let text = "ΑΣ ΑΣ. Σ AΣ\u{301}b Σ\u{301}Σ ὈΔΥΣΣΕΎΣ İ ß ﬃ";
+        assert_eq!(lowercase_text(text), text.to_lowercase());
+        assert_eq!(uppercase_text(text), text.to_uppercase());
+    }
+
+    #[test]
+    fn case_mapping_examples() {
+        assert_eq!(full('ß', true), [0x53, 0x53]);
+        assert_eq!(full('İ', false), [0x69, 0x307]);
+        assert_eq!(full('ΐ', true), [0x399, 0x308, 0x301]);
+        assert_eq!(full('Σ', false), [0x3C3]);
+        // U+A7DD is not assigned in Unicode 17. Unicode 18 maps it to U+0277.
+        assert_eq!(full('\u{A7DD}', false), [0xA7DD]);
+        assert_eq!(simple_fold(0x1E9E), 0xDF);
+        assert_eq!(simple_fold(0xAB70), 0x13A0);
+        assert_eq!(simple_fold(0x130), 0x130);
+        assert_eq!(uppercase('a').len(), 1);
+        assert_eq!(lowercase_text("ΑΣ ΑΣ. Σ"), "ας ας. σ");
+        assert_eq!(uppercase_text("straße"), "STRASSE");
+    }
+}
