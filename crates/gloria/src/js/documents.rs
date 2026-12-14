@@ -52,8 +52,25 @@ fn parse_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn serialize_xml(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let n = node_arg(vm, arg(args, 0))?;
     let mut out = String::new();
-    crate::xml::serialize(vm, n, &mut out);
+    // `XMLSerializer` does not require well-formed XML, so the serializer gives no error.
+    let _ = crate::xml::serialize(vm, n, false, &mut out);
     Ok(vm.str(&out))
+}
+
+/// `$.serializeDocument(document)`: the text of the fragment serializing algorithm for the document with "require
+/// well-formed" false, and true for an HTML document (XHR, "send()").
+fn serialize_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let doc = doc_arg(vm, arg(args, 0))?;
+    let html = vm.doc_data(doc).html;
+    let mut out = String::new();
+    if html {
+        crate::html::serialize_children(vm, doc, &mut out);
+    } else {
+        // Without "require well-formed" the serializer gives no error.
+        let _ = crate::xml::serialize(vm, doc, false, &mut out);
+    }
+    let text = vm.str(&out);
+    Ok(Value::obj(vm.new_array(vec![text, Value::bool(html)])))
 }
 
 /// `$.importNode(document, node, deep)`: a copy of the node that the document owns.
@@ -172,6 +189,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("createDocument", 2, create_document),
         ("parseDocument", 2, parse_document),
         ("serializeXml", 1, serialize_xml),
+        ("serializeDocument", 1, serialize_document),
         ("importNode", 3, import_node),
         ("adoptNode", 2, adopt_node),
         ("createDoctype", 4, create_doctype),

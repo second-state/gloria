@@ -146,7 +146,8 @@
   };
 
   class XMLSerializer {
-    serializeToString(root) { return $.serializeXml(node(root)); }
+    // An `Attr` node gives the empty string (DOM Parsing, "XML serialization algorithm").
+    serializeToString(root) { return $.kind(node(root)) === 2 ? '' : $.serializeXml(root); }
   }
   tag(XMLSerializer, 'XMLSerializer');
   expose('XMLSerializer', XMLSerializer);

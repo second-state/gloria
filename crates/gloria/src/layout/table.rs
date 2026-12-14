@@ -68,7 +68,8 @@ fn build_grid(table: &LayoutBox) -> Grid<'_> {
     }
     ordered.extend(footers);
 
-    // The cells that span rows keep their columns busy in the rows below: (column, rows left).
+    // The cells that span rows keep their columns busy in the rows below: the rows left for each column. A cell
+    // that grows downward (`rowspan` 0) keeps its columns busy to the end of the row group.
     let mut busy: Vec<usize> = Vec::new();
     fn row_cells<'a>(row: &'a LayoutBox, busy: &mut Vec<usize>, ncols: &mut usize) -> Vec<Cell<'a>> {
         let mut cells = Vec::new();
@@ -78,7 +79,7 @@ fn build_grid(table: &LayoutBox) -> Grid<'_> {
                 col += 1;
             }
             let colspan = c.span.0.max(1) as usize;
-            let rowspan = c.span.1.max(1) as usize;
+            let rowspan = if c.span.1 == 0 { usize::MAX } else { c.span.1 as usize };
             if busy.len() < col + colspan {
                 busy.resize(col + colspan, 0);
             }
@@ -94,7 +95,19 @@ fn build_grid(table: &LayoutBox) -> Grid<'_> {
         }
         cells
     }
+    // HTML, "ending a row group": a cell does not span rows of the next row group. The rows that are children
+    // of the table make one row group with the rows next to them.
+    fn end_group(rows: &mut [Row], start: usize, busy: &mut [usize]) {
+        let n = rows.len();
+        for (i, row) in rows.iter_mut().enumerate().skip(start) {
+            for cell in &mut row.cells {
+                cell.rowspan = cell.rowspan.min(n - i);
+            }
+        }
+        busy.iter_mut().for_each(|s| *s = 0);
+    }
 
+    let mut start = 0;
     for c in ordered {
         match c.kind {
             BoxKind::Row => {
@@ -102,26 +115,21 @@ fn build_grid(table: &LayoutBox) -> Grid<'_> {
                 grid.rows.push(Row { b: c, group: None, cells });
             }
             _ => {
+                end_group(&mut grid.rows, start, &mut busy);
+                start = grid.rows.len();
                 let g = grid.groups.len();
                 grid.groups.push(c);
-                // A cell does not span rows of the next row group.
-                busy.iter_mut().for_each(|s| *s = 0);
                 for r in c.children.iter().filter(|r| r.kind == BoxKind::Row) {
                     let cells = row_cells(r, &mut busy, &mut grid.ncols);
                     grid.rows.push(Row { b: r, group: Some(g), cells });
                 }
-                busy.iter_mut().for_each(|s| *s = 0);
+                end_group(&mut grid.rows, start, &mut busy);
+                start = grid.rows.len();
             }
         }
     }
+    end_group(&mut grid.rows, start, &mut busy);
     grid.ncols = grid.ncols.max(grid.col_styles.len());
-    // A `rowspan` cannot go past the last row.
-    let n = grid.rows.len();
-    for (i, row) in grid.rows.iter_mut().enumerate() {
-        for cell in &mut row.cells {
-            cell.rowspan = cell.rowspan.min(n - i);
-        }
-    }
     grid
 }
 

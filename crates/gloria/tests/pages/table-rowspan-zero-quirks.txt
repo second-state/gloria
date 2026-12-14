@@ -1,0 +1,16 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x42
+    block <body> 0,0 400x42
+      table <table> 0,0 42x42
+        row-group <tbody> 2,2 38x38
+          row <tr> 2,2 38x18
+            cell <td#a> 2,2 18x18
+              line 3,3 16x16
+                text "aa" 3,3 16x16
+            cell <td#x> 22,2 18x18
+              line 23,3 16x16
+                text "x1" 23,3 16x16
+          row <tr> 2,22 38x18
+            cell <td#b> 2,22 18x18
+              line 3,23 16x16
+                text "b1" 3,23 16x16

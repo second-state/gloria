@@ -7,6 +7,8 @@
 
 use crate::dom::{Attr, Dom, DomTree, NodeId, NodeKind};
 use html5ever::{LocalName, Namespace, Prefix, QualName};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 pub const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
@@ -443,6 +445,156 @@ pub fn parse_or_error_document(dom: &mut Dom, doc: NodeId, text: &str) -> Result
 }
 
 // ---- Serialization ----
+//
+// DOM Parsing and Serialization, section 3.2.1, "XML serialization". The names of the variables are the names of
+// the standard. A namespace that is null in the standard is the empty string here, except for the local default
+// namespace, which can be null and the empty string.
+
+/// The error of the serializer when the caller requires well-formed XML (`innerHTML` and `outerHTML` of a node of
+/// an XML document). The bindings throw an `InvalidStateError` with the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotWellFormed(pub &'static str);
+
+type Ser<T> = Result<T, NotWellFormed>;
+
+/// The namespace prefix map: for each namespace, a list of prefixes. The map of an element is a copy of the map of
+/// its parent. The serializer visits the nodes in tree order, so one map with an undo list does the work of the
+/// copies: `reset` gives the map of the parent again.
+struct PrefixMap {
+    /// For each namespace: the prefixes in order, and the number of times that each prefix is in the list.
+    lists: HashMap<String, (Vec<String>, HashMap<String, u32>)>,
+    /// The number of times that each prefix is in a list, for all namespaces.
+    used: HashMap<String, u32>,
+    /// The namespace of each `add`, in order.
+    undo: Vec<String>,
+}
+
+impl PrefixMap {
+    fn new() -> PrefixMap {
+        let mut map = PrefixMap { lists: HashMap::new(), used: HashMap::new(), undo: Vec::new() };
+        map.add("xml", XML_NS);
+        map
+    }
+
+    /// "Add" a prefix to the map for a namespace.
+    fn add(&mut self, prefix: &str, ns: &str) {
+        let (list, counts) = self.lists.entry(ns.to_string()).or_default();
+        list.push(prefix.to_string());
+        *counts.entry(prefix.to_string()).or_default() += 1;
+        *self.used.entry(prefix.to_string()).or_default() += 1;
+        self.undo.push(ns.to_string());
+    }
+
+    /// The prefix "is found in" the map for the namespace.
+    fn has(&self, prefix: &str, ns: &str) -> bool {
+        self.lists.get(ns).is_some_and(|(_, counts)| counts.contains_key(prefix))
+    }
+
+    /// The prefix is in the list of a namespace.
+    fn uses(&self, prefix: &str) -> bool {
+        self.used.contains_key(prefix)
+    }
+
+    /// "Retrieving a preferred prefix string".
+    fn preferred(&self, preferred: Option<&str>, ns: &str) -> Option<String> {
+        let (list, counts) = self.lists.get(ns)?;
+        match preferred {
+            Some(p) if counts.contains_key(p) => Some(p.to_string()),
+            _ => list.last().cloned(),
+        }
+    }
+
+    fn mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Removes the prefixes that were added after `mark`.
+    fn reset(&mut self, mark: usize) {
+        while self.undo.len() > mark {
+            let ns = self.undo.pop().expect("an entry");
+            let Some((list, counts)) = self.lists.get_mut(&ns) else { continue };
+            if let Some(prefix) = list.pop() {
+                for counts in [counts, &mut self.used] {
+                    if let Some(count) = counts.get_mut(&prefix) {
+                        *count -= 1;
+                        if *count == 0 {
+                            counts.remove(&prefix);
+                        }
+                    }
+                }
+            }
+            if list.is_empty() {
+                self.lists.remove(&ns);
+            }
+        }
+    }
+}
+
+/// The state of one serialization.
+struct Serializer<'a> {
+    dom: &'a Dom,
+    map: PrefixMap,
+    prefix_index: u32,
+    require_well_formed: bool,
+    out: &'a mut String,
+}
+
+/// One item of the work list of the serializer.
+enum Work {
+    /// A node, and the namespace that it inherits (the context namespace).
+    Node(NodeId, Rc<str>),
+    /// The end tag of an element: its qualified name, and the mark of the prefix map before the element.
+    Close(String, usize),
+}
+
+/// Writes the XML serialization of a node ("produce an XML serialization"; `XMLSerializer.serializeToString` and
+/// `outerHTML`). With `require_well_formed`, a node that XML cannot show gives an error.
+pub fn serialize(dom: &Dom, n: NodeId, require_well_formed: bool, out: &mut String) -> Result<(), NotWellFormed> {
+    Serializer::new(dom, require_well_formed, out).run(vec![Work::Node(n, Rc::from(""))])
+}
+
+/// Writes the XML serialization of the children of a node, or of the content of a `template` element
+/// (`innerHTML` of a node of an XML document). Each child starts with the null namespace and a new prefix map.
+pub fn serialize_children(dom: &Dom, n: NodeId, require_well_formed: bool, out: &mut String) -> Result<(), NotWellFormed> {
+    let n = if is_html_template(dom, n) { dom.template_contents(n).unwrap_or(n) } else { n };
+    let mut work = Vec::new();
+    push_children(dom, n, &Rc::from(""), &mut work);
+    Serializer::new(dom, require_well_formed, out).run(work)
+}
+
+fn is_html_template(dom: &Dom, n: NodeId) -> bool {
+    dom.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html) && &*e.name.local == "template")
+}
+
+/// Adds the children of `n` to the work list. The last item of the list is the first child.
+fn push_children(dom: &Dom, n: NodeId, inherited: &Rc<str>, work: &mut Vec<Work>) {
+    let at = work.len();
+    work.extend(dom.children(n).map(|c| Work::Node(c, inherited.clone())));
+    work[at..].reverse();
+}
+
+/// The `Name` production of XML 1.0.
+fn is_xml_name(name: &str) -> bool {
+    let start = |c: char| {
+        matches!(c, ':' | 'A'..='Z' | '_' | 'a'..='z' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
+            | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}'
+            | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{EFFFF}')
+    };
+    let mut chars = name.chars();
+    chars.next().is_some_and(start)
+        && chars.all(|c| start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'))
+}
+
+/// The text matches the `Char` production of XML 1.0 in each character.
+fn is_xml_chars(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'))
+}
+
+/// The `PubidChar` production of XML 1.0.
+fn is_pubid_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || " \r\n-'()+,./:=?;!*#@$_%".contains(c)
+}
 
 fn escape(text: &str, attr: bool, out: &mut String) {
     for c in text.chars() {
@@ -460,148 +612,269 @@ fn escape(text: &str, attr: bool, out: &mut String) {
 }
 
 const VOID: &[&str] = &[
-    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "meta", "param",
-    "source", "track", "wbr",
+    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "menuitem", "meta",
+    "param", "source", "track", "wbr",
 ];
 
-/// Writes the XML text of a node and of its descendants (`XMLSerializer.serializeToString`).
-/// An element gets a namespace declaration when its namespace is not the namespace that its prefix has in scope.
-pub fn serialize(dom: &Dom, n: NodeId, out: &mut String) {
-    let mut scope: Vec<(String, String)> = vec![(String::new(), String::new())];
-    // A list of work, not recursion: a tree has no depth limit.
-    let mut work = vec![Work::Node(n)];
-    while let Some(item) = work.pop() {
-        match item {
-            Work::Node(n) => write_node(dom, n, &mut scope, &mut work, out),
-            Work::Close(name, mark) => {
-                out.push_str("</");
-                out.push_str(&name);
-                out.push('>');
-                scope.truncate(mark);
+impl<'a> Serializer<'a> {
+    fn new(dom: &'a Dom, require_well_formed: bool, out: &'a mut String) -> Serializer<'a> {
+        Serializer { dom, map: PrefixMap::new(), prefix_index: 1, require_well_formed, out }
+    }
+
+    /// A list of work, not recursion: a tree has no depth limit.
+    fn run(&mut self, mut work: Vec<Work>) -> Ser<()> {
+        while let Some(item) = work.pop() {
+            match item {
+                Work::Node(n, inherited) => self.node(n, inherited, &mut work)?,
+                Work::Close(name, mark) => {
+                    self.out.push_str("</");
+                    self.out.push_str(&name);
+                    self.out.push('>');
+                    self.map.reset(mark);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check(&self, ok: bool, message: &'static str) -> Ser<()> {
+        if self.require_well_formed && !ok {
+            return Err(NotWellFormed(message));
+        }
+        Ok(())
+    }
+
+    /// "Serializing an attribute value".
+    fn attr_value(&mut self, value: &str) -> Ser<()> {
+        self.check(is_xml_chars(value), "an attribute value has a character that XML does not allow")?;
+        escape(value, true, self.out);
+        Ok(())
+    }
+
+    /// "Generate a prefix". The standard takes the next `ns` + index without a check (DOM Parsing, issue 44).
+    /// As Chrome and Firefox do, this skips a prefix that the prefix map has for a namespace or that the element
+    /// declares, so that an element never declares one prefix two times.
+    fn generate_prefix(&mut self, ns: &str, local_prefixes: &HashMap<String, String>) -> String {
+        loop {
+            let prefix = format!("ns{}", self.prefix_index);
+            self.prefix_index += 1;
+            if !self.map.uses(&prefix) && !local_prefixes.contains_key(&prefix) {
+                self.map.add(&prefix, ns);
+                return prefix;
             }
         }
     }
-}
 
-/// One item of the work list of the serializer.
-enum Work {
-    Node(NodeId),
-    /// The end tag of an element: its name, and the length of the namespace scope before the element.
-    Close(String, usize),
-}
-
-/// Adds the children of `n` to the work list. The last item of the list is the first child.
-fn push_children(dom: &Dom, n: NodeId, work: &mut Vec<Work>) {
-    let at = work.len();
-    work.extend(dom.children(n).map(Work::Node));
-    work[at..].reverse();
-}
-
-fn in_scope<'a>(scope: &'a [(String, String)], prefix: &str) -> Option<&'a str> {
-    match prefix {
-        "xml" => Some(XML_NS),
-        _ => scope.iter().rev().find(|(p, _)| p == prefix).map(|(_, ns)| ns.as_str()),
+    /// The XML serialization algorithm for one node. An element adds its children and its end tag to the work list.
+    fn node(&mut self, n: NodeId, inherited: Rc<str>, work: &mut Vec<Work>) -> Ser<()> {
+        let dom = self.dom;
+        match dom.kind(n) {
+            NodeKind::Element => self.element(n, inherited, work)?,
+            NodeKind::Document => {
+                self.check(dom.root_element_of(n).is_some(), "the document has no document element")?;
+                push_children(dom, n, &inherited, work);
+            }
+            NodeKind::Fragment => push_children(dom, n, &inherited, work),
+            NodeKind::Text => {
+                let text = dom.text(n).unwrap_or("");
+                self.check(is_xml_chars(text), "a text node has a character that XML does not allow")?;
+                escape(text, false, self.out);
+            }
+            NodeKind::Comment => {
+                let data = dom.text(n).unwrap_or("");
+                self.check(is_xml_chars(data) && !data.contains("--") && !data.ends_with('-'), "a comment is not well-formed XML")?;
+                self.out.push_str("<!--");
+                self.out.push_str(data);
+                self.out.push_str("-->");
+            }
+            NodeKind::ProcessingInstruction => {
+                let target = dom.pi_target(n).unwrap_or("");
+                let data = dom.text(n).unwrap_or("");
+                self.check(!target.contains(':') && !target.eq_ignore_ascii_case("xml"), "the target of a processing instruction is not allowed")?;
+                self.check(is_xml_chars(data) && !data.contains("?>"), "the data of a processing instruction is not well-formed XML")?;
+                self.out.push_str("<?");
+                self.out.push_str(target);
+                self.out.push(' ');
+                self.out.push_str(data);
+                self.out.push_str("?>");
+            }
+            NodeKind::Doctype => {
+                let (name, public_id, system_id) = dom.doctype(n).unwrap_or(("html", "", ""));
+                self.check(public_id.chars().all(is_pubid_char), "the public id of a document type is not well-formed XML")?;
+                self.check(is_xml_chars(system_id) && !(system_id.contains('"') && system_id.contains('\'')), "the system id of a document type is not well-formed XML")?;
+                let quoted = |id: &str| if id.contains('"') { format!("'{id}'") } else { format!("\"{id}\"") };
+                self.out.push_str("<!DOCTYPE ");
+                self.out.push_str(name);
+                if !public_id.is_empty() {
+                    self.out.push_str(" PUBLIC ");
+                    self.out.push_str(&quoted(public_id));
+                }
+                if !system_id.is_empty() {
+                    if public_id.is_empty() {
+                        self.out.push_str(" SYSTEM");
+                    }
+                    self.out.push(' ');
+                    self.out.push_str(&quoted(system_id));
+                }
+                self.out.push('>');
+            }
+        }
+        Ok(())
     }
-}
 
-/// Writes the start of a node, and adds its children and its end tag to the work list.
-fn write_node(dom: &Dom, n: NodeId, scope: &mut Vec<(String, String)>, work: &mut Vec<Work>, out: &mut String) {
-    match dom.kind(n) {
-        NodeKind::Element => {
-            let e = dom.element(n).expect("an element");
-            let mark = scope.len();
-            let prefix = e.name.prefix.as_deref().unwrap_or("");
-            let ns: &str = &e.name.ns;
-            let name = if prefix.is_empty() { e.name.local.to_string() } else { format!("{prefix}:{}", e.name.local) };
-            out.push('<');
-            out.push_str(&name);
-            // The declarations that the element has as attributes.
-            let is_declaration = |a: &Attr| &*a.name.ns == XMLNS_NS || (a.name.ns.is_empty() && a.name.prefix.is_none() && &*a.name.local == "xmlns");
-            let mut declared_own = false;
-            for a in e.attrs.iter().filter(|a| is_declaration(a)) {
-                let declared = if a.name.prefix.is_some() { a.name.local.to_string() } else { String::new() };
-                // A declaration that gives the prefix of the element another namespace would change the element.
-                if declared == prefix && a.value != ns {
-                    continue;
-                }
-                declared_own |= declared == prefix;
-                scope.push((declared, a.value.clone()));
+    /// "XML serializing an Element node". The end tag and the children go into the work list.
+    fn element(&mut self, n: NodeId, mut inherited: Rc<str>, work: &mut Vec<Work>) -> Ser<()> {
+        let dom = self.dom;
+        let e = dom.element(n).expect("an element");
+        let local: &str = &e.name.local;
+        self.check(!local.contains(':') && is_xml_name(local), "the local name of an element is not well-formed XML")?;
+        self.out.push('<');
+        let qualified;
+        let mut ignore_namespace_definition_attribute = false;
+        let mark = self.map.mark();
+        let mut local_prefixes: HashMap<String, String> = HashMap::new();
+        let local_default_namespace = self.record_namespace_information(e, &mut local_prefixes);
+        let ns: &str = &e.name.ns;
+        if *inherited == *ns {
+            if local_default_namespace.is_some() {
+                ignore_namespace_definition_attribute = true;
             }
-            if !declared_own && in_scope(scope, prefix) != Some(ns) {
-                out.push_str(" xmlns");
-                if !prefix.is_empty() {
-                    out.push(':');
-                    out.push_str(prefix);
-                }
-                out.push_str("=\"");
-                escape(ns, true, out);
-                out.push('"');
-                scope.push((prefix.to_string(), ns.to_string()));
+            qualified = if ns == XML_NS { format!("xml:{local}") } else { local.to_string() };
+            self.out.push_str(&qualified);
+        } else {
+            let mut prefix = e.name.prefix.as_deref().map(str::to_string);
+            let mut candidate_prefix = self.map.preferred(prefix.as_deref(), ns);
+            if prefix.as_deref() == Some("xmlns") {
+                self.check(false, "an element has the prefix xmlns")?;
+                candidate_prefix = prefix.clone();
             }
-            for a in &e.attrs {
-                let attr_prefix = a.name.prefix.as_deref().unwrap_or("");
-                if is_declaration(a) {
-                    let declared = if a.name.prefix.is_some() { &*a.name.local } else { "" };
-                    if declared == prefix && a.value != ns {
+            if let Some(candidate) = candidate_prefix {
+                qualified = format!("{candidate}:{local}");
+                if let Some(d) = local_default_namespace.as_deref().filter(|d| *d != XML_NS) {
+                    inherited = Rc::from(d);
+                }
+                self.out.push_str(&qualified);
+            } else if let Some(p) = prefix.take() {
+                let p = if local_prefixes.contains_key(&p) { self.generate_prefix(ns, &local_prefixes) } else { p };
+                self.map.add(&p, ns);
+                // Not in the standard: the element declares the prefix, so an attribute must not declare it again
+                // for another namespace (DOM Parsing, issue 44; the browsers do the same).
+                local_prefixes.insert(p.clone(), ns.to_string());
+                qualified = format!("{p}:{local}");
+                self.out.push_str(&qualified);
+                self.out.push_str(" xmlns:");
+                self.out.push_str(&p);
+                self.out.push_str("=\"");
+                self.attr_value(ns)?;
+                self.out.push('"');
+                if let Some(d) = local_default_namespace.as_deref() {
+                    inherited = Rc::from(d);
+                }
+            } else if local_default_namespace.is_none() || local_default_namespace.as_deref() != (!ns.is_empty()).then_some(ns) {
+                // A local default namespace of the empty string is not the null namespace of the element here.
+                ignore_namespace_definition_attribute = true;
+                qualified = local.to_string();
+                inherited = Rc::from(ns);
+                self.out.push_str(&qualified);
+                self.out.push_str(" xmlns=\"");
+                self.attr_value(ns)?;
+                self.out.push('"');
+            } else {
+                qualified = local.to_string();
+                inherited = Rc::from(ns);
+                self.out.push_str(&qualified);
+            }
+        }
+        self.attributes(e, &mut local_prefixes, ignore_namespace_definition_attribute)?;
+        let html = e.name.ns == html5ever::ns!(html);
+        let leaf = dom.first_child(n).is_none() && (!html || VOID.contains(&local));
+        if leaf {
+            self.out.push_str(if html { " />" } else { "/>" });
+            self.map.reset(mark);
+            return Ok(());
+        }
+        self.out.push('>');
+        work.push(Work::Close(qualified, mark));
+        let content = if html && local == "template" { dom.template_contents(n).unwrap_or(n) } else { n };
+        push_children(dom, content, &inherited, work);
+        Ok(())
+    }
+
+    /// "Recording the namespace information": the declarations of the element go into the prefix map and into the
+    /// local prefixes map. The result is the local default namespace.
+    fn record_namespace_information(&mut self, e: &crate::dom::ElementData, local_prefixes: &mut HashMap<String, String>) -> Option<String> {
+        let mut default_namespace_attr_value = None;
+        for a in e.attrs.iter().filter(|a| &*a.name.ns == XMLNS_NS) {
+            if a.name.prefix.is_none() {
+                default_namespace_attr_value = Some(a.value.clone());
+                continue;
+            }
+            let prefix_definition: &str = &a.name.local;
+            let namespace_definition = a.value.as_str();
+            if namespace_definition == XML_NS || self.map.has(prefix_definition, namespace_definition) {
+                continue;
+            }
+            self.map.add(prefix_definition, namespace_definition);
+            local_prefixes.insert(prefix_definition.to_string(), namespace_definition.to_string());
+        }
+        default_namespace_attr_value
+    }
+
+    /// "Serializing an element's attributes".
+    fn attributes(&mut self, e: &crate::dom::ElementData, local_prefixes: &mut HashMap<String, String>, ignore_namespace_definition_attribute: bool) -> Ser<()> {
+        let mut localname_set: HashSet<(&str, &str)> = HashSet::new();
+        for a in &e.attrs {
+            let attribute_namespace: &str = &a.name.ns;
+            let local: &str = &a.name.local;
+            self.check(localname_set.insert((attribute_namespace, local)), "an element has two attributes with one name")?;
+            let mut candidate_prefix = None;
+            if !attribute_namespace.is_empty() {
+                let prefix = a.name.prefix.as_deref();
+                candidate_prefix = self.map.preferred(prefix, attribute_namespace);
+                if attribute_namespace == XMLNS_NS {
+                    let skip = a.value == XML_NS
+                        || (prefix.is_none() && ignore_namespace_definition_attribute)
+                        || (prefix.is_some()
+                            && local_prefixes.get(local) != Some(&a.value)
+                            && self.map.has(local, &a.value));
+                    if skip {
                         continue;
                     }
-                } else if !a.name.ns.is_empty() && !attr_prefix.is_empty() && in_scope(scope, attr_prefix) != Some(&*a.name.ns) {
-                    out.push_str(" xmlns:");
-                    out.push_str(attr_prefix);
-                    out.push_str("=\"");
-                    escape(&a.name.ns, true, out);
-                    out.push('"');
-                    scope.push((attr_prefix.to_string(), a.name.ns.to_string()));
+                    self.check(a.value != XMLNS_NS, "a declaration names the XMLNS namespace")?;
+                    self.check(!a.value.is_empty(), "a declaration of a prefix has no namespace")?;
+                    if prefix == Some("xmlns") {
+                        candidate_prefix = Some("xmlns".to_string());
+                    }
+                } else if candidate_prefix.is_none() {
+                    let candidate = match prefix {
+                        Some(p) if !local_prefixes.contains_key(p) => p.to_string(),
+                        _ => self.generate_prefix(attribute_namespace, local_prefixes),
+                    };
+                    self.map.add(&candidate, attribute_namespace);
+                    local_prefixes.insert(candidate.clone(), attribute_namespace.to_string());
+                    self.out.push_str(" xmlns:");
+                    self.out.push_str(&candidate);
+                    self.out.push_str("=\"");
+                    self.attr_value(attribute_namespace)?;
+                    self.out.push('"');
+                    candidate_prefix = Some(candidate);
                 }
-                out.push(' ');
-                if !attr_prefix.is_empty() {
-                    out.push_str(attr_prefix);
-                    out.push(':');
-                }
-                out.push_str(&a.name.local);
-                out.push_str("=\"");
-                escape(&a.value, true, out);
-                out.push('"');
             }
-            let content = dom.template_contents(n).unwrap_or(n);
-            let html = e.name.ns == html5ever::ns!(html);
-            if dom.first_child(content).is_none() && (!html || VOID.contains(&&*e.name.local)) {
-                out.push_str(if html { " />" } else { "/>" });
-                scope.truncate(mark);
-            } else {
-                out.push('>');
-                work.push(Work::Close(name, mark));
-                push_children(dom, content, work);
+            self.out.push(' ');
+            if let Some(candidate) = candidate_prefix {
+                self.out.push_str(&candidate);
+                self.out.push(':');
             }
+            self.check(
+                !local.contains(':') && is_xml_name(local) && !(local == "xmlns" && attribute_namespace.is_empty()),
+                "the local name of an attribute is not well-formed XML",
+            )?;
+            self.out.push_str(local);
+            self.out.push_str("=\"");
+            self.attr_value(&a.value)?;
+            self.out.push('"');
         }
-        NodeKind::Text => escape(dom.text(n).unwrap_or(""), false, out),
-        NodeKind::Comment => {
-            out.push_str("<!--");
-            out.push_str(dom.text(n).unwrap_or(""));
-            out.push_str("-->");
-        }
-        NodeKind::ProcessingInstruction => {
-            out.push_str("<?");
-            out.push_str(dom.pi_target(n).unwrap_or(""));
-            out.push(' ');
-            out.push_str(dom.text(n).unwrap_or(""));
-            out.push_str("?>");
-        }
-        NodeKind::Doctype => {
-            let (name, public_id, system_id) = dom.doctype(n).unwrap_or(("html", "", ""));
-            out.push_str("<!DOCTYPE ");
-            out.push_str(name);
-            if !public_id.is_empty() {
-                out.push_str(&format!(" PUBLIC \"{public_id}\""));
-                if !system_id.is_empty() {
-                    out.push_str(&format!(" \"{system_id}\""));
-                }
-            } else if !system_id.is_empty() {
-                out.push_str(&format!(" SYSTEM \"{system_id}\""));
-            }
-            out.push('>');
-        }
-        NodeKind::Document | NodeKind::Fragment => push_children(dom, n, work),
+        Ok(())
     }
 }
 
@@ -620,7 +893,7 @@ mod tests {
         let (dom, doc, r) = parse(text);
         assert_eq!(r, Ok(()), "{text}");
         let mut out = String::new();
-        serialize(&dom, doc, &mut out);
+        serialize(&dom, doc, false, &mut out).expect("no check");
         out
     }
 
@@ -646,7 +919,7 @@ mod tests {
         let c = dom.next_sibling(b).unwrap();
         assert_eq!(&*dom.element(c).unwrap().name.ns, "");
         let mut out = String::new();
-        serialize(&dom, doc, &mut out);
+        serialize(&dom, doc, false, &mut out).expect("no check");
         assert_eq!(out, "<a xmlns=\"urn:a\" xmlns:p=\"urn:p\"><p:b p:x=\"1\" y=\"2\"/><c xmlns=\"\"/></a>");
     }
 

@@ -886,6 +886,9 @@ an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area
 ### Table layout
 
 - The table makes a grid from row groups, rows, and cells with `colspan` and `rowspan`.
+  A cell does not span rows of the next row group. `rowspan="0"` spans to the end of the row group
+  (HTML, "the algorithm for growing downward-growing cells"); in quirks mode it is 1. The rows that are
+  children of the table make one row group with the rows next to them.
 - `table-layout: auto`: each column gets a minimum and a maximum content width. The table width is distributed in proportion.
 - `table-layout: fixed`: the widths come from the columns and the cells of the first row.
 - `border-spacing` applies. `border-collapse: collapse` is an approximation: the spacing is zero and one of two borders that touch is not drawn.
@@ -3311,6 +3314,20 @@ Implemented:
   `text/html` and the XML types, `XMLSerializer`, `importNode`, `adoptNode`, the adoption of a node that a script
   inserts into another document, `XMLDocument`, `ProcessingInstruction`, `XMLHttpRequest.responseXML` and the
   response type `document`, and a document of its own for the content of the `template` elements.
+- The XML serialization of DOM Parsing (`xml::serialize`; the tests are `tests/xml_serialize.rs`): `XMLSerializer`,
+  and the getters of `innerHTML` and `outerHTML` of a node of an XML document. The serializer keeps the namespace
+  prefix map of the standard. A namespace without a declared prefix gets a declaration; an attribute in such a
+  namespace gets a generated prefix (`ns1`, `ns2`, ...). A redundant declaration is not written, and the `xml`
+  prefix is never declared. `innerHTML` and `outerHTML` require well-formed XML: a node that XML cannot show (a
+  comment with `--`, a character that XML does not allow, a local name with `:`) gives an `InvalidStateError`.
+  `XMLSerializer` does not check. Two steps are not in the standard, and they follow Chrome and Firefox (DOM
+  Parsing, issue 44): "generate a prefix" skips a prefix that the prefix map or the element has already, and the
+  prefix that an element declares for itself goes into its local prefixes map. Thus an element never declares one
+  prefix two times. The serializer uses a work list, not recursion.
+- `XMLHttpRequest.send` of a document sends the whole document: HTML text for an HTML document and XML text
+  without "require well-formed" for an XML document (`$.serializeDocument`; XHR, "send()"). The default
+  `Content-Type` is `text/html;charset=UTF-8` or `application/xml;charset=UTF-8` (the test is
+  `a_request_sends_a_document` in `tests/net_xhr.rs`).
 - `Range` (the boundary points, `selectNode`, `selectNodeContents`, `collapse`, the comparisons, `cloneContents`,
   `extractContents`, `deleteContents`, `insertNode`, `surroundContents`, `createContextualFragment`, `toString`,
   `getBoundingClientRect`, `getClientRects`) and `Selection` (`getSelection()`, one range, `addRange`,
@@ -3402,10 +3419,9 @@ Not implemented:
   A script with `defer` that `document.write` adds runs when its file is complete, not after the parse.
 - Documents of a script: an XML document has no `CDATASection` nodes (a CDATA section is a text node), and no
   validation.
-- `XMLSerializer` writes an attribute with a namespace and without a prefix without a prefix: the standard makes a
-  prefix (`ns1`) for it. `adoptNode` of an `Attr` object of an element does not change its node document: the
-  node document of such an object is the node document of its element. `innerHTML` of an element of an XML
-  document reads and writes HTML text. A type selector matches an XHTML element of an XML document without regard to the case of its name.
+- `adoptNode` of an `Attr` object of an element does not change its node document: the node document of such an
+  object is the node document of its element. The setters of `innerHTML` and `outerHTML` of an element of an XML
+  document parse HTML text, not XML. A type selector matches an XHTML element of an XML document without regard to the case of its name.
   The entities of the internal subset of a document type declaration are not defined.
 - `Range` is not live: a change of the tree does not move the boundary points of a range that exists, except
   the changes that the range makes. The box of a range has the full box of each text node that the range
@@ -3609,7 +3625,7 @@ Implemented:
   stays checked. The text that the
   user types in a number field stays, and text that is not a number gives the empty value and `badInput`. A range
   control clamps its value and puts it on a step. A color control accepts each CSS color and gives `#rrggbb`; the
-  `alpha` and `colorspace` attributes are not implemented. `rowspan=0` is one row, not the rest of the row group.
+  `alpha` and `colorspace` attributes are not implemented.
 - Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the
   `form` attribute, image buttons, reset.
 - Form-associated custom elements take part in the entry list, in validation, and in reset (section 12, "Scripts and
