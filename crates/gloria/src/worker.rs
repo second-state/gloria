@@ -527,9 +527,10 @@ impl Hub {
     }
 
     /// A port goes into a message. `waiting` has the messages that the port got and did not dispatch: they come
-    /// before the messages that wait in the hub. Returns false if the queue of the end or the budget of the page
+    /// before the messages that wait in the hub. `fits` is false if the caller did not copy all of them, because
+    /// they are larger than one queue. Returns false if the queue of the end or the budget of the page
     /// has no room for them: the end closes with its messages, and the caller throws.
-    pub(crate) fn leave_end(&mut self, end: u32, doc: u64, waiting: Vec<Message>) -> bool {
+    pub(crate) fn leave_end(&mut self, end: u32, doc: u64, waiting: Vec<Message>, fits: bool) -> bool {
         let waiting: Vec<Message> = waiting.into_iter().map(|m| self.accept(doc, m)).collect();
         // The end is the end of a port object of the caller, or the new end of a pipe that the caller made.
         let ours = self.at_home(end, doc) || self.ends.get(&end).is_some_and(|e| e.home.is_none() && !e.closed && e.sender == Some(doc) && e.queue.is_empty());
@@ -540,6 +541,11 @@ impl Hub {
         };
         e.home = None;
         e.sender = Some(doc);
+        if !fits {
+            self.discard(waiting);
+            self.close_end(end);
+            return false;
+        }
         let later = e.queue.take();
         let foreign = e.foreign;
         let mut refused = Vec::new();

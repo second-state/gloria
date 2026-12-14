@@ -5,7 +5,7 @@
 
 use super::{arg, core, string, R};
 use crate::net::mime::MimeType;
-use crate::worker::{Creator, Home, Message, Out};
+use crate::worker::{Creator, Home, Message, Out, MAX_QUEUE_BYTES};
 use gloria_js::{ObjId, Value, Vm};
 
 fn id_arg(vm: &mut Vm, v: Value) -> gloria_js::JsResult<u32> {
@@ -14,14 +14,31 @@ fn id_arg(vm: &mut Vm, v: Value) -> gloria_js::JsResult<u32> {
 
 /// The message of a script: the text of the records, the bytes of the ArrayBuffer objects of a list, and the
 /// numbers of the ends of the ports of the message.
-fn message(vm: &mut Vm, text: Value, buffers: Value, ports: Value) -> gloria_js::JsResult<Message> {
+///
+/// `room` is the number of bytes that the messages of the call can have together. Its start value is
+/// `MAX_QUEUE_BYTES`: no queue takes more. A message that is larger than the room gives `None`, and the page copies
+/// none of its bytes. The size of a message is not limited by the memory of the caller: the copies of one Blob
+/// object share their bytes (the structured clone), and a message can have each copy.
+pub(crate) fn message(vm: &mut Vm, text: Value, buffers: Value, ports: Value, room: &mut usize) -> gloria_js::JsResult<Option<Message>> {
     let text = string(vm, text)?;
-    let buffers = super::net::list(vm, buffers)?.into_iter().map(|b| super::net::buffer_bytes(vm, b)).collect();
+    let buffers = super::net::list(vm, buffers)?;
+    let size = buffers.iter().fold(text.len(), |n, b| n.saturating_add(super::net::buffer_len(vm, *b)));
+    if size > *room {
+        return Ok(None);
+    }
+    *room -= size;
+    let buffers = buffers.into_iter().map(|b| super::net::buffer_bytes(vm, b)).collect();
     let mut ends = Vec::new();
     for v in super::net::list(vm, ports)? {
         ends.push(id_arg(vm, v)?);
     }
-    Ok(Message { text, buffers, ports: ends })
+    Ok(Some(Message { text, buffers, ports: ends }))
+}
+
+/// The result of a native function that sends a message that is too large: false, as for a full queue. A document
+/// that the page unloaded sends nothing, and the result is true, as `Hub` gives.
+fn too_large(vm: &mut Vm) -> R {
+    Ok(Value::bool(core(vm).is_none()))
 }
 
 /// The global scope of the caller, as the home of an end of a pipe.
@@ -74,14 +91,23 @@ fn port_home(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn port_leave(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let end = id_arg(vm, arg(args, 0))?;
     let mut waiting = Vec::new();
+    // The messages go into one queue: together they have the room of one queue.
+    let mut room = MAX_QUEUE_BYTES;
+    let mut fits = true;
     for item in super::net::list(vm, arg(args, 1))? {
         let parts = super::net::list(vm, item)?;
-        waiting.push(message(vm, arg(&parts, 0), arg(&parts, 1), arg(&parts, 2))?);
+        match message(vm, arg(&parts, 0), arg(&parts, 1), arg(&parts, 2), &mut room)? {
+            Some(m) => waiting.push(m),
+            None => {
+                fits = false;
+                break;
+            }
+        }
     }
     let ok = match core(vm) {
         Some(c) => {
             let doc = c.doc_id;
-            c.workers.leave_end(end, doc, waiting)
+            c.workers.leave_end(end, doc, waiting, fits)
         }
         None => true,
     };
@@ -92,7 +118,8 @@ fn port_leave(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// result is false if the queue of the other end is full.
 fn port_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let end = id_arg(vm, arg(args, 0))?;
-    let message = message(vm, arg(args, 1), arg(args, 2), arg(args, 3))?;
+    let mut room = MAX_QUEUE_BYTES;
+    let Some(message) = message(vm, arg(args, 1), arg(args, 2), arg(args, 3), &mut room)? else { return too_large(vm) };
     let ok = match core(vm) {
         Some(c) => {
             let doc = c.doc_id;
@@ -156,7 +183,8 @@ fn worker_start(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// the worker is full.
 fn worker_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = id_arg(vm, arg(args, 0))?;
-    let message = message(vm, arg(args, 1), arg(args, 2), arg(args, 3))?;
+    let mut room = MAX_QUEUE_BYTES;
+    let Some(message) = message(vm, arg(args, 1), arg(args, 2), arg(args, 3), &mut room)? else { return too_large(vm) };
     let ok = match core(vm) {
         Some(c) => {
             let owner = c.doc_id;
@@ -180,7 +208,8 @@ fn worker_terminate(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `$.workerSend(text, buffers, ports)`: a message from the global scope of a worker to its owner. The result is false
 /// if the queue of the owner is full.
 fn worker_send(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let message = message(vm, arg(args, 0), arg(args, 1), arg(args, 2))?;
+    let mut room = MAX_QUEUE_BYTES;
+    let Some(message) = message(vm, arg(args, 0), arg(args, 1), arg(args, 2), &mut room)? else { return too_large(vm) };
     let ok = match core(vm).filter(|c| c.worker_id != 0) {
         Some(c) => {
             let id = c.worker_id;
@@ -254,5 +283,26 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     ];
     for (name, length, func) in list {
         vm.method(internal, name, *length, *func);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One buffer can be many times in the list of a message (the copies of one Blob object). The size counts it
+    /// each time, and a message larger than its room gives `None` before the copy.
+    #[test]
+    fn a_message_larger_than_its_room_is_not_copied() {
+        let mut vm = Vm::new();
+        let buffer = Value::obj(vm.new_array_buffer(&[7; 1000]).unwrap());
+        let list = Value::obj(vm.new_array(vec![buffer; 50]));
+        let text = vm.str("abc");
+        let mut room = 50_002;
+        assert!(message(&mut vm, text, list, Value::UNDEFINED, &mut room).unwrap().is_none());
+        assert_eq!(room, 50_002);
+        let mut room = 50_010;
+        let m = message(&mut vm, text, list, Value::UNDEFINED, &mut room).unwrap().unwrap();
+        assert_eq!((m.buffers.len(), m.buffers[49].len(), room), (50, 1000, 7));
     }
 }

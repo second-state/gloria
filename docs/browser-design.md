@@ -2955,6 +2955,11 @@ The rules:
   for a window of another origin and the state of a history entry hold the bytes as base64 text. The receiver makes
   a new Blob object, and the bytes count in the Blob budget of the receiver. If the receiver has no room for them,
   the message gives a `messageerror` event; `history.pushState` throws the `RangeError`.
+- The copies of one Blob object in one heap share their bytes, so a script can make many copies for no memory. A
+  message with all the copies has the bytes one time for each copy. Thus the page reads the size of the buffers of
+  a message before it copies them (`js::worker::message`, `Vm::array_buffer_len`). A message, or the list of
+  messages that wait in a port that goes to another heap, that is larger than one queue (`MAX_QUEUE_BYTES`) gives
+  `QuotaExceededError`, and Rust copies none of its bytes (`tests/blob_review.rs`).
 - A Blob object keeps a host object with its `Charge` (`$.blobHold`, `js/net.rs`). The collector counts objects,
   not bytes. Thus the page asks the collector to run when the Blob objects hold more than one half of the limit,
   and again after each eighth of the limit more (`budget::much_memory`; the canvases have the same rule).

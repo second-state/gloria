@@ -4,7 +4,7 @@
 //! belongs to the global scope of the caller.
 
 use super::{arg, core, string, R};
-use crate::worker::{Home, Message};
+use crate::worker::{Home, MAX_QUEUE_BYTES};
 use gloria_js::{ObjId, Value, Vm};
 
 fn id_arg(vm: &mut Vm, v: Value) -> gloria_js::JsResult<u32> {
@@ -31,15 +31,17 @@ fn channel_open(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// queue of a receiver is full, or if the page has no memory for the message.
 fn channel_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = id_arg(vm, arg(args, 0))?;
-    let text = string(vm, arg(args, 1))?;
-    let buffers = super::net::list(vm, arg(args, 2))?.into_iter().map(|b| super::net::buffer_bytes(vm, b)).collect();
+    // A message that is larger than one queue goes to no channel, and the page copies none of its bytes.
+    let mut room = MAX_QUEUE_BYTES;
+    let Some(message) = super::worker::message(vm, arg(args, 1), arg(args, 2), Value::UNDEFINED, &mut room)? else {
+        return Ok(Value::bool(core(vm).is_none()));
+    };
     let foreign = super::worker::foreign(vm);
     // The work counts before it starts. If the step budget ends the task, no channel gets the message.
     let steps = core(vm).map_or(0, |c| c.channels.post_steps(id));
     vm.tick(steps)?;
     let Some(c) = core(vm) else { return Ok(Value::TRUE) };
     let (doc, origin) = (c.doc_id, c.origin.serialize());
-    let message = Message { text, buffers, ports: Vec::new() };
     Ok(Value::bool(c.channels.post(id, doc, message, origin, foreign, &c.workers)))
 }
 

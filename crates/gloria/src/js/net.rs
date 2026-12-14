@@ -98,6 +98,11 @@ pub(crate) fn buffer_bytes(vm: &Vm, v: Value) -> Vec<u8> {
     vm.array_buffer_bytes(v).unwrap_or_default()
 }
 
+/// The number of bytes that `buffer_bytes` gives, without a copy.
+pub(crate) fn buffer_len(vm: &Vm, v: Value) -> usize {
+    vm.array_buffer_len(v).unwrap_or(0)
+}
+
 pub(crate) fn new_buffer(vm: &mut Vm, bytes: &[u8]) -> R {
     vm.new_array_buffer(bytes).map(Value::obj)
 }
