@@ -31,6 +31,14 @@ enum Op {
     Log(LogicalOp),
 }
 
+/// A prefix operator of a unary expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    Unary(UnaryOp),
+    Update(UpdateOp),
+    Await,
+}
+
 const PREC_BITOR: u8 = 3;
 const PREC_REL: u8 = 7;
 const PREC_EXP: u8 = 11;
@@ -425,71 +433,77 @@ impl<'a> Parser<'a> {
     }
 
     /// Return the expression, and tell if it is a unary expression without parentheses.
+    ///
+    /// The frame of this function is on the stack once for each level of nested expressions. Thus it calls the
+    /// two forms through functions that are not inlined: the locals of the form that does not run are not in
+    /// the frame (docs/js-engine-design.md, section 5a).
     fn parse_unary(&mut self, cover: Cv) -> R<(Expr, bool)> {
-        let pos = self.tok.start;
         let op = match self.tok.kind {
-            Tk::Plus => Some(UnaryOp::Plus),
-            Tk::Minus => Some(UnaryOp::Neg),
-            Tk::Bang => Some(UnaryOp::Not),
-            Tk::Tilde => Some(UnaryOp::BitNot),
-            Tk::Ident if !self.tok.escaped => match self.tok.kw {
-                Kw::Delete => Some(UnaryOp::Delete),
-                Kw::Void => Some(UnaryOp::Void),
-                Kw::Typeof => Some(UnaryOp::Typeof),
-                _ => None,
+            Tk::Plus => Prefix::Unary(UnaryOp::Plus),
+            Tk::Minus => Prefix::Unary(UnaryOp::Neg),
+            Tk::Bang => Prefix::Unary(UnaryOp::Not),
+            Tk::Tilde => Prefix::Unary(UnaryOp::BitNot),
+            Tk::PlusPlus => Prefix::Update(UpdateOp::Inc),
+            Tk::MinusMinus => Prefix::Update(UpdateOp::Dec),
+            Tk::Ident => match self.tok.kw {
+                Kw::Delete if !self.tok.escaped => Prefix::Unary(UnaryOp::Delete),
+                Kw::Void if !self.tok.escaped => Prefix::Unary(UnaryOp::Void),
+                Kw::Typeof if !self.tok.escaped => Prefix::Unary(UnaryOp::Typeof),
+                Kw::Await if self.f.await_kw => Prefix::Await,
+                _ => return self.parse_postfix(cover),
             },
-            _ => None,
+            _ => return self.parse_postfix(cover),
         };
-        if let Some(op) = op {
-            self.enter()?;
-            self.next()?;
-            let (arg, _) = self.parse_unary(None)?;
-            self.leave();
-            if op == UnaryOp::Delete {
-                self.check_delete(&arg, pos)?;
-            }
-            return Ok((
-                Expr::Unary {
-                    op,
-                    arg: Box::new(arg),
-                },
-                true,
-            ));
-        }
-        if matches!(self.tok.kind, Tk::PlusPlus | Tk::MinusMinus) {
-            let op = if self.is(Tk::PlusPlus) {
-                UpdateOp::Inc
-            } else {
-                UpdateOp::Dec
-            };
-            self.enter()?;
-            self.next()?;
-            let arg_pos = self.tok.start;
-            let (arg, _) = self.parse_unary(None)?;
-            self.leave();
-            self.check_simple_target(&arg, arg_pos, true)?;
-            return Ok((
-                Expr::Update {
-                    op,
-                    prefix: true,
-                    arg: Box::new(arg),
-                },
-                false,
-            ));
-        }
-        if self.tok.kind == Tk::Ident && self.tok.kw == Kw::Await && self.f.await_kw {
+        self.parse_prefix(op)
+    }
+
+    /// A unary expression with a prefix operator. The current token is the operator.
+    #[inline(never)]
+    fn parse_prefix(&mut self, op: Prefix) -> R<(Expr, bool)> {
+        let pos = self.tok.start;
+        if op == Prefix::Await {
             if self.tok.escaped {
                 return self.err(pos, "a keyword must not contain an escape");
             }
             self.track.await_expr.get_or_insert(pos);
             self.note_top_level_await();
-            self.enter()?;
-            self.next()?;
-            let (arg, _) = self.parse_unary(None)?;
-            self.leave();
-            return Ok((Expr::Await(Box::new(arg)), true));
         }
-        // Postfix `++` and `--`.
+        self.enter()?;
+        self.next()?;
+        let arg_pos = self.tok.start;
+        let (arg, _) = self.parse_unary(None)?;
+        self.leave();
+        match op {
+            Prefix::Unary(op) => {
+                if op == UnaryOp::Delete {
+                    self.check_delete(&arg, pos)?;
+                }
+                Ok((
+                    Expr::Unary {
+                        op,
+                        arg: Box::new(arg),
+                    },
+                    true,
+                ))
+            }
+            Prefix::Update(op) => {
+                self.check_simple_target(&arg, arg_pos, true)?;
+                Ok((
+                    Expr::Update {
+                        op,
+                        prefix: true,
+                        arg: Box::new(arg),
+                    },
+                    false,
+                ))
+            }
+            Prefix::Await => Ok((Expr::Await(Box::new(arg)), true)),
+        }
+    }
+
+    /// A left-hand-side expression, and a postfix `++` or `--` after it.
+    #[inline(never)]
+    fn parse_postfix(&mut self, cover: Cv) -> R<(Expr, bool)> {
         let start = self.tok.start;
         let expr = self.parse_lhs(cover)?;
         if self.just_arrow(&expr) {
@@ -973,26 +987,7 @@ impl<'a> Parser<'a> {
             return Ok(Expr::NewTarget);
         }
         let start = self.tok.start;
-        let callee = if self.is_kw(Kw::New) {
-            self.parse_new()?
-        } else if self.is_kw(Kw::Super) {
-            let e = self.parse_super()?;
-            if matches!(e, Expr::SuperCall(_)) {
-                return self.err(start, "`new super()` is not permitted");
-            }
-            e
-        } else if self.is_kw(Kw::Import) {
-            let e = self.parse_import()?;
-            if matches!(e, Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. } | Expr::ImportPhaseCall { .. }) {
-                return self.err(start, "`new import()` is not permitted");
-            }
-            e
-        } else {
-            // The target of `new` must not be an arrow function.
-            self.potential_arrow_at = u32::MAX;
-            self.parse_primary(None)?
-        };
-        let callee = self.parse_subscripts(callee, start, None, false)?;
+        let callee = self.parse_new_callee(start)?;
         let args = if self.is(Tk::LParen) {
             self.parse_args()?
         } else {
@@ -1004,6 +999,37 @@ impl<'a> Parser<'a> {
             args,
             pos: start,
         })
+    }
+
+    /// The expression after `new` with its member accesses, before the arguments. The locals of this function are
+    /// not in the frame of `parse_new`, which stays on the stack while the arguments are parsed.
+    #[inline(never)]
+    fn parse_new_callee(&mut self, start: u32) -> R<Expr> {
+        let callee = self.parse_new_target(start)?;
+        self.parse_subscripts(callee, start, None, false)
+    }
+
+    /// The expression after `new`, before its member accesses.
+    fn parse_new_target(&mut self, start: u32) -> R<Expr> {
+        if self.is_kw(Kw::New) {
+            self.parse_new()
+        } else if self.is_kw(Kw::Super) {
+            let e = self.parse_super()?;
+            if matches!(e, Expr::SuperCall(_)) {
+                return self.err(start, "`new super()` is not permitted");
+            }
+            Ok(e)
+        } else if self.is_kw(Kw::Import) {
+            let e = self.parse_import()?;
+            if matches!(e, Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. } | Expr::ImportPhaseCall { .. }) {
+                return self.err(start, "`new import()` is not permitted");
+            }
+            Ok(e)
+        } else {
+            // The target of `new` must not be an arrow function.
+            self.potential_arrow_at = u32::MAX;
+            self.parse_primary(None)
+        }
     }
 
     fn parse_super(&mut self) -> R<Expr> {
