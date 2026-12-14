@@ -837,11 +837,11 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   `STACK_RESERVE` is 48 KB in a release build and 192 KB in a debug build. The default budget of a debug
   build is 1.5 MB, for the threads of `cargo test` (2 MB). The largest frames of the release build: `RuleSet::restyle` 9.9 KB,
   `RuleSet::style_document` 9.7 KB, `RuleSet::context` 7.8 KB, `Vm::new` 5.1 KB, `Builder::element` 4.1 KB,
-  `Compiler::function` 2.2 KB, `Vm::run` 0.5 KB. The image decoders
+  `Vm::run` 0.5 KB. The image decoders
   have larger frames (12.7 KB), but no recursive function calls them.
-- **The stack for one level** (release build, AArch64, rustc 1.100.1): 3.4 KB for a pair of parentheses, an
-  array literal, or an object literal, 10.4 KB for a nested function expression, 1.2 KB for a block, 0.3 KB for
-  a unary operator. The frames of the parser are small; one level of the grammar goes through 10 to 20 of them.
+- **The stack for one level** (release build, AArch64, rustc 1.100.1): 1.6 KB for a pair of parentheses or an
+  array literal, 2.2 KB for an object literal, 4.3 KB for a nested function expression, 1.2 KB for a block, 0.3 KB
+  for a unary operator. The frames of the parser are small; one level of the grammar goes through 10 to 20 of them.
 - **A function with many arms on a recursive path only dispatches.** A compiler can give each arm its own stack
   slots, so the frame is the sum of the locals of all arms, not the largest of them. rustc 1.100 does this more
   than rustc 1.96: the frame of `Parser::parse_statement_inner` grew from 1.5 KB to 2.6 KB, and the frame of
@@ -872,9 +872,56 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   `switch` (9.9 KB), 4.4 KB for `try` (12.6 KB), and 16.5 KB for a class in a static block (33.0 KB); in a release
   build 0.4 KB for a block (0.8 KB), 0.6 KB for `try` (0.8 KB), and 3.1 KB for a class (3.8 KB). Now the parser
   is the limit of each of these forms in a debug build. On the thread of 2 MB of a debug test, 380 levels of
-  blocks compile (174 before), 309 levels of `while` (190), and 234 levels of `try` (147). The largest frame on
-  the recursive path of the compiler is now `Compiler::function`: 10.4 KB in a debug build and 2.2 KB in a release
-  build. One level of a nested function or class goes through it.
+  blocks compile (174 before), 309 levels of `while` (190), and 234 levels of `try` (147).
+- **Nested loops, functions, and classes.** One level of a nested `for` statement, function, or class goes through
+  `Parser::parse_for`, through the parser functions of the function or the class, through the parser functions
+  of an expression, and through `Compiler::function`. In a debug build each local and each temporary value has
+  its own stack slot, and each `?` on a result of `R<Expr>` or `R<Stmt>` adds three slots of that size. The frames
+  of a debug build were large: `parse_for` 13.0 KB, `parse_primary` 8.2 KB, `parse_binary` 6.3 KB,
+  `parse_class_member` 5.2 KB, `parse_property` 5.1 KB, `parse_function_rest` 4.9 KB, `parse_paren` 4.1 KB,
+  `parse_assign_inner` 3.4 KB, `parse_body` 3.3 KB, `parse_class` 3.2 KB, and `Compiler::function` 10.4 KB.
+  The rules for a function on such a path:
+  - It only dispatches. The work before and after the recursive call is in functions with `#[inline(never)]`
+    (for example `parse_for_head`, `function_start`, `function_end`, `class_method`, `parse_property_method`).
+  - It does not use `?` on the result of the recursive call: a `match` gives the value to the next step. A
+    function of its own makes the large value (`return_body`, `assign_expr`, `binary_expr`, `push_pos`).
+  - A step that collects many locals writes them into a structure of the caller (`Params`, `Paren`,
+    `ClassHead`, `MemberHead`), and a step that makes the state of an inner function gives the state of the outer
+    function as one value (`Outer`).
+  - `Compiler::function` is a sequence of steps: `function_start`, `function_params`, `function_decls`, the
+    body, and `function_end`.
+  The frames after the change, debug build and release build (rustc 1.100.1; rustc 1.96.0 gives the same frames in
+  a debug build, and frames within 16 bytes of these in a release build): `parse_for` 1.3 KB and 688 bytes (1.4 KB in a
+  release build before), `parse_primary` 144 bytes and 704 bytes (1.2 KB), `parse_function_rest` 1.2 KB and
+  544 bytes (896 bytes), `parse_class` 1.3 KB and 560 bytes (880 bytes), `Compiler::function` 1.0 KB and
+  160 bytes (2.2 KB; 2.4 KB with rustc 1.96.0). In a debug build, the compiler needs 4.9 KB for one level of a
+  nested function expression (14.5 KB before), and 8.1 KB for a method of a class in a method (17.7 KB).
+  The levels that parse, before and after, on the thread of 2 MB of a debug test and on a thread of 512 KB with a
+  release build (the stack budget is the size of the thread minus 4 KB; rustc 1.100.1; rustc 1.96.0 gives the same
+  numbers in a debug build within 2 levels, and the release numbers in parentheses):
+
+  | Form | Debug, 2 MB | Release, 512 KB |
+  |---|---|---|
+  | `for (;x;)`, `for-in`, `for-of` | 113 → 739 | 263 → 622 (263 → 622) |
+  | `function f() {` | 132 → 425 | 165 → 273 (165 → 276) |
+  | `(function () {` | 27 → 142 | 45 → 108 (44 → 107) |
+  | `(() => {` | 27 → 134 | 48 → 95 (47 → 95) |
+  | `x =>` | 68 → 351 | 116 → 210 (112 → 220) |
+  | `({ m() {` | 25 → 125 | 47 → 87 (45 → 86) |
+  | `(class { m() {` | 24 → 121 | 43 → 93 (42 → 92) |
+  | `(class { static {` | 27 → 133 | 49 → 110 (48 → 108) |
+  | `(class { f =` | 29 → 162 | 57 → 134 (56 → 134) |
+  | `{` | 377 → 645 | 389 → 407 (395 → 407) |
+  | `a = a = ...` | 490 → 930 | 812 → 651 (713 → 623) |
+  | `1 ** 1 ** ...` | 297 → 527 | 884 → 665 (884 → 665) |
+  | `switch (x) { case 1:` | 277 → 336 | 479 → 457 (479 → 457) |
+
+  The last three forms need more stack in a release build now: the optimizer had inlined all steps of an
+  assignment and of a binary operator into one function, and now one level is two frames. The parser is still
+  the limit of a nested function or class: with the parse outside of the budget, 386 levels of function
+  expressions compile on the thread of 2 MB of a debug test (129 before), and 233 levels of methods of classes
+  (106). The parser gives the same syntax trees and the compiler the same bytecode as before for each file of
+  Test262 (`test` and `harness`) and each script of the bindings, as a script, as strict code, and as a module.
 - The test runner, the agents of `$262.agent`, and the tests of the count limits run on threads with large
   stacks, and they state the size. Thus the count limits are the limits there, and the results of Test262 do
   not depend on the guard.

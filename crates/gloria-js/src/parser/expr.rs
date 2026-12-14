@@ -26,6 +26,50 @@ pub(super) struct Cover {
 
 type Cv<'c> = Option<&'c mut Cover>;
 
+/// The start of a property of an object literal: the prefixes and the key.
+struct PropHead {
+    start: u32,
+    is_async: bool,
+    is_gen: bool,
+    /// `Some(true)` is a getter. `Some(false)` is a setter.
+    accessor: Option<bool>,
+    key_pos: u32,
+    /// The key, if it is an identifier: the name of a shorthand property.
+    id: Option<Name>,
+    key: PropName,
+}
+
+/// An arrow function while the parser reads its body.
+struct Arrow {
+    p: Params,
+    outer: Outer,
+}
+
+/// The parts of a parenthesized expression or of the parameters of an arrow function, while the parser reads them.
+#[derive(Default)]
+struct Paren {
+    /// The position of `(`.
+    start: u32,
+    /// The items can be the parameters of an arrow function.
+    can_arrow: bool,
+    /// The value of `allow_in` before the `(`.
+    allow_in: bool,
+    items: Vec<Expr>,
+    /// The rest parameter.
+    rest: Option<Pattern>,
+    /// The position of a comma before `)`.
+    trailing: Option<u32>,
+    cover: Cover,
+    /// The records of the outer expression (`take`).
+    track: Track,
+    /// The flags of the outer function (`take_flags`).
+    flags: (bool, bool, bool),
+    /// The parameters, if the items are the parameters of an arrow function.
+    params: Vec<Param>,
+    /// The flags of the parameters of an arrow function (`take_flags`).
+    arrow_flags: (bool, bool, bool),
+}
+
 enum Op {
     Bin(BinaryOp),
     Log(LogicalOp),
@@ -45,6 +89,34 @@ const PREC_EXP: u8 = 11;
 
 pub(super) fn str_eq(s: &[u16], t: &str) -> bool {
     s.len() == t.len() && s.iter().zip(t.bytes()).all(|(a, b)| *a == b as u16)
+}
+
+/// The expression of a binary operator.
+#[inline(never)]
+fn binary_expr(op: BinaryOp, left: Expr, right: Expr) -> Expr {
+    Expr::Binary { op, left: Box::new(left), right: Box::new(right) }
+}
+
+/// The expression of an assignment.
+#[inline(never)]
+fn assign_expr(op: Option<AssignOp>, target: Pattern, value: Expr) -> Expr {
+    Expr::Assign { op, target: Box::new(target), value: Box::new(value) }
+}
+
+/// The property of a method, a getter (`Some(true)`), or a setter (`Some(false)`).
+#[inline(never)]
+fn method_prop(key: PropName, accessor: Option<bool>, func: Rc<Function>) -> Prop {
+    match accessor {
+        Some(true) => Prop::Getter { key, func },
+        Some(false) => Prop::Setter { key, func },
+        None => Prop::Method { key, func },
+    }
+}
+
+/// The body of a function that returns `e`.
+#[inline(never)]
+pub(super) fn return_body(e: Expr) -> Vec<Stmt> {
+    vec![Stmt::Return(Some(e))]
 }
 
 fn is_arrow(e: &Expr) -> bool {
@@ -100,11 +172,21 @@ impl<'a> Parser<'a> {
     }
 
     /// An expression with commas.
+    ///
+    /// The functions from here to `parse_primary` are on the stack once for each level of nested expressions. Thus
+    /// they do not unpack a result with `?` where a `match` does the same, and the work before and after the
+    /// recursion is in functions that are not inlined: each value and each temporary is a slot in the frame of a
+    /// debug build (docs/js-engine-design.md, section 5a).
     pub(super) fn parse_expression(&mut self, mut cover: Cv) -> R<Expr> {
-        let first = self.parse_assign(cover.as_deref_mut())?;
-        if !self.is(Tk::Comma) {
-            return Ok(first);
+        match self.parse_assign(cover.as_deref_mut()) {
+            Ok(first) if self.is(Tk::Comma) => self.parse_seq(first, cover),
+            r => r,
         }
+    }
+
+    /// The items of a comma sequence after the first item. The current token is `,`.
+    #[inline(never)]
+    fn parse_seq(&mut self, first: Expr, mut cover: Cv) -> R<Expr> {
         let mut list = vec![first];
         while self.eat(Tk::Comma)? {
             list.push(self.parse_assign(cover.as_deref_mut())?);
@@ -154,63 +236,84 @@ impl<'a> Parser<'a> {
         if matches!(self.tok.kind, Tk::LParen | Tk::Ident) {
             self.potential_arrow_at = start;
         }
-        let left = self.parse_cond(Some(c))?;
-        let result = match self.assign_op() {
-            Some(op) => {
-                let target = match op {
-                    None => {
-                        if matches!(left, Expr::Array(_) | Expr::Object(_)) {
-                            self.check_pattern_errors(c, false)?;
-                        }
-                        self.assign_pattern_from(left, start, true)?
-                    }
-                    Some(op) => {
-                        let allow_call = matches!(op, AssignOp::Binary(_));
-                        self.check_simple_target(&left, start, allow_call)?;
-                        match left {
-                            Expr::Ident(n) => Pattern::Ident(n),
-                            e => Pattern::Expr(Box::new(e)),
-                        }
-                    }
-                };
-                // `(a) = function () {}` does not give the name `a` to the function. A name in parentheses
-                // is an expression target, not a name target.
-                let target = match target {
-                    Pattern::Ident(n) if self.src.as_bytes()[start as usize] == b'(' => Pattern::Expr(Box::new(Expr::Ident(n))),
-                    t => t,
-                };
-                // The left side is now a pattern. Its records are not useful any more.
-                c.paren_assign = None;
-                c.trailing_comma = None;
-                c.double_proto = None;
-                if c.shorthand.is_some_and(|p| p >= start) {
-                    c.shorthand = None;
-                }
-                self.next()?;
-                let value = self.parse_assign(None)?;
-                Expr::Assign {
-                    op,
-                    target: Box::new(target),
-                    value: Box::new(value),
-                }
+        let result = match self.parse_cond(Some(c)) {
+            Ok(left) => self.parse_assign_tail(left, start, is_own, c),
+            Err(e) => Err(e),
+        };
+        if result.is_ok() {
+            if saved.0.is_some() {
+                c.paren_assign = saved.0;
             }
+            if saved.1.is_some() {
+                c.trailing_comma = saved.1;
+            }
+            if saved.2.is_some() {
+                c.double_proto = saved.2;
+            }
+        }
+        result
+    }
+
+    /// The part of an assignment expression after the left side: the operator and the right side, if they are
+    /// present. `c` has the records of the left side. The frame of this function is on the stack once for each
+    /// assignment in a chain such as `a = b = c`, so the target is made in a function of its own.
+    #[inline(never)]
+    fn parse_assign_tail(&mut self, left: Expr, start: u32, is_own: bool, c: &mut Cover) -> R<Expr> {
+        let Some(op) = self.assign_op() else {
+            return self.assign_none(left, is_own, c);
+        };
+        match self.assign_target(left, start, op, c) {
+            Ok(target) => match self.parse_assign(None) {
+                Ok(value) => Ok(assign_expr(op, target, value)),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        }
+    }
+
+    /// An expression without an assignment operator after it.
+    #[inline(never)]
+    fn assign_none(&mut self, left: Expr, is_own: bool, c: &mut Cover) -> R<Expr> {
+        if is_own {
+            self.check_expr_errors(c)?;
+        }
+        Ok(left)
+    }
+
+    /// The target of an assignment, from its left side. Read the operator.
+    #[inline(never)]
+    fn assign_target(&mut self, left: Expr, start: u32, op: Option<AssignOp>, c: &mut Cover) -> R<Pattern> {
+        let target = match op {
             None => {
-                if is_own {
-                    self.check_expr_errors(c)?;
+                if matches!(left, Expr::Array(_) | Expr::Object(_)) {
+                    self.check_pattern_errors(c, false)?;
                 }
-                left
+                self.assign_pattern_from(left, start, true)?
+            }
+            Some(op) => {
+                let allow_call = matches!(op, AssignOp::Binary(_));
+                self.check_simple_target(&left, start, allow_call)?;
+                match left {
+                    Expr::Ident(n) => Pattern::Ident(n),
+                    e => Pattern::Expr(Box::new(e)),
+                }
             }
         };
-        if saved.0.is_some() {
-            c.paren_assign = saved.0;
+        // `(a) = function () {}` does not give the name `a` to the function. A name in parentheses
+        // is an expression target, not a name target.
+        let target = match target {
+            Pattern::Ident(n) if self.src.as_bytes()[start as usize] == b'(' => Pattern::Expr(Box::new(Expr::Ident(n))),
+            t => t,
+        };
+        // The left side is now a pattern. Its records are not useful any more.
+        c.paren_assign = None;
+        c.trailing_comma = None;
+        c.double_proto = None;
+        if c.shorthand.is_some_and(|p| p >= start) {
+            c.shorthand = None;
         }
-        if saved.1.is_some() {
-            c.trailing_comma = saved.1;
-        }
-        if saved.2.is_some() {
-            c.double_proto = saved.2;
-        }
-        Ok(result)
+        self.next()?;
+        Ok(target)
     }
 
     /// If the current token is an assignment operator, return it. The outer `Some` means "is an assignment". The inner `None` means `=`.
@@ -263,6 +366,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline(never)]
     fn parse_yield(&mut self) -> R<Expr> {
         self.track.yield_expr.get_or_insert(self.tok.start);
         self.next()?;
@@ -293,10 +397,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_cond(&mut self, cover: Cv) -> R<Expr> {
-        let test = self.parse_binary(0, cover)?;
-        if !self.is(Tk::Question) || self.just_arrow(&test) {
-            return Ok(test);
+        match self.parse_binary(0, cover) {
+            Ok(test) if self.is(Tk::Question) && !self.just_arrow(&test) => self.parse_cond_rest(test),
+            r => r,
         }
+    }
+
+    /// The part of a conditional expression after the test. The current token is `?`.
+    #[inline(never)]
+    fn parse_cond_rest(&mut self, test: Expr) -> R<Expr> {
         self.next()?;
         let cons = self.with_in(|p| p.parse_assign(None))?;
         self.expect(Tk::Colon)?;
@@ -341,33 +450,37 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_binary(&mut self, min: u8, cover: Cv) -> R<Expr> {
-        let mut left;
-        // The left side is a unary expression without parentheses. It is not permitted as the left side of `**`.
-        let mut left_unary = false;
-        if self.is(Tk::Private) {
-            // `#x in obj`
-            let name = self.tok.name();
-            let pos = self.tok.start;
-            if min > PREC_REL {
-                return self.unexpected();
-            }
-            self.use_private(&name, pos)?;
-            self.next()?;
-            if !(self.is_kw(Kw::In) && self.allow_in) {
-                return self.unexpected();
-            }
-            self.next()?;
-            let object = self.parse_binary(PREC_REL + 1, None)?;
-            left = Expr::PrivateIn {
-                name,
-                object: Box::new(object),
-            };
-        } else {
-            (left, left_unary) = self.parse_unary(cover)?;
-            if self.just_arrow(&left) {
-                return Ok(left);
-            }
+        // The second item tells if the left side is a unary expression without parentheses. It is not permitted as
+        // the left side of `**`.
+        let first = if self.is(Tk::Private) { self.parse_private_in(min) } else { self.parse_unary(cover) };
+        match first {
+            Ok((left, _)) if self.just_arrow(&left) => Ok(left),
+            Ok((left, left_unary)) => self.parse_binary_ops(left, left_unary, min),
+            Err(e) => Err(e),
         }
+    }
+
+    /// `#x in obj`. The current token is the private name.
+    #[inline(never)]
+    fn parse_private_in(&mut self, min: u8) -> R<(Expr, bool)> {
+        let name = self.tok.name();
+        let pos = self.tok.start;
+        if min > PREC_REL {
+            return self.unexpected();
+        }
+        self.use_private(&name, pos)?;
+        self.next()?;
+        if !(self.is_kw(Kw::In) && self.allow_in) {
+            return self.unexpected();
+        }
+        self.next()?;
+        let object = self.parse_binary(PREC_REL + 1, None)?;
+        Ok((Expr::PrivateIn { name, object: Box::new(object) }, false))
+    }
+
+    /// The operators and the right sides after `left`, while their precedence is not below `min`.
+    #[inline(never)]
+    fn parse_binary_ops(&mut self, mut left: Expr, mut left_unary: bool, min: u8) -> R<Expr> {
         // The last logical operator at this level. `??` must not mix directly with `||` and `&&`.
         let mut last: Option<LogicalOp> = None;
         while let Some((prec, op)) = self.binop() {
@@ -376,7 +489,7 @@ impl<'a> Parser<'a> {
             }
             let pos = self.tok.start;
             let left_chain = std::mem::take(&mut self.chain);
-            match op {
+            left = match op {
                 Op::Bin(BinaryOp::Exp) => {
                     if left_unary {
                         return self.err(
@@ -384,26 +497,12 @@ impl<'a> Parser<'a> {
                             "the left side of `**` must not be a unary expression; add parentheses",
                         );
                     }
-                    self.next()?;
-                    self.enter()?;
-                    let right = self.parse_binary(PREC_EXP, None)?;
-                    self.leave();
-                    left = Expr::Binary {
-                        op: BinaryOp::Exp,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    };
                     last = None;
+                    self.parse_exp_right(left)?
                 }
                 Op::Bin(op) => {
-                    self.next()?;
-                    let right = self.parse_binary(prec + 1, None)?;
-                    left = Expr::Binary {
-                        op,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    };
                     last = None;
+                    self.parse_binary_right(left, op, prec)?
                 }
                 Op::Log(op) => {
                     let mixed = match op {
@@ -413,23 +512,49 @@ impl<'a> Parser<'a> {
                     if mixed {
                         return self.err(pos, "add parentheses to mix `??` with `||` or `&&`");
                     }
-                    self.next()?;
-                    let right = match op {
-                        LogicalOp::Nullish => self.parse_binary(PREC_BITOR, None)?,
-                        _ => self.parse_binary(prec + 1, None)?,
-                    };
-                    left = Expr::Logical {
-                        op,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    };
                     last = Some(op);
+                    self.parse_logical_right(left, op, prec)?
                 }
-            }
+            };
             left_unary = false;
             self.chain_link(left_chain)?;
         }
         Ok(left)
+    }
+
+    /// `left ** right`. The current token is `**`. The right side is one more level.
+    #[inline(never)]
+    fn parse_exp_right(&mut self, left: Expr) -> R<Expr> {
+        self.next()?;
+        self.enter()?;
+        match self.parse_binary(PREC_EXP, None) {
+            Ok(right) => {
+                self.leave();
+                Ok(binary_expr(BinaryOp::Exp, left, right))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `left op right` for a binary operator other than `**`. The current token is the operator.
+    #[inline(never)]
+    fn parse_binary_right(&mut self, left: Expr, op: BinaryOp, prec: u8) -> R<Expr> {
+        self.next()?;
+        match self.parse_binary(prec + 1, None) {
+            Ok(right) => Ok(binary_expr(op, left, right)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `left op right` for `&&`, `||`, and `??`. The current token is the operator.
+    #[inline(never)]
+    fn parse_logical_right(&mut self, left: Expr, op: LogicalOp, prec: u8) -> R<Expr> {
+        self.next()?;
+        let right = match op {
+            LogicalOp::Nullish => self.parse_binary(PREC_BITOR, None)?,
+            _ => self.parse_binary(prec + 1, None)?,
+        };
+        Ok(Expr::Logical { op, left: Box::new(left), right: Box::new(right) })
     }
 
     /// Return the expression, and tell if it is a unary expression without parentheses.
@@ -505,7 +630,15 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn parse_postfix(&mut self, cover: Cv) -> R<(Expr, bool)> {
         let start = self.tok.start;
-        let expr = self.parse_lhs(cover)?;
+        match self.parse_lhs(cover) {
+            Ok(expr) => self.parse_postfix_op(expr, start),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A postfix `++` or `--` after `expr`, if it is present.
+    #[inline(never)]
+    fn parse_postfix_op(&mut self, expr: Expr, start: u32) -> R<(Expr, bool)> {
         if self.just_arrow(&expr) {
             return Ok((expr, false));
         }
@@ -687,18 +820,18 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_lhs(&mut self, mut cover: Cv) -> R<Expr> {
         let start = self.tok.start;
         let e = if self.is_kw(Kw::New) {
-            self.parse_new()?
+            self.parse_new()
         } else if self.is_kw(Kw::Super) {
-            self.parse_super()?
+            self.parse_super()
         } else if self.is_kw(Kw::Import) {
-            self.parse_import()?
+            self.parse_import()
         } else {
-            self.parse_primary(cover.as_deref_mut())?
+            self.parse_primary(cover.as_deref_mut())
         };
-        if self.just_arrow(&e) {
-            return Ok(e);
+        match e {
+            Ok(e) if !self.just_arrow(&e) => self.parse_subscripts(e, start, cover, true),
+            r => r,
         }
-        self.parse_subscripts(e, start, cover, true)
     }
 
     /// The `.x`, `[x]`, `(...)`, templates and `?.` after `e`. If `calls` is false, do not consume calls (the callee of `new`).
@@ -972,22 +1105,36 @@ impl<'a> Parser<'a> {
         self.enter()?;
         self.next()?;
         if self.eat(Tk::Dot)? {
-            if !self.is_kw(Kw::Target) {
-                return self.unexpected();
-            }
-            if !self.f.new_target {
-                return self.err(
-                    self.tok.start,
-                    "`new.target` is permitted only in a function",
-                );
-            }
-            self.f.uses_this = true;
-            self.next()?;
-            self.leave();
-            return Ok(Expr::NewTarget);
+            return self.parse_new_meta();
         }
         let start = self.tok.start;
-        let callee = self.parse_new_callee(start)?;
+        match self.parse_new_callee(start) {
+            Ok(callee) => self.parse_new_args(callee, start),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `new.target`, after the `.`.
+    #[inline(never)]
+    fn parse_new_meta(&mut self) -> R<Expr> {
+        if !self.is_kw(Kw::Target) {
+            return self.unexpected();
+        }
+        if !self.f.new_target {
+            return self.err(
+                self.tok.start,
+                "`new.target` is permitted only in a function",
+            );
+        }
+        self.f.uses_this = true;
+        self.next()?;
+        self.leave();
+        Ok(Expr::NewTarget)
+    }
+
+    /// The arguments of `new`, after the callee.
+    #[inline(never)]
+    fn parse_new_args(&mut self, callee: Expr, start: u32) -> R<Expr> {
         let args = if self.is(Tk::LParen) {
             self.parse_args()?
         } else {
@@ -1005,8 +1152,10 @@ impl<'a> Parser<'a> {
     /// not in the frame of `parse_new`, which stays on the stack while the arguments are parsed.
     #[inline(never)]
     fn parse_new_callee(&mut self, start: u32) -> R<Expr> {
-        let callee = self.parse_new_target(start)?;
-        self.parse_subscripts(callee, start, None, false)
+        match self.parse_new_target(start) {
+            Ok(callee) => self.parse_subscripts(callee, start, None, false),
+            Err(e) => Err(e),
+        }
     }
 
     /// The expression after `new`, before its member accesses.
@@ -1014,22 +1163,34 @@ impl<'a> Parser<'a> {
         if self.is_kw(Kw::New) {
             self.parse_new()
         } else if self.is_kw(Kw::Super) {
-            let e = self.parse_super()?;
-            if matches!(e, Expr::SuperCall(_)) {
-                return self.err(start, "`new super()` is not permitted");
-            }
-            Ok(e)
+            self.parse_new_super(start)
         } else if self.is_kw(Kw::Import) {
-            let e = self.parse_import()?;
-            if matches!(e, Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. } | Expr::ImportPhaseCall { .. }) {
-                return self.err(start, "`new import()` is not permitted");
-            }
-            Ok(e)
+            self.parse_new_import(start)
         } else {
             // The target of `new` must not be an arrow function.
             self.potential_arrow_at = u32::MAX;
             self.parse_primary(None)
         }
+    }
+
+    /// `super` after `new`.
+    #[inline(never)]
+    fn parse_new_super(&mut self, start: u32) -> R<Expr> {
+        let e = self.parse_super()?;
+        if matches!(e, Expr::SuperCall(_)) {
+            return self.err(start, "`new super()` is not permitted");
+        }
+        Ok(e)
+    }
+
+    /// `import` after `new`.
+    #[inline(never)]
+    fn parse_new_import(&mut self, start: u32) -> R<Expr> {
+        let e = self.parse_import()?;
+        if matches!(e, Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. } | Expr::ImportPhaseCall { .. }) {
+            return self.err(start, "`new import()` is not permitted");
+        }
+        Ok(e)
     }
 
     fn parse_super(&mut self) -> R<Expr> {
@@ -1114,129 +1275,179 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Each level of nested expressions goes through this function. Thus each arm only calls a function.
     fn parse_primary(&mut self, cover: Cv) -> R<Expr> {
-        let start = self.tok.start;
         match self.tok.kind {
-            Tk::Num => {
-                if self.tok.octal && self.f.strict {
-                    return self.err(start, "strict mode does not permit a legacy octal number");
-                }
-                let t = self.take()?;
-                match t.val {
-                    Val::Num(v) => Ok(Expr::Num(v)),
-                    _ => Ok(Expr::Num(f64::NAN)),
-                }
-            }
-            Tk::BigInt => {
-                let t = self.take()?;
-                match t.val {
-                    Val::Big(d) => Ok(Expr::BigInt(d)),
-                    _ => Ok(Expr::BigInt(Rc::from("0"))),
-                }
-            }
-            Tk::Str => {
-                if self.tok.octal {
-                    if self.f.strict {
-                        return self
-                            .err(start, "strict mode does not permit a legacy octal escape");
-                    }
-                    self.octal_pos.get_or_insert(start);
-                }
-                let t = self.take()?;
-                match t.val {
-                    Val::Str(s) => Ok(Expr::Str(s)),
-                    _ => Ok(Expr::Str(utf16(""))),
-                }
-            }
+            Tk::Num => self.parse_num(),
+            Tk::BigInt => self.parse_bigint(),
+            Tk::Str => self.parse_str(),
             Tk::Template => self.parse_template(None),
-            Tk::Slash | Tk::SlashEq => {
-                self.tok = self.lx.rescan_regex(start, self.tok.nl_before)?;
-                let t = self.take()?;
-                match t.val {
-                    Val::Regex { pattern, flags } => {
-                        use crate::regexp::{Flags, Regex, RegexError};
-                        let f = match Flags::parse(&flags) {
-                            Ok(f) => f,
-                            Err(m) => return self.err(start, &m),
-                        };
-                        match Regex::new(&pattern, f) {
-                            Ok(r) => Ok(Expr::Regex { pattern, flags, compiled: Rc::new(r) }),
-                            Err(RegexError::Syntax(m)) => self.err(start, &format!("invalid regular expression: {m}")),
-                            Err(RegexError::Unsupported(m)) => self.unsupported(&format!("regular expression: {m}")),
-                        }
-                    }
-                    _ => self.unexpected(),
-                }
-            }
+            Tk::Slash | Tk::SlashEq => self.parse_regex(),
             Tk::LParen => self.parse_paren(cover),
             Tk::LBracket => self.parse_array(cover),
             Tk::LBrace => self.parse_object(cover),
-            Tk::At => {
-                self.parse_class_decorators()?;
-                Ok(Expr::Class(self.parse_class(false)?))
+            Tk::At => self.parse_decorated_class(),
+            Tk::Ident if !self.tok.escaped && self.tok.kw == Kw::Function => self.parse_function_expr(),
+            Tk::Ident if !self.tok.escaped && self.tok.kw == Kw::Class => self.parse_class_expr(),
+            Tk::Ident => self.parse_ident_primary(),
+            _ => self.unexpected(),
+        }
+    }
+
+    #[inline(never)]
+    fn parse_num(&mut self) -> R<Expr> {
+        if self.tok.octal && self.f.strict {
+            return self.err(self.tok.start, "strict mode does not permit a legacy octal number");
+        }
+        let t = self.take()?;
+        match t.val {
+            Val::Num(v) => Ok(Expr::Num(v)),
+            _ => Ok(Expr::Num(f64::NAN)),
+        }
+    }
+
+    #[inline(never)]
+    fn parse_bigint(&mut self) -> R<Expr> {
+        let t = self.take()?;
+        match t.val {
+            Val::Big(d) => Ok(Expr::BigInt(d)),
+            _ => Ok(Expr::BigInt(Rc::from("0"))),
+        }
+    }
+
+    #[inline(never)]
+    fn parse_str(&mut self) -> R<Expr> {
+        let start = self.tok.start;
+        if self.tok.octal {
+            if self.f.strict {
+                return self.err(start, "strict mode does not permit a legacy octal escape");
             }
-            Tk::Ident => {
-                if !self.tok.escaped {
-                    match self.tok.kw {
-                        Kw::This => {
-                            self.f.uses_this = true;
-                            self.next()?;
-                            return Ok(Expr::This);
-                        }
-                        Kw::Null => {
-                            self.next()?;
-                            return Ok(Expr::Null);
-                        }
-                        Kw::True => {
-                            self.next()?;
-                            return Ok(Expr::Bool(true));
-                        }
-                        Kw::False => {
-                            self.next()?;
-                            return Ok(Expr::Bool(false));
-                        }
-                        Kw::Function => {
-                            return Ok(Expr::Function(self.parse_function(start, false, false)?));
-                        }
-                        Kw::Class => return Ok(Expr::Class(self.parse_class(false)?)),
-                        Kw::Async => {
-                            if let Some(e) = self.parse_async_primary()? {
-                                return Ok(e);
-                            }
-                        }
-                        _ => {}
-                    }
+            self.octal_pos.get_or_insert(start);
+        }
+        let t = self.take()?;
+        match t.val {
+            Val::Str(s) => Ok(Expr::Str(s)),
+            _ => Ok(Expr::Str(utf16(""))),
+        }
+    }
+
+    /// A regular expression literal. The current token is `/` or `/=`.
+    #[inline(never)]
+    fn parse_regex(&mut self) -> R<Expr> {
+        let start = self.tok.start;
+        self.tok = self.lx.rescan_regex(start, self.tok.nl_before)?;
+        let t = self.take()?;
+        match t.val {
+            Val::Regex { pattern, flags } => {
+                use crate::regexp::{Flags, Regex, RegexError};
+                let f = match Flags::parse(&flags) {
+                    Ok(f) => f,
+                    Err(m) => return self.err(start, &m),
+                };
+                match Regex::new(&pattern, f) {
+                    Ok(r) => Ok(Expr::Regex { pattern, flags, compiled: Rc::new(r) }),
+                    Err(RegexError::Syntax(m)) => self.err(start, &format!("invalid regular expression: {m}")),
+                    Err(RegexError::Unsupported(m)) => self.unsupported(&format!("regular expression: {m}")),
                 }
-                let t = self.take()?;
-                let name = t.name();
-                if self.is(Tk::Arrow) && self.potential_arrow_at == start {
-                    if self.tok.nl_before {
-                        return self
-                            .err(self.tok.start, "a line break is not permitted before `=>`");
-                    }
-                    // Check the parameter name with the outer rules first. After the body, check it with the inner rules.
-                    self.check_ident(&name, start, true)?;
-                    if &*name == "await" {
-                        self.track.await_ident.get_or_insert(start);
-                    }
-                    let param = Param {
-                        target: Pattern::Ident(name),
-                        default: None,
-                    };
-                    return self.parse_arrow(
-                        vec![param],
-                        None,
-                        false,
-                        start,
-                        (false, false, false),
-                    );
-                }
-                self.check_ident(&name, start, false)?;
-                self.note_ident_ref(&name, start)?;
-                Ok(Expr::Ident(name))
             }
             _ => self.unexpected(),
         }
+    }
+
+    /// A class expression after its decorators. The current token is `@`.
+    #[inline(never)]
+    fn parse_decorated_class(&mut self) -> R<Expr> {
+        self.parse_class_decorators()?;
+        self.parse_class(false).map(Expr::Class)
+    }
+
+    /// A function expression. The current token is `function`.
+    #[inline(never)]
+    fn parse_function_expr(&mut self) -> R<Expr> {
+        let start = self.tok.start;
+        self.parse_function(start, false, false).map(Expr::Function)
+    }
+
+    /// A class expression. The current token is `class`.
+    #[inline(never)]
+    fn parse_class_expr(&mut self) -> R<Expr> {
+        self.parse_class(false).map(Expr::Class)
+    }
+
+    /// An identifier, a keyword that is an expression, an async function, or an arrow function with one
+    /// parameter. The current token is an identifier, and it is not `function` or `class` without an escape.
+    #[inline(never)]
+    fn parse_ident_primary(&mut self) -> R<Expr> {
+        let start = self.tok.start;
+        if !self.tok.escaped {
+            match self.tok.kw {
+                Kw::This | Kw::Null | Kw::True | Kw::False => return self.parse_keyword_value(),
+                Kw::Async => match self.parse_async_primary() {
+                    Ok(Some(e)) => return Ok(e),
+                    Ok(None) => {}
+                    Err(e) => return Err(e),
+                },
+                _ => {}
+            }
+        }
+        match self.take_name() {
+            Ok(name) if self.is(Tk::Arrow) && self.potential_arrow_at == start => {
+                match self.ident_arrow_param(name, start) {
+                    Ok(params) => self.parse_arrow(params, None, false, start, (false, false, false)),
+                    Err(e) => Err(e),
+                }
+            }
+            Ok(name) => self.ident_ref(name, start),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `this`, `null`, `true`, or `false`.
+    #[inline(never)]
+    fn parse_keyword_value(&mut self) -> R<Expr> {
+        let e = match self.tok.kw {
+            Kw::This => {
+                self.f.uses_this = true;
+                Expr::This
+            }
+            Kw::Null => Expr::Null,
+            Kw::True => Expr::Bool(true),
+            _ => Expr::Bool(false),
+        };
+        self.next()?;
+        Ok(e)
+    }
+
+    /// Take the current token, an identifier, and give its name.
+    #[inline(never)]
+    fn take_name(&mut self) -> R<Name> {
+        Ok(self.take()?.name())
+    }
+
+    /// A reference to the variable `name`, which is at `start`.
+    #[inline(never)]
+    fn ident_ref(&mut self, name: Name, start: u32) -> R<Expr> {
+        self.check_ident(&name, start, false)?;
+        self.note_ident_ref(&name, start)?;
+        Ok(Expr::Ident(name))
+    }
+
+    /// The parameter of an arrow function without parentheses. The current token is `=>`.
+    #[inline(never)]
+    fn ident_arrow_param(&mut self, name: Name, start: u32) -> R<Vec<Param>> {
+        if self.tok.nl_before {
+            return self.err(self.tok.start, "a line break is not permitted before `=>`");
+        }
+        // Check the parameter name with the outer rules first. After the body, check it with the inner rules.
+        self.check_ident(&name, start, true)?;
+        if &*name == "await" {
+            self.track.await_ident.get_or_insert(start);
+        }
+        let param = Param {
+            target: Pattern::Ident(name),
+            default: None,
+        };
+        Ok(vec![param])
     }
 
     /// The current token is `async`. If it starts an async function or an async arrow function, parse it.
@@ -1281,64 +1492,113 @@ impl<'a> Parser<'a> {
     }
 
     /// `(`: a parenthesized expression, or arrow parameters.
+    ///
+    /// The frame of this function is on the stack while the items are parsed. Thus the work before and after each
+    /// item is in functions that are not inlined.
     fn parse_paren(&mut self, cover: Cv) -> R<Expr> {
+        let mut p = Paren::default();
+        self.paren_start(&mut p)?;
+        while !self.is(Tk::RParen) {
+            if self.is(Tk::Ellipsis) {
+                p.rest = Some(self.parse_paren_rest(p.can_arrow)?);
+                break;
+            }
+            // `map` moves the item in its own frame.
+            self.parse_assign(Some(&mut p.cover)).map(|e| p.items.push(e))?;
+            match self.paren_comma(&mut p) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => return Err(e),
+            }
+        }
+        match self.paren_close(&mut p) {
+            Ok(true) => self.parse_arrow(std::mem::take(&mut p.params), p.rest, false, p.start, p.arrow_flags),
+            Ok(false) => self.paren_expr(p, cover),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Read the `(`, and put the records and the flags of the outer expression away, into `p`.
+    #[inline(never)]
+    fn paren_start(&mut self, p: &mut Paren) -> R<()> {
         let start = self.tok.start;
         let can_arrow = self.potential_arrow_at == start;
         self.next()?;
-        let saved_track = std::mem::take(&mut self.track);
-        let saved_flags = self.take_flags();
-        let old_in = std::mem::replace(&mut self.allow_in, true);
-        let mut c = Cover::default();
-        let mut items = Vec::new();
-        let mut rest = None;
-        let mut trailing = None;
-        while !self.is(Tk::RParen) {
-            if self.is(Tk::Ellipsis) {
-                if !can_arrow {
-                    return self.unexpected();
-                }
-                self.next()?;
-                rest = Some(self.parse_binding_target()?);
-                if !self.is(Tk::RParen) {
-                    return self.err(self.tok.start, "a rest parameter must be last");
-                }
-                break;
-            }
-            items.push(self.parse_assign(Some(&mut c))?);
-            if self.is(Tk::Comma) {
-                let p = self.tok.start;
-                self.next()?;
-                if self.is(Tk::RParen) {
-                    trailing = Some(p);
-                }
-            } else {
-                break;
-            }
+        let track = std::mem::take(&mut self.track);
+        let flags = self.take_flags();
+        let allow_in = std::mem::replace(&mut self.allow_in, true);
+        p.start = start;
+        p.can_arrow = can_arrow;
+        p.allow_in = allow_in;
+        p.track = track;
+        p.flags = flags;
+        Ok(())
+    }
+
+    /// The token after an item in parentheses. Give true if another item follows.
+    #[inline(never)]
+    fn paren_comma(&mut self, p: &mut Paren) -> R<bool> {
+        if !self.is(Tk::Comma) {
+            return Ok(false);
         }
+        let pos = self.tok.start;
+        self.next()?;
+        if self.is(Tk::RParen) {
+            p.trailing = Some(pos);
+        }
+        Ok(true)
+    }
+
+    /// Read the `)`. Give true if the items are the parameters of an arrow function: then `p.params` has them.
+    #[inline(never)]
+    fn paren_close(&mut self, p: &mut Paren) -> R<bool> {
         self.expect(Tk::RParen)?;
-        self.allow_in = old_in;
-        if can_arrow && self.is(Tk::Arrow) {
-            if self.tok.nl_before {
-                return self.err(self.tok.start, "a line break is not permitted before `=>`");
-            }
-            self.check_pattern_errors(&c, true)?;
-            let inner = std::mem::replace(&mut self.track, saved_track);
-            // Give an `await` identifier in the parameters to the outer level: the outer level can be the parameters of an async arrow function.
-            self.track.await_ident = self.track.await_ident.or(inner.await_ident);
-            if let Some(p) = inner.yield_expr.or(inner.await_expr) {
-                return self.err(
-                    p,
-                    "`yield` and `await` expressions are not permitted in arrow parameters",
-                );
-            }
-            let mut params = Vec::with_capacity(items.len());
-            for e in items {
-                params.push(self.param_from(e, start)?);
-            }
-            let flags = self.take_flags();
-            self.merge_flags(saved_flags);
-            return self.parse_arrow(params, rest, false, start, flags);
+        self.allow_in = p.allow_in;
+        if !(p.can_arrow && self.is(Tk::Arrow)) {
+            return Ok(false);
         }
+        if self.tok.nl_before {
+            return self.err(self.tok.start, "a line break is not permitted before `=>`");
+        }
+        self.check_pattern_errors(&p.cover, true)?;
+        let inner = std::mem::replace(&mut self.track, p.track);
+        // Give an `await` identifier in the parameters to the outer level: the outer level can be the parameters of an async arrow function.
+        self.track.await_ident = self.track.await_ident.or(inner.await_ident);
+        if let Some(pos) = inner.yield_expr.or(inner.await_expr) {
+            return self.err(
+                pos,
+                "`yield` and `await` expressions are not permitted in arrow parameters",
+            );
+        }
+        let items = std::mem::take(&mut p.items);
+        p.params = Vec::with_capacity(items.len());
+        for e in items {
+            let param = self.param_from(e, p.start)?;
+            p.params.push(param);
+        }
+        p.arrow_flags = self.take_flags();
+        self.merge_flags(p.flags);
+        Ok(true)
+    }
+
+    /// `...` and the rest parameter in parentheses. The current token is `...`.
+    #[inline(never)]
+    fn parse_paren_rest(&mut self, can_arrow: bool) -> R<Pattern> {
+        if !can_arrow {
+            return self.unexpected();
+        }
+        self.next()?;
+        let rest = self.parse_binding_target()?;
+        if !self.is(Tk::RParen) {
+            return self.err(self.tok.start, "a rest parameter must be last");
+        }
+        Ok(rest)
+    }
+
+    /// The items in parentheses are an expression. The current token is the token after `)`.
+    #[inline(never)]
+    fn paren_expr(&mut self, p: Paren, cover: Cv) -> R<Expr> {
+        let Paren { start, mut items, rest, trailing, cover: c, track, flags, .. } = p;
         if items.is_empty() || rest.is_some() {
             return self.unexpected();
         }
@@ -1349,8 +1609,8 @@ impl<'a> Parser<'a> {
             );
         }
         self.check_expr_errors(&c)?;
-        self.track.merge(saved_track);
-        self.merge_flags(saved_flags);
+        self.track.merge(track);
+        self.merge_flags(flags);
         let e = if items.len() == 1 {
             items.pop().unwrap_or(Expr::Null)
         } else {
@@ -1372,6 +1632,9 @@ impl<'a> Parser<'a> {
     }
 
     /// An arrow function. The current token is `=>`. `flags` tells if the parameters use `this`, `arguments` or direct `eval`.
+    ///
+    /// The frame of this function is on the stack while the body is parsed. Thus the work before and after the
+    /// body is in functions that are not inlined.
     fn parse_arrow(
         &mut self,
         params: Vec<Param>,
@@ -1381,6 +1644,28 @@ impl<'a> Parser<'a> {
         flags: (bool, bool, bool),
     ) -> R<Expr> {
         self.next()?;
+        let a = self.arrow_start(params, rest, is_async, start, flags);
+        let body = if self.is(Tk::LBrace) {
+            self.parse_function_body(a.p.simple)
+        } else {
+            self.parse_arrow_expr_body()
+        };
+        match body {
+            Ok(body) => self.arrow_end(a, is_async, start, body),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Make the state of the arrow function the current state, and declare the parameters.
+    #[inline(never)]
+    fn arrow_start(
+        &mut self,
+        params: Vec<Param>,
+        rest: Option<Pattern>,
+        is_async: bool,
+        start: u32,
+        flags: (bool, bool, bool),
+    ) -> Arrow {
         let simple = rest.is_none()
             && params
                 .iter()
@@ -1412,23 +1697,34 @@ impl<'a> Parser<'a> {
         for n in &names {
             self.declare_param(n);
         }
-        let body = if self.is(Tk::LBrace) {
-            self.parse_function_body(simple)?
-        } else {
-            let e = self.parse_assign(None)?;
-            vec![Stmt::Return(Some(e))]
-        };
+        let p = Params { list: params, rest, names, simple, pos: start };
+        Arrow { p, outer: Outer { f: outer, track: saved_track, allow_in: self.allow_in } }
+    }
+
+    /// The body of an arrow function without braces.
+    #[inline(never)]
+    fn parse_arrow_expr_body(&mut self) -> R<Vec<Stmt>> {
+        match self.parse_assign(None) {
+            Ok(e) => Ok(return_body(e)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Check the parameters, put the state of the outer function back, and make the arrow function.
+    #[inline(never)]
+    fn arrow_end(&mut self, a: Arrow, is_async: bool, start: u32, body: Vec<Stmt>) -> R<Expr> {
+        let Arrow { p, outer } = a;
         // The body can make the function strict. Thus the parameter names are checked here.
         let mut seen = HashSet::new();
-        for n in &names {
+        for n in &p.names {
             self.check_ident(n, start, true)?;
             if !seen.insert(n.clone()) {
                 return self.err(start, &format!("duplicate parameter `{n}`"));
             }
         }
         self.pop_scope();
-        self.track = saved_track;
-        let inner = std::mem::replace(&mut self.f, outer);
+        self.track = outer.track;
+        let inner = std::mem::replace(&mut self.f, outer.f);
         // An arrow function has no `this` and no `arguments` of its own: their use counts for the outer function.
         self.f.uses_this |= inner.uses_this;
         self.f.uses_arguments |= inner.uses_arguments;
@@ -1439,11 +1735,11 @@ impl<'a> Parser<'a> {
             kind: FunctionKind::Arrow,
             is_async,
             is_generator: false,
-            params,
-            rest,
+            params: p.list,
+            rest: p.rest,
             body,
             strict: inner.strict,
-            simple_params: simple,
+            simple_params: p.simple,
             has_direct_eval: inner.has_direct_eval,
             uses_arguments: inner.uses_arguments,
             uses_this: inner.uses_this,
@@ -1531,16 +1827,12 @@ impl<'a> Parser<'a> {
         let mut props = Vec::new();
         let mut has_proto = false;
         while !self.is(Tk::RBrace) {
-            if self.eat(Tk::Ellipsis)? {
-                props.push(Prop::Spread(self.parse_assign(cover.as_deref_mut())?));
-                if self.is(Tk::Comma) {
-                    if let Some(c) = cover.as_deref_mut() {
-                        c.trailing_comma.get_or_insert(self.tok.start);
-                    }
-                }
+            let prop = if self.is(Tk::Ellipsis) {
+                self.parse_spread_prop(cover.as_deref_mut())
             } else {
-                props.push(self.parse_property(cover.as_deref_mut(), &mut has_proto)?);
-            }
+                self.parse_property(cover.as_deref_mut(), &mut has_proto)
+            };
+            prop.map(|p| props.push(p))?;
             if !self.is(Tk::RBrace) {
                 self.expect(Tk::Comma)?;
             }
@@ -1550,7 +1842,33 @@ impl<'a> Parser<'a> {
         Ok(Expr::Object(props))
     }
 
-    fn parse_property(&mut self, mut cover: Cv, has_proto: &mut bool) -> R<Prop> {
+    /// `...x` in an object literal. The current token is `...`.
+    #[inline(never)]
+    fn parse_spread_prop(&mut self, mut cover: Cv) -> R<Prop> {
+        self.next()?;
+        let value = self.parse_assign(cover.as_deref_mut())?;
+        if self.is(Tk::Comma) {
+            if let Some(c) = cover {
+                c.trailing_comma.get_or_insert(self.tok.start);
+            }
+        }
+        Ok(Prop::Spread(value))
+    }
+
+    /// A property of an object literal. The frame of this function is on the stack while the value or the body of a
+    /// method is parsed. Thus the start of the property and each form are functions that are not inlined.
+    #[inline(never)]
+    fn parse_property(&mut self, cover: Cv, has_proto: &mut bool) -> R<Prop> {
+        let head = self.parse_property_head()?;
+        if head.accessor.is_some() || self.is(Tk::LParen) {
+            return self.parse_property_method(head);
+        }
+        self.parse_property_value(head, cover, has_proto)
+    }
+
+    /// The start of a property: the prefixes and the key.
+    #[inline(never)]
+    fn parse_property_head(&mut self) -> R<PropHead> {
         let start = self.tok.start;
         let mut is_async = false;
         let mut is_gen = false;
@@ -1581,27 +1899,30 @@ impl<'a> Parser<'a> {
             None
         };
         let key = self.parse_prop_name(false)?;
-        if let Some(get) = accessor {
-            if !self.is(Tk::LParen) {
-                return self.unexpected();
-            }
-            let kind = if get {
-                FunctionKind::Getter
-            } else {
-                FunctionKind::Setter
-            };
-            let func = self.parse_function_rest(None, kind, false, false, start)?;
-            return Ok(if get {
-                Prop::Getter { key, func }
-            } else {
-                Prop::Setter { key, func }
-            });
+        Ok(PropHead { start, is_async, is_gen, accessor, key_pos, id, key })
+    }
+
+    /// A method, a getter, or a setter of an object literal. The current token is `(`, or the head has a getter
+    /// or a setter.
+    #[inline(never)]
+    fn parse_property_method(&mut self, head: PropHead) -> R<Prop> {
+        let kind = match head.accessor {
+            Some(_) if !self.is(Tk::LParen) => return self.unexpected(),
+            Some(true) => FunctionKind::Getter,
+            Some(false) => FunctionKind::Setter,
+            None => FunctionKind::Method,
+        };
+        // A getter and a setter are not async and not generators: the head has no accessor after `async` or `*`.
+        match self.parse_function_rest(None, kind, head.is_async, head.is_gen, head.start) {
+            Ok(func) => Ok(method_prop(head.key, head.accessor, func)),
+            Err(e) => Err(e),
         }
-        if self.is(Tk::LParen) {
-            let func =
-                self.parse_function_rest(None, FunctionKind::Method, is_async, is_gen, start)?;
-            return Ok(Prop::Method { key, func });
-        }
+    }
+
+    /// A property with a value, or a shorthand property.
+    #[inline(never)]
+    fn parse_property_value(&mut self, head: PropHead, mut cover: Cv, has_proto: &mut bool) -> R<Prop> {
+        let PropHead { is_async, is_gen, key_pos, id, key, .. } = head;
         if is_async || is_gen {
             return self.unexpected();
         }

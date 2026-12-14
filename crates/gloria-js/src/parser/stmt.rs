@@ -25,42 +25,68 @@ enum ForHead {
     Expr(Expr),
 }
 
+/// Push `Stmt::Pos(pos)`.
+#[inline(never)]
+fn push_pos(body: &mut Vec<Stmt>, pos: u32) {
+    body.push(Stmt::Pos(pos));
+}
+
 impl<'a> Parser<'a> {
     /// The statements of a function body or a script, until `end` (`end` is not consumed). The directive prologue at the start is handled here.
+    ///
+    /// The frame of this function is on the stack once for each level of nested functions. Thus a statement of
+    /// the prologue is in a function of its own.
     pub(super) fn parse_body(&mut self, end: Tk, simple_params: bool) -> R<Vec<Stmt>> {
         let mut body = Vec::new();
         let mut prologue = true;
         while !self.is(end) {
             if prologue && self.is(Tk::Str) {
-                let pos = self.tok.start;
-                let text = &self.src[pos as usize + 1..self.tok.end as usize - 1];
-                let use_strict = text == "use strict";
-                body.push(Stmt::Pos(pos));
-                let stmt = self.parse_statement(Ctx::List)?;
-                if matches!(stmt, Stmt::Expr(Expr::Str(_))) {
-                    if use_strict {
-                        if !simple_params {
-                            return self.err(pos, "\"use strict\" is not permitted in a function with non-simple parameters");
-                        }
-                        if !self.f.strict {
-                            self.f.strict = true;
-                            if let Some(p) = self.octal_pos {
-                                return self
-                                    .err(p, "strict mode does not permit a legacy octal escape");
-                            }
-                        }
-                    }
-                } else {
-                    prologue = false;
-                }
-                body.push(stmt);
+                prologue = self.parse_directive(&mut body, simple_params)?;
                 continue;
             }
             prologue = false;
-            body.push(Stmt::Pos(self.tok.start));
-            body.push(self.parse_statement(Ctx::List)?);
+            self.parse_list_item(&mut body)?;
         }
         Ok(body)
+    }
+
+    /// One statement of a statement list, after its position. The loop of each statement list is on the stack once
+    /// for each level of nested statement lists. Each value of a `Stmt` is a slot in the frame of a debug build.
+    /// Thus a function of its own pushes the position, and `map` moves the statement in its own frame. This
+    /// function is inlined into the loop, so the loop has one frame and not two.
+    #[inline(always)]
+    pub(super) fn parse_list_item(&mut self, body: &mut Vec<Stmt>) -> R<()> {
+        push_pos(body, self.tok.start);
+        self.parse_statement(Ctx::List).map(|s| body.push(s))
+    }
+
+    /// A statement of the directive prologue: it starts with a string. Give true if the prologue continues.
+    #[inline(never)]
+    fn parse_directive(&mut self, body: &mut Vec<Stmt>, simple_params: bool) -> R<bool> {
+        let mut prologue = true;
+        let pos = self.tok.start;
+        let text = &self.src[pos as usize + 1..self.tok.end as usize - 1];
+        let use_strict = text == "use strict";
+        body.push(Stmt::Pos(pos));
+        let stmt = self.parse_statement(Ctx::List)?;
+        if matches!(stmt, Stmt::Expr(Expr::Str(_))) {
+            if use_strict {
+                if !simple_params {
+                    return self.err(pos, "\"use strict\" is not permitted in a function with non-simple parameters");
+                }
+                if !self.f.strict {
+                    self.f.strict = true;
+                    if let Some(p) = self.octal_pos {
+                        return self
+                            .err(p, "strict mode does not permit a legacy octal escape");
+                    }
+                }
+            }
+        } else {
+            prologue = false;
+        }
+        body.push(stmt);
+        Ok(prologue)
     }
 
     pub(super) fn parse_statement(&mut self, ctx: Ctx) -> R<Stmt> {
@@ -77,10 +103,7 @@ impl<'a> Parser<'a> {
         let start = self.tok.start;
         match self.tok.kind {
             Tk::LBrace => return self.parse_block_stmt(),
-            Tk::Semi => {
-                self.next()?;
-                return Ok(Stmt::Empty);
-            }
+            Tk::Semi => return self.parse_empty_stmt(),
             Tk::At => {
                 // Decorators, then a class declaration.
                 self.parse_class_decorators()?;
@@ -97,12 +120,7 @@ impl<'a> Parser<'a> {
         match self.tok.kw {
             Kw::Var => self.parse_var(start),
             Kw::Let => self.parse_let(ctx, start),
-            Kw::Const => {
-                if ctx != Ctx::List {
-                    return self.err(start, "a `const` declaration is not permitted here");
-                }
-                self.parse_lexical(VarKind::Const, start)
-            }
+            Kw::Const => self.parse_const(ctx, start),
             Kw::Function => self.parse_function_stmt(ctx, start),
             Kw::Async => self.parse_async_stmt(ctx, start),
             Kw::Class => self.parse_class_stmt(ctx, start),
@@ -116,20 +134,39 @@ impl<'a> Parser<'a> {
             Kw::Try => self.parse_try(),
             Kw::Switch => self.parse_switch(),
             Kw::With => self.parse_with(start),
-            Kw::Debugger => {
-                self.next()?;
-                self.semicolon()?;
-                Ok(Stmt::Debugger)
-            }
+            Kw::Debugger => self.parse_debugger(),
             Kw::Import => self.parse_import_stmt(start),
-            Kw::Export => self.err(
-                start,
-                "an `export` declaration is permitted only in a module",
-            ),
+            Kw::Export => self.parse_export_in_script(start),
             Kw::Using if ctx == Ctx::List => self.parse_using_stmt(start),
             Kw::Await if self.f.await_kw && ctx == Ctx::List => self.parse_await_stmt(start),
             _ => self.parse_expr_stmt(),
         }
+    }
+
+    #[inline(never)]
+    fn parse_empty_stmt(&mut self) -> R<Stmt> {
+        self.next()?;
+        Ok(Stmt::Empty)
+    }
+
+    #[inline(never)]
+    fn parse_const(&mut self, ctx: Ctx, start: u32) -> R<Stmt> {
+        if ctx != Ctx::List {
+            return self.err(start, "a `const` declaration is not permitted here");
+        }
+        self.parse_lexical(VarKind::Const, start)
+    }
+
+    #[inline(never)]
+    fn parse_debugger(&mut self) -> R<Stmt> {
+        self.next()?;
+        self.semicolon()?;
+        Ok(Stmt::Debugger)
+    }
+
+    #[inline(never)]
+    fn parse_export_in_script(&self, start: u32) -> R<Stmt> {
+        self.err(start, "an `export` declaration is permitted only in a module")
     }
 
     #[inline(never)]
@@ -250,15 +287,18 @@ impl<'a> Parser<'a> {
             return self.err(start, "`return` is permitted only in a function");
         }
         self.next()?;
-        let arg = if self.is(Tk::Semi)
-            || self.is(Tk::RBrace)
-            || self.is(Tk::Eof)
-            || self.tok.nl_before
-        {
-            None
-        } else {
-            Some(self.parse_expression(None)?)
-        };
+        if self.is(Tk::Semi) || self.is(Tk::RBrace) || self.is(Tk::Eof) || self.tok.nl_before {
+            return self.return_end(None);
+        }
+        match self.parse_expression(None) {
+            Ok(e) => self.return_end(Some(e)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The end of a `return` statement.
+    #[inline(never)]
+    fn return_end(&mut self, arg: Option<Expr>) -> R<Stmt> {
         self.semicolon()?;
         Ok(Stmt::Return(arg))
     }
@@ -364,7 +404,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_stmt(&mut self) -> R<Stmt> {
-        let e = self.parse_expression(None)?;
+        match self.parse_expression(None) {
+            Ok(e) => self.expr_stmt_end(e),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The end of an expression statement.
+    #[inline(never)]
+    fn expr_stmt_end(&mut self, e: Expr) -> R<Stmt> {
         self.semicolon()?;
         Ok(Stmt::Expr(e))
     }
@@ -379,13 +427,17 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
+    /// The frame of this function is on the stack once for each level of nested loops. Thus it does not unpack the
+    /// result: each unpacked copy of a `Stmt` is a slot in the frame of a debug build.
     fn parse_loop_body(&mut self) -> R<Stmt> {
         self.f.loops += 1;
         self.f.breakable += 1;
-        let body = self.parse_statement(Ctx::Body)?;
-        self.f.loops -= 1;
-        self.f.breakable -= 1;
-        Ok(body)
+        let body = self.parse_statement(Ctx::Body);
+        if body.is_ok() {
+            self.f.loops -= 1;
+            self.f.breakable -= 1;
+        }
+        body
     }
 
     /// `{ ... }` with its own scope.
@@ -401,8 +453,7 @@ impl<'a> Parser<'a> {
     fn parse_block_rest(&mut self) -> R<Vec<Stmt>> {
         let mut body = Vec::new();
         while !self.is(Tk::RBrace) {
-            body.push(Stmt::Pos(self.tok.start));
-            body.push(self.parse_statement(Ctx::List)?);
+            self.parse_list_item(&mut body)?;
         }
         self.next()?;
         Ok(body)
@@ -527,7 +578,24 @@ impl<'a> Parser<'a> {
         if ctx == Ctx::IfBody {
             self.push_scope(false);
         }
-        let f = self.parse_function(start, is_async, true)?;
+        match self.parse_function(start, is_async, true) {
+            Ok(f) => self.function_decl_end(f, start, ctx),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Declare the name of a function declaration, and make the statement.
+    #[inline(never)]
+    fn function_decl_end(&mut self, f: std::rc::Rc<Function>, start: u32, ctx: Ctx) -> R<Stmt> {
+        self.declare_function(&f, start)?;
+        if ctx == Ctx::IfBody {
+            self.pop_scope();
+        }
+        Ok(Stmt::Function(f))
+    }
+
+    /// Declare the name of a function declaration.
+    fn declare_function(&mut self, f: &Function, start: u32) -> R<()> {
         if let Some(name) = &f.name {
             if self.at_module_top() {
                 // A function declaration at the top level of a module is a lexical declaration.
@@ -543,10 +611,7 @@ impl<'a> Parser<'a> {
                 )?;
             }
         }
-        if ctx == Ctx::IfBody {
-            self.pop_scope();
-        }
-        Ok(Stmt::Function(f))
+        Ok(())
     }
 
     #[inline(never)]
@@ -591,7 +656,25 @@ impl<'a> Parser<'a> {
         Ok(stmt)
     }
 
+    /// `for`, `for-in`, `for-of`. The frame of this function is on the stack once for each level of nested loops.
+    /// Thus the head is a function of its own: it gives the statement with an empty body, and the locals of the
+    /// head are not on the stack while the body is parsed.
+    #[inline(never)]
     fn parse_for(&mut self) -> R<Stmt> {
+        let mut stmt = Stmt::Empty;
+        self.parse_for_head(&mut stmt)?;
+        if let Stmt::For { body, .. } | Stmt::ForIn { body, .. } | Stmt::ForOf { body, .. } = &mut stmt {
+            // `map` moves the body in its own frame.
+            self.parse_loop_body().map(|s| **body = s)?;
+        }
+        self.pop_scope();
+        Ok(stmt)
+    }
+
+    /// The head of a `for` statement, to the `)`. Put the statement into `out`, with `Stmt::Empty` as its body.
+    /// The scope of the head stays open: `parse_for` closes it after the body.
+    #[inline(never)]
+    fn parse_for_head(&mut self, out: &mut Stmt) -> R<()> {
         let for_pos = self.tok.start;
         self.next()?;
         let mut is_await = false;
@@ -697,9 +780,8 @@ impl<'a> Parser<'a> {
                 self.parse_expression(None)?
             };
             self.expect(Tk::RParen)?;
-            let body = Box::new(self.parse_loop_body()?);
-            self.pop_scope();
-            return Ok(if is_of {
+            let body = Box::new(Stmt::Empty);
+            *out = if is_of {
                 Stmt::ForOf {
                     left,
                     right,
@@ -708,7 +790,8 @@ impl<'a> Parser<'a> {
                 }
             } else {
                 Stmt::ForIn { left, right, body }
-            });
+            };
+            return Ok(());
         }
 
         if is_await {
@@ -739,14 +822,14 @@ impl<'a> Parser<'a> {
             Some(self.parse_expression(None)?)
         };
         self.expect(Tk::RParen)?;
-        let body = Box::new(self.parse_loop_body()?);
-        self.pop_scope();
-        Ok(Stmt::For {
+        let body = Box::new(Stmt::Empty);
+        *out = Stmt::For {
             init,
             test,
             update,
             body,
-        })
+        };
+        Ok(())
     }
 
     /// The head of a `for` statement starts with a `using` or `await using` declaration.

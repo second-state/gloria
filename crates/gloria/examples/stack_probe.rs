@@ -93,6 +93,15 @@ fn cases() -> Vec<(&'static str, String)> {
         ("parse-finally-chain", js(format!("L:{{{}break L;{}}}", rep("try{", 300), rep("}finally{1+1+1+1}", 300)))),
         ("parse-switch", js(format!("{}{}", rep("switch(1){case 1:", 600), rep("}", 600)))),
         ("parse-generators", js(format!("{}1{}", rep("(function*(){yield ", 600), rep("})", 600)))),
+        // Nested loops, functions, methods, and classes: one level goes through the frames of the parser functions
+        // of the statement or the function, and of Compiler::function.
+        ("parse-for", js(format!("var c=0;{}c++;c", rep("for(let i=0;i<1;i++)", 1900)))),
+        ("parse-for-of", js(format!("var c=0;{}c++;c", rep("for(var k of [1])", 1900)))),
+        ("parse-function-decls", js(format!("{}return 1}}{}f()", rep("function f(){", 600), rep("return f()}", 599)))),
+        ("parse-arrow-blocks", js(format!("{}1{}", rep("(()=>{return ", 600), rep("})()", 600)))),
+        ("parse-methods", js(format!("{}1{}", rep("({m(){return ", 600), rep("}}).m()", 600)))),
+        ("parse-class-methods", js(format!("{}1{}", rep("new (class{m(){return ", 600), rep("}})().m()", 600)))),
+        ("parse-class-fields", js(format!("typeof {}1{}", rep("(class{f=", 600), rep("})", 600)))),
         ("parse-async-arrows", js(format!("{}1", rep("async x=>", 1900)))),
         ("parse-regexp-literal", js(format!("try{{/{}a{}/.test('a')}}catch(e){{e.name}}", rep("(", 240), rep(")", 240)))),
         ("parse-function-ctor", js(format!("try{{new Function('{}1{}')}}catch(e){{e.name}}", rep("(", 50000), rep(")", 50000)))),
