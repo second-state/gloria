@@ -1158,11 +1158,28 @@ fn has_attributes(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     Ok(Value::bool(!vm.element(el).expect("an element").attrs.is_empty()))
 }
 
+/// The fragment serializing algorithm: HTML for a node of an HTML document, and XML that must be well-formed
+/// for a node of an XML document. `outer` serializes the node itself, as the child of a fictional node.
+fn serialize_fragment(vm: &mut Vm, n: NodeId, outer: bool) -> R {
+    let mut out = String::new();
+    if vm.doc_data(vm.document_of(n)).html {
+        if outer {
+            crate::html::serialize_node(vm, n, &mut out);
+        } else {
+            crate::html::serialize_children(vm, n, &mut out);
+        }
+    } else {
+        let result = if outer { crate::xml::serialize(vm, n, true, &mut out) } else { crate::xml::serialize_children(vm, n, true, &mut out) };
+        if let Err(crate::xml::NotWellFormed(message)) = result {
+            return dom_err(vm, "InvalidStateError", &format!("The node is not well-formed XML: {message}"));
+        }
+    }
+    Ok(vm.str(&out))
+}
+
 fn inner_html(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let n = this_node(vm, this)?;
-    let mut out = String::new();
-    crate::html::serialize_children(vm, n, &mut out);
-    Ok(vm.str(&out))
+    serialize_fragment(vm, n, false)
 }
 
 fn set_inner_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -1184,9 +1201,7 @@ fn set_inner_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 
 fn outer_html(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let n = this_el(vm, this)?;
-    let mut out = String::new();
-    crate::html::serialize_node(vm, n, &mut out);
-    Ok(vm.str(&out))
+    serialize_fragment(vm, n, true)
 }
 
 fn set_outer_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {

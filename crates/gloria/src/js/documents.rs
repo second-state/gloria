@@ -52,7 +52,8 @@ fn parse_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn serialize_xml(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let n = node_arg(vm, arg(args, 0))?;
     let mut out = String::new();
-    crate::xml::serialize(vm, n, &mut out);
+    // `XMLSerializer` does not require well-formed XML, so the serializer gives no error.
+    let _ = crate::xml::serialize(vm, n, false, &mut out);
     Ok(vm.str(&out))
 }
 

@@ -3308,6 +3308,15 @@ Implemented:
   `text/html` and the XML types, `XMLSerializer`, `importNode`, `adoptNode`, the adoption of a node that a script
   inserts into another document, `XMLDocument`, `ProcessingInstruction`, `XMLHttpRequest.responseXML` and the
   response type `document`, and a document of its own for the content of the `template` elements.
+- The XML serialization of DOM Parsing (`xml::serialize`; the tests are `tests/xml_serialize.rs`): `XMLSerializer`,
+  and the getters of `innerHTML` and `outerHTML` of a node of an XML document. The serializer keeps the namespace
+  prefix map of the standard. A namespace without a declared prefix gets a declaration; an attribute in such a
+  namespace gets a generated prefix (`ns1`, `ns2`, ...). A redundant declaration is not written, and the `xml`
+  prefix is never declared. `innerHTML` and `outerHTML` require well-formed XML: a node that XML cannot show (a
+  comment with `--`, a character that XML does not allow, a local name with `:`) gives an `InvalidStateError`.
+  `XMLSerializer` does not check. "Generate a prefix" does not look for a prefix that the tree uses already, as
+  the standard says (its issue 44): an element can then get two declarations of one prefix. The serializer uses a
+  work list, not recursion.
 - `Range` (the boundary points, `selectNode`, `selectNodeContents`, `collapse`, the comparisons, `cloneContents`,
   `extractContents`, `deleteContents`, `insertNode`, `surroundContents`, `createContextualFragment`, `toString`,
   `getBoundingClientRect`, `getClientRects`) and `Selection` (`getSelection()`, one range, `addRange`,
@@ -3399,10 +3408,9 @@ Not implemented:
   A script with `defer` that `document.write` adds runs when its file is complete, not after the parse.
 - Documents of a script: an XML document has no `CDATASection` nodes (a CDATA section is a text node), and no
   validation.
-- `XMLSerializer` writes an attribute with a namespace and without a prefix without a prefix: the standard makes a
-  prefix (`ns1`) for it. `adoptNode` of an `Attr` object of an element does not change its node document: the
-  node document of such an object is the node document of its element. `innerHTML` of an element of an XML
-  document reads and writes HTML text. A type selector matches an XHTML element of an XML document without regard to the case of its name.
+- `adoptNode` of an `Attr` object of an element does not change its node document: the node document of such an
+  object is the node document of its element. The setters of `innerHTML` and `outerHTML` of an element of an XML
+  document parse HTML text, not XML. A type selector matches an XHTML element of an XML document without regard to the case of its name.
   The entities of the internal subset of a document type declaration are not defined.
 - `Range` is not live: a change of the tree does not move the boundary points of a range that exists, except
   the changes that the range makes. The box of a range has the full box of each text node that the range
