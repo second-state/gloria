@@ -203,10 +203,16 @@ impl ElementData {
         self.classes = self.attr("class").map(|c| c.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default();
         let disabled = self.attr("disabled").is_some();
         self.state.0 = (self.state.0 & !ElementState::DISABLED.0) | if disabled { ElementState::DISABLED.0 } else { 0 };
+    }
+    /// The checkedness comes from the `checked` attribute while the dirty checkedness flag is false. Only a new
+    /// element, a reset, and a change of the `checked` attribute call this function: the loss of the checkedness in
+    /// a radio button group stays when another attribute changes. The result is the new checkedness.
+    fn refresh_checked(&mut self) -> bool {
         if !self.checked_dirty {
             let checked = self.attr("checked").is_some();
             self.state.0 = (self.state.0 & !ElementState::CHECKED.0) | if checked { ElementState::CHECKED.0 } else { 0 };
         }
+        self.state.contains(ElementState::CHECKED)
     }
 }
 
@@ -288,6 +294,39 @@ pub(crate) fn id_count(vm: &Vm, doc: NodeId, id: &str) -> usize {
 /// and of the elements after it can change.
 pub(crate) fn note_custom(vm: &mut Vm, n: NodeId) {
     note(vm, Change::Custom(n));
+}
+
+/// Makes the value of an `input` come from its `value` attribute again: the dirty value flag becomes false. The
+/// checkedness stays (`DomTree::reset_control_value` resets both).
+pub(crate) fn clear_dirty_value(vm: &mut Vm, n: NodeId) {
+    if let NodeData::Element(e) = &mut node_mut(vm, n).data {
+        if e.value.take().is_some() {
+            note(vm, Change::Value(n));
+        }
+    }
+}
+
+/// A radio button that is checked after a change of its checkedness, its name, its form owner, its type, or its
+/// tree unchecks the other buttons of its group (HTML Standard, section 4.10.5.1.18).
+pub(crate) fn radio_changed(vm: &mut Vm, n: NodeId) {
+    if vm.checked(n) && crate::forms::is_radio(vm, n) {
+        crate::forms::uncheck_group(vm, n);
+    }
+}
+
+/// The radio buttons in the tree of `n` (`n` included, the shadow trees not) changed their tree, so their groups
+/// can be different. While no element was checked, no walk is necessary.
+fn radios_after_move(vm: &mut Vm, n: NodeId) {
+    if !state(vm).has_checked || !vm.is_element(n) {
+        return;
+    }
+    let mut all = vec![n];
+    all.extend(vm.descendants(n));
+    for x in all {
+        if vm.checked(x) {
+            radio_changed(vm, x);
+        }
+    }
 }
 
 /// The states of `document.readyState`.
@@ -701,6 +740,9 @@ pub struct DomState {
     live: Rc<Cell<usize>>,
     /// True after the first shadow root of the heap. While it is false, no function looks for shadow trees.
     has_shadow: bool,
+    /// True after the first element with the checkedness. While it is false, an insertion or a removal does not
+    /// look for radio buttons (`radios_after_move`).
+    has_checked: bool,
     /// The prototype of a node when the VM has no bindings.
     node_proto: ObjId,
     /// The bindings: the prototypes of the interfaces. `None` in a VM that runs no scripts.
@@ -742,7 +784,7 @@ pub fn install(vm: &mut Vm) {
     let current = vm.current_realm();
     let mut frames = std::collections::HashMap::new();
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
-    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, node_proto, js: None, page: None }));
+    vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, node_proto, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
@@ -2050,13 +2092,21 @@ pub trait DomTree {
         self.element(n).is_some_and(|e| e.value.is_some())
     }
 
-    /// Makes the value of a text control come from the content again. A form reset uses this function.
+    /// Makes the value, the checkedness, and the selectedness of a control come from the content again: the dirty
+    /// flags become false. A form reset uses this function. A radio button that the `checked` attribute checks
+    /// unchecks the other buttons of its group.
     fn reset_control_value(&mut self, n: NodeId) {
-        if let Some(e) = self.element_mut(n) {
-            let dirty = std::mem::take(&mut e.checked_dirty);
-            if e.value.take().is_some() | e.selected.take().is_some() | dirty {
-                e.refresh();
-                note(self.vm_mut(), Change::Value(n));
+        let Some(e) = self.element_mut(n) else { return };
+        let dirty = std::mem::take(&mut e.checked_dirty);
+        let (input, checked) = (e.is_html("input"), e.attr("checked").is_some());
+        if e.value.take().is_some() | e.selected.take().is_some() | dirty {
+            note(self.vm_mut(), Change::Value(n));
+        }
+        // A button that its group unchecked is not dirty, so the checkedness can be different without a flag.
+        if input {
+            self.set_state(n, ElementState::CHECKED, checked);
+            if checked {
+                radio_changed(self.vm_mut(), n);
             }
         }
     }
@@ -2067,12 +2117,16 @@ pub trait DomTree {
     }
 
     /// Sets the checkedness. After this call, a change of the `checked` attribute does not change the checkedness.
-    /// The function does not change the other radio buttons of a group (see `crate::forms::radio_group`).
+    /// A checked radio button unchecks the other buttons of its group (`crate::forms::radio_group`).
     fn set_checked(&mut self, n: NodeId, on: bool) {
         if let Some(e) = self.element_mut(n) {
             e.checked_dirty = true;
         }
         self.set_state(n, ElementState::CHECKED, on);
+        if on {
+            state_mut(self.vm_mut()).has_checked = true;
+            radio_changed(self.vm_mut(), n);
+        }
     }
 
     /// The `option` elements of a `select`, in tree order.
@@ -2174,6 +2228,9 @@ pub trait DomTree {
             source_line: 0,
         };
         e.refresh();
+        if e.refresh_checked() {
+            state_mut(self.vm_mut()).has_checked = true;
+        }
         let is_template = e.is_html("template");
         let id = alloc(self.vm_mut(), Some(doc), NodeData::Element(Box::new(e)));
         if is_template {
@@ -2375,6 +2432,7 @@ pub trait DomTree {
         }
         // Only the node that came is examined, not its descendants: the parser inserts each element alone.
         details_joins_group(vm, child);
+        radios_after_move(vm, child);
     }
 
     /// Gives a node and its descendants the owner document `doc`. The content of a `template` element goes to
@@ -2424,6 +2482,7 @@ pub trait DomTree {
         if state(vm).has_shadow {
             slots_after_remove(vm, parent, n);
         }
+        radios_after_move(vm, n);
     }
 
     /// Sets the attribute without a namespace whose local name is `name`.
@@ -2451,10 +2510,12 @@ pub trait DomTree {
                 }
             };
             e.refresh();
+            let checked = key == "checked" && e.refresh_checked();
             let details = matches!(key, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
             let was_open = old.is_some();
             let named = key == "name" && can_give_name(e);
             let table = table_of(key).map(|t| (t, old.clone()));
+            let old_type = if key == "type" { old.clone() } else { None };
             self.vm_mut().note_host_bytes(value.len() + if old.is_none() { std::mem::size_of::<Attr>() + 16 } else { 0 });
             note(self.vm_mut(), Change::Attr { node: n, ns, name: local.clone(), old });
             if named {
@@ -2475,7 +2536,12 @@ pub trait DomTree {
                 "open" if details => details_after_open(self.vm_mut(), n, was_open),
                 "name" if details => details_joins_group(self.vm_mut(), n),
                 "width" | "height" => crate::canvas::size_attr_changed(self.vm_mut(), n),
-                "type" => crate::forms::type_changed(self.vm_mut(), n),
+                "type" => crate::forms::type_changed(self.vm_mut(), n, old_type.as_deref()),
+                "checked" if checked => {
+                    state_mut(self.vm_mut()).has_checked = true;
+                    radio_changed(self.vm_mut(), n);
+                }
+                "name" | "form" => radio_changed(self.vm_mut(), n),
                 _ => {}
             }
         }
@@ -2498,9 +2564,13 @@ pub trait DomTree {
                 let key = if ns.is_empty() { local } else { "" };
                 let old_id = if key == "id" { e.id.take() } else { None };
                 e.refresh();
+                if key == "checked" {
+                    e.refresh_checked();
+                }
                 let details = key == "open" && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);
                 let named = key == "name" && can_give_name(e);
                 let table = table_of(key).map(|t| (t, Some(old.value.clone())));
+                let old_type = (key == "type").then(|| old.value.clone());
                 crate::js::collections::attr_removed(self.vm_mut(), n, ns, local, &old.value);
                 note(self.vm_mut(), Change::Attr { node: n, ns: old.name.ns, name: old.name.local, old: Some(old.value) });
                 if named {
@@ -2522,7 +2592,10 @@ pub trait DomTree {
                     crate::canvas::size_attr_changed(self.vm_mut(), n);
                 }
                 if key == "type" {
-                    crate::forms::type_changed(self.vm_mut(), n);
+                    crate::forms::type_changed(self.vm_mut(), n, old_type.as_deref());
+                }
+                if matches!(key, "name" | "form") {
+                    radio_changed(self.vm_mut(), n);
                 }
                 return true;
             }

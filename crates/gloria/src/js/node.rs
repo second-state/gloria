@@ -272,11 +272,20 @@ pub(crate) fn set_attribute(vm: &mut Vm, el: NodeId, name: &str, value: &str) ->
 pub(crate) fn set_attribute_ns(vm: &mut Vm, el: NodeId, name: QualName, value: &str) -> JsResult<()> {
     let (ns, local) = (name.ns.clone(), name.local.clone());
     let old = vm.element(el).and_then(|e| e.attr_ns(&ns, &local)).map(str::to_string);
+    // A new `type` of an `input` can set its `value` attribute (`forms::type_changed`).
+    let old_value = (ns.is_empty() && &*local == "type").then(|| vm.attr(el, "value").map(str::to_string));
     vm.set_attr_ns(el, name, value);
     if ns.is_empty() {
         attribute_changed(vm, el, &local)?;
     }
-    record(vm, "attributes", el, &[], &[], None, None, Some((&ns, &local)), old.as_deref())
+    record(vm, "attributes", el, &[], &[], None, None, Some((&ns, &local)), old.as_deref())?;
+    // The record of that change comes after the record of `type`. A value that is the same as before gets no record.
+    match old_value {
+        Some(before) if vm.attr(el, "value") != before.as_deref() => {
+            record(vm, "attributes", el, &[], &[], None, None, Some(("", "value")), before.as_deref())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Removes the attribute without a namespace whose local name is `name`, with a record for the observers.
@@ -1606,6 +1615,21 @@ fn internal_is_html(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::bool(NodeId::from_value(vm, arg(args, 0)).is_some_and(|n| vm.is_html(n, &name))))
 }
 
+/// `$.parseNumber(text, kind)`: the number that a microsyntax of HTML gives for the text, or null for an error.
+/// `kind` 0 is the rules for parsing integers, 1 the rules for parsing non-negative integers, and 2 the rules for
+/// parsing floating-point number values (`crate::microsyntax`). The reflected attributes use it, so that the
+/// bindings and Rust read a number in the same way.
+fn internal_parse_number(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    use crate::microsyntax as m;
+    let text = string(vm, arg(args, 0))?;
+    let n = match arg(args, 1).as_int() {
+        Some(0) => m::parse_integer(&text).map(|v| v as f64),
+        Some(1) => m::parse_non_negative_integer(&text).map(|v| v as f64),
+        _ => m::parse_float(&text),
+    };
+    Ok(n.map_or(Value::NULL, Value::num))
+}
+
 /// `$.attr(el, name)` and `$.setAttr(el, name, value)`: an attribute by its exact name. `null` removes it.
 fn internal_attr(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
@@ -1879,6 +1903,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("attr", 2, internal_attr),
         ("attrList", 1, internal_attr_list),
         ("setAttr", 3, internal_set_attr),
+        ("parseNumber", 2, internal_parse_number),
         ("slot", 2, internal_slot),
         ("setSlot", 3, internal_set_slot),
         ("setSheetRules", 3, internal_set_sheet_rules),

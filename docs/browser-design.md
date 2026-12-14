@@ -390,6 +390,12 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   2.3.4 and 15): the rules for parsing integers, non-negative integers, dimension values, and legacy font sizes.
   Each other place of the browser that reads a number from an HTML attribute (`tabindex`, `colspan`, `maxlength`,
   `size`, `start`, the size of a canvas, `srcset`) uses the same module. The tests are `crates/gloria/tests/microsyntax.rs`.
+- The reflected IDL attributes with a number type (HTML Standard, section 2.6.1) parse with the same module: the
+  bindings call `$.parseNumber` (`js/node.rs`). `reflectors` in `js/dom.js` has the kinds of the standard: `long`,
+  `nonNegLong` (a `long` limited to only non-negative numbers), `uint`, `positive` (limited to only positive numbers,
+  with or without fallback), and `clamped`. A getter gives the default for a value outside of the range of its kind,
+  and a setter throws an `IndexSizeError` where the standard says so. `tabIndex` has the default of section 6.6.3.
+  The tests are `crates/gloria/tests/dom_reflect_numbers.rs`.
 
 ### The cascade
 
@@ -3590,7 +3596,17 @@ Implemented:
 - Validation: `required`, `minlength`, `maxlength`, `min`, `max`, and the types `email`, `url`, and `number`; a message at
   the first control that is not valid; `novalidate` and `formnovalidate`.
 - Values: the value of an `input` gets the value sanitization algorithm of its type (`forms::sanitize`) when a script
-  sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). The text that the
+  sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). A change of the
+  state of the `type` attribute runs the steps of section 4.10.5 (`forms::type_changed`): the value modes `value`,
+  `default`, `default/on`, and `filename`, the dirty value flag, and the cursor of a control that becomes a text
+  control (tests: `crates/gloria/tests/dom_input_type_change.rs`). A radio button that is checked after a change
+  of its checkedness, its `checked` attribute (while it is not dirty), its name, its `form` attribute, its type, or
+  its tree unchecks the other buttons of its group (`dom::radio_changed`, `forms::uncheck_group`; tests:
+  `crates/gloria/tests/dom_radio_group.rs`). The loss of the checkedness does not make a button dirty. A change of
+  the form owner by a change of the `id` of a form does not run the rule. A form reset sets the dirty value flag and
+  the dirty checkedness flag of each `input` to false, and the value and the checkedness come from the attributes
+  (`DomTree::reset_control_value`); of two buttons of one group with the `checked` attribute, the last in tree order
+  stays checked. The text that the
   user types in a number field stays, and text that is not a number gives the empty value and `badInput`. A range
   control clamps its value and puts it on a step. A color control accepts each CSS color and gives `#rrggbb`; the
   `alpha` and `colorspace` attributes are not implemented. `rowspan=0` is one row, not the rest of the row group.

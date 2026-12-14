@@ -529,24 +529,13 @@
 
   // ---- Reflected attributes ----
 
-  // The rules for parsing non-negative integers (HTML, 2.3.4.1): the number, or null for an error.
-  const nonNegative = (text) => {
-    if (text === null) return null;
-    const m = /^[\t\n\f\r ]*([-+]?)(\d+)/.exec(text);
-    if (m === null) return null;
-    const n = Number(m[2]);
-    return m[1] === '-' && n !== 0 ? null : n;
-  };
-  // The rules for parsing floating-point number values (HTML, 2.3.4.3): the number, or null for an error. The
-  // characters after the number do not count.
-  const floatValue = (text) => {
-    if (text === null) return null;
-    const m = /^[\t\n\f\r ]*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?)/.exec(text);
-    if (m === null) return null;
-    const n = Number(m[1]);
-    // The result is not -0, and a value that rounds to an infinity is an error.
-    return Number.isFinite(n) ? n + 0 : null;
-  };
+  // The rules for parsing integers, non-negative integers, and floating-point number values (HTML, 2.3.4) of
+  // `crate::microsyntax`: the number, or null for an error or for no attribute.
+  const integer = (text) => (text === null ? null : $.parseNumber(text, 0));
+  const nonNegative = (text) => (text === null ? null : $.parseNumber(text, 1));
+  const floatValue = (text) => (text === null ? null : $.parseNumber(text, 2));
+  // The largest value of a reflected `long` and `unsigned long` (HTML, 2.6.1).
+  const MAX = 2147483647;
   // A `double` of Web IDL: an infinity or NaN is a TypeError.
   const finite = (v) => {
     v = num(v);
@@ -558,9 +547,30 @@
   const reflectors = {
     str: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, str(v)); } }),
     bool: (attr) => ({ get() { return $.attr(this, attr) !== null; }, set(v) { $.setAttr(this, attr, v ? '' : null); } }),
-    int: (attr, dflt = 0) => ({
-      get() { const n = parseInt($.attr(this, attr) ?? '', 10); return Number.isNaN(n) ? dflt : n; },
-      set(v) { $.setAttr(this, attr, String(Math.trunc(num(v)) || 0)); },
+    // A `long` (HTML, 2.6.1): an integer in the range of `long`, else the default. Web IDL converts the value of an
+    // assignment with ToInt32.
+    long: (attr, dflt = 0) => ({
+      get() { const n = integer($.attr(this, attr)); return n !== null && n >= -MAX - 1 && n <= MAX ? n : dflt; },
+      set(v) { $.setAttr(this, attr, String(num(v) | 0)); },
+    }),
+    // A `long` limited to only non-negative numbers: -1 without a default. An assignment of a negative value throws.
+    nonNegLong: (attr, dflt = -1) => ({
+      get() { const n = nonNegative($.attr(this, attr)); return n !== null && n <= MAX ? n : dflt; },
+      set(v) {
+        v = num(v) | 0;
+        if (v < 0) fail('IndexSizeError', `The value of ${attr} is negative`);
+        $.setAttr(this, attr, String(v));
+      },
+    }),
+    // An `unsigned long` limited to only positive numbers: a value from 1 to 2147483647, else the default. An
+    // assignment of 0 throws, but not with fallback: then it sets the default.
+    positive: (attr, dflt = 1, fallback = false) => ({
+      get() { const n = nonNegative($.attr(this, attr)); return n !== null && n >= 1 && n <= MAX ? n : dflt; },
+      set(v) {
+        v = num(v) >>> 0;
+        if (v === 0 && !fallback) fail('IndexSizeError', `The value of ${attr} is 0`);
+        $.setAttr(this, attr, String(v >= 1 && v <= MAX ? v : dflt));
+      },
     }),
     url: (attr) => ({
       get() { const a = $.attr(this, attr); if (a === null) return ''; const u = $.url(a); return u ? u[0] : a; },
@@ -583,13 +593,13 @@
     // An `unsigned long` (HTML, 2.6.1): a value that is not a non-negative integer or that is larger than 2147483647
     // gives the default. An assignment of such a value sets the default.
     uint: (attr, dflt = 0) => ({
-      get() { const n = nonNegative($.attr(this, attr)); return n === null || n > 2147483647 ? dflt : n; },
-      set(v) { v = num(v) >>> 0; $.setAttr(this, attr, String(v > 2147483647 ? dflt : v)); },
+      get() { const n = nonNegative($.attr(this, attr)); return n === null || n > MAX ? dflt : n; },
+      set(v) { v = num(v) >>> 0; $.setAttr(this, attr, String(v > MAX ? dflt : v)); },
     }),
-    // An `unsigned long` that is clamped to the range [lo, hi].
+    // An `unsigned long` that is clamped to the range [lo, hi]. An assignment keeps the range 0 to 2147483647.
     clamped: (attr, dflt, lo, hi) => ({
       get() { const n = nonNegative($.attr(this, attr)); return n === null ? dflt : n < lo ? lo : n > hi ? hi : n; },
-      set(v) { v = num(v) >>> 0; $.setAttr(this, attr, String(v > 2147483647 ? dflt : v)); },
+      set(v) { v = num(v) >>> 0; $.setAttr(this, attr, String(v > MAX ? dflt : v)); },
     }),
   };
   const reflect = (name, table) => {
@@ -617,27 +627,28 @@
   reflect('HTMLIFrameElement', { src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
   mix(P('HTMLIFrameElement'), { get sandbox() { return $.collection(this, 'sandbox'); }, set sandbox(v) { $.setAttr(this, 'sandbox', str(v)); } });
   reflect('HTMLImageElement', { name: 'str', src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
-    decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'cors' });
+    decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'cors', hspace: 'uint', vspace: 'uint',
+    border: 'nstr' });
   reflect('HTMLInputElement', {
     type: ['enum', 'type', inputTypes, 'text'], name: 'str', defaultValue: ['str', 'value'], defaultChecked: ['bool', 'checked'], disabled: 'bool',
-    readOnly: 'bool', required: 'bool', placeholder: 'str', maxLength: ['int', 'maxlength', -1], minLength: ['int', 'minlength', -1], min: 'str',
-    max: 'str', step: 'str', pattern: 'str', autocomplete: 'str', autofocus: 'bool', multiple: 'bool', size: ['int', 'size', 20], src: 'url',
+    readOnly: 'bool', required: 'bool', placeholder: 'str', maxLength: ['nonNegLong', 'maxlength'], minLength: ['nonNegLong', 'minlength'], min: 'str',
+    max: 'str', step: 'str', pattern: 'str', autocomplete: 'str', autofocus: 'bool', multiple: 'bool', size: ['positive', 'size', 20], src: 'url',
     alt: 'str', accept: 'str', inputMode: 'str', formAction: 'url', formMethod: 'str', formNoValidate: 'bool',
   });
   reflect('HTMLLabelElement', { htmlFor: ['str', 'for'] });
-  reflect('HTMLLIElement', { value: 'int' });
+  reflect('HTMLLIElement', { value: 'long' });
   reflect('HTMLLinkElement', { href: 'url', rel: 'str', type: 'str', media: 'str', hreflang: 'str', as: 'str', crossOrigin: 'cors', disabled: 'bool' });
   reflect('HTMLMetaElement', { name: 'str', content: 'str', httpEquiv: ['str', 'http-equiv'], media: 'str' });
-  reflect('HTMLOListElement', { start: ['int', 'start', 1], reversed: 'bool', type: 'str' });
+  reflect('HTMLOListElement', { start: ['long', 'start', 1], reversed: 'bool', type: 'str' });
   reflect('HTMLOptGroupElement', { disabled: 'bool', label: 'str' });
   reflect('HTMLOptionElement', { disabled: 'bool', defaultSelected: ['bool', 'selected'] });
   reflect('HTMLScriptElement', { src: 'url', type: 'str', defer: 'bool', noModule: 'bool', charset: 'str', crossOrigin: 'cors', integrity: 'str' });
-  reflect('HTMLSelectElement', { name: 'str', disabled: 'bool', multiple: 'bool', required: 'bool', size: 'int', autofocus: 'bool' });
+  reflect('HTMLSelectElement', { name: 'str', disabled: 'bool', multiple: 'bool', required: 'bool', size: 'uint', autofocus: 'bool' });
   reflect('HTMLStyleElement', { media: 'str', type: 'str' });
-  reflect('HTMLTableCellElement', { colSpan: ['int', 'colspan', 1], rowSpan: ['int', 'rowspan', 1], headers: 'str', scope: 'str' });
+  reflect('HTMLTableCellElement', { colSpan: ['clamped', 'colspan', 1, 1, 1000], rowSpan: ['clamped', 'rowspan', 1, 0, 65534], headers: 'str', scope: 'str' });
   reflect('HTMLTextAreaElement', {
-    name: 'str', disabled: 'bool', readOnly: 'bool', required: 'bool', placeholder: 'str', rows: ['int', 'rows', 2], cols: ['int', 'cols', 20],
-    maxLength: ['int', 'maxlength', -1], minLength: ['int', 'minlength', -1], wrap: 'str', autofocus: 'bool',
+    name: 'str', disabled: 'bool', readOnly: 'bool', required: 'bool', placeholder: 'str', rows: ['positive', 'rows', 2, true], cols: ['positive', 'cols', 20, true],
+    maxLength: ['nonNegLong', 'maxlength'], minLength: ['nonNegLong', 'minlength'], wrap: 'str', autofocus: 'bool',
   });
   reflect('HTMLDataElement', { value: 'str' });
   reflect('HTMLDirectoryElement', { compact: 'bool' });
@@ -655,9 +666,11 @@
   });
   reflect('HTMLOutputElement', { name: 'str' });
   reflect('HTMLParamElement', { name: 'str', value: 'str', type: 'str', valueType: ['str', 'valuetype'] });
+  reflect('HTMLPreElement', { width: 'long' });
   reflect('HTMLQuoteElement', { cite: 'url' });
   reflect('HTMLSourceElement', { src: 'url', type: 'str', srcset: 'str', sizes: 'str', media: 'str', width: 'uint', height: 'uint' });
   reflect('HTMLTableCaptionElement', { align: 'str' });
+  reflect('HTMLTableElement', { border: 'str', width: 'str', cellPadding: ['nstr', 'cellpadding'], cellSpacing: ['nstr', 'cellspacing'] });
   reflect('HTMLTableColElement', { span: ['clamped', 'span', 1, 1, 1000], align: 'str', ch: ['str', 'char'], chOff: ['str', 'charoff'], vAlign: ['str', 'valign'], width: 'str' });
   reflect('HTMLTimeElement', { dateTime: ['str', 'datetime'] });
   reflect('HTMLTrackElement', {
@@ -683,7 +696,18 @@
   mix(P('HTMLAreaElement'), anchor);
   mix(P('HTMLLinkElement'), { get relList() { return $.collection(this, 'rel'); } });
 
-  const focusable = (el) => $.attr(el, 'tabindex') !== null || ['a', 'area', 'button', 'input', 'select', 'textarea'].includes(localNameOf(el));
+  // The `tabIndex` IDL attribute (HTML, 6.6.3) reflects `tabindex` as a `long`. The default is 0 for the elements that
+  // are focusable without the attribute, and -1 for the others.
+  const tabDefaults = ['a', 'area', 'button', 'frame', 'iframe', 'input', 'object', 'select', 'textarea'];
+  const isDetailsSummary = (el) => {
+    const p = parentOf(el);
+    if (!$.isHtml(el, 'summary') || p === null || !$.isHtml(p, 'details')) return false;
+    let c = firstOf(p);
+    while (c !== null && !$.isHtml(c, 'summary')) c = nextOf(c);
+    return c === el;
+  };
+  const tabIndexOf = (el) => { const n = integer($.attr(el, 'tabindex')); return n !== null && n >= -MAX - 1 && n <= MAX ? n : null; };
+  const setTabIndex = (el, v) => $.setAttr(el, 'tabindex', String(num(v) | 0));
   mix(P('HTMLElement'), {
     get innerText() { return $.innerText(this); },
     set innerText(v) {
@@ -697,8 +721,8 @@
       $.insert(this, f, null);
     },
     get outerText() { return $.innerText(this); },
-    get tabIndex() { const n = parseInt($.attr(this, 'tabindex') ?? '', 10); return Number.isNaN(n) ? (focusable(this) ? 0 : -1) : n; },
-    set tabIndex(v) { $.setAttr(this, 'tabindex', String(Math.trunc(num(v)) || 0)); },
+    get tabIndex() { return tabIndexOf(this) ?? (tabDefaults.some((name) => $.isHtml(this, name)) || isDetailsSummary(this) ? 0 : -1); },
+    set tabIndex(v) { setTabIndex(this, v); },
     get isContentEditable() { $.attr(this, 'id'); return false; },
     focus(options) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
@@ -711,8 +735,9 @@
   // An SVG element has the style, the data attributes, the focus, and the event handlers of an HTML element.
   // The interfaces of the SVG elements (`SVGSVGElement`, `SVGPathElement`, and the others) are not implemented.
   mix(P('SVGElement'), {
-    get tabIndex() { const n = parseInt($.attr(this, 'tabindex') ?? '', 10); return Number.isNaN(n) ? -1 : n; },
-    set tabIndex(v) { $.setAttr(this, 'tabindex', String(Math.trunc(num(v)) || 0)); },
+    // The SVG `a` element is focusable without the attribute.
+    get tabIndex() { return tabIndexOf(this) ?? (localNameOf(this) === 'a' ? 0 : -1); },
+    set tabIndex(v) { setTabIndex(this, v); },
     focus(options) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
     get ownerSVGElement() { $.attr(this, 'id'); const p = parentOf(this); return p !== null && $.kind(p) === 1 ? EP.closest.call(p, 'svg') : null; },
@@ -1120,12 +1145,12 @@
   mix(P('HTMLButtonElement'), {});
   const optionsOf = (select) => $.collection(select, 'options');
   // The selected option of a select element, and the text and the selectedness of an option, with the functions of
-  // the start: a script can give an element its own `size`, `selectedIndex`, or `textContent`.
-  const selectSize = Object.getOwnPropertyDescriptor(P('HTMLSelectElement'), 'size').get;
+  // the start: a script can give an element its own `size`, `selectedIndex`, or `textContent`. The display size is
+  // the `size` attribute as a non-negative integer, as in `DomTree::selected_index`.
   const selectedIndexOf = (select) => {
     const list = listArray(optionsOf(select));
     const i = list.findIndex((o) => $.control(o, 'selected'));
-    if (i >= 0 || $.attr(select, 'multiple') !== null || selectSize.call(select) > 1) return i;
+    if (i >= 0 || $.attr(select, 'multiple') !== null || nonNegative($.attr(select, 'size')) > 1) return i;
     return list.findIndex((o) => $.attr(o, 'disabled') === null);
   };
   // HTML Standard: strip and collapse ASCII white space.
@@ -1217,11 +1242,13 @@
   const imageSrc = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'src');
   const imageSrcset = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'srcset');
   const imageSizes = Object.getOwnPropertyDescriptor(P('HTMLImageElement'), 'sizes');
+  const imageWidth = reflectors.uint('width'), imageHeight = reflectors.uint('height');
   mix(P('HTMLImageElement'), {
-    get width() { const n = parseInt($.attr(this, 'width') ?? '', 10); return Number.isNaN(n) ? Math.round($.rect(this)[2]) : n; },
-    set width(v) { $.setAttr(this, 'width', String(Math.trunc(num(v)) || 0)); },
-    get height() { const n = parseInt($.attr(this, 'height') ?? '', 10); return Number.isNaN(n) ? Math.round($.rect(this)[3]) : n; },
-    set height(v) { $.setAttr(this, 'height', String(Math.trunc(num(v)) || 0)); },
+    // The attribute as an `unsigned long`, else the size of the box.
+    get width() { const n = nonNegative($.attr(this, 'width')); return n !== null && n <= MAX ? n : Math.round($.rect(this)[2]); },
+    set width(v) { imageWidth.set.call(this, v); },
+    get height() { const n = nonNegative($.attr(this, 'height')); return n !== null && n <= MAX ? n : Math.round($.rect(this)[3]); },
+    set height(v) { imageHeight.set.call(this, v); },
     get complete() { return $.image('info', this)[0]; },
     get naturalWidth() { return $.image('info', this)[1]; },
     get naturalHeight() { return $.image('info', this)[2]; },
