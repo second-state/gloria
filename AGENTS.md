@@ -256,15 +256,18 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `BroadcastChannel` is done for the documents of a page, of its frames, and of its workers (`crates/gloria/src/broadcast.rs`,
   `js/broadcast.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "BroadcastChannel"; tests: `tests/broadcast_channel.rs`).
   Rust takes the origin of a channel from `page::Core`; a message goes only to the other channels with the same name and origin, and it is in the budget of the messages.
-- A page has three budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
+- A page has four budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
-  the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the states of the
-  session history and the request bodies that the host did not send), and the Blob objects with the `blob:` URLs
-  (`Page::set_blob_limit`, default 256 MiB). The foreign documents and their workers get one half of each.
+  the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies
+  that the host did not send), the Blob objects with the `blob:` URLs (`Page::set_blob_limit`, default 256 MiB),
+  and the states of the session history (`Page::set_history_limit`, default 32 MiB; `history_memory`). The foreign
+  documents and their workers get one half of each.
   A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.
   A `blob:` URL goes away with the global scope that made it (`Core::release`).
   The session history of a frame keeps at most 50 entries, and a state has at most 16 MiB
-  (`navigate::MAX_HISTORY_ENTRIES`, `MAX_STATE_BYTES`); each new entry goes through `Page::add_entry`.
+  (`navigate::MAX_HISTORY_ENTRIES`, `MAX_STATE_BYTES`); each new entry goes through `Page::add_entry`. The session
+  history stays when the page navigates, so its states have their own budget: a push without room removes the
+  oldest entries of other documents of its frame (`make_room` in `js/state.rs`, `Page::drop_discarded_entries`).
   The heap has its own limit ("The heap limit" in the same section).
 - Deep input does not overflow the stack (`crates/gloria-js/src/guard.rs`; `docs/js-engine-design.md`, section 5a;
   `docs/browser-design.md`, section 2, "Input that nests deep"). Each recursive function compares the address of

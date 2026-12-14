@@ -1,8 +1,8 @@
 //! A limit for one kind of memory that the scripts of a page control.
 //!
-//! A page has three budgets: the memory of the canvases (`Page::set_canvas_limit`), the messages that wait
-//! (`Page::set_message_limit`; also the states of the session history and the bodies of requests that the host
-//! did not send), and the Blob objects with the `blob:` URLs (`Page::set_blob_limit`).
+//! A page has four budgets: the memory of the canvases (`Page::set_canvas_limit`), the messages that wait
+//! (`Page::set_message_limit`; also the bodies of requests that the host did not send), the Blob objects with the
+//! `blob:` URLs (`Page::set_blob_limit`), and the states of the session history (`Page::set_history_limit`).
 //! Each thing that holds bytes owns a `Charge`. The bytes go back to the budget when the `Charge` drops, so the
 //! number of a budget is always the sum of the things that exist.
 
@@ -16,6 +16,14 @@ pub const DEFAULT_MESSAGE_BYTES: usize = 128 << 20;
 /// The largest number of bytes of the Blob objects and of the `blob:` URLs of a page, if the host sets no other
 /// number (`Page::set_blob_limit`).
 pub const DEFAULT_BLOB_BYTES: usize = 256 << 20;
+
+/// The largest number of bytes of the states of the session history of a page, if the host sets no other number
+/// (`Page::set_history_limit`). One state has at most 16 MiB (`navigate::MAX_STATE_BYTES`), and a
+/// `replaceState` holds the old state and the new state until the page does the action after the task. Thus the
+/// default has room for two states of the largest size. Usual pages keep states of a few KiB. The session history
+/// has its own budget because its entries stay when the page navigates: the states of an earlier site must not
+/// take the memory of the messages and of the requests of the next site.
+pub const DEFAULT_HISTORY_BYTES: usize = 32 << 20;
 
 /// The largest number of bytes of the results of the layout of the documents of a page, if the host sets no
 /// other number (`Page::set_layout_limit`).

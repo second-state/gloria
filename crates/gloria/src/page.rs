@@ -755,6 +755,7 @@ frame_core! {
     encoding: &'static str = "UTF-8",
     next_encoding: Option<&'static str> = None,
     nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
+    history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
     sheet_done: Vec<(usize, bool)> = Vec::new(),
@@ -1017,6 +1018,8 @@ pub(crate) struct Core {
     pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
     /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
     pub(crate) blob_held: Rc<crate::budget::Budget>,
+    /// The budget of the states of the session histories of all frames (`navigate::HistoryState`).
+    pub(crate) history_held: Rc<crate::budget::Budget>,
     /// The number of bytes that the results of the layout of the documents hold (`Page::set_layout_limit`): the
     /// fragment trees with their styles, and the display lists.
     pub(crate) layout_held: Rc<crate::budget::Budget>,
@@ -1039,6 +1042,9 @@ pub(crate) struct Core {
     pub(crate) next_encoding: Option<&'static str>,
     /// The state of the history entry of the document: `history.state` of a document that comes back.
     pub(crate) nav_state: Option<Rc<crate::navigate::HistoryState>>,
+    /// The states of the entries of the other documents of the frame, the oldest first (`NavState::old_states`).
+    /// A `pushState` without room discards them. The page sets the list before each task of the frame.
+    pub(crate) history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>>,
     /// False while the host does not show the page (`Page::set_visible`).
     pub(crate) visible: bool,
     /// The items of `localStorage` and of `sessionStorage`.
@@ -2229,6 +2235,7 @@ impl Page {
             kept: HashMap::new(),
             blobs: HashMap::new(),
             blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
+            history_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_HISTORY_BYTES, usize::MAX)),
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
             layout_retry: false,
             layout_ends: Vec::new(),
@@ -2239,6 +2246,7 @@ impl Page {
             encoding: "UTF-8",
             next_encoding: None,
             nav_state: None,
+            history_old: Vec::new(),
             visible: true,
             storage: crate::storage::WebStorage::new(),
             session_storage: crate::storage::WebStorage::new(),
@@ -2411,6 +2419,7 @@ impl Page {
     pub(crate) fn lend(&mut self) {
         self.pin_held_nodes();
         self.c.history_length = self.nav.entries.len();
+        self.c.history_old = self.nav.old_states();
         self.c.module_files.borrow_mut().current = self.c.doc_id;
         let core = self.c.0.take().expect("the page holds its state: a task does not start in a task");
         dom::state_mut(&mut self.dom).page = Some(core);
@@ -2579,6 +2588,7 @@ impl Page {
                 self.start_script(node, false);
             }
         }
+        self.drop_discarded_entries();
         while let Some(action) = self.c.actions.pop_front() {
             match action {
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
@@ -3709,8 +3719,8 @@ impl Page {
 
     /// The number of bytes of the messages that wait now: the messages for the workers, for the owners of the
     /// workers, for the message ports whose other port is in another heap, for the windows of other origins, and
-    /// for the `BroadcastChannel` objects, with the names of the open channels. The number has also the states of
-    /// the session history and the bodies of the requests that the host did not send.
+    /// for the `BroadcastChannel` objects, with the names of the open channels. The number has also the bodies of
+    /// the requests that the host did not send.
     pub fn message_memory(&self) -> usize {
         self.c.workers.memory.get()
     }
@@ -3724,8 +3734,7 @@ impl Page {
     /// Sets the largest number of bytes of the messages that wait. The default is
     /// `crate::budget::DEFAULT_MESSAGE_BYTES`. A `postMessage` that needs more throws a `QuotaExceededError`; a
     /// message for a window of another origin does not go, and the console log gets a line. The same budget has
-    /// the states of the session history (`history.pushState` throws a `DataCloneError` without room) and the
-    /// bodies of the requests that the host did not send (the request fails as a network error). The messages
+    /// the bodies of the requests that the host did not send (the request fails as a network error). The messages
     /// that wait already stay. The documents whose origin is not the origin of the document of the page, and their
     /// workers, hold at most one half of the number (`crate::budget::Budget`).
     pub fn set_message_limit(&mut self, bytes: usize) {
@@ -3754,6 +3763,22 @@ impl Page {
     /// each stream, and the input that a `DecompressionStream` did not read (`js::compression::MAX_CODEC_BYTES`).
     pub fn stream_memory(&self) -> usize {
         self.c.codec_held.get()
+    }
+
+    /// The number of bytes that the states of the session histories of the page and of its frames hold now
+    /// (`history.pushState`, `history.replaceState`).
+    pub fn history_memory(&self) -> usize {
+        self.c.history_held.get()
+    }
+
+    /// Sets the largest number of bytes of the states of the session histories of the page and of its frames.
+    /// The default is `crate::budget::DEFAULT_HISTORY_BYTES`. A `pushState` or `replaceState` without room first
+    /// removes the oldest entries of other documents of its frame that have a state; if the states of the current
+    /// document do not fit, it throws a `DataCloneError`. The states that the page holds already stay. The
+    /// documents whose origin is not the origin of the document of the page hold at most one half of the number
+    /// (`crate::budget::Budget`).
+    pub fn set_history_limit(&mut self, bytes: usize) {
+        self.c.history_held.set_limit(bytes);
     }
 
     /// The number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the page hold now.

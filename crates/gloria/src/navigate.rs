@@ -16,7 +16,8 @@ use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
 use crate::frames::HandOff;
 use crate::page::{Core, Load, LogLevel, Page, Pending};
-use std::rc::Rc;
+use std::cell::{Ref, RefCell};
+use std::rc::{Rc, Weak};
 
 /// What the page tells the host. `Page::take_events` returns the events in the order in which they occurred.
 #[derive(Clone, Debug, PartialEq)]
@@ -145,28 +146,52 @@ pub(crate) const MAX_HISTORY_ENTRIES: usize = 50;
 pub(crate) const MAX_STATE_BYTES: usize = 16 << 20;
 
 /// The state of a history entry (`history.pushState`): the JSON text of the structured clone. The text is in the
-/// budget of the messages of the page (`Hub::memory`) while an entry, the action queue, or a document holds it.
-/// The entries and the document share one copy.
+/// budget of the session history of the page (`Core::history_held`) while an entry, the action queue, or a
+/// document holds it. The entries and the document share one copy.
+///
+/// A `pushState` without room discards the states of the oldest entries of other documents of its frame
+/// (`js::state`): the text and the bytes go at once, and the page removes the entries after the task
+/// (`Page::drop_discarded_entries`).
 pub(crate) struct HistoryState {
-    pub text: String,
-    _charge: Charge,
+    held: RefCell<Option<(String, Charge)>>,
+    bytes: usize,
+    foreign: bool,
 }
 
 impl HistoryState {
-    pub(crate) fn new(text: String, charge: Charge) -> Rc<HistoryState> {
-        Rc::new(HistoryState { text, _charge: charge })
+    pub(crate) fn new(text: String, charge: Charge, foreign: bool) -> Rc<HistoryState> {
+        let bytes = charge.bytes();
+        Rc::new(HistoryState { held: RefCell::new(Some((text, charge))), bytes, foreign })
+    }
+
+    /// The JSON text, or the empty text (no state) if the state was discarded.
+    pub(crate) fn text(&self) -> Ref<'_, str> {
+        Ref::map(self.held.borrow(), |h| h.as_ref().map_or("", |(text, _)| text.as_str()))
+    }
+
+    /// The bytes in the budget, and true if a foreign document holds them. `None` if the state was discarded.
+    pub(crate) fn charge(&self) -> Option<(usize, bool)> {
+        self.held.borrow().as_ref().map(|_| (self.bytes, self.foreign))
+    }
+
+    pub(crate) fn discarded(&self) -> bool {
+        self.held.borrow().is_none()
+    }
+
+    pub(crate) fn discard(&self) {
+        self.held.borrow_mut().take();
     }
 }
 
 impl PartialEq for HistoryState {
     fn eq(&self, other: &HistoryState) -> bool {
-        self.text == other.text
+        *self.text() == *other.text()
     }
 }
 
 impl std::fmt::Debug for HistoryState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "HistoryState({} bytes)", self.text.len())
+        write!(f, "HistoryState({} bytes)", self.bytes)
     }
 }
 
@@ -223,6 +248,11 @@ impl NavState {
         }
     }
 
+    /// The states of the entries of the other documents of the frame, the oldest first: a `pushState` without
+    /// room can discard them (`Core::history_old`).
+    pub(crate) fn old_states(&self) -> Vec<Weak<HistoryState>> {
+        self.entries.iter().filter(|e| e.document != self.document).filter_map(|e| e.state.as_ref().map(Rc::downgrade)).collect()
+    }
 }
 
 /// True if a navigation of a frame to this URL gives the URL to the host (`PageEvent::OpenUrlRequest`): the page
@@ -623,7 +653,8 @@ impl Page {
             self.nav.restore_scroll = Some(entry.scroll);
             self.c.paint_dirty = true;
             self.c.nav_state = entry.state.clone();
-            self.state_event(&["popstate", entry.state.as_ref().map_or("", |s| s.text.as_str())]);
+            let text = entry.state.as_ref().map(|s| s.text().to_string()).unwrap_or_default();
+            self.state_event(&["popstate", &text]);
             if fragment_of(&old_url) != fragment_of(&entry.url) {
                 self.state_event(&["hashchange", &old_url, &entry.url]);
             }
@@ -672,28 +703,56 @@ impl Page {
     }
 
     /// Adds an entry after the current entry, and the entries after the current entry go away. Above
-    /// `MAX_HISTORY_ENTRIES` the oldest entries go away; a traversal that waits gets the new index of its entry,
-    /// or a new entry if its entry went away.
+    /// `MAX_HISTORY_ENTRIES` the oldest entries go away.
     fn add_entry(&mut self, entry: HistoryEntry) {
         if !self.nav.entries.is_empty() {
             self.nav.entries.truncate(self.nav.index + 1);
         }
         self.nav.entries.push(entry);
+        self.nav.index = self.nav.entries.len() - 1;
         let extra = self.nav.entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
         if extra > 0 {
-            self.nav.entries.drain(..extra);
-            let shift = |kind: &mut NavKind| {
-                if let NavKind::Traverse(index) = kind {
-                    *index = index.checked_sub(extra).unwrap_or(usize::MAX);
-                }
-            };
-            if let Some(pending) = self.nav.pending.as_mut() {
-                shift(&mut pending.kind);
-            }
-            let frame = self.frame;
-            self.later.iter_mut().filter(|l| l.frame == frame).for_each(|l| shift(&mut l.kind));
+            self.remove_entries(|i, _| i < extra);
         }
-        self.nav.index = self.nav.entries.len() - 1;
+    }
+
+    /// Removes the entries whose state a `pushState` without room discarded (`HistoryState::discard`). The
+    /// page calls this before it does the actions of a frame.
+    pub(crate) fn drop_discarded_entries(&mut self) {
+        let gone = |_: usize, e: &HistoryEntry| e.state.as_ref().is_some_and(|s| s.discarded());
+        if self.nav.entries.iter().enumerate().any(|(i, e)| gone(i, e)) {
+            self.remove_entries(gone);
+        }
+    }
+
+    /// Removes the entries for which `gone` is true. The current entry and a traversal that waits get the new
+    /// index of their entry; a traversal whose entry went away makes a new entry.
+    fn remove_entries(&mut self, gone: impl Fn(usize, &HistoryEntry) -> bool) {
+        let mut moved = Vec::with_capacity(self.nav.entries.len());
+        let mut next = 0;
+        for (i, e) in self.nav.entries.iter().enumerate() {
+            moved.push((!gone(i, e)).then(|| {
+                next += 1;
+                next - 1
+            }));
+        }
+        let mut i = 0;
+        self.nav.entries.retain(|_| {
+            i += 1;
+            moved[i - 1].is_some()
+        });
+        // The current entry is not removed: it is the new entry, or an entry of the current document.
+        self.nav.index = moved[..=self.nav.index.min(moved.len() - 1)].iter().rev().flatten().next().copied().unwrap_or(0);
+        let shift = |kind: &mut NavKind| {
+            if let NavKind::Traverse(index) = kind {
+                *index = moved.get(*index).copied().flatten().unwrap_or(usize::MAX);
+            }
+        };
+        if let Some(pending) = self.nav.pending.as_mut() {
+            shift(&mut pending.kind);
+        }
+        let frame = self.frame;
+        self.later.iter_mut().filter(|l| l.frame == frame).for_each(|l| shift(&mut l.kind));
     }
 
     fn save_scroll(&mut self) {

@@ -48,13 +48,43 @@ fn queue_state(actions: &mut VecDeque<Action>, url: String, state: Option<Rc<His
     }
 }
 
+/// Makes room for a state of `bytes` bytes in the budget of the session history. If the budget has no room, the
+/// function discards the states of the oldest entries of the other documents of the frame (`Core::history_old`)
+/// until the state fits; the page removes these entries after the task. The states of the current document stay.
+/// The function discards nothing if the state does not fit after all of them. Returns true if the state fits.
+fn make_room(c: &mut crate::page::Core, bytes: usize, foreign: bool) -> bool {
+    let held = &c.history_held;
+    let fits = |freed: usize, foreign_freed: usize| {
+        held.get().saturating_sub(freed).saturating_add(bytes) <= held.limit()
+            && (!foreign || held.foreign().saturating_sub(foreign_freed).saturating_add(bytes) <= held.foreign_limit())
+    };
+    if fits(0, 0) {
+        return true;
+    }
+    let (mut freed, mut foreign_freed) = (0, 0);
+    let mut old = Vec::new();
+    for state in c.history_old.iter().filter_map(|w| w.upgrade()) {
+        let Some((size, is_foreign)) = state.charge() else { continue };
+        freed += size;
+        if is_foreign {
+            foreign_freed += size;
+        }
+        old.push(state);
+        if fits(freed, foreign_freed) {
+            old.iter().for_each(|s| s.discard());
+            return true;
+        }
+    }
+    false
+}
+
 /// `$.state(what, ...)`.
 /// - `push`, state, url, replace, same: `history.pushState` and `history.replaceState`. `same` is false if the
 ///   prelude found that the document cannot have the URL. The URL of the document changes at once. The page
 ///   changes the session history after the task. The result is `undefined`, or the reason of an error: `size`
-///   (the state is larger than `MAX_STATE_BYTES`), `memory` (the budget of the messages has no room for the
-///   state), or `url` (`same` is false). The size comes first: the HTML Standard serializes the state before it
-///   parses the URL.
+///   (the state is larger than `MAX_STATE_BYTES`), `memory` (the budget of the session history has no room for
+///   the states of the current document and this state), or `url` (`same` is false). The size comes first: the
+///   HTML Standard serializes the state before it parses the URL.
 /// - `initial`: the state of the history entry of this document (JSON text), or null.
 /// - `referrer`, `visible`: `document.referrer` and the visibility of the page.
 /// - `open`, url: `window.open`. `close`: `window.close`. The page sends an event to the host after the task.
@@ -76,8 +106,9 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             // document. The cookies and the requests of a document use its URL, so a URL of another origin
             // would give the document the cookies of that origin.
             let Some(c) = core(vm).filter(|c| c.url_has_own_origin(&url)) else { return Ok(Value::UNDEFINED) };
-            let state = match text.map(|text| (Charge::take(&c.workers.memory, text.len(), foreign), text)) {
-                Some((Some(charge), text)) => Some(HistoryState::new(text, charge)),
+            let charge = |c: &mut crate::page::Core, bytes| make_room(c, bytes, foreign).then(|| Charge::take(&c.history_held, bytes, foreign)).flatten();
+            let state = match text.map(|text| (charge(c, text.len()), text)) {
+                Some((Some(charge), text)) => Some(HistoryState::new(text, charge, foreign)),
                 Some((None, _)) => return Ok(vm.str("memory")),
                 None => None,
             };
@@ -92,7 +123,7 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             Ok(Value::UNDEFINED)
         }
         "initial" => match core(vm).and_then(|c| c.nav_state.clone()) {
-            Some(state) => Ok(vm.str(&state.text)),
+            Some(state) => Ok(vm.str(&state.text())),
             None => Ok(Value::NULL),
         },
         "encoding" => {
