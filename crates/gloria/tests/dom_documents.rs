@@ -169,6 +169,62 @@ fn ranges() {
 }
 
 #[test]
+fn static_ranges_and_the_abstract_range() {
+    let mut h = page("<body><p id=p>Hello <b id=b>big</b></p>");
+    let out = eval(
+        &mut h,
+        "const p = document.getElementById('p'), t = p.firstChild;
+         const s = new StaticRange({ startContainer: t, startOffset: 2, endContainer: p, endOffset: 9 });
+         const c = new StaticRange({ startContainer: p, startOffset: 1, endContainer: p, endOffset: 1 });
+         const r = document.createRange(); r.setStart(t, 1);
+         const get = (name, o) => Object.getOwnPropertyDescriptor(AbstractRange.prototype, name).get.call(o);
+         const shape = [Object.getPrototypeOf(Range.prototype) === AbstractRange.prototype, Object.getPrototypeOf(StaticRange.prototype) === AbstractRange.prototype,
+                        Object.getPrototypeOf(Range) === AbstractRange, s instanceof AbstractRange, r instanceof AbstractRange, s instanceof Range,
+                        Object.hasOwn(Range.prototype, 'startContainer'), Object.hasOwn(AbstractRange.prototype, 'collapsed'), Object.prototype.toString.call(s),
+                        Object.prototype.toString.call(AbstractRange.prototype), typeof StaticRange.prototype.setStart, typeof s.commonAncestorContainer];
+         const state = [s.startContainer === t, s.startOffset, s.endContainer === p, s.endOffset, s.collapsed, c.collapsed, get('startOffset', r), get('collapsed', r),
+                        r.startContainer === t, r.startOffset, r.collapsed];
+         const errors = [];
+         p.setAttribute('a', '1');
+         const attr = p.getAttributeNode('a'), type = document.implementation.createDocumentType('x', '', '');
+         for (const f of [() => new AbstractRange(), () => AbstractRange(), () => new StaticRange(), () => new StaticRange({ startContainer: p, startOffset: 0, endContainer: p }),
+                          () => new StaticRange({ startContainer: 'p', startOffset: 0, endContainer: p, endOffset: 0 }),
+                          () => new StaticRange({ startContainer: attr, startOffset: 0, endContainer: p, endOffset: 0 }),
+                          () => new StaticRange({ startContainer: p, startOffset: 0, endContainer: type, endOffset: 0 }),
+                          () => get('startOffset', {}), () => StaticRange({ startContainer: p, startOffset: 0, endContainer: p, endOffset: 0 })]) {
+           try { f(); errors.push('no error'); } catch (e) { errors.push(e.name); }
+         }
+         // The offsets are unsigned long values, and the members are read in the order of Web IDL.
+         const order = [];
+         const init = {};
+         for (const name of ['startContainer', 'startOffset', 'endContainer', 'endOffset']) {
+           Object.defineProperty(init, name, { get() { order.push(name); return name.endsWith('Offset') ? -1 : p; } });
+         }
+         const wrapped = new StaticRange(init);
+         // The target ranges of an input event.
+         const e = new InputEvent('beforeinput', { targetRanges: [s, c] });
+         const list = e.getTargetRanges();
+         const ranges = [list.length, list[0] === s, list !== e.getTargetRanges(), new InputEvent('input').getTargetRanges().length];
+         try { new InputEvent('input', { targetRanges: [r] }); ranges.push('no error'); } catch (x) { ranges.push(x.name); }
+         return [shape, state, errors, order, wrapped.startOffset, ranges];",
+    );
+    assert_eq!(
+        out,
+        r#"[[true,true,true,true,true,false,false,true,"[object StaticRange]","[object AbstractRange]","undefined","undefined"],[true,2,true,9,false,true,1,true,true,1,true],["TypeError","TypeError","TypeError","TypeError","TypeError","InvalidNodeTypeError","InvalidNodeTypeError","TypeError","TypeError"],["endContainer","endOffset","startContainer","startOffset"],4294967295,[2,true,true,0,"TypeError"]]"#
+    );
+    // The page edits a text control: the target ranges of its events are empty.
+    let mut h = page("<body><input id=i>");
+    eval(
+        &mut h,
+        "window.got = []; const i = document.getElementById('i');
+         for (const type of ['beforeinput', 'input']) i.addEventListener(type, (e) => got.push(e.type + ' ' + (e instanceof InputEvent) + ' ' + e.getTargetRanges().length));
+         i.focus(); return 0;",
+    );
+    h.page.handle_event(gloria::page::InputEvent::Text("a".into()));
+    assert_eq!(eval(&mut h, "return got;"), r#"["beforeinput true 0","input true 0"]"#);
+}
+
+#[test]
 fn a_range_has_a_box_and_the_window_has_a_selection() {
     let mut h = page("<body style='margin:0'><p id=p style='margin:0'>Hello <b id=b>big</b> world</p><p id=q style='margin:0'>second</p><input id=i value=abc>");
     let out = eval(

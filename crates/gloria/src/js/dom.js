@@ -82,10 +82,19 @@
     getModifierState(key) { return modifier(this, str(key)); }
   }
   const inputF = { data: null, inputType: '', isComposing: false };
+  // The page edits only text controls, and the target ranges of their events are empty (Input Events, section
+  // 4.1.2). An event of a script has the ranges of its `targetRanges`.
   class InputEvent extends UIEvent {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, inputF); }
+    #ranges;
+    constructor(type, init) {
+      super(eventType(arguments.length, type), init);
+      this.#d = fill(init, inputF);
+      const ranges = member(init, 'targetRanges');
+      this.#ranges = ranges === undefined ? [] : seq(ranges, S.staticRangeItem);
+    }
     static { props(this, inputF, (o) => o.#d); }
+    getTargetRanges() { return [...this.#ranges]; }
   }
   const focusF = { relatedTarget: null };
   class FocusEvent extends UIEvent {

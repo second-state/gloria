@@ -65,7 +65,7 @@ const ABSENT: &str = "
     IntersectionObserver ResizeObserver Image localStorage sessionStorage history History Storage alert confirm prompt requestAnimationFrame
     cancelAnimationFrame getComputedStyle matchMedia scrollTo open focus innerWidth screen CSS CSSStyleSheet customElements
     HTMLCanvasElement CanvasRenderingContext2D Path2D ImageData DOMMatrix DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
-    StorageEvent PopStateEvent Navigator Location requestIdleCallback
+    StorageEvent PopStateEvent Navigator Location requestIdleCallback AbstractRange StaticRange
     SharedWorker ServiceWorker Worklet OffscreenCanvas WebSocket EventSource indexedDB caches
     ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     createImageBitmap navigator.serviceWorker navigator.storage navigator.locks navigator.sendBeacon navigator.cookieEnabled

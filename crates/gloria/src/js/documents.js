@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, mix, fail, isNode, str, num, parentOf, ownerOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, listLength, listItem, listArray, dataOf, setDataOf, tree } = S;
+  const { secret, expose, mix, fail, isNode, str, num, member, parentOf, ownerOf, nodeNameOf, firstOf, nextOf, previousOf, childNodesOf, listLength, listItem, listArray, dataOf, setDataOf, tree } = S;
   const doc = win.document;
   const P = (name) => win[name].prototype;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -197,10 +197,66 @@
     return null;
   };
 
+  // `AbstractRange` is the parent of `Range` and `StaticRange` (DOM Standard, section 5.3). Its getters read the
+  // boundary points of the two kinds: `[start, start offset, end, end offset]`.
+  let rangeState, staticState;
+  const points = (r) => {
+    const p = rangeState(r) || staticState(r);
+    if (p === null) throw new TypeError('Illegal invocation');
+    return p;
+  };
+  // The brand check of an `Attr` object: the getter of `name` throws for another object.
+  const attrName = Object.getOwnPropertyDescriptor(P('Attr'), 'name').get;
+  const isAttr = (v) => {
+    if (v === null || typeof v !== 'object') return false;
+    try { attrName.call(v); return true; } catch { return false; }
+  };
+  class AbstractRange {
+    constructor(key) { if (key !== secret) throw new TypeError('Illegal constructor'); }
+    get startContainer() { return points(this)[0]; }
+    get startOffset() { return points(this)[1]; }
+    get endContainer() { return points(this)[2]; }
+    get endOffset() { return points(this)[3]; }
+    get collapsed() { const p = points(this); return p[0] === p[2] && p[1] === p[3]; }
+  }
+  tag(AbstractRange, 'AbstractRange');
+  expose('AbstractRange', AbstractRange);
+
+  // A static range does not follow the changes of the tree, and its boundary points are not checked: an offset
+  // can be larger than the length of its node (DOM Standard, section 5.4).
+  class StaticRange extends AbstractRange {
+    #s; #so; #e; #eo;
+    static {
+      staticState = (r) => (r !== null && typeof r === 'object' && #s in r ? [r.#s, r.#so, r.#e, r.#eo] : null);
+    }
+    constructor(init) {
+      if (arguments.length < 1) throw new TypeError('A StaticRange needs a StaticRangeInit');
+      // The members of `StaticRangeInit`, in the order of Web IDL. Each member is required.
+      const required = (name) => {
+        const v = member(init, name);
+        if (v === undefined) throw new TypeError(`The member '${name}' of StaticRangeInit is required`);
+        return v;
+      };
+      // An `Attr` object is not a node of the tree here, but the standard says that it is a `Node`.
+      const container = (v) => (isAttr(v) ? v : node(v));
+      const ec = container(required('endContainer')), eo = num(required('endOffset')) >>> 0;
+      const sc = container(required('startContainer')), so = num(required('startOffset')) >>> 0;
+      if ([sc, ec].some((n) => isAttr(n) || $.kind(n) === 10)) fail('InvalidNodeTypeError', 'A doctype or an attribute cannot be a boundary point');
+      super(secret);
+      this.#s = sc; this.#so = so; this.#e = ec; this.#eo = eo;
+    }
+  }
+  tag(StaticRange, 'StaticRange');
+  expose('StaticRange', StaticRange);
+  // `InputEvent` (`dom.js`) checks the items of `targetRanges` with this function.
+  S.staticRangeItem = (v) => {
+    if (staticState(v) === null) throw new TypeError('A value of the list is not a StaticRange');
+    return v;
+  };
+
   // The state of a range for Selection, and the brand check. A script can give a range its own members, so the
   // bindings read the state from the private names and call the methods of `Range.prototype`.
-  let rangeState;
-  class Range {
+  class Range extends AbstractRange {
     #s; #so; #e; #eo;
     static {
       rangeState = (r) => (r !== null && typeof r === 'object' && #s in r ? [r.#s, r.#so, r.#e, r.#eo] : null);
@@ -212,14 +268,10 @@
       return c;
     }
     constructor() {
+      super(secret);
       this.#s = this.#e = doc;
       this.#so = this.#eo = 0;
     }
-    get startContainer() { return this.#s; }
-    get startOffset() { return this.#so; }
-    get endContainer() { return this.#e; }
-    get endOffset() { return this.#eo; }
-    get collapsed() { return this.#isCollapsed(); }
     get commonAncestorContainer() { return this.#common(); }
     setStart(n, offset) {
       offset = point(n, offset);

@@ -26,7 +26,7 @@ const FUNCTIONS: &str = "
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
     NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel Worker Worker.prototype.postMessage Worker.prototype.terminate
-    XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection
+    XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection AbstractRange StaticRange InputEvent.prototype.getTargetRanges
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
     CustomElementRegistry customElements.define customElements.whenDefined
