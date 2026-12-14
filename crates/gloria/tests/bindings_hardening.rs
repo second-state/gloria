@@ -841,6 +841,26 @@ try {
   say('form ' + f.elements.length + ' ' + f.checkValidity() + ' ' + f.reportValidity() + ' ' + new FormData(f).get('s') + ' ' + new URLSearchParams(L(...entries)).toString());
   say('controls ' + input.labels.length + ' ' + (f.querySelector('label').control === input) + ' ' + input.validity.valid + ' ' + input.validationMessage.length + ' ' + input.value + ' ' +
     f.querySelector('select').value + ' ' + f.querySelector('option').selected + ' ' + f.querySelector('option').index + ' ' + f.querySelector('textarea').textLength + ' ' + input.form.localName);
+  // The iterable members of a node list and of a token list, and the members of the links.
+  const lists = own(document.createElement('div'));
+  lists.innerHTML = '<a href="http://a.test/x/y?q=1#h" rel="next prev">a</a><area href="/z" rel=r><link rel=icon>';
+  own(lists);
+  const nl = lists.childNodes, la = lists.firstChild, tl = own(la.relList);
+  let listed = '';
+  nl.forEach(P((n, i) => { listed += i; }));
+  for (const e of nl.entries()) listed += e[0];
+  for (const i of nl.keys()) listed += i;
+  for (const n of nl.values()) listed += n.nodeName[0];
+  for (const n of nl) listed += n.nodeName.length;
+  tl.forEach(P((t, i) => { listed += t[0] + i; }));
+  for (const e of tl.entries()) listed += e[1][0];
+  for (const i of tl.keys()) listed += i;
+  for (const t of tl.values()) listed += t[1];
+  say('lists ' + listed);
+  say('links ' + la.protocol + ' ' + la.host + ' ' + la.hostname + ' ' + la.port + ' ' + la.pathname + ' ' + la.search + ' ' + la.hash + ' ' + la.origin + ' ' + String(la) + ' ' +
+    la.relList.length + ' ' + nl[1].pathname + ' ' + nl[1].relList.length + ' ' + String(nl[1]) + ' ' + nl[2].relList.length + ' ' + la.text);
+  la.text = 'b';
+  say('link text ' + la.text);
 } catch (e) {
   say('ERROR ' + e + ' ' + e.stack);
 }
@@ -877,7 +897,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "own resize P", "own request the data 1 1", "own request copy the data", "own params posted",
         "own form post posted", "own blob post posted", "data 3 b ybcd true null html ybcd I c", "xhr document posted", "sheet title T",
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
-        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>"] {
+        "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
+        "lists 012012012AAL144n0p1np01er", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
