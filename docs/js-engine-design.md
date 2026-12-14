@@ -792,8 +792,10 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   - The parser (`Parser::enter`): `SyntaxError: nesting too deep`, the error of `MAX_DEPTH` (2000 levels).
     A chain of binary operators, member accesses, or calls is a loop in the parser, but each link is one more
     level of the syntax tree. The parser counts the links (`MAX_CHAIN`, 10000) and also needs
-    `CHAIN_LINK_STACK` (256 bytes) of free stack for each link, because the scope analysis and the compiler
-    read the tree recursively: `SyntaxError: expression too long`.
+    `CHAIN_LINK_STACK` (256 bytes) of free stack for each link, because the drop of the tree and the other
+    readers of member and call chains are recursive: `SyntaxError: expression too long`. The scope analysis
+    (`walk_expr`) and the compiler (`binary_chain`, `Expr::Logical`) read a chain of binary or logical
+    operators with a loop: a recursive compile needed 19.7 KB of stack for each link in a debug build.
   - The scope analysis and the compiler: `scope.rs` sets a flag, the compiler returns `TOO_DEEP`, and the
     caller makes the same SyntaxError. The parser stops first in almost all cases.
   - A call from a native function into the interpreter (`call_native`, `run_nested`, getters, proxies, bound

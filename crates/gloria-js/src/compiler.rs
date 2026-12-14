@@ -3056,21 +3056,21 @@ impl<'h> Compiler<'h> {
                 self.ref_set(&r, new)?;
                 self.emit(Instr::Move { dst, src: if *prefix { new } else { old } });
             }
-            Expr::Binary { op, left, right } => {
-                if let Some(imm) = int_literal(right) {
-                    let a = self.expr_any(left)?;
-                    self.emit(Instr::BinI { op: *op, dst, a, imm });
-                    return Ok(());
+            Expr::Binary { .. } => self.binary_chain(e, dst)?,
+            Expr::Logical { .. } => {
+                // A chain `a || b || c` is a loop: the left side of each link is the link before it.
+                let mut links = Vec::new();
+                let mut first = e;
+                while let Expr::Logical { op, left, right } = first {
+                    links.push((*op, &**right));
+                    first = left;
                 }
-                let a = if is_simple(right) { self.expr_any(left)? } else { self.expr_tmp(left)? };
-                let b = self.expr_any(right)?;
-                self.emit(Instr::Bin { op: *op, dst, a, b });
-            }
-            Expr::Logical { op, left, right } => {
-                self.expr(left, dst)?;
-                let j = self.logical_jump(*op, dst);
-                self.expr(right, dst)?;
-                self.patch_here(j);
+                self.expr(first, dst)?;
+                for (op, right) in links.into_iter().rev() {
+                    let j = self.logical_jump(op, dst);
+                    self.expr(right, dst)?;
+                    self.patch_here(j);
+                }
             }
             Expr::Assign { op, target, value } => self.assign(op, target, value, dst)?,
             Expr::Cond { test, cons, alt } => {
@@ -3314,6 +3314,40 @@ impl<'h> Compiler<'h> {
                 self.emit(Instr::HasPrivate { dst, obj, key });
                 self.release(m);
             }
+        }
+        Ok(())
+    }
+
+    /// Compile a chain of binary operators, such as `a + b + c`, with a loop. In the syntax tree, the left side of
+    /// each link is the link before it. A recursive compile used one frame of `expr_inner` for each link
+    /// (19.7 KB in a debug build), so a chain of 70 links was too deep for the stack.
+    fn binary_chain(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let mut links = Vec::new();
+        let mut first = e;
+        while let Expr::Binary { op, left, right } = first {
+            links.push((*op, &**right));
+            first = left;
+        }
+        // The value of the links before the current link. Only the last link writes `dst`.
+        let acc = if links.len() > 1 { self.alloc()? } else { dst };
+        let mut left = None;
+        for (i, (op, right)) in links.iter().rev().enumerate() {
+            let out = if i + 1 == links.len() { dst } else { acc };
+            let m = self.mark();
+            let a = match left {
+                Some(a) => a,
+                // The right side can change a local variable of the first operand: then read a copy.
+                None if is_simple(right) => self.expr_any(first)?,
+                None => self.expr_tmp(first)?,
+            };
+            if let Some(imm) = int_literal(right) {
+                self.emit(Instr::BinI { op: *op, dst: out, a, imm });
+            } else {
+                let b = self.expr_any(right)?;
+                self.emit(Instr::Bin { op: *op, dst: out, a, b });
+            }
+            self.release(m);
+            left = Some(acc);
         }
         Ok(())
     }
