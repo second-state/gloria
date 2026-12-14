@@ -554,7 +554,7 @@
         } catch {
           blob = null;
         }
-        callback.call(win, blob);
+        Reflect.apply(callback, win, [blob]);
       }, 0, []);
     },
   });

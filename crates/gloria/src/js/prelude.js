@@ -353,7 +353,7 @@
     if (!t) return;
     if (!t.repeat) timers.delete(id);
     try {
-      t.handler.apply(win, t.args);
+      Reflect.apply(t.handler, win, t.args);
     } catch (e) {
       report(e);
     }

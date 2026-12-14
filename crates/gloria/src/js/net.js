@@ -89,7 +89,7 @@
     }
     forEach(callback, thisArg) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
-      for (let i = 0; i < this.#list.length; i++) callback.call(thisArg, this.#list[i][1], this.#list[i][0], this);
+      for (let i = 0; i < this.#list.length; i++) Reflect.apply(callback, thisArg, [this.#list[i][1], this.#list[i][0], this]);
     }
     *entries() { for (let i = 0; i < this.#list.length; i++) yield [this.#list[i][0], this.#list[i][1]]; }
     *keys() { for (let i = 0; i < this.#list.length; i++) yield this.#list[i][0]; }
@@ -481,7 +481,7 @@
     }
     forEach(callback, thisArg) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
-      for (let i = 0; i < this.#list.length; i++) callback.call(thisArg, this.#list[i][1], this.#list[i][0], this);
+      for (let i = 0; i < this.#list.length; i++) Reflect.apply(callback, thisArg, [this.#list[i][1], this.#list[i][0], this]);
     }
     *entries() { for (let i = 0; i < this.#list.length; i++) yield [this.#list[i][0], this.#list[i][1]]; }
     *keys() { for (let i = 0; i < this.#list.length; i++) yield this.#list[i][0]; }
@@ -606,7 +606,7 @@
     }
     forEach(callback, thisArg) {
       if (typeof callback !== 'function') throw new TypeError('The callback is not a function');
-      for (const [name, value] of this.#sorted()) callback.call(thisArg, value, name, this);
+      for (const [name, value] of this.#sorted()) Reflect.apply(callback, thisArg, [value, name, this]);
     }
     *entries() { yield* this.#sorted(); }
     *keys() { for (const h of this.#sorted()) yield h[0]; }

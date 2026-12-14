@@ -301,7 +301,7 @@
     keys() { $.owner(this, 'list'); return keys(this); },
     forEach(callback, thisArg) {
       $.owner(this, 'list');
-      for (let i = 0; i < listLength(this); i++) callback.call(thisArg, listItem(this, i), i, this);
+      for (let i = 0; i < listLength(this); i++) Reflect.apply(callback, thisArg, [listItem(this, i), i, this]);
     },
   };
   for (const name of ['NodeList', 'DOMTokenList']) {
@@ -1217,7 +1217,7 @@
           if (q.length === 0) continue;
           o.#queue = [];
           try {
-            o.#callback.call(o, q, o);
+            Reflect.apply(o.#callback, o, [q, o]);
           } catch (e) {
             report(e);
           }
@@ -1246,7 +1246,7 @@
     frames = [];
     for (const f of list) {
       try {
-        f.callback.call(win, now);
+        Reflect.apply(f.callback, win, [now]);
       } catch (e) {
         report(e);
       }

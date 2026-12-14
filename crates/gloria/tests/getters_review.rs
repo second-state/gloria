@@ -189,3 +189,33 @@ fn a_signal_and_a_path_have_a_brand_check() {
     assert_eq!(eval(&mut h, code), "0 TypeError,TypeError,TypeError,TypeError,TypeError,false");
     assert_eq!(eval(&mut h, "piped"), "TypeErrorfalsefalse");
 }
+
+/// A callback of a script with its own `call` and `apply`. Web IDL calls the function itself. Before the fix,
+/// the bindings called `callback.call(...)`: the own member of the script ran in the place of the callback.
+#[test]
+fn a_callback_is_called_without_its_own_call_member() {
+    let mut h = page();
+    let code = "globalThis.hit = 0; globalThis.got = [];
+        const cb = (name) => { const f = function (...a) { got.push(name + ':' + (this === globalThis ? 'w' : typeof this) + a.length); }; f.call = f.apply = () => { hit++; }; return f; };
+        const p = document.createElement('p'); p.append('a', 'b');
+        p.childNodes.forEach(cb('list'));
+        new Headers([['a', '1']]).forEach(cb('headers'));
+        new URLSearchParams('a=1').forEach(cb('params'));
+        const fd = new FormData(); fd.append('a', '1'); fd.forEach(cb('form'));
+        new MutationObserver(cb('mutation')).observe(p, { attributes: true }); p.title = 't';
+        new ResizeObserver(cb('resize')).observe(document.body);
+        new PerformanceObserver(cb('performance')).observe({ type: 'mark' }); performance.mark('m');
+        requestAnimationFrame(cb('frame'));
+        requestIdleCallback(cb('idle'));
+        setTimeout(cb('timeout'), 0, 'x');
+        const cv = document.createElement('canvas'); cv.width = cv.height = 1; cv.toBlob(cb('blob'));
+        new ReadableStream({ start: cb('rs-start'), pull: cb('rs-pull') });
+        new WritableStream({ start: cb('ws-start') });
+        new TransformStream({ start: cb('ts-start') });
+        const it = { [Symbol.iterator]: cb('from') };
+        try { ReadableStream.from(it); } catch (e) { got.push('from ' + e.name); }
+        0";
+    eval(&mut h, code);
+    let out = eval(&mut h, "hit + ' ' + got.sort().join()");
+    assert_eq!(out, "0 blob:w1,form:w3,frame:w1,from TypeError,from:object0,headers:w3,idle:w1,list:w3,list:w3,mutation:object2,params:w3,performance:object2,resize:object2,rs-pull:object1,rs-start:object1,timeout:w1,ts-start:object1,ws-start:object1");
+}
