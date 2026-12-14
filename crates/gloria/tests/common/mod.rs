@@ -11,6 +11,7 @@ use gloria::host::{FixedText, ManualClock, ScriptedNetwork, TestEntropy};
 use gloria::input::parse_key;
 use gloria::page::{Hosts, InputEvent, Page, PointerButton, Pump, Viewport};
 use gloria::paint::DisplayItem;
+use std::time::Duration;
 
 /// A style that makes the numbers of the tests simple: no margins, and text controls without border and padding.
 pub const PLAIN: &str = "<style>html,body{margin:0;font-size:20px;line-height:20px}
@@ -187,4 +188,18 @@ impl Harness {
             _ => None,
         })
     }
+}
+
+/// The times of `run` with a small input and with a large input, for a test that compares the two
+/// (`tests/dom_time.rs`). Each time is the smallest time of three runs: the other processes of the machine make
+/// a run slower, never faster. The runs of the two inputs alternate, so a change of the load of the machine
+/// has the same effect on the two times. With `GLORIA_GC_STRESS`, each input runs one time.
+pub fn smallest_times<T>(small: T, large: T, mut run: impl FnMut(&T) -> Duration) -> (Duration, Duration) {
+    let runs = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 1 } else { 3 };
+    let mut times = (Duration::MAX, Duration::MAX);
+    for _ in 0..runs {
+        times.0 = times.0.min(run(&small));
+        times.1 = times.1.min(run(&large));
+    }
+    times
 }

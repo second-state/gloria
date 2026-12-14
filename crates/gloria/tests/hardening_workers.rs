@@ -66,16 +66,18 @@ fn timed(h: &mut Harness, code: &str) -> Duration {
     start.elapsed()
 }
 
-/// Fails if the time of a script grows more than linearly: `large` is the time for 4 times the input of `small`.
-/// A linear function gives a ratio of 4, and a quadratic function gives 16.
-fn assert_linear(what: &str, small: Duration, large: Duration) {
+/// Fails if the time of a script grows more than linearly: `large` has 4 times the input of `small`. A linear
+/// function gives a ratio of 4, and a quadratic function gives 16. Each time is the smallest of three runs
+/// (`common::smallest_times`).
+fn assert_linear(what: &str, h: &mut Harness, small: &str, large: &str) {
+    let (small, large) = common::smallest_times(small, large, |code| timed(h, code));
     // With `GLORIA_GC_STRESS`, each safepoint collects, and a collection reads each object of the script: the
     // time of each script then grows with the square of its objects, and it tells nothing about the function.
     if std::env::var_os("GLORIA_GC_STRESS").is_some() {
         return;
     }
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-6);
-    assert!(large < Duration::from_millis(300) || ratio < 8.0, "{what}: 4 times the input needs {ratio:.1} times the time ({small:?} and {large:?})");
+    assert!(large < small * 8 + Duration::from_millis(10), "{what}: 4 times the input needs {ratio:.1} times the time ({small:?} and {large:?})");
 }
 
 // ---- Memory of Rust that a script fills ----
@@ -222,9 +224,7 @@ fn the_time_of_form_data_is_linear_in_the_size_of_the_body() {
             "{{ const n = {n}; new Response('-'.repeat(2 * n), {{ headers: {{ 'content-type': 'multipart/form-data; boundary=' + '-'.repeat(n - 2) + 'b' }} }}).formData().catch(() => 0); 0 }}"
         )
     };
-    let small = timed(&mut h, &read(65536));
-    let large = timed(&mut h, &read(262144));
-    assert_linear("formData() of a body with a long boundary", small, large);
+    assert_linear("formData() of a body with a long boundary", &mut h, &read(65536), &read(262144));
 }
 
 /// DEFECT. Severity: medium.
@@ -240,9 +240,7 @@ fn the_time_of_form_data_is_linear_in_the_size_of_the_body() {
 fn the_time_of_clear_timeout_does_not_grow_with_the_number_of_timers() {
     let mut h = workers::page(&[]);
     let clear = |n: usize| format!("{{ const ids = []; for (let i = 0; i < {n}; i++) ids.push(setTimeout(() => 0, 1e9)); for (const id of ids) clearTimeout(id); 0 }}");
-    let small = timed(&mut h, &clear(5000));
-    let large = timed(&mut h, &clear(20000));
-    assert_linear("clearTimeout of each timer", small, large);
+    assert_linear("clearTimeout of each timer", &mut h, &clear(5000), &clear(20000));
 }
 
 /// DEFECT. Severity: medium.

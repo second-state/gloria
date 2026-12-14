@@ -317,9 +317,19 @@ fn a_long_queue_does_not_make_a_pump_slow() {
     // the messages that wait after them. Before the fix, the `pump` read each message of the queue and searched
     // its channel in the list: with one million messages it took 194 ms, with 65536 messages 18 ms (release build).
     // The removal of a frame with the messages that wait for it must also stay short.
-    let (small_give, small_remove) = pump_times(64);
-    let (large_give, large_remove) = pump_times(1024);
-    let slack = Duration::from_millis(50);
-    assert!(large_give < small_give * 4 + slack, "{small_give:?} {large_give:?}");
-    assert!(large_remove < small_remove * 4 + slack, "{small_remove:?} {large_remove:?}");
+    // The large queue has 16 times the messages of the small queue. Each time is the smallest of three runs, and
+    // the runs of the two sizes alternate (`common::smallest_times`).
+    let (mut small, mut large) = ((Duration::MAX, Duration::MAX), (Duration::MAX, Duration::MAX));
+    for _ in 0..3 {
+        for (messages, best) in [(64, &mut small), (1024, &mut large)] {
+            let (give, remove) = pump_times(messages);
+            *best = (best.0.min(give), best.1.min(remove));
+        }
+    }
+    let slack = Duration::from_millis(10);
+    // The pump runs 1024 tasks for each queue: the two times are almost the same. Before the fix: 10 times.
+    assert!(large.0 < small.0 * 4 + slack, "the pump: {:?} for 64 messages to each channel, {:?} for 1024", small.0, large.0);
+    // The removal reads each message one time: 16 times the time. A removal that is quadratic in the length of
+    // the queue needs 256 times the time.
+    assert!(large.1 < small.1 * 32 + slack, "the removal: {:?} for 64 messages to each channel, {:?} for 1024", small.1, large.1);
 }
