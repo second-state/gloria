@@ -703,10 +703,12 @@ impl Page {
     }
 
     /// Adds an entry after the current entry, and the entries after the current entry go away. Above
-    /// `MAX_HISTORY_ENTRIES` the oldest entries go away.
+    /// `MAX_HISTORY_ENTRIES` the oldest entries go away. A traversal that waits for an entry that went away
+    /// makes a new entry (`remove_entries`).
     fn add_entry(&mut self, entry: HistoryEntry) {
-        if !self.nav.entries.is_empty() {
-            self.nav.entries.truncate(self.nav.index + 1);
+        let current = self.nav.index;
+        if self.nav.entries.len() > current + 1 {
+            self.remove_entries(|i, _| i > current);
         }
         self.nav.entries.push(entry);
         self.nav.index = self.nav.entries.len() - 1;
