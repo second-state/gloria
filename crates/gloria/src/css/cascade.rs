@@ -1223,15 +1223,16 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
             out.extend(d);
         }
     };
-    let dimension = |v: &str| -> Option<String> {
-        let v = v.trim_ascii();
-        let digits = v.trim_end_matches('%').trim_end_matches("px");
-        digits.parse::<f32>().ok().filter(|n| *n >= 0.0)?;
-        Some(if v.ends_with('%') {
-            v.to_string()
-        } else {
-            format!("{digits}px")
-        })
+    // HTML, section 15.2: "maps to the dimension property", and "(ignoring zero)" for the cells and for the
+    // width of a table. A pixel length is a non-negative integer.
+    use crate::microsyntax::{parse_dimension, parse_integer, parse_non_negative_integer, parse_nonzero_dimension, Dimension};
+    let css = |d: Dimension| match d {
+        Dimension::Length(v) => format!("{v}px"),
+        Dimension::Percentage(v) => format!("{v}%"),
+    };
+    let ignore_zero = |attr: &str| matches!(name, "td" | "th") || (name == "table" && attr == "width");
+    let dimension = |attr: &str, v: &str| -> Option<String> {
+        if ignore_zero(attr) { parse_nonzero_dimension(v) } else { parse_dimension(v) }.map(css)
     };
     let sized = matches!(
         name,
@@ -1252,13 +1253,17 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
     if name == "img" {
         // The `width` and `height` attributes of an image give the ratio of its box before the image loads, so
         // that the content after it does not move when the image arrives.
-        let number = |attr: &str| dom.attr(sizer, attr).and_then(|v| v.trim_ascii().parse::<f32>().ok()).filter(|n| *n > 0.0 && n.is_finite());
+        // "Map to the aspect-ratio property (using dimension rules)": a percentage gives no ratio.
+        let number = |attr: &str| match dom.attr(sizer, attr).and_then(parse_dimension) {
+            Some(Dimension::Length(v)) if v > 0.0 => Some(v),
+            _ => None,
+        };
         if let (Some(w), Some(h)) = (number("width"), number("height")) {
             add("aspect-ratio", &format!("auto {w} / {h}"));
         }
         if sizer != node {
             for prop in ["width", "height"] {
-                if let Some(v) = dom.attr(sizer, prop).and_then(dimension) {
+                if let Some(v) = dom.attr(sizer, prop).and_then(|v| dimension(prop, v)) {
                     add(prop, &v);
                 }
             }
@@ -1269,12 +1274,12 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
         match (&*a.name.local, name) {
             ("width" | "height", "img") if sizer != node => {}
             ("width", _) if sized => {
-                if let Some(v) = dimension(value) {
+                if let Some(v) = dimension("width", value) {
                     add("width", &v);
                 }
             }
             ("height", _) if sized && name != "hr" => {
-                if let Some(v) = dimension(value) {
+                if let Some(v) = dimension("height", value) {
                     add("height", &v);
                 }
             }
@@ -1282,12 +1287,14 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
                 add("background-color", &legacy_color(value))
             }
             // HTML, section 15.4.3: the border goes away if the value is zero or is not an integer.
-            ("frameborder", "iframe") if value.trim_ascii().parse::<i32>().map_or(true, |n| n == 0) => add("border-width", "0"),
+            ("frameborder", "iframe") if parse_integer(value).is_none_or(|n| n == 0) => add("border-width", "0"),
             ("text", "body") => add("color", &legacy_color(value)),
             ("color", "font") => add("color", &legacy_color(value)),
             ("face", "font") => add("font-family", value),
+            // The rules for parsing a legacy font size. A value without digits gives no hint.
             ("size", "font") => {
-                let size = match value.trim_ascii().parse::<i32>().unwrap_or(3).clamp(1, 7) {
+                let Some(size) = crate::microsyntax::parse_legacy_font_size(value) else { continue };
+                let size = match size {
                     1 => "x-small",
                     2 => "small",
                     3 => "medium",
@@ -1327,32 +1334,33 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
                 "all" | "both" => add("clear", "both"),
                 _ => {}
             },
+            // An error gives 1px. Zero gives no border.
             ("border", "table") => {
-                let width = value.trim_ascii().parse::<f32>().unwrap_or(1.0);
-                if width > 0.0 {
+                let width = parse_non_negative_integer(value).unwrap_or(1);
+                if width > 0 {
                     add("border", &format!("{width}px outset gray"));
                 }
             }
             ("border", "img") => {
-                if let Ok(width) = value.trim_ascii().parse::<f32>() {
+                if let Some(width) = parse_non_negative_integer(value).filter(|w| *w > 0) {
                     add("border", &format!("{width}px solid"));
                 }
             }
             ("cellspacing", "table") => {
-                if let Ok(v) = value.trim_ascii().parse::<f32>() {
+                if let Some(v) = parse_non_negative_integer(value) {
                     add("border-spacing", &format!("{v}px"));
                 }
             }
             ("hspace", "img") => {
-                if let Ok(v) = value.trim_ascii().parse::<f32>() {
-                    add("margin-left", &format!("{v}px"));
-                    add("margin-right", &format!("{v}px"));
+                if let Some(v) = parse_dimension(value).map(css) {
+                    add("margin-left", &v);
+                    add("margin-right", &v);
                 }
             }
             ("vspace", "img") => {
-                if let Ok(v) = value.trim_ascii().parse::<f32>() {
-                    add("margin-top", &format!("{v}px"));
-                    add("margin-bottom", &format!("{v}px"));
+                if let Some(v) = parse_dimension(value).map(css) {
+                    add("margin-top", &v);
+                    add("margin-bottom", &v);
                 }
             }
             _ => {}
@@ -1363,10 +1371,7 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
         let mut p = dom.parent_element(node);
         while let Some(n) = p {
             if dom.is_html(n, "table") {
-                if let Some(v) = dom
-                    .attr(n, "cellpadding")
-                    .and_then(|v| v.trim_ascii().parse::<f32>().ok())
-                {
+                if let Some(v) = dom.attr(n, "cellpadding").and_then(parse_non_negative_integer) {
                     add("padding", &format!("{v}px"));
                 }
                 break;

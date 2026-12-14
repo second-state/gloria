@@ -330,12 +330,8 @@ impl HostObject for Context {
 
 /// The value of the `width` or the `height` attribute of a `canvas` element: a non-negative integer, or the default.
 fn dimension(value: Option<&str>, default: u32) -> u32 {
-    let Some(text) = value else { return default };
-    let text = text.trim_start_matches([' ', '\t', '\n', '\x0c', '\r']);
-    let text = text.strip_prefix('+').unwrap_or(text);
-    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    match text[..digits].parse::<u64>() {
-        Ok(n) if digits > 0 && n <= i32::MAX as u64 => n as u32,
+    match value.and_then(crate::microsyntax::parse_non_negative_integer) {
+        Some(n) if n <= i32::MAX as i64 => n as u32,
         _ => default,
     }
 }

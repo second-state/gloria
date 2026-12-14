@@ -78,7 +78,7 @@ impl Page {
     }
 
     fn max_length(&self, n: NodeId) -> Option<usize> {
-        self.dom.attr(n, "maxlength")?.trim_ascii().parse().ok()
+        crate::microsyntax::parse_non_negative_integer(self.dom.attr(n, "maxlength")?).map(|v| v as usize)
     }
 
     fn is_multiline(&self, n: NodeId) -> bool {

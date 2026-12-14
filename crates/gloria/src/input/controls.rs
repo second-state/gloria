@@ -27,7 +27,7 @@ const POPUP_PAD: f32 = 8.0;
 
 fn is_list_box(page: &Page, select: NodeId) -> bool {
     let dom = &page.dom;
-    dom.has_attr(select, "multiple") || dom.attr(select, "size").and_then(|s| s.trim_ascii().parse::<u32>().ok()).is_some_and(|s| s > 1)
+    dom.has_attr(select, "multiple") || dom.attr(select, "size").and_then(crate::microsyntax::parse_non_negative_integer).is_some_and(|s| s > 1)
 }
 
 impl Page {

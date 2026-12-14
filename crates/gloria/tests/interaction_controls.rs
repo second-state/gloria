@@ -199,10 +199,10 @@ fn the_types_without_an_editor_have_a_box() {
     h.click_id("date");
     h.steps("End type:x");
     assert_eq!(h.value("date"), "2026-12-11x");
-    // A range has no editor: keys and text do not change it.
+    // A range has no editor: keys and text do not change it. Its value is the middle of 0 and 100.
     h.click_id("range");
     h.text("5");
-    assert_eq!(h.value("range"), "");
+    assert_eq!(h.value("range"), "50");
 }
 
 fn problem(html: &str) -> Option<ValidationProblem> {
@@ -234,7 +234,9 @@ fn constraint_validation_finds_the_problem_of_a_control() {
     assert_eq!(problem("<input id=x type=url value='example.com'>"), Some(TypeMismatch));
     assert_eq!(problem("<input id=x type=number value='12.5'>"), None);
     assert_eq!(problem("<input id=x type=number value='-1e3'>"), None);
-    assert_eq!(problem("<input id=x type=number value='12a'>"), Some(BadInput));
+    // The value sanitization algorithm makes the value empty. Bad input comes only from text that the user typed.
+    assert_eq!(problem("<input id=x type=number value='12a'>"), None);
+    assert_eq!(problem("<input id=x type=number value='12a' required>"), Some(ValueMissing));
     assert_eq!(problem("<input id=x type=number value='4' min=5>"), Some(RangeUnderflow));
     assert_eq!(problem("<input id=x type=number value='11' max=10>"), Some(RangeOverflow));
     assert_eq!(problem("<input id=x type=number value='7' min=5 max=10>"), None);

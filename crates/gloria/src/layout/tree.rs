@@ -450,15 +450,19 @@ struct Open {
 }
 
 impl Builder<'_> {
+    /// An attribute that is a non-negative integer greater than zero, or the default. A large value saturates.
     fn attr_u32(&self, node: NodeId, name: &str, default: u32) -> u32 {
-        self.dom.attr(node, name).and_then(|v| v.trim_ascii().parse::<u32>().ok()).filter(|v| *v > 0).unwrap_or(default)
+        let value = self.dom.attr(node, name).and_then(crate::microsyntax::parse_non_negative_integer);
+        value.filter(|v| *v > 0).map_or(default, |v| v.min(u32::MAX as i64) as u32)
     }
 
     /// The values for the `list-item` counter that an element gives without a declaration: the reset of a list,
     /// the increment of a list item, and the `value` attribute of an `li`.
     fn list_item_counter(&self, node: NodeId, style: &ComputedStyle, html: bool, name: &str) -> [Option<i32>; 3] {
         let dom = self.dom;
-        let number = |n: NodeId, attr: &str| dom.attr(n, attr).and_then(|v| v.trim_ascii().parse::<i32>().ok());
+        // The rules for parsing integers. A value outside of the range of `i32` is an error, as for the reflection
+        // of a `long` attribute.
+        let number = |n: NodeId, attr: &str| dom.attr(n, attr).and_then(crate::microsyntax::parse_integer).and_then(|v| i32::try_from(v).ok());
         let reversed = |n: NodeId| dom.is_html(n, "ol") && dom.has_attr(n, "reversed");
         let reset = match name {
             "ol" if html && reversed(node) => {
@@ -898,8 +902,10 @@ impl Builder<'_> {
                 }
             }
             "canvas" | "video" | "iframe" | "embed" | "object" | "svg" | "audio" => {
-                let dim = |attr: &str, default: f32| {
-                    dom.attr(node, attr).and_then(|v| v.trim_ascii().trim_end_matches("px").parse::<f32>().ok()).unwrap_or(default)
+                // A dimension value that is a length. A percentage gives the default.
+                let dim = |attr: &str, default: f32| match dom.attr(node, attr).and_then(crate::microsyntax::parse_dimension) {
+                    Some(crate::microsyntax::Dimension::Length(v)) => v as f32,
+                    _ => default,
                 };
                 if name == "audio" && !dom.has_attr(node, "controls") {
                     return Some(LayoutBox::new(style.clone(), Some(node), BoxKind::Replaced(Replaced::Empty(0.0, 0.0))));

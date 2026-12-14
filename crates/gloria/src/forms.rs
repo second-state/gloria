@@ -236,7 +236,7 @@ pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>, point: (i3
             // No file is selected: the entry is an empty file.
             out.push(Entry::file(name, "", "application/octet-stream", &[]));
         } else {
-            out.push(Entry::text(name, &dom.control_value(n)));
+            out.push(Entry::text(name, &value(dom, n)));
         }
     }
     out
@@ -258,13 +258,104 @@ pub enum ValidationProblem {
     CustomError,
 }
 
-/// A valid floating-point number of HTML.
-fn parse_number(text: &str) -> Option<f64> {
-    let ok = !text.is_empty()
-        && text.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
-        && !text.starts_with('+')
-        && !text.ends_with('.');
-    text.parse::<f64>().ok().filter(|v| ok && v.is_finite())
+/// The value of a form control as a script and the entry list see it. The value of an `input` element is the
+/// result of the value sanitization algorithm of its type (HTML Standard, section 4.10.5). The text that the user
+/// edits can be different: a number control keeps the text that the user typed, also if it is not a number.
+pub fn value(dom: &Dom, n: NodeId) -> String {
+    let raw = dom.control_value(n);
+    if dom.is_html(n, "input") { sanitize(dom, n, &raw) } else { raw }
+}
+
+/// The value sanitization algorithm of the type of an `input` element. The function is idempotent.
+/// Not implemented: the `alpha` and `colorspace` attributes of a color control (the value is always `#rrggbb`).
+pub fn sanitize(dom: &Dom, n: NodeId, value: &str) -> String {
+    use crate::microsyntax as m;
+    let strip_newlines = |v: &str| v.replace(['\n', '\r'], "");
+    match input_type(dom, n).as_str() {
+        "text" | "search" | "tel" | "password" => strip_newlines(value),
+        "email" if dom.has_attr(n, "multiple") => value.split(',').map(str::trim_ascii).collect::<Vec<_>>().join(","),
+        "email" | "url" => strip_newlines(value).trim_ascii().to_string(),
+        "number" if !m::is_valid_float(value) => String::new(),
+        "date" if !m::is_valid_date(value) => String::new(),
+        "month" if !m::is_valid_month(value) => String::new(),
+        "week" if !m::is_valid_week(value) => String::new(),
+        "time" if !m::is_valid_time(value) => String::new(),
+        "datetime-local" => m::normalize_local_date_time(value).unwrap_or_default(),
+        "range" => range_value(dom, n, value),
+        "color" => color_value(value),
+        _ => value.to_string(),
+    }
+}
+
+/// The value of a range control: a valid floating-point number, in the range, on a step (HTML Standard, section
+/// 4.10.5.1.14). The arithmetic rounds the result to the decimal digits of the step and of the step base, so that
+/// `0.3` with the step `0.1` stays `0.3`.
+fn range_value(dom: &Dom, n: NodeId, value: &str) -> String {
+    use crate::microsyntax::{parse_float, valid_float};
+    let attr = |name: &str| dom.attr(n, name).and_then(parse_float);
+    let min = attr("min").unwrap_or(0.0);
+    let max = attr("max").unwrap_or(100.0);
+    let mut v = valid_float(value).unwrap_or(if max < min { min } else { min + (max - min) / 2.0 });
+    if v < min {
+        v = min;
+    }
+    if max >= min && v > max {
+        v = max;
+    }
+    // The allowed value step: `any` gives none, and a value that is not a positive number gives the default 1.
+    let step = match dom.attr(n, "step") {
+        Some(s) if s.eq_ignore_ascii_case("any") => None,
+        s => Some(s.and_then(parse_float).filter(|s| *s > 0.0).unwrap_or(1.0)),
+    };
+    if let Some(step) = step {
+        // The step base: the minimum attribute, then the value attribute, then zero.
+        let base = attr("min").or_else(|| attr("value")).unwrap_or(0.0);
+        // The number of decimal digits that a number needs, or `None` for more than 17.
+        let decimals = |x: f64| (0..=17).find(|d| format!("{x:.d$}").parse::<f64>() == Ok(x));
+        let digits = decimals(step).zip(decimals(base)).map(|(a, b)| a.max(b));
+        let at = |k: f64| -> f64 {
+            let x = base + k * step;
+            digits.and_then(|d| format!("{x:.d$}").parse().ok()).unwrap_or(x)
+        };
+        let k = ((v - base) / step).round();
+        if at(k) != v {
+            // The nearest number on a step; of two, the one nearer to positive infinity.
+            let k = ((v - base) / step + 0.5).floor();
+            let mut r = at(k);
+            if max >= min && r > max {
+                r = at(((max - base) / step).floor());
+            }
+            if r < min {
+                r = at(((min - base) / step).ceil());
+            }
+            if r >= min && (max < min || r <= max) {
+                v = r;
+            }
+        }
+    }
+    gloria_js::numconv::number_to_string(v + 0.0)
+}
+
+/// The value of a color control: the CSS color of the value as `#rrggbb`, or `#000000` if the value is not a
+/// color. The alpha is ignored and `currentcolor` is black (HTML Standard, "update a color well control color").
+fn color_value(value: &str) -> String {
+    let mut input = cssparser::ParserInput::new(value);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let color = crate::css::values::parse_color(&mut parser).ok().filter(|_| parser.expect_exhausted().is_ok());
+    let c = color.map_or(crate::geom::Color::BLACK, |c| c.resolve(crate::geom::Color::BLACK));
+    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+}
+
+/// The `type` attribute of an `input` element changed: the value that the user or a script gave gets the value
+/// sanitization algorithm of the new type.
+pub(crate) fn type_changed(dom: &mut Dom, n: NodeId) {
+    if dom.is_html(n, "input") && dom.has_changed_value(n) {
+        let raw = dom.control_value(n);
+        let clean = sanitize(dom, n, &raw);
+        if clean != raw {
+            dom.set_control_value(n, &clean);
+        }
+    }
 }
 
 /// A valid email address of HTML (section 4.10.5.1.5).
@@ -336,7 +427,11 @@ pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
         "file" | "range" | "color" => return None,
         _ => {}
     }
-    let value = dom.control_value(n);
+    let value = value(dom, n);
+    // The text of a number control that is not a number gives the empty value and bad input.
+    if ty == "number" && value.is_empty() && !dom.control_value(n).is_empty() {
+        return problem(ValidationProblem::BadInput, "Enter a number.");
+    }
     if value.is_empty() {
         return if required { problem(ValidationProblem::ValueMissing, "Fill in this field.") } else { None };
     }
@@ -353,10 +448,11 @@ pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
             }
         }
         "number" => {
-            let Some(number) = parse_number(value.trim_ascii()) else {
+            use crate::microsyntax::parse_float;
+            let Some(number) = parse_float(&value) else {
                 return problem(ValidationProblem::BadInput, "Enter a number.");
             };
-            let limit = |name: &str| dom.attr(n, name).and_then(|v| parse_number(v.trim_ascii()));
+            let limit = |name: &str| dom.attr(n, name).and_then(parse_float);
             if let Some(min) = limit("min").filter(|min| number < *min) {
                 return Some((ValidationProblem::RangeUnderflow, format!("The value must be {min} or more.")));
             }
@@ -369,7 +465,7 @@ pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
     // The length limits apply only to a value that the user changed.
     if dom.has_changed_value(n) && matches!(ty.as_str(), "" | "text" | "search" | "tel" | "url" | "email" | "password") {
         let length = utf16_len(&value);
-        let limit = |name: &str| dom.attr(n, name).and_then(|v| v.trim_ascii().parse::<usize>().ok());
+        let limit = |name: &str| dom.attr(n, name).and_then(crate::microsyntax::parse_non_negative_integer).map(|v| v as usize);
         if let Some(min) = limit("minlength").filter(|min| length < *min) {
             return Some((ValidationProblem::TooShort, format!("Use {min} characters or more. The text has {length} now.")));
         }

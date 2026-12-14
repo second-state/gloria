@@ -1951,7 +1951,8 @@ pub trait DomTree {
         }
     }
 
-    /// The value of a form control. An `input` has its changed value or its `value` attribute. A `textarea` has its
+    /// The value of a form control. An `input` has its changed value, or its `value` attribute after the value
+    /// sanitization algorithm of its type (`forms::value` gives the value of a script). A `textarea` has its
     /// changed value or its text content. A `select` has the value of its first selected option.
     /// An `option` has its `value` attribute or its text.
     fn control_value(&self, n: NodeId) -> String {
@@ -1969,6 +1970,8 @@ pub trait DomTree {
                 Some(v) => v.to_string(),
                 None => self.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
             }
+        } else if e.is_html("input") {
+            crate::forms::sanitize(self.vm(), n, e.attr("value").unwrap_or(""))
         } else {
             e.attr("value").unwrap_or("").to_string()
         }
@@ -2059,7 +2062,7 @@ pub trait DomTree {
         if let Some(i) = options.iter().position(|o| self.option_selected(*o)) {
             return Some(i);
         }
-        let list_box = self.has_attr(select, "multiple") || self.attr(select, "size").and_then(|s| s.trim_ascii().parse::<u32>().ok()).is_some_and(|s| s > 1);
+        let list_box = self.has_attr(select, "multiple") || self.attr(select, "size").and_then(crate::microsyntax::parse_non_negative_integer).is_some_and(|s| s > 1);
         if list_box {
             return None;
         }
@@ -2420,6 +2423,7 @@ pub trait DomTree {
                 "open" if details => details_after_open(self.vm_mut(), n, was_open),
                 "name" if details => details_joins_group(self.vm_mut(), n),
                 "width" | "height" => crate::canvas::size_attr_changed(self.vm_mut(), n),
+                "type" => crate::forms::type_changed(self.vm_mut(), n),
                 _ => {}
             }
         }
@@ -2455,6 +2459,9 @@ pub trait DomTree {
                 }
                 if matches!(name, "width" | "height") {
                     crate::canvas::size_attr_changed(self.vm_mut(), n);
+                }
+                if name == "type" {
+                    crate::forms::type_changed(self.vm_mut(), n);
                 }
                 return true;
             }
