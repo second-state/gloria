@@ -46,7 +46,7 @@ pub fn sniff(data: &[u8]) -> Option<Format> {
 
 /// True if the engine decodes images of this MIME type. A `source` element with another `type` is skipped.
 pub fn decodes_type(mime: &str) -> bool {
-    let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let essence = crate::ascii::trim_http(mime.split(';').next().unwrap_or("")).to_ascii_lowercase();
     matches!(essence.as_str(), "image/png" | "image/x-png" | "image/apng" | "image/jpeg" | "image/pjpeg" | "image/gif" | "image/bmp" | "image/x-ms-bmp" | "image/webp" | "image/svg+xml")
 }
 

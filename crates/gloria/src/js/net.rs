@@ -558,8 +558,8 @@ fn pairs_or_strings(vm: &mut Vm, v: Value) -> JsResult<Vec<String>> {
     Ok(out)
 }
 
-/// `$.mime(text)`: `[essence, charset, serialized, kind]` of a MIME type, or `null`. `kind` is `json`, `html`,
-/// `xml`, `text`, or an empty string.
+/// `$.mime(text)`: `[essence, charset, serialized, kind, boundary]` of a MIME type, or `null`. `kind` is `json`,
+/// `html`, `xml`, `text`, or an empty string. `boundary` is the `boundary` parameter, or `null`.
 fn mime(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
     let Some(m) = MimeType::parse(&text) else { return Ok(Value::NULL) };
@@ -578,7 +578,11 @@ fn mime(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         Some(c) => vm.str(c),
         None => Value::NULL,
     };
-    let values = vec![vm.str(&m.essence()), charset, vm.str(&m.serialize()), vm.str(kind)];
+    let boundary = match m.parameter("boundary") {
+        Some(b) => vm.str(b),
+        None => Value::NULL,
+    };
+    let values = vec![vm.str(&m.essence()), charset, vm.str(&m.serialize()), vm.str(kind), boundary];
     Ok(Value::obj(vm.new_array(values)))
 }
 
@@ -647,9 +651,9 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 /// The value of a parameter of a `Content-Disposition` header.
 fn disposition_parameter(header: &str, name: &str) -> Option<String> {
     for part in header.split(';').skip(1) {
-        let (key, value) = part.trim().split_once('=')?;
-        if key.trim().eq_ignore_ascii_case(name) {
-            let value = value.trim();
+        let (key, value) = crate::ascii::trim_http_tab_space(part).split_once('=')?;
+        if crate::ascii::trim_http_tab_space(key).eq_ignore_ascii_case(name) {
+            let value = crate::ascii::trim_http_tab_space(value);
             let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
             // The escapes of `crate::net::form::escape_multipart_name`.
             return Some(value.replace("%0A", "\n").replace("%0D", "\r").replace("%22", "\""));
@@ -682,11 +686,11 @@ pub(crate) fn decode_multipart(body: &[u8], boundary: &str) -> Option<Vec<Entry>
         let (mut name, mut file_name, mut content_type) = (None, None, String::new());
         for line in head.split("\r\n") {
             let Some((key, value)) = line.split_once(':') else { continue };
-            if key.trim().eq_ignore_ascii_case("content-disposition") {
+            if crate::ascii::trim_http_tab_space(key).eq_ignore_ascii_case("content-disposition") {
                 name = disposition_parameter(value, "name");
                 file_name = disposition_parameter(value, "filename");
-            } else if key.trim().eq_ignore_ascii_case("content-type") {
-                content_type = value.trim().to_string();
+            } else if crate::ascii::trim_http_tab_space(key).eq_ignore_ascii_case("content-type") {
+                content_type = crate::ascii::trim_http_tab_space(value).to_string();
             }
         }
         let content = &body[start..end];

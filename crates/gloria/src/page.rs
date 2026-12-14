@@ -1422,13 +1422,13 @@ impl Core {
         self.title.clear();
         let old = std::mem::take(&mut self.doc_sheets);
         self.top_slots.clear();
-        let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim).unwrap_or("").to_string();
+        let media_of = |n: NodeId| dom.attr(n, "media").map(str::trim_ascii).unwrap_or("").to_string();
         let mut has_title = false;
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
             if dom.is_html(n, "title") && !has_title && scope.is_none() {
                 has_title = true;
-                self.title = dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" ");
+                self.title = dom.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" ");
             } else if dom.is_html(n, "style") || dom.is_html(n, "link") || crate::svg::inline::is_svg(dom, n, "style") {
                 let media = media_of(n);
                 // A `style` element of SVG is a style sheet of the document, as a `style` element of HTML is.
@@ -2926,7 +2926,7 @@ impl Page {
     /// an element that the page does not run.
     fn script_kind(&self, node: NodeId) -> Option<bool> {
         let dom: &Dom = &self.dom;
-        let ty = dom.attr(node, "type").map(|t| t.trim().to_ascii_lowercase());
+        let ty = dom.attr(node, "type").map(|t| t.trim_ascii().to_ascii_lowercase());
         match ty.as_deref() {
             Some("module") => Some(true),
             None | Some("") => (!dom.has_attr(node, "nomodule")).then_some(false),
@@ -2938,7 +2938,7 @@ impl Page {
     /// Adds the `imports` and the `scopes` of a `<script type="importmap">` element to the import maps of the
     /// document. `integrity` is not implemented: the console log gets a warning for it.
     fn add_import_map(&mut self, node: NodeId) {
-        let is_map = self.dom.attr(node, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"));
+        let is_map = self.dom.attr(node, "type").is_some_and(|t| t.trim_ascii().eq_ignore_ascii_case("importmap"));
         if !is_map || !self.dom.is_connected(node) || js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE {
             return;
         }
@@ -3245,7 +3245,7 @@ impl Page {
         if !matches!(file.scheme(), "http" | "https") || document.origin().same_origin(&file.origin()) {
             return true;
         }
-        let allowed = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin")).map(|(_, value)| value.trim());
+        let allowed = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin")).map(|(_, value)| crate::ascii::trim_http(value));
         allowed == Some("*") || allowed == Some(document.origin().serialize().as_str())
     }
 

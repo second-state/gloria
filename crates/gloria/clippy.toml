@@ -11,4 +11,9 @@ disallowed-methods = [
     { path = "char::is_lowercase", reason = "the Unicode version of the standard library is the version of the compiler" },
     { path = "char::is_uppercase", reason = "the Unicode version of the standard library is the version of the compiler" },
     { path = "char::is_numeric", reason = "the Unicode version of the standard library is the version of the compiler" },
+    # These remove each Unicode White_Space character. The standards name ASCII sets (`src/ascii.rs`).
+    { path = "str::trim", reason = "use str::trim_ascii (HTML, CSS), crate::ascii::trim_http, trim_http_tab_space, or trim_c0_space (URL); for Unicode White_Space use gloria_js::unicode::is_white_space" },
+    { path = "str::trim_start", reason = "use str::trim_ascii_start (HTML, CSS) or trim_start_matches with the set of the standard (src/ascii.rs)" },
+    { path = "str::trim_end", reason = "use str::trim_ascii_end (HTML, CSS) or trim_end_matches with the set of the standard (src/ascii.rs)" },
+    { path = "str::split_whitespace", reason = "use str::split_ascii_whitespace (HTML, CSS); for Unicode White_Space use gloria_js::unicode::is_white_space" },
 ]

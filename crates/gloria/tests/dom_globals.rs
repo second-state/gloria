@@ -131,7 +131,7 @@ const ABSENT: &str = "
 ";
 
 fn names(list: &str) -> Vec<&str> {
-    list.split_whitespace().collect()
+    list.split_ascii_whitespace().collect()
 }
 
 #[test]

@@ -381,12 +381,12 @@ fn parse_decls(text: &str) -> Vec<Decl> {
     parts.push(&text[start..]);
     for part in parts {
         let Some((name, value)) = part.split_once(':') else { continue };
-        let name = name.trim();
+        let name = name.trim_ascii();
         let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
-        let mut value = value.trim();
+        let mut value = value.trim_ascii();
         let mut important = false;
         if let Some(v) = value.strip_suffix("!important").or_else(|| value.strip_suffix("! important")) {
-            value = v.trim_end();
+            value = v.trim_ascii_end();
             important = true;
         }
         if name.is_empty() || value.is_empty() || !valid_value(&name, value) {
@@ -472,7 +472,7 @@ fn inline_decls(vm: &Vm, el: NodeId) -> Vec<Decl> {
 
 fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
     let mut decls = inline_decls(vm, el);
-    let value = value.trim();
+    let value = value.trim_ascii();
     if value.is_empty() {
         decls.retain(|d| d.0 != name);
     } else if valid_value(name, value) {

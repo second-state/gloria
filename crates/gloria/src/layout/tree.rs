@@ -451,14 +451,14 @@ struct Open {
 
 impl Builder<'_> {
     fn attr_u32(&self, node: NodeId, name: &str, default: u32) -> u32 {
-        self.dom.attr(node, name).and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| *v > 0).unwrap_or(default)
+        self.dom.attr(node, name).and_then(|v| v.trim_ascii().parse::<u32>().ok()).filter(|v| *v > 0).unwrap_or(default)
     }
 
     /// The values for the `list-item` counter that an element gives without a declaration: the reset of a list,
     /// the increment of a list item, and the `value` attribute of an `li`.
     fn list_item_counter(&self, node: NodeId, style: &ComputedStyle, html: bool, name: &str) -> [Option<i32>; 3] {
         let dom = self.dom;
-        let number = |n: NodeId, attr: &str| dom.attr(n, attr).and_then(|v| v.trim().parse::<i32>().ok());
+        let number = |n: NodeId, attr: &str| dom.attr(n, attr).and_then(|v| v.trim_ascii().parse::<i32>().ok());
         let reversed = |n: NodeId| dom.is_html(n, "ol") && dom.has_attr(n, "reversed");
         let reset = match name {
             "ol" if html && reversed(node) => {
@@ -899,7 +899,7 @@ impl Builder<'_> {
             }
             "canvas" | "video" | "iframe" | "embed" | "object" | "svg" | "audio" => {
                 let dim = |attr: &str, default: f32| {
-                    dom.attr(node, attr).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).unwrap_or(default)
+                    dom.attr(node, attr).and_then(|v| v.trim_ascii().trim_end_matches("px").parse::<f32>().ok()).unwrap_or(default)
                 };
                 if name == "audio" && !dom.has_attr(node, "controls") {
                     return Some(LayoutBox::new(style.clone(), Some(node), BoxKind::Replaced(Replaced::Empty(0.0, 0.0))));
@@ -966,7 +966,7 @@ impl Builder<'_> {
                     .into_iter()
                     .map(|n| match dom.attr(n, "label") {
                         Some(l) => l.to_string(),
-                        None => dom.text_content(n).split_whitespace().collect::<Vec<_>>().join(" "),
+                        None => dom.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
                     })
                     .collect();
                 let size = self.attr_u32(node, "size", 0);

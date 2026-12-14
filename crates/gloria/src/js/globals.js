@@ -9,7 +9,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, parentOf, connected, firstOf, lastOf, nextOf, previousOf, textOf, tree, transferOf, messageEvent, str, usv, num, member, seq, callOperation } = S;
+  const { secret, expose, fail, report, setTimer, clearTimer, dispatch, isNode, parentOf, connected, firstOf, lastOf, nextOf, previousOf, textOf, tree, transferOf, messageEvent, str, usv, num, member, seq, callOperation, trimAscii } = S;
   const Event = win.Event, doc = win.document;
   // The function of the start: a script can put its own function in the place of the global.
   const getComputedStyle = win.getComputedStyle;
@@ -359,7 +359,7 @@
 
   // The four margins of `rootMargin`, as `[value, isPercent]`, in the order top, right, bottom, left.
   const parseMargin = (text) => {
-    const parts = text.trim().split(/\s+/).filter((p) => p !== '');
+    const parts = trimAscii(text).split(/[\t\n\f\r ]+/).filter((p) => p !== '');
     if (parts.length > 4) throw new SyntaxError('rootMargin has more than four values');
     const values = parts.map((p) => {
       const m = /^(-?\d*\.?\d+)(px|%)$/.exec(p);
@@ -574,7 +574,7 @@
       } else if (c === '{') {
         depth++;
       } else if ((c === '}' && depth > 0 && --depth === 0) || (c === ';' && depth === 0)) {
-        const rule = text.slice(from, i + 1).replace(/^(\s|\/\*[^]*?\*\/)+/, '').trim();
+        const rule = trimAscii(text.slice(from, i + 1).replace(/^([\t\n\f\r ]|\/\*[^]*?\*\/)+/, ''));
         if (rule !== '' && rule !== ';') rules.push(rule);
         from = i + 1;
       }
@@ -596,7 +596,7 @@
     get parentStyleSheet() { return this.#sheet; }
     get parentRule() { this.#text; return null; }
     get type() { const at = /^@([-\w]+)/.exec(this.#text); return at === null ? 1 : ruleTypes[at[1].toLowerCase()] ?? 0; }
-    get selectorText() { return this.#text.startsWith('@') ? undefined : this.#text.slice(0, this.#text.indexOf('{')).trim(); }
+    get selectorText() { return this.#text.startsWith('@') ? undefined : trimAscii(this.#text.slice(0, this.#text.indexOf('{'))); }
   }
   const sheets = new WeakMap();
   // The adopted sheets of a document or of a shadow root: the list and its proxy (`adoptedStyleSheets`).

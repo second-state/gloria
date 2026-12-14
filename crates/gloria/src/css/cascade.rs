@@ -1096,7 +1096,7 @@ fn resolve_custom(
     // A CSS-wide keyword is the full value (CSS Custom Properties, section 2.3). The initial value of a custom
     // property is the guaranteed-invalid value, so `var()` uses its fallback. A custom property inherits, and no
     // style sheet of the user agent sets one, so `unset`, `revert`, and `revert-layer` give the inherited value.
-    let keyword = raw.trim();
+    let keyword = raw.trim_ascii();
     if keyword.eq_ignore_ascii_case("initial") {
         return None;
     }
@@ -1162,7 +1162,7 @@ fn substitute_depth(
                 }
             }
             let end = end?;
-            let name = rest[4..comma.unwrap_or(end)].trim();
+            let name = rest[4..comma.unwrap_or(end)].trim_ascii();
             let fallback = comma.map(|c| &rest[c + 1..end]);
             let value = if is_var { lookup(name) } else { None };
             match (value, fallback) {
@@ -1224,7 +1224,7 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
         }
     };
     let dimension = |v: &str| -> Option<String> {
-        let v = v.trim();
+        let v = v.trim_ascii();
         let digits = v.trim_end_matches('%').trim_end_matches("px");
         digits.parse::<f32>().ok().filter(|n| *n >= 0.0)?;
         Some(if v.ends_with('%') {
@@ -1252,7 +1252,7 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
     if name == "img" {
         // The `width` and `height` attributes of an image give the ratio of its box before the image loads, so
         // that the content after it does not move when the image arrives.
-        let number = |attr: &str| dom.attr(sizer, attr).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| *n > 0.0 && n.is_finite());
+        let number = |attr: &str| dom.attr(sizer, attr).and_then(|v| v.trim_ascii().parse::<f32>().ok()).filter(|n| *n > 0.0 && n.is_finite());
         if let (Some(w), Some(h)) = (number("width"), number("height")) {
             add("aspect-ratio", &format!("auto {w} / {h}"));
         }
@@ -1282,12 +1282,12 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
                 add("background-color", &legacy_color(value))
             }
             // HTML, section 15.4.3: the border goes away if the value is zero or is not an integer.
-            ("frameborder", "iframe") if value.trim().parse::<i32>().map_or(true, |n| n == 0) => add("border-width", "0"),
+            ("frameborder", "iframe") if value.trim_ascii().parse::<i32>().map_or(true, |n| n == 0) => add("border-width", "0"),
             ("text", "body") => add("color", &legacy_color(value)),
             ("color", "font") => add("color", &legacy_color(value)),
             ("face", "font") => add("font-family", value),
             ("size", "font") => {
-                let size = match value.trim().parse::<i32>().unwrap_or(3).clamp(1, 7) {
+                let size = match value.trim_ascii().parse::<i32>().unwrap_or(3).clamp(1, 7) {
                     1 => "x-small",
                     2 => "small",
                     3 => "medium",
@@ -1328,29 +1328,29 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
                 _ => {}
             },
             ("border", "table") => {
-                let width = value.trim().parse::<f32>().unwrap_or(1.0);
+                let width = value.trim_ascii().parse::<f32>().unwrap_or(1.0);
                 if width > 0.0 {
                     add("border", &format!("{width}px outset gray"));
                 }
             }
             ("border", "img") => {
-                if let Ok(width) = value.trim().parse::<f32>() {
+                if let Ok(width) = value.trim_ascii().parse::<f32>() {
                     add("border", &format!("{width}px solid"));
                 }
             }
             ("cellspacing", "table") => {
-                if let Ok(v) = value.trim().parse::<f32>() {
+                if let Ok(v) = value.trim_ascii().parse::<f32>() {
                     add("border-spacing", &format!("{v}px"));
                 }
             }
             ("hspace", "img") => {
-                if let Ok(v) = value.trim().parse::<f32>() {
+                if let Ok(v) = value.trim_ascii().parse::<f32>() {
                     add("margin-left", &format!("{v}px"));
                     add("margin-right", &format!("{v}px"));
                 }
             }
             ("vspace", "img") => {
-                if let Ok(v) = value.trim().parse::<f32>() {
+                if let Ok(v) = value.trim_ascii().parse::<f32>() {
                     add("margin-top", &format!("{v}px"));
                     add("margin-bottom", &format!("{v}px"));
                 }
@@ -1365,7 +1365,7 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
             if dom.is_html(n, "table") {
                 if let Some(v) = dom
                     .attr(n, "cellpadding")
-                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .and_then(|v| v.trim_ascii().parse::<f32>().ok())
                 {
                     add("padding", &format!("{v}px"));
                 }
@@ -1379,7 +1379,7 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
 
 /// Changes a color attribute of HTML to CSS text. A value of six hex digits without `#` gets the `#`.
 fn legacy_color(value: &str) -> String {
-    let v = value.trim();
+    let v = value.trim_ascii();
     if (v.len() == 6 || v.len() == 3) && v.chars().all(|c| c.is_ascii_hexdigit()) {
         format!("#{v}")
     } else {

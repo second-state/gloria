@@ -29,7 +29,7 @@ pub(crate) fn prepare_script(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     if slot(vm, node.value(), SLOT_STARTED) == Value::TRUE || !vm.is_connected(node) {
         return Ok(());
     }
-    let ty = vm.attr(node, "type").map(|t| t.trim().to_ascii_lowercase());
+    let ty = vm.attr(node, "type").map(|t| t.trim_ascii().to_ascii_lowercase());
     let module = match ty.as_deref() {
         Some("module") => true,
         None | Some("") => false,

@@ -124,7 +124,7 @@ fn find_header(headers: &[(String, String)], name: &str) -> Option<String> {
 
 /// The parts of a list of the CORS headers (`splitList` of `net.js`).
 fn split_list(value: Option<String>) -> Vec<String> {
-    value.map(|v| v.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default()
+    value.map(|v| v.split(',').map(|p| crate::ascii::trim_http_tab_space(p).to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default()
 }
 
 impl KeptFetch {

@@ -40,7 +40,7 @@ impl FontSource {
         }
         // A `data:` URL has a MIME type, and another URL has a path with an extension.
         if let Some(rest) = self.url.get(..5).filter(|p| p.eq_ignore_ascii_case("data:")).map(|_| &self.url[5..]) {
-            let mime = rest.split([';', ',']).next().unwrap_or("").trim().to_ascii_lowercase();
+            let mime = rest.split([';', ',']).next().unwrap_or("").trim_ascii().to_ascii_lowercase();
             return match mime.rsplit(['/', '-']).next().unwrap_or("") {
                 "woff2" => Some(FontFormats::WOFF2),
                 "woff" => Some(FontFormats::WOFF),

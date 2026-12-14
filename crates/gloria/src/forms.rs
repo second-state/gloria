@@ -342,21 +342,21 @@ pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
     }
     match ty.as_str() {
         "email" => {
-            let valid = if dom.has_attr(n, "multiple") { value.split(',').all(|part| is_email(part.trim())) } else { is_email(&value) };
+            let valid = if dom.has_attr(n, "multiple") { value.split(',').all(|part| is_email(part.trim_ascii())) } else { is_email(&value) };
             if !valid {
                 return problem(ValidationProblem::TypeMismatch, "Enter an email address.");
             }
         }
         "url" => {
-            if Url::parse(value.trim(), None).is_err() {
+            if Url::parse(value.trim_ascii(), None).is_err() {
                 return problem(ValidationProblem::TypeMismatch, "Enter a URL.");
             }
         }
         "number" => {
-            let Some(number) = parse_number(value.trim()) else {
+            let Some(number) = parse_number(value.trim_ascii()) else {
                 return problem(ValidationProblem::BadInput, "Enter a number.");
             };
-            let limit = |name: &str| dom.attr(n, name).and_then(|v| parse_number(v.trim()));
+            let limit = |name: &str| dom.attr(n, name).and_then(|v| parse_number(v.trim_ascii()));
             if let Some(min) = limit("min").filter(|min| number < *min) {
                 return Some((ValidationProblem::RangeUnderflow, format!("The value must be {min} or more.")));
             }
@@ -369,7 +369,7 @@ pub fn validate(dom: &Dom, n: NodeId) -> Option<(ValidationProblem, String)> {
     // The length limits apply only to a value that the user changed.
     if dom.has_changed_value(n) && matches!(ty.as_str(), "" | "text" | "search" | "tel" | "url" | "email" | "password") {
         let length = utf16_len(&value);
-        let limit = |name: &str| dom.attr(n, name).and_then(|v| v.trim().parse::<usize>().ok());
+        let limit = |name: &str| dom.attr(n, name).and_then(|v| v.trim_ascii().parse::<usize>().ok());
         if let Some(min) = limit("minlength").filter(|min| length < *min) {
             return Some((ValidationProblem::TooShort, format!("Use {min} characters or more. The text has {length} now.")));
         }
@@ -559,7 +559,7 @@ impl Page {
         let dom = &self.dom;
         let entries = entry_list(dom, form, submitter, point);
         let attr = |own: &str, of_form: &str| submitter.and_then(|s| dom.attr(s, own)).or_else(|| dom.attr(form, of_form));
-        let action = attr("formaction", "action").map(str::trim).filter(|a| !a.is_empty());
+        let action = attr("formaction", "action").filter(|a| !a.is_empty());
         let action = match action {
             Some(a) => crate::navigate::resolve(&self.c.base_url, a),
             None => self.c.url.clone(),

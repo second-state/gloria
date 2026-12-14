@@ -241,7 +241,7 @@ fn an_image_that_failed_shows_an_icon_and_its_alt_text() {
     h.page.navigate(&url("/page"));
     h.settle();
     let dump = h.page.dump_layout();
-    let lines: Vec<&str> = dump.lines().map(str::trim).collect();
+    let lines: Vec<&str> = dump.lines().map(str::trim_ascii).collect();
     let after = |id: &str, count: usize| {
         let at = lines.iter().position(|l| l.contains(&format!("<img#{id}>"))).unwrap_or_else(|| panic!("{id} has no box\n{dump}"));
         lines[at..=at + count].join(" | ")

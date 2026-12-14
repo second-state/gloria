@@ -10,7 +10,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, mix, fail, setTimer, str, num, member } = S;
+  const { expose, mix, fail, setTimer, str, num, member, trimAscii } = S;
   const P = (name) => win[name].prototype;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   // The largest number of pixels of one ImageData object: the limit of the bitmap of a canvas.
@@ -146,25 +146,26 @@
   // The matrix of a transform list of CSS with absolute lengths: `matrix()`, `translate()`, `scale()`, `rotate()`, ...
   const parseTransform = (text) => {
     let m = IDENTITY.slice(), flat = true;
-    const source = text.trim();
+    const source = trimAscii(text);
     if (source === '' || source === 'none') return [m, true];
-    const pattern = /\s*([a-zA-Z0-9]+)\(([^()]*)\)\s*/y;
+    const pattern = /[\t\n\f\r ]*([a-zA-Z0-9]+)\(([^()]*)\)[\t\n\f\r ]*/y;
     let at = 0;
     const angle = (v) => {
-      const match = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(deg|rad|grad|turn)?$/i.exec(v.trim());
+      const match = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(deg|rad|grad|turn)?$/i.exec(trimAscii(v));
       if (!match || (!match[2] && Number(match[1]) !== 0)) throw new DOMException('The transform has an angle that does not parse', 'SyntaxError');
       const n = Number(match[1]);
       return { deg: n, rad: n * 180 / Math.PI, grad: n * 0.9, turn: n * 360 }[(match[2] || 'deg').toLowerCase()];
     };
     const length = (v) => {
-      const match = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(px)?$/i.exec(v.trim());
+      const match = /^(-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(px)?$/i.exec(trimAscii(v));
       if (!match || (!match[2] && Number(match[1]) !== 0)) throw new DOMException('The transform has a length that is not absolute', 'SyntaxError');
       return Number(match[1]);
     };
     const number = (v) => {
-      const n = Number(v.trim());
-      if (v.trim() === '' || Number.isNaN(n)) throw new DOMException('The transform has a number that does not parse', 'SyntaxError');
-      return n;
+      // `Number` would accept more: white space of JavaScript, `0x10`, and `Infinity`.
+      const match = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.exec(trimAscii(v));
+      if (!match) throw new DOMException('The transform has a number that does not parse', 'SyntaxError');
+      return Number(match[0]);
     };
     while (at < source.length) {
       pattern.lastIndex = at;
