@@ -30,6 +30,16 @@ pub const EVAL_SUPER_PROP: u8 = 2;
 pub const EVAL_SUPER_CALL: u8 = 4;
 pub const EVAL_NO_ARGUMENTS: u8 = 8;
 
+/// One link of a chain of member accesses and calls (`Compiler::access_chain`).
+enum Link<'e> {
+    /// `x.p`, `x[k]`, or `x.#p`: the member expression.
+    Member(&'e Expr),
+    /// `x.p(...)`: the call expression. Its callee is a member expression, and `x` is the `this` value of the call.
+    Method(&'e Expr),
+    /// `x(...)`: the call expression.
+    Call(&'e Expr),
+}
+
 /// One item of the scope chain that a direct `eval` sees. The chain starts at the innermost scope.
 #[derive(Debug, Clone)]
 enum ChainItem {
@@ -2834,16 +2844,24 @@ impl<'h> Compiler<'h> {
 
     /// Evaluate and return the register that holds the result. A local variable returns its own register. Do not copy.
     fn expr_any(&mut self, e: &Expr) -> R<Reg> {
+        match self.local_reg(e)? {
+            Some(reg) => Ok(reg),
+            None => self.expr_tmp(e),
+        }
+    }
+
+    /// If the expression is the name of a local variable that is ready, return the register of the variable.
+    fn local_reg(&mut self, e: &Expr) -> R<Option<Reg>> {
         if let Expr::Ident(n) = e {
             if self.dyn_depth == 0 || self.dyn_scopes(n).is_empty() {
                 if let Loc::Reg { reg, kind, ready } = self.resolve(n)? {
                     if !kind.tdz() || ready {
-                        return Ok(reg);
+                        return Ok(Some(reg));
                     }
                 }
             }
         }
-        self.expr_tmp(e)
+        Ok(None)
     }
 
     /// Evaluate. An anonymous function or class uses `name` as its name.
@@ -2866,10 +2884,45 @@ impl<'h> Compiler<'h> {
         Ok(())
     }
 
+    /// Compile one expression. This function only dispatches. Each form with local values is a function with
+    /// `#[inline(never)]`: one level of nesting then has only the frame of the form that runs on the stack, not the
+    /// locals of all forms (`docs/js-engine-design.md`, section 5a).
     fn expr_inner(&mut self, e: &Expr, dst: Reg) -> R<()> {
         if scope::too_deep() {
             return Err(TOO_DEEP.into());
         }
+        match e {
+            Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Null | Expr::BigInt(_) | Expr::Regex { .. } => self.literal(e, dst),
+            Expr::Template { .. } => self.template(e, dst),
+            Expr::TaggedTemplate { .. } => self.tagged_template(e, dst),
+            Expr::Ident(n) => self.load_var(n, dst),
+            Expr::This | Expr::NewTarget | Expr::ImportMeta => self.special_value(e, dst),
+            Expr::ImportCall(_) | Expr::ImportCallWithOptions { .. } | Expr::ImportPhaseCall { .. } => self.import_call(e, dst),
+            Expr::Array(_) => self.array_literal(e, dst),
+            Expr::Object(props) => self.object_literal(props, dst),
+            Expr::Function(_) => self.function_value(e, dst),
+            Expr::Class(c) => self.class(c, dst, None),
+            Expr::Unary { op, arg } => self.unary(*op, arg, dst),
+            Expr::Update { .. } => self.update(e, dst),
+            Expr::Binary { .. } => self.binary_chain(e, dst),
+            Expr::Logical { .. } => self.logical_chain(e, dst),
+            Expr::Assign { op, target, value } => self.assign(op, target, value, dst),
+            Expr::Cond { .. } => self.cond_chain(e, dst),
+            Expr::Member { .. } | Expr::Call { .. } => self.access_chain(e, dst),
+            Expr::New { .. } => self.new_expr(e, dst),
+            Expr::OptionalChain(_) => self.optional_chain(e, dst),
+            Expr::SuperMember(prop) => self.super_member(prop, dst),
+            Expr::SuperCall(_) => self.super_call(e, dst),
+            Expr::Seq(_) => self.seq(e, dst),
+            Expr::Yield { .. } => self.yield_expr(e, dst),
+            Expr::Await(_) => self.await_expr(e, dst),
+            Expr::PrivateIn { .. } => self.private_in(e, dst),
+        }
+    }
+
+    /// A number, a string, a boolean, `null`, a BigInt, or a regular expression literal.
+    #[inline(never)]
+    fn literal(&mut self, e: &Expr, dst: Reg) -> R<()> {
         match e {
             Expr::Num(n) => self.load_num(*n, dst),
             Expr::Str(s) => {
@@ -2896,62 +2949,78 @@ impl<'h> Compiler<'h> {
                 let idx = fs.regexps.len() as u32 - 1;
                 self.emit(Instr::NewRegExp { dst, idx });
             }
-            Expr::Template { quasis, exprs } => {
-                let acc = self.alloc()?;
-                let s = self.alloc()?;
-                let atom = self.heap.atom_u16(&quasis[0]);
-                self.emit(Instr::LoadStr { dst: acc, atom });
-                for (i, ex) in exprs.iter().enumerate() {
-                    self.expr(ex, s)?;
-                    self.emit(Instr::ToString { dst: s, src: s });
-                    self.emit(Instr::Bin { op: BinaryOp::Add, dst: acc, a: acc, b: s });
-                    if !quasis[i + 1].is_empty() {
-                        let atom = self.heap.atom_u16(&quasis[i + 1]);
-                        self.emit(Instr::LoadStr { dst: s, atom });
-                        self.emit(Instr::Bin { op: BinaryOp::Add, dst: acc, a: acc, b: s });
-                    }
-                }
-                self.emit(Instr::Move { dst, src: acc });
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn template(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::Template { quasis, exprs } = e else { unreachable!() };
+        let acc = self.alloc()?;
+        let s = self.alloc()?;
+        let atom = self.heap.atom_u16(&quasis[0]);
+        self.emit(Instr::LoadStr { dst: acc, atom });
+        for (i, ex) in exprs.iter().enumerate() {
+            self.expr(ex, s)?;
+            self.emit(Instr::ToString { dst: s, src: s });
+            self.emit(Instr::Bin { op: BinaryOp::Add, dst: acc, a: acc, b: s });
+            if !quasis[i + 1].is_empty() {
+                let atom = self.heap.atom_u16(&quasis[i + 1]);
+                self.emit(Instr::LoadStr { dst: s, atom });
+                self.emit(Instr::Bin { op: BinaryOp::Add, dst: acc, a: acc, b: s });
             }
-            Expr::TaggedTemplate { tag, cooked, raw, exprs } => {
-                let base = self.alloc()?;
-                let this = self.alloc()?;
-                self.callee(tag, base, this)?;
-                let tpl = self.alloc()?;
-                {
-                    let m = self.mark();
-                    let c = self.alloc()?;
-                    let r = self.alloc()?;
-                    let t = self.alloc()?;
-                    self.emit(Instr::NewArray { dst: c });
-                    self.emit(Instr::NewArray { dst: r });
-                    for (ck, rw) in cooked.iter().zip(raw) {
-                        match ck {
-                            Some(s) => {
-                                let atom = self.heap.atom_u16(s);
-                                self.emit(Instr::LoadStr { dst: t, atom });
-                            }
-                            None => {
-                                self.emit(Instr::LoadUndef { dst: t });
-                            }
-                        }
-                        self.emit(Instr::ArrayPush { arr: c, src: t });
-                        let atom = self.heap.atom_u16(rw);
+        }
+        self.emit(Instr::Move { dst, src: acc });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn tagged_template(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::TaggedTemplate { tag, cooked, raw, exprs } = e else { unreachable!() };
+        let base = self.alloc()?;
+        let this = self.alloc()?;
+        self.callee(tag, base, this)?;
+        let tpl = self.alloc()?;
+        {
+            let m = self.mark();
+            let c = self.alloc()?;
+            let r = self.alloc()?;
+            let t = self.alloc()?;
+            self.emit(Instr::NewArray { dst: c });
+            self.emit(Instr::NewArray { dst: r });
+            for (ck, rw) in cooked.iter().zip(raw) {
+                match ck {
+                    Some(s) => {
+                        let atom = self.heap.atom_u16(s);
                         self.emit(Instr::LoadStr { dst: t, atom });
-                        self.emit(Instr::ArrayPush { arr: r, src: t });
                     }
-                    let idx = self.fs().ntemplates;
-                    self.fs().ntemplates += 1;
-                    self.emit(Instr::GetTemplate { dst: tpl, cooked: c, raw: r, idx });
-                    self.release(m);
+                    None => {
+                        self.emit(Instr::LoadUndef { dst: t });
+                    }
                 }
-                for ex in exprs {
-                    let r = self.alloc()?;
-                    self.expr(ex, r)?;
-                }
-                self.emit(Instr::Call { dst, base, argc: exprs.len() as u16 + 1 });
+                self.emit(Instr::ArrayPush { arr: c, src: t });
+                let atom = self.heap.atom_u16(rw);
+                self.emit(Instr::LoadStr { dst: t, atom });
+                self.emit(Instr::ArrayPush { arr: r, src: t });
             }
-            Expr::Ident(n) => self.load_var(n, dst)?,
+            let idx = self.fs().ntemplates;
+            self.fs().ntemplates += 1;
+            self.emit(Instr::GetTemplate { dst: tpl, cooked: c, raw: r, idx });
+            self.release(m);
+        }
+        for ex in exprs {
+            let r = self.alloc()?;
+            self.expr(ex, r)?;
+        }
+        self.emit(Instr::Call { dst, base, argc: exprs.len() as u16 + 1 });
+        Ok(())
+    }
+
+    /// `this`, `new.target`, and `import.meta`.
+    #[inline(never)]
+    fn special_value(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        match e {
             Expr::This => {
                 if matches!(self.resolve(THIS)?, Loc::Global) {
                     self.emit(Instr::LoadThis { dst });
@@ -2969,352 +3038,535 @@ impl<'h> Compiler<'h> {
             Expr::ImportMeta => {
                 self.emit(Instr::ImportMeta { dst });
             }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// `import(...)`, also with options and with a phase.
+    #[inline(never)]
+    fn import_call(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let m = self.mark();
+        let t = self.alloc()?;
+        let o = self.alloc()?;
+        match e {
             Expr::ImportCall(spec) => {
-                let m = self.mark();
-                let t = self.alloc()?;
-                self.alloc()?;
                 self.expr(spec, t)?;
                 self.emit(Instr::ImportCall { dst, spec: t, has_options: false, phase: ImportPhase::Evaluation });
-                self.release(m);
             }
             Expr::ImportCallWithOptions { specifier, options } => {
-                let m = self.mark();
-                let t = self.alloc()?;
-                let o = self.alloc()?;
                 self.expr(specifier, t)?;
                 self.expr(options, o)?;
                 self.emit(Instr::ImportCall { dst, spec: t, has_options: true, phase: ImportPhase::Evaluation });
-                self.release(m);
             }
             Expr::ImportPhaseCall { phase, specifier, options } => {
-                let m = self.mark();
-                let t = self.alloc()?;
-                let o = self.alloc()?;
                 self.expr(specifier, t)?;
                 if let Some(options) = options {
                     self.expr(options, o)?;
                 }
                 self.emit(Instr::ImportCall { dst, spec: t, has_options: options.is_some(), phase: *phase });
+            }
+            _ => unreachable!(),
+        }
+        self.release(m);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn array_literal(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::Array(elems) = e else { unreachable!() };
+        let arr = self.alloc()?;
+        let t = self.alloc()?;
+        self.emit(Instr::NewArray { dst: arr });
+        for el in elems {
+            match el {
+                ArrayElem::Hole => {
+                    self.emit(Instr::ArrayPushHole { arr });
+                }
+                ArrayElem::Expr(e) => {
+                    self.expr(e, t)?;
+                    self.emit(Instr::ArrayPush { arr, src: t });
+                }
+                ArrayElem::Spread(e) => {
+                    self.expr(e, t)?;
+                    self.emit(Instr::ArraySpread { arr, src: t });
+                }
+            }
+        }
+        self.emit(Instr::Move { dst, src: arr });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn function_value(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::Function(f) = e else { unreachable!() };
+        let idx = self.function(f, None, false)?;
+        self.emit(Instr::Closure { dst, idx });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn update(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::Update { op, prefix, arg } = e else { unreachable!() };
+        if let Expr::Ident(n) = &**arg {
+            if let Some(reg) = self.plain_local(n)?.filter(|reg| *reg != dst) {
+                // Postfix: the result is the old value as a number.
+                let src = if *prefix { reg } else { dst };
+                if !*prefix {
+                    self.emit(Instr::ToNumeric { dst, src: reg });
+                }
+                self.emit(match op {
+                    UpdateOp::Inc => Instr::Inc { dst: reg, src },
+                    UpdateOp::Dec => Instr::Dec { dst: reg, src },
+                });
+                if *prefix {
+                    self.emit(Instr::Move { dst, src: reg });
+                }
+                return Ok(());
+            }
+        }
+        let r = self.prepare_ref_expr(arg)?;
+        let old = self.alloc()?;
+        let new = self.alloc()?;
+        self.ref_key_once(&r);
+        self.ref_get(&r, old)?;
+        self.emit(Instr::ToNumeric { dst: old, src: old });
+        self.emit(match op {
+            UpdateOp::Inc => Instr::Inc { dst: new, src: old },
+            UpdateOp::Dec => Instr::Dec { dst: new, src: old },
+        });
+        self.ref_set(&r, new)?;
+        self.emit(Instr::Move { dst, src: if *prefix { new } else { old } });
+        Ok(())
+    }
+
+    /// A chain `a || b || c` is a loop: the left side of each link is the link before it.
+    #[inline(never)]
+    fn logical_chain(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let mut links = Vec::new();
+        let mut first = e;
+        while let Expr::Logical { op, left, right } = first {
+            links.push((*op, &**right));
+            first = left;
+        }
+        self.expr(first, dst)?;
+        for (op, right) in links.into_iter().rev() {
+            let j = self.logical_jump(op, dst);
+            self.expr(right, dst)?;
+            self.patch_here(j);
+        }
+        Ok(())
+    }
+
+    /// A chain `a ? b : c ? d : e` is a loop: the third operand of each link is the next link.
+    #[inline(never)]
+    fn cond_chain(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let mut ends = Vec::new();
+        let mut x = e;
+        while let Expr::Cond { test, cons, alt } = x {
+            let j = self.jump_if_false(test)?;
+            self.expr(cons, dst)?;
+            ends.push(self.jmp());
+            self.patch_here(j);
+            x = alt;
+        }
+        self.expr(x, dst)?;
+        for j in ends {
+            self.patch_here(j);
+        }
+        Ok(())
+    }
+
+    /// Compile a chain of member accesses and calls, such as `a.b(c).d[e]`, with a loop. In the syntax tree, the
+    /// object or the callee of each link is the link before it. A recursive compile used a frame of `expr_inner`
+    /// and the frames of the call for each link, so a long chain of a minified script was too deep for the stack.
+    /// All links use two registers: each link puts its value where the next link reads it.
+    #[inline(never)]
+    fn access_chain(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        if scope::is_arguments_length(e) && self.arguments_is_count()? {
+            self.argc_read = true;
+            let r = self.load_raw("arguments", dst);
+            self.argc_read = false;
+            return r.map(|_| ());
+        }
+        // The links from the last link to the first link. `first` is the expression before the first link. It is
+        // `None` if the first link is a call that compiles its callee itself (`callee`).
+        let mut links = Vec::new();
+        let mut x = e;
+        let first = loop {
+            match x {
+                // `arguments.length` after the first link can be the count of the arguments (see above).
+                Expr::Member { object, .. } if links.is_empty() || !scope::is_arguments_length(x) => {
+                    links.push(Link::Member(x));
+                    x = object;
+                }
+                Expr::Call { callee, .. } => match &**callee {
+                    Expr::Member { object, .. } => {
+                        links.push(Link::Method(x));
+                        x = object;
+                    }
+                    Expr::Call { .. } => {
+                        links.push(Link::Call(x));
+                        x = callee;
+                    }
+                    _ => {
+                        links.push(Link::Call(x));
+                        break None;
+                    }
+                },
+                _ => break Some(x),
+            }
+        };
+        // A member access reads the object from `slot`. A call reads the callee from `slot` and `this` from
+        // `slot + 1`, and its arguments follow. The object of the first link can be a local variable: then a
+        // chain of one link needs no register, and no code reads `slot`.
+        let calls = links.iter().any(|l| !matches!(l, Link::Member(_)));
+        let local = match (first, links.last()) {
+            (Some(x), Some(Link::Member(_))) => self.local_reg(x)?,
+            _ => None,
+        };
+        let slot = if links.len() == 1 && local.is_some() {
+            dst
+        } else {
+            let slot = self.alloc()?;
+            if calls {
+                self.alloc()?;
+            }
+            slot
+        };
+        let top = self.mark();
+        for (i, link) in links.iter().enumerate().rev() {
+            // The last link puts its value in `dst`. Each other link puts it where the next link reads it.
+            let out = match i.checked_sub(1).map(|next| &links[next]) {
+                None => dst,
+                Some(Link::Method(_)) => slot + 1,
+                Some(_) => slot,
+            };
+            let at_first = i + 1 == links.len();
+            match *link {
+                Link::Member(m) => {
+                    let Expr::Member { prop, optional, pos, .. } = m else { unreachable!() };
+                    let obj = match (at_first, local) {
+                        (true, Some(r)) => r,
+                        (true, None) => {
+                            let Some(x) = first else { unreachable!() };
+                            self.expr(x, slot)?;
+                            slot
+                        }
+                        (false, _) => slot,
+                    };
+                    if *optional {
+                        self.chain_exit(obj)?;
+                    }
+                    self.member_get(prop, obj, at_first && local.is_some(), *pos, out)?;
+                }
+                Link::Method(c) => {
+                    let Expr::Call { callee, args, optional, pos } = c else { unreachable!() };
+                    let Expr::Member { object, prop, optional: optional_member, pos: member_pos } = &**callee else { unreachable!() };
+                    if at_first {
+                        self.expr(object, slot + 1)?;
+                    }
+                    if *optional_member {
+                        self.chain_exit(slot + 1)?;
+                    }
+                    self.method_get(prop, slot, *member_pos)?;
+                    self.call_args(callee, args, *optional, *pos, slot, out)?;
+                }
+                Link::Call(c) => {
+                    let Expr::Call { callee, args, optional, pos } = c else { unreachable!() };
+                    if at_first {
+                        self.callee(callee, slot, slot + 1)?;
+                    } else {
+                        self.emit(Instr::LoadUndef { dst: slot + 1 });
+                    }
+                    self.call_args(callee, args, *optional, *pos, slot, out)?;
+                }
+            }
+            self.release(top);
+        }
+        Ok(())
+    }
+
+    /// Read the property `prop` of the object in `obj` into `dst`. If `local` is true, `obj` is the register of a
+    /// local variable: the code of a computed key can change it, so the read uses a copy.
+    fn member_get(&mut self, prop: &MemberProp, obj: Reg, local: bool, pos: u32, dst: Reg) -> R<()> {
+        match prop {
+            MemberProp::Name(n) => {
+                let name = self.atom(n);
+                self.at(pos);
+                self.emit(Instr::GetNamed { dst, obj, name, ic: 0 });
+            }
+            MemberProp::Computed(k) => {
+                let obj = if local && !is_simple(k) {
+                    let t = self.alloc()?;
+                    self.emit(Instr::Move { dst: t, src: obj });
+                    t
+                } else {
+                    obj
+                };
+                let key = self.expr_any(k)?;
+                self.at(pos);
+                self.emit(Instr::GetIndexed { dst, obj, key });
+            }
+            MemberProp::Private(n) => {
+                let key = self.alloc()?;
+                self.load_raw(&scope::private_var(n), key)?;
+                self.emit(Instr::GetPrivate { dst, obj, key });
+            }
+        }
+        Ok(())
+    }
+
+    /// Read the method `prop` of the object in `base + 1` (the `this` value of the call) into `base`.
+    fn method_get(&mut self, prop: &MemberProp, base: Reg, pos: u32) -> R<()> {
+        let this = base + 1;
+        match prop {
+            MemberProp::Name(n) => {
+                let name = self.atom(n);
+                self.at(pos);
+                self.emit(Instr::GetNamed { dst: base, obj: this, name, ic: 0 });
+            }
+            MemberProp::Computed(k) => {
+                let m = self.mark();
+                let key = self.alloc()?;
+                self.expr(k, key)?;
+                self.at(pos);
+                self.emit(Instr::GetIndexed { dst: base, obj: this, key });
                 self.release(m);
             }
-            Expr::Array(elems) => {
-                let arr = self.alloc()?;
-                let t = self.alloc()?;
-                self.emit(Instr::NewArray { dst: arr });
-                for el in elems {
-                    match el {
-                        ArrayElem::Hole => {
-                            self.emit(Instr::ArrayPushHole { arr });
-                        }
-                        ArrayElem::Expr(e) => {
-                            self.expr(e, t)?;
-                            self.emit(Instr::ArrayPush { arr, src: t });
-                        }
-                        ArrayElem::Spread(e) => {
-                            self.expr(e, t)?;
-                            self.emit(Instr::ArraySpread { arr, src: t });
-                        }
-                    }
-                }
-                self.emit(Instr::Move { dst, src: arr });
-            }
-            Expr::Object(props) => self.object_literal(props, dst)?,
-            Expr::Function(f) => {
-                let idx = self.function(f, None, false)?;
-                self.emit(Instr::Closure { dst, idx });
-            }
-            Expr::Class(c) => self.class(c, dst, None)?,
-            Expr::Unary { op, arg } => self.unary(*op, arg, dst)?,
-            Expr::Update { op, prefix, arg } => {
-                if let Expr::Ident(n) = &**arg {
-                    if let Some(reg) = self.plain_local(n)?.filter(|reg| *reg != dst) {
-                        // Postfix: the result is the old value as a number.
-                        let src = if *prefix { reg } else { dst };
-                        if !*prefix {
-                            self.emit(Instr::ToNumeric { dst, src: reg });
-                        }
-                        self.emit(match op {
-                            UpdateOp::Inc => Instr::Inc { dst: reg, src },
-                            UpdateOp::Dec => Instr::Dec { dst: reg, src },
-                        });
-                        if *prefix {
-                            self.emit(Instr::Move { dst, src: reg });
-                        }
-                        return Ok(());
-                    }
-                }
-                let r = self.prepare_ref_expr(arg)?;
-                let old = self.alloc()?;
-                let new = self.alloc()?;
-                self.ref_key_once(&r);
-                self.ref_get(&r, old)?;
-                self.emit(Instr::ToNumeric { dst: old, src: old });
-                self.emit(match op {
-                    UpdateOp::Inc => Instr::Inc { dst: new, src: old },
-                    UpdateOp::Dec => Instr::Dec { dst: new, src: old },
-                });
-                self.ref_set(&r, new)?;
-                self.emit(Instr::Move { dst, src: if *prefix { new } else { old } });
-            }
-            Expr::Binary { .. } => self.binary_chain(e, dst)?,
-            Expr::Logical { .. } => {
-                // A chain `a || b || c` is a loop: the left side of each link is the link before it.
-                let mut links = Vec::new();
-                let mut first = e;
-                while let Expr::Logical { op, left, right } = first {
-                    links.push((*op, &**right));
-                    first = left;
-                }
-                self.expr(first, dst)?;
-                for (op, right) in links.into_iter().rev() {
-                    let j = self.logical_jump(op, dst);
-                    self.expr(right, dst)?;
-                    self.patch_here(j);
-                }
-            }
-            Expr::Assign { op, target, value } => self.assign(op, target, value, dst)?,
-            Expr::Cond { test, cons, alt } => {
-                let j = self.jump_if_false(test)?;
-                self.expr(cons, dst)?;
-                let j2 = self.jmp();
-                self.patch_here(j);
-                self.expr(alt, dst)?;
-                self.patch_here(j2);
-            }
-            Expr::Call { callee, args, optional, pos } => self.call(callee, args, *optional, *pos, dst)?,
-            Expr::New { callee, args, pos } => {
-                let base = self.alloc()?;
-                self.alloc()?;
-                self.expr(callee, base)?;
-                if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
-                    let arr = self.args_array(args)?;
-                    self.at(*pos);
-                    self.emit(Instr::NewSpread { dst, callee: base, args: arr });
-                } else {
-                    for a in args {
-                        let Arg::Expr(a) = a else { unreachable!() };
-                        let r = self.alloc()?;
-                        self.expr(a, r)?;
-                    }
-                    self.at(*pos);
-                    self.emit(Instr::New { dst, base, argc: args.len() as u16 });
-                }
-            }
-            Expr::Member { .. } if scope::is_arguments_length(e) && self.arguments_is_count()? => {
-                self.argc_read = true;
-                let r = self.load_raw("arguments", dst);
-                self.argc_read = false;
-                r?;
-            }
-            Expr::Member { object, prop, optional, pos } => {
-                let obj = self.expr_any(object)?;
-                if *optional {
-                    self.chain_exit(obj)?;
-                }
-                match prop {
-                    MemberProp::Name(n) => {
-                        let name = self.atom(n);
-                        self.at(*pos);
-                        self.emit(Instr::GetNamed { dst, obj, name, ic: 0 });
-                    }
-                    MemberProp::Computed(k) => {
-                        // Evaluating the key can change the variable that holds the object, so copy it first.
-                        let obj = if is_simple(k) {
-                            obj
-                        } else {
-                            let t = self.alloc()?;
-                            self.emit(Instr::Move { dst: t, src: obj });
-                            t
-                        };
-                        let key = self.expr_any(k)?;
-                        self.at(*pos);
-                        self.emit(Instr::GetIndexed { dst, obj, key });
-                    }
-                    MemberProp::Private(n) => {
-                        let key = self.alloc()?;
-                        self.load_raw(&scope::private_var(n), key)?;
-                        self.emit(Instr::GetPrivate { dst, obj, key });
-                    }
-                }
-            }
-            Expr::OptionalChain(inner) => {
-                self.fs().chain_exits.push(Vec::new());
-                self.expr(inner, dst)?;
-                let exits = self.fs().chain_exits.pop().unwrap();
-                if !exits.is_empty() {
-                    let end = self.jmp();
-                    for x in exits {
-                        self.patch_here(x);
-                    }
-                    self.emit(Instr::LoadUndef { dst });
-                    self.patch_here(end);
-                }
-            }
-            Expr::SuperMember(prop) => {
-                let r = self.super_ref(prop)?;
-                self.ref_get(&r, dst)?;
-            }
-            Expr::SuperCall(args) => {
-                let derived = self.fs().is_derived;
-                if !derived && matches!(self.resolve(scope::ACTIVE_FN)?, Loc::Global) {
-                    return Err("super() outside a derived constructor".into());
-                }
-                let arr = self.args_array(args)?;
-                let res = self.alloc()?;
-                let mut ctor = None;
-                if derived {
-                    self.emit(Instr::SuperCall { dst: res, args: arr });
-                } else {
-                    // In an arrow function or in eval code: the constructor and `new.target` are in hidden variables.
-                    let func = self.alloc()?;
-                    let nt = self.alloc()?;
-                    self.load_raw(scope::ACTIVE_FN, func)?;
-                    self.load_raw(NEW_TARGET, nt)?;
-                    self.emit(Instr::SuperCallIn { dst: res, args: arr, func });
-                    ctor = Some(func);
-                }
-                let t = self.alloc()?;
-                let loc = self.load_raw(THIS, t)?;
-                self.emit(Instr::ThrowIfNotEmpty { src: t });
-                match loc {
-                    Loc::Reg { reg, .. } => {
-                        self.emit(Instr::Move { dst: reg, src: res });
-                    }
-                    Loc::Box { reg, .. } => {
-                        self.emit(Instr::SetBox { boxr: reg, src: res });
-                    }
-                    Loc::Upval { idx, .. } => {
-                        self.emit(Instr::SetUpval { idx, src: res });
-                    }
-                    _ => return Err("internal error: this in derived class constructor".into()),
-                }
-                match ctor {
-                    None => self.emit(Instr::InitFields { this_reg: res }),
-                    Some(func) => self.emit(Instr::InitFieldsOf { this_reg: res, func }),
-                };
-                self.emit(Instr::Move { dst, src: res });
-            }
-            Expr::Seq(es) => {
-                for (i, ex) in es.iter().enumerate() {
-                    if i + 1 == es.len() {
-                        self.expr(ex, dst)?;
-                    } else {
-                        let m = self.mark();
-                        let t = self.alloc()?;
-                        self.expr(ex, t)?;
-                        self.release(m);
-                    }
-                }
-            }
-            Expr::Yield { arg, delegate } => {
-                if !self.fs().is_generator {
-                    return Err("internal error: yield is not in a generator".into());
-                }
-                if *delegate && self.fs().is_async {
-                    let iter = self.alloc()?;
-                    self.alloc()?;
-                    self.alloc()?;
-                    let val = self.alloc()?;
-                    let mode = self.alloc()?;
-                    let smode = self.alloc()?;
-                    let c = self.alloc()?;
-                    let t = self.alloc()?;
-                    self.expr(arg.as_ref().unwrap(), val)?;
-                    self.emit(Instr::GetAsyncIterator { iter, src: val });
-                    self.emit(Instr::LoadUndef { dst: val });
-                    self.emit(Instr::LoadInt { dst: mode, v: 0 });
-                    let top = self.here();
-                    self.emit(Instr::Move { dst: smode, src: mode });
-                    self.emit(Instr::YieldStarCall { iter, val });
-                    self.emit(Instr::LoadInt { dst: c, v: 2 });
-                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
-                    let ret_await = self.emit(Instr::JmpTrue { cond: t, target: 0 });
-                    self.emit_await(val);
-                    self.emit(Instr::YieldStarCheck { val, smode });
-                    self.emit(Instr::LoadInt { dst: c, v: 1 });
-                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
-                    let done = self.emit(Instr::JmpTrue { cond: t, target: 0 });
-                    self.emit(Instr::LoadInt { dst: c, v: 2 });
-                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
-                    let ret = self.emit(Instr::JmpTrue { cond: t, target: 0 });
-                    self.emit(Instr::Yield { dst: val, src: val, kind: 0 });
-                    self.jmp_to(top);
-                    self.patch_here(ret_await);
-                    self.emit_await(val);
-                    self.patch_here(ret);
-                    self.unwind_ctl(0)?;
-                    self.emit_return(val)?;
-                    self.patch_here(done);
-                    self.emit(Instr::Move { dst, src: val });
-                } else if *delegate {
-                    let iter = self.alloc()?;
-                    self.alloc()?;
-                    self.alloc()?;
-                    let val = self.alloc()?;
-                    let mode = self.alloc()?;
-                    let c = self.alloc()?;
-                    let t = self.alloc()?;
-                    self.expr(arg.as_ref().unwrap(), val)?;
-                    self.emit(Instr::GetIterator { iter, src: val });
-                    self.emit(Instr::LoadUndef { dst: val });
-                    self.emit(Instr::LoadInt { dst: mode, v: 0 });
-                    let top = self.here();
-                    self.emit(Instr::YieldStarStep { iter, val });
-                    self.emit(Instr::LoadInt { dst: c, v: 1 });
-                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
-                    let done = self.emit(Instr::JmpTrue { cond: t, target: 0 });
-                    self.emit(Instr::LoadInt { dst: c, v: 2 });
-                    self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
-                    let ret = self.emit(Instr::JmpTrue { cond: t, target: 0 });
-                    self.emit(Instr::Yield { dst: val, src: val, kind: 1 });
-                    self.jmp_to(top);
-                    self.patch_here(ret);
-                    self.unwind_ctl(0)?;
-                    self.emit_return(val)?;
-                    self.patch_here(done);
-                    self.emit(Instr::Move { dst, src: val });
-                } else {
-                    let val = self.alloc()?;
-                    self.alloc()?;
-                    match arg {
-                        Some(a) => self.expr(a, val)?,
-                        None => {
-                            self.emit(Instr::LoadUndef { dst: val });
-                        }
-                    }
-                    if self.fs().is_async {
-                        self.emit_await(val);
-                    }
-                    self.emit(Instr::Yield { dst: val, src: val, kind: 0 });
-                    let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
-                    self.unwind_ctl(0)?;
-                    self.emit_return(val)?;
-                    self.patch_here(j);
-                    self.emit(Instr::Move { dst, src: val });
-                }
-            }
-            Expr::Await(arg) => {
-                if !self.fs().is_async {
-                    return Err("await outside an async function".into());
-                }
-                let val = self.alloc()?;
-                self.alloc()?;
-                self.expr(arg, val)?;
-                self.emit(Instr::Yield { dst: val, src: val, kind: 2 });
-                // The engine resumes an await with next (0) or throw (2) only.
-                let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
-                self.patch_here(j);
-                self.emit(Instr::Move { dst, src: val });
-            }
-            Expr::PrivateIn { name, object } => {
+            MemberProp::Private(n) => {
                 let m = self.mark();
-                let obj = self.expr_any(object)?;
                 let key = self.alloc()?;
-                self.load_raw(&scope::private_var(name), key)?;
-                self.emit(Instr::HasPrivate { dst, obj, key });
+                self.load_raw(&scope::private_var(n), key)?;
+                self.emit(Instr::GetPrivate { dst: base, obj: this, key });
                 self.release(m);
             }
         }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn new_expr(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::New { callee, args, pos } = e else { unreachable!() };
+        let base = self.alloc()?;
+        self.alloc()?;
+        self.expr(callee, base)?;
+        if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
+            let arr = self.args_array(args)?;
+            self.at(*pos);
+            self.emit(Instr::NewSpread { dst, callee: base, args: arr });
+        } else {
+            for a in args {
+                let Arg::Expr(a) = a else { unreachable!() };
+                let r = self.alloc()?;
+                self.expr(a, r)?;
+            }
+            self.at(*pos);
+            self.emit(Instr::New { dst, base, argc: args.len() as u16 });
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn optional_chain(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::OptionalChain(inner) = e else { unreachable!() };
+        self.fs().chain_exits.push(Vec::new());
+        self.expr(inner, dst)?;
+        let exits = self.fs().chain_exits.pop().unwrap();
+        if !exits.is_empty() {
+            let end = self.jmp();
+            for x in exits {
+                self.patch_here(x);
+            }
+            self.emit(Instr::LoadUndef { dst });
+            self.patch_here(end);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn super_member(&mut self, prop: &MemberProp, dst: Reg) -> R<()> {
+        let r = self.super_ref(prop)?;
+        self.ref_get(&r, dst)
+    }
+
+    #[inline(never)]
+    fn super_call(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::SuperCall(args) = e else { unreachable!() };
+        let derived = self.fs().is_derived;
+        if !derived && matches!(self.resolve(scope::ACTIVE_FN)?, Loc::Global) {
+            return Err("super() outside a derived constructor".into());
+        }
+        let arr = self.args_array(args)?;
+        let res = self.alloc()?;
+        let mut ctor = None;
+        if derived {
+            self.emit(Instr::SuperCall { dst: res, args: arr });
+        } else {
+            // In an arrow function or in eval code: the constructor and `new.target` are in hidden variables.
+            let func = self.alloc()?;
+            let nt = self.alloc()?;
+            self.load_raw(scope::ACTIVE_FN, func)?;
+            self.load_raw(NEW_TARGET, nt)?;
+            self.emit(Instr::SuperCallIn { dst: res, args: arr, func });
+            ctor = Some(func);
+        }
+        let t = self.alloc()?;
+        let loc = self.load_raw(THIS, t)?;
+        self.emit(Instr::ThrowIfNotEmpty { src: t });
+        match loc {
+            Loc::Reg { reg, .. } => {
+                self.emit(Instr::Move { dst: reg, src: res });
+            }
+            Loc::Box { reg, .. } => {
+                self.emit(Instr::SetBox { boxr: reg, src: res });
+            }
+            Loc::Upval { idx, .. } => {
+                self.emit(Instr::SetUpval { idx, src: res });
+            }
+            _ => return Err("internal error: this in derived class constructor".into()),
+        }
+        match ctor {
+            None => self.emit(Instr::InitFields { this_reg: res }),
+            Some(func) => self.emit(Instr::InitFieldsOf { this_reg: res, func }),
+        };
+        self.emit(Instr::Move { dst, src: res });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn seq(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::Seq(es) = e else { unreachable!() };
+        for (i, ex) in es.iter().enumerate() {
+            if i + 1 == es.len() {
+                self.expr(ex, dst)?;
+            } else {
+                let m = self.mark();
+                let t = self.alloc()?;
+                self.expr(ex, t)?;
+                self.release(m);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn yield_expr(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::Yield { arg, delegate } = e else { unreachable!() };
+        if !self.fs().is_generator {
+            return Err("internal error: yield is not in a generator".into());
+        }
+        if *delegate && self.fs().is_async {
+            let iter = self.alloc()?;
+            self.alloc()?;
+            self.alloc()?;
+            let val = self.alloc()?;
+            let mode = self.alloc()?;
+            let smode = self.alloc()?;
+            let c = self.alloc()?;
+            let t = self.alloc()?;
+            self.expr(arg.as_ref().unwrap(), val)?;
+            self.emit(Instr::GetAsyncIterator { iter, src: val });
+            self.emit(Instr::LoadUndef { dst: val });
+            self.emit(Instr::LoadInt { dst: mode, v: 0 });
+            let top = self.here();
+            self.emit(Instr::Move { dst: smode, src: mode });
+            self.emit(Instr::YieldStarCall { iter, val });
+            self.emit(Instr::LoadInt { dst: c, v: 2 });
+            self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+            let ret_await = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+            self.emit_await(val);
+            self.emit(Instr::YieldStarCheck { val, smode });
+            self.emit(Instr::LoadInt { dst: c, v: 1 });
+            self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+            let done = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+            self.emit(Instr::LoadInt { dst: c, v: 2 });
+            self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+            let ret = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+            self.emit(Instr::Yield { dst: val, src: val, kind: 0 });
+            self.jmp_to(top);
+            self.patch_here(ret_await);
+            self.emit_await(val);
+            self.patch_here(ret);
+            self.unwind_ctl(0)?;
+            self.emit_return(val)?;
+            self.patch_here(done);
+            self.emit(Instr::Move { dst, src: val });
+        } else if *delegate {
+            let iter = self.alloc()?;
+            self.alloc()?;
+            self.alloc()?;
+            let val = self.alloc()?;
+            let mode = self.alloc()?;
+            let c = self.alloc()?;
+            let t = self.alloc()?;
+            self.expr(arg.as_ref().unwrap(), val)?;
+            self.emit(Instr::GetIterator { iter, src: val });
+            self.emit(Instr::LoadUndef { dst: val });
+            self.emit(Instr::LoadInt { dst: mode, v: 0 });
+            let top = self.here();
+            self.emit(Instr::YieldStarStep { iter, val });
+            self.emit(Instr::LoadInt { dst: c, v: 1 });
+            self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+            let done = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+            self.emit(Instr::LoadInt { dst: c, v: 2 });
+            self.emit(Instr::Bin { op: BinaryOp::StrictEq, dst: t, a: mode, b: c });
+            let ret = self.emit(Instr::JmpTrue { cond: t, target: 0 });
+            self.emit(Instr::Yield { dst: val, src: val, kind: 1 });
+            self.jmp_to(top);
+            self.patch_here(ret);
+            self.unwind_ctl(0)?;
+            self.emit_return(val)?;
+            self.patch_here(done);
+            self.emit(Instr::Move { dst, src: val });
+        } else {
+            let val = self.alloc()?;
+            self.alloc()?;
+            match arg {
+                Some(a) => self.expr(a, val)?,
+                None => {
+                    self.emit(Instr::LoadUndef { dst: val });
+                }
+            }
+            if self.fs().is_async {
+                self.emit_await(val);
+            }
+            self.emit(Instr::Yield { dst: val, src: val, kind: 0 });
+            let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
+            self.unwind_ctl(0)?;
+            self.emit_return(val)?;
+            self.patch_here(j);
+            self.emit(Instr::Move { dst, src: val });
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn await_expr(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::Await(arg) = e else { unreachable!() };
+        if !self.fs().is_async {
+            return Err("await outside an async function".into());
+        }
+        let val = self.alloc()?;
+        self.alloc()?;
+        self.expr(arg, val)?;
+        self.emit(Instr::Yield { dst: val, src: val, kind: 2 });
+        // The engine resumes an await with next (0) or throw (2) only.
+        let j = self.emit(Instr::JmpResumeNext { val, target: 0 });
+        self.patch_here(j);
+        self.emit(Instr::Move { dst, src: val });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn private_in(&mut self, e: &Expr, dst: Reg) -> R<()> {
+        let Expr::PrivateIn { name, object } = e else { unreachable!() };
+        let m = self.mark();
+        let obj = self.expr_any(object)?;
+        let key = self.alloc()?;
+        self.load_raw(&scope::private_var(name), key)?;
+        self.emit(Instr::HasPrivate { dst, obj, key });
+        self.release(m);
         Ok(())
     }
 
@@ -3626,28 +3878,7 @@ impl<'h> Compiler<'h> {
                 if *optional {
                     self.chain_exit(this)?;
                 }
-                match prop {
-                    MemberProp::Name(n) => {
-                        let name = self.atom(n);
-                        self.at(*pos);
-                        self.emit(Instr::GetNamed { dst: base, obj: this, name, ic: 0 });
-                    }
-                    MemberProp::Computed(k) => {
-                        let m = self.mark();
-                        let key = self.alloc()?;
-                        self.expr(k, key)?;
-                        self.at(*pos);
-                        self.emit(Instr::GetIndexed { dst: base, obj: this, key });
-                        self.release(m);
-                    }
-                    MemberProp::Private(n) => {
-                        let m = self.mark();
-                        let key = self.alloc()?;
-                        self.load_raw(&scope::private_var(n), key)?;
-                        self.emit(Instr::GetPrivate { dst: base, obj: this, key });
-                        self.release(m);
-                    }
-                }
+                self.method_get(prop, base, *pos)?;
             }
             // `(a?.b)()`: the call gets `a` as `this`.
             Expr::OptionalChain(inner) if matches!(**inner, Expr::Member { .. }) => {
@@ -3717,10 +3948,10 @@ impl<'h> Compiler<'h> {
         Ok(arr)
     }
 
-    fn call(&mut self, callee: &Expr, args: &[Arg], optional: bool, pos: u32, dst: Reg) -> R<()> {
-        let base = self.alloc()?;
-        let this = self.alloc()?;
-        self.callee(callee, base, this)?;
+    /// Compile the arguments and the call. The callee is in `base`, and `this` is in `base + 1`. The arguments follow
+    /// them: no other register is in use above `base + 1`.
+    fn call_args(&mut self, callee: &Expr, args: &[Arg], optional: bool, pos: u32, base: Reg, dst: Reg) -> R<()> {
+        let this = base + 1;
         if optional {
             self.chain_exit(base)?;
         }

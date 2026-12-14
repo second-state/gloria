@@ -100,6 +100,9 @@ fn cases() -> Vec<(&'static str, String)> {
         ("parse-functions-over-limit", js(format!("{}1{}", rep("(function(){", 50000), rep("})", 50000)))),
         ("parse-html-inline-script", format!("html:<script>{}1{}</script>x", rep("[", 50000), rep("]", 50000))),
         ("parse-html-handler", format!("html:<body onload='{}1{}'>x", rep("(", 50000), rep(")", 50000))),
+        // A chain of 9600 member accesses and calls, and a comma sequence of 50000 items: the compiler reads them with a loop.
+        ("compile-access-chain", js(format!("var o={{m(){{return o}}}};o.c=o;o[0]=o;o{}===o", rep(".m(1).c[0]", 2400)))),
+        ("compile-comma", js(format!("var x=({}1);x", rep("1,", 50000)))),
         // ---- More cases of calls ----
         // In the cases with the name `in-recursion`, a function calls itself through a native function until the
         // stack has only its reserve. Then each level tries the work again, so the work runs at each small

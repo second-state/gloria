@@ -803,8 +803,16 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
     level of the syntax tree. The parser counts the links (`MAX_CHAIN`, 10000) and also needs
     `CHAIN_LINK_STACK` (256 bytes) of free stack for each link, because the drop of the tree and the other
     readers of member and call chains are recursive: `SyntaxError: expression too long`. The scope analysis
-    (`walk_expr`) and the compiler (`binary_chain`, `Expr::Logical`) read a chain of binary or logical
-    operators with a loop: a recursive compile needed 19.7 KB of stack for each link in a debug build.
+    (`walk_expr`) and the compiler read these chains with a loop: a chain of binary or logical operators
+    (`binary_chain`, `logical_chain`), a chain of member accesses and calls such as `a.b(c).d[e]`
+    (`access_chain`), and a chain of conditional operators `a ? b : c ? d : e` (`cond_chain`). A comma sequence
+    is a list in the syntax tree. All links of an access chain use the same two registers. A recursive compile
+    needed this stack for each link (measured with the longest chain that compiles with two stack budgets):
+    in a debug build 19.0 KB for `.b`, 22.0 KB for `()` and `.b()`, and 18.3 KB for `? :`; in a release build
+    0.4 KB for `.b` and 0.6 KB for `()`. On the thread of 2 MB of a debug test, a chain of 96 member accesses
+    was too deep. Now the parser is the limit of these chains. The compiler still recurses for each level of
+    the other forms: `**` and assignments (their right side is the next level), parentheses, unary operators, `new`,
+    tagged templates, and the expressions in the arguments, the keys, and the literals.
   - The scope analysis and the compiler: `scope.rs` sets a flag, the compiler returns `TOO_DEEP`, and the
     caller makes the same SyntaxError. The parser stops first in almost all cases.
   - A call from a native function into the interpreter (`call_native`, `run_nested`, getters, proxies, bound
@@ -844,6 +852,14 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   `parse_unary` has no frame. At the deepest point of the parse of the largest script of the bindings, the probe
   thread uses 67 KB with rustc 1.100.1 and 68 KB with rustc 1.96.0 (85 KB and 75 KB before the change). A new
   arm of these functions calls a function.
+  `Compiler::expr_inner` follows the same rule. Each level of an expression goes through it. Its frame was
+  18.1 KB in a debug build and 320 bytes in a release build (rustc 1.100.1, AArch64, the prologue in
+  `llvm-objdump`). Now each form is a function with `#[inline(never)]` (`access_chain`, `update`,
+  `yield_expr`, and the others), and the frame is 272 bytes and 80 bytes. In a debug build, one level of a
+  unary operator now needs 3.7 KB (21.8 KB before), and one level of `**` or of an assignment 6.2 KB to
+  6.4 KB (19.7 KB to 24.4 KB before). In a release build, one level of a unary operator needs 0.3 KB (0.6 KB
+  before), and one level of `**` or of an assignment 0.5 KB to 0.6 KB (0.6 KB before). `Compiler::stmt_inner` (8.9 KB in a debug build) and `Compiler::class_inner` (11.2 KB) are
+  not split yet.
 - The test runner, the agents of `$262.agent`, and the tests of the count limits run on threads with large
   stacks, and they state the size. Thus the count limits are the limits there, and the results of Test262 do
   not depend on the guard.

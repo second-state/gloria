@@ -68,6 +68,35 @@ fn a_long_operator_chain_runs_on_a_small_stack() {
 }
 
 #[test]
+fn a_long_access_chain_runs_on_a_small_stack() {
+    // The scope analysis and the compiler read a chain of member accesses and calls, a chain of conditional
+    // operators, and a comma sequence with a loop. A recursive compile needed 18 to 22 KB of stack for each link
+    // in a debug build (96 links of `.b` on the 2 MB thread), and 0.4 to 0.6 KB in a release build.
+    let sources = vec![
+        format!("var a = {{}}; a.b = a; a{} === a", ".b".repeat(400)),
+        format!("var a = []; a[0] = a; a{} === a", "[0]".repeat(400)),
+        format!("var f = () => f; f{} === f", "()".repeat(400)),
+        format!("var o = {{n: 0, b(x) {{ this.n += x; return this }}}}; o{}.n", ".b(2)".repeat(300)),
+        format!("var a = {{}}; a.b = a; [a{} === a, null{}]", "?.b".repeat(400), "?.b.c(1)[2]".repeat(100)),
+        format!("var o = {{m() {{ return o }}}}; o.c = o; o[0] = o; o{} === o", ".m(1).c[0]".repeat(150)),
+        format!("var x = ({}600); x", (0..600).map(|i| format!("{i}, ")).collect::<String>()),
+        format!("var x = 5; {}'none'", (0..150).map(|i| format!("x == {i} ? {i} : ")).collect::<String>()),
+        // The order of the evaluation: each getter and each call adds a letter.
+        format!("var s = ''; var o = {{get p() {{ s += 'p'; return o }}, m(x) {{ s += x; return o }}}}; o{}; s", ".p.m('a')['m']('b')".repeat(100)),
+    ];
+    let results = eval_small(sources);
+    assert_eq!(results[0], Ok("true".to_string()));
+    assert_eq!(results[1], Ok("true".to_string()));
+    assert_eq!(results[2], Ok("true".to_string()));
+    assert_eq!(results[3], Ok("600".to_string()));
+    assert_eq!(results[4], Ok("true,".to_string()));
+    assert_eq!(results[5], Ok("true".to_string()));
+    assert_eq!(results[6], Ok("600".to_string()));
+    assert_eq!(results[7], Ok("5".to_string()));
+    assert_eq!(results[8], Ok("pab".repeat(100)));
+}
+
+#[test]
 fn a_script_can_catch_the_error_of_deep_source() {
     let src = format!("try {{ eval('{}') }} catch (e) {{ e.name + ': ' + e.message }}", nested("(", "1", ")", 1900));
     let function = format!("try {{ new Function('{}') }} catch (e) {{ e.name }}", nested("[", "1", "]", 1900));
