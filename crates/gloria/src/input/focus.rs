@@ -10,9 +10,9 @@ use crate::navigate::PageEvent;
 use crate::page::Page;
 use crate::style::Visibility;
 
-/// The value of the `tabindex` attribute, if it is an integer.
+/// The value of the `tabindex` attribute, if the rules for parsing integers give a number in the range of `i32`.
 fn tab_index(dom: &Dom, n: NodeId) -> Option<i32> {
-    dom.attr(n, "tabindex")?.trim_ascii().parse().ok()
+    crate::microsyntax::parse_integer(dom.attr(n, "tabindex")?).and_then(|v| i32::try_from(v).ok())
 }
 
 /// True for a `summary` that is the first `summary` child of a `details` element.

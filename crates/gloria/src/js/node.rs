@@ -1325,7 +1325,7 @@ fn internal_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let what = string(vm, arg(args, 1))?;
     Ok(match what.as_str() {
         "value" => {
-            let v = vm.control_value(el);
+            let v = crate::forms::value(vm, el);
             vm.str(&v)
         }
         "checked" => Value::bool(vm.checked(el)),
@@ -1345,7 +1345,10 @@ fn internal_set_control(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let what = string(vm, arg(args, 1))?;
     match what.as_str() {
         "value" => {
-            let v = string_or_empty(vm, arg(args, 2))?;
+            let mut v = string_or_empty(vm, arg(args, 2))?;
+            if vm.is_html(el, "input") {
+                v = crate::forms::sanitize(vm, el, &v);
+            }
             vm.set_control_value(el, &v);
         }
         "checked" => {

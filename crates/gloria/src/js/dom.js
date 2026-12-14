@@ -882,7 +882,8 @@
     switch (inputType(el)) {
       case 'checkbox': case 'radio': case 'hidden': case 'submit': case 'image': case 'reset': case 'button': $.setAttr(el, 'value', v); break;
       case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); break;
-      default: $.setControl(el, 'value', v.replace(/[\r\n]/g, ''));
+      // The page runs the value sanitization algorithm of the type (`forms::sanitize`).
+      default: $.setControl(el, 'value', v);
     }
   };
   const problems = { ValueMissing: 'valueMissing', TypeMismatch: 'typeMismatch', BadInput: 'badInput', TooShort: 'tooShort', TooLong: 'tooLong',

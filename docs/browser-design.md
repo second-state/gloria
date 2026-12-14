@@ -386,6 +386,10 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
 - A declaration that contains `var()` is kept as text. It is substituted and parsed at cascade time.
+- A presentational attribute is read with the microsyntaxes of HTML (`crate::microsyntax`; HTML Standard, sections
+  2.3.4 and 15): the rules for parsing integers, non-negative integers, dimension values, and legacy font sizes.
+  Each other place of the browser that reads a number from an HTML attribute (`tabindex`, `colspan`, `maxlength`,
+  `size`, `start`, the size of a canvas, `srcset`) uses the same module. The tests are `crates/gloria/tests/microsyntax.rs`.
 
 ### The cascade
 
@@ -3561,6 +3565,11 @@ Implemented:
     Limit: the engine examines only the node that came, not its descendants.
 - Validation: `required`, `minlength`, `maxlength`, `min`, `max`, and the types `email`, `url`, and `number`; a message at
   the first control that is not valid; `novalidate` and `formnovalidate`.
+- Values: the value of an `input` gets the value sanitization algorithm of its type (`forms::sanitize`) when a script
+  sets it, when the type changes, and when a script or the entry list reads it (`forms::value`). The text that the
+  user types in a number field stays, and text that is not a number gives the empty value and `badInput`. A range
+  control clamps its value and puts it on a step. A color control accepts each CSS color and gives `#rrggbb`; the
+  `alpha` and `colorspace` attributes are not implemented. `rowspan=0` is one row, not the rest of the row group.
 - Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the
   `form` attribute, image buttons, reset.
 - Form-associated custom elements take part in the entry list, in validation, and in reset (section 12, "Scripts and

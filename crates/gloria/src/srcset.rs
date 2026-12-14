@@ -70,13 +70,15 @@ pub fn parse_srcset(text: &str) -> Vec<Candidate> {
             match unit {
                 'w' | 'h' => {
                     let slot = if unit == 'w' { &mut width } else { &mut height };
-                    let digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
-                    match number.parse::<f32>().ok().filter(|v| digits && *v > 0.0) {
+                    // A valid non-negative integer that is not zero.
+                    let parsed = crate::microsyntax::parse_non_negative_integer(number).filter(|_| crate::microsyntax::is_valid_non_negative_integer(number));
+                    match parsed.filter(|v| *v > 0).map(|v| v as f32) {
                         Some(v) if slot.is_none() && density.is_none() => *slot = Some(v),
                         _ => valid = false,
                     }
                 }
-                'x' => match number.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0) {
+                // A valid floating-point number, read with the rules for parsing floating-point number values.
+                'x' => match crate::microsyntax::valid_float(number).map(|v| v as f32).filter(|v| v.is_finite() && *v >= 0.0) {
                     Some(v) if density.is_none() && width.is_none() && height.is_none() => density = Some(v),
                     _ => valid = false,
                 },
