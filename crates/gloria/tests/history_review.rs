@@ -109,6 +109,41 @@ fn an_entry_that_a_waiting_traversal_targets_can_go_away() {
 }
 
 #[test]
+fn pushes_of_an_unload_listener_do_not_move_the_entry_of_the_traversal() {
+    let unload = "<script>addEventListener('unload', () => { for (let i = 0; i < 60; i++) history.pushState(null, '', '/u' + i); });</script>";
+    let mut h = page("", unload);
+    eval(&mut h, "history.pushState({ first: 1 }, '', '/p1'); 0");
+    run(&mut h);
+    h.page.navigate(&format!("{A}/two"));
+    run(&mut h);
+    h.page.go_back();
+    run(&mut h);
+    assert_eq!(h.page.url(), format!("{A}/p1"));
+    assert_eq!(current(&h), format!("{A}/p1"));
+    assert_eq!(eval(&mut h, "JSON.stringify(history.state)"), r#"{"first":1}"#);
+}
+
+#[test]
+fn big_pushes_of_a_before_unload_listener_do_not_move_the_entry_of_the_traversal() {
+    let listener = "<script>addEventListener('beforeunload', () => { attempt(() => history.pushState({ big }, '')); });</script>";
+    let mut h = page("", listener);
+    h.page.set_history_limit(4 * MIB);
+    eval(&mut h, "for (let n = 0; n < 3; n++) history.pushState({ n, big }, '', '/p' + n); 0");
+    run(&mut h);
+    h.page.navigate(&format!("{A}/two"));
+    run(&mut h);
+    // The listener of `/two` needs room: the state of `/p0` goes away. The traversal goes to `/p2`.
+    h.page.go_back();
+    run(&mut h);
+    assert_eq!(h.page.url(), format!("{A}/p2"));
+    assert_eq!(current(&h), format!("{A}/p2"));
+    assert_eq!(eval(&mut h, "history.state.n"), "2");
+    // The push of the listener came after the event: the entry of `/p0` went away, and the push made an entry.
+    let two = format!("{A}/two");
+    assert_eq!(h.page.history(), (vec![&*format!("{A}/"), &*format!("{A}/p1"), &*format!("{A}/p2"), &*two, &*two], 2));
+}
+
+#[test]
 fn history_length_and_popstate_after_the_limit_of_50() {
     let mut h = page("", "");
     eval(&mut h, "globalThis.got = []; addEventListener('popstate', (e) => got.push(e.state && e.state.i)); for (let i = 0; i < 70; i++) history.pushState({ i }, '', '/h' + i); 0");

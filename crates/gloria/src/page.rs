@@ -2588,9 +2588,17 @@ impl Page {
                 self.start_script(node, false);
             }
         }
-        self.drop_discarded_entries();
+        // A navigation keeps the index of its entry while it dispatches `beforeunload`, `pagehide`, and `unload`.
+        // Thus the session history does not change in these events: the page does the changes of the session
+        // history after the events, or never if the document goes away.
+        let unloading = self.nav.unloading;
+        if !unloading {
+            self.drop_discarded_entries();
+        }
+        let mut kept = VecDeque::new();
         while let Some(action) = self.c.actions.pop_front() {
             match action {
+                action @ Action::PushState { .. } if unloading => kept.push_back(action),
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
                 Action::Open(url, name, entry) => self.open_window(url, &name, entry),
                 Action::NavigateFrame { frame, url, replace } => self.navigate_frame(frame, &url, replace),
@@ -2614,6 +2622,7 @@ impl Page {
                 Action::ReportValidity(node, message) => self.show_validation(node, message),
             }
         }
+        self.c.actions = kept;
     }
 
     pub(crate) fn forget_removed_nodes(&mut self) {

@@ -214,8 +214,9 @@ pub(crate) struct HistoryEntry {
 pub(crate) struct NavState {
     /// `document.referrer` of the document that the page commits next.
     next_referrer: String,
-    /// True while the page dispatches `beforeunload` or `unload`: a script cannot start a navigation then.
-    unloading: bool,
+    /// True while the page dispatches `beforeunload`, `pagehide`, or `unload`: a script cannot start a navigation
+    /// then, and the session history does not change (`Page::frame_work`).
+    pub(crate) unloading: bool,
     pub entries: Vec<HistoryEntry>,
     pub index: usize,
     document: u64,
