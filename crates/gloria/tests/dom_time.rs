@@ -295,10 +295,11 @@ fn a_named_property_of_a_form_follows_the_tree() {
              var outside = document.createElement('div');
              var roots = [document.body, outside];
              var all = (root) => [root].concat(Array.from(root.querySelectorAll('*')));
-             // The reference: a walk of the tree of the form in tree order, with the form owner of each element.
+             // The reference: a walk of the tree of the form in tree order, with the form owner of each element. The
+             // `form` attribute applies only to a connected element.
              var owner = (e) => {
                  var id = e.getAttribute('form');
-                 if (id !== null) { var t = document.getElementById(id); return t && t.tagName === 'FORM' ? t : null; }
+                 if (id !== null && e.isConnected) { var t = document.getElementById(id); return t && t.tagName === 'FORM' ? t : null; }
                  for (var p = e.parentElement; p; p = p.parentElement) if (p.tagName === 'FORM') return p;
                  return null;
              };

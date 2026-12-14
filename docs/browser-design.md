@@ -3627,7 +3627,9 @@ Implemented:
   that gets or loses an id, or that comes into the document or goes out of it with an id, can give a button with a
   `form` attribute another form owner: the rule runs for the checked buttons whose `form` attribute names the id
   (`dom::radios_after_id`; the table of the `form` attributes gives them, so the change does not walk the
-  document). A form reset sets the dirty value flag and
+  document). The `form` attribute applies only to a control that is connected, and it names a form of the document
+  of the control; a control that is not connected has its nearest `form` ancestor as its form owner
+  (`forms::form_owner`; tests: `crates/gloria/tests/dom_form_owner.rs`). A form reset sets the dirty value flag and
   the dirty checkedness flag of each `input` to false, and the value and the checkedness come from the attributes
   (`DomTree::reset_control_value`); of two buttons of one group with the `checked` attribute, the last in tree order
   stays checked. The text that the
