@@ -64,9 +64,8 @@ var own;
   // The stack of `note` has the lines "Error", `note`, the reporting function, and the caller of that function.
   // The line of a function of the bindings ends with "<anonymous>" or "<anonymous>)". The text is read by
   // index: each method of a string is a reporting function now.
-  // The engine has proper tail calls: a function of the bindings that calls a member in the position of a tail
-  // call (`return o.m(x)`) has no line in the stack, and the caller of `note` is the script. The sweep does not
-  // find such a call.
+  // The engine has proper tail calls in strict code, but not in trusted code (`Vm::tail_call`): a function of the
+  // bindings that calls a member in the position of a tail call (`return o.m(x)`) keeps its line in the stack.
   let busy = false;
   const note = (name) => {
     if (busy) return;

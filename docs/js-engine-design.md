@@ -498,6 +498,11 @@ The code is in `heap.rs` (`view`, `before_change`, `keep`, `change_kept`, `guard
   after the native function that such code called, after a getter or a setter of trusted code that an instruction
   of such code called (`run_nested`), and before the next instruction of such a function. The page
   uses it for the reactions of custom elements, so a callback of a script never runs in an algorithm of the tree.
+- **No tail calls.** A call in the position of a tail call in trusted code keeps the frame of the caller
+  (`tail_call` in `interp.rs`). Thus `error.stack` shows each active function of trusted code. The sweep of
+  `tests/bindings_hardening.rs` finds a call of a function that a script can change by the line of its caller:
+  without this rule, `return o.m()` in a binding was a call of the script. Code that is not trusted has proper
+  tail calls in strict code, as the standard says.
 
 The cost: one byte of each object (it was padding), one test of that byte in the slow paths of the property
 operations and at a write through an inline cache, and the mode at each change of the frame. A write of a named

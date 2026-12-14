@@ -949,6 +949,11 @@ impl Vm {
     #[allow(clippy::too_many_arguments)]
     fn tail_call(&mut self, fi: usize, pc: usize, dst: Reg, callee: ObjId, this: Value, abs: usize, argc: usize) -> Option<JsResult<()>> {
         let f = &self.frames[fi];
+        // Trusted code keeps its frame: `error.stack` shows each call of trusted code, and the host finds a call
+        // of a function that a script can change by the line of its caller (docs/js-engine-design.md, section 2c).
+        if f.proto.trusted {
+            return None;
+        }
         // The result can go through forward jumps (the end of `a ? f() : g()`).
         let mut at = pc;
         for _ in 0..4 {
