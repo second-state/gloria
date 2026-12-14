@@ -103,6 +103,10 @@ fn cases() -> Vec<(&'static str, String)> {
         // A chain of 9600 member accesses and calls, and a comma sequence of 50000 items: the compiler reads them with a loop.
         ("compile-access-chain", js(format!("var o={{m(){{return o}}}};o.c=o;o[0]=o;o{}===o", rep(".m(1).c[0]", 2400)))),
         ("compile-comma", js(format!("var x=({}1);x", rep("1,", 50000)))),
+        // Nested statements of each kind, and nested classes with each kind of member: one level goes through the
+        // frames of Compiler::stmt_inner and Compiler::class_inner and of the functions that they call.
+        ("compile-statements", js(format!("var x=0;L:{{{}1;{}}}", rep("if(x){while(x){for(;x;){for(var k in x){try{switch(x){case 1:with(x)do ", 100), rep(" while(x)}}catch(e){}finally{}}}}}", 100)))),
+        ("compile-classes", js(format!("var C={}1{};typeof C", rep("(class extends Object{#p=1;static s=1;accessor a=1;get g(){return 1}set g(v){}static{}[1+1](){}f=", 600), rep(";m(){}})", 600)))),
         // ---- More cases of calls ----
         // In the cases with the name `in-recursion`, a function calls itself through a native function until the
         // stack has only its reserve. Then each level tries the work again, so the work runs at each small
