@@ -309,6 +309,7 @@ properties! {
     AnimationDirection, "animation-direction", animation_direction, false, Syn::Items(ItemSyn::Kw(|s| AnimationDirection::from_kw(s).is_some()));
     AnimationFillMode, "animation-fill-mode", animation_fill_mode, false, Syn::Items(ItemSyn::Kw(|s| AnimationFillMode::from_kw(s).is_some()));
     AnimationPlayState, "animation-play-state", animation_play_state, false, Syn::Items(ItemSyn::Kw(|s| AnimationPlayState::from_kw(s).is_some()));
+    UnicodeBidi, "unicode-bidi", unicode_bidi, false, kw!(UnicodeBidi);
     Color, "color", color, true, Syn::Color;
     FontFamily, "font-family", font_family, true, Syn::Families;
     FontSize, "font-size", font_size, true, Syn::FontSize;
@@ -316,6 +317,7 @@ properties! {
     FontStyle, "font-style", font_style, true, kw!(FontStyle);
     LineHeight, "line-height", line_height, true, Syn::LineHeight;
     TextAlign, "text-align", text_align, true, kw!(TextAlign);
+    Direction, "direction", direction, true, kw!(Direction);
     TextTransform, "text-transform", text_transform, true, kw!(TextTransform);
     WhiteSpace, "white-space", white_space, true, kw!(WhiteSpace);
     LetterSpacing, "letter-spacing", letter_spacing, true, Syn::Spacing;

@@ -13,6 +13,7 @@ pub mod budget;
 pub mod canvas;
 pub mod css;
 pub mod deflate;
+pub mod direction;
 pub mod dom;
 pub mod font;
 pub mod forms;

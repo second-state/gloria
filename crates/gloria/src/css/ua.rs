@@ -31,6 +31,15 @@ br { display: inline; }
 wbr { display: inline; }
 ruby, rt { display: inline; }
 
+[dir]:dir(ltr), bdi:dir(ltr), input[type=tel i]:dir(ltr) { direction: ltr; }
+[dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
+address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,
+pre, search, xmp { unicode-bidi: isolate; }
+bdi, output, [dir] { unicode-bidi: isolate; }
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
+input[dir=auto i]:is([type=search i], [type=tel i], [type=url i], [type=email i]), textarea[dir=auto i],
+pre[dir=auto i] { unicode-bidi: plaintext; }
+
 a:link { color: #0000ee; text-decoration: underline; cursor: pointer; }
 a:link:active { color: #ff0000; }
 

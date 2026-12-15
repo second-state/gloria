@@ -49,6 +49,11 @@ keywords!(TextAlign {
     Start = "start", Left = "left", Right = "right", Center = "center", WebkitCenter = "-webkit-center" | "-moz-center",
     Justify = "justify", End = "end",
 });
+keywords!(Direction { Ltr = "ltr", Rtl = "rtl" });
+keywords!(UnicodeBidi {
+    Normal = "normal", Embed = "embed", Isolate = "isolate" | "-webkit-isolate", BidiOverride = "bidi-override",
+    IsolateOverride = "isolate-override" | "-webkit-isolate-override", Plaintext = "plaintext" | "-webkit-plaintext",
+});
 keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
 keywords!(WhiteSpace {
     Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap" | "break-spaces", PreLine = "pre-line",
@@ -1025,6 +1030,7 @@ pub struct ComputedStyle {
     pub animation_direction: Layers<AnimationDirection>,
     pub animation_fill_mode: Layers<AnimationFillMode>,
     pub animation_play_state: Layers<AnimationPlayState>,
+    pub unicode_bidi: UnicodeBidi,
 
     // Inherited properties.
     pub color: Color,
@@ -1037,6 +1043,8 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    /// The inline base direction (CSS Writing Modes 3, section 2.1).
+    pub direction: Direction,
     pub text_transform: TextTransform,
     pub white_space: WhiteSpace,
     pub letter_spacing: f32,
@@ -1329,6 +1337,7 @@ impl ComputedStyle {
             animation_direction: Layers::one(AnimationDirection::Normal),
             animation_fill_mode: Layers::one(AnimationFillMode::None),
             animation_play_state: Layers::one(AnimationPlayState::Running),
+            unicode_bidi: UnicodeBidi::Normal,
             color: Color::BLACK,
             color_wide: None,
             font_family: Rc::from(vec!["serif".to_string()]),
@@ -1337,6 +1346,7 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            direction: Direction::Ltr,
             text_transform: TextTransform::None,
             white_space: WhiteSpace::Normal,
             letter_spacing: 0.0,
@@ -1388,6 +1398,7 @@ impl ComputedStyle {
             font_style: parent.font_style,
             line_height: parent.line_height,
             text_align: parent.text_align,
+            direction: parent.direction,
             text_transform: parent.text_transform,
             white_space: parent.white_space,
             letter_spacing: parent.letter_spacing,
