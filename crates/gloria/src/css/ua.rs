@@ -69,6 +69,7 @@ fieldset { margin-inline: 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75e
 legend { padding-inline: 2px; }
 iframe { border: 2px inset; }
 img, video, canvas, iframe, embed, object, svg { display: inline-block; }
+svg:not(:root) { overflow: hidden; }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial;
   border-color: gray; }
