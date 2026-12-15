@@ -330,7 +330,8 @@ fn fixed_widths(grid: &Grid, available: f32, h_spacing: f32) -> Vec<f32> {
     out
 }
 
-fn part(style: &Rc<ComputedStyle>, node: Option<crate::dom::NodeId>, rect: Rect, role: &'static str) -> Fragment {
+/// Makes the fragment of a part of a table. `b` is the box of the part.
+fn part(b: &LayoutBox, style: &Rc<ComputedStyle>, node: Option<crate::dom::NodeId>, rect: Rect, role: &'static str) -> Fragment {
     Fragment::new_box(
         rect,
         BoxFrag {
@@ -345,6 +346,7 @@ fn part(style: &Rc<ComputedStyle>, node: Option<crate::dom::NodeId>, rect: Rect,
             overflow: Rect::default(),
             sticky: Default::default(),
             flow: Default::default(),
+            order: b.order,
             role,
         },
     )
@@ -447,7 +449,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         .rows
         .iter()
         .enumerate()
-        .map(|(ri, row)| part(&row.b.style, row.b.node, Rect::new(ox + row_x, oy + row_y[ri], row_w, row_h[ri]), "row"))
+        .map(|(ri, row)| part(row.b, &row.b.style, row.b.node, Rect::new(ox + row_x, oy + row_y[ri], row_w, row_h[ri]), "row"))
         .collect();
     let mut first_baseline = None;
     for d in done {
@@ -500,7 +502,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
             None => frag.children.push(rf),
             Some(g) => {
                 let gb = grid.groups[g];
-                let gf = group_frags[g].get_or_insert_with(|| part(&gb.style, gb.node, rf.rect, "row-group"));
+                let gf = group_frags[g].get_or_insert_with(|| part(gb, &gb.style, gb.node, rf.rect, "row-group"));
                 let union = gf.rect.union(&rf.rect);
                 // The children of the group are relative to the group. The group grows down only, so they stay valid.
                 gf.rect.width = union.width;
@@ -524,7 +526,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     // The captions are outside the border of the table: a wrapper holds the captions and the table.
     let table_w = frag.rect.width;
     let wrapper_style = Rc::new(ComputedStyle::anonymous(style, Display::Block));
-    let mut wrapper = part(&wrapper_style, None, Rect::new(0.0, 0.0, table_w, 0.0), "table-wrapper");
+    let mut wrapper = part(table, &wrapper_style, None, Rect::new(0.0, 0.0, table_w, 0.0), "table-wrapper");
     let mut top = 0.0;
     let mut bottoms = Vec::new();
     for c in &grid.captions {

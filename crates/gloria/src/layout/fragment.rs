@@ -104,6 +104,10 @@ pub struct BoxFrag {
     /// The writing mode of the content of the box. `None` is `horizontal-tb`, and it is the value during the
     /// layout: `super::flip` sets the mode when the fragment goes into the physical space.
     pub flow: Option<crate::writing::Mode>,
+    /// The place of the box in the order-modified document order (`tree::number`). The paint gives the positioned
+    /// boxes with the same `z-index` this order: layout puts an absolutely positioned box after the other children
+    /// of its containing block.
+    pub order: u32,
     /// A short name for the layout tree dump: `flex`, `table`, `cell`, and so on.
     pub role: &'static str,
 }

@@ -2589,6 +2589,10 @@ shape of the box, and no clip. One layer makes 4096 tiles at most.
 
 Paint order follows CSS 2.2 appendix E: for each stacking context, the background and borders of the root, the children with
 negative `z-index`, the block backgrounds in flow, the floats, the inline content, the positioned descendants with `z-index: auto` or 0, and the children with positive `z-index`.
+Two positioned boxes with the same `z-index` paint in tree order, also if the layout places one of them later
+(an `absolute` box after its siblings). `LayoutBox.order` has that order: the items of a flex container and of a
+grid count in their order after the `order` property.
+A transform has no effect on an inline box (CSS Transforms 1, "transformable element").
 `opacity` less than 1, a transform, a `clip-path`, and a `z-index` on a positioned box make a stacking context.
 
 ### The hit test

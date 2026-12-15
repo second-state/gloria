@@ -132,6 +132,8 @@ pub struct LayoutBox {
     /// For a text box: the content language is Chinese or Japanese. The layout reads it only for a text with a
     /// character whose line breaking depends on the language, so it is false for each other text.
     pub cjk: bool,
+    /// The place of the box in the order-modified document order (see `number`).
+    pub order: u32,
 }
 
 impl Drop for LayoutBox {
@@ -147,7 +149,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1), text_start: 0, cjk: false };
+        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1), text_start: 0, cjk: false, order: 0 };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -248,7 +250,27 @@ pub(crate) fn build_with_derived(dom: &Dom, resources: &dyn Resources) -> Option
     }
     let mut root = boxes.remove(0);
     modes(&mut root, crate::direction::principal_mode(dom));
+    number(&mut root);
     Some((root, builder.derived.into_inner()))
+}
+
+/// Gives each box its place in the order-modified document order: the tree order, with the items of a flex container
+/// and of a grid in the order of the `order` property.
+fn number(root: &mut LayoutBox) {
+    let mut next = 0;
+    // A list of work, not recursion: the tree can be deep.
+    let mut work = vec![root];
+    while let Some(b) = work.pop() {
+        b.order = next;
+        next += 1;
+        let start = work.len();
+        let items = matches!(b.kind, BoxKind::Flex | BoxKind::Grid);
+        work.extend(b.children.iter_mut().rev());
+        if items && work[start..].iter().any(|c| c.style.order != 0) {
+            // The list has the last child first. An absolutely positioned child has the order 0 (CSS Flexbox, 4.1).
+            work[start..].sort_by_key(|c| std::cmp::Reverse(if c.is_out_of_flow() { 0 } else { c.style.order }));
+        }
+    }
 }
 
 /// Gives each box the style for the writing mode of its formatting context (`crate::writing::logical_style`),

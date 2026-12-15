@@ -175,6 +175,7 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
             overflow: Rect::default(),
             sticky: Default::default(),
             flow: Default::default(),
+            order: 0,
             role: "viewport",
         },
     );
@@ -307,6 +308,7 @@ impl<'a> LayoutCx<'a> {
                 overflow: Rect::default(),
                 sticky: Default::default(),
                 flow: Default::default(),
+                order: b.order,
                 role,
             },
         )

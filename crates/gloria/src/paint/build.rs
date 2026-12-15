@@ -562,8 +562,9 @@ impl<'a> Builder<'a> {
         if real {
             let mut clips = Vec::new();
             self.collect(f, pos, &mut clips, &mut entries);
-            // A stable sort keeps the tree order of boxes with the same `z-index`.
-            entries.sort_by_key(|e| e.z);
+            // Boxes with the same `z-index` paint in the order-modified document order. A box with more than one
+            // fragment keeps the order of its fragments.
+            entries.sort_by_key(|e| (e.z, e.frag.as_box().map_or(0, |b| b.order)));
         }
         let effect = if group && self.hit.is_none() { effect_of(style, rect, b.overflow.translate(pos.x, pos.y).union(&rect), &entries) } else { None };
         let has_opacity = group && style.opacity < 1.0 && self.hit.is_none() && effect.is_none();

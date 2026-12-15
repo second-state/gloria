@@ -1401,6 +1401,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 overflow: Rect::default(),
                 sticky: Default::default(),
                 flow: Default::default(),
+                order: ib.b.order,
                 role: "inline",
             },
         );
