@@ -685,11 +685,20 @@ const BALANCE_LINES: usize = 10;
 /// The largest number of widths that `balanced_width` tries.
 const BALANCE_TRIES: usize = 24;
 
+/// The content that the balancing of the lines reads. `units` starts with the first unit of the paragraph.
+struct Content<'c, 'a> {
+    units: &'c [Unit<'a>],
+    runs: &'c [Run],
+    boxes: &'c [IBox<'a>],
+    pairs: &'c [Pair<'a>],
+}
+
 /// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. It breaks
 /// the lines as the loop of `layout_inline` does: change the two together. `None`: more than `BALANCE_LINES`
 /// lines, a float, a part without a break opportunity that is wider than the line, or an inline box whose end is
 /// after `full`, the end of the line box.
-fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], pairs: &[Pair], indent: f32, avail: f32, full: f32) -> Option<usize> {
+fn count_lines(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32, full: f32) -> Option<usize> {
+    let Content { units, runs, boxes, pairs } = *content;
     let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indent);
     let mut last_break: Option<usize> = None;
     let (mut has_content, mut after_solid) = (false, false);
@@ -781,15 +790,15 @@ fn count_lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], 
 
 /// `text-wrap-style: balance`: the smallest width with which the paragraph at the start of `units` has the number
 /// of lines that it has in the width `avail`. `None`: the paragraph has the lines of `auto`.
-fn balanced_width(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], pairs: &[Pair], indent: f32, avail: f32) -> Option<f32> {
-    let lines = count_lines(cx, units, runs, boxes, pairs, indent, avail, avail).filter(|n| *n > 1)?;
+fn balanced_width(cx: &mut LayoutCx, content: &Content, indent: f32, avail: f32) -> Option<f32> {
+    let lines = count_lines(cx, content, indent, avail, avail).filter(|n| *n > 1)?;
     let (mut low, mut high) = (0.0, avail);
     for _ in 0..BALANCE_TRIES {
         if high - low <= 0.5 || super::meter::over() {
             break;
         }
         let middle = (low + high) / 2.0;
-        match count_lines(cx, units, runs, boxes, pairs, indent, middle, avail) {
+        match count_lines(cx, content, indent, middle, avail) {
             Some(n) if n == lines => high = middle,
             _ => low = middle,
         }
@@ -884,7 +893,8 @@ pub fn layout_inline<'a>(
         if balance && !annotation && std::mem::take(&mut new_para) {
             // The lines next to a float can have different widths: they are not balanced.
             let alone = floats.next_bottom(origin.y + y).is_none();
-            let width = if alone { balanced_width(cx, &units[i..], &runs, &boxes, &pairs, indent, right - left) } else { None };
+            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs };
+            let width = if alone { balanced_width(cx, &content, indent, right - left) } else { None };
             limit = width.unwrap_or(f32::INFINITY);
         }
         let mut w = indent;
