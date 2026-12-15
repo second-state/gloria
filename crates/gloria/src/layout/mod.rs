@@ -8,6 +8,7 @@ pub mod grid;
 pub mod inline;
 pub mod linebreak;
 pub(crate) mod meter;
+pub mod multicol;
 pub mod sticky;
 pub mod table;
 pub mod tree;
@@ -88,6 +89,12 @@ pub struct LayoutCx<'a> {
     /// More than zero while a layout finds the min-content or the max-content width of a box. Then the inline
     /// content does not place its floats: a float adds its width to the width of the content.
     sizing: u32,
+    /// The list is there while the layout is in the block formatting context of the content of a multi-column
+    /// container: each box with `column-span: all` and its position in that content goes into the list, and the
+    /// container lays it out (`multicol`). `layout_box` takes the list away for the box that it lays out.
+    spanners: Option<Vec<(&'a LayoutBox, f32)>>,
+    /// The style of a fragment that only has a place (`multicol`). It shows nothing and the hit test does not see it.
+    plain: Option<Rc<ComputedStyle>>,
 }
 
 /// The input of `layout_box`: the box, the content-box width, the containing block, the forced height, and
@@ -118,6 +125,8 @@ pub fn layout_document(root: &LayoutBox, text: &mut dyn TextHost, viewport: GSiz
         abs: Vec::new(),
         measuring: 0,
         sizing: 0,
+        spanners: None,
+        plain: None,
     };
     let cb = Cb { width: viewport.width, height: Some(viewport.height) };
     let mut floats = FloatCtx::new();
@@ -485,40 +494,47 @@ impl<'a> LayoutCx<'a> {
             BoxKind::Grid => grid::intrinsic(self, b),
             BoxKind::Table => table::intrinsic(self, b),
             BoxKind::Text(_) | BoxKind::Br | BoxKind::Marker(_) => (0.0, 0.0),
-            _ => {
-                if b.has_inline_children() {
-                    self.measuring += 1;
-                    self.sizing += 1;
-                    let mark = self.abs.len();
-                    let mut floats = FloatCtx::new();
-                    let min = inline::layout_inline(self, b, 0.0, None, &mut floats, Point::default()).max_line_width;
-                    let mut floats = FloatCtx::new();
-                    let max = inline::layout_inline(self, b, f32::INFINITY, None, &mut floats, Point::default()).max_line_width;
-                    self.abs.truncate(mark);
-                    self.sizing -= 1;
-                    self.measuring -= 1;
-                    (min, max.max(min))
+            _ if multicol::applies(b) => {
+                let content = self.flow_intrinsic(b);
+                multicol::intrinsic(&b.style, content)
+            }
+            _ => self.flow_intrinsic(b),
+        }
+    }
+
+    /// The min-content and max-content widths of the content of a block container.
+    fn flow_intrinsic(&mut self, b: &'a LayoutBox) -> (f32, f32) {
+        if b.has_inline_children() {
+            self.measuring += 1;
+            self.sizing += 1;
+            let mark = self.abs.len();
+            let mut floats = FloatCtx::new();
+            let min = inline::layout_inline(self, b, 0.0, None, &mut floats, Point::default()).max_line_width;
+            let mut floats = FloatCtx::new();
+            let max = inline::layout_inline(self, b, f32::INFINITY, None, &mut floats, Point::default()).max_line_width;
+            self.abs.truncate(mark);
+            self.sizing -= 1;
+            self.measuring -= 1;
+            (min, max.max(min))
+        } else {
+            let (mut min, mut max) = (0.0f32, 0.0f32);
+            // The floats in a row add their widths for the max-content width.
+            let mut float_run = 0.0f32;
+            for c in &b.children {
+                if c.is_out_of_flow() || matches!(c.kind, BoxKind::Marker(_)) {
+                    continue;
+                }
+                let (cmin, cmax) = self.outer_intrinsic(c);
+                min = min.max(cmin);
+                if c.is_floating() {
+                    float_run += cmax;
+                    max = max.max(float_run);
                 } else {
-                    let (mut min, mut max) = (0.0f32, 0.0f32);
-                    // The floats in a row add their widths for the max-content width.
-                    let mut float_run = 0.0f32;
-                    for c in &b.children {
-                        if c.is_out_of_flow() || matches!(c.kind, BoxKind::Marker(_)) {
-                            continue;
-                        }
-                        let (cmin, cmax) = self.outer_intrinsic(c);
-                        min = min.max(cmin);
-                        if c.is_floating() {
-                            float_run += cmax;
-                            max = max.max(float_run);
-                        } else {
-                            float_run = 0.0;
-                            max = max.max(cmax);
-                        }
-                    }
-                    (min, max)
+                    float_run = 0.0;
+                    max = max.max(cmax);
                 }
             }
+            (min, max)
         }
     }
 
@@ -614,6 +630,14 @@ impl<'a> LayoutCx<'a> {
     /// The work of `layout_box`.
     #[inline(never)]
     fn layout_box_now(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+        // The box makes a formatting context of its own: a box in it is not a spanner of a container around it.
+        let spanners = self.spanners.take();
+        let frag = self.layout_box_kind(b, content_w, cb, forced_height);
+        self.spanners = spanners;
+        frag
+    }
+
+    fn layout_box_kind(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
         let mark = self.abs.len();
         let dims = self.dims(&b.style, cb.width);
         let mut frag = match &b.kind {
@@ -644,6 +668,7 @@ impl<'a> LayoutCx<'a> {
             BoxKind::Flex => flex::layout(self, b, content_w, cb, forced_height),
             BoxKind::Grid => grid::layout(self, b, content_w, cb, forced_height),
             BoxKind::Table => table::layout(self, b, content_w, cb),
+            _ if multicol::applies(b) => multicol::layout(self, b, content_w, cb, forced_height),
             _ => self.layout_block_root(b, content_w, cb, forced_height),
         };
         if b.style.is_positioned() {
@@ -889,7 +914,8 @@ pub(crate) fn clear_rects(dom: &mut crate::dom::Dom) {
     }
 }
 
-/// Sets the layout slot of each node from the fragment tree.
+/// Sets the layout slot of each node from the fragment tree: the border box of its first fragment, and for a
+/// block that breaks between columns the bounds of its parts.
 pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
     use crate::dom::DomTree;
     clear_rects(dom);
@@ -901,8 +927,12 @@ pub fn store_rects(dom: &mut crate::dom::Dom, root: &Fragment) {
         let y = oy + f.rect.y;
         if let FragKind::Box(b) = &f.kind {
             if let Some(n) = b.node {
-                if dom.layout_rect(n).is_none() {
-                    dom.set_layout_rect(n, Some(Rect::new(x, y, f.rect.width, f.rect.height)));
+                let rect = Rect::new(x, y, f.rect.width, f.rect.height);
+                match dom.layout_rect(n) {
+                    None => dom.set_layout_rect(n, Some(rect)),
+                    // A block that breaks between columns: the bounds of its parts.
+                    Some(first) if b.role == multicol::PART => dom.set_layout_rect(n, Some(first.union(&rect))),
+                    Some(_) => {}
                 }
             }
         }

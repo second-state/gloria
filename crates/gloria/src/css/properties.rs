@@ -133,6 +133,10 @@ pub enum Syn {
     VAlign,
     DecorLine,
     Gap,
+    /// `column-count`: `auto` or an integer that is 1 or more.
+    ColumnCount,
+    /// `column-width`: `auto` or a length that is not negative.
+    ColumnWidth,
     Tracks,
     AutoTracks,
     Areas,
@@ -263,6 +267,16 @@ properties! {
     AlignContent, "align-content", align_content, false, kw!(AlignContent);
     RowGap, "row-gap", row_gap, false, Syn::Gap;
     ColumnGap, "column-gap", column_gap, false, Syn::Gap;
+    ColumnCount, "column-count", column_count, false, Syn::ColumnCount;
+    ColumnWidth, "column-width", column_width, false, Syn::ColumnWidth;
+    ColumnRuleWidth, "column-rule-width", column_rule_width, false, Syn::BorderWidth;
+    ColumnRuleStyle, "column-rule-style", column_rule_style, false, Syn::Kw(|s| border_style_kw(s).is_some());
+    ColumnRuleColor, "column-rule-color", column_rule_color, false, Syn::Color;
+    ColumnSpan, "column-span", column_span, false, kw!(ColumnSpan);
+    ColumnFill, "column-fill", column_fill, false, kw!(ColumnFill);
+    BreakBefore, "break-before", break_before, false, kw!(BreakBetween);
+    BreakAfter, "break-after", break_after, false, kw!(BreakBetween);
+    BreakInside, "break-inside", break_inside, false, kw!(BreakInside);
     Order, "order", order, false, Syn::Int;
     JustifyItems, "justify-items", justify_items, false, kw!(JustifyItems);
     JustifySelf, "justify-self", justify_self, false, kw!(JustifySelf);
@@ -474,6 +488,8 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "overflow" => vec![P::OverflowX, P::OverflowY],
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
+        "columns" => vec![P::ColumnWidth, P::ColumnCount],
+        "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationColor],
         "transition" => TRANSITION.to_vec(),
         "animation" => ANIMATION.to_vec(),
@@ -488,6 +504,9 @@ pub fn canonical_name(name: &str) -> &str {
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" => "column-gap",
+        "page-break-inside" | "-webkit-column-break-inside" => "break-inside",
+        "-webkit-column-break-before" => "break-before",
+        "-webkit-column-break-after" => "break-after",
         "margin-inline-start" | "-webkit-margin-start" => "margin-left",
         "margin-inline-end" | "-webkit-margin-end" => "margin-right",
         "margin-block-start" | "-webkit-margin-before" => "margin-top",
@@ -870,6 +889,11 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::DecorLines(bits))
         }
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
+        Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| match input.expect_integer() {
+            Ok(i) if i >= 1 => Ok(Sv::Num(i as f32)),
+            _ => Err(()),
+        }),
+        Syn::ColumnWidth => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
         Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
         Syn::AutoTracks => grid::parse_auto_tracks(input).map(Sv::AutoTracks),
         Syn::Areas => grid::parse_areas(input).map(|a| Sv::Areas(Rc::new(a))),
@@ -1840,6 +1864,35 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "transition" => parse_transition(input, out),
         "animation" => parse_animation(input, out),
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
+        "columns" => {
+            // `<'column-width'> || <'column-count'>`. `auto` is a value of each of the two.
+            let (mut width, mut count, mut autos) = (None, None, 0);
+            for _ in 0..2 {
+                if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+                    autos += 1;
+                    continue;
+                }
+                if count.is_none() {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::ColumnCount, i, quirk)) {
+                        count = Some(v);
+                        continue;
+                    }
+                }
+                if width.is_none() {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::ColumnWidth, i, quirk)) {
+                        width = Some(v);
+                        continue;
+                    }
+                }
+                break;
+            }
+            if autos == 0 && width.is_none() && count.is_none() {
+                return Err(());
+            }
+            out.push((P::ColumnWidth, width.unwrap_or(kwv("auto"))));
+            out.push((P::ColumnCount, count.unwrap_or(kwv("auto"))));
+            Ok(())
+        }
         "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
         "place-self" => two(input, P::AlignSelf, P::JustifySelf, out),
         "place-content" => two(input, P::AlignContent, P::JustifyContent, out),
@@ -1902,6 +1955,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         | "border-bottom"
         | "border-left"
         | "outline"
+        | "column-rule"
         | "border-block-start"
         | "border-block-end"
         | "border-inline-start"
@@ -1942,7 +1996,11 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let width = width.unwrap_or(kwv("medium"));
             let style = style.unwrap_or(kwv("none"));
             let color = color.unwrap_or(Sv::Color(CssColor::Current));
-            if outline {
+            if name == "column-rule" {
+                out.push((P::ColumnRuleWidth, width));
+                out.push((P::ColumnRuleStyle, style));
+                out.push((P::ColumnRuleColor, color));
+            } else if outline {
                 out.push((P::OutlineWidth, width));
                 out.push((P::OutlineStyle, style));
                 out.push((P::OutlineColor, color));
@@ -2409,6 +2467,12 @@ pub fn has_effect(name: &str, value: &str, decls: &[Declaration]) -> bool {
             (P::Display, "ruby" | "-webkit-box")
                 | (P::WhiteSpace, "break-spaces")
                 | (P::WordBreak, "keep-all")
+                // Only a forced break between columns has an effect, and `break-inside` only for columns.
+                | (
+                    P::BreakBefore | P::BreakAfter,
+                    "avoid" | "avoid-page" | "avoid-column" | "avoid-region" | "page" | "left" | "right" | "recto" | "verso" | "region"
+                )
+                | (P::BreakInside, "avoid-page" | "avoid-region")
                 | (
                     P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,
                     "stretch" | "-webkit-fill-available" | "content"

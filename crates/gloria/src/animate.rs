@@ -125,6 +125,23 @@ animate_plain!(Rc<[TransformOp<LP>]>, Transform);
 animate_plain!(Visibility, Visibility);
 animate_plain!(LineHeight, LineHeight);
 
+/// `column-count`: an integer, or `auto`, which has no values between it and an integer.
+impl Animate for Option<i32> {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        match self {
+            Some(n) => Value::Num(*n as f32),
+            None => Value::Size(Size::Auto),
+        }
+    }
+    fn from_value(v: &Value) -> Option<Option<i32>> {
+        match v {
+            Value::Num(n) => Some(Some((n.round() as i32).max(1))),
+            Value::Size(Size::Auto) => Some(None),
+            _ => None,
+        }
+    }
+}
+
 impl Animate for CssColor {
     fn value(&self, style: &ComputedStyle) -> Value {
         Value::Color(self.resolve(style.color))
@@ -213,6 +230,10 @@ animatable! {
     FlexBasis => flex_basis,
     RowGap => row_gap,
     ColumnGap => column_gap,
+    ColumnCount => column_count,
+    ColumnWidth => column_width,
+    ColumnRuleColor => column_rule_color,
+    ColumnRuleWidth => column_rule_width,
     BoxShadow => box_shadow,
     TextShadow => text_shadow,
     Transform => transform,
@@ -240,7 +261,7 @@ fn non_negative(p: Prop) -> bool {
             | P::PaddingBottom | P::PaddingLeft | P::BorderTopWidth | P::BorderRightWidth | P::BorderBottomWidth
             | P::BorderLeftWidth | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius
             | P::BorderBottomLeftRadius | P::OutlineWidth | P::FontSize | P::FlexGrow | P::FlexShrink | P::FlexBasis
-            | P::RowGap | P::ColumnGap
+            | P::RowGap | P::ColumnGap | P::ColumnWidth | P::ColumnRuleWidth
     )
 }
 
@@ -457,7 +478,7 @@ fn damage_of(p: Prop) -> Damage {
     match p {
         P::Opacity | P::BackgroundColor | P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor
         | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius | P::BorderBottomLeftRadius
-        | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::BoxShadow | P::Transform | P::TransformOrigin
+        | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::ColumnRuleWidth | P::BoxShadow | P::Transform | P::TransformOrigin
         | P::Translate | P::Rotate | P::Scale => Damage::Paint,
         _ => Damage::Layout,
     }

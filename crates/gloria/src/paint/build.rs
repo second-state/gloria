@@ -893,6 +893,9 @@ impl<'a> Builder<'a> {
                 radii,
             });
         }
+        if b.role == "multicol" {
+            self.column_rules(f, b, pos);
+        }
         let content_box = padding_box.inset(&b.padding);
         match &b.content {
             BoxContent::None => {
@@ -978,6 +981,36 @@ impl<'a> Builder<'a> {
                     _ => self.items.push(DisplayItem::Rect { rect, color, radii: Radii([(r, r); 4]) }),
                 }
             }
+        }
+    }
+
+    /// Paints the rules of a multi-column container: a line in the middle of each gap between two columns
+    /// (`layout::multicol`). The rules are above the background of the container and below its content.
+    fn column_rules(&mut self, f: &Fragment, b: &BoxFrag, pos: Point) {
+        let style = &b.style;
+        let width = style.column_rule_width;
+        if !style.column_rule_style.is_visible() || width <= 0.0 {
+            return;
+        }
+        // The rules move with the content of a scroll container, and the container clips them.
+        let clip = self.clip_of(f, pos);
+        if let Some((rect, radii)) = clip {
+            self.push_clip(rect, radii);
+        }
+        let scroll = self.scroll_of(f);
+        let color = style.column_rule_color.resolve(style.color);
+        for gap in f.children.iter().filter(|c| c.as_box().is_some_and(|g| g.role == crate::layout::multicol::RULE)) {
+            let x = pos.x - scroll.x + gap.rect.x + (gap.rect.width - width) / 2.0;
+            self.items.push(DisplayItem::Border {
+                rect: Rect::new(x, pos.y - scroll.y + gap.rect.y, width, gap.rect.height),
+                widths: Edges::new(0.0, 0.0, 0.0, width),
+                colors: [color; 4],
+                styles: [BorderStyle::None, BorderStyle::None, BorderStyle::None, style.column_rule_style],
+                radii: Radii::ZERO,
+            });
+        }
+        if clip.is_some() {
+            self.pop_clip();
         }
     }
 

@@ -145,6 +145,14 @@ keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None 
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
+keywords!(ColumnSpan { None = "none", All = "all" });
+keywords!(ColumnFill { Balance = "balance" | "balance-all", Auto = "auto" });
+// `break-before` and `break-after`. Only a forced break between columns has an effect: there are no pages.
+keywords!(BreakBetween {
+    Auto = "auto", Avoid = "avoid" | "avoid-page" | "avoid-column" | "avoid-region",
+    Column = "column" | "always" | "all", Page = "page" | "left" | "right" | "recto" | "verso" | "region",
+});
+keywords!(BreakInside { Auto = "auto", Avoid = "avoid" | "avoid-column", Other = "avoid-page" | "avoid-region" });
 keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
 keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
@@ -971,6 +979,18 @@ pub struct ComputedStyle {
     pub align_content: AlignContent,
     pub row_gap: LP,
     pub column_gap: LP,
+    /// `column-count`. `None` is `auto`.
+    pub column_count: Option<i32>,
+    /// `column-width`: `auto` or a length.
+    pub column_width: Size,
+    pub column_rule_width: f32,
+    pub column_rule_style: BorderStyle,
+    pub column_rule_color: CssColor,
+    pub column_span: ColumnSpan,
+    pub column_fill: ColumnFill,
+    pub break_before: BreakBetween,
+    pub break_after: BreakBetween,
+    pub break_inside: BreakInside,
     pub order: i32,
     pub justify_items: JustifyItems,
     pub justify_self: JustifySelf,
@@ -1283,6 +1303,16 @@ impl ComputedStyle {
             align_content: AlignContent::Stretch,
             row_gap: LP::NORMAL,
             column_gap: LP::NORMAL,
+            column_count: None,
+            column_width: Size::Auto,
+            column_rule_width: 3.0,
+            column_rule_style: BorderStyle::None,
+            column_rule_color: CssColor::Current,
+            column_span: ColumnSpan::None,
+            column_fill: ColumnFill::Balance,
+            break_before: BreakBetween::Auto,
+            break_after: BreakBetween::Auto,
+            break_inside: BreakInside::Auto,
             order: 0,
             justify_items: JustifyItems::Normal,
             justify_self: JustifySelf::Auto,
@@ -1440,6 +1470,7 @@ impl ComputedStyle {
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
             text_decoration_line text_decoration_color decor_lines decor_color
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
+            column_rule_width column_rule_style column_rule_color
             transform transform_origin translate rotate scale object_position image_rendering
             transition_property transition_duration transition_delay transition_timing_function
             animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
@@ -1530,6 +1561,11 @@ impl ComputedStyle {
 
     pub fn is_floating(&self) -> bool {
         self.float != Float::None && !self.is_out_of_flow()
+    }
+
+    /// True if the box is a multi-column container: `column-count` or `column-width` is not `auto`.
+    pub fn is_multicol(&self) -> bool {
+        self.column_count.is_some() || self.column_width != Size::Auto
     }
 
     pub fn clips_overflow(&self) -> bool {
