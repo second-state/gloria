@@ -109,6 +109,8 @@ pub(crate) struct InputState {
     /// The `inputType` of the next `input` event, if it is not `insertText`.
     pub input_type: Option<&'static str>,
     pub composition: Option<Composition>,
+    /// The composition of the input method in an editing host.
+    pub rich_composition: Option<rich::RichComposition>,
     /// The host sent `KeyDown` and did not send `KeyUp` yet: text that comes now has the events of its key.
     pub key_down: bool,
     /// The time at which the caret started a period in which it shows.
@@ -156,6 +158,7 @@ impl InputState {
     pub fn new() -> InputState {
         InputState {
             composition: None,
+            rich_composition: None,
             key_down: false,
             blink_start: 0.0,
             caret_on: false,
@@ -186,6 +189,7 @@ impl InputState {
     pub fn nodes(&self) -> Vec<NodeId> {
         let mut out: Vec<NodeId> = self.scrolls.keys().copied().collect();
         out.extend(self.composition.as_ref().map(|c| c.node));
+        out.extend(self.rich_composition.as_ref().map(|c| c.start.node));
         out.extend(self.drag.as_ref().map(|d| d.node));
         if let Some(d) = &self.doc_drag {
             out.extend([d.base.0.node, d.base.1.node]);
@@ -205,6 +209,9 @@ impl InputState {
         self.histories.retain(|n, _| !gone(n));
         if self.composition.as_ref().is_some_and(|c| gone(&c.node)) {
             self.composition = None;
+        }
+        if self.rich_composition.as_ref().is_some_and(|c| gone(&c.start.node)) {
+            self.rich_composition = None;
         }
         if self.drag.as_ref().is_some_and(|d| gone(&d.node)) {
             self.drag = None;
@@ -551,6 +558,13 @@ impl Page {
                 .find(|n| self.dom.has_attr(*n, "autofocus") && is_focusable(&self.dom, *n));
             if let Some(n) = first.filter(|_| self.dom.document_data().focus.is_none()) {
                 self.focus_element(Some(n), true);
+            }
+        }
+        // The caret of an editing host stays in the viewport after an edit.
+        if self.input.reveal_caret && self.c.fragment.is_some() && self.editing_focus().is_some() {
+            self.input.reveal_caret = false;
+            if let Some(rect) = self.document_caret_rect() {
+                self.scroll_rect_into_view(rect.translate(self.c.scroll.x, self.c.scroll.y));
             }
         }
         if self.input.reveal_focus && self.c.fragment.is_some() {

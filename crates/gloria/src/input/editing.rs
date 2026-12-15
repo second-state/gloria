@@ -103,7 +103,7 @@ impl Page {
     }
 
     fn history_step(&mut self, redo: bool) -> bool {
-        let Some(n) = self.editable_focus() else { return false };
+        let Some(n) = self.editable_focus() else { return self.rich_history(redo) };
         self.input.composition = None;
         let (anchor, focus) = self.dom.selection(n);
         let now = history::State { text: self.dom.control_value(n), anchor, focus };
@@ -129,7 +129,10 @@ impl Page {
     /// The default action of committed text: the text replaces the selection of the text control with the focus.
     /// Text that comes after a composition replaces the composition.
     pub fn insert_text(&mut self, text: &str) {
-        let Some(n) = self.editable_focus() else { return };
+        let Some(n) = self.editable_focus() else {
+            self.rich_insert_text(text);
+            return;
+        };
         self.input.composition = None;
         let mut buffer = self.buffer(n);
         let changed = buffer.insert(text, self.is_multiline(n), self.max_length(n));
@@ -140,7 +143,10 @@ impl Page {
     /// under it. It is not in the value. `cursor` is the byte offset of the caret in the text. An empty text ends
     /// the composition.
     pub fn set_composition(&mut self, text: &str, cursor: usize) {
-        let Some(n) = self.editable_focus() else { return };
+        let Some(n) = self.editable_focus() else {
+            self.rich_set_composition(text, cursor);
+            return;
+        };
         if text.is_empty() {
             self.end_composition();
             return;
@@ -160,6 +166,7 @@ impl Page {
     /// The default action of the end of a composition: the text of the composition goes away. The input method
     /// sends the text that the user accepted as committed text.
     pub fn end_composition(&mut self) {
+        self.rich_end_composition();
         if self.input.composition.take().is_some() {
             self.input.reveal_caret = true;
             self.c.paint_dirty = true;

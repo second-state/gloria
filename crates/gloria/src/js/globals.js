@@ -218,10 +218,6 @@
   Object.defineProperties(win.Document.prototype, {
     createTreeWalker: { value(root, whatToShow, filter) { return new TreeWalker(secret, traversalArgs(root, whatToShow, filter)); }, writable: true, enumerable: true, configurable: true },
     createNodeIterator: { value(root, whatToShow, filter) { return new NodeIterator(secret, traversalArgs(root, whatToShow, filter)); }, writable: true, enumerable: true, configurable: true },
-    // The editing commands are not implemented. The standard says that such a command gives false.
-    execCommand: { value() { return false; }, writable: true, enumerable: true, configurable: true },
-    queryCommandSupported: { value() { return false; }, writable: true, enumerable: true, configurable: true },
-    queryCommandEnabled: { value() { return false; }, writable: true, enumerable: true, configurable: true },
   });
 
   // ---- ResizeObserver and IntersectionObserver ----

@@ -9,6 +9,7 @@
 //! The selection of a document is in its `DocumentData` (`DomTree::selection_of`). `window.getSelection()`
 //! reads and writes the same state (`js/editing.rs`).
 
+pub(crate) mod commands;
 pub(crate) mod geom;
 
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pos};

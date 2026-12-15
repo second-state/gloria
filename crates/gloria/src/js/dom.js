@@ -81,8 +81,9 @@
     getModifierState(key) { return modifier(this, str(key)); }
   }
   const inputF = { data: null, inputType: '', isComposing: false };
-  // The page edits only text controls, and the target ranges of their events are empty (Input Events, section
-  // 4.1.2). An event of a script has the ranges of its `targetRanges`.
+  // The target ranges of the events of a text control are empty (Input Events, section 4.1.2). An event of an
+  // editing host has the range that the edit changes (`S.setTargetRanges`), and an event of a script has the
+  // ranges of its `targetRanges`.
   class InputEvent extends UIEvent {
     #d;
     #ranges;
@@ -92,7 +93,10 @@
       const ranges = member(init, 'targetRanges');
       this.#ranges = ranges === undefined ? [] : seq(ranges, S.staticRangeItem);
     }
-    static { props(this, inputF, (o) => o.#d); }
+    static {
+      props(this, inputF, (o) => o.#d);
+      S.setTargetRanges = (event, ranges) => { event.#ranges = ranges; };
+    }
     getTargetRanges() { return [...this.#ranges]; }
   }
   const focusF = { relatedTarget: null };
@@ -723,9 +727,8 @@
       $.insert(this, f, null);
     },
     get outerText() { return $.innerText(this); },
-    get tabIndex() { return tabIndexOf(this) ?? (tabDefaults.some((name) => $.isHtml(this, name)) || isDetailsSummary(this) ? 0 : -1); },
+    get tabIndex() { return tabIndexOf(this) ?? (tabDefaults.some((name) => $.isHtml(this, name)) || isDetailsSummary(this) || $.editable(this) === 2 ? 0 : -1); },
     set tabIndex(v) { setTabIndex(this, v); },
-    get isContentEditable() { $.attr(this, 'id'); return false; },
     focus(options) { focusOptions(options); $.focus(this); },
     blur() { $.blur(this); },
     click() {

@@ -102,6 +102,8 @@ impl Page {
         if editing::user_select(&self.dom, to) == UserSelect::None {
             return;
         }
+        // The next edit of an editing host is a new entry of its history.
+        self.dom.document_data_mut().edits.end_group();
         let shift = self.input.modifiers.shift;
         let found = |page: &mut Page| {
             page.update_layout();
@@ -231,6 +233,7 @@ impl Page {
         };
         let to = to.unwrap_or(focus);
         let rect = map.place(dom, text, to).map(|p| p.rect);
+        self.dom.document_data_mut().edits.end_group();
         self.set_user_selection(Some(if m.shift { (anchor, to) } else { (to, to) }));
         self.input.column = column;
         self.input.blink_start = self.c.hosts.clock.now();
@@ -385,7 +388,7 @@ impl Page {
                 _ => {}
             }
         }
-        self.selection_key(key, m)
+        self.rich_key(key, m) || self.selection_key(key, m)
     }
 
     /// Dispatches a clipboard event at the element with the focus, or at the body.

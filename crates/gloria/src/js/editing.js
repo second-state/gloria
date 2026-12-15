@@ -1,11 +1,12 @@
-// The clipboard events and the editing of a document: `DataTransfer`, `ClipboardEvent`.
+// The clipboard events and the editing of a document: `DataTransfer`, `ClipboardEvent`, the input events of an
+// editing host, `contentEditable`, `designMode`, and the editing commands (`document.execCommand`).
 //
 // The value of the file is a function. `$` has the internal functions of Rust (`editing.rs`), `hooks` has the
 // functions that Rust calls, and `S` has the values that the prelude shares.
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { expose, str, member, eventType, eventInit, exposeEvents } = S;
+  const { expose, mix, fail, str, member, eventType, eventInit, exposeEvents } = S;
   const Event = win.Event;
 
   // ---- DataTransfer ----
@@ -93,4 +94,58 @@
   };
   hooks.clipboardData = (event, type) => readTransfer(transferOf(event), type);
   hooks.closeClipboardEvent = (event) => { protectTransfer(transferOf(event)); };
+
+  // ---- The input events of an editing host ----
+
+  // The `beforeinput` or `input` event of an edit. `range` has the two boundary points of the range that the
+  // edit changes, or it is null.
+  hooks.makeInputEvent = (type, inputType, data, cancelable, isComposing, range) => {
+    const event = new win.InputEvent(type, { __proto__: null, bubbles: true, cancelable, composed: true, view: win, inputType, data, isComposing });
+    if (range !== null) S.setTargetRanges(event, [S.newStaticRange(range[0], range[1], range[2], range[3])]);
+    return event;
+  };
+
+  // ---- contentEditable and designMode ----
+
+  mix(win.HTMLElement.prototype, {
+    get isContentEditable() { return $.editable(this) > 0; },
+    get contentEditable() {
+      const v = $.attr(this, 'contenteditable');
+      if (v === null) return 'inherit';
+      const state = v.toLowerCase();
+      return state === '' || state === 'true' ? 'true' : state === 'false' || state === 'plaintext-only' ? state : 'inherit';
+    },
+    set contentEditable(v) {
+      const state = str(v).toLowerCase();
+      $.attr(this, 'contenteditable');
+      if (state === 'inherit') $.setAttr(this, 'contenteditable', null);
+      else if (state === 'true' || state === 'false' || state === 'plaintext-only') $.setAttr(this, 'contenteditable', state);
+      else fail('SyntaxError', 'The value is not true, false, plaintext-only, or inherit');
+    },
+  });
+
+  // ---- The editing commands ----
+
+  mix(win.Document.prototype, {
+    get designMode() { return $.designMode(this) ? 'on' : 'off'; },
+    set designMode(v) {
+      const state = str(v).toLowerCase();
+      if (state === 'on' || state === 'off') $.designMode(this, state === 'on');
+    },
+    // A command that is not implemented gives false. `copy`, `cut`, and `paste` are not commands of a script:
+    // only the user starts them.
+    execCommand(command, showUI, value) {
+      command = str(command);
+      return $.execCommand(this, command, value === undefined ? '' : str(value));
+    },
+    queryCommandSupported(command) { $.designMode(this); return $.commandSupported(str(command)); },
+    queryCommandEnabled(command) { return $.commandEnabled(this, str(command)); },
+    queryCommandState(command) { return $.commandState(this, str(command)); },
+    queryCommandIndeterm(command) { $.designMode(this); str(command); return false; },
+    queryCommandValue(command) {
+      command = str(command);
+      const name = command.toLowerCase();
+      return name === 'bold' || name === 'italic' || name === 'underline' ? String($.commandState(this, command)) : ($.designMode(this), '');
+    },
+  });
 })

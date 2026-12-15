@@ -258,14 +258,14 @@ fn text_from_right_to_left_and_a_replaced_box() {
     // With Shift, the left arrow key moves forward in a block from right to left.
     h.key("Shift+Left");
     assert_eq!(h.page.selected_text(), "\u{5d0}\u{5d1}\u{5d2}");
-    // An image in a selection has a color above it. A point in its left half is the place before it: a boundary point of the parent.
+    // An image in a selection has a color above it. A point in its left half is the place before it.
     drag(&mut h, (10.0, 30.0), (60.0, 30.0));
     assert_eq!(selection(&mut h), r#"bc | "ab" 1 | "cd" 1"#);
     assert_eq!(h.page.selected_html(), r#"b<img id="m" style="width:30px;height:20px">c"#);
     let over = h.page.display_list().items.iter().any(|i| matches!(i, DisplayItem::Rect { rect, color, .. } if *rect == Rect::new(20.0, 20.0, 30.0, 20.0) && color.a < 255 && color.a > 0));
     assert!(over);
     drag(&mut h, (10.0, 30.0), (25.0, 30.0));
-    assert_eq!(selection(&mut h), r#"b | "ab" 1 | p#q 1"#);
+    assert_eq!(selection(&mut h), r#"b | "ab" 1 | "ab" 2"#);
     drag(&mut h, (10.0, 30.0), (45.0, 30.0));
     assert_eq!(selection(&mut h), r#"b | "ab" 1 | "cd" 0"#);
 }

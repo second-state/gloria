@@ -265,8 +265,9 @@ impl Walk<'_> {
     }
 }
 
+/// True if two carets are at one place of one line. The caret next to a replaced box has the height of the box.
 fn same(a: Rect, b: Rect) -> bool {
-    (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5
+    (a.x - b.x).abs() < 0.5 && a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5
 }
 
 impl Map {
@@ -676,9 +677,9 @@ impl Map {
                             continue;
                         }
                         let (xa, xb) = (t.x_of(host, da, leaf.rect.width), t.x_of(host, db, leaf.rect.width));
-                        out.push(Part { node: t.node, src: t.src, text: Some((da, db)), rect: Rect::new(leaf.rect.x + xa.min(xb), leaf.rect.y, (xa - xb).abs(), leaf.rect.height), x: (xa, xb) });
+                        out.push(Part { node: t.node, src: t.src, text: Some((da, db)), x: (xa, xb) });
                     }
-                    LeafKind::Atom(n) => out.push(Part { node: *n, src: (0, 0), text: None, rect: leaf.rect, x: (0.0, leaf.rect.width) }),
+                    LeafKind::Atom(n) => out.push(Part { node: *n, src: (0, 0), text: None, x: (0.0, leaf.rect.width) }),
                 }
             }
         }
@@ -704,8 +705,6 @@ pub(crate) struct Part {
     pub src: (usize, usize),
     /// The part of the text of the fragment that is in the range. `None` for a piece.
     pub text: Option<(usize, usize)>,
-    /// The rectangle of the part in the viewport.
-    pub rect: Rect,
     /// The distances from the left end of the fragment to the start and to the end of the part.
     pub x: (f32, f32),
 }

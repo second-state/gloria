@@ -392,6 +392,8 @@ pub struct DocumentData {
     pub(crate) selection_epoch: u64,
     /// A script has the Range object of the selection (`js/editing.rs`, `sel_watch`).
     pub(crate) selection_watch: bool,
+    /// The histories of the editing hosts for undo and redo. The hosts are roots.
+    pub(crate) edits: crate::editing::commands::EditState,
     /// `document.designMode` is `on`.
     pub(crate) design_mode: bool,
 }
@@ -726,6 +728,9 @@ impl HostObject for Node {
                         tracer.mark(after.value());
                     }
                 }
+                for n in d.edits.nodes() {
+                    tracer.mark(n.value());
+                }
             }
             _ => {}
         }
@@ -829,6 +834,7 @@ impl DocumentData {
             selection: None,
             selection_epoch: 0,
             selection_watch: false,
+            edits: Default::default(),
             design_mode: false,
         }
     }

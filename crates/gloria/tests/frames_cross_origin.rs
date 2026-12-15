@@ -1510,3 +1510,32 @@ fn attack_the_page_reads_the_selection_of_the_frame() {
     assert_eq!(h.page.selected_html().contains("of b"), false);
     assert_page_clean(&mut h);
 }
+
+#[test]
+fn attack_the_frame_edits_the_document_of_the_page() {
+    // The page has an editing host. The frame of the other origin tries to edit it, and it listens for the
+    // input events of the user.
+    let watch = "<script>var seen = []; for (const type of ['beforeinput', 'input', 'selectionchange']) { document.addEventListener(type, (e) => seen.push(type)); addEventListener(type, (e) => seen.push(type)); }</script>";
+    let mut h = page(
+        &format!("{PLAIN}<div id=own contenteditable style='margin:0'>the text of a</div><iframe id=f src='{B}/frame' style='border:0;width:300px;height:100px;display:block'></iframe>"),
+        &[(&format!("{B}/frame"), other(&format!("{PLAIN}{watch}<p id=text contenteditable style='margin:0'>the text of b</p>")))],
+    );
+    h.clock.advance(1000.0);
+    h.click(31.0, 10.0);
+    h.page.handle_event(InputEvent::Text("X".to_string()));
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return document.getElementById('own').textContent"), "\"theX text of a\"");
+    for attempt in ["parent.document.execCommand('insertText', false, 'no')", "parent.document.designMode", "document.execCommand.call(parent.document, 'insertText', false, 'no')", "document.queryCommandState.call(parent, 'bold')", "Object.getOwnPropertyDescriptor(Document.prototype, 'designMode').set.call(parent.document, 'on')", "Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'isContentEditable').get.call(parent)"] {
+        let got = frame_try(&mut h, 0, attempt);
+        assert!(got == "throws SecurityError" || got == "undefined:undefined" || got == "null" || got == "throws TypeError", "{attempt}: {got}");
+    }
+    // The commands of the frame edit only the document of the frame, and the frame saw no event of the page.
+    assert_eq!(
+        eval_frame(&mut h, 0, "const t = document.getElementById('text'); const a = document.execCommand('insertText', false, 'no'); getSelection().collapse(t.firstChild, 0); const b = document.execCommand('insertText', false, 'Y'); document.execCommand('selectAll'); document.execCommand('delete'); return [a, b, t.textContent, seen.includes('beforeinput'), String(getSelection()).includes('of a')]"),
+        r#"[false,true,"",false,false]"#
+    );
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return document.getElementById('own').textContent"), "\"theX text of a\"");
+    assert_eq!(h.page.selected_text(), "");
+    assert_page_clean(&mut h);
+}
