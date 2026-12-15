@@ -303,6 +303,14 @@ fn jwk_arg(vm: &mut Vm, v: Value) -> JsResult<Jwk> {
     Ok(Jwk { kty: next(), k: next(), n: next(), e: next(), crv: next(), x: next(), y: next(), d: next(), alg: next(), purpose: next(), ops: fields[10], ext: fields[11] })
 }
 
+/// A secret key has a usage. The standard makes this check after each other check of an import and of a generation.
+fn need_usage(vm: &mut Vm, name: Name, usages: u32) -> JsResult<()> {
+    if usages == 0 {
+        return dom_err(vm, "SyntaxError", &format!("A key of {} needs a usage", name.row().1));
+    }
+    Ok(())
+}
+
 /// `$.keyImport(format, name, hash, extractable, usages, length, data)`: a new key. `data` is a buffer, or the list
 /// of `Jwk` for the format `jwk`. `usages` is the number with the bits of the usages.
 fn key_import(vm: &mut Vm, _: Value, args: &[Value]) -> R {
@@ -325,7 +333,7 @@ fn key_import(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if !secret && jwk.as_ref().is_some_and(|j| j.d.is_some()) {
         return dom_err(vm, "NotSupportedError", "The private keys of asymmetric algorithms are not supported");
     }
-    if usages & !name.row().2 != 0 || (secret && usages == 0) {
+    if usages & !name.row().2 != 0 {
         return dom_err(vm, "SyntaxError", &format!("A key of {} cannot have these usages", name.row().1));
     }
     if name.derives() && extractable {
@@ -338,6 +346,8 @@ fn key_import(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let data = bytes(vm, arg(args, 6));
     vm.tick(data.len() as u64 / super::BYTES_PER_STEP + 1)?;
     let part = |text: &Option<String>| text.as_deref().and_then(base64url_decode);
+    // RFC 7518, section 2: a number has the smallest number of bytes.
+    let number = |text: &Option<String>| part(text).filter(|b| b.first() != Some(&0));
     if let Some(j) = &jwk {
         let kty = if name.is_rsa() { "RSA" } else if secret { "oct" } else { "EC" };
         if j.kty.as_deref() != Some(kty) {
@@ -366,7 +376,7 @@ fn key_import(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         Name::AesCbc | Name::AesCtr | Name::AesGcm | Name::AesKw => return data_err(vm, "A key of AES has 128, 192, or 256 bits"),
         Name::RsaOaep | Name::RsaPkcs1 | Name::RsaPss => {
             let key = match &jwk {
-                Some(j) => part(&j.n).zip(part(&j.e)).and_then(|(n, e)| rsa::PublicKey::new(&n, &e)),
+                Some(j) => number(&j.n).zip(number(&j.e)).and_then(|(n, e)| rsa::PublicKey::new(&n, &e)),
                 None => rsa::PublicKey::from_spki(&raw),
             };
             let Some(key) = key else { return data_err(vm, "The data is not a public key of RSA with a size that is supported") };
@@ -388,6 +398,9 @@ fn key_import(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if name != Name::Ecdsa && alg.is_some() && alg != jwk_algorithm(name, &material) {
         return data_err(vm, "The member alg of the key is not the algorithm");
     }
+    if secret {
+        need_usage(vm, name, usages)?;
+    }
     Ok(wrap_key(vm, Key { name, extractable, usages, material }))
 }
 
@@ -398,13 +411,14 @@ fn key_generate(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let hash = if name == Name::Hmac { Some(hash_arg(vm, arg(args, 1))?) } else { None };
     let extractable = vm.to_boolean(arg(args, 2));
     let usages = int(arg(args, 3)).unwrap_or(0);
-    if usages & !name.row().2 != 0 || usages == 0 {
+    if usages & !name.row().2 != 0 {
         return dom_err(vm, "SyntaxError", &format!("A key of {} cannot have these usages", name.row().1));
     }
     let length = int(arg(args, 4)).unwrap_or(hash.map_or(0, |h| h.block_len() as u32 * 8));
     if length == 0 || (name.is_aes() && !matches!(length, 128 | 192 | 256)) {
         return operation_err(vm, "The length of the key is not valid");
     }
+    need_usage(vm, name, usages)?;
     let size = length.div_ceil(8) as usize;
     vm.heap_room(size, "The page has no memory for the key")?;
     vm.tick(size as u64 / 8 + 1)?;

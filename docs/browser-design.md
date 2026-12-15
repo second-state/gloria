@@ -5551,7 +5551,9 @@ a promise reads `then` of its value, and a script can define `then` on `Object.p
 
 **The arguments.** The conversion of a dictionary reads its members in the alphabetical order, and it copies the bytes of
 each buffer after the last getter. The copy of the data comes after that. A getter that detaches a buffer gives an
-empty buffer, not an error of the memory. The name of an algorithm ignores the case of ASCII letters only.
+empty buffer, not an error of the memory. The name of an algorithm ignores the case of ASCII letters only. A secret key
+without a usage is a `SyntaxError`, and this check is the last one: an error of the length or of the data comes first.
+A number of a JSON Web Key with a leading zero byte is a `DataError` (RFC 7518, section 2).
 
 **The work.** Each operation counts its work as steps of the task, with the costs of `js/crypto.rs` (one step is about 5 ns).
 An AES-CBC encryption has 150 steps for each block, so the default budget is sufficient for about 20 MB in one task.
