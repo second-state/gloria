@@ -270,8 +270,8 @@ through its host. An element that the page does not show gives its text content.
 - **The fragment of a URL** (`#id`, `:target`) finds only an element of the document tree.
 - **Limits.** The Tab order is the order of the flat tree: a `tabindex` larger than zero is not local to its
   shadow tree. `ElementInternals.shadowRoot` gives the shadow root also when a script attached it before the
-  element had its definition. `getComputedStyle` ignores its pseudo-element argument, also for `::slotted()` and `::part()` rules
-  on a pseudo-element. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
+  element had its definition. `getComputedStyle` gives the style of `::before`, `::after`, and `::marker`; it ignores
+  each other pseudo-element argument. An `id` reference from SVG (`use`, `url(#id)`) searches the document tree only.
 
 ### The cost
 
@@ -914,6 +914,25 @@ An animation wins over a transition of the same property.
 it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the
 style of the cascade (the base style) of each element that has an effect.
 
+**Pseudo-elements.** `::before`, `::after`, and `::marker` have transitions and animations. The thing that has
+effects is an element or one of these three pseudo-elements of an element (`animate::Who`: the node and the
+`Part`). Each one has its own style slot, its own base style, its own running transitions, and its own effect
+stack.
+
+- The cascade gives the style of the pseudo-element to `Animator::restyle` after the style of its element, with
+  the style of the element as the parent. A pseudo-element without a box (no `content`, `display: none`, an
+  element without a box, a list item that is no list item any more) loses its effects of CSS, and no event tells
+  it. A pseudo-element has no starting style (`@starting-style`) and no transition of `display`.
+- `tick` writes the style of the pseudo-element into its slot. A partial cascade pass and `tick` give the
+  fragment tree the new style of `::before` and `::after` without a layout, if only paint properties changed
+  (`Restyled::pseudo_paint`). A change of the style of `::marker` runs layout: the tree builder makes the style
+  of the marker box from the slot, and it reads only the text properties.
+- The events go to the element. Their `pseudoElement` is `::before`, `::after`, or `::marker`, and it is the
+  empty string for the element.
+- `getComputedStyle(element, '::before')` reads the slot of the pseudo-element (also `::after`, `::marker`, and
+  the forms with one colon). A pseudo-element without a box gives empty values. The used values of `width` and
+  `height` are not calculated for a pseudo-element.
+
 **Time.** The time of the effects is the time of the Clock at the last `Animator::tick`, with the precision of the
 times of scripts (`Core::script_clock`; section 9, "The precision of time"): a script reads the sample through the
 computed styles and `elapsedTime`. `Page::pump` calls `tick`
@@ -933,7 +952,7 @@ a page without a running effect does not wake the host.
 
 **Events.** `transitionrun`, `transitionstart`, `transitionend`, `transitioncancel` (`TransitionEvent` with
 `propertyName` and `elapsedTime`), `animationstart`, `animationiteration`, `animationend`, and `animationcancel`
-(`AnimationEvent` with `animationName` and `elapsedTime`). They bubble. `elapsedTime` is in seconds. The page
+(`AnimationEvent` with `animationName` and `elapsedTime`). The two interfaces have `pseudoElement`. They bubble. `elapsedTime` is in seconds. The page
 dispatches them in `pump`: after `tick`, and after the update of the style that started an effect. A `cancel` event
 is not sent for an element that lost its box or left the document.
 
@@ -973,11 +992,29 @@ Animations 2 and CSS Transitions 2.
   time, in the order of the specification, and they keep the text of each value. Rust parses the text as a
   declaration and computes it for the target in each cascade pass for the target (`Animator::compile`), so `em`,
   `inherit`, and `var()` follow the element. A value that does not parse is dropped. A shorthand sets its
-  longhands. A missing keyframe at 0 or at 1 uses the underlying value. `add` and `accumulate` add numbers,
-  lengths, and colors; for `transform`, `add` puts the list after the underlying list and `accumulate` adds the
-  functions when the two lists have the same functions; for a shadow list and a filter list, `add` puts the lists
-  together and `accumulate` adds the items when the two lists match. A value that has no sum replaces the
-  underlying value.
+  longhands. A missing keyframe at 0 or at 1 uses the underlying value.
+- *The composite operations.* `add` and `accumulate` combine the underlying value and the value of a keyframe
+  (`animate::combine`; the test `add_and_accumulate_combine_each_kind_of_value` has one case for each row). A
+  value that has no sum replaces the underlying value.
+
+  | Kind of value | `add` | `accumulate` |
+  |---|---|---|
+  | A number (`opacity`, the flex factors, `column-count`, `rotate`), a length or a percentage (the sizes, the offsets, the margins, the spacings, `font-size`), a pair (`transform-origin`, `translate`, `object-position`, `border-spacing`, a radius) | The sum | The sum |
+  | `line-height` | The sum of two numbers or of two lengths | The same |
+  | A color | The sum of the channels with the alpha multiplied in. Each channel stops at its largest value | The same |
+  | `scale` | The product | The sum of the distances from 1 |
+  | `transform` | The list of the keyframe goes after the underlying list | The sum function by function, if the two lists have the same functions in the same order; the shorter list gets identity functions. A scale adds the distances from 1 |
+  | `box-shadow`, `text-shadow` | The two lists together | The sum shadow by shadow; the shorter list gets shadows that show nothing |
+  | `filter`, `backdrop-filter` | The two lists together | The sum function by function, if the functions are the same in the same order; the shorter list gets functions with their initial values. A function whose initial value is 1 adds the distances from 1 |
+  | `auto`, a keyword, a length with the limits of `min()` or `max()`, `visibility`, a property without values between its values, an `inset` shadow with a shadow that is not `inset`, a `matrix()` with `accumulate`, `url()` in a filter list | The value of the keyframe | The value of the keyframe |
+
+- *`iterationComposite`.* The member of the options of `animate` and of `KeyframeEffect`, and the attribute of
+  `KeyframeEffect`, are `replace` or `accumulate` (Web Animations Level 2). With `accumulate`, each iteration
+  starts from the end of the iteration before it: the two keyframes around the progress get the value of the
+  last keyframe of the property, one time for each iteration before the current one, with the sum of the
+  `accumulate` column. A missing keyframe at 1 has the underlying value. Rust calculates the sum of N
+  iterations in one step (`animate::scaled`), so a large iteration count costs nothing. An animation of CSS has
+  `replace`.
 - *The effect stack.* The effects of an element apply in the composite order: its transitions (by the time of
   their start, then by the name of the property), its animations of CSS (by the place of the name in
   `animation-name`), then the other animations by the order in which they were made. An animation of CSS whose
@@ -993,6 +1030,18 @@ Animations 2 and CSS Transitions 2.
   promises run before the events, and the events run before the animation frame callbacks. A call of `finish` or
   `cancel` settles the promises in the call, and its event waits for the frame. No callback of a script runs in
   `tick` or in a cascade pass: the `Animator` only records the changes (`animate::Notes`).
+- *Pseudo-elements.* The `pseudoElement` member of the options of `animate` and of `KeyframeEffect`, and the
+  attribute of `KeyframeEffect`, select `::before`, `::after`, or `::marker` of the target as the thing that the
+  effect changes ("Pseudo-elements" above). The forms `:before` and `:after` become `::before` and `::after`, and
+  the names have no case. An effect of a script shows only if the pseudo-element has a box; it has its timing
+  and its events without one. Each other pseudo-element selector that parses (`::first-letter`,
+  `::selection`) keeps its value: the effect has its timing, and it shows nothing. A `CSSAnimation` or
+  `CSSTransition` object of a pseudo-element has the element as the `target` of its effect and the selector as
+  `pseudoElement`. `getAnimations()` of an element gives the animations of the element only; with `subtree:
+  true`, and for a document and a shadow root, the list has the animations of the pseudo-elements too. In the
+  order of the animations of CSS, an element comes before its `::marker`, its `::before`, and its `::after`,
+  and these come before its children. `commitStyles` of an animation of a pseudo-element throws a
+  `NoModificationAllowedError`.
 - *The other documents.* An animation belongs to the document of the realm that made it. Rust takes that document
   from the caller, and a handle works only in its document (a `TypeError` in another one). The target can be an
   element of another document of the same origin (a frame, or a document of `DOMParser`): the animation has its
@@ -1008,8 +1057,8 @@ Animations 2 and CSS Transitions 2.
   more pass for that element in the same update (`Animator::take_stale`).
 
 Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and the group effects (they are not
-defined); `iterationComposite`; effects on pseudo-elements (`pseudoElement` keeps its value, and the effect has its
-timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
+defined); effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
+(`pseudoElement` keeps its value, and the effect has its timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives it, and it changes nothing);
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
 specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
 API is not in the global scope of a worker.
@@ -4316,10 +4365,22 @@ fonts, `fetch`, `XMLHttpRequest`, and the script of a worker. A `keepalive` requ
 not use the cache.
 
 **The key.** The key of a stored response is (the partition, the method, the URL without its fragment). The method
-is `GET` or `HEAD`; the two have different responses. The cache has one response for a key. If the `Vary` header
-of the stored response names a request header, the cache keeps the value of that header in the request. A request
-with another value does not get the stored response, and its response takes the place of the stored response.
-`Vary: *` is not stored.
+is `GET` or `HEAD`; the two have different responses.
+
+A key has more than one stored response if the server sends `Vary` (RFC 9111, section 4.1). If the `Vary` header
+of a response names request headers, the cache keeps the values of those headers in the request with the
+response. A request gets a stored response only if it has the same values. If more than one stored response
+matches, the request gets the one that came last.
+
+- A new response takes the place of each stored response that its request can get. A stored response for other
+  values stays. A new response without `Vary` takes the place of all of them.
+- A 304 response updates only the stored response that the conditional request selected.
+- A key has at most 8 stored responses (`MAX_VARIANTS`). Above that, the least recently used response of the
+  key goes away. Thus a script cannot make the search of a key slow with many values of a header.
+- Each stored response counts its own bytes, has its own mark of a foreign document, and has its own place in
+  the order of use. The byte limits and the half part of the foreign documents apply to each one.
+- An unsafe request removes each stored response of the key.
+- `Vary: *` is not stored.
 
 **The partition.** The partition is the origin of the document of the top frame of the page that sends the
 request (`cache::partition_of`, from `Core::top_url`): scheme, host, and port. The request for the document of
@@ -4360,12 +4421,20 @@ response of the partition of A. What the partition does not protect:
 | `Age`, `Date` | The age at the arrival is the larger of `Age` plus the time of the request, and the arrival time minus `Date`. The time in the cache adds to it |
 | `no-store` (response or request) | Not stored |
 | `no-cache` (response) | Stored. Each use needs a validation |
-| `must-revalidate` | A stale response is not used in its `stale-while-revalidate` time |
+| `must-revalidate` | A stale response is not used: not in its `stale-while-revalidate` time, not in its `stale-if-error` time, and not for `max-stale` |
 | `private`, `public` | The cache is private: it stores the two. They permit the storage of the response to a request with `Authorization` |
 | `immutable` | A reload does not validate the response while it is fresh |
 | `stale-while-revalidate=N` | For N seconds after the lifetime, the page gets the stale response at once, and the layer sends one request for the next response. The page gets no event of that request |
+| `stale-if-error=N` (response) | For N seconds after the lifetime: if the request for the next response ends with a network error or with the status 500, 502, 503, or 504, the page gets the stale response (RFC 5861, section 4). The page gets no header of the error. Only in the mode `default`, and not with `no-cache` in the response |
+| `max-stale=N` (request of a script) | The cache answers with a response that is stale for less than N seconds. Without a number: with each stale response. Not with `no-cache` or `must-revalidate` in the response |
+| `min-fresh=N` (request of a script) | The cache answers only with a response that stays fresh for N seconds more |
 
 A response of the cache has an `Age` header with its current age.
+
+A `HEAD` request without a stored response of its own gets the headers of the stored response of `GET`, without
+a body, when the cache can answer without the server (RFC 9111, section 4). A stale response of `GET` does not
+start a validation with `HEAD`: the request goes to the server as a usual request, and its response is the
+stored response of `HEAD`. A response of `HEAD` is never the answer to `GET`.
 
 **The clock.** The times are the time of day of the Clock interface (`Clock::unix_time`, in seconds). The cache
 does not use the time of the scripts, which has a reduced precision and a secret offset. The monotonic time of
@@ -4391,11 +4460,27 @@ host moves the time of day back, a response stays fresh for a longer time; a neg
   not 206 and not 304.
 - The response and the request do not have `no-store`. The response does not have `Vary: *`.
 - The request has no `Authorization` header, or the response has `public` or `private`.
-- The request has no `Range` header.
+- The request has no `Range` header ("Ranges").
 - The URL of the response is the URL of the request. A host that follows a redirect itself reports another URL;
   the cache does not know the responses on the way, so it stores nothing. The page follows redirects itself with
   the usual hosts, and then each response of the chain is a response of its own (a 301 response is stored).
 - The response is not larger than the entry limit.
+
+**Ranges.** The decision: the cache stores only full responses. It does not store a 206 response, and it does
+not combine parts (RFC 9111, sections 3.3 and 3.4). A page reads a range mostly for media, and Gloria has no
+media element; the parts of one body with their validators need a structure that the first uses do not pay for.
+
+- A `GET` request in the mode `default` with one `Range` header that has one range of bytes (`bytes=0-99`,
+  `bytes=100-`, `bytes=-100`) gets a 206 response from a full stored response, if that response is fresh, has
+  the status 200, and has no `Content-Encoding`. The answer has the stored headers, the `Content-Range` of the
+  part, and the `Content-Length` of the part.
+- Each other request with a `Range` header goes to the server: more than one range, a range that the body does
+  not have, a stale stored response, each other cache mode, and a request with `If-Range` (a conditional request
+  of the script). The cache does not read the response to such a request.
+- A request without a range never gets a part: the cache makes a 206 response only in the first case.
+- A 206 response to a request without a range (a server that is not correct) goes to the page. It is not stored,
+  and it does not remove the stored full response. A 304 response does not change `Content-Range` or the status
+  of a stored response.
 
 A request with a method that is not `GET`, `HEAD`, `OPTIONS`, or `TRACE` removes the stored responses for its
 URL, and for the URLs of `Location` and `Content-Location` of the same origin, when its response has a status
@@ -4452,10 +4537,12 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 
 **Not implemented.**
 
-- More than one stored response for one URL (one for each value of a `Vary` header).
-- The storage of a 206 response, and the answer to a `Range` request from a full stored response.
-- `stale-if-error`, and the request directives `max-stale`, `min-fresh`, and `only-if-cached` of `Cache-Control`.
-- The use of a stored `GET` response for a `HEAD` request.
+- A conditional request with the `ETag` values of all stored responses of a key, when none matches the request.
+- The storage of a 206 response and the combination of parts ("Ranges" has the decision). The answer to a
+  request with more than one range.
+- The request directives `only-if-cached` and `stale-if-error` of `Cache-Control` (the cache mode
+  `only-if-cached` of `fetch` is there). `stale-if-error` for the request that `stale-while-revalidate` sends.
+- The update of a stored `GET` response from the headers of a `HEAD` response.
 - The frame origin in the key.
 - The Cache API of service workers (`caches`) is another thing. It is not defined.
 

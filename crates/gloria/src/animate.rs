@@ -25,7 +25,7 @@ use crate::budget::Charge;
 use crate::css::properties::{shorthand, Decl, Declaration, Prop};
 use crate::css::sheet::Keyframes;
 use crate::css::values::{CssColor, LP};
-use crate::dom::{Dom, DomTree, NodeId};
+use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::Color;
 use crate::layout::tree::Patch;
 use crate::page::{Core, DomEvent, EventField, Page};
@@ -645,19 +645,87 @@ fn lp_add(a: &LP, b: &LP) -> Option<LP> {
     (plain(a) && plain(b)).then(|| LP::new(a.px + b.px, a.percent + b.percent))
 }
 
-fn color_add(a: Color, b: Color) -> Color {
-    Color { r: a.r.saturating_add(b.r), g: a.g.saturating_add(b.g), b: a.b.saturating_add(b.b), a: a.a.saturating_add(b.a) }
+/// The sum of `a` and `n` times `b`. The channels add with the alpha multiplied in (CSS Color 4, section 12.3).
+fn color_add(a: Color, b: Color, n: f32) -> Color {
+    let (aa, ba) = (a.a as f32 / 255.0, b.a as f32 / 255.0 * n);
+    let alpha = (aa + ba).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let channel = |x: u8, y: u8| ((x as f32 * aa + y as f32 * ba) / alpha).round().clamp(0.0, 255.0) as u8;
+    Color { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: (alpha * 255.0).round() as u8 }
+}
+
+/// The value that `n` accumulations of `v` add (`iterationComposite: accumulate`): `v` with each number
+/// multiplied by `n`. A number whose value without an effect is 1 keeps that 1. `None`: the value has no sum.
+fn scaled(prop: Prop, v: &Value, n: f32) -> Option<Value> {
+    let lp = |l: &LP| lp_add(l, l).map(|_| LP::new(l.px * n, l.percent * n));
+    let one = |x: f32| 1.0 + (x - 1.0) * n;
+    let color = |c: &CssColor| CssColor::Rgba(color_add(Color::TRANSPARENT, c.resolve(Color::BLACK), n));
+    Some(match v {
+        Value::Num2(a) if prop == Prop::Scale => Value::Num2([one(a[0]), one(a[1])]),
+        Value::Num(a) => Value::Num(a * n),
+        Value::Lp(a) => Value::Lp(lp(a)?),
+        Value::Size(Size::Lp(a)) => Value::Size(Size::Lp(lp(a)?)),
+        Value::Color(a) => Value::Color(color_add(Color::TRANSPARENT, *a, n)),
+        Value::Lp2(a) => Value::Lp2([lp(&a[0])?, lp(&a[1])?]),
+        Value::Num2(a) => Value::Num2([a[0] * n, a[1] * n]),
+        Value::LineHeight(LineHeight::Number(a)) => Value::LineHeight(LineHeight::Number(a * n)),
+        Value::LineHeight(LineHeight::Px(a)) => Value::LineHeight(LineHeight::Px(a * n)),
+        Value::Transform(list) => {
+            let mut out = Vec::with_capacity(list.len());
+            for op in list.iter() {
+                out.push(match op {
+                    Op::Translate(x, y) => Op::Translate(lp(x)?, lp(y)?),
+                    Op::Scale(x, y) => Op::Scale(one(*x), one(*y)),
+                    Op::Rotate(a) => Op::Rotate(a * n),
+                    Op::Skew(x, y) => Op::Skew(x * n, y * n),
+                    Op::Matrix(_) => return None,
+                });
+            }
+            Value::Transform(out.into())
+        }
+        Value::Shadows(list) => Value::Shadows(list.iter().map(|s| Shadow { x: s.x * n, y: s.y * n, blur: s.blur * n, spread: s.spread * n, color: color(&s.color), inset: s.inset }).collect()),
+        Value::Filters(list) => {
+            use FilterFn as F;
+            let mut out = Vec::with_capacity(list.len());
+            for f in list.iter() {
+                out.push(match f {
+                    F::Blur(p) => F::Blur(p * n),
+                    F::Brightness(p) => F::Brightness(one(*p).max(0.0)),
+                    F::Contrast(p) => F::Contrast(one(*p).max(0.0)),
+                    F::Grayscale(p) => F::Grayscale((p * n).clamp(0.0, 1.0)),
+                    F::HueRotate(p) => F::HueRotate(p * n),
+                    F::Invert(p) => F::Invert((p * n).clamp(0.0, 1.0)),
+                    F::Opacity(p) => F::Opacity(one(*p).clamp(0.0, 1.0)),
+                    F::Saturate(p) => F::Saturate(one(*p).max(0.0)),
+                    F::Sepia(p) => F::Sepia((p * n).clamp(0.0, 1.0)),
+                    F::DropShadow(x, y, b, c) => F::DropShadow(x * n, y * n, b * n, color(c)),
+                    F::Url(_) => return None,
+                });
+            }
+            Value::Filters(out.into())
+        }
+        _ => return None,
+    })
 }
 
 /// The sum of the underlying value `u` and the value `v` of a keyframe (Web Animations, section 5.3.5,
 /// `composite: add`). With `accumulate`, a list combines item by item; if not, the list of `v` goes after the
 /// list of `u`. Two values that do not combine give `v`.
-fn combine(u: &Value, v: &Value, accumulate: bool) -> Value {
+///
+/// The table of the kinds of value is in the design ("The Web Animations API", "The composite operations").
+fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
     let done = match (u, v) {
+        // `scale`: `add` multiplies, and `accumulate` adds the distances from 1 (CSS Transforms 2, section 12).
+        (Value::Num2(a), Value::Num2(b)) if prop == Prop::Scale && accumulate => Some(Value::Num2([a[0] + b[0] - 1.0, a[1] + b[1] - 1.0])),
+        (Value::Num2(a), Value::Num2(b)) if prop == Prop::Scale => Some(Value::Num2([a[0] * b[0], a[1] * b[1]])),
         (Value::Num(a), Value::Num(b)) => Some(Value::Num(a + b)),
+        (Value::LineHeight(LineHeight::Number(a)), Value::LineHeight(LineHeight::Number(b))) => Some(Value::LineHeight(LineHeight::Number(a + b))),
+        (Value::LineHeight(LineHeight::Px(a)), Value::LineHeight(LineHeight::Px(b))) => Some(Value::LineHeight(LineHeight::Px(a + b))),
         (Value::Lp(a), Value::Lp(b)) => lp_add(a, b).map(Value::Lp),
         (Value::Size(Size::Lp(a)), Value::Size(Size::Lp(b))) => lp_add(a, b).map(|l| Value::Size(Size::Lp(l))),
-        (Value::Color(a), Value::Color(b)) => Some(Value::Color(color_add(*a, *b))),
+        (Value::Color(a), Value::Color(b)) => Some(Value::Color(color_add(*a, *b, 1.0))),
         (Value::Lp2(a), Value::Lp2(b)) => match (lp_add(&a[0], &b[0]), lp_add(&a[1], &b[1])) {
             (Some(x), Some(y)) => Some(Value::Lp2([x, y])),
             _ => None,
@@ -674,14 +742,25 @@ fn combine(u: &Value, v: &Value, accumulate: bool) -> Value {
     done.unwrap_or_else(|| v.clone())
 }
 
-fn transform_accumulate(a: &[Op], b: &[Op]) -> Option<Rc<[Op]>> {
-    if a.len() != b.len() {
-        return None;
+/// The two lists as pairs. The shorter list gets the items of `fill`: an item that changes nothing.
+fn padded<T: Clone>(a: &[T], b: &[T], fill: impl Fn(&T) -> Option<T>) -> Option<Vec<(T, T)>> {
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    for i in 0..a.len().max(b.len()) {
+        out.push(match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => (x.clone(), y.clone()),
+            (Some(x), None) => (x.clone(), fill(x)?),
+            (None, Some(y)) => (fill(y)?, y.clone()),
+            (None, None) => break,
+        });
     }
-    let mut out = Vec::with_capacity(a.len());
-    for (x, y) in a.iter().zip(b) {
+    Some(out)
+}
+
+fn transform_accumulate(a: &[Op], b: &[Op]) -> Option<Rc<[Op]>> {
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    for (x, y) in padded(a, b, |op| Some(identity_of(op)))? {
         out.push(match (x, y) {
-            (Op::Translate(ax, ay), Op::Translate(bx, by)) => Op::Translate(lp_add(ax, bx)?, lp_add(ay, by)?),
+            (Op::Translate(ax, ay), Op::Translate(bx, by)) => Op::Translate(lp_add(&ax, &bx)?, lp_add(&ay, &by)?),
             (Op::Scale(ax, ay), Op::Scale(bx, by)) => Op::Scale(ax + bx - 1.0, ay + by - 1.0),
             (Op::Rotate(x), Op::Rotate(y)) => Op::Rotate(x + y),
             (Op::Skew(ax, ay), Op::Skew(bx, by)) => Op::Skew(ax + bx, ay + by),
@@ -692,11 +771,9 @@ fn transform_accumulate(a: &[Op], b: &[Op]) -> Option<Rc<[Op]>> {
 }
 
 fn shadows_accumulate(a: &[Shadow], b: &[Shadow]) -> Option<Rc<[Shadow]>> {
-    if a.len() != b.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(a.len());
-    for (x, y) in a.iter().zip(b) {
+    let clear = |other: &Shadow| Some(Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 0.0, color: CssColor::Rgba(Color::TRANSPARENT), inset: other.inset });
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    for (x, y) in padded(a, b, clear)? {
         if x.inset != y.inset {
             return None;
         }
@@ -705,7 +782,7 @@ fn shadows_accumulate(a: &[Shadow], b: &[Shadow]) -> Option<Rc<[Shadow]>> {
             y: x.y + y.y,
             blur: x.blur + y.blur,
             spread: x.spread + y.spread,
-            color: CssColor::Rgba(color_add(x.color.resolve(Color::BLACK), y.color.resolve(Color::BLACK))),
+            color: CssColor::Rgba(color_add(x.color.resolve(Color::BLACK), y.color.resolve(Color::BLACK), 1.0)),
             inset: x.inset,
         });
     }
@@ -714,24 +791,24 @@ fn shadows_accumulate(a: &[Shadow], b: &[Shadow]) -> Option<Rc<[Shadow]>> {
 
 fn filters_accumulate(a: &[FilterFn<f32>], b: &[FilterFn<f32>]) -> Option<Rc<[FilterFn<f32>]>> {
     use FilterFn as F;
-    if a.len() != b.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(a.len());
-    for (x, y) in a.iter().zip(b) {
+    let mut out = Vec::with_capacity(a.len().max(b.len()));
+    for (x, y) in padded(a, b, filter_identity)? {
         // A function whose initial value is 1 adds the distances from 1.
         let one = |p: f32, q: f32| (p + q - 1.0).max(0.0);
         let unit = |p: f32, q: f32| (p + q).clamp(0.0, 1.0);
         out.push(match (x, y) {
             (F::Blur(p), F::Blur(q)) => F::Blur(p + q),
-            (F::Brightness(p), F::Brightness(q)) => F::Brightness(one(*p, *q)),
-            (F::Contrast(p), F::Contrast(q)) => F::Contrast(one(*p, *q)),
-            (F::Grayscale(p), F::Grayscale(q)) => F::Grayscale(unit(*p, *q)),
+            (F::Brightness(p), F::Brightness(q)) => F::Brightness(one(p, q)),
+            (F::Contrast(p), F::Contrast(q)) => F::Contrast(one(p, q)),
+            (F::Grayscale(p), F::Grayscale(q)) => F::Grayscale(unit(p, q)),
             (F::HueRotate(p), F::HueRotate(q)) => F::HueRotate(p + q),
-            (F::Invert(p), F::Invert(q)) => F::Invert(unit(*p, *q)),
+            (F::Invert(p), F::Invert(q)) => F::Invert(unit(p, q)),
             (F::Opacity(p), F::Opacity(q)) => F::Opacity((p + q - 1.0).clamp(0.0, 1.0)),
-            (F::Saturate(p), F::Saturate(q)) => F::Saturate(one(*p, *q)),
-            (F::Sepia(p), F::Sepia(q)) => F::Sepia(unit(*p, *q)),
+            (F::Saturate(p), F::Saturate(q)) => F::Saturate(one(p, q)),
+            (F::Sepia(p), F::Sepia(q)) => F::Sepia(unit(p, q)),
+            (F::DropShadow(x1, y1, b1, c1), F::DropShadow(x2, y2, b2, c2)) => {
+                F::DropShadow(x1 + x2, y1 + y2, b1 + b2, CssColor::Rgba(color_add(c1.resolve(Color::BLACK), c2.resolve(Color::BLACK), 1.0)))
+            }
             _ => return None,
         });
     }
@@ -768,9 +845,96 @@ fn damage_of(p: Prop) -> Damage {
     }
 }
 
+/// The part of an element that an effect changes: the element, or one of its pseudo-elements. The order is the
+/// order of the tree (Web Animations, section 5.4.1: an element, its marker, its `::before`, its `::after`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Part {
+    Element,
+    Marker,
+    Before,
+    After,
+    /// A pseudo-element that has no effects in the engine (`::first-letter`, for example). An effect for it has
+    /// its timing, and it shows nothing.
+    Other,
+}
+
+impl Part {
+    /// The parts that have a style slot.
+    const STYLED: [Part; 4] = [Part::Element, Part::Marker, Part::Before, Part::After];
+
+    pub(crate) fn of(pseudo: Pseudo) -> Part {
+        match pseudo {
+            Pseudo::Marker => Part::Marker,
+            Pseudo::Before => Part::Before,
+            Pseudo::After => Part::After,
+            _ => Part::Other,
+        }
+    }
+
+    pub(crate) fn pseudo(self) -> Option<Pseudo> {
+        match self {
+            Part::Marker => Some(Pseudo::Marker),
+            Part::Before => Some(Pseudo::Before),
+            Part::After => Some(Pseudo::After),
+            Part::Element | Part::Other => None,
+        }
+    }
+
+    /// The number of the part for the bindings.
+    pub(crate) fn number(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn from_number(n: usize) -> Part {
+        [Part::Element, Part::Marker, Part::Before, Part::After].get(n).copied().unwrap_or(Part::Other)
+    }
+
+    /// The value of `pseudoElement` of an event.
+    fn selector(self) -> &'static str {
+        match self {
+            Part::Marker => "::marker",
+            Part::Before => "::before",
+            Part::After => "::after",
+            Part::Element | Part::Other => "",
+        }
+    }
+}
+
+/// The thing that has effects: an element, or a pseudo-element of an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Who {
+    pub node: NodeId,
+    pub part: Part,
+}
+
+impl Who {
+    pub(crate) fn element(node: NodeId) -> Who {
+        Who { node, part: Part::Element }
+    }
+
+    /// The style slot.
+    fn style(self, dom: &Dom) -> Option<&Rc<ComputedStyle>> {
+        match self.part {
+            Part::Element => dom.style(self.node),
+            Part::Other => None,
+            part => dom.pseudo_style(self.node, part.pseudo()?),
+        }
+    }
+
+    fn set_style(self, dom: &mut Dom, style: Rc<ComputedStyle>) {
+        match (self.part, self.part.pseudo()) {
+            (Part::Element, _) => dom.set_style(self.node, Some(style)),
+            (_, Some(pseudo)) => dom.set_pseudo_style(self.node, pseudo, Some(style)),
+            _ => {}
+        }
+    }
+}
+
 /// An event of a transition or of an animation that the page dispatches.
 pub(crate) struct EffectEvent {
     pub node: NodeId,
+    /// The pseudo-element of the effect, or `Part::Element`.
+    pub part: Part,
     /// The type of the event, for example `transitionend`.
     pub kind: &'static str,
     /// The name of the property of a transition, or the name of an animation.
@@ -828,10 +992,12 @@ enum Body {
 /// The keyframe effect of an animation.
 pub(crate) struct Effect {
     pub target: Option<NodeId>,
-    /// The effect is for a pseudo-element. Such an effect has its timing, but it shows nothing.
-    pub pseudo: bool,
+    /// The part of the target that the effect changes.
+    pub part: Part,
     pub timing: Timing,
     pub composite: Composite,
+    /// `iterationComposite: accumulate`: each iteration adds the values of the last keyframe.
+    pub accumulate: bool,
     body: Body,
     /// The timing function between two keyframes that have none: `animation-timing-function`.
     default_easing: Easing,
@@ -847,9 +1013,10 @@ pub(crate) struct Effect {
 /// What a script gives for the effect of an animation.
 pub(crate) struct EffectInit {
     pub target: Option<NodeId>,
-    pub pseudo: bool,
+    pub part: Part,
     pub timing: Timing,
     pub composite: Composite,
+    pub accumulate: bool,
     /// `None`: the effect keeps the keyframes that it has.
     pub frames: Option<Vec<ScriptFrame>>,
     pub charge: Option<Charge>,
@@ -866,9 +1033,9 @@ pub(crate) const SET_FILL: u8 = 16;
 /// The thing that made an animation.
 enum Owner {
     Script,
-    /// An animation of `animation-name` of the element `node`.
+    /// An animation of `animation-name` of the element or pseudo-element `node`.
     Css {
-        node: NodeId,
+        node: Who,
         name: Rc<str>,
         /// The place of the name in `animation-name`.
         index: usize,
@@ -878,9 +1045,9 @@ enum Owner {
         paused: bool,
         set: u8,
     },
-    /// A transition of the property `prop` of the element `node`.
+    /// A transition of the property `prop` of the element or pseudo-element `node`.
     Transition {
-        node: NodeId,
+        node: Who,
         prop: Prop,
         /// The number of the cascade pass that started the transition.
         generation: u64,
@@ -1026,6 +1193,12 @@ struct Element {
     order: u64,
 }
 
+impl Effect {
+    fn who(&self) -> Option<Who> {
+        self.target.map(|node| Who { node, part: self.part })
+    }
+}
+
 /// What the cascade gives to `Animator::restyle`: the `@keyframes` rules, and the values of a keyframe.
 pub(crate) trait KeyframeSource {
     fn keyframes(&self, name: &str) -> Option<&Keyframes>;
@@ -1091,6 +1264,8 @@ pub(crate) struct Info {
     pub relevant: bool,
     /// 0: of a script. 1: of `animation-name`. 2: a transition.
     pub kind: u8,
+    /// The part of the target of the effect.
+    pub part: Part,
     /// The name of the animation of CSS, or the property of the transition.
     pub name: String,
 }
@@ -1103,11 +1278,11 @@ pub(crate) struct Animator {
     /// The time origin of the document on the clock of `now`: the zero of the document timeline.
     pub(crate) zero: f64,
     anims: BTreeMap<AnimId, Anim>,
-    elements: HashMap<NodeId, Element>,
+    elements: HashMap<Who, Element>,
     /// The animations by the target of their effect.
-    targets: HashMap<NodeId, Vec<AnimId>>,
+    targets: HashMap<Who, Vec<AnimId>>,
     /// The animations that the cascade controls, by their element.
-    owned: HashMap<NodeId, Vec<AnimId>>,
+    owned: HashMap<Who, Vec<AnimId>>,
     events: Vec<EffectEvent>,
     notes: Notes,
     pass: u64,
@@ -1174,8 +1349,10 @@ fn declared_props(frames: &[ScriptFrame]) -> Vec<Prop> {
 }
 
 /// Puts the values of the keyframes of `e` at the progress `p` into `s` (Web Animations, section 5.3.4: the
-/// effect value of a keyframe effect). The value of `s` before the call is the underlying value.
-fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64) {
+/// effect value of a keyframe effect). The value of `s` before the call is the underlying value. `iteration` is
+/// the current iteration: with `iterationComposite: accumulate`, each iteration before it adds the value of the
+/// last keyframe (Web Animations Level 2, section 5.3.4).
+fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64) {
     for &prop in &e.props {
         // The keyframes of the property. `None` is a neutral keyframe: the underlying value.
         let mut points: Vec<(f64, Option<&Frame>)> = Vec::new();
@@ -1198,13 +1375,32 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64) {
             (i, (i + 1 < points.len()).then_some(i + 1))
         };
         let under = get(prop, s);
+        // The sum of the value of the last keyframe for the iterations before this one. A missing keyframe at
+        // the end has the underlying value. The sum has a closed form, so a large iteration needs no loop.
+        let before = if e.accumulate && iteration >= 1.0 && iteration.is_finite() {
+            let last = match points.last().and_then(|x| x.1) {
+                Some(f) => get(prop, &f.style),
+                None => under.clone(),
+            };
+            last.and_then(|v| scaled(prop, &v, iteration as f32))
+        } else {
+            None
+        };
         let value = |at: usize| -> Option<Value> {
-            let Some(f) = points[at].1 else { return under.clone() };
-            let v = get(prop, &f.style)?;
-            Some(match (f.composite.unwrap_or(e.composite), &under) {
-                (Composite::Replace, _) | (_, None) => v,
-                (Composite::Add, Some(u)) => combine(u, &v, false),
-                (Composite::Accumulate, Some(u)) => combine(u, &v, true),
+            let v = match points[at].1 {
+                None => under.clone()?,
+                Some(f) => {
+                    let v = get(prop, &f.style)?;
+                    match (f.composite.unwrap_or(e.composite), &under) {
+                        (Composite::Replace, _) | (_, None) => v,
+                        (Composite::Add, Some(u)) => combine(prop, u, &v, false),
+                        (Composite::Accumulate, Some(u)) => combine(prop, u, &v, true),
+                    }
+                }
+            };
+            Some(match &before {
+                Some(sum) => combine(prop, sum, &v, true),
+                None => v,
             })
         };
         // A property without a `Value` takes the value of one keyframe.
@@ -1232,26 +1428,26 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64) {
 }
 
 impl Animator {
-    pub(crate) fn has(&self, node: NodeId) -> bool {
+    pub(crate) fn has(&self, node: Who) -> bool {
         self.elements.contains_key(&node) || self.targets.contains_key(&node)
     }
 
     /// True if the animator has the base style of the element from the last cascade pass: the element has a
     /// style before the change.
-    pub(crate) fn has_base(&self, node: NodeId) -> bool {
+    pub(crate) fn has_base(&self, node: Who) -> bool {
         self.elements.contains_key(&node)
     }
 
     /// True if an element whose style has `display: none` can keep its box: a transition of `display` runs, or
     /// the style asks for one.
-    pub(crate) fn keeps_box(&self, node: NodeId, style: &ComputedStyle) -> bool {
+    pub(crate) fn keeps_box(&self, node: Who, style: &ComputedStyle) -> bool {
         let wanted = transition_for(style, Prop::Display).is_some_and(|(duration, delay, _, discrete)| discrete && duration.max(0.0) + delay > 0.0);
         wanted || self.owned.get(&node).into_iter().flatten().any(|id| matches!(self.anims.get(id).map(|a| &a.owner), Some(Owner::Transition { prop: Prop::Display, .. })))
     }
 
     /// The nodes that the animator holds. The page keeps them for the GC while a script runs.
     pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.elements.keys().chain(self.targets.keys()).chain(self.owned.keys()).chain(&self.stale).copied().chain(self.events.iter().map(|e| e.node))
+        self.elements.keys().chain(self.targets.keys()).chain(self.owned.keys()).map(|who| who.node).chain(self.stale.iter().copied()).chain(self.events.iter().map(|e| e.node))
     }
 
     /// The time of the document timeline at the last `tick`.
@@ -1262,9 +1458,9 @@ impl Animator {
     /// Drops the effects of CSS and the events of the nodes that are not in the document. An animation of a
     /// script keeps its target and its time.
     pub(crate) fn forget(&mut self, gone: &dyn Fn(&NodeId) -> bool) {
-        let nodes: Vec<NodeId> = self.elements.keys().chain(self.owned.keys()).copied().filter(|n| gone(n)).collect();
+        let nodes: Vec<Who> = self.elements.keys().chain(self.owned.keys()).copied().filter(|n| gone(&n.node)).collect();
         for n in nodes {
-            self.drop_effects(n);
+            self.drop_part(n);
         }
         self.events.retain(|e| !gone(&e.node));
     }
@@ -1293,8 +1489,18 @@ impl Animator {
         self.pass += 1;
     }
 
-    /// Drops the effects of CSS of an element that has no box. No event tells it.
+    /// Drops the effects of CSS of an element that has no box, and of its pseudo-elements. No event tells it.
     pub(crate) fn drop_effects(&mut self, node: NodeId) {
+        for part in Part::STYLED {
+            self.drop_part(Who { node, part });
+        }
+    }
+
+    /// Drops the effects of CSS of an element or of a pseudo-element that has no box. No event tells it.
+    pub(crate) fn drop_part(&mut self, node: Who) {
+        if !self.owned.contains_key(&node) && !self.elements.contains_key(&node) && !self.targets.contains_key(&node) {
+            return;
+        }
         let t = self.time();
         for id in self.owned.remove(&node).unwrap_or_default() {
             self.release(id, t, true);
@@ -1312,14 +1518,14 @@ impl Animator {
     /// the document. A pass for a part of the document does not call this function.
     pub(crate) fn end_pass(&mut self) {
         let pass = self.pass;
-        let stale: Vec<NodeId> = self.elements.iter().filter(|(_, el)| el.pass != pass).map(|(n, _)| *n).collect();
+        let stale: Vec<Who> = self.elements.iter().filter(|(_, el)| el.pass != pass).map(|(n, _)| *n).collect();
         for n in stale {
-            self.drop_effects(n);
+            self.drop_part(n);
         }
     }
 
     fn attach(&mut self, id: AnimId) {
-        if let Some(n) = self.anims.get(&id).and_then(|a| a.effect.as_ref()).and_then(|e| e.target) {
+        if let Some(n) = self.anims.get(&id).and_then(|a| a.effect.as_ref()).and_then(|e| e.who()) {
             let list = self.targets.entry(n).or_default();
             if !list.contains(&id) {
                 list.push(id);
@@ -1328,7 +1534,7 @@ impl Animator {
     }
 
     fn detach(&mut self, id: AnimId) {
-        if let Some(n) = self.anims.get(&id).and_then(|a| a.effect.as_ref()).and_then(|e| e.target) {
+        if let Some(n) = self.anims.get(&id).and_then(|a| a.effect.as_ref()).and_then(|e| e.who()) {
             if let Some(list) = self.targets.get_mut(&n) {
                 list.retain(|x| *x != id);
                 if list.is_empty() {
@@ -1404,8 +1610,8 @@ impl Animator {
     fn moved(&mut self, id: AnimId) {
         let Some(a) = self.anims.get(&id) else { return };
         let (Owner::Css { node, .. } | Owner::Transition { node, .. }) = &a.owner else { return };
-        if let Some(target) = a.effect.as_ref().and_then(|e| e.target).filter(|t| t != node) {
-            self.stale.push(target);
+        if let Some(target) = a.effect.as_ref().and_then(|e| e.who()).filter(|t| t != node) {
+            self.stale.push(target.node);
         }
     }
 
@@ -1489,7 +1695,7 @@ impl Animator {
             a.last_local = l;
         }
         for (kind, elapsed) in out {
-            self.events.push(EffectEvent { node, kind, name: name.clone(), elapsed: elapsed / 1000.0 });
+            self.events.push(EffectEvent { node: node.node, part: node.part, kind, name: name.clone(), elapsed: elapsed / 1000.0 });
         }
         if complete {
             self.disown(id);
@@ -1536,7 +1742,7 @@ impl Animator {
     }
 
     /// The ids of the animations with the target `node`, in the composite order.
-    fn stack(&self, node: NodeId) -> Vec<AnimId> {
+    fn stack(&self, node: Who) -> Vec<AnimId> {
         let mut ids = self.targets.get(&node).cloned().unwrap_or_default();
         ids.sort_by_key(|id| self.anims.get(id).map(|a| a.order(*id)));
         ids
@@ -1544,17 +1750,18 @@ impl Animator {
 
     /// The base style of an element with its effects at the time `t`. With `until`, the effects after that
     /// animation do not apply, and that animation applies also if it is removed.
-    fn compose(&self, node: NodeId, t: f64, until: Option<AnimId>) -> Option<ComputedStyle> {
+    fn compose(&self, node: Who, t: f64, until: Option<AnimId>) -> Option<ComputedStyle> {
         let el = self.elements.get(&node)?;
         let mut s = (*el.base).clone();
         for id in self.stack(node) {
             let Some(a) = self.anims.get(&id) else { continue };
             let last = until == Some(id);
             if let (Some(e), true) = (&a.effect, a.replace != Replace::Removed || last) {
-                if let (Some(p), false) = (e.timing.compute(a.local(t), a.play.rate).progress, e.pseudo) {
+                let c = e.timing.compute(a.local(t), a.play.rate);
+                if let Some(p) = c.progress {
                     match (&e.body, &a.owner) {
                         (Body::Transition, Owner::Transition { prop, from, to, .. }) => set(*prop, &mut s, &mix(from, to, p as f32)),
-                        _ => apply_frames(e, &mut s, p),
+                        _ => apply_frames(e, &mut s, p, c.iteration.unwrap_or(0.0)),
                     }
                 }
             }
@@ -1571,7 +1778,7 @@ impl Animator {
     }
 
     /// The properties that the effects of an element can change.
-    fn props(&self, node: NodeId) -> Vec<Prop> {
+    fn props(&self, node: Who) -> Vec<Prop> {
         let mut props: Vec<Prop> = Vec::new();
         for id in self.targets.get(&node).into_iter().flatten() {
             for p in self.anims.get(id).and_then(|a| a.effect.as_ref()).map(|e| &e.props).into_iter().flatten() {
@@ -1583,7 +1790,7 @@ impl Animator {
         props
     }
 
-    fn start_transition(&mut self, node: NodeId, prop: Prop, ends: (Value, Value), timing: (f64, f64, Easing), reversing: (Value, f64), t: f64) {
+    fn start_transition(&mut self, node: Who, prop: Prop, ends: (Value, Value), timing: (f64, f64, Easing), reversing: (Value, f64), t: f64) {
         let (from, to) = ends;
         let id = self.new_id();
         let (duration, delay, easing) = timing;
@@ -1593,10 +1800,11 @@ impl Animator {
         );
         a.play.start = Some(t);
         a.effect = Some(Effect {
-            target: Some(node),
-            pseudo: false,
+            target: Some(node.node),
+            part: node.part,
             timing: Timing { delay, duration: Some(duration.max(0.0)), fill: Fill::Backwards, easing, ..Timing::default() },
             composite: Composite::Replace,
+            accumulate: false,
             body: Body::Transition,
             default_easing: Easing::Linear,
             frames: Vec::new(),
@@ -1610,12 +1818,12 @@ impl Animator {
         self.advance(id, t);
     }
 
-    /// Gives the style of an element with its effects. `style` is the style of the cascade. `slot` is the style
+    /// Gives the style of an element or of a pseudo-element with its effects. `style` is the style of the cascade. `slot` is the style
     /// slot: the style of the last pass. `starting` is the starting style (`@starting-style`): the style before
     /// the change of an element that had no style or no box. See the comment of the module.
     pub(crate) fn restyle(
         &mut self,
-        node: NodeId,
+        node: Who,
         style: ComputedStyle,
         slot: Option<&Rc<ComputedStyle>>,
         starting: Option<ComputedStyle>,
@@ -1669,10 +1877,11 @@ impl Animator {
                         a.play.start = Some(t);
                     }
                     a.effect = Some(Effect {
-                        target: Some(node),
-                        pseudo: false,
+                        target: Some(node.node),
+                        part: node.part,
                         timing: Timing::default(),
                         composite: Composite::Replace,
+                        accumulate: false,
                         body: Body::Rule,
                         default_easing: Easing::EASE,
                         frames: Vec::new(),
@@ -1801,7 +2010,7 @@ impl Animator {
         if hidden && out.display == Display::None {
             // No transition of `display` keeps the box: the element has no effects, and no event tells it.
             self.events.truncate(mark);
-            self.drop_effects(node);
+            self.drop_part(node);
         } else if !self.targets.contains_key(&node) && !self.owned.contains_key(&node) {
             self.elements.remove(&node);
         }
@@ -1811,7 +2020,7 @@ impl Animator {
     /// Removes the animations that are replaced (Web Animations, section 5.5): a finished animation of a script
     /// whose properties are all set by later animations of its target.
     fn remove_replaced(&mut self, t: f64) {
-        let nodes: Vec<NodeId> = self.targets.keys().copied().collect();
+        let nodes: Vec<Who> = self.targets.keys().copied().collect();
         for node in nodes {
             let mut covered: Vec<Prop> = Vec::new();
             let mut removed = Vec::new();
@@ -1894,8 +2103,8 @@ impl Animator {
             }
             self.notify(id, t);
         }
-        let mut nodes: Vec<(u64, NodeId)> = self.elements.iter().map(|(n, el)| (el.order, *n)).collect();
-        nodes.sort();
+        let mut nodes: Vec<(u64, Who)> = self.elements.iter().map(|(n, el)| (el.order, *n)).collect();
+        nodes.sort_by_key(|x| x.0);
         // The properties before the transitions that end leave their elements.
         let props: Vec<Vec<Prop>> = nodes.iter().map(|(_, n)| self.props(*n)).collect();
         for (_, node) in &nodes {
@@ -1912,7 +2121,7 @@ impl Animator {
                 continue;
             }
             let node = *node;
-            let Some(old) = dom.style(node).cloned() else { continue };
+            let Some(old) = node.style(dom).cloned() else { continue };
             let Some(new) = self.compose(node, t, None) else { continue };
             // The largest damage of a property whose value changed. A property without a `Value` counts as changed.
             let differs = |p: Prop| match (get(p, &old), get(p, &new)) {
@@ -1924,9 +2133,10 @@ impl Animator {
                 continue;
             }
             let new = Rc::new(new);
-            dom.set_style(node, Some(new.clone()));
-            if d == Damage::Inherit {
-                crate::dom::request_restyle(dom, node);
+            node.set_style(dom, new.clone());
+            // The content of a pseudo-element has the style of the pseudo-element: no other style reads it.
+            if d == Damage::Inherit && node.part == Part::Element {
+                crate::dom::request_restyle(dom, node.node);
             }
             // A filter that becomes `none`, or the reverse, changes the containing blocks: `same_layout` is false.
             if matches!(d, Damage::Paint | Damage::Inherit) && old.same_layout(&new) {
@@ -2031,7 +2241,7 @@ impl Animator {
                 (None, Some(e)) => (e.body, e.default_easing, e._charge, e.declared),
                 (None, None) => (Body::Script(Vec::new()), Easing::Linear, None, Vec::new()),
             };
-            Effect { target: i.target, pseudo: i.pseudo, timing: i.timing, composite: i.composite, body, default_easing, frames: Vec::new(), props: Vec::new(), declared, _charge: charge }
+            Effect { target: i.target, part: i.part, timing: i.timing, composite: i.composite, accumulate: i.accumulate, body, default_easing, frames: Vec::new(), props: Vec::new(), declared, _charge: charge }
         });
         let (tl, end) = (a.tl(t), a.end());
         a.play.update_finished(tl, end, false);
@@ -2107,6 +2317,7 @@ impl Animator {
             Owner::Transition { prop, .. } => (2, prop.name().to_string()),
         };
         Some(Info {
+            part: a.effect.as_ref().map_or(Part::Element, |e| e.part),
             state: a.state(t),
             pending: a.play.pending != Pending::None,
             current: a.play.current(tl),
@@ -2125,24 +2336,26 @@ impl Animator {
         Some((a.local(self.time()), a.play.rate))
     }
 
-    /// The relevant animations whose target passes `filter`, in the composite order. `place` gives the place of
-    /// an element in the tree: the transitions and the animations of CSS of an earlier element come first.
-    pub(crate) fn list(&self, filter: &dyn Fn(NodeId) -> bool, place: &dyn Fn(NodeId) -> usize) -> Vec<AnimId> {
+    /// The relevant animations whose target passes `filter`, in the composite order. `filter` gets the element
+    /// of the target, and true if the target is a pseudo-element of it. `place` gives the place of an element in
+    /// the tree: the transitions and the animations of CSS of an earlier element come first, and the ones of an
+    /// element come before the ones of its pseudo-elements.
+    pub(crate) fn list(&self, filter: &dyn Fn(NodeId, bool) -> bool, place: &dyn Fn(NodeId) -> usize) -> Vec<AnimId> {
         let t = self.time();
-        // The key of the order: the class, the place of the element, and the order in the class.
-        type Key = (u8, usize, u64, &'static str, AnimId);
+        // The key of the order: the class, the place of the element, the part, and the order in the class.
+        type Key = (u8, usize, Part, u64, &'static str, AnimId);
         let mut out: Vec<(Key, AnimId)> = Vec::new();
         for (id, a) in &self.anims {
-            let Some(target) = a.effect.as_ref().and_then(|e| e.target) else { continue };
-            if !a.relevant(t) || !filter(target) {
+            let Some(target) = a.effect.as_ref().and_then(|e| e.who()) else { continue };
+            if !a.relevant(t) || !filter(target.node, target.part != Part::Element) {
                 continue;
             }
             let (class, sub, name, _) = a.order(*id);
-            let at = match &a.owner {
-                Owner::Css { node, owned: true, .. } | Owner::Transition { node, owned: true, .. } => place(*node),
-                _ => 0,
+            let (at, part) = match &a.owner {
+                Owner::Css { node, owned: true, .. } | Owner::Transition { node, owned: true, .. } => (place(node.node), node.part),
+                _ => (0, Part::Element),
             };
-            out.push(((class, at, sub, name, *id), *id));
+            out.push(((class, at, part, sub, name, *id), *id));
         }
         out.sort();
         out.into_iter().map(|x| x.1).collect()
@@ -2172,9 +2385,14 @@ impl Animator {
     /// animation (`commitStyles`). `None`: the target has no style.
     pub(crate) fn committed(&self, id: AnimId) -> Option<(NodeId, ComputedStyle, Vec<Prop>)> {
         let e = self.anims.get(&id)?.effect.as_ref()?;
-        let node = e.target?;
+        let node = e.who()?;
         let style = self.compose(node, self.time(), Some(id))?;
-        Some((node, style, e.props.clone()))
+        Some((node.node, style, e.props.clone()))
+    }
+
+    /// The part of the target of the effect of an animation.
+    pub(crate) fn part(&self, id: AnimId) -> Option<Part> {
+        Some(self.anims.get(&id)?.effect.as_ref()?.part)
     }
 }
 
@@ -2205,7 +2423,7 @@ impl Page {
                 .interface(if transition { "TransitionEvent" } else { "AnimationEvent" })
                 .with(if transition { "propertyName" } else { "animationName" }, EventField::Text(e.name))
                 .with("elapsedTime", EventField::Number(e.elapsed))
-                .with("pseudoElement", EventField::Text(String::new()));
+                .with("pseudoElement", EventField::Text(e.part.selector().to_string()));
             self.dispatch_event(e.node, event);
         }
         self.animation_notes();

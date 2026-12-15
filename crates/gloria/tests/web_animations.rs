@@ -1001,3 +1001,327 @@ fn the_limits_of_the_design_hold() {
     assert_eq!(computed(&mut h, "a", "border-top-left-radius"), "4px");
     assert_eq!(json(&mut h, "const s = getComputedStyle(document.getElementById('a')); return [s.rotate, s.scale, s.translate, s.textShadow, s.transformOrigin]"), r#"["10deg","2 2","3px 4px","none","50% 50%"]"#);
 }
+
+// ---- Pseudo-elements ----
+
+/// The computed value of a property of a pseudo-element of the element `c`.
+fn pseudo(h: &mut Harness, selector: &str, property: &str) -> String {
+    eval(h, &format!("getComputedStyle(document.getElementById('c'), '{selector}').getPropertyValue('{property}')"))
+}
+
+const C: &str = "const c = document.getElementById('c');";
+/// The events of the effects of CSS at `c`, with the pseudo-element of each one.
+const EVENTS: &str = "window.log = []; for (const type of ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'])
+    c.addEventListener(type, (e) => log.push(type + ' ' + (e.propertyName ?? e.animationName) + ' ' + e.pseudoElement + ' ' + (e.target === c)));";
+
+#[test]
+fn get_computed_style_gives_the_style_of_a_pseudo_element() {
+    let mut h = page("<style>#c{color:rgb(1, 2, 3)}#c::before{content:'x';display:block;height:10px;opacity:0.5}#c:after{content:'y';color:rgb(9, 9, 9)}li::marker{color:rgb(4, 5, 6)}</style><div id=c></div><ul><li id=l>item</li></ul>");
+    assert_eq!(pseudo(&mut h, "::before", "height"), "10px");
+    assert_eq!(pseudo(&mut h, ":before", "opacity"), "0.5");
+    assert_eq!(pseudo(&mut h, "::before", "color"), "rgb(1, 2, 3)");
+    assert_eq!(pseudo(&mut h, "::after", "color"), "rgb(9, 9, 9)");
+    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('l'), '::marker').color"), "rgb(4, 5, 6)");
+    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('l'), '::before').color"), "", "the pseudo-element has no box");
+    // A selector that is not one of the three gives the style of the element, as before.
+    assert_eq!(pseudo(&mut h, "", "color"), "rgb(1, 2, 3)");
+    assert_eq!(json(&mut h, &format!("{C} const s = getComputedStyle(c, '::before'); try {{ s.setProperty('height', '5px'); return 'set'; }} catch (e) {{ return [e.name, s.height, String(s)]; }}")), r#"["NoModificationAllowedError","10px","[object CSSStyleDeclaration]"]"#);
+}
+
+#[test]
+fn a_pseudo_element_has_transitions() {
+    let mut h = page("<style>#c::before{content:'';display:block;height:10px;opacity:1;transition:height 100ms linear,opacity 100ms linear}#c.on::before{height:30px;opacity:0}</style><div id=c></div>");
+    eval(&mut h, &format!("{C} {EVENTS} c.className = 'on'"));
+    h.page.pump();
+    assert_eq!(json(&mut h, "return log"), r#"["transitionrun opacity ::before true","transitionstart opacity ::before true","transitionrun height ::before true","transitionstart height ::before true"]"#);
+    step(&mut h, 50.0);
+    assert_eq!(pseudo(&mut h, "::before", "height"), "20px");
+    assert_eq!(pseudo(&mut h, "::before", "opacity"), "0.5");
+    assert_eq!(h.rect("c").height, 20.0);
+    h.page.check_incremental().unwrap();
+    // The transitions are animations of the pseudo-element, not of the element.
+    let out = json(
+        &mut h,
+        "const all = c.getAnimations({ subtree: true }); window.t = all[0];
+         return [c.getAnimations().length, all.length, document.getAnimations().length, all.map((x) => [x instanceof CSSTransition, x.transitionProperty, x.effect.target === c, x.effect.pseudoElement].join()),
+           t.effect.getKeyframes().map((f) => f.height)]",
+    );
+    assert_eq!(out, r#"[0,2,2,["true,height,true,::before","true,opacity,true,::before"],["10px","30px"]]"#);
+    // A script moves the transition of the pseudo-element.
+    eval(&mut h, "t.currentTime = 75");
+    h.page.pump();
+    assert_eq!(h.rect("c").height, 25.0);
+    step(&mut h, 60.0);
+    assert_eq!(h.rect("c").height, 30.0);
+    assert_eq!(pseudo(&mut h, "::before", "opacity"), "0");
+    assert_eq!(json(&mut h, "return [log.slice(4), c.getAnimations({ subtree: true }).length]"), r#"[["transitionend opacity ::before true","transitionend height ::before true"],0]"#);
+    // The transition goes back, and the element loses its box: no event tells it, and no effect stays.
+    eval(&mut h, "log.length = 0; c.className = ''");
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!(h.rect("c").height, 20.0);
+    eval(&mut h, "c.style.display = 'none'");
+    h.page.pump();
+    assert_eq!(json(&mut h, "return [log.filter((x) => !x.startsWith('transitionrun') && !x.startsWith('transitionstart')), document.getAnimations().length]"), "[[],0]");
+    eval(&mut h, "c.style.display = ''");
+    h.page.pump();
+    assert_eq!(h.rect("c").height, 10.0);
+    h.page.check_incremental().unwrap();
+}
+
+#[test]
+fn a_pseudo_element_has_animations_of_css() {
+    let mut h = page(
+        "<style>@keyframes grow{from{height:10px}to{height:30px}}@keyframes fade{from{opacity:0}to{opacity:1}}
+         #c{animation:fade 100ms linear}#c::before{content:'';display:block;height:0;animation:grow 100ms linear}#c::after{content:'';display:block;height:0;animation:grow 100ms linear 2}
+         li{animation:fade 100ms linear}li::marker{animation:fade 100ms linear}</style><ul><li id=l>item</li></ul><div id=c></div>",
+    );
+    // The animations started with the document: their `animationstart` events went out before this script.
+    eval(&mut h, &format!("{C} {EVENTS}"));
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!(pseudo(&mut h, "::before", "height"), "20px");
+    assert_eq!(pseudo(&mut h, "::after", "height"), "20px");
+    assert_eq!(h.rect("c").height, 40.0);
+    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('l'), '::marker').opacity"), "0.5");
+    // The order of a document: an element, then its marker, its `::before`, and its `::after`.
+    let out = json(
+        &mut h,
+        "const l = document.getElementById('l'); const name = (x) => (x.effect.target === l ? 'l' : 'c') + (x.effect.pseudoElement ?? '') + ' ' + x.animationName;
+         return [document.getAnimations().map(name), c.getAnimations().map(name), c.getAnimations({ subtree: true }).map(name), document.getAnimations().every((x) => x instanceof CSSAnimation)]",
+    );
+    assert_eq!(out, r#"[["l fade","l::marker fade","c fade","c::before grow","c::after grow"],["c fade"],["c fade","c::before grow","c::after grow"],true]"#);
+    step(&mut h, 60.0);
+    assert_eq!(pseudo(&mut h, "::before", "height"), "0px");
+    assert_eq!(pseudo(&mut h, "::after", "height"), "12px");
+    assert_eq!(
+        json(&mut h, "return log"),
+        r#"["animationend fade  true","animationend grow ::before true","animationiteration grow ::after true"]"#
+    );
+    // A script pauses the animation of the pseudo-element and gives it other keyframes.
+    eval(&mut h, "window.n = c.getAnimations({ subtree: true })[0]; n.pause(); n.currentTime = 150; n.effect.setKeyframes({ height: ['100px', '200px'] })");
+    h.page.pump();
+    assert_eq!(pseudo(&mut h, "::after", "height"), "150px");
+    assert_eq!(h.rect("c").height, 150.0);
+    // The style of the pseudo-element names no animation: the animation ends with a cancel.
+    eval(&mut h, "log.length = 0; window.sheet = document.querySelectorAll('style')[1].sheet; sheet.insertRule('#c::after{animation:none}', sheet.cssRules.length)");
+    h.page.pump();
+    assert_eq!(json(&mut h, "return [log, n.playState, document.getAnimations().length]"), r#"[["animationcancel grow ::after true"],"idle",0]"#);
+    assert_eq!(h.rect("c").height, 0.0);
+    // The pseudo-element loses its box while an animation runs: no event tells it, as for an element.
+    eval(&mut h, "log.length = 0; sheet.insertRule('@keyframes tall{from{height:10px}to{height:30px}}', 0); sheet.insertRule('#c::before{animation:tall 100ms linear}', sheet.cssRules.length)");
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!(h.rect("c").height, 20.0);
+    eval(&mut h, "sheet.insertRule('#c::before{content:none}', sheet.cssRules.length)");
+    h.page.pump();
+    assert_eq!(json(&mut h, "return [log, document.getAnimations().length]"), r#"[["animationstart tall ::before true"],0]"#);
+    assert_eq!(h.rect("c").height, 0.0);
+    h.page.check_incremental().unwrap();
+}
+
+#[test]
+fn animate_has_a_pseudo_element_as_its_target() {
+    let mut h = page("<style>#c::before{content:'';display:block;height:10px}#c::after{content:'';display:block;height:10px}</style><div id=c></div><div id=a></div>");
+    eval(&mut h, &format!("{C} window.x = c.animate({{ height: ['10px', '50px'] }}, {{ duration: 100, pseudoElement: '::before' }});"));
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!(pseudo(&mut h, "::before", "height"), "30px");
+    assert_eq!(pseudo(&mut h, "::after", "height"), "10px");
+    assert_eq!(h.rect("c").height, 40.0);
+    let out = json(&mut h, "return [x.effect.pseudoElement, x.effect.target === c, c.getAnimations().length, c.getAnimations({ subtree: true })[0] === x, document.getAnimations()[0] === x]");
+    assert_eq!(out, r#"["::before",true,0,true,true]"#);
+    // The script moves the effect to the other pseudo-element, to the element, and to a pseudo-element that has no animations.
+    eval(&mut h, "x.pause(); x.effect.pseudoElement = ':after'");
+    h.page.pump();
+    assert_eq!((pseudo(&mut h, "::before", "height"), pseudo(&mut h, "::after", "height"), h.rect("c").height), ("10px".to_string(), "30px".to_string(), 40.0));
+    eval(&mut h, "x.effect.pseudoElement = null");
+    h.page.pump();
+    assert_eq!((pseudo(&mut h, "::after", "height"), h.rect("c").height, eval(&mut h, "c.getAnimations().length")), ("10px".to_string(), 30.0, "1".to_string()));
+    eval(&mut h, "x.effect.pseudoElement = '::first-letter'");
+    h.page.pump();
+    assert_eq!(json(&mut h, "return [x.effect.pseudoElement, x.playState, c.getAnimations().length, c.getAnimations({ subtree: true }).length]"), r#"["::first-letter","paused",0,1]"#);
+    assert_eq!(h.rect("c").height, 20.0);
+    // An effect of the constructor, the composite order of the two kinds of target, and `commitStyles`.
+    let out = json(
+        &mut h,
+        "x.cancel();
+         const e = new KeyframeEffect(c, { height: ['20px', '20px'] }, { duration: 100, fill: 'both', pseudoElement: '::after' });
+         window.y = new Animation(e); y.play();
+         window.z = c.animate({ height: ['7px', '7px'] }, { duration: 100, fill: 'both' });
+         const copy = new KeyframeEffect(e);
+         const fails = (f) => { try { f(); return 'no error'; } catch (e) { return e.name; } };
+         return [e.pseudoElement, copy.pseudoElement, fails(() => y.commitStyles()), fails(() => z.commitStyles()), c.getAttribute('style'), fails(() => { e.pseudoElement = 'before'; }),
+           fails(() => c.animate([], { pseudoElement: '::' })), c.getAnimations({ subtree: true }).map((n) => n.effect.pseudoElement)]",
+    );
+    assert_eq!(out, r#"["::after","::after","NoModificationAllowedError","no error","height: 7px;","SyntaxError","SyntaxError",["::after",null]]"#);
+    h.page.pump();
+    assert_eq!((pseudo(&mut h, "::after", "height"), h.rect("c").height), ("20px".to_string(), 7.0));
+    // An element without the pseudo-element: the animation has its timing, and it shows nothing.
+    eval(&mut h, "window.w = document.getElementById('a').animate({ height: ['90px', '90px'] }, { duration: 100, pseudoElement: '::before' });");
+    h.page.pump();
+    step(&mut h, 50.0);
+    assert_eq!((h.rect("a").height, eval(&mut h, "w.currentTime")), (20.0, "50".to_string()));
+    step(&mut h, 60.0);
+    assert_eq!(eval(&mut h, "w.playState"), "finished");
+    h.page.check_incremental().unwrap();
+}
+
+#[test]
+fn an_animation_of_a_paint_property_of_a_pseudo_element_runs_no_layout() {
+    let count = Rc::new(Cell::new(0));
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(CountingText(FixedText::new(), count.clone())), network: Box::new(ScriptedNetwork::new()), clock: Box::new(clock.clone()), entropy: Box::new(gloria::host::TestEntropy::new()) };
+    let mut page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    page.load_html("<!doctype html><style>#c::before{content:'some text';display:block;opacity:1}</style><div id=c>more text</div>", "http://portal.test/");
+    page.pump();
+    let before = count.get();
+    assert!(before > 0);
+    page.eval("window.x = document.getElementById('c').animate({ opacity: [0, 1], backgroundColor: ['red', 'blue'] }, { duration: 1000, pseudoElement: '::before' })").expect("the script runs");
+    let list = |page: &Page| format!("{:?}", page.display_list().items);
+    page.pump();
+    for _ in 0..4 {
+        let old = list(&page);
+        clock.advance(100.0);
+        assert!(page.pump().needs_paint);
+        assert_ne!(old, list(&page), "the display list has the new values");
+    }
+    assert_eq!(page.eval("getComputedStyle(document.getElementById('c'), '::before').opacity").expect("the script runs"), "0.4");
+    assert_eq!(count.get(), before, "layout did not run");
+    assert!(page.check_incremental().is_ok());
+}
+
+// ---- The composite operations of each kind of value ----
+
+/// The computed value of `property` of `#a` with the style `under`, while an animation with one value `value`
+/// and the composite operation `composite` applies.
+fn composed(h: &mut Harness, under: &str, property: &str, value: &str, composite: &str) -> String {
+    // The name of the member of a keyframe: `marginLeft` for `margin-left`.
+    let mut member = String::new();
+    for (i, word) in property.split('-').enumerate() {
+        member.push_str(&if i == 0 { word.to_string() } else { word[..1].to_ascii_uppercase() + &word[1..] });
+    }
+    eval(
+        h,
+        &format!(
+            "{{ {A} a.getAnimations().forEach((n) => n.cancel()); a.style.cssText = '{under}';
+             const n = a.animate({{ {member}: ['{value}', '{value}'] }}, {{ duration: 1000, composite: '{composite}', fill: 'both' }}); n.pause(); n.currentTime = 500; }} 0"
+        ),
+    );
+    h.page.pump();
+    computed(h, "a", property)
+}
+
+#[test]
+fn add_and_accumulate_combine_each_kind_of_value() {
+    let mut h = page("<div id=a></div>");
+    // (the style of the element, the property, the value of the keyframes, the result of `add`, the result of `accumulate`)
+    let cases = [
+        ("opacity: 0.25", "opacity", "0.5", "0.75", "0.75"),
+        ("flex-grow: 2", "flex-grow", "1.5", "3.5", "3.5"),
+        ("column-count: 2", "column-count", "3", "5", "5"),
+        ("margin-left: 10px", "margin-left", "5px", "15px", "15px"),
+        ("width: 100px", "width", "10px", "110px", "110px"),
+        ("letter-spacing: 1px", "letter-spacing", "2px", "3px", "3px"),
+        ("line-height: 20px", "line-height", "5px", "25px", "25px"),
+        // The computed value of a number is the height of the line: 2 times the font size of 16px.
+        ("line-height: 1.5", "line-height", "0.5", "32px", "32px"),
+        ("background-color: rgb(10, 20, 30)", "background-color", "rgb(1, 2, 3)", "rgb(11, 22, 33)", "rgb(11, 22, 33)"),
+        ("color: rgb(200, 0, 0)", "color", "rgb(100, 5, 0)", "rgb(255, 5, 0)", "rgb(255, 5, 0)"),
+        ("transform-origin: 10px 20px", "transform-origin", "1px 2px", "11px 22px", "11px 22px"),
+        ("translate: 10px 5px", "translate", "1px 2px", "11px 7px", "11px 7px"),
+        ("rotate: 10deg", "rotate", "20deg", "30deg", "30deg"),
+        ("border-spacing: 2px 4px", "border-spacing", "1px 1px", "3px 5px", "3px 5px"),
+        // `scale`: `add` multiplies, and `accumulate` adds the distances from 1.
+        ("scale: 2 3", "scale", "2 2", "4 6", "3 4"),
+        // A list of functions: `add` puts the lists together, and `accumulate` adds function by function.
+        ("transform: scale(2)", "transform", "scale(3)", "matrix(6, 0, 0, 6, 0, 0)", "matrix(4, 0, 0, 4, 0, 0)"),
+        ("transform: translate(10px) rotate(90deg)", "transform", "translate(5px)", "matrix(0, 1, -1, 0, 10, 5)", "matrix(0, 1, -1, 0, 15, 0)"),
+        ("filter: blur(2px)", "filter", "blur(3px)", "blur(2px) blur(3px)", "blur(5px)"),
+        ("filter: brightness(2)", "filter", "brightness(3) blur(1px)", "brightness(2) brightness(3) blur(1px)", "brightness(4) blur(1px)"),
+        ("filter: opacity(0.5)", "filter", "opacity(0.75)", "opacity(0.5) opacity(0.75)", "opacity(0.25)"),
+        ("filter: drop-shadow(1px 2px 3px rgb(10, 20, 30))", "filter", "drop-shadow(1px 1px 1px rgb(1, 2, 3))", "drop-shadow(rgb(10, 20, 30) 1px 2px 3px) drop-shadow(rgb(1, 2, 3) 1px 1px 1px)", "drop-shadow(rgb(11, 22, 33) 2px 3px 4px)"),
+        ("box-shadow: 1px 2px 3px 4px rgb(10, 20, 30)", "box-shadow", "1px 1px 1px 1px rgb(1, 2, 3)", "rgb(10, 20, 30) 1px 2px 3px 4px, rgb(1, 2, 3) 1px 1px 1px 1px", "rgb(11, 22, 33) 2px 3px 4px 5px"),
+        ("text-shadow: 1px 2px 3px rgb(10, 20, 30)", "text-shadow", "1px 1px 1px rgb(1, 2, 3), 5px 5px 5px rgb(9, 9, 9)", "rgb(10, 20, 30) 1px 2px 3px, rgb(1, 2, 3) 1px 1px 1px, rgb(9, 9, 9) 5px 5px 5px", "rgb(11, 22, 33) 2px 3px 4px, rgb(9, 9, 9) 5px 5px 5px"),
+        // The values without a sum: the value of the keyframe replaces the underlying value.
+        ("visibility: visible", "visibility", "hidden", "hidden", "hidden"),
+        ("width: auto", "width", "10px", "10px", "10px"),
+        ("line-height: 1.5", "line-height", "30px", "30px", "30px"),
+        ("box-shadow: 1px 2px 3px 4px rgb(10, 20, 30)", "box-shadow", "inset 1px 1px 1px 1px rgb(1, 2, 3)", "rgb(10, 20, 30) 1px 2px 3px 4px, rgb(1, 2, 3) 1px 1px 1px 1px inset", "rgb(1, 2, 3) 1px 1px 1px 1px inset"),
+        ("transform: rotate(90deg)", "transform", "matrix(1, 0, 0, 1, 5, 5)", "matrix(0, 1, -1, 0, -5, 5)", "matrix(1, 0, 0, 1, 5, 5)"),
+        ("text-align: left", "text-align", "right", "right", "right"),
+    ];
+    for (under, property, value, add, accumulate) in cases {
+        assert_eq!(composed(&mut h, under, property, value, "replace"), composed(&mut h, "", property, value, "replace"), "{property}: replace");
+        assert_eq!(composed(&mut h, under, property, value, "add"), add, "{under}; add {value}");
+        assert_eq!(composed(&mut h, under, property, value, "accumulate"), accumulate, "{under}; accumulate {value}");
+    }
+    // The colors add with the alpha multiplied in.
+    assert_eq!(composed(&mut h, "background-color: rgba(255, 0, 0, 0.5)", "background-color", "rgba(0, 0, 255, 0.5)", "add"), "rgb(128, 0, 128)");
+    assert_eq!(composed(&mut h, "background-color: rgba(200, 0, 0, 0.5)", "background-color", "rgba(0, 100, 0, 0.25)", "add"), "rgba(133, 33, 0, 0.753)");
+}
+
+/// The computed value of `property` of `#a` at the middle of the third iteration of an animation with
+/// `iterationComposite: 'accumulate'`.
+fn third(h: &mut Harness, keyframes: &str, property: &str) -> String {
+    eval(h, &format!("{{ {A} a.getAnimations().forEach((n) => n.cancel()); const n = a.animate({keyframes}, {{ duration: 100, iterations: 4, iterationComposite: 'accumulate', fill: 'both' }}); n.pause(); n.currentTime = 250; }} 0"));
+    h.page.pump();
+    computed(h, "a", property)
+}
+
+#[test]
+fn iteration_composite_adds_the_last_keyframe_for_each_iteration() {
+    let mut h = page("<div id=a></div>");
+    let out = json(
+        &mut h,
+        &format!(
+            "{A} const fails = (f) => {{ try {{ f(); return 'no error'; }} catch (e) {{ return e.name; }} }};
+             window.x = a.animate({{ marginLeft: ['0px', '10px'] }}, {{ duration: 100, iterations: 4, iterationComposite: 'accumulate', fill: 'both' }}); x.pause(); x.currentTime = 250;
+             const e = new KeyframeEffect(a, [], {{ iterationComposite: 'accumulate' }});
+             return [x.effect.iterationComposite, new KeyframeEffect(a, []).iterationComposite, e.iterationComposite, new KeyframeEffect(e).iterationComposite,
+               fails(() => a.animate([], {{ iterationComposite: 'add' }})), fails(() => new KeyframeEffect(a, [], {{ iterationComposite: 'no' }})),
+               (e.iterationComposite = 'nothing', e.iterationComposite), (e.iterationComposite = 'replace', e.iterationComposite), 'iterationComposite' in KeyframeEffect.prototype]"
+        ),
+    );
+    assert_eq!(out, r#"["accumulate","replace","accumulate","accumulate","TypeError","TypeError","accumulate","replace",true]"#);
+    h.page.pump();
+    // The third iteration at its middle: 5px, and two times the 10px of the last keyframe.
+    assert_eq!(h.rect("a").x, 25.0);
+    eval(&mut h, "x.currentTime = 50");
+    h.page.pump();
+    assert_eq!(h.rect("a").x, 5.0);
+    eval(&mut h, "x.currentTime = 400");
+    h.page.pump();
+    assert_eq!(h.rect("a").x, 40.0);
+    eval(&mut h, "x.currentTime = 250; x.effect.iterationComposite = 'replace'");
+    h.page.pump();
+    assert_eq!(h.rect("a").x, 5.0);
+    eval(&mut h, "x.effect.iterationComposite = 'accumulate'; x.effect.updateTiming({ direction: 'alternate' }); x.currentTime = 175");
+    h.page.pump();
+    // The second iteration goes back: its progress is 0.25.
+    assert_eq!(h.rect("a").x, 12.5);
+    // The other kinds of value.
+    assert_eq!(third(&mut h, "{ opacity: [0, 0.2] }", "opacity"), "0.5");
+    assert_eq!(third(&mut h, "{ backgroundColor: ['rgb(0, 0, 0)', 'rgb(10, 20, 30)'] }", "background-color"), "rgb(25, 50, 75)");
+    assert_eq!(third(&mut h, "{ transform: ['translate(0px) scale(1)', 'translate(10px) scale(2)'] }", "transform"), "matrix(3.5, 0, 0, 3.5, 25, 0)");
+    assert_eq!(third(&mut h, "{ scale: ['1', '2'] }", "scale"), "3.5 3.5");
+    assert_eq!(third(&mut h, "{ filter: ['blur(0px)', 'blur(2px)'] }", "filter"), "blur(5px)");
+    assert_eq!(third(&mut h, "{ boxShadow: ['0px 0px 0px 0px rgb(0, 0, 0)', '2px 2px 0px 0px rgb(10, 0, 0)'] }", "box-shadow"), "rgb(25, 0, 0) 5px 5px 0px 0px");
+    // A value without a sum does not change with the iteration.
+    assert_eq!(third(&mut h, "{ visibility: ['hidden', 'visible'] }", "visibility"), "visible");
+    // The length of the last keyframe adds only to a keyframe that has a length.
+    assert_eq!(third(&mut h, "{ width: ['auto', '50px'] }", "width"), "150px");
+    assert_eq!(third(&mut h, "{ textAlign: ['left', 'right'] }", "text-align"), "right");
+    // The keyframe at the end is missing: the underlying value is the value of the last keyframe.
+    eval(&mut h, "document.getElementById('a').style.marginLeft = '7px'");
+    assert_eq!(third(&mut h, "[{ marginLeft: '1px', offset: 0 }]", "margin-left"), "18px");
+    // With `add`, the underlying value counts one time, and the last keyframe counts for each iteration.
+    eval(&mut h, "window.a = document.getElementById('a'); a.getAnimations().forEach((n) => n.cancel()); window.y = a.animate({ marginLeft: ['0px', '10px'] }, { duration: 100, iterations: 4, iterationComposite: 'accumulate', composite: 'add', fill: 'both' }); y.pause(); y.currentTime = 250;");
+    h.page.pump();
+    assert_eq!(h.rect("a").x, 32.0);
+    // A very large number of iterations needs no loop.
+    eval(&mut h, "y.cancel(); window.z = a.animate({ marginLeft: ['0px', '1px'] }, { duration: 1, iterations: 1e12, iterationComposite: 'accumulate', fill: 'both' }); z.pause(); z.currentTime = 1e9 + 0.5;");
+    h.page.pump();
+    assert_eq!(computed(&mut h, "a", "margin-left"), "1000000000px");
+    h.page.check_incremental().unwrap();
+}

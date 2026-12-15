@@ -1984,13 +1984,17 @@ impl Core {
             }
             styled = changed.iter().map(|c| c.node).collect();
             // Layout runs only if a new style can give a different box tree or a different fragment tree.
-            let pairs: Option<Vec<_>> = changed
+            let pairs: Option<Vec<Vec<_>>> = changed
                 .into_iter()
-                .map(|c| match (c.old, c.new) {
-                    (Some(old), Some(new)) if !c.pseudo && old.same_layout(&new) => Some((old, new)),
+                .map(|mut c| match (c.old, c.new) {
+                    (Some(old), Some(new)) if !c.pseudo && old.same_layout(&new) => {
+                        c.pseudo_paint.push((old, new));
+                        Some(c.pseudo_paint)
+                    }
                     _ => None,
                 })
                 .collect();
+            let pairs = pairs.map(|lists| lists.concat());
             match pairs {
                 Some(pairs) => self.patch_styles(&pairs),
                 None => self.layout_dirty = true,

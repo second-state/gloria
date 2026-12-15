@@ -5,7 +5,7 @@ use super::invalidate::Features;
 use super::select::{Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, Stylesheet};
 use super::values::{CssColor, Ctx};
-use crate::animate::{Animator, KeyframeSource};
+use crate::animate::{Animator, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector};
@@ -356,8 +356,10 @@ pub(crate) struct Restyled {
     /// The style slot before and after. `None` is an element without a style: a part of a tree without boxes.
     pub old: Option<Rc<ComputedStyle>>,
     pub new: Option<Rc<ComputedStyle>>,
-    /// True if the style of a pseudo-element changed.
+    /// True if the style of a pseudo-element changed in a property that layout reads.
     pub pseudo: bool,
+    /// The old and the new style of each `::before` and `::after` that changed only in properties of paint.
+    pub pseudo_paint: Vec<(Rc<ComputedStyle>, Rc<ComputedStyle>)>,
 }
 
 /// The state of a pass that computes the styles of a part of the document.
@@ -759,13 +761,14 @@ impl<'a> Cx<'a> {
         if let Some(animator) = self.animator.take() {
             self.scope = self.shadow.then(|| (dom.containing_shadow_root(node), dom.shadow_root(node)));
             let slot = dom.style(node);
+            let who = Who::element(node);
             let had_box = slot.is_some_and(|s| s.display != Display::None);
-            if style.display == Display::None && !((had_box || animator.has(node)) && animator.keeps_box(node, &style)) {
+            if style.display == Display::None && !((had_box || animator.has(who)) && animator.keeps_box(who, &style)) {
                 // An element without a box has no effects.
                 animator.drop_effects(node);
-            } else if style.has_effects() || animator.has(node) {
+            } else if style.has_effects() || animator.has(who) {
                 // An element that had no style, or no box, starts its transitions from its starting style.
-                let starting = (self.has_starting && !had_box && style.has_transitions() && !animator.has_base(node)).then(|| {
+                let starting = (self.has_starting && !had_box && style.has_transitions() && !animator.has_base(who)).then(|| {
                     self.starting = true;
                     let decls = self.collect(dom, node, None);
                     self.starting = false;
@@ -773,7 +776,7 @@ impl<'a> Cx<'a> {
                     fix_display(&mut s, is_root, parent_display);
                     s
                 });
-                style = animator.restyle(node, style, slot, starting, parent, &*self);
+                style = animator.restyle(who, style, slot, starting, parent, &*self);
             }
             self.animator = Some(animator);
             if is_root {
@@ -800,6 +803,7 @@ impl<'a> Cx<'a> {
             }
         }
         let mut pseudo_changed = false;
+        let mut pseudo_paint = Vec::new();
 
         let text_control = dom.is_html(node, "input") || dom.is_html(node, "textarea");
         let block_container = matches!(
@@ -853,19 +857,42 @@ impl<'a> Cx<'a> {
                     }
                 }
             }
+            // ==== The hook of the transitions and the animations of a pseudo-element ====
+            // A pseudo-element without a box has no effects. A pseudo-element has no starting style.
+            let who = Who { node, part: Part::of(pseudo) };
+            if let Some(animator) = self.animator.take_if(|_| who.part != Part::Other) {
+                slot = match slot {
+                    Some(ps) if ps.has_effects() || animator.has(who) => {
+                        let ps = Rc::try_unwrap(ps).unwrap_or_else(|shared| (*shared).clone());
+                        Some(Rc::new(animator.restyle(who, ps, dom.pseudo_style(node, pseudo), None, &style, &*self)))
+                    }
+                    Some(ps) => Some(ps),
+                    None => {
+                        animator.drop_part(who);
+                        None
+                    }
+                };
+                self.animator = Some(animator);
+            }
             if let Some(ps) = slot.as_ref().filter(|_| self.partial.is_none() || dom.pseudo_style(node, pseudo).is_none()) {
                 crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes());
             }
             if self.partial.is_none() {
                 dom.set_pseudo_style(node, pseudo, slot);
             } else if dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref() {
+                // The box of `::before` or `::after` has the style object of the slot, so the fragment tree can
+                // get a new style without a layout. The other pseudo-elements have styles that the tree builder
+                // made from the slot.
+                match (dom.pseudo_style(node, pseudo), &slot) {
+                    (Some(old), Some(new)) if matches!(pseudo, Pseudo::Before | Pseudo::After) && old.same_layout(new) => pseudo_paint.push((old.clone(), new.clone())),
+                    _ => pseudo_changed = true,
+                }
                 dom.set_pseudo_style(node, pseudo, slot);
-                pseudo_changed = true;
             }
         }
         if let Some(p) = &mut self.partial {
-            if changed || pseudo_changed {
-                p.changed.push(Restyled { node, old, new: Some(style.clone()), pseudo: pseudo_changed });
+            if changed || pseudo_changed || !pseudo_paint.is_empty() {
+                p.changed.push(Restyled { node, old, new: Some(style.clone()), pseudo: pseudo_changed, pseudo_paint });
             }
         }
 
@@ -917,7 +944,7 @@ impl<'a> Cx<'a> {
             if let Some(p) = &mut self.partial {
                 p.done.insert(d);
                 if old.is_some() {
-                    p.changed.push(Restyled { node: d, old, new: None, pseudo: false });
+                    p.changed.push(Restyled { node: d, old, new: None, pseudo: false, pseudo_paint: Vec::new() });
                 }
             }
         }

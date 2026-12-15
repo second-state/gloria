@@ -47,8 +47,8 @@ pub(crate) enum Kind {
     Dataset,
     /// `element.style`.
     Style,
-    /// The result of `getComputedStyle`.
-    Computed,
+    /// The result of `getComputedStyle`, for the element or for one of its pseudo-elements.
+    Computed(Option<crate::dom::Pseudo>),
 }
 
 pub(crate) struct Collection {
@@ -177,7 +177,7 @@ pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
-        Kind::Style | Kind::Computed => "CSSStyleDeclaration",
+        Kind::Style | Kind::Computed(_) => "CSSStyleDeclaration",
     };
     let proto = js(vm).proto(name);
     Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind, cache: Cache::new() })))
@@ -1004,11 +1004,17 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
     })
 }
 
-fn computed_value(vm: &mut Vm, el: NodeId, name: &str) -> String {
+fn computed_value(vm: &mut Vm, el: NodeId, pseudo: Option<crate::dom::Pseudo>, name: &str) -> String {
     // The style must be current.
     with_core(vm, |vm, core| core.update_layout(vm));
-    let Some(style) = vm.style(el).cloned() else { return String::new() };
-    computed_text(vm, Some(el), &style, name).unwrap_or_default()
+    let style = match pseudo {
+        None => vm.style(el).cloned(),
+        // A pseudo-element without a box has no style.
+        Some(pseudo) => vm.pseudo_style(el, pseudo).cloned(),
+    };
+    let Some(style) = style else { return String::new() };
+    // The used values of `width` and `height` are the values of the box of the element.
+    computed_text(vm, pseudo.is_none().then_some(el), &style, name).unwrap_or_default()
 }
 
 // ---- The hooks ----
@@ -1066,13 +1072,14 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             let v = decl_value(&inline_decls(vm, root_node(vm, c)?), &name);
             writable(vm.str(&v))
         }
-        (Kind::Computed, PropKey::Atom(_)) => {
+        (Kind::Computed(pseudo), PropKey::Atom(_)) => {
+            let pseudo = *pseudo;
             let name = css_name(&key_name(vm, key)?)?;
             let el = root_node(vm, c)?;
-            let v = computed_value(vm, el, &name);
+            let v = computed_value(vm, el, pseudo, &name);
             read_only(vm.str(&v))
         }
-        (Kind::Style | Kind::Computed, _) => None,
+        (Kind::Style | Kind::Computed(_), _) => None,
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
         (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
@@ -1129,8 +1136,8 @@ fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value) -> JsResult<Option<boo
             set_decl(vm, el, &name, &v, false)?;
             Ok(Some(true))
         }
-        (Kind::Computed, PropKey::Atom(_)) => Ok(key_name(vm, key).and_then(|n| css_name(&n)).map(|_| false)),
-        (Kind::Style | Kind::Computed, _) => Ok(None),
+        (Kind::Computed(_), PropKey::Atom(_)) => Ok(key_name(vm, key).and_then(|n| css_name(&n)).map(|_| false)),
+        (Kind::Style | Kind::Computed(_), _) => Ok(None),
         (_, PropKey::Index(_)) => Ok(Some(false)),
         _ => Ok(None),
     }
@@ -1157,7 +1164,7 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
             let names: Vec<String> = attrs.iter().filter(|a| a.name.ns.is_empty()).filter_map(|a| dataset_name(&a.name.local)).collect();
             return names.iter().map(|n| vm.key(n)).collect();
         }
-        Kind::Style | Kind::Computed => 0,
+        Kind::Style | Kind::Computed(_) => 0,
         _ => count(vm, o),
     };
     (0..count as u32).map(PropKey::Index).collect()
@@ -1242,7 +1249,7 @@ fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         Kind::Tokens(_) => tokens(vm, c).len(),
         Kind::Attrs => attr_count(vm, c),
         Kind::Style => root_node(vm, c).map_or(0, |el| inline_decls(vm, el).len()),
-        Kind::Dataset | Kind::Computed => 0,
+        Kind::Dataset | Kind::Computed(_) => 0,
         _ => count(vm, o),
     };
     Ok(Value::int(n as i32))
@@ -1293,7 +1300,7 @@ fn internal_owner(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     }
     let ok = matches!(
         (&c.kind, want.as_str()),
-        (Kind::Tokens(_), "tokens") | (Kind::Style, "style") | (Kind::Computed, "computed") | (Kind::Options, "options") | (Kind::Attrs, "attrs")
+        (Kind::Tokens(_), "tokens") | (Kind::Style, "style") | (Kind::Computed(_), "computed") | (Kind::Options, "options") | (Kind::Attrs, "attrs")
     ) || want == "list";
     if !ok {
         return vm.type_err("Illegal invocation");
@@ -1315,7 +1322,10 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "sectionRows" => Kind::ChildTags(&["tr"]),
         "cells" => Kind::ChildTags(&["td", "th"]),
         "tableRows" => Kind::TableRows,
-        "computed" => Kind::Computed,
+        "computed" => Kind::Computed(None),
+        "computed::marker" => Kind::Computed(Some(crate::dom::Pseudo::Marker)),
+        "computed::before" => Kind::Computed(Some(crate::dom::Pseudo::Before)),
+        "computed::after" => Kind::Computed(Some(crate::dom::Pseudo::After)),
         "rel" => Kind::Tokens("rel"),
         "sandbox" => Kind::Tokens("sandbox"),
         _ => return vm.type_err("The collection kind is not known"),
@@ -1323,24 +1333,25 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(new(vm, arg(args, 0), kind))
 }
 
-fn this_style(vm: &mut Vm, this: Value) -> JsResult<(NodeId, bool)> {
+/// The element of a style declaration, true for a computed style, and the pseudo-element of a computed style.
+fn this_style(vm: &mut Vm, this: Value) -> JsResult<(NodeId, bool, Option<crate::dom::Pseudo>)> {
     let o = this_collection(vm, this)?;
     let c = data(vm, o).expect("a collection");
     match (&c.kind, root_node(vm, c)) {
-        (Kind::Style, Some(el)) => Ok((el, false)),
-        (Kind::Computed, Some(el)) => Ok((el, true)),
+        (Kind::Style, Some(el)) => Ok((el, false, None)),
+        (Kind::Computed(pseudo), Some(el)) => Ok((el, true, *pseudo)),
         _ => vm.type_err("Illegal invocation"),
     }
 }
 
 fn css_text(vm: &mut Vm, this: Value, _: &[Value]) -> R {
-    let (el, computed) = this_style(vm, this)?;
+    let (el, computed, _) = this_style(vm, this)?;
     let text = if computed { String::new() } else { serialize_decls(&inline_decls(vm, el)) };
     Ok(vm.str(&text))
 }
 
 fn set_css_text(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed) = this_style(vm, this)?;
+    let (el, computed, _) = this_style(vm, this)?;
     if computed {
         return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
     }
@@ -1350,22 +1361,22 @@ fn set_css_text(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 fn get_property_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed) = this_style(vm, this)?;
+    let (el, computed, pseudo) = this_style(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     let name = if name.starts_with("--") { name } else { name.to_ascii_lowercase() };
-    let v = if computed { computed_value(vm, el, &name) } else { decl_value(&inline_decls(vm, el), &name) };
+    let v = if computed { computed_value(vm, el, pseudo, &name) } else { decl_value(&inline_decls(vm, el), &name) };
     Ok(vm.str(&v))
 }
 
 fn get_property_priority(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed) = this_style(vm, this)?;
+    let (el, computed, _) = this_style(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     let important = !computed && inline_decls(vm, el).iter().any(|d| d.0 == name && d.2);
     Ok(vm.str(if important { "important" } else { "" }))
 }
 
 fn set_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed) = this_style(vm, this)?;
+    let (el, computed, _) = this_style(vm, this)?;
     if computed {
         return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
     }
@@ -1380,7 +1391,7 @@ fn set_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 fn remove_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let (el, computed) = this_style(vm, this)?;
+    let (el, computed, _) = this_style(vm, this)?;
     if computed {
         return super::dom_err(vm, "NoModificationAllowedError", "A computed style is read-only");
     }

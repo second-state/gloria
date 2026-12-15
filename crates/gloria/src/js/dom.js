@@ -1577,11 +1577,13 @@
   expose('alert', (message = '') => { $.dialog('alert', str(message), ''); });
   expose('confirm', (message = '') => $.dialog('confirm', str(message), ''));
   expose('prompt', (message = '', value = '') => { message = str(message); return $.dialog('prompt', message, str(value)); });
-  // The engine has no styles of a pseudo-element; `pseudoElt` is converted only.
+  // The pseudo-elements whose style a script can read. Each other value of `pseudoElt` gives the style of the element.
+  const computedKinds = { __proto__: null, '::before': 'computed::before', ':before': 'computed::before', '::after': 'computed::after', ':after': 'computed::after', '::marker': 'computed::marker' };
   expose('getComputedStyle', (el, pseudoElt) => {
     if (!isNode(el) || $.kind(el) !== 1) throw new TypeError('The argument is not an Element');
-    if (pseudoElt !== undefined && pseudoElt !== null) str(pseudoElt);
-    return $.collection(el, 'computed');
+    let kind = 'computed';
+    if (pseudoElt !== undefined && pseudoElt !== null) kind = computedKinds[asciiLower(str(pseudoElt))] ?? 'computed';
+    return $.collection(el, kind);
   });
 
   class MediaQueryList extends win.EventTarget {

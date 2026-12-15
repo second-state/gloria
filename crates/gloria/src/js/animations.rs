@@ -9,7 +9,7 @@
 //! effect has a largest number of keyframes (`animate::MAX_SCRIPT_ANIMATIONS`, `MAX_KEYFRAMES`).
 
 use super::{arg, core, string, with_core, R};
-use crate::animate::{AnimId, Animator, Composite, EffectInit, Fill, Notes, AnimOp as Op, PlayState, PlaybackKind, Replace, ScriptFrame, Timing, KEYFRAME_BYTES, MAX_KEYFRAMES};
+use crate::animate::{AnimId, Animator, Composite, EffectInit, Fill, Part, Notes, AnimOp as Op, PlayState, PlaybackKind, Replace, ScriptFrame, Timing, KEYFRAME_BYTES, MAX_KEYFRAMES};
 use crate::budget::Charge;
 use crate::css::properties::{canonical_name, easing_from_text, shorthand, Prop};
 use crate::dom::{DomTree, NodeId};
@@ -182,7 +182,9 @@ fn frames_arg(vm: &mut Vm, v: Value) -> JsResult<(Vec<ScriptFrame>, usize)> {
     Ok((frames, bytes))
 }
 
-/// `$.animSetEffect(handle, target, pseudo, composite, timing, frames)`: gives an animation a keyframe effect.
+/// `$.animSetEffect(handle, target, part, composite, timing, frames, accumulate)`: gives an animation a keyframe
+/// effect. `accumulate`: true for `iterationComposite: 'accumulate'`.
+/// `part`: 0 the element, 1 its marker, 2 its `::before`, 3 its `::after`, 4 another pseudo-element.
 /// `frames` is the list of the keyframes of a script, or `null`: the effect keeps the keyframes that it has
 /// (the keyframes of CSS, for example). A RangeError: the effect has too many keyframes, or the page has no
 /// memory for them.
@@ -192,7 +194,7 @@ fn anim_set_effect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         v if v.is_nullish() => None,
         v => Some(super::node_arg(vm, v)?).filter(|n| vm.is_element(*n)),
     };
-    let pseudo = vm.to_boolean(arg(args, 2));
+    let part = Part::from_number(index(arg(args, 2), 5));
     let composite = COMPOSITES[index(arg(args, 3), 3)];
     let timing = timing_arg(vm, arg(args, 4))?;
     let (frames, charge) = match arg(args, 5) {
@@ -208,7 +210,8 @@ fn anim_set_effect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             (Some(frames), Some(charge))
         }
     };
-    let init = EffectInit { target, pseudo, timing, composite, frames, charge };
+    let accumulate = vm.to_boolean(arg(args, 6));
+    let init = EffectInit { target, part, timing, composite, accumulate, frames, charge };
     let nodes = animator(vm)?.map(|a| a.set_effect(id, Some(init)));
     restyle(vm, nodes.into_iter().flatten());
     Ok(Value::UNDEFINED)
@@ -253,7 +256,7 @@ fn anim_set_timing(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 /// `$.animState(handle)`: `[playState, pending, currentTime, startTime, playbackRate, replaceState, relevant,
-/// kind, name]`. `playState`: 0 idle, 1 running, 2 paused, 3 finished. `replaceState`: 0 active, 1 removed,
+/// kind, name, part]`. `playState`: 0 idle, 1 running, 2 paused, 3 finished. `replaceState`: 0 active, 1 removed,
 /// 2 persisted. `kind`: 0 of a script, 1 of `animation-name`, 2 a transition. `null`: the animation is gone.
 fn anim_state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
@@ -278,6 +281,7 @@ fn anim_state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         Value::bool(i.relevant),
         Value::num(i.kind as f64),
         name,
+        Value::num(i.part.number() as f64),
     ];
     Ok(Value::obj(vm.new_array(list)))
 }
@@ -355,7 +359,7 @@ fn anim_keyframes(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 /// `$.animList(node, subtree)`: the numbers of the relevant animations of an element (with `subtree`: and of its
-/// descendants), or of the document of the caller if `node` is `null`, in the composite order.
+/// pseudo-elements and of its descendants), or of the document of the caller if `node` is `null`, in the composite order.
 fn anim_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let root = match arg(args, 0) {
         v if v.is_nullish() => None,
@@ -372,9 +376,9 @@ fn anim_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     };
     let dom: &Vm = vm;
     let document = dom.document();
-    let filter = |target: NodeId| match root {
+    let filter = |target: NodeId, pseudo: bool| match root {
         None => dom.in_document(target) && dom.owner_document(target) == Some(document),
-        Some(r) if !subtree => target == r,
+        Some(r) if !subtree => target == r && !pseudo,
         Some(r) => {
             let mut cur = Some(target);
             while let Some(n) = cur {
@@ -404,6 +408,10 @@ fn anim_commit(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let Some(a) = animator(vm)? else { return Ok(Value::NULL) };
     if a.target(id).is_none() {
         return Ok(Value::NULL);
+    }
+    // A pseudo-element has no `style` attribute.
+    if a.part(id).is_some_and(|part| part != Part::Element) {
+        return Ok(vm.str("NoModificationAllowedError"));
     }
     let Some((node, style, props)) = a.committed(id) else { return Ok(vm.str("InvalidStateError")) };
     for p in props {

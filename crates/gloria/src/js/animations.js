@@ -26,6 +26,7 @@
   const FILLS = ['none', 'forwards', 'backwards', 'both', 'auto'];
   const DIRECTIONS = ['normal', 'reverse', 'alternate', 'alternate-reverse'];
   const COMPOSITES = ['replace', 'add', 'accumulate'];
+  const ITERATION_COMPOSITES = ['replace', 'accumulate'];
   // The largest number of keyframes of one effect (`animate::MAX_KEYFRAMES`).
   const MAX_KEYFRAMES = 4096;
   // The bits of `$.animSetTiming` (`animate::SET_DURATION` and the others).
@@ -162,13 +163,23 @@
   const pseudoOf = (v) => {
     if (v === undefined || v === null) return null;
     let s = str(v);
+    // The names of the pseudo-elements of CSS 2 and of the marker have no case.
+    const low = s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+    if (/^(::?(before|after|first-letter|first-line)|::marker)$/.test(low)) s = low;
     if (/^:(before|after|first-letter|first-line)$/.test(s)) s = ':' + s;
     if (!/^::[a-zA-Z][a-zA-Z0-9-]*(\([^()]*\))?$/.test(s)) fail('SyntaxError', `'${s}' is not a pseudo-element`);
     return s;
   };
+  // The number of the part of an element for Rust: the element, the three pseudo-elements that have effects, and
+  // each other pseudo-element.
+  const PARTS = [null, '::marker', '::before', '::after'];
+  const partOf = (pseudo) => {
+    const i = PARTS.indexOf(pseudo);
+    return i < 0 ? 4 : i;
+  };
   // The options of the constructor of `KeyframeEffect` or of `animate`: a duration, or a dictionary.
   const readOptions = (options, forAnimate) => {
-    const o = { __proto__: null, timing: defaultTiming(), composite: 'replace', pseudo: null, id: '', timeline: undefined };
+    const o = { __proto__: null, timing: defaultTiming(), composite: 'replace', accumulate: false, pseudo: null, id: '', timeline: undefined };
     if (options === undefined || options === null) return o;
     if (!isObject(options)) {
       o.timing.duration = durationOf(num(options));
@@ -177,6 +188,8 @@
     readTiming(options, o.timing);
     let v = member(options, 'composite');
     if (v !== undefined) o.composite = enumOf(COMPOSITES, v, 'CompositeOperation');
+    v = member(options, 'iterationComposite');
+    if (v !== undefined) o.accumulate = enumOf(ITERATION_COMPOSITES, v, 'IterationCompositeOperation') === 'accumulate';
     o.pseudo = pseudoOf(member(options, 'pseudoElement'));
     if (forAnimate) {
       v = member(options, 'id');
@@ -324,7 +337,8 @@
 
   // ---- AnimationEffect and KeyframeEffect ----
 
-  // The state of an effect: `target`, `pseudo`, `composite`; `timing`, which has the timing while the effect has no
+  // The state of an effect: `target`, `pseudo`, `composite`, `accumulate` (true for `iterationComposite:
+  // 'accumulate'`); `timing`, which has the timing while the effect has no
   // animation (Rust has it while the effect has one); `frames`, the keyframes of a script, or `null` while the
   // keyframes are the keyframes of CSS that Rust has; `anim`, the animation of the effect.
   let effectState, isEffect;
@@ -346,7 +360,7 @@
   // Gives the state of an effect to the animation of the effect. With `frames`, Rust gets the keyframes again.
   const push = (e, timing, frames) => {
     if (!attached(e)) return;
-    $.animSetEffect(stateOf(e.anim).handle, e.target, e.pseudo !== null, COMPOSITES.indexOf(e.composite), timingList(timing), frames && e.frames !== null ? framesList(e.frames) : null);
+    $.animSetEffect(stateOf(e.anim).handle, e.target, partOf(e.pseudo), COMPOSITES.indexOf(e.composite), timingList(timing), frames && e.frames !== null ? framesList(e.frames) : null, e.accumulate);
     settle(e.anim, false);
   };
   // The effect leaves its animation: the object of the effect keeps the timing and the keyframes.
@@ -361,7 +375,7 @@
     #e;
     constructor(key) {
       if (key !== secret) throw new TypeError('Illegal constructor');
-      this.#e = { __proto__: null, target: null, pseudo: null, composite: 'replace', timing: defaultTiming(), frames: [], anim: null };
+      this.#e = { __proto__: null, target: null, pseudo: null, composite: 'replace', accumulate: false, timing: defaultTiming(), frames: [], anim: null };
     }
     static {
       isEffect = (v) => isObject(v) && #e in v;
@@ -410,13 +424,13 @@
       if (presetEffect !== null) {
         const p = presetEffect;
         presetEffect = null;
-        e.target = p.target; e.pseudo = p.pseudo; e.composite = p.composite; e.timing = p.timing; e.frames = p.frames; e.anim = p.anim;
+        e.target = p.target; e.pseudo = p.pseudo; e.composite = p.composite; e.accumulate = p.accumulate === true; e.timing = p.timing; e.frames = p.frames; e.anim = p.anim;
         return;
       }
       if (arguments.length === 0) throw new TypeError('The constructor of KeyframeEffect needs 1 argument');
       if (arguments.length === 1 && isKeyframeEffect(target)) {
         const source = effectState(target);
-        e.target = source.target; e.pseudo = source.pseudo; e.composite = source.composite;
+        e.target = source.target; e.pseudo = source.pseudo; e.composite = source.composite; e.accumulate = source.accumulate;
         e.timing = timingOf(source);
         e.frames = copyFrames(framesOf(source));
         return;
@@ -424,7 +438,7 @@
       if (arguments.length < 2) throw new TypeError('The constructor of KeyframeEffect needs a target and the keyframes');
       e.target = elementOrNull(target);
       const o = readOptions(options, false);
-      e.pseudo = o.pseudo; e.composite = o.composite; e.timing = o.timing;
+      e.pseudo = o.pseudo; e.composite = o.composite; e.accumulate = o.accumulate; e.timing = o.timing;
       e.frames = processKeyframes(keyframes);
     }
     static {
@@ -450,6 +464,14 @@
       const s = str(value);
       if (!COMPOSITES.includes(s)) return;
       e.composite = s;
+      push(e, timingOf(e), false);
+    }
+    get iterationComposite() { return keyframeState(this).accumulate ? 'accumulate' : 'replace'; }
+    set iterationComposite(value) {
+      const e = keyframeState(this);
+      const s = str(value);
+      if (!ITERATION_COMPOSITES.includes(s)) return;
+      e.accumulate = s === 'accumulate';
       push(e, timingOf(e), false);
     }
     getKeyframes() {
@@ -581,14 +603,14 @@
     persist() { run(this, 'persist'); }
     commitStyles() {
       const error = $.animCommit(stateOf(this).handle);
-      if (error !== null) fail(error, 'The target of the animation has no box');
+      if (error !== null) fail(error, 'The animation cannot write the style of its target');
     }
   }
   for (const kind of ['finish', 'cancel', 'remove']) handlerAccessor(Animation.prototype, kind);
   tag(Animation, 'Animation');
   expose('Animation', Animation);
 
-  const GONE = [0, false, null, null, 1, 0, false, 0, ''];
+  const GONE = [0, false, null, null, 1, 0, false, 0, '', 0];
   // The state of an animation, as `$.animState` gives it.
   const read = (anim) => $.animState(stateOf(anim).handle) ?? GONE;
   const abort = () => new DOMException('The animation was canceled', 'AbortError');
@@ -649,7 +671,7 @@
     const a = stateOf(anim);
     if (a.effect === undefined) {
       a.effect = $.animTiming(a.handle) === null ? null
-        : makeEffect({ __proto__: null, target: $.animTarget(a.handle), pseudo: null, composite: 'replace', timing: defaultTiming(), frames: null, anim });
+        : makeEffect({ __proto__: null, target: $.animTarget(a.handle), pseudo: PARTS[read(anim)[9]] ?? null, composite: 'replace', timing: defaultTiming(), frames: null, anim });
     }
     return a.effect;
   };
@@ -731,7 +753,7 @@
       if (!isObject(this) || $.kind(this) !== 1) illegal();
       if (arguments.length === 0) throw new TypeError('The method animate needs 1 argument');
       const o = readOptions(options, true);
-      const effect = makeEffect({ __proto__: null, target: this, pseudo: o.pseudo, composite: o.composite, timing: o.timing, frames: processKeyframes(keyframes), anim: null });
+      const effect = makeEffect({ __proto__: null, target: this, pseudo: o.pseudo, composite: o.composite, accumulate: o.accumulate, timing: o.timing, frames: processKeyframes(keyframes), anim: null });
       const anim = o.timeline === undefined ? new Animation(effect) : new Animation(effect, o.timeline);
       stateOf(anim).name = o.id;
       run(anim, 'play');

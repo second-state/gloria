@@ -283,6 +283,104 @@ fn vary_selects_the_request_headers_that_must_be_equal() {
     assert_eq!(count(&h, &url), 2);
 }
 
+fn kind(h: &mut Harness, path: &str, value: &str) -> String {
+    get(h, path, &format!("headers: {{ 'X-Kind': '{value}' }}"))
+}
+
+#[test]
+fn the_cache_keeps_one_response_for_each_value_of_a_vary_header() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/v");
+    for value in ["a", "b"] {
+        h.net.respond("GET", &url, text(value).header("Cache-Control", "max-age=10").header("Vary", "X-Kind").header("ETag", &format!("\"{value}\"")));
+        assert_eq!(kind(&mut h, "/v", value), format!("200 {value}"));
+    }
+    assert_eq!(count(&h, &url), 2);
+    assert_eq!(cache.memory().entries, 2);
+    assert_eq!(kind(&mut h, "/v", "a"), "200 a");
+    assert_eq!(kind(&mut h, "/v", "b"), "200 b");
+    assert_eq!(count(&h, &url), 0);
+    // A 304 response is for the stored response that the request selected. The other one does not change.
+    seconds(&h, 11.0);
+    h.net.respond("GET", &url, ScriptedResponse::new(304, "", b"").header("Cache-Control", "max-age=100"));
+    assert_eq!(kind(&mut h, "/v", "a"), "200 a");
+    assert_eq!(value(&sent(&h, &url).1, "if-none-match").as_deref(), Some("\"a\""));
+    seconds(&h, 50.0);
+    assert_eq!(kind(&mut h, "/v", "a"), "200 a");
+    assert_eq!(count(&h, &url), 0);
+    h.net.respond("GET", &url, text("b2").header("Cache-Control", "max-age=100").header("Vary", "X-Kind"));
+    assert_eq!(kind(&mut h, "/v", "b"), "200 b2");
+    assert_eq!(value(&sent(&h, &url).1, "if-none-match").as_deref(), Some("\"b\""));
+    assert_eq!(kind(&mut h, "/v", "a"), "200 a");
+    assert_eq!(kind(&mut h, "/v", "b"), "200 b2");
+    assert_eq!((count(&h, &url), cache.memory().entries), (0, 2));
+    // A response without `Vary` is the response for each request, so the others go away.
+    h.net.respond("GET", &url, text("all").header("Cache-Control", "max-age=100"));
+    assert_eq!(kind(&mut h, "/v", "c"), "200 all");
+    assert_eq!(kind(&mut h, "/v", "a"), "200 all");
+    assert_eq!((count(&h, &url), cache.memory().entries), (1, 1));
+    // An unsafe request removes each stored response for the URL.
+    let url = format!("{ORIGIN}/w");
+    for value in ["a", "b"] {
+        h.net.respond("GET", &url, text(value).header("Cache-Control", "max-age=600").header("Vary", "X-Kind"));
+        kind(&mut h, "/w", value);
+    }
+    h.net.respond("POST", &url, text("ok"));
+    get(&mut h, "/w", "method: 'POST', body: 'x'");
+    assert_eq!(cache.memory().entries, 1);
+}
+
+#[test]
+fn attack_a_script_cannot_fill_the_cache_with_the_variants_of_one_url() {
+    let cache = HttpCache::with_limit(8000);
+    let mut h = page(&cache);
+    h.net.respond("GET", &format!("{ORIGIN}/keep"), text("keep").header("Cache-Control", "max-age=600"));
+    get(&mut h, "/keep", "");
+    let url = format!("{ORIGIN}/v");
+    h.net.respond("GET", &url, text("x").header("Cache-Control", "max-age=600").header("Vary", "X-Kind"));
+    assert_eq!(run(&mut h, "for (let i = 0; i < 40; i++) await (await fetch('/v', { headers: { 'X-Kind': 'k' + i } })).text(); return 'done';"), "done");
+    let memory = cache.memory();
+    assert!(memory.entries <= 9 && memory.bytes <= 8000, "{memory:?}");
+    h.net.take_requests();
+    // The last values are there, and the first values went away.
+    assert_eq!(kind(&mut h, "/v", "k39"), "200 x");
+    assert_eq!(count(&h, &url), 0);
+    kind(&mut h, "/v", "k0");
+    assert_eq!(count(&h, &url), 1);
+    // The variants with a large body obey the byte limit too.
+    let url = format!("{ORIGIN}/big");
+    h.net.respond("GET", &url, text(&"x".repeat(1500)).header("Cache-Control", "max-age=600").header("Vary", "X-Kind"));
+    run(&mut h, "for (let i = 0; i < 8; i++) await (await fetch('/big', { headers: { 'X-Kind': 'k' + i } })).text(); return 'done';");
+    let memory = cache.memory();
+    assert!(memory.bytes <= 8000, "{memory:?}");
+}
+
+#[test]
+fn attack_the_variants_of_a_foreign_document_stay_in_its_half() {
+    let cache = HttpCache::with_limit(8000);
+    let mut h = page(&cache);
+    let body = "x".repeat(1500);
+    for name in ["a", "b"] {
+        h.net.respond("GET", &format!("{ORIGIN}/{name}"), text(&body).header("Cache-Control", "max-age=600"));
+        get(&mut h, &format!("/{name}"), "");
+    }
+    h.net.respond("GET", &format!("{B}/frame"), ScriptedResponse::html("<!doctype html><p>frame</p>").header("Cache-Control", "no-store"));
+    h.net.respond("GET", &format!("{B}/v"), text(&body).header("Cache-Control", "max-age=600").header("Vary", "X-Kind"));
+    eval(&mut h, &format!("const f = document.createElement('iframe'); f.src = '{B}/frame'; document.body.append(f); 0"));
+    h.page.eval_in_frame(0, "globalThis.result = 'pending'; (async () => { for (let i = 0; i < 6; i++) await (await fetch('/v', { headers: { 'X-Kind': 'k' + i } })).text(); })().then(() => { result = 'done'; }, (e) => { result = String(e); }); 0").unwrap();
+    for _ in 0..8 {
+        settle(&mut h);
+    }
+    assert_eq!(h.page.eval_in_frame(0, "result").unwrap(), "done");
+    let memory = cache.memory();
+    assert!(memory.foreign_bytes > 1500 && memory.foreign_bytes <= 4000, "{memory:?}");
+    h.net.take_requests();
+    get(&mut h, "/a", "");
+    get(&mut h, "/b", "");
+    assert_eq!(paths(&h), Vec::<String>::new());
+}
+
 // ---- What the cache does not store ----
 
 #[test]
@@ -303,12 +401,6 @@ fn authorization_partial_content_and_ranges() {
     get(&mut h, "/part", "");
     get(&mut h, "/part", "");
     assert_eq!(count(&h, &url), 2);
-    // A request with `Range` does not get the full stored response.
-    let url = format!("{ORIGIN}/full");
-    h.net.respond("GET", &url, text("full body").header("Cache-Control", "max-age=600"));
-    get(&mut h, "/full", "");
-    get(&mut h, "/full", "headers: { Range: 'bytes=0-2' }");
-    assert_eq!(count(&h, &url), 2);
     // A host that follows a redirect gives the response of another URL: the cache does not store it.
     let url = format!("{ORIGIN}/moved");
     h.net.respond("GET", &url, text("there").header("Cache-Control", "max-age=600").at(&format!("{ORIGIN}/there")));
@@ -319,6 +411,93 @@ fn authorization_partial_content_and_ranges() {
     let url = format!("{ORIGIN}/own");
     h.net.respond("GET", &url, ScriptedResponse::new(304, "", b""));
     assert_eq!(run(&mut h, "const r = await fetch('/own', { headers: { 'If-None-Match': '\"x\"' } }); return r.status;"), "304");
+}
+
+fn range(h: &mut Harness, path: &str, range: &str) -> String {
+    run(h, &format!("const r = await fetch('{path}', {{ headers: {{ Range: '{range}' }} }}); return [r.status, r.headers.get('content-range'), r.headers.get('content-length'), await r.text()];"))
+}
+
+#[test]
+fn a_range_request_gets_a_part_of_a_full_stored_response() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/full");
+    h.net.respond("GET", &url, text("full body").header("Cache-Control", "max-age=600").header("Content-Length", "9"));
+    get(&mut h, "/full", "");
+    assert_eq!(range(&mut h, "/full", "bytes=0-3"), "206,bytes 0-3/9,4,full");
+    assert_eq!(range(&mut h, "/full", "bytes=5-"), "206,bytes 5-8/9,4,body");
+    assert_eq!(range(&mut h, "/full", "bytes=-4"), "206,bytes 5-8/9,4,body");
+    assert_eq!(range(&mut h, "/full", "Bytes = 2-100".replace(' ', "").as_str()), "206,bytes 2-8/9,7,ll body");
+    assert_eq!(range(&mut h, "/full", "bytes=-100"), "206,bytes 0-8/9,9,full body");
+    assert_eq!(count(&h, &url), 1);
+    assert!(h.page.take_events().contains(&PageEvent::FromCache { url: url.clone(), validated: false }));
+    // The cache does not answer these ranges: the server gets the request, and the cache stores nothing.
+    h.net.respond("GET", &url, ScriptedResponse::new(206, "text/plain", b"net").header("Cache-Control", "max-age=600").header("Content-Range", "bytes 0-2/9"));
+    for value in ["bytes=0-1,4-5", "bytes=9-", "bytes=4-2", "bytes=-0", "lines=0-2", "bytes=a-b", "bytes=-", "bytes=1-2-3"] {
+        assert_eq!(range(&mut h, "/full", value), "206,bytes 0-2/9,,net", "{value}");
+        assert_eq!(count(&h, &url), 1, "{value}");
+    }
+    // A request with `If-Range` is a conditional request of the script.
+    run(&mut h, "const r = await fetch('/full', { headers: { Range: 'bytes=0-3', 'If-Range': '\"x\"' } }); return r.status;");
+    assert_eq!(count(&h, &url), 1);
+    // A `HEAD` request with a range, and the cache modes that need the server.
+    run(&mut h, "const r = await fetch('/full', { method: 'HEAD', headers: { Range: 'bytes=0-3' } }); return r.status;");
+    run(&mut h, "const r = await fetch('/full', { cache: 'no-cache', headers: { Range: 'bytes=0-3' } }); return r.status;");
+    run(&mut h, "const r = await fetch('/full', { cache: 'reload', headers: { Range: 'bytes=0-3' } }); return r.status;");
+    assert_eq!(h.net.take_requests().len(), 3);
+    // The full response is there after all of that.
+    assert_eq!(get(&mut h, "/full", ""), "200 full body");
+    assert_eq!(count(&h, &url), 0);
+    // A stale response gives no part: the server gets the request with the range.
+    seconds(&h, 601.0);
+    assert_eq!(range(&mut h, "/full", "bytes=0-3"), "206,bytes 0-2/9,,net");
+    let (n, headers) = sent(&h, &url);
+    assert_eq!((n, value(&headers, "range").as_deref()), (1, Some("bytes=0-3")));
+}
+
+#[test]
+fn attack_a_206_response_is_not_a_full_response() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let part = || ScriptedResponse::new(206, "text/plain", b"par").header("Cache-Control", "max-age=600").header("Content-Range", "bytes 0-2/9").header("ETag", "\"v1\"");
+    // The answer to a request with a range does not become the answer to a request without one.
+    let url = format!("{ORIGIN}/a");
+    h.net.respond("GET", &url, part());
+    assert_eq!(range(&mut h, "/a", "bytes=0-2"), "206,bytes 0-2/9,,par");
+    assert_eq!(cache.memory().entries, 0);
+    h.net.respond("GET", &url, text("the whole").header("Cache-Control", "max-age=10").header("ETag", "\"v1\""));
+    assert_eq!(get(&mut h, "/a", ""), "200 the whole");
+    assert_eq!(count(&h, &url), 2);
+    // A server that answers 206 to a request without a range does not remove the stored full response, and
+    // the 206 response is not stored. The page gets what the server sent.
+    h.net.respond("GET", &url, part());
+    assert_eq!(get(&mut h, "/a", "cache: 'reload'"), "206 par");
+    assert_eq!(get(&mut h, "/a", ""), "200 the whole");
+    assert_eq!(count(&h, &url), 1);
+    // The same for the answer to a validation.
+    seconds(&h, 11.0);
+    assert_eq!(get(&mut h, "/a", ""), "206 par");
+    h.net.respond("GET", &url, ScriptedResponse::new(304, "", b"").header("Cache-Control", "max-age=600"));
+    assert_eq!(get(&mut h, "/a", ""), "200 the whole");
+    assert_eq!(cache.memory().entries, 1);
+    // A 304 response cannot make a part from the full response: `Content-Range` and the status stay.
+    h.net.respond("GET", &url, ScriptedResponse::new(304, "", b"").header("Content-Range", "bytes 0-2/9").header("Cache-Control", "max-age=600"));
+    assert_eq!(run(&mut h, "const r = await fetch('/a', { cache: 'no-cache' }); return [r.status, r.headers.get('content-range'), await r.text()];"), "200,,the whole");
+}
+
+#[test]
+fn attack_a_range_request_cannot_read_the_stored_response_of_another_site() {
+    let cache = HttpCache::new();
+    let url = format!("{CDN}/lib");
+    let mut a = page(&cache);
+    a.net.respond("GET", &url, text("library").header("Cache-Control", "max-age=600").header("Access-Control-Allow-Origin", "*"));
+    get(&mut a, &url, "");
+    assert_eq!(count(&a, &url), 1);
+    let mut b = page_at(&cache, &format!("{B}/"));
+    b.net.respond("GET", &url, ScriptedResponse::new(206, "text/plain", b"net").header("Access-Control-Allow-Origin", "*").header("Access-Control-Allow-Headers", "range"));
+    b.net.respond("OPTIONS", &url, ScriptedResponse::new(204, "", b"").header("Access-Control-Allow-Origin", "*").header("Access-Control-Allow-Headers", "range"));
+    assert_eq!(run(&mut b, &format!("const r = await fetch('{url}', {{ headers: {{ Range: 'bytes=0-2' }} }}); return await r.text();")), "net");
+    assert_eq!(b.net.take_requests().iter().filter(|r| r.url == url && r.method == "GET").count(), 1);
 }
 
 #[test]
@@ -444,6 +623,102 @@ fn stale_while_revalidate_gives_the_stale_response_and_asks_the_server() {
     seconds(&h, 20.0);
     h.net.respond("GET", &url, text("two"));
     assert_eq!(get(&mut h, "/m", ""), "200 two");
+}
+
+#[test]
+fn stale_if_error_gives_the_stale_response_when_the_server_fails() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/a");
+    h.net.respond("GET", &url, text("one").header("Cache-Control", "max-age=10, stale-if-error=30").header("ETag", "\"v1\""));
+    get(&mut h, "/a", "");
+    seconds(&h, 20.0);
+    for status in [500, 502, 503, 504] {
+        h.net.respond("GET", &url, ScriptedResponse::new(status, "text/plain", b"broken").header("Set-Cookie", "bad=1"));
+        assert_eq!(get(&mut h, "/a", ""), "200 one", "{status}");
+    }
+    h.net.respond("GET", &url, ScriptedResponse::error("no route"));
+    assert_eq!(get(&mut h, "/a", ""), "200 one");
+    assert_eq!(count(&h, &url), 6);
+    assert_eq!(eval(&mut h, "document.cookie"), "", "the page does not get the headers of the error");
+    assert!(h.page.take_events().contains(&PageEvent::FromCache { url: url.clone(), validated: false }));
+    // Each other status of the server is the answer.
+    h.net.respond("GET", &url, ScriptedResponse::new(501, "text/plain", b"no"));
+    assert_eq!(get(&mut h, "/a", "cache: 'no-store'"), "501 no");
+    // A script that asks for the server gets the error.
+    h.net.respond("GET", &url, ScriptedResponse::new(503, "text/plain", b"broken"));
+    assert_eq!(get(&mut h, "/a", "cache: 'no-cache'"), "503 broken");
+    assert_eq!(get(&mut h, "/a", "cache: 'reload'"), "503 broken");
+    // After the time of `stale-if-error`, the page gets the error.
+    assert_eq!(get(&mut h, "/a", ""), "200 one");
+    seconds(&h, 21.0);
+    assert_eq!(get(&mut h, "/a", ""), "503 broken");
+    h.net.respond("GET", &url, ScriptedResponse::error("no route"));
+    assert_eq!(get(&mut h, "/a", ""), "error TypeError");
+    // `must-revalidate` and `no-cache` forbid the use of a stale response.
+    for (path, control) in [("/m", "max-age=10, stale-if-error=30, must-revalidate"), ("/n", "max-age=10, stale-if-error=30, no-cache")] {
+        let url = format!("{ORIGIN}{path}");
+        h.net.respond("GET", &url, text("one").header("Cache-Control", control));
+        get(&mut h, path, "");
+        seconds(&h, 20.0);
+        h.net.respond("GET", &url, ScriptedResponse::new(503, "text/plain", b"broken"));
+        assert_eq!(get(&mut h, path, ""), "503 broken", "{control}");
+    }
+}
+
+#[test]
+fn max_stale_and_min_fresh_of_a_request() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/a");
+    h.net.respond("GET", &url, text("one").header("Cache-Control", "max-age=100"));
+    get(&mut h, "/a", "");
+    h.net.respond("GET", &url, text("two").header("Cache-Control", "max-age=100"));
+    seconds(&h, 50.0);
+    // The response is fresh for 50 seconds more.
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'min-fresh=40' }"), "200 one");
+    assert_eq!(count(&h, &url), 1);
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'min-fresh=60' }"), "200 two");
+    assert_eq!(count(&h, &url), 1);
+    seconds(&h, 120.0);
+    h.net.respond("GET", &url, text("three").header("Cache-Control", "max-age=100"));
+    // The response is stale for 20 seconds.
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'max-stale=30' }"), "200 two");
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'max-stale' }"), "200 two");
+    assert_eq!(count(&h, &url), 0);
+    assert_eq!(get(&mut h, "/a", "headers: { 'Cache-Control': 'max-stale=10' }"), "200 three");
+    // The response says that a cache must not use it when it is stale.
+    for (path, control) in [("/m", "max-age=10, must-revalidate"), ("/n", "max-age=10, no-cache")] {
+        let url = format!("{ORIGIN}{path}");
+        h.net.respond("GET", &url, text("one").header("Cache-Control", control));
+        get(&mut h, path, "");
+        seconds(&h, 20.0);
+        h.net.respond("GET", &url, text("two").header("Cache-Control", control));
+        assert_eq!(get(&mut h, path, "headers: { 'Cache-Control': 'max-stale' }"), "200 two", "{control}");
+    }
+}
+
+#[test]
+fn a_head_request_gets_the_headers_of_a_stored_get_response() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/a");
+    let head = "const r = await fetch('/a', { method: 'HEAD' }); return [r.status, r.headers.get('x-mark'), r.headers.get('content-length'), (await r.text()).length];";
+    h.net.respond("GET", &url, text("one").header("Cache-Control", "max-age=10").header("X-Mark", "get").header("Content-Length", "3").header("ETag", "\"v1\""));
+    h.net.respond("HEAD", &url, ScriptedResponse::new(200, "text/plain", b"").header("Cache-Control", "max-age=600").header("X-Mark", "head"));
+    get(&mut h, "/a", "");
+    assert_eq!(run(&mut h, head), "200,get,3,0");
+    assert_eq!(count(&h, &url), 1);
+    // A stale response of `GET` is not the start of a validation with `HEAD`.
+    seconds(&h, 11.0);
+    assert_eq!(run(&mut h, head), "200,head,,0");
+    let (n, headers) = sent(&h, &url);
+    assert_eq!((n, value(&headers, "if-none-match")), (1, None));
+    // The stored response of `HEAD` is the first choice, and it is never the answer to `GET`.
+    h.net.respond("GET", &url, text("two").header("Cache-Control", "max-age=600").header("X-Mark", "get2"));
+    assert_eq!(get(&mut h, "/a", ""), "200 two");
+    assert_eq!(run(&mut h, head), "200,head,,0");
+    assert_eq!(count(&h, &url), 1);
 }
 
 #[test]
