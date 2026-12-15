@@ -23,9 +23,14 @@ fn is_space(b: &LayoutBox) -> bool {
     b.is_collapsible_space() || is_neutral(b)
 }
 
-/// True for a ruby box that must be in a `ruby` container.
+/// True for a ruby box that must be in a `ruby` container. A replaced element or a form control with such a
+/// display is usual inline content.
 fn is_internal(b: &LayoutBox) -> bool {
-    !matches!(b.kind, BoxKind::Text(_) | BoxKind::Br) && b.style.display.is_ruby_internal()
+    match b.style.display {
+        Display::RubyBase | Display::RubyBaseContainer => matches!(b.kind, BoxKind::Inline),
+        Display::RubyText | Display::RubyTextContainer => matches!(b.kind, BoxKind::Block) && b.control.is_none(),
+        _ => false,
+    }
 }
 
 /// Puts each run of ruby boxes that are not in a `ruby` container into an anonymous one.

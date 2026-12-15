@@ -1,0 +1,36 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,20 400x220
+    block <body> 0,20 400x220
+      block <p> 0,20 400x30
+        line 0,20 400x30
+          text "日本、ab c。" 0,30 120x20
+            text "•" 7.5,20 5x10
+            text "•" 27.5,20 5x10
+            text "•" 62.5,20 5x10
+            text "•" 72.5,20 5x10
+            text "•" 92.5,20 5x10
+      block <p> 0,70 400x30
+        line 0,70 400x30
+          text "日本" 0,70 40x20
+            text "•" 7.5,90 5x10
+            text "•" 27.5,90 5x10
+      block <p> 0,120 400x40
+        line 0,120 400x40
+          text "日" 0,130 20x20
+            text "•" 7.5,120 5x10
+          inline <ruby> 20,130 20x20
+            inline <anon> 20,130 20x20
+              text "本" 20,130 20x20
+                text "•" 27.5,110 5x10
+            ruby-text <rt> 20,120 20x10
+              line 20,120 20x10
+                text "ほん" 20,120 20x10
+      block <p> 0,180 70x60
+        line 0,180 70x30
+          text "日 本" 0,190 70x20
+            text "•" 7.5,180 5x10
+            text "•" 57.5,180 5x10
+        line 0,210 70x30
+          text "語語" 0,220 40x20
+            text "•" 7.5,210 5x10
+            text "•" 27.5,210 5x10

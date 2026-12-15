@@ -170,10 +170,10 @@ impl LayoutBox {
         match self.kind {
             BoxKind::Text(_) | BoxKind::Br | BoxKind::Inline | BoxKind::RubyPair(_) => true,
             BoxKind::Marker(_) => false,
-            _ => matches!(
-                self.style.display,
-                Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
-            ),
+            _ => {
+                self.style.display.is_inline_box()
+                    || matches!(self.style.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable)
+            }
         }
     }
 

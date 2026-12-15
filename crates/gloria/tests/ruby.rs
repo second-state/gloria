@@ -498,3 +498,26 @@ fn a_change_gives_the_same_page_as_a_new_layout() {
         p.check_incremental().unwrap_or_else(|e| panic!("{change}: {e}"));
     }
 }
+
+#[test]
+fn an_annotation_container_can_have_text_and_elements() {
+    let mut p = page("<p id=a><ruby><rb>日</rb><rb>本</rb><rtc>a<rt id=t>b</rt></rtc></ruby></p>");
+    // The text is an anonymous annotation of the first base, and the element is the annotation of the second one.
+    assert_eq!(texts(&p), [t("日", 0.0, 26.0), t("a", 7.5, 8.0), t("本", 20.0, 26.0), t("b", 27.5, 8.0)]);
+    assert_eq!(rect(&mut p, "t").0, 20.0);
+}
+
+#[test]
+fn a_replaced_element_with_a_ruby_display_is_usual_content() {
+    for display in ["ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container"] {
+        let mut p = page(&format!(
+            "<p id=a>x<input id=i style='display:{display};width:30px;height:10px;padding:0;border:0;margin:0'>y</p>"
+        ));
+        assert_eq!((rect(&mut p, "i").0, rect(&mut p, "i").2), (10.0, 30.0), "{display}");
+        assert_eq!(texts(&p).last().map(|t| t.1), Some(40.0), "{display}");
+        let mut p = page(&format!(
+            "<p id=a><ruby>日<input id=i style='display:{display};width:30px;height:10px;padding:0;border:0;margin:0'><rt>a</rt></ruby></p>"
+        ));
+        assert_eq!((rect(&mut p, "i").0, rect(&mut p, "i").2), (20.0, 30.0), "{display} in a base");
+    }
+}

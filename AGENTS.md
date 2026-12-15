@@ -504,6 +504,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   writes `writing/tables.rs` (Vertical_Orientation of Unicode 17.0.0) from the files of `scripts/get-ucd.sh`.
   The tests are `crates/gloria/tests/vertical.rs`, `tests/pages/vertical-*.html`, and
   `crates/gloria-ref/pages/vertical.html`.
+- Ruby, emphasis marks, and `text-underline-position` are done (`docs/browser-design.md`, section 6, "Ruby and
+  emphasis marks", has the rules and the limits). `layout/ruby.rs` puts each base and its annotations into a
+  `BoxKind::RubyPair` when the box tree is made. The base is inline content of the line between the units `PairOpen`
+  and `PairClose`, and an annotation is a block container with one line (`layout/inline/ruby.rs`). A new unit of the
+  inline layout that has a width must be in `ruby::unit_width`, and a new loop over the units must not break in a
+  pair. An emphasis mark is a text fragment without a node, a child of the fragment of its text
+  (`layout/inline/emphasis.rs`): a new place that cuts or moves a text fragment must keep its children in place.
+  Code that compares the places of lines (`editing::geom::Map`) reads `Line::base`, because the line of an annotation
+  is in the line of its base. `unicode::in_category` of `gloria-js` gives the general category of a character.
+  The tests are `crates/gloria/tests/ruby.rs`, `tests/pages/ruby-*.html`, `tests/pages/emphasis.html`, and
+  `crates/gloria-ref/pages/ruby.html`.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the

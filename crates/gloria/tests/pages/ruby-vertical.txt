@@ -1,0 +1,55 @@
+viewport <anon> 0,0 400x300
+  block <html> 210,0 170x300
+    block <body> 210,0 170x300
+      block <p> 340,0 40x300
+        line 340,0 40x300
+          inline <ruby> 350,0 20x40
+            inline <anon> 350,0 20x40
+              text "日本" 350,0 20x40
+            ruby-text <rt> 370,0 10x40
+              line 370,0 10x40
+                text "に" 370,1.67 10x10
+                text "ほ" 370,15 10x10
+                text "ん" 370,28.33 10x10
+          text "語" 350,40 20x20
+          inline <ruby> 350,60 20x20
+            inline <anon> 350,60 20x20
+              text "字" 350,60 20x20
+            ruby-text <rt> 340,60 10x20
+              line 340,60 10x20
+                text "じ" 340,65 10x10
+      block <div> 290,0 30x300
+        line 290,0 30x300
+          inline <ruby> 290,0 20x40
+            inline <anon> 290,0 20x40
+              text "日本" 290,0 20x40
+            ruby-text <rt> 310,0 10x40
+              line 310,0 10x40
+                text "に" 310,1.67 10x10
+                text "ほ" 310,15 10x10
+                text "ん" 310,28.33 10x10
+          text "語" 290,40 20x20
+      block <section> 260,0 30x300
+        line 260,0 30x300
+          inline <ruby> 270,260 20x40
+            inline <anon> 270,260 20x40
+              text "日本" 270,260 20x40
+            ruby-text <rt> 260,260 10x40
+              line 260,260 10x40
+                text "に" 260,288.33 10x10
+                text "ほ" 260,275 10x10
+                text "ん" 260,261.67 10x10
+          text "語" 270,240 20x20
+      block <p> 210,0 30x300
+        line 210,0 30x300
+          text "日本" 210,0 20x40
+            text "﹅" 230,5 10x10
+            text "﹅" 230,25 10x10
+          inline <span> 210,40 20x20
+            block <anon> 210,40 20x20
+              line 210,40 20x20
+                text "12" 210,40 20x20
+            text "﹅" 230,45 10x10
+          text "ab" 210,60 20x20
+            text "﹅" 230,60 10x10
+            text "﹅" 230,70 10x10
