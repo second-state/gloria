@@ -464,6 +464,8 @@ page.set_http_cache(Some(cache.clone()));                // give a clone to each
   `cache.restore(record)` at the next start. A `CacheRecord` is plain data: strings, numbers, and the body. The
   page does not write files.
 - `PageEvent::FromCache { url, validated }` tells the host that a response came from the cache.
+- `Network::cancel` can name a request that the host did not get, because the cache answered it. Ignore an id
+  that the host does not know.
 - If the host has a cache of its own in its network code, use one of the two. With the two, the cache of the page
   is the first one.
 
@@ -1137,6 +1139,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `TextHost::font_formats`, `add_font`, `remove_font`, `FontQuery::web_fonts` | New. `WebFontFace` can get fields when `@font-face` gets descriptors. |
 | `TextHost::outline`, `OutlineCommand` | New. It can get the web fonts of the page. |
 | `Network`, `Request`, `NetworkEvent` | Expected to stay. `ResourceKind` can get variants. A body that streams can come. |
+| `HttpCache`, `CacheRecord`, `Page::set_http_cache` | New. `CacheRecord` can get fields when the cache learns more rules. |
 | Redirects and cookies in the page | Expected to stay. |
 | `Clock` | Expected to stay. |
 | `Entropy` | Expected to stay. |

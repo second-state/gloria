@@ -795,8 +795,9 @@ mod tests {
         assert!(cache.memory().foreign_bytes <= 2000 && cache.memory().bytes <= 4000);
         cache.set_entry_limit(100);
         assert!(!put("i", false));
+        // The foreign responses are above their half of the new limit, so they go away first.
         cache.set_limit(1000);
-        assert_eq!(urls(), "h");
+        assert_eq!(urls(), "e");
         cache.clear();
         assert_eq!(cache.memory().entries, 0);
     }

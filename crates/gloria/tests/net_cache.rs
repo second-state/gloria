@@ -234,6 +234,21 @@ fn a_304_response_updates_the_stored_headers() {
 }
 
 #[test]
+fn a_conditional_request_has_the_fetch_metadata_headers() {
+    let cache = HttpCache::new();
+    let mut h = page_at(&cache, "https://secure.test/");
+    let url = "https://secure.test/a";
+    h.net.respond("GET", url, text("one").header("Cache-Control", "max-age=1").header("ETag", "\"v1\""));
+    get(&mut h, "/a", "");
+    seconds(&h, 5.0);
+    h.net.respond("GET", url, ScriptedResponse::new(304, "", b""));
+    assert_eq!(get(&mut h, "/a", ""), "200 one");
+    let (n, headers) = sent(&h, url);
+    let of = |name: &str| value(&headers, name).unwrap_or_default();
+    assert_eq!((n, of("if-none-match").as_str(), of("sec-fetch-site").as_str(), of("sec-fetch-mode").as_str(), of("sec-fetch-dest").as_str()), (2, "\"v1\"", "same-origin", "cors", "empty"));
+}
+
+#[test]
 fn the_cache_does_not_give_set_cookie_again() {
     let cache = HttpCache::new();
     let mut h = page(&cache);
