@@ -846,7 +846,29 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "direction" => return kw(&s.direction),
         "unicode-bidi" => return kw(&s.unicode_bidi),
         "text-transform" => return kw(&s.text_transform),
-        "white-space" => return kw(&s.white_space),
+        "white-space-collapse" => return kw(&s.white_space_collapse),
+        "text-wrap-mode" => return kw(&s.text_wrap_mode),
+        "text-wrap-style" => return kw(&s.text_wrap_style),
+        "white-space" => {
+            use crate::style::{TextWrapMode as M, WhiteSpaceCollapse as C};
+            match (s.white_space_collapse, s.text_wrap_mode) {
+                (C::Collapse, M::Wrap) => "normal".to_string(),
+                (C::Collapse, M::Nowrap) => "nowrap".to_string(),
+                (C::Preserve, M::Nowrap) => "pre".to_string(),
+                (C::Preserve, M::Wrap) => "pre-wrap".to_string(),
+                (C::PreserveBreaks, M::Wrap) => "pre-line".to_string(),
+                (c, M::Wrap) => kebab(&format!("{c:?}")),
+                (c, M::Nowrap) => format!("{} nowrap", kebab(&format!("{c:?}"))),
+            }
+        }
+        "text-wrap" => {
+            use crate::style::{TextWrapMode as M, TextWrapStyle as S};
+            match (s.text_wrap_mode, s.text_wrap_style) {
+                (m, S::Auto) => kebab(&format!("{m:?}")),
+                (M::Wrap, st) => kebab(&format!("{st:?}")),
+                (M::Nowrap, st) => format!("nowrap {}", kebab(&format!("{st:?}"))),
+            }
+        }
         "word-break" => return kw(&s.word_break),
         "overflow-wrap" | "word-wrap" => return kw(&s.overflow_wrap),
         "line-break" => return kw(&s.line_break),

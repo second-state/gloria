@@ -1,0 +1,32 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x145
+    block <body> 0,0 400x145
+      block <p> 0,0 40x24
+        line 0,0 40x12
+          text "aaaaaa     " 0,1 55x10
+        line 0,12 40x12
+          text "b" 0,13 5x10
+      block <p> 0,29 40x24
+        line 0,29 40x12
+          text "aaaaaa  " 0,30 40x10
+        line 0,41 40x12
+          text "   b" 0,42 20x10
+      block <p> 0,58 40x24
+        line 0,58 40x12
+          text "aa bb   " 0,59 40x10
+        line 0,70 40x12
+          text "  " 0,71 10x10
+      block <p> 0,87 40x12
+        line 0,87 40x12
+          text "a  b c" 0,88 30x10
+      block <p> 0,104 40x24
+        line 0,104 40x12
+          text "aaaa  bbbb" 0,105 50x10
+        line 0,116 40x12
+          text "c" 0,117 5x10
+      block <p> 0,133 40x12
+        line 0,133 40x12
+          text "aaaa bbbb cccc" 0,134 70x10
+      block <div> 0,150 45x12
+        line 0,150 45x12
+          text "aaaaaa  b" 0,151 45x10

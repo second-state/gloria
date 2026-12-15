@@ -55,9 +55,14 @@ keywords!(UnicodeBidi {
     IsolateOverride = "isolate-override" | "-webkit-isolate-override", Plaintext = "plaintext" | "-webkit-plaintext",
 });
 keywords!(TextTransform { None = "none", Uppercase = "uppercase", Lowercase = "lowercase", Capitalize = "capitalize" });
-keywords!(WhiteSpace {
-    Normal = "normal", Nowrap = "nowrap", Pre = "pre", PreWrap = "pre-wrap" | "break-spaces", PreLine = "pre-line",
+// The two longhands of `white-space` (CSS Text 4, section 3), and `text-wrap-style`.
+keywords!(WhiteSpaceCollapse {
+    Collapse = "collapse", Preserve = "preserve", PreserveBreaks = "preserve-breaks", PreserveSpaces = "preserve-spaces",
+    BreakSpaces = "break-spaces",
 });
+keywords!(TextWrapMode { Wrap = "wrap", Nowrap = "nowrap" });
+// The layout reads only `auto`: each other value lays out as `auto`.
+keywords!(TextWrapStyle { Auto = "auto", Balance = "balance", Stable = "stable", Pretty = "pretty" });
 // The marker of a list item that the paint draws as a shape. An `@counter-style` rule cannot define these names.
 keywords!(Bullet { Disc = "disc", Circle = "circle", Square = "square" });
 
@@ -1209,7 +1214,9 @@ pub struct ComputedStyle {
     /// The inline base direction (CSS Writing Modes 3, section 2.1).
     pub direction: Direction,
     pub text_transform: TextTransform,
-    pub white_space: WhiteSpace,
+    pub white_space_collapse: WhiteSpaceCollapse,
+    pub text_wrap_mode: TextWrapMode,
+    pub text_wrap_style: TextWrapStyle,
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub text_indent: LP,
@@ -1546,7 +1553,9 @@ impl ComputedStyle {
             text_align: TextAlign::Start,
             direction: Direction::Ltr,
             text_transform: TextTransform::None,
-            white_space: WhiteSpace::Normal,
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
+            text_wrap_mode: TextWrapMode::Wrap,
+            text_wrap_style: TextWrapStyle::Auto,
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_indent: LP::ZERO,
@@ -1601,7 +1610,9 @@ impl ComputedStyle {
             text_align: parent.text_align,
             direction: parent.direction,
             text_transform: parent.text_transform,
-            white_space: parent.white_space,
+            white_space_collapse: parent.white_space_collapse,
+            text_wrap_mode: parent.text_wrap_mode,
+            text_wrap_style: parent.text_wrap_style,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
             text_indent: parent.text_indent,
@@ -1758,6 +1769,11 @@ impl ComputedStyle {
     /// True if the box is a multi-column container: `column-count` or `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {
         self.column_count.is_some() || self.column_width != Size::Auto
+    }
+
+    /// True if `white-space-collapse` keeps the spaces of the text.
+    pub fn keeps_spaces(&self) -> bool {
+        !matches!(self.white_space_collapse, WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks)
     }
 
     pub fn clips_overflow(&self) -> bool {

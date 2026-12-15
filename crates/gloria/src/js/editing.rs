@@ -7,7 +7,6 @@ use crate::editing::commands::{self, Format, Snapshot};
 use crate::editing::format::{self, Command, Valued};
 use crate::editing::geom::{Grain, Map, Way};
 use crate::editing;
-use crate::style::WhiteSpace;
 use gloria_js::heap::WEC;
 use gloria_js::{JsResult, ObjId, Value, Vm};
 use std::cmp::Ordering;
@@ -305,7 +304,7 @@ fn fire_input(vm: &mut Vm, t: &Target, kind: &str, input_type: &str, content: (O
 
 /// True if white space does not collapse at a boundary point.
 fn keeps_spaces(vm: &Vm, pos: Pos) -> bool {
-    editing::element_of(vm, pos.node).and_then(|e| vm.style(e)).is_some_and(|s| matches!(s.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap))
+    editing::element_of(vm, pos.node).and_then(|e| vm.style(e)).is_some_and(|s| s.keeps_spaces())
 }
 
 /// The characters before and after a boundary point in its line. `None` at the start and at the end of a line.

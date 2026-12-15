@@ -187,7 +187,7 @@ impl LayoutBox {
     fn is_collapsible_space(&self) -> bool {
         match &self.kind {
             BoxKind::Text(t) => {
-                !matches!(self.style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap)
+                !self.style.keeps_spaces()
                     && t.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C'))
             }
             _ => false,

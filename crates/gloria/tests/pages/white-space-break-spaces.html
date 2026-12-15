@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<title>white-space: break-spaces and the longhands of white-space</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+p{margin:0 0 5px;width:40px}
+</style>
+<!-- `pre-wrap`: the spaces stay at the end of the line. `break-spaces`: a line breaks between two spaces. -->
+<p style="white-space:pre-wrap">aaaaaa     b</p>
+<p style="white-space:break-spaces">aaaaaa     b</p>
+<p style="white-space-collapse:break-spaces">aa bb     </p>
+<p style="white-space-collapse:preserve-spaces">a  b
+c</p>
+<p style="white-space-collapse:preserve;text-wrap-mode:nowrap">aaaa  bbbb
+c</p>
+<p style="text-wrap:nowrap">aaaa bbbb cccc</p>
+<div style="float:left;white-space:break-spaces">aaaaaa  b</div>

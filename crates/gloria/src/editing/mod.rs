@@ -287,7 +287,6 @@ fn walk_range(dom: &Dom, start: Pos, end: Pos, visit: &mut dyn FnMut(NodeId, usi
 /// says, a block and a `br` element start a new line, and text that has no box or that has `user-select: none`
 /// is not in the result.
 pub(crate) fn text_of(dom: &Dom, start: Pos, end: Pos) -> String {
-    use crate::style::WhiteSpace;
     let mut out = String::new();
     // A line break waits until the next text: the text of a range has no line break at its end.
     let mut breaks = 0usize;
@@ -302,7 +301,7 @@ pub(crate) fn text_of(dom: &Dom, start: Pos, end: Pos) -> String {
                 return false;
             }
             let part = &text[from..to];
-            let keep = dom.style(parent).is_some_and(|s| matches!(s.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap));
+            let keep = dom.style(parent).is_some_and(|s| s.keeps_spaces());
             for c in part.chars() {
                 let space = matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C');
                 if space && !keep {

@@ -112,7 +112,7 @@ impl<'a> LayoutCx<'a> {
         }
         b.children.iter().all(|c| match &c.kind {
             BoxKind::Text(t) => {
-                !matches!(c.style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap)
+                !c.style.keeps_spaces()
                     && t.chars().all(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0C'))
             }
             BoxKind::Marker(_) => false,

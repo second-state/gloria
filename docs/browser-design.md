@@ -642,7 +642,7 @@ Round 1 (this round):
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
-`white-space`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
+`white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
@@ -712,7 +712,7 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
-`white-space: break-spaces`, `hyphens: auto`,
+`hyphens: auto`, the values of `text-wrap-style` that are not `auto` (`balance`, `stable`, `pretty`),
 a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
@@ -1056,7 +1056,24 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 
 - An inline formatting context has a list of items: text, the start and the end of an inline box, atomic inlines
   (inline-block, replaced element, form control), forced breaks, floats, and the places of absolutely positioned boxes.
-- White space is collapsed or kept as `white-space` says (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`).
+- White space is collapsed or kept as `white-space-collapse` says, and `text-wrap-mode` says if the lines wrap
+  (CSS Text 4, section 3). `white-space` is the shorthand of the two, and `text-wrap` is the shorthand of
+  `text-wrap-mode` and `text-wrap-style`. `layout::linebreak::SpaceMode` has the four facts that the layout reads.
+
+  | `white-space-collapse` | spaces | line feeds | `white-space` with `wrap` | with `nowrap` |
+  |---|---|---|---|---|
+  | `collapse` | collapse | are spaces | `normal` | `nowrap` |
+  | `preserve` | stay | break the line | `pre-wrap` | `pre` |
+  | `preserve-breaks` | collapse | break the line | `pre-line` | |
+  | `preserve-spaces` | stay | are spaces | | |
+  | `break-spaces` | stay, see below | break the line | `break-spaces` | |
+
+- `break-spaces`: each preserved space is a unit of its own (`Unit::Space` with `solid`). It takes room on its
+  line, so it does not stay after the end of a line that is full, and a line can break after each space, also
+  between two spaces. A line does not break between a word and the first space after it. The spaces are in the
+  min-content width. With `text-wrap-mode: nowrap` the value is `preserve`.
+- `text-wrap-style` computes, but each value lays out as `auto`: the lines of `balance` and `pretty` are the
+  lines of `wrap`. `CSS.supports` is false for the other values.
 - Break opportunities come from the Unicode Line Breaking Algorithm: `crate::linebreak` is UAX 14 of Unicode 17.0.0
   with the rules LB2 to LB31. The tailorable rules have their default behavior: the rules for numbers (LB25), for
   the clusters of the Brahmic scripts (LB28a), for emoji and regional indicators (LB30a, LB30b), and for quotation
@@ -1102,9 +1119,10 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - `overflow-wrap: anywhere` and `break-word` permit a break between two typographic character units when a word is
   longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
   of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
-- Not done: a tab stop (a kept tab is eight spaces), `white-space: break-spaces` (it is `pre-wrap`), the longhands
-  of `white-space` (`white-space-collapse`, `text-wrap`), `hyphenate-character`, `word-break: auto-phrase`, and
-  `text-wrap: balance`. A text control breaks its lines with its own small rules (`input/text.rs`).
+- Not done: a tab stop (a kept tab is eight spaces), `white-space-trim`, `hyphenate-character`,
+  `word-break: auto-phrase`, and the layout of `text-wrap-style: balance` and `pretty` (they are `auto`). The
+  spaces of `pre-wrap` at the end of a line do not hang: they are in the width of the line.
+  A text control breaks its lines with its own small rules (`input/text.rs`).
   The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
   `crates/gloria-ref/pages/linebreak.html`.
 - The Text interface measures each word. The measurements are cached for one layout.
