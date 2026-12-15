@@ -482,7 +482,23 @@ impl<'a> LayoutCx<'a> {
 
     /// The used content-box size of a replaced element (CSS 2.2 sections 10.3.2, 10.6.2, and 10.4).
     pub fn replaced_size(&self, b: &LayoutBox, r: &Replaced, cb: Cb, dims: &Dims) -> GSize {
+        let fill = (cb.width - dims.bp_h() - dims.margin.horizontal()).max(0.0);
+        self.replaced_size_in(b, r, cb, dims, fill)
+    }
+
+    /// True for a replaced element with a ratio and without a natural size: an SVG image with only a view box.
+    fn ratio_only(r: &Replaced) -> bool {
+        match r {
+            Replaced::Svg { width: None, height: None, ratio: Some(_) } => true,
+            Replaced::Image { info: Some(info), .. } => info.ratio_only,
+            _ => false,
+        }
+    }
+
+    /// `replaced_size`, with the width `fill` for an `auto` width of a box that has only a ratio.
+    fn replaced_size_in(&self, b: &LayoutBox, r: &Replaced, cb: Cb, dims: &Dims, fill: f32) -> GSize {
         let style = &b.style;
+        let content = r;
         let (iw, ih) = self.replaced_intrinsic(b, r);
         // The box of an image that is not loaded has a default size, but no ratio.
         let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..));
@@ -491,12 +507,6 @@ impl<'a> LayoutCx<'a> {
             Replaced::Svg { ratio, .. } if style.space.is_vertical() => ratio.map(|r| 1.0 / r),
             Replaced::Svg { ratio, .. } => *ratio,
             _ => ratio,
-        };
-        // An SVG image with a ratio and without a size: the width `auto` is the width that is available.
-        let fills = match r {
-            Replaced::Svg { width: None, height: None, ratio: Some(_) } => true,
-            Replaced::Image { info: Some(info), .. } => info.ratio_only,
-            _ => false,
         };
         // `aspect-ratio` replaces the ratio of the content, unless it has `auto` and the content has a ratio.
         let ratio = match style.aspect_ratio {
@@ -522,10 +532,7 @@ impl<'a> LayoutCx<'a> {
             }
             (Some(w), None, None) => (w, ih),
             (None, Some(h), None) => (iw, h),
-            (None, None, Some(r)) if fills && cb.width > 0.0 => {
-                let w = (cb.width - dims.bp_h() - dims.margin.horizontal()).max(0.0);
-                (w, w / r)
-            }
+            (None, None, Some(r)) if Self::ratio_only(content) => (fill, fill / r),
             (None, None, _) => (iw, ih),
         };
         // Both sizes are `auto`: the limits keep the ratio where they can.
@@ -593,6 +600,23 @@ impl<'a> LayoutCx<'a> {
             return (w, w);
         }
         match &b.kind {
+            // CSS Sizing 3, section 5.1: a replaced element with a ratio and no natural size has the min-content
+            // width zero. Its max-content width is the width that a minimum size gives, or the width of the
+            // initial containing block.
+            BoxKind::Replaced(r) if Self::ratio_only(r) && b.style.height == Size::Auto && (b.style.width == Size::Auto || b.style.width.needs_base()) => {
+                let icb = b.style.space.size(self.viewport).width;
+                if b.style.width.needs_base() {
+                    return (0.0, icb);
+                }
+                let dims = self.dims(&b.style, 0.0);
+                let min = self.replaced_size_in(b, r, Cb { width: 0.0, height: None }, &dims, 0.0).width;
+                if min > 0.0 {
+                    return (min, min);
+                }
+                // For the max-content width, a percentage in `max-width` is `none`, as in `shrink_width`.
+                let base = if b.style.max_width.needs_base() { 1.0e9 } else { 0.0 };
+                (0.0, self.replaced_size_in(b, r, Cb { width: base, height: None }, &dims, icb).width)
+            }
             BoxKind::Replaced(r) => {
                 // A replaced element with a percentage width or with `stretch` can shrink to zero.
                 if b.style.width.needs_base() || b.style.max_width.needs_base() {
@@ -971,6 +995,7 @@ impl<'a> LayoutCx<'a> {
         match &b.kind {
             // For the max-content width, `stretch` is `auto`.
             BoxKind::Replaced(_) if !available.is_finite() && b.style.width == Size::Stretch => self.intrinsic(b).1,
+            BoxKind::Replaced(r) if !available.is_finite() && Self::ratio_only(r) && b.style.height == Size::Auto => self.intrinsic(b).1,
             BoxKind::Replaced(r) => {
                 // CSS Sizing 3, section 5.2.1: for the max-content width, a percentage in `max-width` is `none`.
                 let no_limit = !available.is_finite()

@@ -2043,7 +2043,10 @@ interfaces did not change: the host draws an `Image` item.
    file if the image decoders do not know the first bytes and the bytes are an XML document with the root `svg`.
    The content type has no effect. The natural size comes from `width`, `height`, and `viewBox` (CSS Images 3,
    section 5.2): a file with only a `viewBox` has a ratio and no size, and a file with nothing is 300 by 150.
-   An image with only a ratio is as wide as its containing block lets it be, and as a background it has the size of
+   An image with only a ratio is as wide as its containing block lets it be, also if it floats or is an
+   inline-block or an absolute box (CSS 2.2, section 10.3.2). Its min-content width is zero. Its max-content width is
+   the width that `min-width` or `min-height` gives, or the width of the initial containing block (CSS Sizing 3,
+   section 5.1). An `svg` element with only a `viewBox` has the same rules. As a background, the image has the size of
    `contain`. The file has its own style sheets (`<style>`); the styles of the page do not apply in it.
 2. An `svg` element in an HTML document. It is a replaced inline box. The `width` and `height` attributes are
    presentational hints, and the `viewBox` gives the ratio. The cascade of the page computes the styles of the

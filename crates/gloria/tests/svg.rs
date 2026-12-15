@@ -337,3 +337,39 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     assert_eq!(eval(&mut h, supports), "[true,true,false,false]");
     h.page.check_incremental().expect("the incremental update");
 }
+
+#[test]
+fn a_view_box_without_a_size_in_a_box_that_shrinks_to_fit() {
+    // CSS Sizing 3, section 5.1: a replaced element with a ratio and no natural size has a min-content size of
+    // zero, and a max-content size of the initial containing block (400 by 300 here), unless a minimum size
+    // gives it a size. With a definite width around it, it fills that width (CSS 2.2, section 10.3.2).
+    let files = [("/box.svg", "image/svg+xml", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 1'/>")];
+    let svg = |id: &str, style: &str| format!("<svg id={id} viewBox='0 0 2 1' style='{style}'></svg>");
+    let html = format!(
+        "<style>.w{{width:200px;overflow:hidden;position:relative}} .f{{float:left}}</style>
+        <div class=w>{}</div><div class=w>{}</div><div class=w style='height:90px'>{}</div><div class=w style='display:flex'>{}</div>
+        <div class=w><div class=f>{}</div></div><div class=w><div class=f>{}</div></div><div class=w style='width:900px'><div class=f>{}</div></div>
+        <div class=w><div class=f style='width:min-content'>{}</div></div><div class=w style='display:flex'>{}<div style='flex:none;width:150px'></div></div>
+        <div class=w><img id=img class=f src=/box.svg></div><div class=w><div class=f><img id=inner src=/box.svg></div></div>
+        <div class=w style='width:900px'><div class=f>{}</div></div>",
+        svg("float", "float:left"),
+        svg("inline", "display:inline-block"),
+        svg("abs", "position:absolute"),
+        svg("item", ""),
+        svg("shrink", ""),
+        svg("min", "min-width:30px;min-height:20px"),
+        svg("icb", ""),
+        svg("least", ""),
+        svg("squeezed", ""),
+        svg("most", "max-width:100px"),
+    );
+    let h = load(&html, &files);
+    for id in ["float", "inline", "abs", "item", "shrink", "img", "inner"] {
+        assert_eq!(size(&h, id), (200.0, 100.0), "{id}");
+    }
+    assert_eq!(size(&h, "icb"), (400.0, 200.0));
+    assert_eq!(size(&h, "min"), (40.0, 20.0));
+    assert_eq!(size(&h, "least"), (0.0, 0.0));
+    assert_eq!(size(&h, "squeezed"), (50.0, 25.0));
+    assert_eq!(size(&h, "most"), (100.0, 50.0));
+}
