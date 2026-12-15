@@ -442,6 +442,35 @@ page does not stop animations itself.
 `Page::set_online(bool)` sets `navigator.onLine` and sends the `online` or `offline` event to the scripts. The
 page does not stop requests while the value is false.
 
+**The HTTP cache.** A page has no HTTP cache until the host gives it one. Without a cache, each load is a request
+to `Network::start`, and the host can cache responses itself.
+
+```rust
+let cache = gloria::net::cache::HttpCache::new();        // 64 MiB; `with_limit(bytes)` for another limit
+page.set_http_cache(Some(cache.clone()));                // give a clone to each page of the host
+```
+
+- All clones are one cache. The pages of one cache are on one thread.
+- The cache is in memory. It follows RFC 9111 for a private cache: freshness, validation with `ETag` and
+  `Last-Modified`, `Vary`, and the cache modes of `fetch`. A request that the cache answers does not come to
+  `Network::start`. A validation comes as a `GET` request with `If-None-Match` or `If-Modified-Since`: give the
+  304 response as it is.
+- The cache reads `Clock::unix_time`. Give the page a clock with the correct time of day.
+- A page uses only the responses that a page with the same origin of its top document stored. Thus one site does
+  not learn what the user loaded at another site.
+- `cache.set_limit(bytes)`, `cache.set_entry_limit(bytes)` (default 8 MiB), `cache.memory()`, `cache.clear()`.
+  The bytes are not in the budgets of a page (section 9).
+- To keep the cache between runs: write the records of `cache.records()` to a file, and give each record to
+  `cache.restore(record)` at the next start. A `CacheRecord` is plain data: strings, numbers, and the body. The
+  page does not write files.
+- `PageEvent::FromCache { url, validated }` tells the host that a response came from the cache.
+- `Network::cancel` can name a request that the host did not get, because the cache answered it. Ignore an id
+  that the host does not know.
+- If the host has a cache of its own in its network code, use one of the two. With the two, the cache of the page
+  is the first one.
+
+The design has the rules and the limits (`docs/browser-design.md`, section 9, "The HTTP cache").
+
 `gloria::host::ScriptedNetwork` is a network in memory for tests and for the example. `gloria::host::NoNetwork`
 fails each request. `gloria_ref::FileNetwork` reads local files.
 
@@ -741,6 +770,7 @@ impl Page {
 | Event | Meaning | What a host does |
 |---|---|---|
 | `NavigationStarted { url }` | The page sent the request for a document. | Show progress. |
+| `FromCache { url, validated }` | A response came from the HTTP cache of the page (section 3.3), and the host got no request for it. `validated`: the cache asked the server with a conditional request, and the answer was 304. | Nothing, or write it to a log. |
 | `Redirected { from, to }` | A response sent the navigation to another URL. | Nothing, or show the URL. |
 | `NavigationCommitted { url, status }` | The page shows a new document. `status` is the HTTP status; 0 is an error page of the engine. | Drop the cached images. Check the URL (section 7). |
 | `NavigationAborted { url }` | The navigation ended and the page keeps its document: status 204 or 205, `Page::stop`, or content that is not a document. | End the progress. |
@@ -1109,6 +1139,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `TextHost::font_formats`, `add_font`, `remove_font`, `FontQuery::web_fonts` | New. `WebFontFace` can get fields when `@font-face` gets descriptors. |
 | `TextHost::outline`, `OutlineCommand` | New. It can get the web fonts of the page. |
 | `Network`, `Request`, `NetworkEvent` | Expected to stay. `ResourceKind` can get variants. A body that streams can come. |
+| `HttpCache`, `CacheRecord`, `Page::set_http_cache` | New. `CacheRecord` can get fields when the cache learns more rules. |
 | Redirects and cookies in the page | Expected to stay. |
 | `Clock` | Expected to stay. |
 | `Entropy` | Expected to stay. |

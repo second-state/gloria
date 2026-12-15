@@ -257,6 +257,16 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/hardening_frames.rs`, `tests/hardening_net_dom.rs`, and `tests/hardening_workers.rs` have the attack
   tests of three independent reviews. `tests/trusted_review.rs` and `crates/gloria-js/tests/trusted_review.rs`
   have the attack tests of a review of the mechanism.
+- The HTTP cache is done (`crates/gloria/src/net/cache.rs`; `docs/browser-design.md`, section 9, "The HTTP cache";
+  tests: `crates/gloria/tests/net_cache.rs`). The host makes an `HttpCache` in memory and gives it to each page
+  (`Page::set_http_cache`); a page without one sends each request to the host. The layer of the cache is in
+  `page::SharedNetwork`, the one way to the Network interface: a stored response comes to the page as the events of
+  a network response, so each check of a response runs for it too. The key is (the partition, the method, the URL);
+  the partition is the origin of the document of the top frame, because Gloria has no public suffix list. Rust
+  reads the partition from `Core` (`Core::cache_use`). A new place that starts a request gives
+  `SharedNetwork::start` a `CacheUse` from `Core::cache_use` or `Page::resource_cache_use`, never a partition
+  from a script. The cache reads `Clock::unix_time`. Its bytes are not in the budgets of a page; the responses of
+  the foreign documents hold at most one half. `gloria-ref --cache` uses it (default: off).
 - Dedicated workers are done (`docs/browser-design.md`, section 9, "Workers"; `crates/gloria/src/worker.rs`,
   `js/worker.rs`, `js/worker.js`, `js/scope.js`; tests: `tests/worker_*.rs`, `crates/gloria-ref/pages/worker.html`).
   A worker is an engine of its own on the thread of the page: `Page::pump` runs its tasks (`Page::run_workers`),

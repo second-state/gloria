@@ -10,8 +10,10 @@
 //! - [`mime`]: the MIME types of the MIME Sniffing Standard.
 //! - [`http`]: the header, status, and `data:` URL rules of the Fetch Standard.
 //! - [`integrity`]: the check of Subresource Integrity.
+//! - [`cache`]: the HTTP cache (RFC 9111).
 //! - [`encoding`]: the text decoders that need no data table (Encoding Standard).
 
+pub mod cache;
 pub mod cookie;
 pub mod encoding;
 pub mod form;

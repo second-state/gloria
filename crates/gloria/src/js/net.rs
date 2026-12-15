@@ -253,7 +253,7 @@ fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
 /// document, or empty for none; `more` is `[policy, mode, destination, chain]`: the referrer policy of the
 /// request, or empty for the policy of the document; the mode of the request; `worker` or `script` for such a
 /// file; and the URLs of the requests before a redirect. Rust calculates the `Referer` header and the
-/// `Sec-Fetch-*` headers with the URL and the policy of the document from `Core`), and
+/// `Sec-Fetch-*` headers with the URL and the policy of the document from `Core`; the fifth item of `more` is the cache mode), and
 /// `Cookie` (if `credentials` is true). The script gets the events through `hooks.netEvent`.
 fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let method = string(vm, arg(args, 0))?;
@@ -311,6 +311,8 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             chain.push(string(vm, url)?);
         }
     }
+    // The cache mode of the request. Rust reads the partition of the cache from `Core`.
+    let cache_mode = crate::net::cache::CacheMode::from_token(&string(vm, arg(&more, 4))?);
     let in_worker = core(vm).is_none_or(|c| c.worker_id != 0);
     let meta = if in_worker { None } else { crate::page::meta_policy(vm) };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
@@ -377,7 +379,8 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     }
     let id = c.new_request_id();
     c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign });
-    c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other });
+    let how = c.cache_use(cache_mode, foreign);
+    c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other }, how);
     Ok(Value::num(id.0 as f64))
 }
 

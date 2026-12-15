@@ -2579,6 +2579,7 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 | The bitmaps of the canvases | `Page::set_canvas_limit` |
 | Decoded images | 64 * 1024 * 1024 pixels for one image; no limit for the sum |
 | The bodies of responses, and the cache of the files of modules | None |
+| The HTTP cache | The limit of the `HttpCache` of the host ("The HTTP cache"). It is not a part of a page |
 | The messages that wait, the bodies of requests that the host did not send, and the data of `blob:` URLs | `Page::set_message_limit`, `Page::set_blob_limit` ("The memory of messages and of Blob objects") |
 | The states of the session history | `Page::set_history_limit` ("The budget of the session history") |
 | The state of the compression streams | Its own limit (section 6, "DEFLATE and the compression streams") |
@@ -3537,6 +3538,189 @@ by the GC ("The end of a worker" above).
 **Not implemented.** A partition of the channels by the site of the top document (a storage key with the top
 site): a frame of the origin A in a frame of the origin B shares the channels of A with a document of A.
 
+### The HTTP cache
+
+The code is `crates/gloria/src/net/cache.rs`. The tests are `crates/gloria/tests/net_cache.rs` and the unit tests
+of the module. The rules are those of RFC 9111 for a private cache and of the Fetch Standard for the cache modes.
+
+**The decision.** The cache is in the engine, and it is in memory. The host makes an `HttpCache` and gives a clone
+to each page (`Page::set_http_cache(Some(cache))`). All clones are one cache, so the pages of a host share the
+stored responses, and the cache lives longer than a page. A page without a cache sends each request to the Network
+interface, as before. `gloria` does not write to disk. A host that keeps the cache between runs reads
+`HttpCache::records()` when it wants (at its end, or on a timer) and gives each record to `HttpCache::restore` at
+the next start. A record is plain data (`CacheRecord`). There is no trait for the host to implement.
+
+The reasons:
+
+- The rules of the cache are rules of the web platform (the partition, the cache modes of `fetch`, the reload).
+  A cache in each host would do them in a different way, or not at all.
+- The page does its checks on a response (CORS, integrity, the origin of the bytes). The cache is before these
+  checks, so it must be in the page.
+- A cache in memory is sufficient for the first use (the login page of a network). A host with a disk adds
+  persistence with two functions.
+
+**The place in the page.** `page::SharedNetwork` is the one way from the page to the Network interface. The layer
+of the cache (`cache::Layer`) is in it:
+
+- `start` asks the layer first. The layer answers from the cache, or it lets the request go to the host. It adds
+  the headers of a conditional request.
+- `poll` gives each event of the host to the layer. The layer stores a response while the page reads it. For a
+  304 response, the page gets the events of the stored response and not the 304.
+- A response of the cache is the same three events as a response of the host: `Response`, `Data`, `Done`. The
+  page does not know the source. Thus each check of a response runs for a stored response too: the CORS check of
+  `fetch`, the integrity check, the check of the origin of the bytes of an image or a font, the rules for the
+  document of a frame (`X-Frame-Options`), and a check of `X-Content-Type-Options` when the page gets one. The
+  page builds the conditional request as each request, so it has the `Referer` header of the referrer policy and
+  the `Sec-Fetch-*` headers.
+
+Each kind of load goes through `SharedNetwork`: documents, style sheets, scripts, the files of modules, images,
+fonts, `fetch`, `XMLHttpRequest`, and the script of a worker. A `keepalive` request whose document went away does
+not use the cache.
+
+**The key.** The key of a stored response is (the partition, the method, the URL without its fragment). The method
+is `GET` or `HEAD`; the two have different responses. The cache has one response for a key. If the `Vary` header
+of the stored response names a request header, the cache keeps the value of that header in the request. A request
+with another value does not get the stored response, and its response takes the place of the stored response.
+`Vary: *` is not stored.
+
+**The partition.** The partition is the origin of the document of the top frame of the page that sends the
+request (`cache::partition_of`, from `Core::top_url`): scheme, host, and port. The request for the document of
+the top frame is in the partition of its own URL. A frame, a worker, and each resource are in the partition of
+the document of the top frame. Rust reads the partition from `Core`. A script does not name it.
+
+- The usual key of browsers is the site (the scheme and the registrable domain). Gloria has no public suffix
+  list, so it cannot calculate the site: `a.co.uk` and `b.co.uk` would be one site. The origin is a smaller
+  partition, and it is correct without the list. The cost: `www.example.com` and `app.example.com` do not share
+  stored responses.
+- A page whose top document has no HTTP origin (`file:`, `data:`, `about:blank`, `load_html` with such a base)
+  does not use the cache.
+
+**The timing side channel.** A response of the cache comes faster than a response of the network, and a script
+can measure that. What the partition protects: a page of site B cannot learn if the user was at a page of site A
+that loaded a URL. B gets only responses that a page with a top document of the origin of B stored
+(`attack_a_site_cannot_see_the_stored_response_of_another_site`). The unsafe request of B does not remove a
+response of the partition of A. What the partition does not protect:
+
+- All documents in one page tree share a partition. A frame of site C in a page of A can learn which URLs the
+  page of A, or another frame in it, loaded. The key has no frame origin.
+- A document can measure its own partition: which of its resources are stored.
+- The removal of the least recently used response is for the whole cache. A site that fills the cache removes
+  the responses of other sites. That costs requests. It can also tell a site that its own response went away,
+  which is a weak signal about the activity of other sites.
+- The reduced precision of the time of the scripts ("The precision of time") makes the measurement slower. It
+  does not stop it.
+
+**Freshness.** The age of a response and its freshness lifetime are those of RFC 9111, section 4.2:
+
+| Input | Rule |
+|---|---|
+| `Cache-Control: max-age=N` | The lifetime is N seconds. It wins over `Expires`. A value that is not a number is 0 |
+| `s-maxage`, `proxy-revalidate` | Ignored: they are for a shared cache |
+| `Expires` | The lifetime is `Expires` minus `Date`. A value that is not a date is in the past |
+| `Last-Modified`, without the two above | The heuristic: one tenth of `Date` minus `Last-Modified`, at most 24 hours, and only for the statuses 200, 203, 204, 300, 301, 308, 404, 405, 410, 414, 501 |
+| Nothing | The lifetime is 0 |
+| `Age`, `Date` | The age at the arrival is the larger of `Age` plus the time of the request, and the arrival time minus `Date`. The time in the cache adds to it |
+| `no-store` (response or request) | Not stored |
+| `no-cache` (response) | Stored. Each use needs a validation |
+| `must-revalidate` | A stale response is not used in its `stale-while-revalidate` time |
+| `private`, `public` | The cache is private: it stores the two. They permit the storage of the response to a request with `Authorization` |
+| `immutable` | A reload does not validate the response while it is fresh |
+| `stale-while-revalidate=N` | For N seconds after the lifetime, the page gets the stale response at once, and the layer sends one request for the next response. The page gets no event of that request |
+
+A response of the cache has an `Age` header with its current age.
+
+**The clock.** The times are the time of day of the Clock interface (`Clock::unix_time`, in seconds). The cache
+does not use the time of the scripts, which has a reduced precision and a secret offset. The monotonic time of
+the Clock starts at 0 for each page, so it cannot be the time of a cache that more than one page uses. If the
+host moves the time of day back, a response stays fresh for a longer time; a negative time counts as 0.
+
+**Validation.** A stale response with an `ETag` header gets a request with `If-None-Match`; with a
+`Last-Modified` header, `If-Modified-Since`. A stale response without the two gets a usual request.
+
+- A 304 response updates the stored headers (RFC 9111, section 3.2) and the times of the record. The page gets
+  the stored status, the new headers, and the stored body.
+- A 304 response does not change these stored headers: the names that start with `Content-` or `X-Content-`,
+  `X-Frame-Options`, and the headers of one connection. Thus a 304 response cannot change the type of the body,
+  the `Content-Security-Policy`, or `X-Content-Type-Options` of the stored response.
+- The cache does not store `Set-Cookie`: a stored response does not set a cookie a second time. The page gets the
+  `Set-Cookie` headers of a 304 response one time, with the answer to that request.
+- Each other response to the conditional request takes the place of the stored response. If the cache cannot
+  store it, the stored response goes away; after a 5xx response it stays.
+
+**What the cache stores.** The response of a `GET` or `HEAD` request with an HTTP URL, if all of these are true:
+
+- The status is one of the list of the heuristic above, or the response has `max-age` or `Expires`. The status is
+  not 206 and not 304.
+- The response and the request do not have `no-store`. The response does not have `Vary: *`.
+- The request has no `Authorization` header, or the response has `public` or `private`.
+- The request has no `Range` header.
+- The URL of the response is the URL of the request. A host that follows a redirect itself reports another URL;
+  the cache does not know the responses on the way, so it stores nothing. The page follows redirects itself with
+  the usual hosts, and then each response of the chain is a response of its own (a 301 response is stored).
+- The response is not larger than the entry limit.
+
+A request with a method that is not `GET`, `HEAD`, `OPTIONS`, or `TRACE` removes the stored responses for its
+URL, and for the URLs of `Location` and `Content-Location` of the same origin, when its response has a status
+from 200 to 399 (RFC 9111, section 4.4). It removes them only in its own partition.
+
+**The cache modes.** `Request.cache` and the `cache` member of the init of `fetch` have the six values of the
+Fetch Standard. `net.js` gives the mode to `$.netStart`; Rust reads the partition from `Core`.
+
+| Mode | Stored response that is fresh | Stale | None | Stores |
+|---|---|---|---|---|
+| `default` | The cache answers | Validation, or a usual request | A request | Yes |
+| `no-store` | A request | A request | A request | No |
+| `reload` | A request | A request | A request | Yes |
+| `no-cache` | Validation | Validation | A request | Yes |
+| `force-cache` | The cache answers | The cache answers | A request | Yes |
+| `only-if-cached` | The cache answers | The cache answers | A network error | No request |
+
+- `only-if-cached` needs the mode `same-origin`: the constructor of `Request` throws a `TypeError` if not.
+  Without a cache, the request is a network error.
+- A request with `no-store` or `reload` gets `Pragma: no-cache` and `Cache-Control: no-cache`, and a request with
+  `no-cache` gets `Cache-Control: max-age=0`, if the script did not set the header. This is also true for a page
+  without a cache: a cache of the host or of the network reads them.
+- A request of a script in the mode `default` with a conditional header (`If-None-Match` and the others) or with
+  `Cache-Control: no-store` does not use the cache: the script gets the 304 response. With `Cache-Control:
+  no-cache` or `max-age=0`, or `Pragma: no-cache`, it is a `no-cache` request.
+- `XMLHttpRequest` and the resources of a document have the mode `default`.
+- A reload (`Page::reload`, `location.reload()`, `history.go(0)`) requests the document in the mode `no-cache`.
+  The resources of the document that the reload shows validate their stored responses too
+  (`Core::revalidate`); a fresh response with `immutable` needs no request.
+- A step in the session history (`go_back`, `history.back()`) requests the document in the mode `force-cache`.
+
+**The limits.** The bytes of the cache do not count in the budgets of a page ("The memory of messages and of
+Blob objects"): the cache lives longer than a page, and more than one page uses it. It has its own limits.
+
+| Limit | Default | Setter |
+|---|---|---|
+| The bytes of all stored responses | 64 MiB (`DEFAULT_CACHE_BYTES`) | `HttpCache::with_limit`, `set_limit` |
+| The bytes of one stored response | 8 MiB (`DEFAULT_ENTRY_BYTES`), and at most the limit of the cache | `set_entry_limit` |
+| The responses that foreign documents stored | One half of the limit of the cache | None |
+
+- A stored response counts its body, its headers, its key, and 256 bytes. `HttpCache::memory()` gives the
+  numbers.
+- Above a limit, the cache removes the least recently used response. A use is a store or an answer.
+- A foreign document is a document of a frame whose origin is not the origin of the document of the page, and
+  its workers (`frames::foreign_core`, `js::worker::foreign`). A response that a foreign document stores has a
+  mark. The marked responses hold at most one half of the limit: above it, the least recently used marked
+  response goes away. Thus a frame of another origin cannot remove more than one half of the responses of the
+  page with responses of its own. A response that the page stores again loses the mark.
+- The layer collects the body of a response before it stores it. That copy is at most the entry limit for each
+  open request, and no budget counts it.
+
+**The event.** `PageEvent::FromCache { url, validated }` tells the host that a response came from the cache.
+`gloria-ref --cache` gives its page a cache, and the record of `--events` has the line `from-cache`.
+
+**Not implemented.**
+
+- More than one stored response for one URL (one for each value of a `Vary` header).
+- The storage of a 206 response, and the answer to a `Range` request from a full stored response.
+- `stale-if-error`, and the request directives `max-stale`, `min-fresh`, and `only-if-cached` of `Cache-Control`.
+- The use of a stored `GET` response for a `HEAD` request.
+- The frame origin in the key.
+- The Cache API of service workers (`caches`) is another thing. It is not defined.
+
 ## 10. The reference backend
 
 - `gloria_ref::CosmicText` implements `TextHost` with a cosmic-text `FontSystem` and the fonts of the system.
@@ -3826,7 +4010,7 @@ Implemented:
 Not implemented:
 
 - In the network interfaces: a way to stop the network while a script does not read the body of a response
-  (the host interface has none); a stream as the body of a request; the HTTP cache (`cache` is stored and not used); `integrity` of an import map; the cookies of the response of a `keepalive` request whose document went away;
+  (the host interface has none); a stream as the body of a request; `integrity` of an import map; the cookies of the response of a `keepalive` request whose document went away;
   the preflight cache (each request that needs a preflight sends one); the `Referrer-Policy` header
   of a redirect; `statusText` of a network response (the host interface has no status text).
 - The names in the column "absent on purpose" of the table below, and `contenteditable`.

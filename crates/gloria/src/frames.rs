@@ -869,6 +869,7 @@ impl Page {
             origin,
             origin_source,
             third_party,
+            revalidate: std::mem::take(&mut self.nav.reload_commit),
             has_focus: old.has_focus,
             fallback_base: old.fallback_base.clone(),
             nav_state: old.nav_state.take(),
