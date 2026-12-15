@@ -74,6 +74,10 @@ pub enum PValue {
     Inherit,
     Initial,
     Unset,
+    /// `revert`: the cascade rolls back to the origin before the origin of the declaration.
+    Revert,
+    /// `revert-layer`: the cascade rolls back to the cascade layer before the layer of the declaration.
+    RevertLayer,
 }
 
 /// One declaration after the expansion of shorthands.
@@ -2357,7 +2361,9 @@ pub fn parse_property(
         let v = match s.as_str() {
             "inherit" => PValue::Inherit,
             "initial" => PValue::Initial,
-            "unset" | "revert" | "revert-layer" => PValue::Unset,
+            "unset" => PValue::Unset,
+            "revert" => PValue::Revert,
+            "revert-layer" => PValue::RevertLayer,
             _ => return Err(()),
         };
         i.expect_exhausted().map_err(|_| ())?;

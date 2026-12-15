@@ -382,7 +382,7 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   nested parentheses are read (Media Queries 4, section 3).
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
-  `@-webkit-keyframes`. Other at-rules are skipped.
+  `@-webkit-keyframes`, and `@layer` (the section "Cascade layers"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -403,14 +403,56 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 The order, from low to high:
 
 1. user-agent declarations
-2. author declarations (in order of specificity, then source order)
+2. author declarations (in order of the cascade layer, then of specificity, then of source order)
 3. the `style` attribute
 4. author `!important` declarations, then the `style` attribute `!important`
 5. user-agent `!important` declarations
 
 Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cellpadding`, `cellspacing`, `color`, `hidden`,
 `frameborder` of an `iframe`) are author declarations with specificity 0.
-There is no user style sheet. There are no cascade layers (`@layer` is not implemented).
+There is no user style sheet.
+
+### Cascade layers
+
+`@layer` is done (CSS Cascade 5, section 6.4; tests: `crates/gloria/tests/css_layers.rs`,
+`tests/pages/cascade-layers.html`).
+
+- **The parser.** `css::sheet` reads the block form (`@layer a { }`), the anonymous block (`@layer { }`), the
+  statement (`@layer a, b.c;`), nested blocks, and `@import url(x) layer(name)` and `layer` without a name. A
+  sheet has the name of each of its layers (`Stylesheet::layer_names`) and its layer declarations in the order
+  of the text (`layer_decls`). A style rule and an `@keyframes` rule have the index of their layer. A segment of an
+  anonymous layer is unique: it starts with U+0000, which no identifier has. A CSS-wide keyword in a name makes
+  the rule not valid.
+- **Imports.** The page gives an imported sheet the layer of its `@import` rule (`Stylesheet::import_layers`,
+  `enter_layers`). The names of the sheet are below that layer (`layer_prefix`), and its rules without a layer
+  are in it. The imported sheets share the prefix, so a long name does not grow with the number of imports. The
+  sheet also gets the place of the `@import` rule in the text of the importing sheets (`import_path`).
+- **The order.** `RuleSet::new` sorts the layer declarations of all sheets by their place in the text: an imported
+  sheet comes before the importing sheet in the list of the sheets, but its declarations come after the
+  declarations of the importing sheet before the `@import` rule. It makes a tree of the layers of each origin
+  (`LayerTree`) from the declarations whose `@media` rules match, and it gives each layer a number: the sub-layers
+  of a layer come before the layer, in the order of their first declaration, and the rules without a layer come
+  last. Each rule set has its own
+  tree, so the document and each shadow tree have their own layer order. The adopted sheets come after the sheets
+  of the elements of their tree, so their new layers come last.
+- **The key.** The number of the layer is in the cascade key after the level, the tree rank, and the flag of the
+  `style` attribute, and before the specificity. An `!important` declaration has the bitwise complement of the
+  number: there an earlier layer wins, and a layer wins over the rules without a layer. The cascade compares
+  numbers only. The declarations of the `style` attribute have no layer.
+- **`@keyframes`.** A rule of a later layer wins over a rule of an earlier layer with the same name, and a rule
+  without a layer wins over both. `@font-face` rules do not use the layer order.
+- **`revert` and `revert-layer`** (sections 7.3.4 and 7.3.5). The cascade keeps the key of each declaration. If the
+  last value of a longhand or of a custom property is one of these keywords, `roll_back` takes the last value
+  before it whose key is below the bound of `rollback_bound`: `revert` removes the origin of the declaration (in
+  the author origin also the presentational hints), and `revert-layer` removes the layer of the declaration. If
+  no value remains, the property takes the value of `unset`. In a keyframe, `revert` and `revert-layer` act as
+  `unset`.
+- **Changes.** A change of a sheet makes a new rule set, so the layer order is calculated again with the rules.
+- **The CSSOM.** `js/globals.js` makes a `CSSLayerBlockRule` (`name`, `cssRules`), a `CSSLayerStatementRule`
+  (`nameList`), and a `CSSImportRule` (`layerName`) from the text of a rule. The rules in a block are made at the
+  first read of `cssRules`.
+- **Limits.** Two `style` elements with the same text in one shadow tree have one sheet: their anonymous layers are
+  one layer. `CSS.supports('at-rule(@layer)')` is false: `at-rule()` is not implemented.
 
 The rules of all sheets whose media query matches are in one `RuleSet`. The page keeps the rule set until a style
 sheet or a number that a media query reads changes. Each selector is in one list of the rule set: the list of the
@@ -426,8 +468,9 @@ For each element the cascade:
 2. sorts the declarations;
 3. computes the custom properties (inherited from the parent, then the declared ones, with `var()` substitution and cycle detection);
 4. starts from the inherited properties of the parent and the initial values of the others;
-5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here. `font-size` is applied first,
-   because `em` lengths of other properties need it.
+5. applies each declaration in order. `inherit`, `initial`, and `unset` are resolved here, and `revert` and
+   `revert-layer` roll back first (the section "Cascade layers"). `font-size` is applied first, because `em`
+   lengths of other properties need it.
 
 ### The style sheets of shadow trees
 
@@ -445,8 +488,8 @@ parse and index their rules one time.
   can apply to it: the list of its own tree, the host list of its shadow tree, the slotted lists of the trees of
   its slots (a slot can be in a slot of an inner tree), and the part lists of the trees around its host
   (`part`, and `exportparts` for the trees further out).
-- **The order.** The cascade key is the level, the tree rank, the `style` attribute, the specificity, and the
-  source order. For normal declarations a rule of an outer tree wins against a rule of an inner tree; for
+- **The order.** The cascade key is the level, the tree rank, the `style` attribute, the cascade layer, the
+  specificity, and the source order. For normal declarations a rule of an outer tree wins against a rule of an inner tree; for
   `!important` declarations the inner tree wins (CSS Scoping). Thus a rule of the document for a host wins
   against `:host`, and a rule of the document for a slotted element wins against `::slotted()`. The cascade
   follows at most 64 levels of slots or parts (`MAX_SCOPES`).
@@ -663,7 +706,7 @@ parse, so the answer is false (`filter`, `writing-mode`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
 Later rounds: multi-column, filters, 3D transforms,
-writing modes, `@layer`, `@container`, `::first-line`, `@counter-style`.
+writing modes, `@container`, `::first-line`, `@counter-style`.
 
 ### Transitions and animations
 
@@ -3543,7 +3586,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root) | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, `FontFace`, `document.fonts` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`) and `CSSImportRule` with `layerName` | The sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule`, `FontFace`, `document.fonts` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest` (a byte stream is not implemented: `new ReadableStream({ type: 'bytes' })` throws a `NotSupportedError`) |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |

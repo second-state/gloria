@@ -10,6 +10,7 @@ use cssparser::{
 };
 use selectors::SelectorList;
 use crate::style::Easing;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The numbers that media queries read.
@@ -370,11 +371,50 @@ pub struct StyleRule {
     pub declarations: Rc<Vec<Declaration>>,
     /// The media lists of the `@media` rules around this rule. All of them must match.
     pub media: Vec<Rc<MediaList>>,
+    /// The cascade layer of the rule: an index in `Stylesheet::layer_names`. `None`: the rule has no layer.
+    pub layer: Option<u32>,
 }
 
 pub struct Import {
     pub url: String,
     pub media: Rc<MediaList>,
+    /// The name of the cascade layer of the rules of the imported sheet, below the layer prefix of this sheet.
+    /// Empty: the rules of the imported sheet are in the layer prefix of this sheet.
+    pub layer: Vec<Rc<str>>,
+    /// The number of items of `Stylesheet::layer_decls` before the import, with the declaration of its layer.
+    pub decls_before: usize,
+}
+
+/// The name of a cascade layer below the layer prefix of its sheet: its segments from the outermost layer. The
+/// segment of an anonymous layer starts with U+0000: the parser changes this character in an identifier to
+/// U+FFFD, so no name has it.
+pub type LayerName = Rc<[Rc<str>]>;
+
+/// The name of the layer that an `@import` rule gives to the rules of the imported sheet: the prefix of the
+/// importing sheet, then the segments of the `@import` rule. The imported sheets share the prefix: a long name in
+/// many imports is in memory one time.
+pub struct LayerPrefix {
+    pub outer: Option<Rc<LayerPrefix>>,
+    pub segments: Vec<Rc<str>>,
+}
+
+/// A declaration of a cascade layer: a `@layer` rule, or an `@import` rule with a layer. The first declaration of a
+/// name fixes the place of the layer in the layer order (CSS Cascade 5, section 6.4.3).
+#[derive(Clone)]
+pub struct LayerDecl {
+    /// An index in `Stylesheet::layer_names`.
+    pub name: u32,
+    /// The media lists of the `@media` rules around the declaration. All of them must match.
+    pub media: Vec<Rc<MediaList>>,
+}
+
+/// The cascade layers that an `@import` rule gives to the sheet that it loads (`Stylesheet::import_layers`).
+#[derive(Clone, Default)]
+pub struct ImportLayers {
+    /// The layer of the rules of the imported sheet. `None`: no layer.
+    pub prefix: Option<Rc<LayerPrefix>>,
+    /// The place of the `@import` rule in the text of the importing sheets (`Stylesheet::import_path`).
+    pub path: Vec<u32>,
 }
 
 /// One keyframe of an `@keyframes` rule.
@@ -393,6 +433,8 @@ pub struct Keyframes {
     pub frames: Vec<Keyframe>,
     /// The media lists of the `@media` rules around this rule. All of them must match.
     pub media: Vec<Rc<MediaList>>,
+    /// The cascade layer of the rule, as `StyleRule::layer`.
+    pub layer: Option<u32>,
 }
 
 #[derive(Default)]
@@ -402,9 +444,40 @@ pub struct Stylesheet {
     pub imports: Vec<Import>,
     /// The `@font-face` rules that are valid (`super::font_face`).
     pub font_faces: Vec<Rc<FontFaceRule>>,
+    /// The names of the cascade layers of the sheet, below `layer_prefix`. Each name is in the list one time.
+    pub layer_names: Vec<LayerName>,
+    /// The layer declarations of the sheet, in the order of the text.
+    pub layer_decls: Vec<LayerDecl>,
+    /// The layer that the `@import` rule of the sheet gives to it (CSS Cascade 5, section 6.4.2.3): the names of
+    /// the sheet are below it, and the rules without a layer of their own are in it. `None`: no layer.
+    pub layer_prefix: Option<Rc<LayerPrefix>>,
+    /// The place of the `@import` rule of the sheet in the text of the importing sheets: for each step, two times
+    /// the number of layer declarations before the import (`Import::decls_before`). Empty for a sheet that no
+    /// `@import` rule loaded. The layer declaration `j` of the sheet has the place `import_path` and `2 * j + 1`,
+    /// so the places of all declarations of a document compare in the order of the text.
+    pub import_path: Vec<u32>,
 }
 
 impl Stylesheet {
+    /// The cascade layers that the import with the index `i` gives to the sheet that it loads.
+    pub fn import_layers(&self, i: usize) -> ImportLayers {
+        let import = &self.imports[i];
+        let prefix = if import.layer.is_empty() {
+            self.layer_prefix.clone()
+        } else {
+            Some(Rc::new(LayerPrefix { outer: self.layer_prefix.clone(), segments: import.layer.clone() }))
+        };
+        let mut path = self.import_path.clone();
+        path.push(2 * import.decls_before as u32);
+        ImportLayers { prefix, path }
+    }
+
+    /// Puts the rules of an imported sheet into the layer of its `@import` rule.
+    pub fn enter_layers(&mut self, outer: &ImportLayers) {
+        self.layer_prefix = outer.prefix.clone();
+        self.import_path = outer.path.clone();
+    }
+
     /// Makes the URLs of the sheet absolute: the `@import` rules, the `background-image` values, and the files
     /// of the `@font-face` rules.
     /// A URL in a declaration with `var()` stays as written.
@@ -539,12 +612,15 @@ pub fn parse_style_attribute(text: &str, quirk: bool) -> Vec<Declaration> {
 
 enum AtPrelude {
     Media(MediaList),
-    Import(String, MediaList),
+    /// `@import` with the URL, the layer (`Some(None)`: an anonymous layer), and the media list.
+    Import(String, Option<Option<Vec<Rc<str>>>>, MediaList),
     FontFace,
     /// `@keyframes` with the name of the animation.
     Keyframes(String),
     Supports(bool),
-    /// A rule with a block of rules that always applies (`@layer`, `@document`).
+    /// `@layer` with its names. The block form has one name or none (an anonymous layer).
+    Layer(Vec<Vec<Rc<str>>>),
+    /// A rule with a block of rules that always applies (`@document`).
     Group,
     /// A rule that is read and dropped.
     Skip,
@@ -554,9 +630,75 @@ struct RuleParser<'a> {
     sheet: &'a mut Stylesheet,
     media: Vec<Rc<MediaList>>,
     quirk: bool,
+    /// The full name of the cascade layer of the rules that the parser reads now. Empty: no layer.
+    layer: Vec<Rc<str>>,
+    /// The index of `layer` in `Stylesheet::layer_names`.
+    layer_index: Option<u32>,
+    /// The index of each name in `Stylesheet::layer_names`.
+    names: HashMap<Vec<Rc<str>>, u32>,
+    /// The names with a declaration outside of `@media` rules: a second such declaration changes nothing.
+    declared: HashSet<u32>,
+}
+
+/// The CSS-wide keywords. They are not valid as a segment of a layer name.
+const WIDE_KEYWORDS: [&str; 5] = ["initial", "inherit", "unset", "revert", "revert-layer"];
+
+/// Parses a layer name: identifiers with a `.` between them, without white space.
+fn parse_layer_name<'i>(input: &mut Parser<'i, '_>) -> Result<Vec<Rc<str>>, ParseError<'i, ()>> {
+    let mut name = Vec::new();
+    loop {
+        let segment = input.expect_ident()?.clone();
+        if WIDE_KEYWORDS.iter().any(|k| segment.eq_ignore_ascii_case(k)) {
+            return Err(input.new_custom_error(()));
+        }
+        name.push(Rc::from(&*segment));
+        let state = input.state();
+        if !matches!(input.next_including_whitespace(), Ok(Token::Delim('.'))) {
+            input.reset(&state);
+            return Ok(name);
+        }
+        // An identifier follows the `.` without white space.
+        let state = input.state();
+        if !matches!(input.next_including_whitespace(), Ok(Token::Ident(_))) {
+            return Err(input.new_custom_error(()));
+        }
+        input.reset(&state);
+    }
+}
+
+/// A segment for an anonymous layer. Each call gives a new segment.
+fn anonymous_segment() -> Rc<str> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("\0{}", NEXT.fetch_add(1, Ordering::Relaxed)).into()
 }
 
 impl RuleParser<'_> {
+    /// Records a declaration of the layer with the full name `name`. Returns its index in `Stylesheet::layer_names`.
+    fn declare_layer(&mut self, name: Vec<Rc<str>>) -> u32 {
+        let index = match self.names.get(&name) {
+            Some(i) => *i,
+            None => {
+                let i = self.sheet.layer_names.len() as u32;
+                self.sheet.layer_names.push(name.iter().cloned().collect());
+                self.names.insert(name, i);
+                i
+            }
+        };
+        if !self.declared.contains(&index) {
+            if self.media.is_empty() {
+                self.declared.insert(index);
+            }
+            self.sheet.layer_decls.push(LayerDecl { name: index, media: self.media.clone() });
+        }
+        index
+    }
+
+    /// The full name of a layer whose rule is in the current layer.
+    fn full_name(&self, name: &[Rc<str>]) -> Vec<Rc<str>> {
+        self.layer.iter().chain(name).cloned().collect()
+    }
+
     fn nested(&mut self, input: &mut Parser) {
         // Rules that nest too deep for the stack (`gloria_js::guard`) are dropped.
         if crate::guard::stack_low() {
@@ -652,9 +794,24 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
             "media" => AtPrelude::Media(MediaList::parse(input)),
             "import" => {
                 let url = input.expect_url_or_string()?.to_string();
-                // `layer()` and `supports()` after the URL are not implemented: the media list then fails to parse
-                // and the import does not apply.
-                AtPrelude::Import(url, MediaList::parse(input))
+                let layer = if input.try_parse(|i| i.expect_ident_matching("layer")).is_ok() {
+                    Some(None)
+                } else {
+                    input
+                        .try_parse(|i| {
+                            i.expect_function_matching("layer")?;
+                            i.parse_nested_block(|i| {
+                                let name = parse_layer_name(i)?;
+                                i.expect_exhausted()?;
+                                Ok(name)
+                            })
+                        })
+                        .ok()
+                        .map(Some)
+                };
+                // `supports()` after the URL is not implemented: the media list then fails to parse and the import
+                // does not apply.
+                AtPrelude::Import(url, layer, MediaList::parse(input))
             }
             "font-face" => AtPrelude::FontFace,
             "keyframes" | "-webkit-keyframes" | "-moz-keyframes" => {
@@ -666,7 +823,14 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 AtPrelude::Keyframes(name)
             }
             "supports" => AtPrelude::Supports(supports_condition(input)),
-            "layer" | "document" | "-moz-document" => {
+            "layer" => {
+                if input.is_exhausted() {
+                    AtPrelude::Layer(Vec::new())
+                } else {
+                    AtPrelude::Layer(input.parse_comma_separated(parse_layer_name)?)
+                }
+            }
+            "document" | "-moz-document" => {
                 while input.next().is_ok() {}
                 AtPrelude::Group
             }
@@ -678,11 +842,31 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
     }
 
     fn rule_without_block(&mut self, prelude: AtPrelude, _start: &ParserState) -> Result<(), ()> {
-        if let AtPrelude::Import(url, media) = prelude {
-            self.sheet.imports.push(Import {
-                url,
-                media: Rc::new(media),
-            });
+        match prelude {
+            AtPrelude::Import(url, layer, media) => {
+                let layer = match layer {
+                    Some(name) => {
+                        let name = self.full_name(&name.unwrap_or_else(|| vec![anonymous_segment()]));
+                        self.declare_layer(name.clone());
+                        name
+                    }
+                    None => self.layer.clone(),
+                };
+                self.sheet.imports.push(Import {
+                    url,
+                    media: Rc::new(media),
+                    layer,
+                    decls_before: self.sheet.layer_decls.len(),
+                });
+            }
+            // The statement form: `@layer a, b.c;`.
+            AtPrelude::Layer(names) if !names.is_empty() => {
+                for name in names {
+                    let name = self.full_name(&name);
+                    self.declare_layer(name);
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -700,6 +884,15 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 self.media.pop();
             }
             AtPrelude::Supports(true) | AtPrelude::Group => self.nested(input),
+            // The block form has one name or none.
+            AtPrelude::Layer(mut names) if names.len() <= 1 => {
+                let name = names.pop().unwrap_or_else(|| vec![anonymous_segment()]);
+                let name = self.full_name(&name);
+                let index = self.declare_layer(name.clone());
+                let outer = (std::mem::replace(&mut self.layer, name), self.layer_index.replace(index));
+                self.nested(input);
+                (self.layer, self.layer_index) = outer;
+            }
             AtPrelude::FontFace => {
                 let mut parser = FontFaceParser;
                 let descriptors: Vec<(String, String)> = RuleBodyParser::new(input, &mut parser).flatten().collect();
@@ -716,9 +909,9 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 }
                 // A stable sort: keyframes with the same offset keep the order of the rule.
                 frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-                self.sheet.keyframes.push(Rc::new(Keyframes { name, frames, media: self.media.clone() }));
+                self.sheet.keyframes.push(Rc::new(Keyframes { name, frames, media: self.media.clone(), layer: self.layer_index }));
             }
-            AtPrelude::Supports(false) | AtPrelude::Skip | AtPrelude::Import(..) => {
+            AtPrelude::Supports(false) | AtPrelude::Skip | AtPrelude::Import(..) | AtPrelude::Layer(_) => {
                 while input.next().is_ok() {}
             }
         }
@@ -855,6 +1048,7 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_> {
             selectors,
             declarations: Rc::new(declarations),
             media: self.media.clone(),
+            layer: self.layer_index,
         });
         Ok(())
     }
@@ -870,6 +1064,10 @@ pub fn parse_stylesheet(css: &str, quirk: bool) -> Stylesheet {
         sheet: &mut sheet,
         media: Vec::new(),
         quirk,
+        layer: Vec::new(),
+        layer_index: None,
+        names: HashMap::new(),
+        declared: HashSet::new(),
     };
     rules.nested(&mut parser);
     sheet
