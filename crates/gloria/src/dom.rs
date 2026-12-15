@@ -6,6 +6,7 @@
 //! The fields of a node are private.
 
 use crate::geom::{Point, Rect};
+use crate::js::sheets::SharedRules;
 use crate::net::form::{Entry, EntryValue};
 use crate::style::ComputedStyle;
 use gloria_js::{HostHooks, HostObject, ObjId, Tracer, Value, Vm};
@@ -158,8 +159,8 @@ pub struct ElementData {
     /// when the attribute changes.
     is_value: Option<Box<str>>,
     /// The rules of a `style` element after a script changed them (`CSSStyleSheet.insertRule`): the text content
-    /// that the rules started from, and the text of the rules now.
-    sheet_rules: Option<(String, String)>,
+    /// that the rules started from, and the rules now.
+    sheet_rules: Option<(String, SharedRules)>,
     /// The scroll offset of a scroll container.
     scroll: Point,
     /// The line of the start tag in the text of the document. It starts at 1. It is 0 for an element that the
@@ -394,8 +395,8 @@ pub struct DocumentData {
     /// The `details` elements whose `open` attribute changed and that did not get their `toggle` event, each with
     /// the state before the first change: true for open. They are roots.
     details_toggles: Vec<(NodeId, bool)>,
-    /// The sheets of `document.adoptedStyleSheets`: the media query and the text of each sheet.
-    adopted: Vec<(Rc<str>, Rc<str>)>,
+    /// The sheets of `document.adoptedStyleSheets`: the media query and the rules of each sheet.
+    adopted: Vec<AdoptedSheet>,
     /// The elements of the tree of the document that have an `id` attribute, by the id (`set_tree_flags`,
     /// `id_changed`). The nodes are not roots: each one is in the tree of the document.
     ids: Index,
@@ -555,8 +556,8 @@ pub struct ShadowData {
     pub declarative: bool,
     /// The `slot` elements of the shadow tree, in tree order.
     slots: Vec<NodeId>,
-    /// The sheets of `shadowRoot.adoptedStyleSheets`: the media query and the text of each sheet.
-    adopted: Vec<(Rc<str>, Rc<str>)>,
+    /// The sheets of `shadowRoot.adoptedStyleSheets`: the media query and the rules of each sheet.
+    adopted: Vec<AdoptedSheet>,
 }
 
 impl ShadowData {
@@ -677,6 +678,21 @@ impl JsData {
     }
 }
 
+/// A sheet of `adoptedStyleSheets`.
+#[derive(Clone, Debug)]
+pub(crate) struct AdoptedSheet {
+    pub(crate) media: Rc<str>,
+    pub(crate) rules: SharedRules,
+    /// The version of `rules` when the document got the sheet: a change of the rules is a change of this list.
+    pub(crate) version: u64,
+}
+
+impl PartialEq for AdoptedSheet {
+    fn eq(&self, other: &AdoptedSheet) -> bool {
+        self.media == other.media && self.version == other.version && Rc::ptr_eq(&self.rules, &other.rules)
+    }
+}
+
 /// The host data of a node.
 pub struct Node {
     parent: Option<NodeId>,
@@ -727,7 +743,7 @@ impl Node {
                     + text(&e.custom_validity)
                     + e.custom.as_ref().map_or(0, |c| BLOCK + c.bytes())
                     + e.is_value.as_ref().map_or(0, |v| BLOCK + v.len())
-                    + e.sheet_rules.as_ref().map_or(0, |(a, b)| text(a) + text(b))
+                    + e.sheet_rules.as_ref().map_or(0, |(source, _)| text(source))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
             }
             NodeData::Document(d) => {
@@ -1155,6 +1171,45 @@ fn selection_after_text(vm: &mut Vm, n: NodeId, old: &str, new: &str) {
             d.selection = Some(fixed);
             d.selection_epoch += 1;
         }
+    }
+}
+
+/// The adopted style sheets of a document or of a shadow root.
+pub(crate) fn adopted_sheets(vm: &Vm, root: NodeId) -> &[AdoptedSheet] {
+    match &node(vm, root).data {
+        NodeData::Document(d) => &d.adopted,
+        NodeData::Fragment(Some(s)) => &s.adopted,
+        _ => &[],
+    }
+}
+
+/// Sets the adopted style sheets of a document or of a shadow root.
+pub(crate) fn set_adopted_sheets(vm: &mut Vm, root: NodeId, sheets: Vec<AdoptedSheet>) {
+    let list = match &mut node_mut(vm, root).data {
+        NodeData::Document(d) => &mut d.adopted,
+        NodeData::Fragment(Some(s)) => &mut s.adopted,
+        _ => return,
+    };
+    if *list != sheets {
+        *list = sheets;
+        note(vm, Change::Sheets(root));
+    }
+}
+
+/// The rules that a script gave to the sheet of an element, if `source` is the source at the time of the change.
+pub(crate) fn edited_rules<'a>(vm: &'a Vm, n: NodeId, source: &str) -> Option<&'a SharedRules> {
+    let (from, rules) = vm.element(n)?.sheet_rules.as_ref()?;
+    (from == source).then_some(rules)
+}
+
+/// Sets the rules of a `style` element or of a `link` element that a script changed. `source` is the text
+/// content of a `style` element, or the number of the load of a `link` element (`page::LinkSheet`). `None` gives
+/// the element the rules of its source again.
+pub(crate) fn set_sheet_rules(vm: &mut Vm, n: NodeId, source: &str, rules: Option<SharedRules>) {
+    if let Some(e) = vm.element_mut(n) {
+        e.sheet_rules = rules.map(|r| (source.to_string(), r));
+        // The rules of the document are different now: all styles are unknown.
+        touch(vm, n);
     }
 }
 
@@ -1888,28 +1943,6 @@ pub trait DomTree {
         }
     }
 
-    /// The adopted style sheets of a document or of a shadow root: the media query and the text of each sheet.
-    fn adopted_sheets(&self, root: NodeId) -> &[(Rc<str>, Rc<str>)] {
-        match &node(self.vm(), root).data {
-            NodeData::Document(d) => &d.adopted,
-            NodeData::Fragment(Some(s)) => &s.adopted,
-            _ => &[],
-        }
-    }
-
-    /// Sets the adopted style sheets of a document or of a shadow root.
-    fn set_adopted_sheets(&mut self, root: NodeId, sheets: Vec<(Rc<str>, Rc<str>)>) {
-        let list = match &mut node_mut(self.vm_mut(), root).data {
-            NodeData::Document(d) => &mut d.adopted,
-            NodeData::Fragment(Some(s)) => &mut s.adopted,
-            _ => return,
-        };
-        if *list != sheets {
-            *list = sheets;
-            note(self.vm_mut(), Change::Sheets(root));
-        }
-    }
-
     /// True if the handle refers to a node that is a shadow root. The handle can be the handle of an object that
     /// is not a node.
     fn is_shadow_root_node(&self, n: NodeId) -> bool {
@@ -2425,26 +2458,9 @@ pub trait DomTree {
     /// content is the same as at the time of the change.
     fn sheet_text(&self, n: NodeId) -> String {
         let text = self.text_content(n);
-        match self.edited_rules(n, &text) {
-            Some(rules) => rules.to_string(),
+        match edited_rules(self.vm(), n, &text) {
+            Some(rules) => rules.text().to_string(),
             None => text,
-        }
-    }
-
-    /// The rules that a script gave to the sheet of an element, if `source` is the source at the time of the change.
-    fn edited_rules(&self, n: NodeId, source: &str) -> Option<&str> {
-        let (from, rules) = self.element(n)?.sheet_rules.as_ref()?;
-        (from == source).then_some(rules.as_str())
-    }
-
-    /// Sets the rules of a `style` element or of a `link` element that a script changed. `source` is the text
-    /// content of a `style` element, or the number of the load of a `link` element (`page::LinkSheet`). `None` gives
-    /// the element the rules of its source again.
-    fn set_sheet_rules(&mut self, n: NodeId, source: &str, rules: Option<&str>) {
-        if let Some(e) = self.element_mut(n) {
-            e.sheet_rules = rules.map(|r| (source.to_string(), r.to_string()));
-            // The rules of the document are different now: all styles are unknown.
-            touch(self.vm_mut(), n);
         }
     }
 

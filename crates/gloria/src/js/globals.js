@@ -584,7 +584,7 @@
   };
   const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, 'counter-style': 11, supports: 12 };
   // The text of a rule. A script can give a rule its own `cssText`.
-  let ruleText, ruleSheet, childRules, setRuleText, sheetChanged;
+  let ruleText, ruleSheet, childRules, setRuleText, ruleChanged;
   class CSSRule {
     #text; #sheet; #parent; #rules = null;
     static {
@@ -602,11 +602,13 @@
       // Gives a rule a new text. Each rule around it gets the text of its rules, and the sheet goes to the page.
       setRuleText = (r, text) => {
         r.#text = text;
+        let top = r;
         for (let p = r.#parent; p !== null; p = p.#parent) {
           const head = p.#text.slice(0, p.#text.indexOf('{') + 1);
           p.#text = `${head} ${childRules(p).map(ruleText).join(' ')} }`;
+          top = p;
         }
-        sheetChanged(r.#sheet);
+        ruleChanged(r.#sheet, top);
       };
     }
     constructor(key, text, sheet, parent) {
@@ -732,7 +734,8 @@
     // The rules are `null` until the first read: the list of the sheets of a document must not parse each file.
     // `#href` is the URL of the sheet of a `link` element, and `#readable` is false if its file is of another
     // origin and has no CORS check.
-    #owner; #source; #rules = null; #href = null; #readable = true;
+    // `#texts` is the list of Rust with the text of each rule (`js/sheets.rs`), or `null` before the first change.
+    #owner; #source; #rules = null; #texts = null; #href = null; #readable = true;
     // The media query and the `disabled` flag of a sheet that a script made, and the documents and the shadow
     // roots that have the sheet in `adoptedStyleSheets`. The set has weak references: a sheet that a script
     // keeps does not keep a shadow tree that the document dropped.
@@ -771,18 +774,31 @@
     static {
       syncAdopted = (root, before) => CSSStyleSheet.#sync(root, before);
       // True for a sheet that a script made.
-      sheetChanged = (s) => s.#changed();
+      ruleChanged = (s, rule) => {
+        if (s.#texts !== null && !$.ruleText(s.#texts, s.#list, rule, ruleText(rule))) s.#texts = null;
+        // A rule that a script removed changes nothing.
+        if (s.#texts !== null || s.#list.includes(rule)) s.#changed();
+      };
       isSheet = (v) => v !== null && typeof v === 'object' && #owner in v;
       isConstructed = (v) => isSheet(v) && v.#owner === null;
     }
     // Gives the sheets of `root` to the page. `before` is the list before the change.
+    get #textList() { return this.#texts ??= $.ruleTexts(this.#list.map(ruleText)); }
+    // Removes `remove` rules at the index and inserts `rule`, if there is one.
+    #splice(index, remove, ...rule) {
+      if (!$.ruleSplice(this.#textList, this.#list, index, remove, rule[0], rule.length === 0 ? undefined : ruleText(rule[0]))) {
+        this.#list.splice(index, remove, ...rule);
+        this.#texts = null;
+      }
+      this.#changed();
+    }
     static #sync(root, before) {
       const { list, ref } = adopted.get(root);
       for (const s of before) if (!list.includes(s)) s.#adopters.delete(ref);
       const out = [];
       for (const s of list) {
         s.#adopters.add(ref);
-        if (!s.#disabled) out.push(s.#media, s.#list.map(ruleText).join('\n'));
+        if (!s.#disabled) out.push(s.#media, s.#textList);
       }
       $.setAdopted(root, out);
     }
@@ -791,6 +807,7 @@
       text = str(text);
       if (this.#owner !== null) fail('NotAllowedError', 'The sheet belongs to an element');
       this.#rules = splitRules(text).filter((rule) => !/^@import\b/i.test(rule)).map((rule) => makeRule(rule, this, null));
+      this.#texts = null;
       this.#changed();
     }
     replace(text) {
@@ -828,7 +845,7 @@
     #changed() {
       // An old sheet of an element changes nothing. Without a list, no script read the rules: they are the source.
       if (this.#owner !== null && sheets.get(this.#owner) === this) {
-        $.setSheetRules(this.#owner, this.#source, this.#disabled ? '' : this.#rules === null ? null : this.#rules.map(ruleText).join('\n'));
+        $.setSheetRules(this.#owner, this.#source, this.#disabled ? $.ruleTexts([]) : this.#rules === null ? null : this.#textList);
       }
       for (const ref of [...this.#adopters]) {
         const root = ref.deref();
@@ -843,16 +860,14 @@
       if (i < 0 || i > list.length) fail('IndexSizeError', 'The index is not in the range of the rules');
       const parts = splitRules(text);
       if (parts.length !== 1 || !/[;}]$/.test(parts[0]) || /^[{};]/.test(parts[0])) fail('SyntaxError', 'The text is not one rule');
-      list.splice(i, 0, makeRule(parts[0], this, null));
-      this.#changed();
+      this.#splice(i, 0, makeRule(parts[0], this, null));
       return i;
     }
     deleteRule(index) {
       const list = this.#open;
       const i = Math.trunc(num(index)) || 0;
       if (i < 0 || i >= list.length) fail('IndexSizeError', 'The index is not in the range of the rules');
-      list.splice(i, 1);
-      this.#changed();
+      this.#splice(i, 1);
     }
     addRule(selector, style, index) {
       const text = `${str(selector)} { ${str(style)} }`;

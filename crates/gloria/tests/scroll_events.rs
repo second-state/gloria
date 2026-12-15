@@ -161,9 +161,7 @@ fn a_removed_element_and_a_collection_do_no_harm() {
     let mut h = page();
     // No code holds the element: the page keeps it until its events are dispatched.
     js(&mut h, "(() => { const e = document.createElement('div'); e.style.cssText = 'height:10px;overflow:auto'; e.innerHTML = '<p style=\"height:99px\">'; document.body.append(e); e.onscroll = () => log.push('scroll ' + e.isConnected); e.scrollTop = 5; e.remove(); })()");
-    for i in 0..3 {
-        js(&mut h, &format!("for (let i = 0; i < 200000; i++) ({{ i }}); {i}"));
-    }
+    h.page.gc();
     assert_eq!(frame(&mut h, ""), "scroll false");
     // A change of the viewport that moves no offset gives no event.
     h.page.set_viewport(Viewport { width: 500.0, height: 300.0, device_pixel_ratio: 1.0 });

@@ -703,6 +703,7 @@ impl<'a> LayoutCx<'a> {
 
     /// The size of a replaced element with the content-box width and the content-box height of `spec`. `None` is
     /// `auto`. `limits` says if the limits of the width and of the height apply.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn replaced_size_of(&self, b: &LayoutBox, r: &Replaced, cb: Cb, dims: &Dims, fill: f32, spec: (Option<f32>, Option<f32>), limits: (bool, bool)) -> GSize {
         let style = &b.style;
         let content = r;

@@ -554,9 +554,21 @@ A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/glob
 - Rust keeps the text of the file of each `link` element (`SheetSlot::file`). The object parses it at the first read
   of the rules. `#source` of the object is the number of the load: a new load gives a new object, and an old object
   changes nothing in the document.
-- A change of the rules gives the text of all rules to the element (`DomTree::set_sheet_rules`). The page parses that
-  text into a slot of its own (`Core::edited_slot`) with the URL of the file as the base URL. The slot of the file
-  stays, so the page does not load the file again.
+- Rust has the text of each rule of a changed sheet in a list (`js/sheets.rs`, `RuleTexts`). The sheet object, the
+  element (`dom::set_sheet_rules`), and the documents and shadow roots that adopt the sheet share one list. A call of
+  `insertRule` or `deleteRule` gives Rust one text, so its work does not grow with the number of rules; before, each
+  call made the text of the sheet again, and 10000 calls were above the step budget of a task. If a script
+  changed the array of `cssRules`, the object makes a new list.
+- The page joins the list one time in the next update and parses the text into a slot of its own
+  (`Core::edited_slot`) with the URL of the file as the base URL. The slot of the file stays, so the page does not
+  load the file again.
+- **The slots.** Each sheet and each `@import` file has a slot (`Core::slots`). A change of a text, of a media query, or
+  of the rules makes a new sheet in a new slot. After each change `Core::free_unused_slots` marks the slots that the
+  sheets of the document, their imports, and the open loads use, and the others are free for the next sheets. Thus
+  a script that changes a sheet in a loop does not make the page grow. A slot gets more than one file in its life, so
+  the number of a load (`SheetFile::id`) is not the number of its slot. The tests are the unit tests of
+  `page.rs` and `crates/gloria/tests/sheet_rules.rs`. An update after a change parses the full text of the sheet:
+  a script that reads the layout after each `insertRule` pays for all rules each time.
 - **The document reads only a file that it may read.** The file is readable if each URL of its request has the origin
   of the document, or if the element has `crossorigin` and the CORS check passed. Else each read and each change of
   the rules gives a `SecurityError`, and Rust keeps no text (CSSOM, section 6.1, the origin-clean flag). `href` is the

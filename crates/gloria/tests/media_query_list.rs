@@ -68,7 +68,7 @@ fn each_setting_of_the_host_that_a_query_reads_gives_the_event() {
 #[test]
 fn a_list_without_a_reference_keeps_its_listener() {
     let mut h = page("matchMedia('(min-width: 500px)').addEventListener('change', (e) => say('kept:' + e.matches)); matchMedia('(min-width: 501px)').onchange = (e) => say('handler:' + e.matches);");
-    js(&mut h, "for (let i = 0; i < 300000; i++) ({ i })");
+    h.page.gc();
     width(&mut h, 800.0);
     assert_eq!(take(&mut h), "kept:true handler:true");
 }
@@ -110,8 +110,8 @@ fn the_lists_that_a_page_drops_go_away() {
     let mut bytes = |h: &mut Harness, n: u32| {
         // A query in a loop, with a listener that the page removes: the usual hook of a UI library.
         js(h, &format!("for (let i = 0; i < {n}; i++) {{ const m = matchMedia('(min-width: ' + i + 'px)'), f = () => say('no'); m.addEventListener('change', f); m.removeEventListener('change', f); m.onchange = f; m.onchange = null; }}"));
-        js(h, "for (let i = 0; i < 300000; i++) ({ i })");
         h.page.pump();
+        h.page.gc();
         h.page.heap_memory().bytes
     };
     bytes(&mut h, 1000);
@@ -120,7 +120,7 @@ fn the_lists_that_a_page_drops_go_away() {
         bytes(&mut h, 3000);
     }
     let last = bytes(&mut h, 1000);
-    assert!(last < first + 2_000_000, "{first} {last}");
+    assert!(last < first + 200_000, "{first} {last}");
     width(&mut h, 900.0);
     assert_eq!(take(&mut h), "");
 }
