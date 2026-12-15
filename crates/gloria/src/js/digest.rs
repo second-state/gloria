@@ -149,8 +149,8 @@ impl Hasher {
 }
 
 fn words<const W: usize, const N: usize>(out: &mut [u8; 64], words: [[u8; W]; N]) {
-    for (to, from) in out.chunks_exact_mut(W).zip(words) {
-        to.copy_from_slice(&from);
+    for (to, from) in out.as_chunks_mut::<W>().0.iter_mut().zip(words) {
+        *to = from;
     }
 }
 

@@ -617,7 +617,8 @@ pub trait Entropy {
 ```
 
 - The page takes the bytes of `crypto.getRandomValues` and `crypto.randomUUID`, the seed of `Math.random`, the
-  boundary of a multipart body, the names of `blob:` URLs, and the secret of the clock of the scripts (16 bytes
+  boundary of a multipart body, the names of `blob:` URLs, the keys of `crypto.subtle.generateKey`, the seed of
+  RSA-OAEP, and the secret of the clock of the scripts (16 bytes
   when the page starts) from this interface.
 - **A host must give real entropy.** Pages make session tokens, nonces, and keys from these bytes. Use the random
   number generator of the operating system or of the hardware. A counter, the time, or a generator with a seed

@@ -31,7 +31,7 @@ fn transpose(mut x: u64) -> u64 {
 fn to_planes(blocks: &[Block; LANES]) -> Planes {
     let mut q = [0u128; 8];
     for p in 0..BLOCK {
-        let bits = transpose(u64::from_le_bytes(std::array::from_fn(|b| blocks[b][p])));
+        let bits = transpose(u64::from_le_bytes(blocks.map(|block| block[p])));
         for (k, plane) in q.iter_mut().enumerate() {
             *plane |= u128::from((bits >> (8 * k)) as u8) << (8 * p);
         }
@@ -231,9 +231,7 @@ impl Aes {
         };
         let rounds = words + 6;
         let mut w = [[0u8; 4]; 60];
-        for (to, from) in w.iter_mut().zip(key.chunks_exact(4)) {
-            to.copy_from_slice(from);
-        }
+        w[..words].copy_from_slice(key.as_chunks().0);
         let mut constant = 1u8;
         for i in words..4 * (rounds + 1) {
             let mut t = w[i - 1];
@@ -249,7 +247,7 @@ impl Aes {
             w[i] = std::array::from_fn(|b| w[i - words][b] ^ t[b]);
         }
         let mut keys = [[0; 8]; 15];
-        for (to, from) in keys.iter_mut().zip(w.chunks_exact(4)) {
+        for (to, from) in keys.iter_mut().zip(w.as_chunks::<4>().0) {
             let block: Block = std::array::from_fn(|p| from[p / 4][p % 4]);
             *to = to_planes(&[block; LANES]);
         }

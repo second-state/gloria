@@ -691,7 +691,7 @@ fn derive(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         };
     }
     let Some(iterations @ 1..) = int(arg(args, 6)) else { return operation_err(vm, "The number of iterations is 0") };
-    vm.heap_room(len + salt.len(), NO_MEMORY)?;
+    vm.heap_room(len, NO_MEMORY)?;
     let run = kdf::Pbkdf2::new(hash, secret, &salt, iterations, len);
     let proto = vm.realm.object_proto;
     Ok(Value::obj(vm.new_host_object(proto, Box::new(Derivation { run, cost: 2 * HASH_BLOCK }))))
@@ -699,11 +699,16 @@ fn derive(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 /// `$.deriveStep(state)`: calculates the next part of PBKDF2. The result is `null` while the run is not at its end.
 fn derive_step(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    // The steps count before the work: a task without steps does no work.
-    vm.tick(DERIVE_PART / 100)?;
+    // The steps count before the work: a task without steps does no work. A host can give a task fewer steps than a
+    // part has.
+    let part = match vm.step_limit() {
+        0 => DERIVE_PART,
+        limit => DERIVE_PART.min(limit / 2),
+    };
+    vm.tick(part / 100)?;
     let Some(state) = vm.host_data_mut::<Derivation>(arg(args, 0)) else { return vm.type_err("Illegal invocation") };
     let before = state.run.size();
-    let done = state.run.run((DERIVE_PART / state.cost) as u32);
+    let done = state.run.run((part / state.cost).max(1) as u32);
     let (grown, steps) = (state.run.size() - before, u64::from(done) * state.cost);
     let out = state.run.result().map(<[u8]>::to_vec);
     vm.note_host_bytes(grown);

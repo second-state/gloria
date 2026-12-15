@@ -48,6 +48,9 @@ const FUNCTIONS: &str = "
     DOMException MessageChannel MessagePort BroadcastChannel Worker
     WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator
     crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
+    crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey crypto.subtle.exportKey
+    crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.wrapKey crypto.subtle.unwrapKey
+    CryptoKey SubtleCrypto
     performance.now performance.mark performance.measure performance.getEntriesByType PerformanceObserver PerformanceEntry
     console.log console.error console.warn console.info console.debug
     Promise Map WeakRef Intl.DateTimeFormat

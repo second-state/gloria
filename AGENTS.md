@@ -205,7 +205,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   move by a secret amount (`script_time.rs`; `docs/browser-design.md`, section 9, "The precision of time").
   A new API that gives a script a time reads it from `Core::now`.
   `Hosts` has four interfaces: text, network, clock, and entropy. `Entropy` has no default in `gloria`: the host
-  gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has only `digest` (`js/digest.rs`).
+  gives the random bytes of the operating system (`gloria_ref::OsEntropy`). `crypto.subtle` has the
+  symmetric algorithms, the derivations, and the operations with a public key of RSA and P-256 (`js/crypto.js`, `js/crypto.rs`, `crates/gloria/src/crypto/`;
+  `docs/browser-design.md`, section 12, "`crypto.subtle`"; tests: `tests/subtle.rs`, `tests/subtle_security.rs`).
+  An operation with a private asymmetric key is `NotSupportedError`: `crypto/bignum.rs` is not constant time, so never give it a secret exponent or scalar.
   `tests/dom_globals.rs` lists each usual global: it is implemented, or it is not defined on purpose. Keep the list
   and the table in `docs/browser-design.md`, section 12, current when you add a global.
   The page decodes the legacy encodings (GBK, Big5, Shift_JIS, and the others) with `encoding_rs`; a form in such a

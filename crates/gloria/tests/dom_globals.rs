@@ -57,6 +57,9 @@ const FUNCTIONS: &str = "
     scrollTo scrollBy scroll open close focus blur stop postMessage
     addEventListener removeEventListener dispatchEvent
     CSS.supports CSS.escape crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
+    crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey crypto.subtle.exportKey
+    crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.wrapKey crypto.subtle.unwrapKey
+    CryptoKey SubtleCrypto
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
     PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
@@ -130,8 +133,6 @@ const ABSENT: &str = "
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent ontouchstart document.ontouchstart
     Audio visualViewport screen.orientation
-    crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
-    crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey
     document.createElement('video').canPlayType document.all
     HTMLMediaElement HTMLMarqueeElement HTMLFrameElement document.createElement('track').track
 ";

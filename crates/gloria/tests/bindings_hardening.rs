@@ -269,6 +269,34 @@ onmessage = async (e) => {
     say('url ' + url.searchParams.get('a') + ' ' + new TextDecoder().decode(new TextEncoder().encode('t')) + ' ' + crypto.getRandomValues(new Uint8Array(4)).length + ' ' + (performance.now() >= 0));
     const headers = new Headers(L(L('X-A', '1')));
     say('headers ' + headers.get('x-a') + ' ' + btoa('a'));
+    // The keys of a worker. A worker has no nodes, and `own` gives its properties to the keys too.
+    const cs = own(crypto.subtle), cz = new Uint8Array(16), cu = (...u) => L(...u);
+    const ck = own(await cs.importKey('raw', cz, 'AES-CBC', true, cu('encrypt', 'decrypt', 'wrapKey', 'unwrapKey')));
+    const cbc = D({ name: 'aes-cbc', iv: cz }), ce = await cs.encrypt(cbc, ck, cz);
+    const ch = own(await cs.generateKey(D({ name: 'HMAC', hash: D({ name: 'SHA-256' }), length: 128 }), true, cu('sign', 'verify')));
+    const cm = await cs.sign('HMAC', ch, cz);
+    const cb = own(await cs.importKey('raw', cz, 'PBKDF2', false, cu('deriveBits', 'deriveKey')));
+    const cp = D({ name: 'PBKDF2', hash: 'SHA-256', salt: cz, iterations: 60000 });
+    const cd = own(await cs.deriveKey(cp, cb, D({ name: 'AES-GCM', length: 256 }), true, cu('encrypt', 'decrypt')));
+    const cg = D({ name: 'AES-GCM', iv: cz, additionalData: cz, tagLength: 128 });
+    const cj = await cs.exportKey('jwk', ck);
+    cj.__proto__ = null;
+    cj.key_ops = cu('encrypt');
+    const ci = await cs.importKey('jwk', cj, 'AES-CBC', true, cu('encrypt'));
+    const cw = await cs.wrapKey('jwk', ch, ck, cbc);
+    const cv = await cs.unwrapKey('jwk', cw, ck, cbc, D({ name: 'HMAC', hash: 'SHA-256' }), false, cu('verify'));
+    const cr = await cs.importKey('jwk', D({ kty: 'RSA', n: 'qLOyhK-OtQs4cDSoYPFGxJGfMYdjzWxVmMiuSBGh4KvEx-CwgtaTpef87Wdc9GaFEncsDLxkp0LGxjD1M8jMcvYq6DPEC_JYQumEu3i9v5fAEH1VvbZi9cTg-rmEXLUUjvc5LdOq_5OuHmtme7PUJHYW1PW6ENTP0ibeiNOfFvs', e: 'AQAB' }), D({ name: 'RSA-OAEP', hash: 'SHA-1' }), true, cu('encrypt'));
+    const cf = await cs.importKey('raw', cz, 'HKDF', false, cu('deriveBits'));
+    const cc = own(structuredClone(ck)), cx = new MessageChannel();
+    const ca = new Promise((resolve) => { cx.port1.onmessage = (m) => resolve(m.data.k); });
+    cx.port2.postMessage(D({ k: cd }));
+    const co = own(await ca);
+    let cerr = '';
+    try { await cs.exportKey('raw', cv); } catch (e) { cerr = e.name; }
+    say('subtle ' + ce.byteLength + ' ' + (await cs.decrypt(cbc, ck, ce)).byteLength + ' ' + cm.byteLength + ' ' + (await cs.verify('HMAC', cv, cm, cz)) + ' ' + (await cs.deriveBits(cp, cb, 64)).byteLength + ' ' +
+      (await cs.decrypt(cg, co, await cs.encrypt(cg, cd, cz))).byteLength + ' ' + (await cs.exportKey('raw', ci)).byteLength + ' ' + (await cs.encrypt('RSA-OAEP', cr, cz)).byteLength + ' ' + (await cs.exportKey('spki', cr)).byteLength + ' ' +
+      (await cs.deriveBits(D({ name: 'HKDF', hash: 'SHA-512', salt: cz, info: cz }), cf, 80)).byteLength + ' ' + cerr);
+    say('key ' + cc.type + ' ' + cc.extractable + ' ' + cc.algorithm.name + ' ' + cc.algorithm.length + ' ' + cc.usages.length + ' ' + cr.algorithm.publicExponent.length + ' ' + cr.algorithm.hash.name + ' ' + (cc instanceof CryptoKey));
     // The canvas of a worker.
     const oc = new OffscreenCanvas(4, 4);
     const og = oc.getContext('2d', D({ alpha: true }));
@@ -1106,6 +1134,39 @@ try {
   // The small globals.
   const bytes = crypto.getRandomValues(new Uint8Array(4));
   crypto.subtle.digest('SHA-256', new Uint8Array([1])).then(P((d) => say('digest ' + d.byteLength)));
+  (async () => {
+    try {
+  const cs = own(crypto.subtle), cz = new Uint8Array(16), cu = (...u) => L(...u);
+      const ck = own(await cs.importKey('raw', cz, 'AES-CBC', true, cu('encrypt', 'decrypt', 'wrapKey', 'unwrapKey')));
+      const cbc = D({ name: 'aes-cbc', iv: cz }), ce = await cs.encrypt(cbc, ck, cz);
+      const ch = own(await cs.generateKey(D({ name: 'HMAC', hash: D({ name: 'SHA-256' }), length: 128 }), true, cu('sign', 'verify')));
+      const cm = await cs.sign('HMAC', ch, cz);
+      const cb = own(await cs.importKey('raw', cz, 'PBKDF2', false, cu('deriveBits', 'deriveKey')));
+      const cp = D({ name: 'PBKDF2', hash: 'SHA-256', salt: cz, iterations: 60000 });
+      const cd = own(await cs.deriveKey(cp, cb, D({ name: 'AES-GCM', length: 256 }), true, cu('encrypt', 'decrypt')));
+      const cg = D({ name: 'AES-GCM', iv: cz, additionalData: cz, tagLength: 128 });
+      const cj = await cs.exportKey('jwk', ck);
+      cj.__proto__ = null;
+      cj.key_ops = cu('encrypt');
+      const ci = await cs.importKey('jwk', cj, 'AES-CBC', true, cu('encrypt'));
+      const cw = await cs.wrapKey('jwk', ch, ck, cbc);
+      const cv = await cs.unwrapKey('jwk', cw, ck, cbc, D({ name: 'HMAC', hash: 'SHA-256' }), false, cu('verify'));
+      const cr = await cs.importKey('jwk', D({ kty: 'RSA', n: 'qLOyhK-OtQs4cDSoYPFGxJGfMYdjzWxVmMiuSBGh4KvEx-CwgtaTpef87Wdc9GaFEncsDLxkp0LGxjD1M8jMcvYq6DPEC_JYQumEu3i9v5fAEH1VvbZi9cTg-rmEXLUUjvc5LdOq_5OuHmtme7PUJHYW1PW6ENTP0ibeiNOfFvs', e: 'AQAB' }), D({ name: 'RSA-OAEP', hash: 'SHA-1' }), true, cu('encrypt'));
+      const cf = await cs.importKey('raw', cz, 'HKDF', false, cu('deriveBits'));
+      const cc = own(structuredClone(ck)), cx = new MessageChannel();
+      const ca = new Promise((resolve) => { cx.port1.onmessage = (m) => resolve(m.data.k); });
+      cx.port2.postMessage(D({ k: cd }));
+      const co = own(await ca);
+      let cerr = '';
+      try { await cs.exportKey('raw', cv); } catch (e) { cerr = e.name; }
+      say('subtle ' + ce.byteLength + ' ' + (await cs.decrypt(cbc, ck, ce)).byteLength + ' ' + cm.byteLength + ' ' + (await cs.verify('HMAC', cv, cm, cz)) + ' ' + (await cs.deriveBits(cp, cb, 64)).byteLength + ' ' +
+        (await cs.decrypt(cg, co, await cs.encrypt(cg, cd, cz))).byteLength + ' ' + (await cs.exportKey('raw', ci)).byteLength + ' ' + (await cs.encrypt('RSA-OAEP', cr, cz)).byteLength + ' ' + (await cs.exportKey('spki', cr)).byteLength + ' ' +
+        (await cs.deriveBits(D({ name: 'HKDF', hash: 'SHA-512', salt: cz, info: cz }), cf, 80)).byteLength + ' ' + cerr);
+      say('key ' + cc.type + ' ' + cc.extractable + ' ' + cc.algorithm.name + ' ' + cc.algorithm.length + ' ' + cc.usages.length + ' ' + cr.algorithm.publicExponent.length + ' ' + cr.algorithm.hash.name + ' ' + (cc instanceof CryptoKey));
+    } catch (e) {
+      say('ERROR subtle ' + e + ' ' + e.stack);
+    }
+  })();
   console.log('line %s', 'x', { a: [1] }, new Error('e'));
   say('small ' + bytes.length + ' ' + crypto.randomUUID().length + ' ' + (performance.now() >= 0) + ' ' + matchMedia('(min-width: 1px)').matches + ' ' + navigator.userAgent.length + ' ' + CSS.supports('color', 'red'));
   reportError(new Error('reported'));
@@ -1305,7 +1366,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "edit 1111111100 true true 0 <b><i><u>ab</u></i></b>x y<div><br>d</div> insertText0x y,insertHTML0,deleteContentBackward0,deleteContentForward0,insertParagraph0,insertLineBreak0,historyUndo0,historyRedo0,formatBold0,formatItalic0,formatUnderline0, true true true true false off",
         "edit2 6 on true inherit", "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
-        "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500"] {
+        "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
+        "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = operations(true);
@@ -1442,7 +1504,7 @@ fn a_script_sees_its_own_changes_of_the_built_in_objects() {
 fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     let run = |sweep: bool| {
         let mut h = empty();
-        let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = '';".to_string() };
+        let sweep_text = if sweep { SWEEP.replace("NAMES", &names()) } else { "var hits = ''; var own = (n) => n;".to_string() };
         h.net.respond("GET", &format!("{A}/w.js"), ScriptedResponse::new(200, "text/javascript", format!("{sweep_text}\n{WORKER_OPERATIONS}").as_bytes()));
         serve(&mut h, "");
         eval(&mut h, "var result = null; var w = new Worker('/w.js'); var c = new MessageChannel(); w.onmessage = (e) => { result = e.data; }; w.onerror = (e) => { result = { hits: 'error ' + e.message, out: [] }; }; w.postMessage({ list: [1, 2, 3] }, [c.port1]); 0");
@@ -1453,7 +1515,8 @@ fn the_bindings_of_a_worker_call_no_function_that_the_worker_changed() {
     let (hits, plain) = run(false);
     assert_eq!(hits, "");
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "gzip zzzzzzzzzz", "read a", "byob 2055 113", "blob el", "blob clone w.txt a/b 2 wf"] {
+    for line in ["message 3 1", "fetch the data", "port 5", "broadcast 2 http://a.test ops", "gzip zzzzzzzzzz", "read a", "byob 2055 113", "blob el", "blob clone w.txt a/b 2 wf",
+        "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     let (hits, swept) = run(true);

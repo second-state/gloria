@@ -23,7 +23,8 @@ pub fn hkdf(algorithm: Algorithm, secret: &[u8], salt: &[u8], info: &[u8], len: 
 pub struct Pbkdf2 {
     algorithm: Algorithm,
     mac: Hmac,
-    salt: Vec<u8>,
+    /// The MAC with the salt as its input. The salt does not count again for each block: it can be long.
+    salted: Hmac,
     iterations: u32,
     len: usize,
     out: Vec<u8>,
@@ -36,7 +37,10 @@ pub struct Pbkdf2 {
 impl Pbkdf2 {
     /// `iterations` is 1 or more, and `len` is at most (2^32 - 1) blocks.
     pub fn new(algorithm: Algorithm, password: &[u8], salt: &[u8], iterations: u32, len: usize) -> Pbkdf2 {
-        Pbkdf2 { algorithm, mac: Hmac::new(algorithm, password), salt: salt.to_vec(), iterations, len, out: Vec::new(), done: 0, last: [0; 64], sum: [0; 64] }
+        let mac = Hmac::new(algorithm, password);
+        let mut salted = mac.clone();
+        salted.update(salt);
+        Pbkdf2 { algorithm, mac, salted, iterations, len, out: Vec::new(), done: 0, last: [0; 64], sum: [0; 64] }
     }
 
     /// Calculates at most `budget` iterations. The result is the number of iterations that it calculated.
@@ -45,8 +49,7 @@ impl Pbkdf2 {
         let mut left = budget;
         while left > 0 && self.out.len() < self.len {
             if self.done == 0 {
-                let mut mac = self.mac.clone();
-                mac.update(&self.salt);
+                let mut mac = self.salted.clone();
                 mac.update(&((self.out.len() / size) as u32 + 1).to_be_bytes());
                 self.last = mac.finish();
                 self.sum = self.last;
@@ -79,7 +82,7 @@ impl Pbkdf2 {
 
     /// The bytes of memory that the run holds.
     pub fn size(&self) -> usize {
-        std::mem::size_of::<Pbkdf2>() + self.salt.capacity() + self.out.capacity()
+        std::mem::size_of::<Pbkdf2>() + self.out.capacity()
     }
 }
 
