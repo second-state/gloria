@@ -41,4 +41,6 @@ mod webp;
 pub mod worker;
 mod worker_task;
 pub mod woff2;
+#[doc(hidden)]
+pub mod work;
 pub mod xml;

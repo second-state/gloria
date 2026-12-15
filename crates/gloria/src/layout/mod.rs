@@ -243,6 +243,7 @@ impl<'a> LayoutCx<'a> {
 
     /// Makes an empty box fragment at (0, 0) with the size of the content box plus padding and border.
     pub fn make_box(&self, b: &LayoutBox, content: GSize, dims: &Dims, role: &'static str) -> Fragment {
+        crate::work::layout_box();
         Fragment::new_box(
             Rect::new(0.0, 0.0, content.width + dims.bp_h(), content.height + dims.bp_v()),
             BoxFrag {
@@ -465,6 +466,7 @@ impl<'a> LayoutCx<'a> {
 
     /// The min-content and max-content widths of the content box of a box. The `width` property is not read.
     pub fn intrinsic(&mut self, b: &'a LayoutBox) -> (f32, f32) {
+        crate::work::layout_box();
         let key = b as *const LayoutBox;
         if let Some(v) = self.intrinsic.get(&key) {
             return *v;

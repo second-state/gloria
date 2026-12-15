@@ -747,8 +747,10 @@ without children, so it has no walk now: it ends at the heap limit of the page (
 commit before, it did not end in 300 s (`gloria-ref --time-limit 60`: the limit of real time applies only
 between two tasks).
 
-The tests are `crates/gloria/tests/dom_time.rs`: each one compares the time of `N` operations with the time of
-`4 N` operations. The five time tests fail on the commit before.
+The tests are `crates/gloria/tests/dom_time.rs`: each one compares the work of `N` operations with the work of
+`4 N` operations. The work is a count, not a time, so the load of the machine does not change a result: it is the
+number of the steps of the engine plus the number of the reads of a node of the tree (`gloria::work::nodes`).
+The five tests fail on the commit before.
 
 ### The controls of a form
 

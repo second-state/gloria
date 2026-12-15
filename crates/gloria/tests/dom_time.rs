@@ -1,7 +1,13 @@
-//! The time of the operations of the DOM tree that a script does in a loop (docs/performance.md, "The DOM
-//! tree"). Each operation must have a time for one call that does not grow with the size of the document. A test
-//! runs a loop of N operations and a loop of 4 N operations on a document with 4 times the nodes, and it
-//! compares the two times: a linear loop needs 4 times the time, a quadratic loop needs 16 times.
+//! The work of the operations of the DOM tree that a script does in a loop (docs/performance.md, "The DOM
+//! tree"). Each operation must have an amount of work for one call that does not grow with the size of the
+//! document. A test runs a loop of N operations and a loop of 4 N operations on a document with 4 times the
+//! nodes, and it compares the two amounts: a linear loop has 4 times the work, a quadratic loop has 16 times.
+//!
+//! The tests do not measure time: a time depends on the load of the machine. The work of a script is the number
+//! of the steps of the engine (the interpreter, and the native functions that count their loops as steps) plus
+//! the number of the reads of a node of the tree (`gloria::work::nodes`). The two numbers are counts, so a result
+//! does not change from one run to the next. A loop of Rust code that reads no node and counts no steps is not
+//! in the work.
 //!
 //! The second part of the file has the tests of the tables that make the operations fast: the tables must give
 //! the same answers as a walk of the tree.
@@ -9,15 +15,12 @@
 mod common;
 
 use common::{harness, Harness};
-use std::time::{Duration, Instant};
 
-/// The quotient of the two times that a test accepts. A linear loop has 4, a quadratic loop has 16.
-const QUOTIENT: u32 = 8;
-/// A time that the comparison adds: the times of a short loop are not exact.
-const SLACK: Duration = Duration::from_millis(10);
+/// The quotient of the two amounts of work that a test accepts. A linear loop has 4, a quadratic loop has 16.
+const QUOTIENT: u64 = 6;
 
 /// `GLORIA_GC_STRESS` is set: each safepoint collects, and the time of a collection grows with the heap. The time
-/// of each loop is then quadratic, so the tests run the loops and do not compare the times.
+/// of each loop is then quadratic, so the tests run small loops and do not compare the work.
 fn stress() -> bool {
     std::env::var_os("GLORIA_GC_STRESS").is_some()
 }
@@ -26,29 +29,24 @@ fn page() -> Harness {
     harness("<!doctype html><body></body>")
 }
 
-/// The time of `body` after `setup`, with the number `n` in the variable `N`. The smallest time of three runs.
-fn time(n: usize, setup: &str, body: &str) -> Duration {
-    let runs = if stress() { 1 } else { 3 };
-    (0..runs)
-        .map(|_| {
-            let mut h = page();
-            h.page.eval(&format!("var N = {n}; var b = document.body; {setup}; 0")).unwrap_or_else(|e| panic!("{setup}: {e}"));
-            let start = Instant::now();
-            h.page.eval(&format!("{body}; 0")).unwrap_or_else(|e| panic!("{body}: {e}"));
-            start.elapsed()
-        })
-        .min()
-        .expect("a run")
+/// The work of `body` after `setup`, with the number `n` in the variable `N`.
+fn work(n: usize, setup: &str, body: &str) -> u64 {
+    let mut h = page();
+    h.page.eval(&format!("var N = {n}; var b = document.body; {setup}; 0")).unwrap_or_else(|e| panic!("{setup}: {e}"));
+    let nodes = gloria::work::nodes();
+    h.page.eval(&format!("{body}; 0")).unwrap_or_else(|e| panic!("{body}: {e}"));
+    // The engine starts the count of the steps at the start of each task.
+    h.page.dom().steps + (gloria::work::nodes() - nodes)
 }
 
 /// The loop `body` is linear in `N`.
 fn linear(n: usize, setup: &str, body: &str) {
     // The stress mode makes each loop slow: a small number shows that the script is correct.
     let n = if stress() { 50 } else { n };
-    let small = time(n, setup, body);
-    let large = time(4 * n, setup, body);
+    let small = work(n, setup, body);
+    let large = work(4 * n, setup, body);
     if !stress() {
-        assert!(large < small * QUOTIENT + SLACK, "{body}\n{n} operations: {small:?}, {} operations: {large:?}", 4 * n);
+        assert!(large < small * QUOTIENT, "{body}\nthe work of {n} operations: {small}, of {} operations: {large}", 4 * n);
     }
 }
 
@@ -160,27 +158,30 @@ fn an_insertion_into_a_deep_tree_does_not_walk_the_ancestors() {
     let clone = "var t = document.createElement('div'); var cur = b";
     linear(3000, clone, "for (var i = 0; i < N; i++) cur = cur.appendChild(t.cloneNode(false))");
     let deep = format!("{clone}; for (var i = 0; i < N; i++) cur = cur.appendChild(t.cloneNode(false))");
-    // The number of insertions is the same for the two depths: the times are almost the same.
+    // The number of insertions is the same for the two depths: the two amounts of work are almost the same.
     let body = "for (var i = 0; i < 3000; i++) cur.appendChild(t.cloneNode(false)); if (!cur.isConnected) throw new Error('connected')";
-    let (small, large) = (time(if stress() { 50 } else { 2000 }, &deep, body), time(if stress() { 200 } else { 8000 }, &deep, body));
+    let (small, large) = (work(if stress() { 50 } else { 2000 }, &deep, body), work(if stress() { 200 } else { 8000 }, &deep, body));
     if !stress() {
-        assert!(large < small * 3 + SLACK, "3000 insertions at the depth 2000: {small:?}, at the depth 8000: {large:?}");
+        assert!(large < small * 2, "the work of 3000 insertions at the depth 2000: {small}, at the depth 8000: {large}");
     }
 }
 
 /// A script that puts a tree into the deepest element again and again reads the ancestors for the check of the
-/// DOM Standard. The walk counts as steps, so the step budget ends the task.
+/// DOM Standard. The walk counts as steps, so the step budget ends the task before the walks read many nodes.
+/// If the walk does not count, the task reads more than 1000 nodes for each step of the budget.
 #[test]
 fn the_step_budget_ends_a_script_that_moves_a_tree_into_a_deep_tree() {
+    const BUDGET: u64 = 2_000_000;
     let mut h = page();
-    h.page.set_step_budget(20_000_000);
-    let start = Instant::now();
+    h.page.set_step_budget(BUDGET);
+    let nodes = gloria::work::nodes();
     let result = h.page.eval(
         "var t = document.createElement('div'); var cur = document.body;
          for (;;) { var d = t.cloneNode(false); d.appendChild(t.cloneNode(false)); cur.appendChild(d); cur = d; }",
     );
     assert_eq!(result, Err("the task stopped".to_string()));
-    assert!(start.elapsed() < Duration::from_secs(60), "the task ended after {:?}", start.elapsed());
+    let nodes = gloria::work::nodes() - nodes;
+    assert!(nodes < BUDGET * 8, "the task read {nodes} nodes with a budget of {BUDGET} steps");
 }
 
 fn eval(h: &mut Harness, code: &str) -> String {

@@ -929,11 +929,13 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
 
 #[inline]
 fn node(vm: &Vm, n: NodeId) -> &Node {
+    crate::work::node();
     vm.host_data::<Node>(n.value()).expect("the handle refers to a node")
 }
 
 #[inline]
 fn node_mut(vm: &mut Vm, n: NodeId) -> &mut Node {
+    crate::work::node();
     vm.host_data_mut::<Node>(n.value()).expect("the handle refers to a node")
 }
 
