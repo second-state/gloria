@@ -889,7 +889,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 Unit::Close(_) => {
                     open.pop();
                 }
-                Unit::Abs(ab) => cx.push_abs(ab, Point::new(left, y)),
+                Unit::Abs(ab) => {
+                    let rtl = style.direction == Direction::Rtl;
+                    cx.push_abs(ab, Point::new(if rtl { right } else { left }, y), rtl);
+                }
                 _ => {}
             }
         }
@@ -1271,8 +1274,15 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 }
             }
             LeafKind::Abs { b: ab, block_level, sy } => {
-                let sx = if *block_level { left } else { x };
-                cx.push_abs(ab, Point::new(sx, *sy));
+                // In a block from right to left the static position is a right edge: the box grows to the left
+                // from the place that it has in the line.
+                let rtl = style.direction == Direction::Rtl;
+                let sx = match (*block_level, rtl) {
+                    (true, false) => left,
+                    (true, true) => right,
+                    (false, _) => x,
+                };
+                cx.push_abs(ab, Point::new(sx, *sy), rtl);
             }
             LeafKind::Mark { run, at } => {
                 flush(&mut pending, &mut frames, &mut line_children);

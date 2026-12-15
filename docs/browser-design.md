@@ -981,11 +981,20 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - A box with `direction: rtl`: the flex row starts at the right; the cross axis of a flex column starts at the right;
   the first column of a grid, of a table, and of a multi-column container is at the right; `justify-self: start` is the right side of a grid area;
   a block box whose margins are over-constrained gives the free space to its left margin; the list marker is at the right
-  of the list item. These are not done for `rtl`: the static position of an absolutely positioned box, the
-  over-constrained offsets of an absolutely positioned box, the absolutely positioned children of a grid, the
-  ellipsis of `text-overflow`, the visual order of the text of a list marker, the scroll origin of a scroll
-  container, and the initial containing block (a root with `dir=rtl` makes its content go from right to left, but the
-  page scrolls from the left). The tests are `crates/gloria/tests/bidi_layout.rs` and `crates/gloria-ref/pages/bidi.html`.
+  of the list item; the content of a scroll container overflows to the left ("Overflow and scrolling").
+- An absolutely positioned box in a containing block with `direction: rtl` (CSS 2.2, section 10.3.7): if `left`,
+  `width`, and `right` do not agree, `left` is ignored; a box with two `auto` margins that is too wide overflows
+  at the left. If `left` and `right` are `auto`, the box is at its static position, and the direction of the
+  block that has the static position decides the side: in a block from right to left, the right margin edge of
+  the box is at the right edge of the content, or at the place in the line where the box is in logical order
+  (`AbsPending::rtl`). The same for the static position in a flex container and in a grid. The grid area of an
+  absolutely positioned child of a grid from right to left counts its column lines from the right.
+- The initial containing block has the principal direction of the document ("Overflow and scrolling"): a root
+  element that is narrower than the viewport is at the right, and the rules above apply to the boxes whose
+  containing block is the viewport.
+- These are not done for `rtl`: the ellipsis of `text-overflow` and the visual order of the text of a list marker.
+  The tests are `crates/gloria/tests/bidi_layout.rs`, `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`, and
+  `crates/gloria-ref/pages/bidi.html`.
 
 ### Flex layout
 

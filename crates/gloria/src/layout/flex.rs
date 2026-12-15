@@ -155,7 +155,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
 
     for c in &b.children {
         if c.is_out_of_flow() {
-            cx.push_abs(c, Point::new(dims.content_x(), dims.content_y()));
+            // The static position is the start corner of the content box (CSS Flexible Box Layout 1, section 4.1).
+            let rtl = style.direction == Direction::Rtl;
+            cx.push_abs(c, Point::new(dims.content_x() + if rtl { content_w } else { 0.0 }, dims.content_y()), rtl);
         }
     }
 

@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- A document from right to left: the root element and the boxes in the initial containing block start at
+     the right. -->
+<html dir="rtl">
+<style>
+html { width: 300px; }
+body { margin: 0; font-size: 20px; line-height: 20px; }
+.a { position: absolute; width: 50px; height: 20px; }
+</style>
+<div style="height: 30px"></div>
+<div class="a" id="static"></div>
+<div class="a" id="over" style="top: 100px; left: 10px; right: 20px"></div>
+<div class="a" id="fixed" style="position: fixed; top: 150px"></div>

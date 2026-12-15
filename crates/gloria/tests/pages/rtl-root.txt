@@ -1,0 +1,7 @@
+viewport <anon> 0,0 400x300
+  block <html> 100,0 300x30
+    block <body> 100,0 300x30
+      block <div> 100,0 300x30
+  block <div#static> 350,30 50x20
+  block <div#over> 330,100 50x20
+  block <div#fixed> 350,150 50x20

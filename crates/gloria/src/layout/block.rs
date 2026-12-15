@@ -192,7 +192,8 @@ impl<'a> LayoutCx<'a> {
                 continue;
             }
             if c.is_out_of_flow() {
-                self.push_abs(c, Point::new(0.0, y + pending.value()));
+                let rtl = b.style.direction == Direction::Rtl;
+                self.push_abs(c, Point::new(if rtl { content_w } else { 0.0 }, y + pending.value()), rtl);
                 continue;
             }
             if c.is_floating() {

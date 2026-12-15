@@ -57,8 +57,12 @@ impl Dims {
 #[derive(Clone)]
 pub struct AbsPending<'a> {
     pub b: &'a LayoutBox,
-    /// The static position, relative to the border box of the fragment that is in work.
+    /// The static position, relative to the border box of the fragment that is in work: the top left corner
+    /// of the margin box that the box has in the flow, or the top right corner if `rtl` is true.
     pub pos: Point,
+    /// True if the containing block of the static position is from right to left (CSS 2.2, section 10.3.7):
+    /// then `pos` is the right edge, and the box grows to the left.
+    pub rtl: bool,
 }
 
 pub struct LayoutCx<'a> {
@@ -786,10 +790,11 @@ impl<'a> LayoutCx<'a> {
         }
     }
 
-    /// Records a box with `position: absolute` or `fixed`. `pos` is its static position.
-    pub fn push_abs(&mut self, b: &'a LayoutBox, pos: Point) {
+    /// Records a box with `position: absolute` or `fixed`. `pos` is its static position: the left edge, or the
+    /// right edge if `rtl` is true (the containing block of the static position is from right to left).
+    pub fn push_abs(&mut self, b: &'a LayoutBox, pos: Point, rtl: bool) {
         if self.measuring == 0 {
-            self.abs.push(AbsPending { b, pos });
+            self.abs.push(AbsPending { b, pos, rtl });
         }
     }
 
@@ -799,13 +804,14 @@ impl<'a> LayoutCx<'a> {
     pub fn resolve_abs(&mut self, mark: usize, frag: &mut Fragment, cb_rect: Rect, all: bool) {
         let pending: Vec<AbsPending<'a>> = self.abs.drain(mark..).collect();
         let mut keep = Vec::new();
+        let cb_rtl = frag.as_box().is_some_and(|b| b.style.direction == Direction::Rtl);
         for entry in pending {
             if !all && entry.b.style.position == Position::Fixed {
                 keep.push(entry);
                 continue;
             }
             let inner_mark = self.abs.len();
-            let mut child = self.layout_absolute(entry.b, cb_rect, entry.pos);
+            let mut child = self.layout_absolute(entry.b, cb_rect, cb_rtl, entry.pos, entry.rtl);
             if all {
                 // This is the viewport or a box with a filter: it is also the containing block of the fixed boxes
                 // inside `child`.
@@ -824,18 +830,20 @@ impl<'a> LayoutCx<'a> {
     }
 
     /// Lays out one absolutely positioned box in a containing block that its parent knows (a grid area).
-    /// `cb_rect` and the result are relative to the border box of the fragment of the parent.
-    pub fn layout_abs_in(&mut self, b: &'a LayoutBox, cb_rect: Rect, static_pos: Point) -> Fragment {
+    /// `cb_rect` and the result are relative to the border box of the fragment of the parent. `rtl` is true if
+    /// the parent is from right to left: then `static_pos` is the top right corner.
+    pub fn layout_abs_in(&mut self, b: &'a LayoutBox, cb_rect: Rect, static_pos: Point, rtl: bool) -> Fragment {
         let inner_mark = self.abs.len();
-        let mut child = self.layout_absolute(b, cb_rect, static_pos);
+        let mut child = self.layout_absolute(b, cb_rect, rtl, static_pos, rtl);
         let (dx, dy) = (child.rect.x, child.rect.y);
         self.shift_abs(inner_mark, dx, dy);
         child.compute_overflow();
         child
     }
 
-    /// Lays out one absolutely positioned box (CSS 2.2 sections 10.3.7 and 10.6.4).
-    fn layout_absolute(&mut self, b: &'a LayoutBox, cb_rect: Rect, static_pos: Point) -> Fragment {
+    /// Lays out one absolutely positioned box (CSS 2.2 sections 10.3.7 and 10.6.4). `cb_rtl` is true if the
+    /// containing block is from right to left, and `static_rtl` is true if `static_pos` is a right edge.
+    fn layout_absolute(&mut self, b: &'a LayoutBox, cb_rect: Rect, cb_rtl: bool, static_pos: Point, static_rtl: bool) -> Fragment {
         let style = &b.style;
         let cb = Cb { width: cb_rect.width, height: Some(cb_rect.height) };
         let dims = self.dims(style, cb.width);
@@ -877,12 +885,18 @@ impl<'a> LayoutCx<'a> {
                 let (ml, mr) = (style.margin_left.is_auto(), style.margin_right.is_auto());
                 match (ml, mr) {
                     (true, true) if free >= 0.0 => l + free / 2.0,
+                    // The box is too wide for two `auto` margins: the margin at the start is zero.
+                    (true, true) if cb_rtl => l + free,
                     (true, false) => l + free - dims.margin.right,
+                    // The values are over-constrained: `left` is ignored in a containing block from right to
+                    // left, and `right` in a containing block from left to right.
+                    (false, false) if cb_rtl => cb.width - r - dims.margin.right - bw,
                     _ => l + dims.margin.left,
                 }
             }
             (Some(l), None) => l + dims.margin.left,
             (None, Some(r)) => cb.width - r - dims.margin.right - bw,
+            (None, None) if static_rtl => static_pos.x - cb_rect.x - dims.margin.right - bw,
             (None, None) => static_pos.x - cb_rect.x + dims.margin.left,
         };
         let y = match (top, bottom) {
