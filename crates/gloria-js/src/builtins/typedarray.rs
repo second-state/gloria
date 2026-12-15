@@ -734,6 +734,7 @@ fn ta_copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         let Some(len) = view_length(&vm.heap, &d) else { return vm.type_err("The typed array is detached or out of bounds") };
         let size = d.ty.size();
         let limit = d.offset + len * size;
+        vm.tick(count as u64 * size as u64)?;
         let (mut to, mut from, mut n) = (d.offset + to as usize * size, d.offset + from as usize * size, count as usize * size);
         let back = from < to && to < from + n;
         if back {
@@ -872,20 +873,27 @@ fn ta_slice(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let fin = fin.min(len);
     let count = fin.saturating_sub(start);
     if ad.ty == d.ty {
-        // The specification copies one byte at a time. The two views can be on the same buffer.
+        // The specification copies one byte at a time, and the two views can be on the same bytes: on one buffer,
+        // or on two SharedArrayBuffer objects of one block.
         let size = d.ty.size();
-        let (mut from, mut to) = (d.offset + start * size, ad.offset);
-        let end = to + count * size;
-        while to < end {
-            let Some(b) = buf_mut(&mut vm.heap, d.buffer).with_bytes(|data| data.get(from).copied()) else { break };
-            let stored = buf_mut(&mut vm.heap, ad.buffer).with_bytes(|data| data.get_mut(to).map(|slot| *slot = b).is_some());
-            if !stored {
-                break;
+        let (from, to) = (d.offset + start * size, ad.offset);
+        let room = |buffer: ObjId, at: usize| buf(&vm.heap, buffer).len().saturating_sub(at);
+        let bytes = (count * size).min(room(d.buffer, from)).min(room(ad.buffer, to));
+        if d.buffer == ad.buffer {
+            vm.tick(bytes as u64)?;
+            buf_mut(&mut vm.heap, d.buffer).with_bytes(|data| (0..bytes).for_each(|i| data[to + i] = data[from + i]));
+        } else {
+            let mut part = [0; 4096];
+            let step = if buf(&vm.heap, d.buffer).shared && buf(&vm.heap, ad.buffer).shared { 1 } else { part.len() };
+            vm.tick((if step == 1 { bytes } else { bytes / 8 }) as u64)?;
+            for done in (0..bytes).step_by(step) {
+                let n = step.min(bytes - done);
+                buf(&vm.heap, d.buffer).read(from + done, &mut part[..n]);
+                buf_mut(&mut vm.heap, ad.buffer).write(to + done, &part[..n]);
             }
-            from += 1;
-            to += 1;
         }
     } else {
+        vm.tick(count as u64 * 2)?;
         for (n, k) in (start..fin).enumerate() {
             let v = elem(vm, &d, k);
             set_element(vm, &ad, Some(n), v)?;

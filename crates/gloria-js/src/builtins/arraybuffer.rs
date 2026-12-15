@@ -556,7 +556,9 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value], shared: bool) -> JsResult<Val
     let (first, new_len) = (first as usize, new_len as usize);
     let cur = buf(&vm.heap, o).len();
     if first < cur {
-        let mut bytes = vec![0; new_len.min(cur - first)];
+        let count = new_len.min(cur - first);
+        vm.tick((count / 8) as u64)?;
+        let mut bytes = vec![0; count];
         buf(&vm.heap, o).read(first, &mut bytes);
         buf_mut(&mut vm.heap, n).write(0, &bytes);
     }
@@ -691,10 +693,11 @@ fn ab_slice_to_immutable(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<V
         return vm.range_err("The ArrayBuffer is now smaller than the end of the slice");
     }
     let (first, fin) = (first as usize, fin.max(first) as usize);
+    vm.tick(((fin - first) / 8) as u64)?;
+    let n = new_plain_buffer(vm, (fin - first) as f64)?;
     let bytes = buf(&vm.heap, o).data[first..fin].to_vec();
-    let n = new_plain_buffer(vm, 0.0)?;
     let nb = buf_mut(&mut vm.heap, n);
-    nb.data = bytes;
+    nb.write(0, &bytes);
     nb.immutable = true;
     Ok(Value::obj(n))
 }
