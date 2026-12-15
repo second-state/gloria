@@ -456,3 +456,57 @@ fn a_list_and_inline_content_are_in_columns() {
     assert_eq!(h.rect("m"), r(0.0, 0.0, 110.0, 20.0));
     assert_eq!(h.rect("b"), r(60.0, 0.0, 50.0, 20.0));
 }
+
+#[test]
+fn the_columns_follow_the_direction() {
+    let h = page(
+        "<div id=m style='direction:rtl;columns:3;column-gap:20px;column-rule:4px solid #f00'>
+           <div id=a style='height:40px;break-inside:avoid'></div><div id=b style='height:40px;break-inside:avoid'></div><div id=c style='height:40px;break-inside:avoid'></div>
+         </div>",
+    );
+    // The first column is at the right edge of the content box.
+    assert_eq!(h.rect("a"), r(280.0, 0.0, 120.0, 40.0));
+    assert_eq!(h.rect("b"), r(140.0, 0.0, 120.0, 40.0));
+    assert_eq!(h.rect("c"), r(0.0, 0.0, 120.0, 40.0));
+    let rules: Vec<f32> = h
+        .page
+        .display_list()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Border { rect, .. } => Some(rect.x + rect.width / 2.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rules, [270.0, 130.0]);
+    // The columns that do not fit are at the left of the content box. A spanning box has the full width.
+    let h = page(
+        "<div id=m style='direction:rtl;columns:2;column-gap:0;column-fill:auto;height:40px;margin-left:100px'>
+           <div id=a style='height:40px'></div><div id=b style='height:40px'></div><div id=c style='height:40px'></div>
+         </div>
+         <div id=n style='direction:rtl;columns:2;column-gap:0'><div id=d style='height:20px;break-inside:avoid'></div><h2 id=s style='column-span:all;margin:0;height:10px'></h2><div id=e style='height:20px;break-inside:avoid'></div></div>",
+    );
+    assert_eq!(h.rect("a"), r(250.0, 0.0, 150.0, 40.0));
+    assert_eq!(h.rect("b"), r(100.0, 0.0, 150.0, 40.0));
+    assert_eq!(h.rect("c"), r(-50.0, 0.0, 150.0, 40.0));
+    assert_eq!(h.rect("d"), r(200.0, 40.0, 200.0, 20.0));
+    assert_eq!(h.rect("s"), r(0.0, 60.0, 400.0, 10.0));
+    assert_eq!(h.rect("e"), r(200.0, 70.0, 200.0, 20.0));
+}
+
+#[test]
+fn a_box_with_a_filter_does_not_break() {
+    for effect in ["filter:blur(1px)", "backdrop-filter:blur(1px)"] {
+        let h = page(&format!(
+            "<div id=m style='columns:2;column-gap:0;column-fill:auto;height:100px'>
+               <div id=a style='height:60px'></div><div id=f style='{effect};height:60px'></div>
+             </div>"
+        ));
+        assert_eq!(h.rect("f"), r(200.0, 0.0, 200.0, 60.0), "{effect}");
+    }
+    // Without the filter, the box has a part in each column.
+    let h = page(
+        "<div id=m style='columns:2;column-gap:0;column-fill:auto;height:100px'><div id=a style='height:60px'></div><div id=f style='height:60px'></div></div>",
+    );
+    assert_eq!(h.rect("f"), r(0.0, 0.0, 400.0, 100.0));
+}

@@ -116,6 +116,7 @@ fn breakable(f: &Fragment) -> bool {
         && !s.is_out_of_flow()
         && !s.clips_overflow()
         && !s.has_transform()
+        && !s.has_filter()
         && s.break_inside != BreakInside::Avoid
 }
 
@@ -423,6 +424,12 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     let dims = cx.dims(style, cb.width);
     let mark = cx.abs.len();
     let (count, width, gap) = columns(style, content_w);
+    // The first column is at the start of the inline direction (CSS Multi-column Layout 1, section 2).
+    let rtl = style.direction == Direction::Rtl;
+    let column_x = |j: usize| {
+        let x = j as f32 * (width + gap);
+        if rtl { content_w - width - x } else { x }
+    };
     let ratio_h = if forced_height.is_none() { cx.ratio_height(style, content_w, cb.height, &dims) } else { None };
     let inner_h = match forced_height {
         Some(h) => Some(h),
@@ -486,7 +493,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
             tallest
         });
         for (j, t) in tops.iter().enumerate() {
-            cols.push(Col { top: *t, cut: (t + height).min(next_row), x: j as f32 * (width + gap), y });
+            cols.push(Col { top: *t, cut: (t + height).min(next_row), x: column_x(j), y });
         }
         // The columns of the last row are as high as the rest of a container with a height. The parts of the
         // boxes keep the height of the content.
@@ -549,7 +556,9 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
         let plain = plain(cx);
         for row in &rows {
             for j in 1..row.columns {
-                let rect = Rect::new(ox + j as f32 * (width + gap) - gap, oy + row.y, gap, row.height);
+                // The gap is before column `j` in the inline direction.
+                let x = if rtl { column_x(j) + width } else { column_x(j) - gap };
+                let rect = Rect::new(ox + x, oy + row.y, gap, row.height);
                 frag.children.push(Fragment::new_box(
                     rect,
                     BoxFrag {

@@ -351,8 +351,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   names it. A block that breaks has more than one fragment for one node: the first has the role `block`, the others
   `block-part`. A box with `column-span: all` records its place in `LayoutCx::spanners`; a new path into a formatting
   context that does not go through `layout_box` must take that list away. The rules are fragments with the role
-  `column-rule`, and the paint reads their style from the container. A flex container, a grid, a table, and a
-  multi-column container do not break between columns. The tests are `crates/gloria/tests/multicol.rs`,
+  `column-rule`, and the paint reads their style from the container. A flex container, a grid, a table, a
+  multi-column container, and a box with a transform or a filter do not break between columns. The first column
+  is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking

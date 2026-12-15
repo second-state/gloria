@@ -901,7 +901,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   follows `direction`. The caret moves in logical order: the arrow keys move to the next or the previous character in
   the string, not to the left or to the right on the screen.
 - A box with `direction: rtl`: the flex row starts at the right; the cross axis of a flex column starts at the right;
-  the first column of a grid and of a table is at the right; `justify-self: start` is the right side of a grid area;
+  the first column of a grid, of a table, and of a multi-column container is at the right; `justify-self: start` is the right side of a grid area;
   a block box whose margins are over-constrained gives the free space to its left margin; the list marker is at the right
   of the list item. These are not done for `rtl`: the static position of an absolutely positioned box, the
   over-constrained offsets of an absolutely positioned box, the absolutely positioned children of a grid, the
@@ -981,15 +981,17 @@ that is not `auto` is a multi-column container. It makes a new block formatting 
 
 **The columns.** `multicol::columns` is the pseudo-algorithm of section 3: `column-count` gives the number of the
 columns; `column-width` gives the largest number of columns of that width that fit; with the two properties the count
-is the largest number. `column-gap: normal` is 1em. The used count is at most 1000.
+is the largest number. `column-gap: normal` is 1em. The used count is at most 1000. The first column is at the
+start of the inline direction: at the right edge of the content box for `direction: rtl`.
 
 **The strip.** The container lays out its content one time, as one block formatting context that has the width of a
 column and no end. The block layout and the inline layout do not know about columns. Then the container finds three
 kinds of places in the fragment tree of the strip (`collect`):
 
 - An atom does not break: a line box, a replaced box, a float, a box with `break-inside: avoid`, a box that clips its
-  overflow, a box with a transform, and each box that is not a block container in normal flow (a flex container, a
-  grid, a table, a multi-column container). The top border and the top padding of a block are one atom with the
+  overflow, a box with a transform or with a filter (`filter`, `backdrop-filter`), and each box that is not a block
+  container in normal flow (a flex container, a grid, a table, a multi-column container). The top border and the
+  top padding of a block are one atom with the
   first line of the block. Atoms that overlap (a float and the lines next to it) are one atom.
 - A slice breaks at each position: the part of a block that has no content (a block with a height and no children,
   the bottom padding).
@@ -1005,7 +1007,8 @@ end is outside of the column; the next content starts the next column. `break-be
   between that height and the height of one column: 17 runs of `fill`, each with at most count + 1 columns. The content
   has no second layout.
 - A container with a `height` or a `max-height` has columns that are not higher. The content that does not fit makes
-  more columns in the inline direction, outside of the content box.
+  more columns in the inline direction, outside of the content box. For `direction: rtl` these columns are at the
+  left of the content box, and the container does not scroll to them ("Inline layout": the scroll origin).
 - `column-fill: auto` with a height fills each column to the height. Without a height, the content is in the first column.
 - A container makes at most 1000 columns. The content after the last break stays in the last column.
 
@@ -1043,7 +1046,7 @@ a container has one layout for each layout of its parent (`tests/layout_time.rs`
 The limits of multi-column layout:
 
 - A flex container, a grid, a table, a multi-column container, and a box that clips its overflow do not break
-  between columns. A box with a transform does not break.
+  between columns. A box with a transform or with a filter does not break.
 - `orphans` and `widows` do not parse: a break can be after the first line or before the last line of a block.
   `break-before`, `break-after`, and `break-inside` have an effect only for columns; the values `avoid` of
   `break-before` and `break-after` and the values for pages parse and do nothing (`CSS.supports` is false for them).
