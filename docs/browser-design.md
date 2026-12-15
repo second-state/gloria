@@ -649,7 +649,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -715,7 +715,7 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `display: ruby` and `-webkit-box`,
-`white-space: break-spaces`, `word-break: keep-all`,
+`white-space: break-spaces`, `hyphens: auto`,
 a gradient in `list-style-image`, the sizes `stretch` and `-webkit-fill-available`, the style of a line in
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
@@ -943,10 +943,56 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - An inline formatting context has a list of items: text, the start and the end of an inline box, atomic inlines
   (inline-block, replaced element, form control), forced breaks, floats, and the places of absolutely positioned boxes.
 - White space is collapsed or kept as `white-space` says (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`).
-- Break opportunities come from a small implementation of UAX 14: after a space, after a hyphen, before and after an ideograph
-  (CJK ideographs, kana, full-width forms), not before closing punctuation, not after opening punctuation.
-  The full line breaking tables of UAX 14 are not implemented.
-- `overflow-wrap: anywhere`/`break-word` and `word-break: break-all` permit a break between two characters when a word is longer than the line.
+- Break opportunities come from the Unicode Line Breaking Algorithm: `crate::linebreak` is UAX 14 of Unicode 17.0.0
+  with the rules LB2 to LB31. The tailorable rules have their default behavior: the rules for numbers (LB25), for
+  the clusters of the Brahmic scripts (LB28a), for emoji and regional indicators (LB30a, LB30b), and for quotation
+  marks next to East Asian characters (LB15a, LB15b, LB19a). `scripts/gen-linebreak-tables.py` writes the table from
+  the files of `scripts/get-ucd.sh`: the Line_Break class of each character after rule LB1, East_Asian_Width for the
+  quotation rules, and the parts of some classes that one rule reads (General_Category Pi and Pf of a quotation mark,
+  the dotted circle, an Extended_Pictographic code point that is not assigned). One character is one byte.
+  `tests/linebreak_conformance.rs` runs `LineBreakTest.txt` of the UCD; all 19338 tests pass. The algorithm is one
+  loop with a context of a fixed size, not recursion.
+- There is no dictionary. The characters of the class SA (Thai, Lao, Khmer, Myanmar) are letters (rule LB1): a run of
+  them breaks only at its spaces and at U+200B. `hyphens: auto` is `manual`, and `CSS.supports` is false for it.
+- The layout collects the text of an inline formatting context after the white space processing and gives it to
+  the algorithm in one piece (`layout::linebreak::Finder`), so a break opportunity follows the text, not the
+  elements: the boundary of an inline box does not make an opportunity and does not remove one. A collapsed space
+  is one U+0020. A forced line break ends the text. An atomic inline ends it too: a line can break before and after
+  an atomic inline, also next to a character that forbids a break (U+00A0 too), but not next to a character of the
+  classes GL (other than U+00A0), WJ, and ZWJ (CSS Text 3, section 5.1). A character of the classes BK and NL
+  (U+000B, U+0085, U+2028, U+2029) forces a line break with each `white-space`.
+  A word is the text between two opportunities; the min-content width reads the same words.
+- `white-space` decides if a line can break at an opportunity: the text of a character decides for the place
+  before it, and the text of a space decides for the place after that space.
+- The properties change the class of a character before the algorithm runs (`layout::linebreak::Tailor`; CSS Text 3,
+  sections 5.2 and 5.3):
+  - `word-break: break-all`: a letter or a digit (AL, HL, NU) is an ideograph (ID). `keep-all`: no opportunity
+    between two typographic letter units (letters, digits, ideographs, and their marks). `break-word` is `normal` with
+    `overflow-wrap: anywhere`.
+  - `line-break: strict`: a small kana or a prolonged sound mark (CJ) is NS, so it does not start a line. The other
+    values: it is ID. `auto` is `normal`.
+  - `line-break: normal` and `loose`, if the content language is Chinese or Japanese: an opportunity is before
+    U+301C and U+30A0.
+  - `line-break: loose`: an opportunity is before an iteration mark (U+3005, U+303B, U+309D, U+309E, U+30FD, U+30FE),
+    between two inseparable characters (IN), and before U+2010 and U+2013 after an ideograph. If the content
+    language is Chinese or Japanese: also before the centered punctuation marks (U+30FB, U+FF1A, U+FF1B, U+FF65,
+    U+203C, U+2047 to U+2049, U+FF01, U+FF1F), before a suffix, and after a prefix (PO and PR with East_Asian_Width
+    A, F, or W). The layout gives these characters the class ID.
+  - `line-break: anywhere`: each character is ID, but the classes that join characters to one typographic character
+    unit stay (combining marks, emoji modifiers, regional indicators, Hangul jamo, the Brahmic classes).
+  - The content language is the nearest `lang` attribute in the flat tree. It is Chinese or Japanese if the value
+    starts with `zh` or `ja`. The box tree reads it only for a text with a character that depends on it.
+- `hyphens: manual` (and `auto`): U+00AD is a break opportunity (class BA). It is never drawn. If a line ends after
+  it, the word shows U+002D at its end, and the hyphen must fit on the line if the line has another place to end.
+  The min-content width has the hyphen. `hyphens: none`: U+00AD is not an opportunity.
+- `overflow-wrap: anywhere` and `break-word` permit a break between two typographic character units when a word is
+  longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
+  of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
+- Not done: a tab stop (a kept tab is eight spaces), `white-space: break-spaces` (it is `pre-wrap`), the longhands
+  of `white-space` (`white-space-collapse`, `text-wrap`), `hyphenate-character`, `word-break: auto-phrase`, and
+  `text-wrap: balance`. A text control breaks its lines with its own small rules (`input/text.rs`).
+  The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
+  `crates/gloria-ref/pages/linebreak.html`.
 - The Text interface measures each word. The measurements are cached for one layout.
 - For the max-content width of the container, an atomic inline has its own max-content width. For the
   min-content width, it has its min-content width.
@@ -4044,7 +4090,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
 
 - The selection of text outside of a text control.
 - Vertical writing modes. For bidirectional text, the parts of `direction: rtl` that are not done are in section 6,
-  "Inline layout". The line breaker does not have all classes of UAX 14, and it has no hyphenation.
+  "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
+  and Myanmar text without spaces.
 - For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
   "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
   a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.

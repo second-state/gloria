@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Line breaking</title>
+<style>
+  body { margin: 20px; font: 16px/1.5 sans-serif; background: #f4f1ea; color: #1f2933; }
+  h2 { font-size: 15px; margin: 16px 0 6px; }
+  .row { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+  .box { background: white; border: 1px solid #9aa5b1; padding: 4px 8px; margin: 0 0 8px; width: 120px; }
+  .narrow { width: 64px; }
+  .min { width: min-content; }
+  .label { font-size: 12px; color: #52606d; display: block; }
+  .chip { display: inline-block; width: 14px; height: 14px; background: #2463eb; vertical-align: middle; }
+  b { color: #c2410c; }
+</style>
+</head>
+<body>
+<h2>Words, punctuation, numbers, and a URL</h2>
+<div class="row">
+  <p class="box">A line ends after a space (never before one) and after a hy-phen-at-ed word.</p>
+  <p class="box">He said “stop” (twice), paid $1,234.50 and left 100% sure!</p>
+  <p class="box">https://example.org/a/long/path?query=value</p>
+</div>
+
+<h2>Chinese, Japanese, and Korean</h2>
+<div class="row">
+  <p class="box" lang="zh">潮汐是海水在月球和太阳的引力作用下，发生的周期性涨落现象（每天两次）。</p>
+  <p class="box" lang="ja">キャッチャーは「ちょっと待って」と言った。人々は笑った……</p>
+  <p class="box" lang="ko">한국어 문장은 띄어쓰기와 음절 사이에서 줄을 바꿉니다.</p>
+</div>
+
+<h2>line-break: strict, normal, loose, anywhere</h2>
+<div class="row" lang="ja">
+  <p class="box narrow" style="line-break: strict"><span class="label">strict</span>きゃっきゃ人々〜何？</p>
+  <p class="box narrow" style="line-break: normal"><span class="label">normal</span>きゃっきゃ人々〜何？</p>
+  <p class="box narrow" style="line-break: loose"><span class="label">loose</span>きゃっきゃ人々〜何？</p>
+  <p class="box narrow" style="line-break: anywhere"><span class="label">anywhere</span>(a) “b”, c!</p>
+</div>
+
+<h2>word-break: normal, break-all, keep-all, break-word</h2>
+<div class="row">
+  <p class="box narrow"><span class="label">normal</span>international 你好世界你好</p>
+  <p class="box narrow" style="word-break: break-all"><span class="label">break-all</span>international 你好世界你好</p>
+  <p class="box narrow" style="word-break: keep-all"><span class="label">keep-all</span>international 你好世界，你好</p>
+  <p class="box narrow" style="word-break: break-word"><span class="label">break-word</span>international 你好世界你好</p>
+</div>
+
+<h2>overflow-wrap: normal, break-word, anywhere, and the min-content width</h2>
+<div class="row">
+  <p class="box narrow"><span class="label">normal</span>incomprehensibilities</p>
+  <p class="box narrow" style="overflow-wrap: break-word"><span class="label">break-word</span>incomprehensibilities</p>
+  <p class="box narrow" style="overflow-wrap: anywhere"><span class="label">anywhere</span>incomprehensibilities</p>
+</div>
+<p class="box min" style="overflow-wrap: break-word">abcdef ghi</p>
+<p class="box min" style="overflow-wrap: anywhere">abcdef ghi</p>
+<p class="box min">你好。世界</p>
+
+<h2>Soft hyphens, hyphens: none, wbr, U+200B, and no-break spaces</h2>
+<div class="row">
+  <p class="box narrow"><span class="label">manual</span>incom&shy;pre&shy;hen&shy;si&shy;bil&shy;i&shy;ties</p>
+  <p class="box narrow" style="hyphens: none"><span class="label">none</span>incom&shy;pre&shy;hen&shy;si&shy;bil&shy;i&shy;ties</p>
+  <p class="box narrow"><span class="label">wbr</span>incompre<wbr>hensi<wbr>bilities</p>
+  <p class="box narrow"><span class="label">U+200B</span>incompre&#x200B;hensi&#x200B;bilities</p>
+  <p class="box narrow"><span class="label">nbsp</span>10&nbsp;km 20&nbsp;km 30&nbsp;km</p>
+</div>
+
+<h2>Break opportunities follow the text, not the elements</h2>
+<div class="row">
+  <p class="box narrow">abcdef<b>)</b> ghijk<b>!</b> lm<b>nop</b>qr <b>(</b>stuv</p>
+  <p class="box narrow" lang="zh">你好世<b>。</b>界你<b>「</b>好」</p>
+  <p class="box narrow">abcdef<span class="chip"></span>) gh&#x2060;<span class="chip"></span></p>
+</div>
+
+<h2>white-space: nowrap, pre, pre-wrap, pre-line</h2>
+<div class="row">
+  <p class="box narrow" style="white-space: nowrap">no wrap here</p>
+  <p class="box narrow" style="white-space: pre">pre  keeps
+all of it</p>
+  <p class="box narrow" style="white-space: pre-wrap">pre-wrap  keeps
+and wraps the lines</p>
+  <p class="box narrow" style="white-space: pre-line">pre-line   keeps
+the breaks only</p>
+</div>
+
+<h2>Emoji, flags, and Thai (no dictionary)</h2>
+<div class="row">
+  <p class="box narrow">👍🏽👍🏽👍🏽 🇩🇪🇫🇷🇯🇵🇰🇷 👨‍👩‍👧👨‍👩‍👧</p>
+  <p class="box narrow" lang="th">ภาษาไทยไม่มีช่องว่าง ระหว่างคำ</p>
+</div>
+</body>
+</html>

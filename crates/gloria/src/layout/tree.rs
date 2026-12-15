@@ -123,6 +123,9 @@ pub struct LayoutBox {
     /// For a text box: the byte offset of its text in the text of its node. The box of a first letter and the
     /// box after it are parts of one text node.
     pub text_start: u32,
+    /// For a text box: the content language is Chinese or Japanese. The layout reads it only for a text with a
+    /// character whose line breaking depends on the language, so it is false for each other text.
+    pub cjk: bool,
 }
 
 impl Drop for LayoutBox {
@@ -138,7 +141,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1), text_start: 0 };
+        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1), text_start: 0, cjk: false };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -649,7 +652,32 @@ impl Builder<'_> {
     fn text_box(&self, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
         // A text box has the inherited properties of its parent and no box properties.
         let s = self.anonymous(style, Display::Inline);
-        LayoutBox::new(s, node, BoxKind::Text(transform_text(text, style.text_transform)))
+        let mut b = LayoutBox::new(s, node, BoxKind::Text(transform_text(text, style.text_transform)));
+        b.cjk = self.is_cjk(style, node, text);
+        b
+    }
+
+    /// True if the line breaking of a text depends on the content language (CSS Text 3, section 5.3), and the
+    /// language is Chinese or Japanese: the nearest `lang` attribute in the flat tree starts with `zh` or `ja`.
+    fn is_cjk(&self, style: &ComputedStyle, node: Option<NodeId>, text: &str) -> bool {
+        if text.is_ascii() || style.line_break == LineBreak::Strict || style.line_break == LineBreak::Anywhere {
+            return false;
+        }
+        if style.line_break != LineBreak::Loose && !text.contains(['\u{301C}', '\u{30A0}']) {
+            return false;
+        }
+        let dom = self.dom;
+        let mut at = node;
+        while let Some(n) = at {
+            if let Some(lang) = dom.attr(n, "lang") {
+                let lang = lang.as_bytes();
+                return lang.len() >= 2
+                    && (lang[..2].eq_ignore_ascii_case(b"zh") || lang[..2].eq_ignore_ascii_case(b"ja"))
+                    && lang.get(2).is_none_or(|c| *c == b'-');
+            }
+            at = dom.flat_parent_element(n);
+        }
+        false
     }
 
     /// The boxes of one element. An element makes zero boxes, one box, or (for an inline box with block children) more.

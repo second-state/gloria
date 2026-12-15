@@ -704,3 +704,31 @@ fn editable_page_selects_and_edits() {
     run_script(&mut page, &text, &clock, "wait 530").expect("the steps");
     assert_ne!(shown.data(), render_page(&page, &text).data());
 }
+
+#[test]
+fn linebreak_page() {
+    let (mut page, _) = render("linebreak.html");
+    assert_eq!(page.title(), "Line breaking");
+    // The sizes of the boxes with a selector, as "width,height" for each.
+    let mut sizes = |selector: &str| -> Vec<(f32, f32)> {
+        let script = format!("[...document.querySelectorAll('{selector}')].map(e => {{ const r = e.getBoundingClientRect(); return r.width + ',' + r.height; }}).join(';')");
+        let text = page.eval(&script).expect("the sizes");
+        text.split(';').map(|p| p.split_once(',').map(|(w, h)| (w.parse().expect("a width"), h.parse().expect("a height"))).expect("two numbers")).collect()
+    };
+    // The min-content width: `overflow-wrap: anywhere` breaks the word, `break-word` does not, and the
+    // ideographs break but the full stop stays with the ideograph before it.
+    let min = sizes(".min");
+    assert!(min[1].0 < min[0].0, "{min:?}");
+    assert!(min[2].1 > min[0].1, "{min:?}");
+    // The word with soft hyphens has more lines than the same word with `hyphens: none`, and the words with
+    // `wbr` and with U+200B have the same lines.
+    let narrow = sizes("h2:nth-of-type(6) + .row > .narrow");
+    assert!(narrow[0].1 > narrow[1].1, "{narrow:?}");
+    assert!(narrow[2].1 > narrow[1].1 && narrow[2].1 == narrow[3].1, "{narrow:?}");
+    // `nowrap` and `pre` have one and two lines; `pre-wrap` has more.
+    let space = sizes("h2:nth-of-type(8) + .row > .narrow");
+    assert!(space[0].1 < space[1].1 && space[1].1 < space[2].1, "{space:?}");
+    // `strict` keeps each small kana with the kana before it, so its lines are not the lines of `loose`.
+    let strict = sizes("h2:nth-of-type(3) + .row > .narrow");
+    assert!(strict[0].1 != strict[2].1, "{strict:?}");
+}
