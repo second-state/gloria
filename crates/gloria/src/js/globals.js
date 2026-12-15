@@ -614,6 +614,18 @@
       return this.#rules;
     }
   }
+  // `@starting-style` with a block of rules (CSS Transitions 2, section 3.3.1).
+  class CSSStartingStyleRule extends CSSRule {
+    #rules = null;
+    // The list is made at the first read, as the list of `CSSLayerBlockRule`.
+    get cssRules() {
+      if (this.#rules === null) {
+        const text = ruleText(this);
+        this.#rules = splitRules(text.slice(text.indexOf('{') + 1, text.length - 1)).map((t) => makeRule(t, ruleSheet(this), this));
+      }
+      return this.#rules;
+    }
+  }
   class CSSLayerStatementRule extends CSSRule {
     #names;
     constructor(key, text, sheet, parent) {
@@ -637,6 +649,7 @@
     const at = /^@([-\w]+)/.exec(text);
     const name = at === null ? '' : at[1].toLowerCase();
     if (name === 'layer') return new (text.endsWith('}') ? CSSLayerBlockRule : CSSLayerStatementRule)(secret, text, sheet, parent);
+    if (name === 'starting-style' && text.endsWith('}')) return new CSSStartingStyleRule(secret, text, sheet, parent);
     return new (name === 'import' ? CSSImportRule : CSSRule)(secret, text, sheet, parent);
   };
   const sheets = new WeakMap();
@@ -788,7 +801,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, CSSRule, CSSImportRule, CSSLayerBlockRule, CSSLayerStatementRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, CSSRule, CSSImportRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule]) { tag(C, C.name); expose(C.name, C); }
   Object.defineProperty(win.HTMLStyleElement.prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   // The sheets of the `style` elements. The sheets of the `link` elements are not in the list.
   for (const name of ['Document', 'ShadowRoot']) {

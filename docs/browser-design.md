@@ -382,7 +382,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
   nested parentheses are read (Media Queries 4, section 3).
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
   (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
-  `@-webkit-keyframes`, and `@layer` (the section "Cascade layers"). Other at-rules are skipped.
+  `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), and `@starting-style` (the section
+  "Transitions and animations"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -651,7 +652,7 @@ Round 1 (this round):
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
-`transition-timing-function`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
+`transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
 
 `content` is `normal`, `none`, or a list of strings, `attr()`, `counter()`, `counters()`, `open-quote`, `close-quote`,
@@ -754,8 +755,45 @@ the effects. A property whose value changed, and that `transition-property` name
 shorthand), starts a transition if the two values have values between them and the duration plus the delay is
 more than zero. A property with a transition that runs starts the new transition from its value of now. If the
 new end is the start of the old transition, the new transition is shorter: it takes the part of the duration that
-the old transition used (CSS Transitions, section 3.1). A property that is not in `ANIMATABLE` has no transition.
-An element that had no box (`display: none`) starts no transition.
+the old transition used (CSS Transitions, section 3.1).
+
+**Discrete transitions** (CSS Transitions 2, section 2.2). `transition-behavior` is a list of `normal` and
+`allow-discrete`; the `transition` shorthand has it in each item. With `allow-discrete`, a transition starts also
+between two values that have no values between them: a property that is not in `ANIMATABLE` (`float`,
+`text-align`, `border-top-style`, `display`, and each other longhand except the transition and animation
+properties), and two values of a property of `ANIMATABLE` that do not interpolate (`width: auto` and a length). The
+value changes at the middle of the transition, after the timing function. Such a transition is a transition as
+each other one: it has the four events, an `Animation` object (`CSSTransition`), and the faster reverse. The
+`Animator` holds its two values as the two styles that have them (`animate::Value::Discrete`), and it compares
+them with `Prop::same`. With `transition-property: all`, `restyle` compares each longhand only if the style has
+`allow-discrete` or the element has a transition that runs. A custom property has no transition.
+
+`display` is the exception (CSS Display 4, section 2.9): between `none` and another value, the box shows while
+the progress is between 0 and 1. Thus an element that changes to `display: none` with a transition of `display`
+keeps its box until the end, and an element that changes from `none` gets its box after the delay. The rules:
+
+- The cascade gives an element whose style has `display: none` to `restyle` only if the element had a box and
+  `Animator::keeps_box` is true: the style asks for a transition of `display` with `allow-discrete`, or one runs.
+  If the style with the effects has `display: none` too, the element loses its effects, and no event tells it
+  (`transitionrun` included). An element with `display: none` in the style of the cascade has no animations of
+  `animation-name`.
+- A change of `display` by an effect has the damage `Inherit`: the descendants of a box without `display` have
+  no styles, so the cascade runs for them when the box comes or goes.
+- `content-visibility` and `overlay` are not properties of the engine.
+
+**The starting style** (`@starting-style`; CSS Transitions 2, section 3.3). An element that has no style before a
+change (its first style, or the style after a time without a box) starts no transition, because it has no value
+to start from. `@starting-style` gives that value. The parser reads the rule in two forms: with style rules in
+its block, and in the block of a style rule with declarations (the form of CSS Nesting; the other parts of CSS
+Nesting are not implemented). A style rule of the two forms is a `StyleRule` with `starting: true`. Such a rule
+has its place in the cascade as each other rule (the specificity, the order, the layer, `@media`, `@supports`),
+but the cascade skips it. For an element that has transitions with a time, no box before the pass, and no base
+style in the `Animator`, the cascade runs a second time with these rules (`Cx::starting`), and it gives the result
+to `restyle` as the style before the change. The parent of the starting style is the style of the parent after
+the change. The rule set knows if it has such a rule (`RuleSet::has_starting`), so a page without one does no
+second cascade. An element with a box that a transition of `display` keeps has a style before the change: a
+change back does not read the starting style. The rules of the shadow trees apply as their other rules do.
+`CSSStartingStyleRule` has `cssRules`; the form in a style rule has no object.
 
 **Animations.** `animation-name` makes one animation for each name that has an `@keyframes` rule in a style sheet
 whose media query matches. The last rule with a name wins. An animation stays while the name stays, so a change of
@@ -783,7 +821,7 @@ finds the damage of each property whose value changed, which says which stages m
 |---|---|---|
 | `Paint` | `opacity`, `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `background-color`, the border colors, the radii, the outline, `box-shadow`, `filter`, `backdrop-filter` | The display list. The fragments of the element get the new style (`tree::patch_styles`): layout does not run |
 | `Layout` | The other properties that are not inherited | Layout and the display list |
-| `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on) and `text-decoration-color` | The cascade for the descendants of the element. Then the display list, if the old and the new style have the same layout (`color`, `visibility`); if not, layout and the display list |
+| `Inherit` | An inherited property (`color`, `visibility`, `font-size`, and so on), `text-decoration-color`, and `display` | The cascade for the descendants of the element. Then the display list, if the old and the new style have the same layout (`color`, `visibility`); if not, layout and the display list |
 
 While an effect runs, `Pump::next_timer` is not later than the time of `tick` plus 16 ms. While all effects are in
 their delay, it is the end of the first delay. A paused animation and an animation that ended ask for nothing, so
@@ -872,10 +910,10 @@ timing but shows nothing); a custom property in a keyframe (`getKeyframes` gives
 specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
 API is not in the global scope of a worker.
 
-Not implemented: `transition-behavior`; `@starting-style`;
-`animation-composition` and `animation-timeline`;
+Not implemented: `overlay` and `content-visibility`; a transition of a custom property;
+`display` in a keyframe; `animation-composition` and `animation-timeline`;
 interpolation of gradients, `clip-path`, `background-position`, `background-size`, `z-index`, and `font-weight`
-(they change at the middle of an animation and have no transition). A length in `em` in a keyframe uses the font
+(they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
 size of the style of the cascade, also when the keyframe sets the font size. A change of an inherited property by
 an effect starts a transition of that property on a descendant that has a transition for it, as the specification
 says.
@@ -4382,7 +4420,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`) and `CSSImportRule` with `layerName`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet`, `OffscreenCanvas` |

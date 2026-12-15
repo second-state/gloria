@@ -120,6 +120,27 @@ pub(crate) enum Value {
     Filters(Rc<[FilterFn<f32>]>),
     Visibility(Visibility),
     LineHeight(LineHeight),
+    /// The value of a property that has no other `Value`: a style that has the value. Two such values have no
+    /// values between them.
+    Discrete(Whole),
+}
+
+/// The value of one property in a style.
+#[derive(Clone, Debug)]
+pub(crate) struct Whole {
+    prop: Prop,
+    style: Rc<ComputedStyle>,
+}
+
+impl PartialEq for Whole {
+    fn eq(&self, other: &Whole) -> bool {
+        self.prop == other.prop && (Rc::ptr_eq(&self.style, &other.style) || self.prop.same(&self.style, &other.style))
+    }
+}
+
+/// The value of a property in a style, for each property.
+fn value_of(p: Prop, s: &Rc<ComputedStyle>) -> Value {
+    get(p, s).unwrap_or_else(|| Value::Discrete(Whole { prop: p, style: s.clone() }))
 }
 
 /// A field of `ComputedStyle` that has a `Value`.
@@ -316,7 +337,11 @@ fn non_negative(p: Prop) -> bool {
 }
 
 fn set(p: Prop, s: &mut ComputedStyle, v: &Value) {
-    if non_negative(p) {
+    if let Value::Discrete(w) = v {
+        if w.prop == p {
+            p.copy(s, &w.style);
+        }
+    } else if non_negative(p) {
         let lp = |l: LP| if l.percent == 0.0 { LP::px(l.px.max(0.0)) } else { l };
         let v = match v {
             Value::Num(n) => Value::Num(n.max(0.0)),
@@ -380,8 +405,22 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
     })
 }
 
-/// The value at `t`. Two values without values between them change at the middle.
+/// The value at `t`. Two values without values between them change at the middle. `display` is the exception
+/// (CSS Display 4, section 2.9): between `none` and another value, the box shows for the full time.
 fn mix(a: &Value, b: &Value, t: f32) -> Value {
+    if let (Value::Discrete(x), Value::Discrete(y)) = (a, b) {
+        let (from_none, to_none) = (x.style.display == Display::None, y.style.display == Display::None);
+        if x.prop == Prop::Display && y.prop == Prop::Display && from_none != to_none {
+            let shown = if from_none { b } else { a };
+            return if t <= 0.0 {
+                a.clone()
+            } else if t >= 1.0 {
+                b.clone()
+            } else {
+                shown.clone()
+            };
+        }
+    }
     interpolate(a, b, t).unwrap_or_else(|| if t < 0.5 { a.clone() } else { b.clone() })
 }
 
@@ -679,8 +718,9 @@ pub(crate) enum Damage {
 
 fn damage_of(p: Prop) -> Damage {
     use Prop as P;
-    // `text-decoration-color` gives `decor_color`, which the descendants inherit.
-    if p.inherited() || p == P::TextDecorationColor {
+    // `text-decoration-color` gives `decor_color`, which the descendants inherit. The descendants of a box
+    // without `display` have no styles, so a change of `display` asks for their styles too.
+    if p.inherited() || p == P::TextDecorationColor || p == P::Display {
         return Damage::Inherit;
     }
     match p {
@@ -1050,16 +1090,28 @@ pub(crate) struct Animator {
     stale: Vec<NodeId>,
 }
 
-/// The duration, the delay, and the timing function of the transition of a property, if `transition-property`
-/// has the property. The last item that matches wins.
-fn transition_for(style: &ComputedStyle, p: Prop) -> Option<(f64, f64, Easing)> {
+/// The duration, the delay, the timing function, and the behavior (true: `allow-discrete`) of the transition of a
+/// property, if `transition-property` has the property. The last item that matches wins.
+fn transition_for(style: &ComputedStyle, p: Prop) -> Option<(f64, f64, Easing, bool)> {
     let items = &style.transition_property.0;
     let i = items.iter().rposition(|item| match item {
         TransitionProperty::All => true,
         TransitionProperty::None => false,
         TransitionProperty::Name(name) => **name == *p.name() || shorthand(name).is_some_and(|list| list.contains(&p)),
     })?;
-    Some((*style.transition_duration.get(i) as f64, *style.transition_delay.get(i) as f64, style.transition_timing_function.get(i).clone()))
+    let discrete = *style.transition_behavior.get(i) == TransitionBehavior::AllowDiscrete;
+    Some((*style.transition_duration.get(i) as f64, *style.transition_delay.get(i) as f64, style.transition_timing_function.get(i).clone(), discrete))
+}
+
+/// True if a transition can start between the two values: they are different, and they have values between them
+/// or the transition permits a change at the middle (`transition-behavior: allow-discrete`).
+fn can_transition(a: &Value, b: &Value, discrete: bool) -> bool {
+    a != b && (discrete || interpolate(a, b, 0.5).is_some())
+}
+
+/// True for a property that can have a transition. The properties of the effects have none.
+fn transitionable(p: Prop) -> bool {
+    !p.name().starts_with("animation-") && !p.name().starts_with("transition-")
 }
 
 /// `display` and the properties of the effects are not animated.
@@ -1146,6 +1198,19 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64) {
 impl Animator {
     pub(crate) fn has(&self, node: NodeId) -> bool {
         self.elements.contains_key(&node) || self.targets.contains_key(&node)
+    }
+
+    /// True if the animator has the base style of the element from the last cascade pass: the element has a
+    /// style before the change.
+    pub(crate) fn has_base(&self, node: NodeId) -> bool {
+        self.elements.contains_key(&node)
+    }
+
+    /// True if an element whose style has `display: none` can keep its box: a transition of `display` runs, or
+    /// the style asks for one.
+    pub(crate) fn keeps_box(&self, node: NodeId, style: &ComputedStyle) -> bool {
+        let wanted = transition_for(style, Prop::Display).is_some_and(|(duration, delay, _, discrete)| discrete && duration.max(0.0) + delay > 0.0);
+        wanted || self.owned.get(&node).into_iter().flatten().any(|id| matches!(self.anims.get(id).map(|a| &a.owner), Some(Owner::Transition { prop: Prop::Display, .. })))
     }
 
     /// The nodes that the animator holds. The page keeps them for the GC while a script runs.
@@ -1510,12 +1575,14 @@ impl Animator {
     }
 
     /// Gives the style of an element with its effects. `style` is the style of the cascade. `slot` is the style
-    /// slot: the style of the last pass. See the comment of the module.
+    /// slot: the style of the last pass. `starting` is the starting style (`@starting-style`): the style before
+    /// the change of an element that had no style or no box. See the comment of the module.
     pub(crate) fn restyle(
         &mut self,
         node: NodeId,
         style: ComputedStyle,
         slot: Option<&Rc<ComputedStyle>>,
+        starting: Option<ComputedStyle>,
         parent: &ComputedStyle,
         source: &dyn KeyframeSource,
     ) -> ComputedStyle {
@@ -1524,8 +1591,15 @@ impl Animator {
         let t = self.time();
         let base = Rc::new(style);
         // The style before the change: the base style of the last pass. An element without effects has it in its slot.
-        // An element that had no box starts no transition.
-        let before = self.elements.get(&node).map(|el| el.base.clone()).or_else(|| slot.cloned()).filter(|s| s.display != Display::None);
+        // An element that had no box starts a transition only from its starting style.
+        let before = match self.elements.get(&node) {
+            Some(el) => Some(el.base.clone()),
+            None => slot.filter(|s| s.display != Display::None).cloned().or_else(|| starting.map(Rc::new)),
+        };
+        // An element without a box has no animations of `animation-name`. It has a box only while a transition
+        // of `display` runs.
+        let hidden = base.display == Display::None;
+        let mark = self.events.len();
         let pass = self.pass;
         match self.elements.get_mut(&node) {
             Some(el) => {
@@ -1542,7 +1616,7 @@ impl Animator {
         let is_css = |a: Option<&Anim>| matches!(a.map(|a| &a.owner), Some(Owner::Css { .. }));
         let mut old: Vec<AnimId> = self.owned.get(&node).into_iter().flatten().copied().filter(|id| is_css(self.anims.get(id))).collect();
         for (i, name) in base.animation_name.0.iter().enumerate() {
-            let Some(name) = name else { continue };
+            let Some(name) = name.as_ref().filter(|_| !hidden) else { continue };
             if source.keyframes(name).is_none() {
                 continue;
             }
@@ -1624,15 +1698,27 @@ impl Animator {
             self.advance(id, t);
         }
         for id in old {
-            self.release(id, t, false);
+            self.release(id, t, hidden);
         }
 
-        // The transitions: one for each property whose base value changed.
+        // The transitions: one for each property whose base value changed. The properties without a `Value`
+        // change only at the middle of a transition, so they need `transition-behavior: allow-discrete`.
         if let Some(before) = before {
-            for &p in ANIMATABLE {
-                let (Some(old_value), Some(new_value)) = (get(p, &before), get(p, &base)) else { continue };
-                let wanted = transition_for(&base, p).filter(|(duration, delay, _)| duration.max(0.0) + delay > 0.0);
-                let running = self.owned.get(&node).into_iter().flatten().copied().find(|id| matches!(self.anims.get(id).map(|a| &a.owner), Some(Owner::Transition { prop, .. }) if *prop == p));
+            let discrete = base.transition_behavior.0.contains(&TransitionBehavior::AllowDiscrete);
+            let has_running = self.owned.contains_key(&node);
+            // The properties with a `Value` come first, in their order; then the other properties.
+            let others: &[Prop] = if discrete || has_running { Prop::ALL } else { &[] };
+            for &p in ANIMATABLE.iter().chain(others.iter().filter(|p| !ANIMATABLE.contains(p))) {
+                let running = if has_running {
+                    self.owned.get(&node).into_iter().flatten().copied().find(|id| matches!(self.anims.get(id).map(|a| &a.owner), Some(Owner::Transition { prop, .. }) if *prop == p))
+                } else {
+                    None
+                };
+                if !transitionable(p) || (running.is_none() && p.same(&before, &base)) {
+                    continue;
+                }
+                let (old_value, new_value) = (value_of(p, &before), value_of(p, &base));
+                let wanted = transition_for(&base, p).filter(|(duration, delay, ..)| duration.max(0.0) + delay > 0.0);
                 match running {
                     Some(id) => {
                         let Some(a) = self.anims.get(&id) else { continue };
@@ -1646,8 +1732,8 @@ impl Animator {
                         let current = mix(from, to, progress as f32);
                         let (old_to, old_start, old_factor) = (to.clone(), reversing_start.clone(), *reversing_factor);
                         self.release(id, t, false);
-                        let Some((duration, delay, easing)) = wanted else { continue };
-                        if current == new_value || interpolate(&current, &new_value, 0.5).is_none() {
+                        let Some((duration, delay, easing, discrete)) = wanted else { continue };
+                        if !can_transition(&current, &new_value, discrete) {
                             continue;
                         }
                         let mut timing = (duration, delay, easing);
@@ -1662,11 +1748,11 @@ impl Animator {
                         self.start_transition(node, p, (current, new_value), timing, reversing, t);
                     }
                     None => {
-                        let Some(timing) = wanted else { continue };
-                        if old_value == new_value || interpolate(&old_value, &new_value, 0.5).is_none() {
+                        let Some((duration, delay, easing, discrete)) = wanted else { continue };
+                        if !can_transition(&old_value, &new_value, discrete) {
                             continue;
                         }
-                        self.start_transition(node, p, (old_value.clone(), new_value), timing, (old_value, 1.0), t);
+                        self.start_transition(node, p, (old_value.clone(), new_value), (duration, delay, easing), (old_value, 1.0), t);
                     }
                 }
             }
@@ -1676,7 +1762,11 @@ impl Animator {
             self.compile(id, &base, parent, source);
         }
         let out = self.compose(node, t, None).unwrap_or_else(|| (*base).clone());
-        if !self.targets.contains_key(&node) && !self.owned.contains_key(&node) {
+        if hidden && out.display == Display::None {
+            // No transition of `display` keeps the box: the element has no effects, and no event tells it.
+            self.events.truncate(mark);
+            self.drop_effects(node);
+        } else if !self.targets.contains_key(&node) && !self.owned.contains_key(&node) {
             self.elements.remove(&node);
         }
         out
@@ -1789,7 +1879,11 @@ impl Animator {
             let Some(old) = dom.style(node).cloned() else { continue };
             let Some(new) = self.compose(node, t, None) else { continue };
             // The largest damage of a property whose value changed. A property without a `Value` counts as changed.
-            let d = props.iter().filter(|p| get(**p, &old) != get(**p, &new) || get(**p, &old).is_none()).map(|p| damage_of(*p)).max().unwrap_or(Damage::None);
+            let differs = |p: Prop| match (get(p, &old), get(p, &new)) {
+                (Some(a), Some(b)) => a != b,
+                _ => !p.same(&old, &new),
+            };
+            let d = props.iter().filter(|p| differs(**p)).map(|p| damage_of(*p)).max().unwrap_or(Damage::None);
             if d == Damage::None {
                 continue;
             }

@@ -165,6 +165,7 @@ keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
 keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
 keywords!(AnimationPlayState { Running = "running", Paused = "paused" });
+keywords!(TransitionBehavior { Normal = "normal", AllowDiscrete = "allow-discrete" });
 
 /// Where a `steps()` timing function changes its value in each step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1163,6 +1164,7 @@ pub struct ComputedStyle {
     pub transition_duration: Layers<f32>,
     pub transition_delay: Layers<f32>,
     pub transition_timing_function: Layers<Easing>,
+    pub transition_behavior: Layers<TransitionBehavior>,
     /// The lists of the animation properties. A list that is shorter than `animation_name` repeats (`get`).
     pub animation_name: Layers<Option<Rc<str>>>,
     pub animation_duration: Layers<f32>,
@@ -1343,6 +1345,7 @@ impl ComputedStyle {
             + layers_bytes(&self.transition_duration)
             + layers_bytes(&self.transition_delay)
             + layers_bytes(&self.transition_timing_function)
+            + layers_bytes(&self.transition_behavior)
             + layers_bytes(&self.animation_name)
             + layers_bytes(&self.animation_duration)
             + layers_bytes(&self.animation_delay)
@@ -1495,6 +1498,7 @@ impl ComputedStyle {
             transition_duration: Layers::one(0.0),
             transition_delay: Layers::one(0.0),
             transition_timing_function: Layers::one(Easing::EASE),
+            transition_behavior: Layers::one(TransitionBehavior::Normal),
             animation_name: Layers::one(None),
             animation_duration: Layers::one(0.0),
             animation_delay: Layers::one(0.0),
@@ -1621,7 +1625,7 @@ impl ComputedStyle {
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation transform transform_origin translate rotate scale object_position image_rendering
-            transition_property transition_duration transition_delay transition_timing_function
+            transition_property transition_duration transition_delay transition_timing_function transition_behavior
             animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
             animation_direction animation_fill_mode animation_play_state
             fill stroke fill_opacity stroke_opacity stroke_width stroke_linecap
@@ -1739,6 +1743,11 @@ impl ComputedStyle {
         self.animation_name.0.iter().any(|n| n.is_some())
             || self.transition_duration.0.iter().any(|d| *d > 0.0)
             || self.transition_delay.0.iter().any(|d| *d > 0.0)
+    }
+
+    /// True if the style asks for a transition with a time.
+    pub fn has_transitions(&self) -> bool {
+        self.transition_duration.0.iter().any(|d| *d > 0.0) || self.transition_delay.0.iter().any(|d| *d > 0.0)
     }
 
     /// True if the box makes a stacking context.

@@ -303,6 +303,13 @@ const CASES: &[(&str, &str)] = &[
          <div><p>one <span>s</span></p><p class=a>two</p></div><div class=on><p class=b>three <b>b</b></p></div><p>four <i>i <span>t</span></i></p>",
     ),
     (
+        "discrete transitions and starting styles",
+        "<style>p { transition: all 400ms allow-discrete; width: 100px } .a { float: right; opacity: 0.5 } .b { display: none } .on > p { text-align: right; display: none }
+         @starting-style { p { opacity: 0; width: 50px } .hl { margin-left: 40px } } .hl { transition: margin-left 300ms, display 300ms allow-discrete; @starting-style { color: red } }
+         div.a { display: none } span { transition: display 200ms allow-discrete 100ms } span.on { display: none }</style>
+         <div><p>one <span>s</span></p><p class=a>two</p></div><div class=on><p class=b>three <b>b</b></p></div><p>four <i>i <span>t</span></i></p><div class=a><p>five</p></div>",
+    ),
+    (
         "tables and lists",
         "<style>td:hover { background: yellow } tr:nth-child(odd) td { color: red } table.a td { padding: 5px } .b { border-collapse: collapse } td.on { width: 80px } li.a { list-style: square } ul.b li { display: block }</style>
          <table border=1 cellpadding=2><caption>c</caption><tr><td>1</td><td colspan=2>2</td></tr><tr><td>3</td><td>4</td><td>5</td></tr></table>

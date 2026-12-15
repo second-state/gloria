@@ -243,6 +243,10 @@ macro_rules! properties {
             pub fn syntax(self) -> Syn {
                 match self { $(Prop::$var => $syn,)* }
             }
+            /// True if the two styles have the same value of this property.
+            pub fn same(self, a: &ComputedStyle, b: &ComputedStyle) -> bool {
+                match self { $(Prop::$var => a.$field == b.$field,)* }
+            }
             /// Copies the value of this property from one style to another.
             #[allow(clippy::clone_on_copy)]
             pub fn copy(self, to: &mut ComputedStyle, from: &ComputedStyle) {
@@ -382,6 +386,7 @@ properties! {
     TransitionDuration, "transition-duration", transition_duration, false, Syn::Items(ItemSyn::TimeNN);
     TransitionDelay, "transition-delay", transition_delay, false, Syn::Items(ItemSyn::Time);
     TransitionTimingFunction, "transition-timing-function", transition_timing_function, false, Syn::Items(ItemSyn::Easing);
+    TransitionBehavior, "transition-behavior", transition_behavior, false, Syn::Items(ItemSyn::Kw(|s| TransitionBehavior::from_kw(s).is_some()));
     AnimationName, "animation-name", animation_name, false, Syn::Items(ItemSyn::AnimationName);
     AnimationDuration, "animation-duration", animation_duration, false, Syn::Items(ItemSyn::TimeNN);
     AnimationDelay, "animation-delay", animation_delay, false, Syn::Items(ItemSyn::Time);
@@ -477,11 +482,12 @@ const GRID: [Prop; 6] = [
     P::GridAutoFlow,
 ];
 
-const TRANSITION: [Prop; 4] = [
+const TRANSITION: [Prop; 5] = [
     P::TransitionProperty,
     P::TransitionDuration,
     P::TransitionTimingFunction,
     P::TransitionDelay,
+    P::TransitionBehavior,
 ];
 const ANIMATION: [Prop; 8] = [
     P::AnimationDuration,
@@ -1897,11 +1903,11 @@ fn parse_item(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
 }
 
 /// Parses the value of `transition`: a list with commas. Each item has a property, a duration, a timing function,
-/// and a delay, in any order. The first time is the duration.
+/// a delay, and a behavior (`allow-discrete`), in any order. The first time is the duration.
 fn parse_transition(input: &mut Parser, out: &mut Out) -> PR<()> {
-    let mut lists: [Vec<Sv>; 4] = Default::default();
+    let mut lists: [Vec<Sv>; 5] = Default::default();
     loop {
-        let mut item: [Option<Sv>; 4] = Default::default();
+        let mut item: [Option<Sv>; 5] = Default::default();
         let mut found = false;
         loop {
             if item[2].is_none() {
@@ -1922,6 +1928,14 @@ fn parse_transition(input: &mut Parser, out: &mut Out) -> PR<()> {
                     continue;
                 }
             }
+            // The behavior comes before the property: `normal` and `allow-discrete` are not names of properties.
+            if item[4].is_none() {
+                if let Ok(b) = input.try_parse(|i| ident_in(i, |s| TransitionBehavior::from_kw(s).is_some())) {
+                    item[4] = Some(Sv::Kw(b));
+                    found = true;
+                    continue;
+                }
+            }
             if item[0].is_none() {
                 if let Ok(p) = input.try_parse(|i| parse_item(ItemSyn::TransitionProperty, i)) {
                     item[0] = Some(p);
@@ -1934,7 +1948,7 @@ fn parse_transition(input: &mut Parser, out: &mut Out) -> PR<()> {
         if !found {
             return Err(());
         }
-        let defaults = [kwv("all"), Sv::Num(0.0), Sv::Easing(Easing::EASE), Sv::Num(0.0)];
+        let defaults = [kwv("all"), Sv::Num(0.0), Sv::Easing(Easing::EASE), Sv::Num(0.0), kwv("normal")];
         for ((list, value), default) in lists.iter_mut().zip(item).zip(defaults) {
             list.push(value.unwrap_or(default));
         }
