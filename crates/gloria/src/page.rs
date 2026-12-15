@@ -1717,6 +1717,11 @@ impl Core {
                 if let Some((target, _)) = self.element_source(dom, n) {
                     self.load_image_with(&target, element_policy(dom, n));
                 }
+            } else if dom.is_html(n, "video") {
+                if let Some(poster) = dom.attr(n, "poster").filter(|s| !s.is_empty()) {
+                    let target = resolve(&self.base_url, poster);
+                    self.load_image(&target);
+                }
             } else if dom.is_html(n, "input") && dom.attr(n, "type") == Some("image") {
                 if let Some(src) = dom.attr(n, "src").filter(|s| !s.is_empty()) {
                     let target = resolve(&self.base_url, src);
@@ -2207,6 +2212,7 @@ impl Core {
             image_size: &|_| None,
             svg: &|_, _, _| None,
             canvas: &|_| None,
+            outline: &|_, _| None,
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
@@ -4026,12 +4032,15 @@ impl Page {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
                     Some(svgs.borrow_mut().request_canvas(node, version, width, height))
                 };
+                let host = RefCell::new(core.hosts.text.as_mut());
+                let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
                 let input = PaintInput {
                     dom: &self.dom,
                     background: &background,
                     image_size: &image_size,
                     svg: &svg,
                     canvas: &canvas,
+                    outline: &outline,
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,

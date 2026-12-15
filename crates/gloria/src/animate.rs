@@ -328,6 +328,7 @@ animatable! {
     OutlineOffset => outline_offset,
     TextDecorationColor => text_decoration_color,
     TextEmphasisColor => text_emphasis_color,
+    TextFillColor => text_fill_color,
     FlexGrow => flex_grow,
     FlexShrink => flex_shrink,
     FlexBasis => flex_basis,
@@ -1337,7 +1338,7 @@ fn declared_props(frames: &[ScriptFrame]) -> Vec<Prop> {
     for d in frames.iter().flat_map(|f| &f.decls) {
         let props = match &d.decl {
             Decl::Longhand(p, _) => vec![*p],
-            Decl::WithVar(name, _) => shorthand(name).unwrap_or_else(|| Prop::from_name(name).into_iter().collect()),
+            Decl::WithVar(name, ..) => shorthand(name).unwrap_or_else(|| Prop::from_name(name).into_iter().collect()),
             Decl::Custom(..) => Vec::new(),
         };
         for p in props {

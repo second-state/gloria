@@ -1,0 +1,193 @@
+viewport <anon> 0,0 400x1292
+  block <html> 0,0 400x1292
+    block <body> 0,0 400x1292
+      fieldset <fieldset#usual> 0,0 220x56
+        block <legend> 10,0 50x20
+          line 10,0 50x12
+            text "a" 10,1 5x10
+        block <anon> 10,25 200x24
+          block <anon> 10,25 200x12
+            line 10,25 200x12
+              text "text" 10,26 20x10
+          block <p> 10,37 200x12
+            line 10,37 200x12
+              text "b" 10,38 5x10
+      fieldset <fieldset#auto> 0,66 220x36
+        block <legend> 10,66 40x12
+          line 10,66 40x12
+            text "a legend" 10,67 40x10
+        block <anon> 10,83 200x12
+          block <p> 10,83 200x12
+            line 10,83 200x12
+              text "b" 10,84 5x10
+      fieldset <fieldset#wrap> 0,112 80x60
+        block <legend> 10,112 60x36
+          line 10,112 60x12
+            text "a legend" 10,113 40x10
+          line 10,124 60x12
+            text "with more" 10,125 45x10
+          line 10,136 60x12
+            text "lines" 10,137 25x10
+        block <anon> 10,153 60x12
+          block <p> 10,153 60x12
+            line 10,153 60x12
+              text "b" 10,154 5x10
+      fieldset <fieldset#after> 0,202 220x54
+        block <legend> 10,202 50x20
+          line 10,202 50x12
+            text "a" 10,203 5x10
+        block <anon> 10,237 200x12
+          block <p> 10,237 200x12
+            line 10,237 200x12
+              text "b" 10,238 5x10
+      fieldset <fieldset#thick> 0,266 220x74
+        block <legend> 10,281 50x20
+          line 10,281 50x12
+            text "a" 10,282 5x10
+        block <anon> 10,321 200x12
+          block <p> 10,321 200x12
+            line 10,321 200x12
+              text "b" 10,322 5x10
+      fieldset <fieldset#thick-after> 0,350 220x79
+        block <legend> 10,365 50x20
+          line 10,365 50x12
+            text "a" 10,366 5x10
+        block <anon> 10,410 200x12
+          block <p> 10,410 200x12
+            line 10,410 200x12
+              text "b" 10,411 5x10
+      fieldset <fieldset#height> 0,439 220x74
+        block <legend> 10,439 50x20
+          line 10,439 50x12
+            text "a" 10,440 5x10
+        block <anon> 10,464 200x42
+          block <p> 10,464 200x21
+            line 10,464 200x12
+              text "b" 10,465 5x10
+      fieldset <fieldset#low> 0,523 220x32
+        block <legend> 10,523 50x20
+          line 10,523 50x12
+            text "a" 10,524 5x10
+        block <anon> 10,548 200x0
+          block <p> 10,548 200x12
+            line 10,548 200x12
+              text "b" 10,549 5x10
+      fieldset <fieldset#rtl> 0,565 220x44
+        block <legend> 160,565 50x20
+          line 160,565 50x12
+            text "a" 205,566 5x10
+        block <anon> 10,590 200x12
+          block <p> 10,590 200x12
+            line 10,590 200x12
+              text "b" 205,591 5x10
+      fieldset <fieldset#margin> 0,619 220x44
+        block <legend> 160,619 50x20
+          line 160,619 50x12
+            text "a" 160,620 5x10
+        block <anon> 10,644 200x12
+          block <p> 10,644 200x12
+            line 10,644 200x12
+              text "b" 10,645 5x10
+      fieldset <fieldset#center> 0,673 220x44
+        block <legend> 85,673 50x20
+          line 85,673 50x12
+            text "a" 85,674 5x10
+        block <anon> 10,698 200x12
+          block <p> 10,698 200x12
+            line 10,698 200x12
+              text "b" 10,699 5x10
+      fieldset <fieldset#right> 0,727 220x44
+        block <legend> 160,727 50x20
+          line 160,727 50x12
+            text "a" 160,728 5x10
+        block <anon> 10,752 200x12
+          block <p> 10,752 200x12
+            line 10,752 200x12
+              text "b" 10,753 5x10
+      fieldset <fieldset#flex> 0,781 220x44
+        block <legend> 10,781 50x20
+          line 10,781 50x12
+            text "a" 10,782 5x10
+        flex <anon> 10,806 200x12
+          block <p> 195,806 5x12
+            line 195,806 5x12
+              text "b" 195,807 5x10
+          block <p> 205,806 5x12
+            line 205,806 5x12
+              text "c" 205,807 5x10
+      fieldset <fieldset#grid> 0,835 220x44
+        block <legend> 10,835 50x20
+          line 10,835 50x12
+            text "a" 10,836 5x10
+        grid <anon> 10,860 200x12
+          block <p> 10,860 30x12
+            line 10,860 30x12
+              text "b" 10,861 5x10
+          block <p> 40,860 40x12
+            line 40,860 40x12
+              text "c" 40,861 5x10
+      fieldset <fieldset#columns> 0,889 220x44
+        block <legend> 10,889 50x20
+          line 10,889 50x12
+            text "a" 10,890 5x10
+        multicol <anon> 10,914 200x12
+          block <p> 10,914 95x12
+            line 10,914 95x12
+              text "b" 10,915 5x10
+          block <p> 115,914 95x12
+            line 115,914 95x12
+              text "c" 115,915 5x10
+          column-rule <anon> 105,914 10x12
+      fieldset <fieldset#second> 0,943 220x64
+        block <legend> 10,943 50x20
+          line 10,943 50x12
+            text "c" 10,944 5x10
+        block <anon> 10,968 200x32
+          block <p> 10,968 200x12
+            line 10,968 200x12
+              text "b" 10,969 5x10
+          block <legend> 10,980 50x20
+            line 10,980 50x12
+              text "a" 10,981 5x10
+          block <legend> 10,980 50x20
+            line 10,1000 50x12
+              text "d" 10,1001 5x10
+      block <fieldset#none> 0,1017 220x45
+        block <p> 10,1031 200x24
+          line 10,1031 200x12
+            text "no legend: the margin stays in the" 10,1032 170x10
+          line 10,1043 200x12
+            text "fieldset" 10,1044 40x10
+      block <div> 0,1072 400x0
+        fieldset <fieldset#shrink> 0,1072 100x44
+          block <legend> 10,1072 80x20
+            line 10,1072 80x12
+              text "a" 10,1073 5x10
+          block <anon> 10,1097 80x12
+            block <p> 10,1097 80x12
+              line 10,1097 80x12
+                text "b" 10,1098 5x10
+      block <anon> 0,1072 400x54
+        line 0,1072 400x54
+          fieldset <fieldset#inline> 100,1072 70x44
+            block <legend> 110,1072 50x20
+              line 110,1072 50x12
+                text "a" 110,1073 5x10
+            block <anon> 110,1097 50x12
+              line 110,1097 50x12
+                text "b" 110,1098 5x10
+      fieldset <fieldset#abs> 0,1126 220x32
+        block <legend> 10,1126 50x20
+          line 10,1126 50x12
+            text "a" 10,1127 5x10
+        block <anon> 10,1151 200x0
+        block <i> 2,1146 5x5
+      block <div> 0,1168 50x124
+        fieldset <fieldset#vertical> 0,1168 50x114
+          block <legend> 30,1175 20x40
+            line 38,1175 12x40
+              text "a" 39,1175 10x5
+          block <anon> 10,1175 12x100
+            block <p> 10,1175 12x100
+              line 10,1175 12x100
+                text "b" 11,1175 10x5

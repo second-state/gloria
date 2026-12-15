@@ -203,8 +203,8 @@ keywords!(JustifyItems {
     End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
 });
 keywords!(JustifySelf {
-    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start" | "self-start" | "flex-start" | "left",
-    End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
+    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start" | "self-start" | "flex-start",
+    End = "end" | "self-end" | "flex-end", Left = "left", Right = "right", Center = "center", Baseline = "baseline",
 });
 keywords!(AlignItems {
     Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
@@ -242,6 +242,13 @@ impl ImageRendering {
     }
 }
 keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
+// CSS UI 4, section 7.2. Each keyword except `none` gives a control the look of the engine.
+keywords!(Appearance {
+    None = "none", Auto = "auto", Textfield = "textfield", MenulistButton = "menulist-button", Button = "button",
+    Checkbox = "checkbox", Listbox = "listbox", Menulist = "menulist", Meter = "meter", ProgressBar = "progress-bar",
+    PushButton = "push-button", Radio = "radio", Searchfield = "searchfield", SliderHorizontal = "slider-horizontal",
+    SquareButton = "square-button", Textarea = "textarea",
+});
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
@@ -255,7 +262,9 @@ keywords!(BreakBetween {
 });
 keywords!(BreakInside { Auto = "auto", Avoid = "avoid" | "avoid-column", Other = "avoid-page" | "avoid-region" });
 keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
-keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box" });
+keywords!(BorderRepeat { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" });
+// `Text` is only a value of `background-clip`.
+keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentBox = "content-box", Text = "text" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
 keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
@@ -672,6 +681,17 @@ impl FromSv for CssColor {
     }
 }
 
+/// `auto` is `None`.
+impl FromSv for Option<CssColor> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<CssColor>> {
+        match sv {
+            Sv::Color(c) => Some(Some(c.clone())),
+            Sv::Kw(_) => Some(None),
+            _ => None,
+        }
+    }
+}
+
 impl FromSv for Rc<[String]> {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Rc<[String]>> {
         match sv {
@@ -812,6 +832,55 @@ impl FromSv for BgImage {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BgImage> {
         match sv {
             Sv::Image(i) => Some(i.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// A value of `border-image-slice`, `border-image-width`, or `border-image-outset` for one side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BorderImageEdge {
+    Auto,
+    /// Pixels of the image for a slice, and a multiple of the width of the border for the others.
+    Number(f32),
+    Lp(LP),
+}
+
+/// The values for the top, right, bottom, and left side.
+impl FromSv for [BorderImageEdge; 4] {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<[BorderImageEdge; 4]> {
+        let Sv::List(list) = sv else { return None };
+        let mut out = [BorderImageEdge::Auto; 4];
+        for (edge, v) in out.iter_mut().zip(list) {
+            *edge = match v {
+                Sv::Num(n) => BorderImageEdge::Number(*n),
+                Sv::Len(l) => BorderImageEdge::Lp(l.to_lp(ctx)),
+                _ => BorderImageEdge::Auto,
+            };
+        }
+        Some(out)
+    }
+}
+
+/// `border-image-slice`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderSlice {
+    pub edges: [BorderImageEdge; 4],
+    pub fill: bool,
+}
+
+impl FromSv for BorderSlice {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<BorderSlice> {
+        let fill = matches!(sv, Sv::List(list) if list.len() > 4);
+        Some(BorderSlice { edges: FromSv::from_sv(sv, ctx)?, fill })
+    }
+}
+
+/// The modes of the horizontal sides and of the vertical sides.
+impl FromSv for (BorderRepeat, BorderRepeat) {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<(BorderRepeat, BorderRepeat)> {
+        match sv {
+            Sv::List(list) => Some((BorderRepeat::from_sv(list.first()?, ctx)?, BorderRepeat::from_sv(list.get(1)?, ctx)?)),
             _ => None,
         }
     }
@@ -1283,6 +1352,11 @@ pub struct ComputedStyle {
     pub background_origin: Layers<BgBox>,
     pub background_clip: Layers<BgBox>,
     pub background_attachment: Layers<BgAttachment>,
+    pub border_image_source: BgImage,
+    pub border_image_slice: BorderSlice,
+    pub border_image_width: [BorderImageEdge; 4],
+    pub border_image_outset: [BorderImageEdge; 4],
+    pub border_image_repeat: (BorderRepeat, BorderRepeat),
     /// The mask layers. The paint uses only the first layer (`paint/build.rs`, `mask_background`).
     pub mask_image: Layers<BgImage>,
     pub mask_position: Layers<[LP; 2]>,
@@ -1400,6 +1474,11 @@ pub struct ComputedStyle {
     pub ruby_align: RubyAlign,
     pub text_emphasis_style: TextEmphasisStyle,
     pub text_emphasis_color: CssColor,
+    /// `-webkit-text-fill-color`: the color of the glyphs.
+    pub text_fill_color: CssColor,
+    /// `accent-color`. `auto` is `None`.
+    pub accent_color: Option<CssColor>,
+    pub appearance: Appearance,
     pub text_emphasis_position: TextEmphasisPosition,
     pub text_underline_position: TextUnderlinePosition,
     pub text_transform: TextTransform,
@@ -1591,6 +1670,7 @@ impl ComputedStyle {
             + layers_bytes(&self.animation_play_state)
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
+            + image_bytes(&self.border_image_source)
             + quotes
             + svg(&self.fill)
             + svg(&self.stroke)
@@ -1661,6 +1741,11 @@ impl ComputedStyle {
             background_origin: Layers::one(BgBox::PaddingBox),
             background_clip: Layers::one(BgBox::BorderBox),
             background_attachment: Layers::one(BgAttachment::Scroll),
+            border_image_source: BgImage::None,
+            border_image_slice: BorderSlice { edges: [BorderImageEdge::Lp(LP::percent(1.0)); 4], fill: false },
+            border_image_width: [BorderImageEdge::Number(1.0); 4],
+            border_image_outset: [BorderImageEdge::Number(0.0); 4],
+            border_image_repeat: (BorderRepeat::Stretch, BorderRepeat::Stretch),
             mask_image: Layers::one(BgImage::None),
             mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
             mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
@@ -1761,6 +1846,9 @@ impl ComputedStyle {
             ruby_align: RubyAlign::SpaceAround,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: CssColor::Current,
+            text_fill_color: CssColor::Current,
+            accent_color: None,
+            appearance: Appearance::None,
             text_emphasis_position: TextEmphasisPosition::OverRight,
             text_underline_position: TextUnderlinePosition::Auto,
             text_transform: TextTransform::None,
@@ -1829,6 +1917,8 @@ impl ComputedStyle {
             ruby_align: parent.ruby_align,
             text_emphasis_style: parent.text_emphasis_style.clone(),
             text_emphasis_color: parent.text_emphasis_color.clone(),
+            text_fill_color: parent.text_fill_color.clone(),
+            accent_color: parent.accent_color.clone(),
             text_emphasis_position: parent.text_emphasis_position,
             text_underline_position: parent.text_underline_position,
             text_transform: parent.text_transform,
@@ -1896,7 +1986,9 @@ impl ComputedStyle {
             border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
             background_color background_image background_position background_size background_repeat background_origin
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
-            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color
+            text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color text_fill_color
+            accent_color appearance
+            border_image_slice border_image_width border_image_outset border_image_repeat
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path clip
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering
@@ -1910,6 +2002,11 @@ impl ComputedStyle {
         // a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for the boxes.
         if self.filter.is_empty() == new.filter.is_empty() {
             s.filter = new.filter.clone();
+        }
+        // The fragments of an inline box with an image have their place in the full box (`Slice`).
+        let image = |s: &ComputedStyle| s.display == Display::Inline && s.border_image_source != BgImage::None;
+        if image(self) == image(new) {
+            s.border_image_source = new.border_image_source.clone();
         }
         if self.backdrop_filter.is_empty() == new.backdrop_filter.is_empty() {
             s.backdrop_filter = new.backdrop_filter.clone();
@@ -1927,10 +2024,27 @@ impl ComputedStyle {
         s
     }
 
-    /// Calls `f` with the URL of each image that the style shows: the background, the list marker, and the
-    /// images of `content`.
+    /// The style of the anonymous box for the content of a `fieldset` with a rendered legend: it has the properties
+    /// that lay out the content (HTML Standard, section 15.3.13). The box of the `fieldset` keeps the padding and
+    /// the overflow.
+    pub fn fieldset_content(parent: &ComputedStyle, display: Display) -> ComputedStyle {
+        let mut s = ComputedStyle::anonymous(parent, display);
+        macro_rules! copy {
+            ($($field:ident)*) => { $(s.$field = parent.$field.clone();)* };
+        }
+        copy!(
+            align_content align_items justify_content justify_items flex_direction flex_wrap row_gap column_gap
+            grid_template_columns grid_template_rows grid_template_areas grid_auto_columns grid_auto_rows grid_auto_flow
+            column_count column_width column_fill column_rule_width column_rule_style column_rule_color
+            text_overflow unicode_bidi
+        );
+        s
+    }
+
+    /// Calls `f` with the URL of each image that the style shows: the background, the border, the list marker, and
+    /// the images of `content`.
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
-        for image in self.background_image.0.iter().chain([&self.list_style_image]) {
+        for image in self.background_image.0.iter().chain([&self.list_style_image, &self.border_image_source]) {
             if let BgImage::Url(u) = image {
                 f(u);
             }
@@ -1948,6 +2062,11 @@ impl ComputedStyle {
                 }
             }
         }
+    }
+
+    /// The color of the glyphs of the text.
+    pub fn glyph_color(&self) -> Color {
+        self.text_fill_color.resolve(self.color)
     }
 
     /// The used border widths. A border with style `none` or `hidden` has no width.

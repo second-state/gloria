@@ -156,7 +156,7 @@ fn css_text_uses_the_shorthands_that_keep_the_meaning() {
     let mut h = page();
     for (css, out) in [
         ("border: 1px solid red", "border: 1px solid red;"),
-        ("border: 1px; border-top: 1px !important", "border-right: 1px; border-bottom: 1px; border-left: 1px; border-top: 1px !important;"),
+        ("border: 1px; border-top: 1px !important", "border-right: 1px; border-bottom: 1px; border-left: 1px; border-image: none; border-top: 1px !important;"),
         ("outline-width: 2px; outline-style: dotted; outline-color: blue", "outline: blue dotted 2px;"),
         ("margin: 1px; margin-top: 2px", "margin: 2px 1px 1px;"),
         ("margin: var(--a)", "margin: var(--a);"),

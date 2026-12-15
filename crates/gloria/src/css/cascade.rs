@@ -1165,11 +1165,18 @@ impl<'a> Cx<'a> {
         for (i, d) in decls.iter().enumerate() {
             match &d.declaration().decl {
                 Decl::Longhand(p, v) => longhands.push((*p, Cow::Borrowed(v))),
-                Decl::WithVar(name, text) => {
+                Decl::WithVar(name, text, base) => {
                     let mut out = Vec::new();
                     let ok = substitute(text, &|n| style.custom.get(n).cloned())
                         .is_some_and(|t| parse_property_text(name, &t, &mut out).is_ok());
                     if ok {
+                        if let Some(base) = base {
+                            for (_, value) in &mut out {
+                                if let PValue::Value(v) = value {
+                                    v.resolve_urls(base);
+                                }
+                            }
+                        }
                         longhands.extend(out.into_iter().map(|(p, v)| (p, Cow::Owned(v))));
                     } else {
                         // The declaration is not valid at computed-value time: the properties behave as `unset`.

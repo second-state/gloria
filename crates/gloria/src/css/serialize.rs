@@ -338,6 +338,18 @@ fn percent(v: f32) -> String {
     format!("{}%", number((f64::from(v) * 1.0e8).round() as f32 / 1.0e6))
 }
 
+/// The longhands of `border-image` with the texts of their initial values.
+const BORDER_IMAGE_INITIAL: [(&str, &str); 5] =
+    [("border-image-source", "none"), ("border-image-slice", "100%"), ("border-image-width", "1"), ("border-image-outset", "0"), ("border-image-repeat", "stretch")];
+
+/// The shortest text of the edges or of the repetition of a border image. `fill` is last.
+fn border_image_text(text: &str) -> String {
+    let (fill, v): (Vec<&str>, Vec<&str>) = components(text).into_iter().partition(|p| *p == "fill");
+    let at = |i: usize| v.get(i).or_else(|| v.get(i.saturating_sub(2))).or(v.first()).copied().unwrap_or("");
+    let edges = sides(&[at(0), at(1), at(2), at(3)]);
+    if fill.is_empty() { edges } else { edges + " fill" }
+}
+
 /// The texts of the longhands of a declaration without `var()`: each longhand with its specified value.
 /// `None` if the value is not valid for the property.
 pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
@@ -362,6 +374,10 @@ pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
                     PValue::Unset => "unset".to_string(),
                     PValue::Revert => "revert".to_string(),
                     PValue::RevertLayer => "revert-layer".to_string(),
+                    PValue::Value(v @ Sv::List(_)) if matches!(prop.syntax(), Syn::BorderSlice | Syn::BorderEdges(_) | Syn::BorderRepeat) => match source(v) {
+                        Some(text) => border_image_text(&normal(text, syntax_rules(prop.syntax()))),
+                        None => BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == prop.name()).map_or(String::new(), |(_, text)| text.to_string()),
+                    },
                     PValue::Value(Sv::List(list)) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(", "),
                     PValue::Value(v) if source(v).is_some() => one(prop, v),
                     // The shorthand `border-radius` gives each corner one length of each axis.
@@ -417,9 +433,14 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         | "overflow" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "border-inline-start"
         | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" | "column-rule" => {
+            // `border` sets the border image to its initial value, so it cannot represent another one.
+            let image = |n: &str| BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == n).map(|(_, initial)| *initial);
+            if names.iter().zip(v).any(|(n, v)| image(n).is_some_and(|initial| initial != *v)) {
+                return None;
+            }
             // The sides have one width, one style, and one color.
             let part = |suffix: &str| {
-                let mut of_part = names.iter().zip(v).filter(|(n, _)| n.ends_with(suffix)).map(|(_, v)| *v);
+                let mut of_part = names.iter().zip(v).filter(|(n, _)| image(n).is_none() && n.ends_with(suffix)).map(|(_, v)| *v);
                 let first = of_part.next()?;
                 of_part.all(|v| v == first).then_some(first)
             };
@@ -431,6 +452,21 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             }
         }
         "background" | "mask" => return layers(v, name == "mask"),
+        "border-image" if current.is_some() => format!("{} {} / {} / {} {}", v[0], v[1], v[2], v[3], v[4]),
+        "border-image" => {
+            let is_initial = |i: usize| v[i] == BORDER_IMAGE_INITIAL[i].1;
+            let mut slice = if (1..4).all(is_initial) { String::new() } else { v[1].to_string() };
+            if !is_initial(2) || !is_initial(3) {
+                slice.push_str(" /");
+                if !is_initial(2) {
+                    slice.push_str(&format!(" {}", v[2]));
+                }
+                if !is_initial(3) {
+                    slice.push_str(&format!(" / {}", v[3]));
+                }
+            }
+            join(&[(v[0], "none"), (&slice, ""), (v[4], "stretch")], "none")
+        }
         "font" => {
             let (style, weight, size, line_height, family) = (v[0], v[1], v[2], v[3], v[4]);
             let weight = if weight == "400" { "normal" } else { weight };
@@ -1033,6 +1069,7 @@ impl Computed<'_> {
             P::BackgroundOrigin => list(&s.background_origin, |v| kw(v)),
             P::BackgroundClip => list(&s.background_clip, |v| kw(v)),
             P::BackgroundAttachment => list(&s.background_attachment, |v| kw(v)),
+            P::BorderImageSource => self.image(&s.border_image_source),
             P::MaskImage => list(&s.mask_image, |i| self.image(i)),
             P::MaskPosition => list(&s.mask_position, position),
             P::MaskSize => list(&s.mask_size, |v| self.size(v)),

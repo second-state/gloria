@@ -488,8 +488,7 @@ impl Stylesheet {
     /// of the `@font-face` rules.
     /// A URL in a declaration with `var()` stays as written.
     pub fn resolve_urls(&mut self, base: &str) {
-        use crate::css::properties::{Decl, PValue, Sv};
-        use crate::style::BgImage;
+        use crate::css::properties::{Decl, PValue};
         for import in &mut self.imports {
             import.url = crate::navigate::resolve(base, &import.url);
         }
@@ -499,12 +498,14 @@ impl Stylesheet {
                 source.url = crate::navigate::resolve(base, &source.url);
             }
         }
-        for rule in &mut self.rules {
-            let Some(decls) = Rc::get_mut(&mut rule.declarations) else { continue };
-            for d in decls {
-                if let Decl::Longhand(_, PValue::Value(Sv::Image(BgImage::Url(u)))) = &mut d.decl {
-                    *u = crate::navigate::resolve(base, u);
-                }
+        let shared: Rc<str> = base.into();
+        let rules = self.rules.iter_mut().filter_map(|r| Rc::get_mut(&mut r.declarations));
+        let frames = self.keyframes.iter_mut().filter_map(Rc::get_mut).flat_map(|k| &mut k.frames).map(|f| &mut f.declarations);
+        for d in rules.chain(frames).flatten() {
+            match &mut d.decl {
+                Decl::Longhand(_, PValue::Value(v)) => v.resolve_urls(base),
+                Decl::WithVar(_, _, sheet) => *sheet = Some(shared.clone()),
+                _ => {}
             }
         }
     }
@@ -604,7 +605,7 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
             return None;
         }
         return Some(vec![Declaration {
-            decl: Decl::WithVar(canonical.to_string(), value.to_string()),
+            decl: Decl::WithVar(canonical.to_string(), value.to_string(), None),
             important,
             logical,
         }]);

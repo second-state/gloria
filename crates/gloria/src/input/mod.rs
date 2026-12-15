@@ -19,6 +19,7 @@ pub mod text;
 mod controls;
 mod editing;
 pub(crate) mod focus;
+pub(crate) mod gauge;
 mod history;
 mod picker;
 mod rich;

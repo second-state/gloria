@@ -390,6 +390,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     control: a proposal"): a script must never read a path.
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
+  - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).
+    `accent-color` gives the color of the marks (`gauge::accent`), and `appearance: none` takes the look of a control
+    away. A new control that the page paints reads both.
+- The legend of a `fieldset` is in its border (`crates/gloria/src/layout/fieldset.rs`; `docs/browser-design.md`,
+  section 6, "Fieldset and legend"). The other content is in an anonymous box with the properties of
+  `ComputedStyle::fieldset_content`: a new property of a container that the layout reads must be in that list. The
+  first child of such a box is the legend, and `overflow` does not clip it (`paint::build::is_fieldset`). The tests are
+  `crates/gloria/tests/fieldset.rs` and `tests/pages/fieldset-legend.html`.
 - `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
   tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
   (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`
@@ -534,6 +542,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
   its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
   and `crates/gloria-ref/pages/filters.html`.
+- Border images are done (`crates/gloria/src/paint/border_image.rs`; `docs/browser-design.md`, section 7, "Border
+  images"). The paint makes `Image` and `Gradient` items, with a limit for the number of tiles. The shorthand `border`
+  resets `border-image`. The tests are `crates/gloria/tests/border_image.rs`.
+- `background-clip: text` and `-webkit-text-fill-color` are done (`crates/gloria/src/paint/text_clip.rs`;
+  `docs/browser-design.md`, section 7, "Text as a clip"). The clip is a `PushClipPolygon` item with the outlines of
+  `TextHost::outline`; a host without outlines gets the text in one color. `Builder::text_shape` collects the text and has
+  a limit for its work. The color of the glyphs is `ComputedStyle::glyph_color`, not `color`: a new place that draws
+  text must use it. The tests are `crates/gloria/tests/text_clip.rs`.
 - Style is incremental (`crates/gloria/src/css/invalidate.rs`; `docs/browser-design.md`, section 5, "The incremental
   update"). The DOM tree records its changes (`dom::Change`), and the cascade runs for the elements that a change can
   reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,
@@ -567,6 +583,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
+  A `video` shows its `poster` with `object-fit`; there is no media playback (`crates/gloria/tests/poster.rs`).
+  `crates/gloria-ref/pages/widgets.html` has the gauges, the legends, the border images, the text clips, and the posters.
 - Streams and compression: `js/streams.js` has the Streams Standard (`ReadableStream`, `WritableStream`,
   `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`) and the readable
   byte streams (`type: 'bytes'`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`,

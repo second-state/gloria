@@ -1097,8 +1097,8 @@ fn justify_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
     match v {
         JustifySelf::Normal | JustifySelf::Stretch | JustifySelf::Auto if is_replaced(b) => Align::Start,
         JustifySelf::Normal | JustifySelf::Stretch | JustifySelf::Auto => Align::Stretch,
-        JustifySelf::Start | JustifySelf::Baseline => Align::Start,
-        JustifySelf::End => Align::End,
+        JustifySelf::Start | JustifySelf::Left | JustifySelf::Baseline => Align::Start,
+        JustifySelf::End | JustifySelf::Right => Align::End,
         JustifySelf::Center => Align::Center,
     }
 }

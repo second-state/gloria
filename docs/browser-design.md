@@ -643,7 +643,7 @@ Round 1 (this round):
 `display`, `position`, `top`, `right`, `bottom`, `left`, `float`, `clear`, `box-sizing`, `width`, `height`, `min-width`,
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
-`background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
+`background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `border-image-source`, `border-image-slice`, `border-image-width`, `border-image-outset`, `border-image-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `line-height`, `text-align`, `text-decoration-line`, `text-decoration-color`, `text-transform`,
 `white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
@@ -653,7 +653,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -698,7 +698,7 @@ hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
-`border-style`, `border-color`, `border-radius`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
+`border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
 `outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`.
@@ -780,7 +780,7 @@ that the other declarations of a fallback stay: `css::properties::has_effect` ha
 a gradient in `list-style-image`, the style of a line in
 `text-decoration`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
-regions). `background-clip: text` does not parse.
+regions).
 `text-combine-upright: digits` does not parse.
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
@@ -1728,6 +1728,26 @@ The limits:
 The tests are `crates/gloria/tests/ruby.rs`, the pages `tests/pages/ruby-*.html` and `emphasis.html`, the cases
 `layout-deep-ruby*` of the stack probe, and `crates/gloria-ref/pages/ruby.html`.
 
+### Fieldset and legend
+
+A `fieldset` makes a block formatting context, and an inline `fieldset` has the layout of an inline-block. Its
+rendered legend is the first `legend` child that does not float and is in the flow (HTML Standard, section 15.3.13;
+`layout/fieldset.rs`; tests: `tests/pages/fieldset-legend.html`, `crates/gloria/tests/fieldset.rs`).
+
+- The tree builder gives the box two children: the legend, and an anonymous box with the other content. The anonymous
+  box is a flex container, a grid, or a multi-column container if the `fieldset` is one. It has the properties of
+  `ComputedStyle::fieldset_content`; a new property of a container that the layout reads must be in that list.
+- The legend shrinks to fit the content width. `auto` margins and `justify-self` (the `align` attribute) move it.
+  Its middle is at the middle of the border at the block start, but it does not go out of the box. The border area
+  grows to the height of the legend and its margin after it. The margin before it has no effect, as in Chromium.
+- A height of the style includes the part of the legend that is below the border.
+- `BoxFrag::border` has the space of the legend, so `clientTop` and the containing block of absolute boxes start
+  below it. `BoxContent::Fieldset` has the place of the legend.
+- The paint (`fieldset_box` in `paint/build.rs`) starts the shadow, the background, and the border in the middle of the
+  legend. A `PushClipPolygon` item gives the border its gap. The outline and the hit test use the full box.
+- `overflow` clips the content and not the legend. Limit: the place of the legend in `getBoundingClientRect`
+  moves when the content of the `fieldset` scrolls.
+
 ### Table layout
 
 - The table makes a grid from row groups, rows, and cells with `colspan` and `rowspan`.
@@ -1859,7 +1879,11 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
 - `<canvas>` is a replaced box with the size of its bitmap: its `width` and `height` attributes, or 300 by 150 pixels
   (see "Canvas" below). The attributes are not presentational hints: they give the natural size and the ratio.
-- `<video>` and `<object>` are empty boxes of 300 by 150 pixels or of their attributes.
+- `<video>` shows its `poster` (tests: `crates/gloria/tests/poster.rs`). The engine plays no media, so the video always
+  represents its poster frame, and the natural size of the box is the size of that picture. `object-fit` is `contain` in
+  the style sheet of the user agent. The page loads the poster as the image of a style: with the policy of the document,
+  and without an event for the element. Without a picture, the box is empty: 300 by 150 pixels, or its attributes.
+- `<object>` is an empty box of 300 by 150 pixels or of its attributes.
 - `<svg>` is a replaced box that shows a drawing (see "SVG" below).
 
 ### Images
@@ -2104,7 +2128,10 @@ interfaces did not change: the host draws an `Image` item.
    file if the image decoders do not know the first bytes and the bytes are an XML document with the root `svg`.
    The content type has no effect. The natural size comes from `width`, `height`, and `viewBox` (CSS Images 3,
    section 5.2): a file with only a `viewBox` has a ratio and no size, and a file with nothing is 300 by 150.
-   An image with only a ratio is as wide as its containing block lets it be, and as a background it has the size of
+   An image with only a ratio is as wide as its containing block lets it be, also if it floats or is an
+   inline-block or an absolute box (CSS 2.2, section 10.3.2). Its min-content width is zero. Its max-content width is
+   the width that `min-width` or `min-height` gives, or the width of the initial containing block (CSS Sizing 3,
+   section 5.1). An `svg` element with only a `viewBox` has the same rules. As a background, the image has the size of
    `contain`. The file has its own style sheets (`<style>`); the styles of the page do not apply in it.
 2. An `svg` element in an HTML document. It is a replaced inline box. The `width` and `height` attributes are
    presentational hints, and the `viewBox` gives the ratio. The cascade of the page computes the styles of the
@@ -2657,7 +2684,28 @@ Form controls are drawn by Gloria, not by the host. The user-agent style sheet g
 | `textarea` | inline-block, the size comes from `cols` and `rows` | the text, with `white-space: pre-wrap` |
 | `range` | a replaced box of 129 by 16 pixels without a ratio | a track, its part below the value, and a round thumb (`input/slider.rs`) |
 | `color` | a replaced box of 44 by 23 pixels without a ratio | a swatch with the color of the value |
+| `progress` | a replaced box of 10em by 1em without a ratio, with `vertical-align: -0.2em` | a track and the value part (`input/gauge.rs`) |
+| `meter` | the same, 5em by 1em | a track and the value part, in the color of its region |
 | `label` | an inline box | none |
+
+**The gauges.** A `progress` without a `value` attribute shows a part in the middle that does not move: an animation
+would ask the host for frames without an end. The color of a `meter` is green in the region with the optimum, yellow
+in the region beside it, and red in the region after that (HTML Standard, section 4.10.14). The bar goes along the
+inline axis of the element, from the start side. `:indeterminate` does not match a `progress`, and there are no
+`::-webkit-progress-*` and `::-webkit-meter-*` pseudo-elements.
+
+**`accent-color`** gives the color of a progress bar, of a slider, and of a checked checkbox or radio button that is
+not disabled. The mark in a light color is black. A `meter` does not read it: its colors have a meaning. The property
+does not animate.
+
+**`appearance`.** The style sheet of the engine gives the controls `auto`, and each keyword except `none` is `auto`.
+`none` removes what the page draws in the box of a control, and the CSS of the box stays:
+
+- A `select` has no arrow.
+- A checked checkbox or radio button has no mark and no accent color. Its colors are the colors of the author.
+- A slider has no track. Its thumb stays.
+- A gauge is flat: the value part fills the height of the content box. If the box has a background, that background is
+  the track.
 
 Editing (the caret, selection, the input method), the list of a `select`, and form submission are not in this round.
 
@@ -2775,6 +2823,49 @@ part before the block and the part after it have a background each.
 Each tile is one `Image` or `Gradient` item. A `PushClip` with the clip box surrounds the tiles if a tile goes
 outside of the box or the box has round corners. One gradient tile that covers the clip box is one item with the
 shape of the box, and no clip. One layer makes 4096 tiles at most.
+
+### Text as a clip
+
+`background-clip: text` shows a background only in the glyphs of the box. It needs no display item of its own: the clip
+is a `PushClipPolygon` item with the outlines of the glyphs, which the host gives with `TextHost::outline`, as for a
+canvas. `paint/text_clip.rs` converts the outlines to lines and joins all contours to one polygon: a line goes from the
+first point to each contour and back, and the rule `nonzero` cancels the two ways. `Builder::text_shape` collects the
+text. The tests are `crates/gloria/tests/text_clip.rs`, and `a_text_clip_has_the_shape_of_the_text` in
+`crates/gloria-ref/tests/pages.rs`.
+
+- The clip has the text of the box, of its descendants in the flow, and of its floats, with their decoration lines. The
+  text of an absolute box and of a box with a transform is not in it, as in Chromium.
+- Each layer has its own clip. The color has the clip of the last layer. `text` is also a value in the shorthand.
+- A host without outlines (`None`) gets the text in one color: the background color, the middle between the ends of the
+  gradient, or for a picture the color of the text without its transparency. Thus the text can be read.
+- The work for one display list has a limit: 1048576 points and 1048576 visits of a fragment. Above the limit of the
+  points, the text has one color. The points count as bytes of the list (the layout limit).
+- A run from right to left goes to `outline` with U+202E before it.
+- Limits: a glyph without an outline (a color emoji) is not in the clip. `border-area` does not parse.
+
+`-webkit-text-fill-color` is the color of the glyphs, also in a text control. `currentcolor` is the initial value. The
+decoration lines, the shadows, the emphasis marks, and the caret use `color`. A `webkit`-cased name of a style object
+(`webkitTextFillColor`) is the name with `-webkit-`.
+
+### Border images
+
+`border-image` has no display item of its own. `paint/border_image.rs` calculates the pieces: a part of the image and
+its place on the page. `Builder::paint_border_image` makes one `Image` or `Gradient` item for each piece, in the place
+of the `Border` item. Without an image that can show (`none`, a load that failed or is not at its end), the box has the
+border of its style. The tests are the unit tests of the module and `crates/gloria/tests/border_image.rs`.
+
+- The area is the border box and the outset. A number of the width and of the outset is a multiple of the used width of
+  the border. Thus a box with `border-style: none` shows an image only if `border-image-width` has a length, a
+  percentage, or `auto`.
+- A gradient, and an SVG file that has only a ratio, get their size from the area. The engine draws an SVG file one
+  time, with one scale that gives the corners their size, and each piece shows a part of that drawing.
+- A piece of a gradient whose size is not the size of its region is in a `PushTransform` item.
+- An edge has 1000 tiles at most, and the middle has 64 by 64. With more tiles, the tiles get larger.
+- The fragments of an inline box show parts of one border image (`fragment::Slice`).
+- The page loads the image as it loads a background image (`ComputedStyle::image_urls`): the same `Referer`, Fetch
+  Metadata, and cache.
+- Limits: the image does not follow `border-radius` (the standard says so) and does not animate. The collapsed borders
+  of a table show it too. `-webkit-border-image` is the same property, so the middle needs `fill`.
 - A text control with a `::selection` style draws the selected text as a separate text item with the color of that style,
   and the rectangle of the selection has the background color of that style. A placeholder has the color and the font of
   `::placeholder`.
@@ -3180,6 +3271,9 @@ There is no async runtime. The page calls `poll` in `pump`. The host tells the p
 (for example, its socket loop calls `pump` after it queues an event). A host that reads local files answers in the first `poll`.
 
 URLs: `gloria` resolves a relative URL against the base URL with a small resolver for hierarchical URLs. It also decodes `data:` URLs itself.
+The URL of an image in a style sheet is relative to the URL of the sheet, for each property, also in a list of layers
+and in a keyframe (`Stylesheet::resolve_urls`). A URL that comes from a custom property is relative to the sheet of the
+declaration that uses `var()`, because a custom property is only text (tests: `crates/gloria/tests/css_urls.rs`).
 
 ### Clock
 
@@ -4972,7 +5066,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   The radii of `inset(... round ...)` have no second list after a `/`.
 - Transforms of three dimensions: `rotateX()`, `rotateY()`, `perspective`, `transform-style`, `backface-visibility`.
   They do not parse (section 5).
-- `border-image`, `background-clip: text`, `background-blend-mode`. They do not parse.
+- `background-blend-mode`. It does not parse.
 - A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.

@@ -2,7 +2,7 @@
 
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
-use super::tree::{BoxKind, Control, LayoutBox, Marker};
+use super::tree::{BoxKind, Control, Fieldset, LayoutBox, Marker};
 use super::{inline, Cb, Dims, LayoutCx};
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
@@ -60,6 +60,7 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
     b.kind != BoxKind::Block
         || s.clips_overflow()
         || b.control.is_some()
+        || b.fieldset != Fieldset::No
         || matches!(s.display, Display::FlowRoot | Display::InlineBlock | Display::TableCell | Display::TableCaption | Display::RubyText)
         || s.is_floating()
         || s.is_out_of_flow()

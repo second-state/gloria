@@ -75,8 +75,12 @@ slot { display: contents; }
 hr { color: gray; border: 1px inset; margin-block: 0.5em; margin-inline: auto; overflow: hidden; }
 fieldset { margin-inline: 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75em 0.625em; min-width: min-content; }
 legend { padding-inline: 2px; }
+legend[align=left i] { justify-self: left; }
+legend[align=center i] { justify-self: center; }
+legend[align=right i] { justify-self: right; }
 iframe { border: 2px inset; }
 img, video, canvas, iframe, embed, object, svg { display: inline-block; }
+video { object-fit: contain; }
 svg:not(:root) { overflow: hidden; }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial;
@@ -100,6 +104,10 @@ input, select, textarea, button {
   word-spacing: normal; white-space: nowrap; margin: 0; cursor: default; box-sizing: border-box;
   writing-mode: horizontal-tb !important; text-combine-upright: none;
 }
+input, select, textarea, button, progress, meter { appearance: auto; }
+progress, meter { display: inline-block; box-sizing: border-box; block-size: 1em; vertical-align: -0.2em; }
+progress { inline-size: 10em; }
+meter { inline-size: 5em; }
 input, textarea, select { background-color: #ffffff; border: 1px solid #767676; border-radius: 2px; }
 input { padding: 1px 2px; cursor: text; box-sizing: content-box; overflow: hidden; }
 input[type=hidden i] { display: none; }

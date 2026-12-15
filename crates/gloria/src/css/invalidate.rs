@@ -392,7 +392,7 @@ pub(crate) fn changes_resources(change: &Change) -> bool {
     match change {
         Change::Insert { .. } | Change::Remove { .. } | Change::Text(_) => true,
         // `disabled` on a `link` element takes its sheet away.
-        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled"),
+        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled" | "poster"),
         Change::State { .. } | Change::Value(_) | Change::Restyle(_) | Change::Flat(_) | Change::Custom(_) => false,
         Change::Sheets(_) => true,
     }

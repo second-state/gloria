@@ -10,7 +10,7 @@ use crate::geom::{Color, Point, Radii, Rect};
 use crate::host::{FontId, FontQuery, TextHost};
 use crate::layout::linebreak::{plain_breaks, Tailor};
 use crate::linebreak::Break;
-use crate::paint::{BorderStyle, DisplayItem};
+use crate::paint::{BorderStyle, DisplayItem, Gradient, GradientShape};
 use crate::style::{ComputedStyle, Direction, FontStyle, OverflowWrap, TextAlign, UnicodeBidi, WordBreak};
 
 /// The character that a password field shows for each character of its value.
@@ -612,6 +612,12 @@ pub(crate) fn translate(item: &DisplayItem, dx: f32, dy: f32) -> DisplayItem {
         DisplayItem::Line { from, to, .. } => {
             *from = Point::new(from.x + dx, from.y + dy);
             *to = Point::new(to.x + dx, to.y + dy);
+        }
+        // The only gradient of a control is the linear gradient of a gauge (`super::gauge`).
+        DisplayItem::Gradient { rect, gradient: Gradient { shape: GradientShape::Linear { start, end }, .. }, .. } => {
+            *rect = rect.translate(dx, dy);
+            *start = Point::new(start.x + dx, start.y + dy);
+            *end = Point::new(end.x + dx, end.y + dy);
         }
         _ => {}
     }

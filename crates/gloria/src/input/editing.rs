@@ -641,7 +641,11 @@ impl Page {
                     let own = self.dom.pseudo_style(n, Pseudo::Placeholder).cloned();
                     let layout = TextLayout::new(host, own.as_ref().unwrap_or(&style), &source, content.width, content.height);
                     let paint = TextPaint {
-                        color: own.as_ref().map_or(text::PLACEHOLDER, |s| s.color),
+                        color: match &own {
+                            Some(own) => own.glyph_color(),
+                            None if style.text_fill_color == crate::css::values::CssColor::Current => text::PLACEHOLDER,
+                            None => style.glyph_color(),
+                        },
                         selection: None,
                         caret: None,
                         focused: false,
@@ -674,7 +678,7 @@ impl Page {
             let paint = TextPaint {
                 selection_background: selection.map(|s| s.background_color.resolve(s.color)).filter(|c| !c.is_transparent()),
                 selection_color: selection.map(|s| s.color).filter(|c| *c != style.color),
-                color: style.color,
+                color: style.glyph_color(),
                 // A control without the focus keeps its selection and does not show it, as other browsers do.
                 selection: (has_selection && focused).then(|| (layout.to_display(start), layout.to_display(end))),
                 caret: (focused && editable && !has_selection && self.input.caret_on).then_some(caret),

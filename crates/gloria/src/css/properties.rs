@@ -74,6 +74,8 @@ pub enum LayerSyn {
     Size,
     Repeat,
     Box,
+    /// A box or `text`.
+    Clip,
     Attachment,
 }
 
@@ -96,8 +98,29 @@ pub enum Decl {
     Longhand(Prop, PValue),
     /// A custom property: the name with `--` and the text of the value.
     Custom(String, String),
-    /// A declaration that contains `var()`: the name of the property (a longhand or a shorthand) and the text.
-    WithVar(String, String),
+    /// A declaration that contains `var()`: the name of the property (a longhand or a shorthand), the text, and
+    /// the URL of the style sheet. A relative URL in the result is relative to the sheet of this declaration, also
+    /// if it comes from a custom property of another sheet: a custom property is only text.
+    WithVar(String, String, Option<Rc<str>>),
+}
+
+impl Sv {
+    /// Makes the URLs of the images absolute with the URL of the style sheet. A URL that is only a fragment names
+    /// an element of the document.
+    pub fn resolve_urls(&mut self, base: &str) {
+        let resolve = |url: &mut String| {
+            if !url.is_empty() && !url.starts_with('#') && !url.starts_with("data:") {
+                *url = crate::navigate::resolve(base, url);
+            }
+        };
+        match self {
+            Sv::Image(BgImage::Url(url)) => resolve(url),
+            // The items of a list are values of one layer: they have no list in them.
+            Sv::List(items) => items.iter_mut().for_each(|v| if let Sv::Image(BgImage::Url(url)) = v { resolve(url) }),
+            Sv::Content(items) => items.iter_mut().for_each(|v| if let ContentItem::Image(url) = v { resolve(url) }),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,6 +164,8 @@ pub enum Syn {
     BoxSize,
     Margin,
     Color,
+    /// `auto` or a color.
+    AutoColor,
     Num,
     NumNN,
     Int,
@@ -156,6 +181,12 @@ pub enum Syn {
     Layers(LayerSyn),
     Position2,
     BgSize,
+    /// `border-image-slice`: one to four numbers or percentages, and `fill`.
+    BorderSlice,
+    /// `border-image-width` (true) and `border-image-outset` (false): one to four values.
+    BorderEdges(bool),
+    /// `border-image-repeat`: one or two keywords.
+    BorderRepeat,
     Radius,
     BorderSpacing,
     Shadows,
@@ -331,8 +362,13 @@ properties! {
     BackgroundSize, "background-size", background_size, false, Syn::Layers(LayerSyn::Size);
     BackgroundRepeat, "background-repeat", background_repeat, false, Syn::Layers(LayerSyn::Repeat);
     BackgroundOrigin, "background-origin", background_origin, false, Syn::Layers(LayerSyn::Box);
-    BackgroundClip, "background-clip", background_clip, false, Syn::Layers(LayerSyn::Box);
+    BackgroundClip, "background-clip", background_clip, false, Syn::Layers(LayerSyn::Clip);
     BackgroundAttachment, "background-attachment", background_attachment, false, Syn::Layers(LayerSyn::Attachment);
+    BorderImageSource, "border-image-source", border_image_source, false, Syn::Image;
+    BorderImageSlice, "border-image-slice", border_image_slice, false, Syn::BorderSlice;
+    BorderImageWidth, "border-image-width", border_image_width, false, Syn::BorderEdges(true);
+    BorderImageOutset, "border-image-outset", border_image_outset, false, Syn::BorderEdges(false);
+    BorderImageRepeat, "border-image-repeat", border_image_repeat, false, Syn::BorderRepeat;
     MaskImage, "mask-image", mask_image, false, Syn::Layers(LayerSyn::Image);
     MaskPosition, "mask-position", mask_position, false, Syn::Layers(LayerSyn::Position);
     MaskSize, "mask-size", mask_size, false, Syn::Layers(LayerSyn::Size);
@@ -431,6 +467,7 @@ properties! {
     RubyPosition, "ruby-position", ruby_position, true, Syn::RubyPosition;
     RubyAlign, "ruby-align", ruby_align, true, kw!(RubyAlign);
     TextEmphasisStyle, "text-emphasis-style", text_emphasis_style, true, Syn::Emphasis;
+    TextFillColor, "-webkit-text-fill-color", text_fill_color, true, Syn::Color;
     TextEmphasisColor, "text-emphasis-color", text_emphasis_color, true, Syn::Color;
     TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
     TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
@@ -455,6 +492,8 @@ properties! {
     LineBreak, "line-break", line_break, true, kw!(LineBreak);
     Hyphens, "hyphens", hyphens, true, kw!(Hyphens);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
+    AccentColor, "accent-color", accent_color, true, Syn::AutoColor;
+    Appearance, "appearance", appearance, false, kw!(Appearance);
     UserSelect, "user-select", user_select, false, kw!(UserSelect);
     Fill, "fill", fill, true, Syn::Svg("fill");
     Stroke, "stroke", stroke, true, Syn::Svg("stroke");
@@ -482,6 +521,8 @@ const PADDING: [Prop; 4] = [
     P::PaddingLeft,
 ];
 const INSET: [Prop; 4] = [P::Top, P::Right, P::Bottom, P::Left];
+/// `border` sets these properties to their initial values.
+const BORDER_IMAGE: [Prop; 5] = [P::BorderImageSource, P::BorderImageSlice, P::BorderImageWidth, P::BorderImageOutset, P::BorderImageRepeat];
 const BORDER_WIDTH: [Prop; 4] = [
     P::BorderTopWidth,
     P::BorderRightWidth,
@@ -551,7 +592,8 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "border-style" => BORDER_STYLE.to_vec(),
         "border-color" => BORDER_COLOR.to_vec(),
         "border-radius" => RADIUS.to_vec(),
-        "border" => [BORDER_WIDTH, BORDER_STYLE, BORDER_COLOR].concat(),
+        "border" => [&BORDER_WIDTH[..], &BORDER_STYLE, &BORDER_COLOR, &BORDER_IMAGE].concat(),
+        "border-image" => BORDER_IMAGE.to_vec(),
         "border-top" | "border-block-start" => side(0),
         "border-right" | "border-inline-end" => side(1),
         "border-bottom" | "border-block-end" => side(2),
@@ -611,10 +653,10 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
 }
 
 /// The shorthands, in lexicographical order. `shorthand` gives the longhands of each.
-pub const SHORTHANDS: [&str; 55] = [
+pub const SHORTHANDS: [&str; 56] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
-    "border-block-style", "border-block-width", "border-bottom", "border-color", "border-inline", "border-inline-color",
-    "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
+    "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
+    "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
     "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "flex", "flex-flow", "font", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "padding", "padding-block", "padding-inline",
@@ -877,6 +919,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }),
         Syn::Margin => kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)),
         Syn::Color => parse_color(input).map(Sv::Color),
+        Syn::AutoColor => kw(input, &["auto"]).or_else(|_| parse_color(input).map(Sv::Color)),
         Syn::Num => parse_number(input).map(Sv::Num),
         Syn::NumNN => {
             parse_number(input).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) })
@@ -1022,6 +1065,35 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }
         Syn::ClipPath => parse_clip_path(input).map(Sv::ClipPath),
         Syn::ClipRect => parse_clip_rect(input, quirk).map(Sv::ClipRect),
+        Syn::BorderSlice => {
+            let fill = |i: &mut Parser| i.try_parse(|i| kw(i, &["fill"])).ok();
+            let before = fill(input);
+            let one = |i: &mut Parser| {
+                i.try_parse(|i| parse_longhand(Syn::NumNN, i, false)).or_else(|_| match parse_len_nonneg(i, true)? {
+                    l @ Len::Pct(_) => Ok(Sv::Len(l)),
+                    _ => Err(()),
+                })
+            };
+            let mut list = one_to_four(input, one)?;
+            list.extend(before.or_else(|| fill(input)));
+            Ok(Sv::List(list))
+        }
+        Syn::BorderEdges(width) => {
+            let one = |i: &mut Parser| {
+                if width {
+                    if let Ok(auto) = i.try_parse(|i| kw(i, &["auto"])) {
+                        return Ok(auto);
+                    }
+                }
+                i.try_parse(|i| parse_longhand(Syn::NumNN, i, false)).or_else(|_| parse_len_nonneg(i, width).map(Sv::Len))
+            };
+            one_to_four(input, one).map(Sv::List)
+        }
+        Syn::BorderRepeat => {
+            let x = parse_longhand(kw!(BorderRepeat), input, false)?;
+            let y = input.try_parse(|i| parse_longhand(kw!(BorderRepeat), i, false)).unwrap_or_else(|_| x.clone());
+            Ok(Sv::List(vec![x, y]))
+        }
         Syn::Filter => parse_filters(input).map(Sv::Filters),
         Syn::Transform => parse_transform(input).map(Sv::Transform),
         Syn::Origin => {
@@ -1365,7 +1437,8 @@ fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
             let y = input.try_parse(mode).unwrap_or(x);
             Ok(Sv::Repeat(x, y))
         }
-        LayerSyn::Box => ident_in(input, |s| BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::Box => ident_in(input, |s| s != "text" && BgBox::from_kw(s).is_some()).map(Sv::Kw),
+        LayerSyn::Clip => ident_in(input, |s| BgBox::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::Attachment => ident_in(input, |s| BgAttachment::from_kw(s).is_some()).map(Sv::Kw),
     }
 }
@@ -2009,6 +2082,71 @@ fn four_sides(input: &mut Parser, syn: Syn, quirk: bool) -> PR<[Sv; 4]> {
     Ok([a, b, c, d])
 }
 
+/// Parses one to four values for the top, right, bottom, and left side. The list always has four values.
+fn one_to_four(input: &mut Parser, one: impl Fn(&mut Parser) -> PR<Sv>) -> PR<Vec<Sv>> {
+    let mut list = vec![one(input)?];
+    while list.len() < 4 {
+        let next = input.try_parse(&one);
+        let Ok(v) = next else { break };
+        list.push(v);
+    }
+    for i in list.len()..4 {
+        // The left side is as the right side, and each other side is as the one before the opposite side.
+        list.push(list[if i == 1 { 0 } else { i - 2 }].clone());
+    }
+    Ok(list)
+}
+
+/// The longhands of `border-image` with their initial values.
+fn border_image_initial() -> [(Prop, Sv); 5] {
+    [
+        (P::BorderImageSource, Sv::Image(BgImage::None)),
+        (P::BorderImageSlice, Sv::List(vec![Sv::Len(Len::Pct(1.0)); 4])),
+        (P::BorderImageWidth, Sv::List(vec![Sv::Num(1.0); 4])),
+        (P::BorderImageOutset, Sv::List(vec![Sv::Num(0.0); 4])),
+        (P::BorderImageRepeat, Sv::List(vec![kwv("stretch"); 2])),
+    ]
+}
+
+/// Parses `border-image`: `<source> || <slice> [ / <width> | / <width>? / <outset> ]? || <repeat>`.
+fn parse_border_image(input: &mut Parser, out: &mut Out) -> PR<()> {
+    let mut found: [Option<Sv>; 5] = [const { None }; 5];
+    loop {
+        if found[0].is_none() {
+            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Image, i, false)) {
+                found[0] = Some(v);
+                continue;
+            }
+        }
+        if found[1].is_none() {
+            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::BorderSlice, i, false)) {
+                found[1] = Some(v);
+                if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                    found[2] = input.try_parse(|i| parse_longhand(Syn::BorderEdges(true), i, false)).ok();
+                    if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+                        found[3] = Some(parse_longhand(Syn::BorderEdges(false), input, false)?);
+                    } else if found[2].is_none() {
+                        return Err(());
+                    }
+                }
+                continue;
+            }
+        }
+        if found[4].is_none() {
+            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::BorderRepeat, i, false)) {
+                found[4] = Some(v);
+                continue;
+            }
+        }
+        break;
+    }
+    if found.iter().all(|v| v.is_none()) {
+        return Err(());
+    }
+    out.extend(border_image_initial().into_iter().zip(found).map(|((p, initial), v)| (p, v.unwrap_or(initial))));
+    Ok(())
+}
+
 /// Parses a time. The result is in milliseconds.
 fn parse_time(input: &mut Parser) -> PR<f32> {
     match input.next().map_err(|_| ())?.clone() {
@@ -2550,10 +2688,14 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                     out.push((BORDER_STYLE[i], style.clone()));
                     out.push((BORDER_COLOR[i], color.clone()));
                 }
+                if name == "border" {
+                    out.extend(border_image_initial());
+                }
             }
             Ok(())
         }
         "background" => parse_background(input, out),
+        "border-image" => parse_border_image(input, out),
         "mask" => parse_mask(input, out),
         "font" => {
             let (mut style, mut weight) = (None, None);
@@ -2826,7 +2968,7 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         (P::BackgroundSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
         (P::BackgroundRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
         (P::BackgroundOrigin, LayerSyn::Box, kwv("padding-box")),
-        (P::BackgroundClip, LayerSyn::Box, kwv("border-box")),
+        (P::BackgroundClip, LayerSyn::Clip, kwv("border-box")),
         (P::BackgroundAttachment, LayerSyn::Attachment, kwv("scroll")),
     ];
     const POSITION: usize = 1;
@@ -2844,8 +2986,8 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         let mut any = false;
         'layer: loop {
             for (k, (_, syn, _)) in layer_props.iter().enumerate() {
-                // The size comes only after the position. The second box is the clip.
-                if k == SIZE || values[k].is_some() || (k == CLIP && values[ORIGIN].is_none()) {
+                // The size comes only after the position. The second box is the clip, and `text` is always the clip.
+                if k == SIZE || values[k].is_some() {
                     continue;
                 }
                 // `none` is an image, and a color name is not a position: the order of the tests has no effect.
@@ -2857,10 +2999,6 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
                     any = true;
                     continue 'layer;
                 }
-            }
-            // `text` is a clip that the engine does not implement. It is also an old name of a color.
-            if input.try_parse(|i| i.expect_ident_matching("text")).is_ok() {
-                return Err(());
             }
             if color.is_none() {
                 if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, false)) {

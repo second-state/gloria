@@ -71,6 +71,7 @@ pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark>
     s.font_size = physical.font_size / 2.0;
     s.color = physical.text_emphasis_color.resolve(physical.color);
     s.color_wide = None;
+    s.text_fill_color = crate::css::values::CssColor::Current;
     s.text_emphasis_style = TextEmphasisStyle::None;
     s.decor_lines = Default::default();
     s.letter_spacing = 0.0;

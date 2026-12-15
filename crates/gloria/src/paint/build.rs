@@ -1,5 +1,6 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
+use super::text_clip::Contours;
 use super::{BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
@@ -21,6 +22,8 @@ pub struct PaintInput<'a> {
     pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> crate::svg::inline::Drawing,
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
+    /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
+    pub outline: &'a dyn Fn(&DisplayItem, &mut usize) -> Option<Contours>,
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
@@ -95,6 +98,31 @@ struct Builder<'a> {
     /// The number of bytes of the first `seen` items, without the items of the child frames.
     bytes: usize,
     seen: usize,
+    text: TextShapes,
+}
+
+/// The text of the boxes with `background-clip: text`, and the work for it that is left for this list.
+struct TextShapes {
+    /// The contours of the text of a fragment. A fragment can be in more than one box with the clip. The builder
+    /// does not read through the pointer.
+    contours: HashMap<*const Fragment, Option<std::rc::Rc<Contours>>>,
+    points: usize,
+    fragments: usize,
+    /// The text of the `fieldset` that paints now.
+    fieldset: Option<Option<TextShape>>,
+}
+
+impl TextShapes {
+    fn new() -> TextShapes {
+        TextShapes { contours: HashMap::new(), points: 1 << 20, fragments: 1 << 20, fieldset: None }
+    }
+}
+
+/// The text that clips the background of a box.
+enum TextShape {
+    Polygon(Vec<Point>),
+    /// There are no outlines: the items of the text, which get one color.
+    Items(Vec<DisplayItem>),
 }
 
 /// The state of a hit test. The builder walks the fragments in paint order, so the last fragment that
@@ -126,7 +154,7 @@ impl HitState {
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> Vec<&'f Fragment> {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None };
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0 };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
     if let Some(target) = b.hit.and_then(|h| h.found) {
@@ -302,7 +330,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0 };
+    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -382,6 +410,46 @@ fn rect_clip(b: &BoxFrag, rect: Rect) -> Option<Rect> {
     let (x, y) = (left.unwrap_or(0.0), top.unwrap_or(0.0));
     let (right, bottom) = (right.unwrap_or(rect.width), bottom.unwrap_or(rect.height));
     Some(Rect::new(rect.x + x, rect.y + y, (right - x).max(0.0), (bottom - y).max(0.0)))
+}
+
+/// True for the fragment of a `fieldset` with a rendered legend: the legend is its first child.
+fn is_fieldset(f: &Fragment) -> bool {
+    f.as_box().is_some_and(|b| matches!(b.content, BoxContent::Fieldset(_)))
+}
+
+/// The box that the decorations of a `fieldset` paint, and its place in the fragment: it starts where the middle of
+/// its border is in the middle of the legend, and it has the border widths of the style.
+fn fieldset_box(f: &Fragment, b: &BoxFrag, legend: Rect) -> (Fragment, Point) {
+    use crate::writing::Mode;
+    let widths = b.style.border_widths();
+    let mode = Mode::of(b.style.writing_mode);
+    let (width, size) = match mode {
+        Mode::Htb => (widths.top, legend.height),
+        Mode::Vrl => (widths.right, legend.width),
+        Mode::Vlr | Mode::Slr => (widths.left, legend.width),
+    };
+    let shift = ((size - width) / 2.0).max(0.0);
+    let (w, h) = (f.rect.width, f.rect.height);
+    let (rect, gap) = match mode {
+        Mode::Htb => (Rect::new(0.0, shift, w, (h - shift).max(0.0)), Rect::new(legend.x, 0.0, legend.width, width)),
+        Mode::Vrl => {
+            let w = (w - shift).max(0.0);
+            (Rect::new(0.0, 0.0, w, h), Rect::new(w - width, legend.y, width, legend.height))
+        }
+        Mode::Vlr | Mode::Slr => (Rect::new(shift, 0.0, (w - shift).max(0.0), h), Rect::new(0.0, legend.y, width, legend.height)),
+    };
+    let own = BoxFrag { border: widths, content: BoxContent::BorderGap(gap), ..b.clone() };
+    (Fragment::new_box(rect, own), Point::new(rect.x, rect.y))
+}
+
+/// A clip that keeps `rect` without `gap`: one polygon that goes around the two rectangles (the even-odd rule).
+fn clip_around(rect: Rect, gap: Rect) -> DisplayItem {
+    let around = |r: Rect| {
+        let (x, y, right, bottom) = (r.x, r.y, r.right(), r.bottom());
+        [Point::new(x, y), Point::new(right, y), Point::new(right, bottom), Point::new(x, bottom), Point::new(x, y)]
+    };
+    let points = around(rect).into_iter().chain(around(gap)).collect();
+    DisplayItem::PushClipPolygon { points, even_odd: true }
 }
 
 fn is_separate(b: &BoxFrag) -> bool {
@@ -680,7 +748,22 @@ impl<'a> Builder<'a> {
         let scroll = self.scroll_of(f);
         let viewport = f.as_box().is_some_and(|b| b.role == "viewport");
         let child_off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
-        for c in &f.children {
+        let (above, children) = f.children.split_at(if clip.is_some() && is_fieldset(f) { 1 } else { 0 });
+        if !above.is_empty() {
+            // The legend of a `fieldset` is in the border: the box does not clip it and does not scroll it.
+            clips.pop();
+            self.collect_list(above, pos, pos, viewport, clips, out);
+            clips.extend(clip);
+        }
+        self.collect_list(children, pos, child_off, viewport, clips, out);
+        if clip.is_some() {
+            clips.pop();
+        }
+    }
+
+    #[inline(always)] // `collect` calls itself through this function for each level of the tree.
+    fn collect_list<'f>(&self, children: &'f [Fragment], pos: Point, child_off: Point, viewport: bool, clips: &mut Vec<(Rect, Radii)>, out: &mut Vec<Entry<'f>>) {
+        for c in children {
             match c.as_box() {
                 Some(b) if is_separate(b) => {
                     // A fixed box does not scroll with the viewport.
@@ -707,9 +790,6 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if clip.is_some() {
-            clips.pop();
-        }
     }
 
     /// Paints the children of `f` for one phase. `pos` is the page position of `f`.
@@ -735,12 +815,24 @@ impl<'a> Builder<'a> {
             return;
         }
         let clip = self.clip_of(f, pos);
+        // The legend of a `fieldset` is in the border: the clip of the box is for the other child.
+        let (above, children) = f.children.split_at(if clip.is_some() && is_fieldset(f) { 1 } else { 0 });
+        self.list(above, pos, phase);
         if let Some((rect, radii)) = clip {
             self.push_clip(rect, radii);
         }
         let scroll = self.scroll_of(f);
         let off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
-        for c in &f.children {
+        self.list(children, off, phase);
+        if clip.is_some() {
+            self.pop_clip();
+        }
+    }
+
+    /// Paints children of a box for one phase. `off` is the page position of the origin of the box.
+    #[inline(always)] // `children` calls itself through this function for each level of the tree.
+    fn list(&mut self, children: &[Fragment], off: Point, phase: Phase) {
+        for c in children {
             let o = c.origin();
             let cpos = Point::new(off.x + o.x, off.y + o.y);
             match &c.kind {
@@ -774,9 +866,6 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-        }
-        if clip.is_some() {
-            self.pop_clip();
         }
     }
 
@@ -1018,7 +1107,7 @@ impl<'a> Builder<'a> {
                 text: t.text.clone(),
                 font: t.font,
                 size: style.font_size,
-                color: shadow.unwrap_or(style.color),
+                color: shadow.unwrap_or_else(|| style.glyph_color()),
                 letter_spacing: style.letter_spacing,
                 word_spacing: style.word_spacing + t.justify,
                 width: if t.flow.is_vertical() { h } else { w },
@@ -1129,6 +1218,20 @@ impl<'a> Builder<'a> {
         if style.visibility != Visibility::Visible || b.role == "viewport" {
             return;
         }
+        if let BoxContent::Check { checked: true, .. } = b.content {
+            if let Some(look) = crate::input::gauge::checked_look(style) {
+                let own = Fragment::new_box(f.rect, BoxFrag { style: std::rc::Rc::new(look), ..b.clone() });
+                return self.box_decorations(&own, pos);
+            }
+        }
+        if let BoxContent::Fieldset(legend) = b.content {
+            let (own, at) = fieldset_box(f, b, legend);
+            if style.background_clip.0.contains(&BgBox::Text) {
+                // The box for the paint has no children.
+                self.text.fieldset = Some(self.text_shape(f, pos));
+            }
+            return self.box_decorations(&own, Point::new(pos.x + at.x, pos.y + at.y));
+        }
         for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
             self.items.push(DisplayItem::Shadow {
                 rect,
@@ -1153,25 +1256,40 @@ impl<'a> Builder<'a> {
                 inset: true,
             });
         }
-        if !b.border.is_zero() {
+        let image = self.border_image(b, rect);
+        if !b.border.is_zero() || image.is_some() {
+            let gap = match b.content {
+                BoxContent::BorderGap(gap) => Some(gap.translate(pos.x, pos.y)),
+                _ => None,
+            };
+            if let Some(gap) = gap {
+                let around = image.as_ref().map_or(rect, |i| i.area.union(&rect));
+                self.items.push(clip_around(around, gap));
+            }
             let c = |v: &CssColor| v.resolve(style.color);
-            self.items.push(DisplayItem::Border {
-                rect,
-                widths: b.border,
-                colors: [
-                    c(&style.border_top_color),
-                    c(&style.border_right_color),
-                    c(&style.border_bottom_color),
-                    c(&style.border_left_color),
-                ],
-                styles: [
-                    if b.border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
-                    if b.border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
-                    if b.border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
-                    if b.border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
-                ],
-                radii,
-            });
+            match image {
+                Some(image) => self.paint_border_image(b, image, rect),
+                None => self.items.push(DisplayItem::Border {
+                    rect,
+                    widths: b.border,
+                    colors: [
+                        c(&style.border_top_color),
+                        c(&style.border_right_color),
+                        c(&style.border_bottom_color),
+                        c(&style.border_left_color),
+                    ],
+                    styles: [
+                        if b.border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
+                        if b.border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
+                        if b.border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
+                        if b.border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
+                    ],
+                    radii,
+                }),
+            }
+            if gap.is_some() {
+                self.items.push(DisplayItem::PopClip);
+            }
         }
         if b.role == "multicol" {
             self.column_rules(f, b, pos);
@@ -1212,10 +1330,10 @@ impl<'a> Builder<'a> {
             }
             BoxContent::BrokenIcon => self.broken_icon(content_box),
             BoxContent::Check { radio, checked } => {
-                if !*checked {
+                if !*checked || style.appearance == Appearance::None {
                     return;
                 }
-                let white = Color::WHITE;
+                let white = crate::input::gauge::mark_color(style);
                 if *radio {
                     let d = (rect.width.min(rect.height) * 0.4).max(2.0);
                     let dot = Rect::new(rect.x + (rect.width - d) / 2.0, rect.y + (rect.height - d) / 2.0, d, d);
@@ -1230,6 +1348,8 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) => {}
+            BoxContent::SelectArrow if style.appearance == Appearance::None => {}
             BoxContent::SelectArrow => {
                 // A small arrow at the right side of the padding box.
                 let size = (style.font_size * 0.3).max(3.0);
@@ -1389,7 +1509,7 @@ impl<'a> Builder<'a> {
         let padding_box = rect.inset(&b.border);
         let padding_radii = radii.shrink(&b.border);
         let box_of = |kind: BgBox| match kind {
-            BgBox::BorderBox => (rect, radii),
+            BgBox::BorderBox | BgBox::Text => (rect, radii),
             BgBox::PaddingBox => (padding_box, padding_radii),
             BgBox::ContentBox => (padding_box.inset(&b.padding), padding_radii.shrink(&b.padding)),
         };
@@ -1425,7 +1545,15 @@ impl<'a> Builder<'a> {
             }
         }
         let (clip, clip_radii) = box_of(*style.background_clip.get(layers - 1));
-        if !color.is_transparent() && !clip.is_empty() {
+        let is_text = |i: usize| *style.background_clip.get(i) == BgBox::Text;
+        let text = match self.text.fieldset.take() {
+            Some(text) => text,
+            None if (0..layers).any(is_text) => self.text_shape(f, Point::new(rect.x, rect.y)),
+            None => None,
+        };
+        if !color.is_transparent() && is_text(layers - 1) {
+            self.text_layer(&text, Some(color), |b| b.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }));
+        } else if !color.is_transparent() && !clip.is_empty() {
             self.items.push(DisplayItem::Rect { rect: clip, color, radii: clip_radii });
         }
         // The first layer of the list is the top layer.
@@ -1458,8 +1586,114 @@ impl<'a> Builder<'a> {
             };
             if !area.is_empty() && !clip.is_empty() {
                 let layer = Layer { size: *style.background_size.get(i), repeat: *style.background_repeat.get(i), position: *style.background_position.get(i) };
-                self.background_layer(source, style, layer, area, clip, clip_radii);
+                if is_text(i) {
+                    // One color for a host without outlines: the middle between the ends of the gradient. A picture
+                    // gives the color of the text, if no color is below it.
+                    let one = match source {
+                        Tile::Gradient(g) => {
+                            let stops = resolve_gradient(g, style, area).stops;
+                            stops.first().zip(stops.last()).map(|(a, b)| mix(a.1, b.1, 0.5))
+                        }
+                        Tile::Image(_) if color.is_transparent() => Some(Color { a: 255, ..style.color }),
+                        Tile::Image(_) => None,
+                    };
+                    self.text_layer(&text, one, |b| b.background_layer(source, style, layer, area, rect, radii));
+                } else {
+                    self.background_layer(source, style, layer, area, clip, clip_radii);
+                }
             }
+        }
+    }
+
+    /// Paints a layer in the shape of the text. Without the shape, the text itself shows in the color `one`.
+    fn text_layer(&mut self, text: &Option<TextShape>, one: Option<Color>, paint: impl FnOnce(&mut Self)) {
+        if self.full() {
+            return;
+        }
+        match (text, one) {
+            (Some(TextShape::Polygon(points)), _) => {
+                self.items.push(DisplayItem::PushClipPolygon { points: points.clone(), even_odd: false });
+                paint(self);
+                self.pop_clip();
+            }
+            (Some(TextShape::Items(items)), Some(one)) => {
+                self.items.extend(items.iter().cloned().map(|mut item| {
+                    if let DisplayItem::Text { color, .. } | DisplayItem::Line { color, .. } = &mut item {
+                        *color = one;
+                    }
+                    item
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    /// The text of a box for `background-clip: text`: the text of its descendants in the flow and of its floats.
+    /// `None`: there is no text, or the list has no work left for it.
+    fn text_shape(&mut self, f: &Fragment, pos: Point) -> Option<TextShape> {
+        let painted = std::mem::take(&mut self.items);
+        let mut polygon = Vec::new();
+        let mut outlines = true;
+        // Each entry has the clip of the scroll containers around it.
+        let mut work: Vec<(&Fragment, Point, Option<Rect>)> = vec![(f, pos, None)];
+        while let Some((f, pos, clip)) = work.pop() {
+            if self.text.fragments == 0 {
+                break;
+            }
+            self.text.fragments -= 1;
+            let start = self.items.len();
+            let mut inner = clip;
+            match &f.kind {
+                FragKind::Text(t) => {
+                    let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+                    if t.style.visibility == Visibility::Visible && clip.is_none_or(|c| !c.intersect(&rect).is_empty()) {
+                        self.text_items(f, t, pos, Some(Color::BLACK));
+                    }
+                }
+                FragKind::Box(b) => {
+                    if let Some(items) = b.node.and_then(|n| self.input.controls.get(&n)).filter(|_| b.style.visibility == Visibility::Visible) {
+                        let content = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height).inset(&b.border).inset(&b.padding);
+                        let text = items.iter().filter(|i| matches!(i, DisplayItem::Text { .. }));
+                        self.items.extend(text.map(|i| crate::input::text::translate(i, content.x, content.y)));
+                    }
+                    if let Some((c, _)) = self.clip_of(f, pos) {
+                        inner = Some(clip.map_or(c, |o| o.intersect(&c)));
+                    }
+                }
+                FragKind::Line => {}
+            }
+            if outlines && self.items.len() > start {
+                let (items, outline, points) = (&self.items[start..], self.input.outline, &mut self.text.points);
+                let contours = self.text.contours.entry(f).or_insert_with(|| {
+                    let mut all = Vec::new();
+                    for item in items {
+                        all.extend(outline(item, points)?);
+                    }
+                    Some(std::rc::Rc::new(all))
+                });
+                // The copies of the points count too.
+                let count = contours.as_ref().map_or(0, |c| c.iter().map(|c| c.len() + 2).sum::<usize>());
+                outlines = contours.is_some() && self.text.points > count;
+                if let Some(contours) = contours.as_ref().filter(|_| outlines) {
+                    self.text.points -= count;
+                    super::text_clip::join(&mut polygon, contours);
+                }
+            }
+            let scroll = self.scroll_of(f);
+            for c in f.children.iter().rev() {
+                // A box with a transform, and a box out of the flow, paint their text apart from this box.
+                if c.as_box().is_some_and(|b| matches!(b.style.position, Position::Absolute | Position::Fixed) || (b.style.has_transform() && !b.inline)) {
+                    continue;
+                }
+                let o = c.origin();
+                work.push((c, Point::new(pos.x - scroll.x + o.x, pos.y - scroll.y + o.y), inner));
+            }
+        }
+        let items = std::mem::replace(&mut self.items, painted);
+        match () {
+            _ if items.is_empty() => None,
+            _ if outlines => Some(TextShape::Polygon(polygon)),
+            _ => Some(TextShape::Items(items)),
         }
     }
 
@@ -1587,6 +1821,124 @@ impl<'a> Builder<'a> {
             self.pop_clip();
         }
     }
+
+    /// The border image of a box, or `None` if the box has no image that can show. `rect` is the border box.
+    fn border_image<'s>(&self, b: &'s BoxFrag, rect: Rect) -> Option<BorderImage<'s>> {
+        let style = &b.style;
+        let source = match &style.border_image_source {
+            BgImage::None => return None,
+            BgImage::Url(url) => Tile::Image((self.input.background)(url).filter(|i| i.width > 0 && i.height > 0)?),
+            BgImage::Gradient(g) => Tile::Gradient(g),
+        };
+        // The fragments of an inline box show parts of the image of the full box.
+        let (whole, border) = match &b.slice {
+            None => (rect, b.border),
+            Some(s) => (rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)), s.border),
+        };
+        let border = [border.top, border.right, border.bottom, border.left];
+        let outset = |i: usize| match style.border_image_outset[i] {
+            BorderImageEdge::Number(n) => n * border[i],
+            BorderImageEdge::Lp(l) => l.px,
+            BorderImageEdge::Auto => 0.0,
+        };
+        let outset = [outset(0), outset(1), outset(2), outset(3)];
+        let area = whole.inset(&Edges::new(-outset[0], -outset[1], -outset[2], -outset[3]));
+        let size = match source {
+            Tile::Image(i) if i.ratio_only => {
+                let scale = (area.width / i.width as f32).min(area.height / i.height as f32);
+                (i.width as f32 * scale, i.height as f32 * scale)
+            }
+            Tile::Image(i) => (i.width as f32, i.height as f32),
+            Tile::Gradient(_) => (area.width, area.height),
+        };
+        let side = |i: usize, horizontal: f32, vertical: f32| if i % 2 == 1 { horizontal } else { vertical };
+        let slice = |i: usize| match style.border_image_slice.edges[i] {
+            BorderImageEdge::Number(n) => n,
+            BorderImageEdge::Lp(l) => l.resolve(side(i, size.0, size.1)),
+            BorderImageEdge::Auto => 0.0,
+        };
+        let slices = [slice(0), slice(1), slice(2), slice(3)];
+        let width = |i: usize| match style.border_image_width[i] {
+            BorderImageEdge::Number(n) => n * border[i],
+            BorderImageEdge::Lp(l) => l.resolve(side(i, area.width, area.height)),
+            // The natural size of the slice. A gradient has no natural size.
+            BorderImageEdge::Auto if matches!(source, Tile::Image(_)) => slices[i].min(side(i, size.0, size.1)),
+            BorderImageEdge::Auto => border[i],
+        };
+        let widths = [width(0), width(1), width(2), width(3)];
+        Some(BorderImage { source, area, size, slices, widths, outset })
+    }
+
+    /// Paints a border image. `rect` is the border box of the fragment.
+    fn paint_border_image(&mut self, b: &BoxFrag, image: BorderImage, rect: Rect) {
+        let style = &b.style;
+        let BorderImage { source, area, size: (iw, ih), slices, widths, outset } = image;
+        let pieces = super::border_image::pieces(area, (iw, ih), slices, widths, style.border_image_slice.fill, style.border_image_repeat);
+        if pieces.is_empty() {
+            return;
+        }
+        if let Some(s) = &b.slice {
+            // The fragment shows its part, and the area outside of the box only at a side that is not cut.
+            let out = |cut: f32, outset: f32| if cut > 0.0 { 0.0 } else { -outset };
+            let o = &s.outside;
+            let clip = rect.inset(&Edges::new(out(o.top, outset[0]), out(o.right, outset[1]), out(o.bottom, outset[2]), out(o.left, outset[3])));
+            self.push_clip(clip, Radii::ZERO);
+        }
+        match source {
+            Tile::Image(info) => {
+                // The engine draws an SVG file one time, in the size that gives the corners their size. A drawing
+                // keeps its ratio, so there is one scale.
+                let scale = (0..4).filter(|i| slices[*i] > 0.0).map(|i| widths[i] / slices[i]).fold(0.0, f32::max);
+                let scale = if scale > 0.0 && scale.is_finite() { scale } else { 1.0 };
+                let (id, w, h) = match (self.input.svg)(crate::svg::inline::Source::File(info.id), iw * scale, ih * scale) {
+                    None => (Some(info.id), iw, ih),
+                    Some(Some((id, w, h))) => (Some(id), w as f32, h as f32),
+                    Some(None) => (None, iw, ih),
+                };
+                let sampling = style.image_rendering.sampling();
+                for p in id.iter().flat_map(|id| pieces.iter().map(move |p| (*id, p))) {
+                    let (image, piece) = p;
+                    let r = piece.source;
+                    let source = Rect::new(r.x * w / iw, r.y * h / ih, r.width * w / iw, r.height * h / ih);
+                    self.items.push(DisplayItem::Image { rect: piece.dest, image, source, radii: Radii::ZERO, sampling });
+                }
+            }
+            Tile::Gradient(g) => {
+                for piece in &pieces {
+                    if self.full() {
+                        break;
+                    }
+                    let (from, to) = (piece.source, piece.dest);
+                    let (sx, sy) = (to.width / from.width, to.height / from.height);
+                    // A part with the size of its region needs no transform.
+                    if (sx - 1.0).abs() < 1e-4 && (sy - 1.0).abs() < 1e-4 {
+                        let gradient = resolve_gradient(g, style, Rect::new(to.x - from.x, to.y - from.y, iw, ih));
+                        self.items.push(DisplayItem::Gradient { rect: to, radii: Radii::ZERO, gradient });
+                        continue;
+                    }
+                    let gradient = resolve_gradient(g, style, Rect::new(0.0, 0.0, iw, ih));
+                    self.items.push(DisplayItem::PushTransform { matrix: [sx, 0.0, 0.0, sy, to.x - from.x * sx, to.y - from.y * sy] });
+                    self.items.push(DisplayItem::Gradient { rect: from, radii: Radii::ZERO, gradient });
+                    self.items.push(DisplayItem::PopTransform);
+                }
+            }
+        }
+        if b.slice.is_some() {
+            self.pop_clip();
+        }
+    }
+}
+
+/// A border image with its used sizes. The four values are for the top, right, bottom, and left side.
+struct BorderImage<'s> {
+    source: Tile<'s>,
+    /// The border image area: the border box and the outset.
+    area: Rect,
+    size: (f32, f32),
+    /// The distances of the lines from the sides of the image.
+    slices: [f32; 4],
+    widths: [f32; 4],
+    outset: [f32; 4],
 }
 
 /// True if the point is in the polygon.

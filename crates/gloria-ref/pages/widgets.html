@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<title>Gauges, legends, border images, text as a clip, and posters</title>
+<style>
+  body { font: 14px/20px sans-serif; margin: 12px; color: #222; }
+  h2 { font-size: 14px; margin: 10px 0 6px; }
+  .row { display: flex; gap: 10px; align-items: center; margin: 4px 0; }
+</style>
+<h2>progress and meter</h2>
+<div class=row><progress value=.3></progress><progress value=.3 dir=rtl></progress><progress></progress></div>
+<div class=row style="accent-color:#c2185b"><progress value=.7></progress><input type=range value=70><input type=checkbox checked><input type=radio checked><span style="accent-color:#ffe082"><input type=checkbox checked><input type=radio checked></span></div>
+<div class=row><meter max=100 low=30 high=70 optimum=90 value=20></meter><meter max=100 low=30 high=70 optimum=90 value=50></meter><meter max=100 low=30 high=70 optimum=90 value=90></meter><meter value=.6></meter></div>
+<div class=row><progress value=.4 style="appearance:none;height:8px;border-radius:4px;background:#cfd8dc;accent-color:#00796b;flex:1"></progress><select style="appearance:none"><option>No arrow</select><select><option>Arrow</select></div>
+<h2>fieldset and legend</h2>
+<div class=row style="align-items:stretch">
+  <fieldset style="flex:1;background:#f1f8e9"><legend>Groove</legend>usual</fieldset>
+  <fieldset style="flex:1;border:3px solid #5c6bc0;border-radius:10px;display:flex;gap:6px"><legend align=center>Flex</legend><span>a</span><span>b</span></fieldset>
+  <fieldset dir=rtl style="flex:1;border:8px double #ef6c00"><legend>rtl</legend>content</fieldset>
+  <fieldset style="writing-mode:vertical-rl;border:2px solid teal"><legend>vrl</legend>text</fieldset>
+</div>
+<h2>border-image</h2>
+<style>.bi{width:64px;height:40px;border:12px solid;flex:none}</style>
+<div class=row>
+  <div class=bi style="border-image:linear-gradient(135deg,#e91e63,#3f51b5) 1"></div>
+  <div class=bi style="border-image:repeating-linear-gradient(45deg,#ffb300 0 6px,#212121 6px 12px) 12 fill"></div>
+  <div class=bi style="border-image:url(#) 1;border-color:#9e9e9e"></div>
+</div>
+<style id=tiles>.t{border-image-source:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='30' height='30'><path d='M0 0h10v10H0zM20 0h10v10H20zM0 20h10v10H0zM20 20h10v10H20z' fill='%23c62828'/><path d='M15 0l5 5-5 5-5-5zM15 20l5 5-5 5-5-5zM5 10l5 5-5 5-5-5zM25 10l5 5-5 5-5-5z' fill='%231565c0'/><circle cx='15' cy='15' r='4' fill='%232e7d32'/></svg>");border-image-slice:10}</style>
+<div class=row>
+  <div class="bi t" style="border-image-repeat:stretch"></div>
+  <div class="bi t" style="border-image-repeat:repeat"></div>
+  <div class="bi t" style="border-image-repeat:round;border-image-slice:10 fill"></div>
+  <div class="bi t" style="border-image-repeat:space;border-image-outset:4px;border-image-width:1.5"></div>
+</div>
+<h2>Text as a clip</h2>
+<style>.gt{font:bold 30px sans-serif;background:linear-gradient(90deg,#e91e63,#3f51b5 60%,#00bcd4);-webkit-background-clip:text;color:transparent}</style>
+<div class=row>
+  <span class=gt>Gradient <u>glyphs</u></span>
+  <span class=gt style="background-image:repeating-linear-gradient(45deg,#ffb300 0 4px,#212121 4px 8px)">8&amp;%@</span>
+  <span class=gt dir=rtl>שלום (abc)</span>
+  <span class=gt style="writing-mode:vertical-rl;font-size:16px">縦書き、ab</span>
+</div>
+<div class=row><span style="font-size:20px;color:#3f51b5;-webkit-text-fill-color:#e91e63;text-decoration:underline">Fill color</span>
+<bdo dir=rtl class=gt style="font-size:20px">abc (def</bdo></div>
+<h2>The poster of a video</h2>
+<style>video{background:#263238;width:110px;height:60px}</style>
+<div class=row>
+  <video poster="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80'><circle cx='40' cy='40' r='40' fill='%23ffb300'/><path d='M30 22l28 18-28 18z' fill='white'/></svg>"></video>
+  <video style="object-fit:cover" poster="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80'><circle cx='40' cy='40' r='40' fill='%23ffb300'/><path d='M30 22l28 18-28 18z' fill='white'/></svg>"></video>
+  <video></video>
+</div>

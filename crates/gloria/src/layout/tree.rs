@@ -119,6 +119,17 @@ pub enum BoxKind {
     Orthogonal,
 }
 
+/// What a block container has from the `fieldset` element (`super::fieldset`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fieldset {
+    /// The box is not the box of a `fieldset`.
+    No,
+    /// A `fieldset` without a rendered legend: it only makes a block formatting context.
+    Plain,
+    /// A `fieldset` with two children: the rendered legend, and the anonymous box of the content.
+    Legend,
+}
+
 #[derive(Debug)]
 pub struct LayoutBox {
     pub style: Rc<ComputedStyle>,
@@ -126,6 +137,7 @@ pub struct LayoutBox {
     pub kind: BoxKind,
     pub children: Vec<LayoutBox>,
     pub control: Option<Control>,
+    pub fieldset: Fieldset,
     /// `colspan` and `rowspan` of a table cell; the `span` of a column. A `rowspan` of 0 is a cell that grows
     /// downward to the end of its row group.
     pub span: (u32, u32),
@@ -152,7 +164,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, span: (1, 1), text_start: 0, cjk: false, order: 0 };
+        let b = LayoutBox { style, node, kind, children: Vec::new(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, cjk: false, order: 0 };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -368,10 +380,15 @@ pub(crate) struct Derived {
     style: Rc<ComputedStyle>,
     /// For the style of a marker box: the style of `::marker`, if the list item has one.
     marker: Option<Option<Rc<ComputedStyle>>>,
+    /// True for the box of the content of a `fieldset`.
+    fieldset: bool,
 }
 
 impl Derived {
-    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>) -> ComputedStyle {
+    fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> ComputedStyle {
+        if fieldset {
+            return ComputedStyle::fieldset_content(from, display);
+        }
         let mut s = ComputedStyle::anonymous(from, display);
         // The marker box has no box properties of its own in this implementation: only the text properties count.
         if let Some(Some(ms)) = marker {
@@ -402,7 +419,7 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         let Some((pair, found)) = map.get_mut(&Rc::as_ptr(&d.from)) else { continue };
         *found = true;
         let from = pair.1.clone();
-        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker));
+        let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.fieldset));
         let old = std::mem::replace(&mut d.style, style.clone());
         d.from = from;
         map.insert(Rc::as_ptr(&old), ((old, style), true));
@@ -671,7 +688,7 @@ impl Builder<'_> {
     fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>, bool)> {
         let mut spaced = false;
         let own = self.dom.pseudo_style(node, Pseudo::Marker);
-        let marker_style = self.derive(style, Display::Block, Some(own.cloned()));
+        let marker_style = self.derive(style, Display::Block, Some(own.cloned()), false);
         let marker = match own.map(|ms| &ms.content) {
             Some(Content::None) => return None,
             Some(Content::Items(items)) => {
@@ -790,17 +807,17 @@ impl Builder<'_> {
     }
 
     /// Makes the style of a box without an element from the style `from`, and records it for `patch_styles`.
-    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>) -> Rc<ComputedStyle> {
-        let style = Rc::new(Derived::make(from, display, &marker));
+    fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, fieldset: bool) -> Rc<ComputedStyle> {
+        let style = Rc::new(Derived::make(from, display, &marker, fieldset));
         // The page keeps the style and its record with the fragment tree.
         super::meter::add(std::mem::size_of::<ComputedStyle>() + std::mem::size_of::<Derived>() + super::meter::BLOCK);
-        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker });
+        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, fieldset });
         style
     }
 
     /// The style of an anonymous box that has a box with the style `from` as its parent.
     fn anonymous(&self, from: &Rc<ComputedStyle>, display: Display) -> Rc<ComputedStyle> {
-        self.derive(from, display, None)
+        self.derive(from, display, None, false)
     }
 
     fn text_box(&self, style: &Rc<ComputedStyle>, node: Option<NodeId>, text: &str) -> LayoutBox {
@@ -889,6 +906,16 @@ impl Builder<'_> {
         if html && name == "button" {
             b.control = Some(Control::Button);
         }
+        if html && name == "fieldset" {
+            if b.kind == BoxKind::Inline {
+                // An inline `fieldset` has the layout of an inline-block. `patch_styles` finds no box for a new
+                // style of the element, so layout runs.
+                let mut block = (*style).clone();
+                block.display = Display::InlineBlock;
+                b = LayoutBox::new(Rc::new(block), Some(node), BoxKind::Block);
+            }
+            b.fieldset = Fieldset::Plain;
+        }
         if b.kind == BoxKind::Cell {
             // HTML, "forming a table": `rowspan="0"` makes a cell that grows downward, but not in quirks mode.
             let rowspan = self.dom.attr(node, "rowspan").and_then(crate::microsyntax::parse_non_negative_integer);
@@ -946,12 +973,46 @@ impl Builder<'_> {
                 }
             }
         }
+        if b.fieldset != Fieldset::No && matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) {
+            if let Some(at) = children.iter().position(|c| self.is_rendered_legend(c)) {
+                self.fieldset_children(&mut b, children, at);
+                return vec![b];
+            }
+        }
         children = self.ruby_parts(&b, children);
         if b.kind == BoxKind::Inline {
             return self.split_inline(b, children);
         }
         b.children = self.fix_children(&b, children);
         vec![b]
+    }
+
+    /// The rendered legend of a `fieldset` is its first `legend` child that is in the flow.
+    fn is_rendered_legend(&self, c: &LayoutBox) -> bool {
+        !c.is_out_of_flow() && !c.is_floating() && c.node.is_some_and(|n| self.dom.is_html(n, "legend"))
+    }
+
+    /// Gives the box of a `fieldset` its two children: the rendered legend `children[at]`, and an anonymous box
+    /// with the other children.
+    fn fieldset_children(&self, b: &mut LayoutBox, mut children: Vec<LayoutBox>, at: usize) {
+        let mut legend = children.remove(at);
+        if legend.kind == BoxKind::Inline {
+            // The rendered legend is a block.
+            legend.kind = BoxKind::Block;
+            let parts = std::mem::take(&mut legend.children);
+            legend.children = self.fix_children(&legend, parts);
+        }
+        let display = match b.kind {
+            BoxKind::Flex => Display::Flex,
+            BoxKind::Grid => Display::Grid,
+            _ => Display::FlowRoot,
+        };
+        let mut content = LayoutBox::new(self.derive(&b.style, display, None, true), None, b.kind.clone());
+        let children = self.ruby_parts(&content, children);
+        content.children = self.fix_children(&content, children);
+        b.kind = BoxKind::Block;
+        b.fieldset = Fieldset::Legend;
+        b.children = vec![legend, content];
     }
 
     /// Puts the ruby boxes of the children of a box into pairs (`super::ruby`).
@@ -1126,6 +1187,11 @@ impl Builder<'_> {
                     ElementImage::None | ElementImage::Loading => with_content(style, inline_kind, false),
                 }
             }
+            // The page paints the bar (`input/gauge.rs`).
+            "progress" | "meter" => {
+                let (long, short) = (if name == "meter" { 5.0 } else { 10.0 } * style.font_size, style.font_size);
+                replaced(if crate::writing::Mode::of(style.writing_mode).is_vertical() { Replaced::Control(short, long) } else { Replaced::Control(long, short) })
+            }
             "canvas" | "video" | "iframe" | "embed" | "object" | "svg" | "audio" => {
                 // A dimension value that is a length. A percentage gives the default.
                 let dim = |attr: &str, default: f32| match dom.attr(node, attr).and_then(crate::microsyntax::parse_dimension) {
@@ -1139,6 +1205,13 @@ impl Builder<'_> {
                     // The natural size of a canvas is the size of its bitmap.
                     let (width, height) = crate::canvas::element_size(dom, node);
                     return replaced(Replaced::Canvas(width as f32, height as f32));
+                }
+                if name == "video" {
+                    // The page plays no media: a video always shows its poster frame.
+                    let poster = dom.attr(node, "poster").filter(|p| !p.is_empty()).and_then(|p| self.resources.image(p));
+                    if let Some(info) = poster {
+                        return replaced(Replaced::Image { info: Some(info), density: 1.0 });
+                    }
                 }
                 replaced(Replaced::Empty(dim("width", 300.0), dim("height", 150.0)))
             }

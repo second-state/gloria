@@ -1,0 +1,22 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x275
+    block <body> 0,0 400x275
+      block <div> 0,0 100x50
+        replaced <svg#float> 0,0 100x50
+      block <div> 0,50 100x50
+        line 0,50 100x50
+          replaced <svg#inline> 0,50 100x50
+      block <div> 0,100 100x60
+        replaced <svg#absolute> 0,100 100x50
+      block <div> 0,160 100x50
+        block <div> 0,160 100x50
+          replaced <svg#shrink> 0,160 100x50
+      block <div> 0,210 100x15
+        block <div> 0,210 30x15
+          replaced <svg#min> 0,210 30x15
+      block <div> 0,225 100x0
+        block <div> 0,225 0x0
+          replaced <svg#least> 0,225 0x0
+      block <div> 0,225 900x50
+        block <div> 0,225 400x50
+          replaced <svg#icb> 0,225 400x50

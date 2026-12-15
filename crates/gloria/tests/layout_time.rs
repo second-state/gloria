@@ -132,6 +132,9 @@ fn shrink_to_fit() {
 fn blocks() {
     check("<div style='margin:1px 0'><p style='margin:3px 0'></p>");
     check("<div style='overflow:hidden'><p>a</p>");
+    check("<fieldset><legend>a</legend>b ");
+    check("<fieldset style='display:flex;min-height:{h}px'><legend>a</legend>b ");
+    check("<fieldset style='float:left'><legend>a b ");
 }
 
 #[test]
