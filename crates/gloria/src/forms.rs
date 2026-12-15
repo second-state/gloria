@@ -904,7 +904,7 @@ impl Page {
         let method = attr("formmethod", "method").and_then(FormMethod::from_attribute).unwrap_or(FormMethod::Get);
         let enctype = FormEnctype::from_attribute(attr("formenctype", "enctype").unwrap_or(""));
 
-        let request = match Url::parse(&action, None) {
+        let mut request = match Url::parse(&action, None) {
             Ok(url) => {
                 let boundary = generate_boundary(&mut || self.c.random());
                 let mut submission = build_submission(&url, method, enctype, &entries, &boundary);
@@ -935,6 +935,8 @@ impl Page {
             }
         };
         let target = attr("formtarget", "target").unwrap_or("").to_string();
+        // `form-action` of the document decides about the URL and about its redirects.
+        request.client = (!self.c.csp.is_empty() || self.c.csp.upgrades()).then(|| self.c.client(true));
         self.navigate_target(&target, request);
     }
 }

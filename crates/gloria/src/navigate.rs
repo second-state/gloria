@@ -16,6 +16,7 @@ use crate::net::cache::{CacheMode, CacheUse};
 use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
 use crate::frames::HandOff;
+use crate::policy::potentially_trustworthy;
 use crate::page::{Core, DocOrigin, Load, LogLevel, Page, Pending};
 use std::cell::{Ref, RefCell};
 use std::rc::{Rc, Weak};
@@ -110,11 +111,13 @@ pub struct NavRequest {
     pub body: Vec<u8>,
     /// The value of the `Content-Type` header of the body.
     pub content_type: Option<String>,
+    /// The document that asked, if its policies have a word about the navigation (`Page::nav_request`).
+    pub(crate) client: Option<crate::policy::Client>,
 }
 
 impl NavRequest {
     pub fn get(url: &str) -> NavRequest {
-        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None }
+        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None, client: None }
     }
 }
 
@@ -136,6 +139,8 @@ pub(crate) struct PendingNav {
     id: RequestId,
     kind: NavKind,
     request: NavRequest,
+    /// The URL of the request before its redirects, for the report of a violation.
+    first: String,
     /// The URL of the document that started the navigation, for `Referer` and `Origin`.
     initiator: String,
     /// The referrer policy of the request: the policy of the document that asked, or of its element.
@@ -227,15 +232,16 @@ pub(crate) struct HistoryEntry {
     pub state: Option<Rc<HistoryState>>,
     /// `document.referrer` of the document of the entry.
     pub referrer: String,
-    /// For an `about:` document of a frame: its origin and the URL that gives the origin. A traversal to the
-    /// entry makes a document with this origin, so the state of the entry stays with the origin that wrote it.
-    pub about_origin: Option<(crate::page::DocOrigin, String)>,
+    /// For an `about:` document or a `data:` document of a frame: its origin, the URL that gives the origin, and
+    /// its policies. A traversal to the entry makes a document with this origin, so the state of the entry stays
+    /// with the origin that wrote it.
+    pub about_origin: Option<crate::page::Creator>,
 }
 
 impl HistoryEntry {
     /// The bytes of the text of the entry for `MAX_HISTORY_TEXT_BYTES`.
     fn text_bytes(&self) -> usize {
-        self.url.len() + self.referrer.len() + self.about_origin.as_ref().map_or(0, |(_, url)| url.len())
+        self.url.len() + self.referrer.len() + self.about_origin.as_ref().map_or(0, |c| c.origin_url.len() + c.csp.bytes())
     }
 }
 
@@ -411,12 +417,6 @@ impl Relation {
             Relation::CrossSite => "cross-site",
         }
     }
-}
-
-/// True if a URL is potentially trustworthy (Secure Contexts): HTTPS, or HTTP to this device.
-pub(crate) fn potentially_trustworthy(url: &Url) -> bool {
-    let host = url.hostname();
-    url.scheme() == "https" || (url.scheme() == "http" && (host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "[::1]"))
 }
 
 /// Adds the Fetch Metadata request headers (<https://w3c.github.io/webappsec-fetch-metadata/>). A header with
@@ -599,81 +599,18 @@ fn error_page(url: &str, heading: &str, detail: &str) -> String {
     )
 }
 
-/// Tells whether a source of `frame-ancestors` matches the origin of a document around the frame. `own` is
-/// the origin of the response, for `'self'`. A source is `*`, `'self'`, a scheme (`https:`), or a host with an
-/// optional scheme, an optional `*.` at the start, and an optional port. The path of a source is not used.
-fn ancestor_source_matches(source: &str, ancestor: &Url, own: &str) -> bool {
-    if ancestor.origin().is_opaque() {
-        return false;
-    }
-    if source == "*" {
-        return true;
-    }
-    if source.eq_ignore_ascii_case("'self'") {
-        return ancestor.origin().serialize() == own;
-    }
-    if source.starts_with('\'') {
-        return false;
-    }
-    let (scheme, rest) = match source.split_once("://") {
-        Some((scheme, rest)) => (Some(scheme), rest),
-        None if source.ends_with(':') && !source[..source.len() - 1].contains([':', '/', '.']) => return ancestor.scheme().eq_ignore_ascii_case(&source[..source.len() - 1]),
-        None => (None, source),
-    };
-    // A source without a scheme matches the scheme of the response, and `http` also matches `https`.
-    let own_scheme = own.split(':').next().unwrap_or("");
-    let scheme_ok = match scheme {
-        Some(s) => ancestor.scheme().eq_ignore_ascii_case(s) || (s.eq_ignore_ascii_case("http") && ancestor.scheme() == "https"),
-        None => ancestor.scheme() == own_scheme || (own_scheme == "http" && ancestor.scheme() == "https"),
-    };
-    let authority = rest.split('/').next().unwrap_or("");
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit() || b == b'*') => (host, Some(port)),
-        _ => (authority, None),
-    };
-    let ancestor_host = ancestor.hostname().to_ascii_lowercase();
-    let host = host.to_ascii_lowercase();
-    let host_ok = match host.strip_prefix("*.") {
-        Some(suffix) => !suffix.is_empty() && ancestor_host.strip_suffix(suffix).is_some_and(|start| start.ends_with('.')),
-        None => !host.is_empty() && host != "*" && ancestor_host == host,
-    };
-    let default_port = |scheme: &str| if scheme == "https" { 443 } else { 80 };
-    let ancestor_port = ancestor.port_number().unwrap_or_else(|| default_port(ancestor.scheme()));
-    let port_ok = match port {
-        Some("*") => true,
-        Some(port) => port.parse() == Ok(ancestor_port),
-        None => ancestor_port == default_port(ancestor.scheme()),
-    };
-    scheme_ok && host_ok && port_ok
-}
-
 /// Tells whether the headers of a response forbid a frame with the document. `url` is the URL of the response,
 /// and `ancestors` has the URL that gives the origin of each document around the frame.
 /// `X-Frame-Options`: `DENY` forbids the frame, and `SAMEORIGIN` forbids it if a document around the frame has
 /// another origin than the response. `frame-ancestors` of `Content-Security-Policy` is used in place of
 /// `X-Frame-Options` if the response has the two: each document around the frame must match a source.
-pub(crate) fn frame_forbidden(headers: &[(String, String)], url: &str, ancestors: &[String]) -> Option<&'static str> {
+pub(crate) fn frame_forbidden(headers: &[(String, String)], csp: &crate::csp::Policies, url: &str, ancestors: &[String]) -> Option<&'static str> {
     let own = Url::parse(url, None).map(|u| u.origin().serialize()).unwrap_or_default();
     let parsed: Vec<Option<Url>> = ancestors.iter().map(|a| Url::parse(a, None).ok()).collect();
-    let mut has_ancestors = false;
-    for value in header_values(headers, "content-security-policy") {
-        for policy in value.split(',') {
-            for directive in policy.split(';') {
-                let mut tokens = directive.split_ascii_whitespace();
-                if !tokens.next().is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors")) {
-                    continue;
-                }
-                has_ancestors = true;
-                let sources: Vec<&str> = tokens.collect();
-                let allowed = parsed.iter().all(|a| a.as_ref().is_some_and(|a| sources.iter().any(|source| ancestor_source_matches(source, a, &own))));
-                if !allowed {
-                    return Some("the frame-ancestors directive of the response forbids the frame");
-                }
-            }
-        }
-    }
-    if has_ancestors {
-        return None;
+    match csp.blocks_ancestors(&parsed) {
+        Some(true) => return Some("the frame-ancestors directive of the response forbids the frame"),
+        Some(false) => return None,
+        None => {}
     }
     let options: Vec<String> = header_values(headers, "x-frame-options").into_iter().flat_map(|v| v.split(',')).map(|t| crate::ascii::trim_http_tab_space(t).to_ascii_lowercase()).collect();
     if options.iter().any(|t| t == "deny") {
@@ -994,7 +931,7 @@ impl Page {
         // `rel=noreferrer` and the `referrerpolicy` attribute give the policy of this navigation.
         let no_referrer = self.dom.attr(link, "rel").is_some_and(|rel| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("noreferrer")));
         self.nav_policy = if no_referrer { Some(ReferrerPolicy::NoReferrer) } else { crate::page::element_policy(&self.dom, link) };
-        self.navigate_target(&target, NavRequest::get(&url));
+        self.navigate_target(&target, self.nav_request(&url));
         self.nav_policy = None;
     }
 
@@ -1098,20 +1035,26 @@ impl Page {
             let me = self.asker();
             (me.url, me.policy, matches!(me.origin, crate::page::DocOrigin::Opaque(_)))
         });
-        let mut pending = PendingNav { id: RequestId(0), kind, request, initiator, policy, opaque, site: Relation::None, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new() };
+        // A document without a response gets the origin and the policies of the document that asked. Without a
+        // document that asked from outside (`Page::run_later`), this document asked.
+        let local = matches!(scheme.as_deref(), Some("about" | "data"));
+        if local && self.frame != 0 && self.about_asker.is_none() {
+            self.about_asker = Some(self.asker().creator());
+        }
+        let first = request.url.clone();
+        let mut pending = PendingNav { id: RequestId(0), kind, request, first, initiator, policy, opaque, site: Relation::None, redirects: 0, status: 0, headers: Vec::new(), data: Vec::new() };
         match scheme.as_deref() {
             Some("about") => {
                 pending.status = 200;
                 pending.headers.push(("content-type".to_string(), "text/html;charset=utf-8".to_string()));
-                // Without a document that asked from outside (`Page::run_later`), this document asked.
-                if self.frame != 0 && self.about_asker.is_none() {
-                    let me = self.asker();
-                    self.about_asker = Some((me.origin, me.origin_url));
-                }
                 self.document_done(pending);
                 self.about_asker = None;
             }
             Some("data") => {
+                if !self.permitted(&mut pending) {
+                    self.about_asker = None;
+                    return;
+                }
                 match Url::parse(&url, None).ok().and_then(|u| http::process_data_url(&u)) {
                     Some(data) => {
                         pending.status = 200;
@@ -1121,6 +1064,7 @@ impl Page {
                     }
                     None => self.fail_navigation(pending, "the data URL is not valid"),
                 }
+                self.about_asker = None;
             }
             _ => self.fetch_document(pending),
         }
@@ -1140,7 +1084,36 @@ impl Page {
         self.c.common_headers(accept)
     }
 
+    /// A request for a navigation that the current document asks for.
+    pub(crate) fn nav_request(&self, url: &str) -> NavRequest {
+        NavRequest { client: (!self.c.csp.is_empty() || self.c.csp.upgrades()).then(|| self.c.client(false)), ..NavRequest::get(url) }
+    }
+
+    /// Asks the policies of the document that asked, and of the document around the frame, about the URL of a
+    /// navigation (`Core::admit_document`). The function can change the URL to HTTPS. False: the navigation ends.
+    /// A frame that must not show the document shows nothing, and the top frame keeps its document.
+    fn permitted(&mut self, pending: &mut PendingNav) -> bool {
+        match self.c.admit_document(pending.request.client.as_ref(), &pending.request.url, &pending.first, pending.redirects) {
+            Ok(None) => true,
+            Ok(Some(url)) => {
+                pending.request.url = url;
+                true
+            }
+            Err(stop) => {
+                let url = pending.request.url.clone();
+                match stop {
+                    crate::policy::Stop::Frame(reason) => self.block_frame(&url, &reason),
+                    crate::policy::Stop::Navigation => self.events.push(PageEvent::NavigationAborted { url }),
+                }
+                false
+            }
+        }
+    }
+
     fn fetch_document(&mut self, mut pending: PendingNav) {
+        if !self.permitted(&mut pending) {
+            return;
+        }
         let request = &pending.request;
         let mut headers = self.common_headers("text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/png,image/jpeg,*/*;q=0.8");
         let has_body = !request.method.eq_ignore_ascii_case("GET") && !request.method.eq_ignore_ascii_case("HEAD");
@@ -1187,7 +1160,7 @@ impl Page {
         let body = if has_body { request.body.clone() } else { Vec::new() };
         let network_request = Request { url: request.url.clone(), method: request.method.to_ascii_uppercase(), headers, body, kind: ResourceKind::Document };
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin, nonce: String::new(), parser_inserted: false, image_set: false });
         // The partition of the document of the top frame is its own origin. A reload validates the stored
         // response, and a step in the session history takes a stored response also if it is stale.
         let mode = match pending.kind {
@@ -1295,6 +1268,11 @@ impl Page {
                 load.foreign |= foreign;
             }
             self.store_cookies(&from, headers, false);
+            let no_cors = self.c.loads.get(&id).is_some_and(|load| load.cors.is_none() && kind != ResourceKind::Font && !self.c.is_module(load));
+            if no_cors && self.c.resource_policy_blocks(headers, &from) {
+                self.c.hosts.network.cancel(id);
+                return Some(NetworkEvent::Error("the Cross-Origin-Resource-Policy header".to_string()));
+            }
             if let Some(Ok(to)) = Self::redirect_target(*status, headers, &from) {
                 if redirects < self.c.settings.max_redirects {
                     self.c.hosts.network.cancel(id);
@@ -1307,12 +1285,20 @@ impl Page {
                     }
                     load.fetch_url = to.clone();
                     load.data.clear();
-                    let module = self.c.is_module(&load);
-                    let request = self.subresource_request(&to, kind, load.cors, load.policy, module, load.site);
                     let new_id = self.c.new_request_id();
+                    // The policies see each URL on the way.
+                    match self.c.admit_load(&load) {
+                        Ok(changed) => {
+                            let to = changed.unwrap_or(to);
+                            load.fetch_url = to.clone();
+                            let module = self.c.is_module(&load);
+                            let request = self.subresource_request(&to, kind, load.cors, load.policy, module, load.site);
+                            let how = self.resource_cache_use();
+                            self.c.hosts.network.start(new_id, request, how);
+                        }
+                        Err(reason) => self.c.hosts.network.refuse(new_id, reason),
+                    }
                     self.c.loads.insert(new_id, load);
-                    let how = self.resource_cache_use();
-                    self.c.hosts.network.start(new_id, request, how);
                     return None;
                 }
             }
@@ -1327,7 +1313,17 @@ impl Page {
                 if !url.is_empty() && url != pending.request.url {
                     // The host followed a redirect.
                     self.events.push(PageEvent::Redirected { from: pending.request.url.clone(), to: url.clone() });
-                    pending.request.url = url;
+                    pending.request.url = url.clone();
+                    pending.redirects += 1;
+                    // The request is gone already: a URL that needs HTTPS now is a refusal too.
+                    if !self.permitted(&mut pending) || pending.request.url != url {
+                        self.c.hosts.network.cancel(pending.id);
+                        self.c.loads.remove(&pending.id);
+                        if pending.request.url != url {
+                            self.fail_navigation(pending, "the document needs HTTPS");
+                        }
+                        return;
+                    }
                 }
                 // The origin check for the document of a frame: the response, and the target of a redirect.
                 // The page reads nothing of a response that fails the check, and it does not store its cookies.
@@ -1407,6 +1403,7 @@ impl Page {
         let url = pending.request.url.clone();
         self.events.push(PageEvent::LoadFailed { url: url.clone(), error: error.to_string() });
         let html = error_page(&url, "This page did not load", error);
+        self.c.next_csp = None;
         self.commit(&html, &url, pending.kind, 0);
     }
 
@@ -1418,9 +1415,11 @@ impl Page {
             self.events.push(PageEvent::NavigationAborted { url });
             return;
         }
+        let mut csp = crate::csp::Policies::from_headers(&pending.headers, &url);
+        csp.status = status;
         // A response can forbid a frame (`X-Frame-Options`, and `frame-ancestors` of `Content-Security-Policy`).
         if self.frame != 0 {
-            if let Some(reason) = frame_forbidden(&pending.headers, &url, &self.ancestor_origin_urls()) {
+            if let Some(reason) = frame_forbidden(&pending.headers, &csp, &url, &self.ancestor_origin_urls()) {
                 return self.block_frame(&url, reason);
             }
         }
@@ -1434,6 +1433,8 @@ impl Page {
         let is_html = essence.is_empty() || essence == "text/html" || essence == "application/xhtml+xml";
         let is_text = essence.starts_with("text/") || mime.as_ref().is_some_and(|m| m.is_json() || m.is_javascript() || m.is_xml());
 
+        let made = (status >= 400 && data.is_empty()) || is_image || !is_html;
+        self.c.next_csp = Some(if made { csp.for_made_document() } else { csp });
         if status >= 400 && data.is_empty() {
             // An error status with a body shows the body. Without a body the page shows its own text.
             let html = error_page(&url, &format!("HTTP error {status}"), "The server sent no page for this error.");
@@ -1473,6 +1474,7 @@ impl Page {
             );
             self.commit(&html, &url, pending.kind, status);
         } else {
+            self.c.next_csp = None;
             self.events.push(PageEvent::UnsupportedContent { url: url.clone(), content_type: essence });
             self.events.push(PageEvent::NavigationAborted { url });
             return;
@@ -1570,8 +1572,8 @@ impl Page {
         self.install_document(html, url);
         self.nav.reload_commit = false;
         self.about_asker = None;
-        if self.frame != 0 && url.starts_with("about:") {
-            let origin = (self.c.origin.clone(), self.c.origin_url().to_string());
+        if self.frame != 0 && crate::policy::is_local(url) {
+            let origin = self.asker().creator();
             for entry in self.nav.entries.iter_mut().filter(|e| e.document == document) {
                 entry.about_origin = Some(origin.clone());
             }
@@ -1612,7 +1614,7 @@ impl Page {
                 let (_, url) = self.nav.refresh.take().unwrap_or_default();
                 // A refresh of the same URL loads the document again and makes no new history entry.
                 let kind = if url == self.c.url { NavKind::Reload } else { NavKind::New };
-                self.navigate_with(NavRequest::get(&url), kind);
+                self.navigate_with(self.nav_request(&url), kind);
             }
         }
     }

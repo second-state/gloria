@@ -127,7 +127,11 @@ fn a_redirect_through_another_site_gives_the_site_cross_site() {
 /// Only a URL that is potentially trustworthy gets the headers: HTTPS, and HTTP to this device.
 #[test]
 fn a_url_without_tls_gets_no_header() {
-    let mut h = page_with("<img src='http://plain.test/a.png'><img src='http://localhost:8080/a.png'>");
+    // The document has no TLS: a document with TLS does not send a request without TLS (mixed content).
+    let mut h = page_with("");
+    h.net.respond("GET", "http://plain.org/", ScriptedResponse::html("<!doctype html><img src='http://plain.test/a.png'><img src='http://localhost:8080/a.png'>"));
+    h.page.navigate("http://plain.org/");
+    eval(&mut h, "0");
     eval(&mut h, "fetch('http://plain.test/x').catch(() => 0); fetch('http://localhost:8080/x').catch(() => 0); 0");
     assert_eq!(meta(&h, "http://plain.test/a.png"), "- - - -");
     assert_eq!(meta(&h, "http://plain.test/x"), "- - - -");

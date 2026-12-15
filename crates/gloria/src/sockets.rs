@@ -15,7 +15,9 @@
 use crate::budget::{Budget, Charge};
 use crate::host::{NetworkEvent, RequestId, StreamTarget};
 use crate::js;
-use crate::navigate::{add_fetch_metadata, potentially_trustworthy};
+use crate::csp::Kind;
+use crate::navigate::add_fetch_metadata;
+use crate::policy::Ask;
 use crate::net::url::{Host, Url};
 use crate::net::websocket::{self, Handshake, Item, Reader};
 use crate::page::{Core, LogLevel, Page};
@@ -159,33 +161,10 @@ impl Socket {
 }
 
 impl Core {
-    /// True if a request to this URL is mixed content (Mixed Content, "Should fetching request be blocked as mixed
-    /// content?"): the URL is not potentially trustworthy, and the document of the caller, or a document around
-    /// it, came with HTTPS. The page makes the check only for `WebSocket` and `EventSource`.
-    pub(crate) fn is_mixed_content(&mut self, target: &Url) -> bool {
-        if potentially_trustworthy(target) {
-            return false;
-        }
-        let secure = |url: &str| url.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("https:"));
-        // The URL of a document with a sandboxed origin is in `url`, and the URL that gives the origin of an
-        // `about:srcdoc` document is `origin_url`.
-        if secure(&self.url) || secure(self.origin_url()) || secure(&self.top_url) {
-            return true;
-        }
-        // A worker with a `data:` URL has no URL of its owner.
-        let worker = self.worker_id;
-        if self.workers.rec(worker).is_some_and(|r| secure(&r.owner_origin_url)) {
-            return true;
-        }
-        let mut around = self.ancestors(self.frame_id);
-        around.push(self.frame_id);
-        self.frames.iter().any(|f| around.contains(&f.id) && secure(&f.parent_origin_url))
-    }
-
     /// `new WebSocket(url, protocols)`: makes the record and opens the stream. `url` has the scheme `ws` or `wss`.
     /// The result is the number of the socket. A connection that the page or the host refuses fails as each other
     /// connection does: the script gets the events `error` and `close`.
-    pub(crate) fn open_socket(&mut self, url: &Url, protocols: Vec<String>, foreign: bool) -> u32 {
+    pub(crate) fn open_socket(&mut self, url: &Url, protocols: Vec<String>, foreign: bool, pos: Option<gloria_js::SourcePos>) -> u32 {
         let id = self.new_request_id();
         let mut http = url.clone();
         http.set_protocol(if url.scheme() == "wss" { "https" } else { "http" });
@@ -210,16 +189,21 @@ impl Core {
             held: None,
             connection: None,
         };
-        if let Err(reason) = self.start_socket(id, &mut socket, url, protocols) {
+        if let Err(reason) = self.start_socket(id, &mut socket, url, protocols, pos) {
             self.fail_socket(id.0, &mut socket, None, reason);
         }
         self.sockets.map.insert(id.0, socket);
         id.0
     }
 
-    fn start_socket(&mut self, id: RequestId, socket: &mut Socket, url: &Url, protocols: Vec<String>) -> Result<(), &'static str> {
-        if self.is_mixed_content(&socket.http) {
-            return Err("a document that came with HTTPS does not open a connection without TLS");
+    fn start_socket(&mut self, id: RequestId, socket: &mut Socket, url: &Url, protocols: Vec<String>, pos: Option<gloria_js::SourcePos>) -> Result<(), &'static str> {
+        // The policies compare the URL with the scheme `http` or `https`. The report has the URL of the script.
+        let first = url.href();
+        match self.admit(&Ask { first: &first, ..Ask::new(Kind::Connect, &socket.http.href()) }, pos) {
+            Ok(None) => {}
+            // `upgrade-insecure-requests`: the connection uses TLS.
+            Ok(Some(changed)) => socket.http = Url::parse(&changed, None).map_err(|_| "the URL is not valid")?,
+            Err(_) => return Err("the security policies of the page do not permit it"),
         }
         let host = match url.host_record() {
             Some(Host::Ipv6(_)) => url.hostname().trim_matches(['[', ']']).to_string(),
@@ -240,10 +224,10 @@ impl Core {
         add_fetch_metadata(&mut headers, &socket.http, site, "websocket", "empty", false);
         let (handshake, request) = Handshake::new(&socket.http, &headers, protocols, nonce);
         let charge = Charge::take(&self.workers.memory, request.len(), socket.foreign).ok_or("the page has no memory for the connection")?;
-        let target = StreamTarget { host, port: socket.http.port_or_default().unwrap_or(80), tls: url.scheme() == "wss" };
+        let target = StreamTarget { host, port: socket.http.port_or_default().unwrap_or(80), tls: socket.http.scheme() == "https" };
         if !self.hosts.network.open_stream(id, &target) {
             socket.connection = None;
-            return Err("the host does not support the connection");
+            return Err(if crate::policy::port_is_blocked(target.port) { "the port is blocked" } else { "the host does not support the connection" });
         }
         socket.handshake = Some(handshake);
         socket.put(request, 0, charge);

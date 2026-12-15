@@ -598,7 +598,7 @@ fn property_name(name: &str) -> Option<String> {
 fn block(vm: &mut Vm, o: ObjId) -> JsResult<Option<Block>> {
     let Some(c) = data(vm, o) else { return Ok(None) };
     let text = match &c.kind {
-        Kind::Style => root_node(vm, c).and_then(|el| vm.attr(el, "style")).unwrap_or("").to_string(),
+        Kind::Style => root_node(vm, c).map(|el| style_of(vm, el)).unwrap_or_default(),
         Kind::RuleStyle => {
             let rule = c.root;
             let text = super::hook(vm, "ruleBlock", &[rule])?;
@@ -609,12 +609,26 @@ fn block(vm: &mut Vm, o: ObjId) -> JsResult<Option<Block>> {
     Ok(Some(Block::parse(&text)))
 }
 
+/// The `style` attribute of an element, or the empty text if the policies of the document do not permit it.
+pub(crate) fn style_of(vm: &mut Vm, el: NodeId) -> String {
+    let text = crate::policy::style_text(vm, el).unwrap_or("").to_string();
+    super::with_core(vm, crate::policy::report_styles);
+    text
+}
+
+/// Sets the `style` attribute for the CSSOM or for a command of the page: it needs no permission of a policy.
+pub(crate) fn set_style(vm: &mut Vm, el: NodeId, text: &str) -> JsResult<()> {
+    set_attribute(vm, el, "style", text)?;
+    crate::policy::trust_style(vm, el);
+    Ok(())
+}
+
 /// Gives a changed declaration block to its element or to its rule.
 fn store_block(vm: &mut Vm, o: ObjId, block: &Block) -> JsResult<()> {
     let Some(c) = data(vm, o) else { return Ok(()) };
     let (root, text) = (c.root, block.text());
     match (&c.kind, root_node(vm, c)) {
-        (Kind::Style, Some(el)) => set_attribute(vm, el, "style", &text),
+        (Kind::Style, Some(el)) => set_style(vm, el, &text),
         (Kind::RuleStyle, _) => {
             let text = vm.str(&text);
             super::hook(vm, "setRuleBlock", &[root, text]).map(|_| ())
@@ -625,11 +639,11 @@ fn store_block(vm: &mut Vm, o: ObjId, block: &Block) -> JsResult<()> {
 
 /// Sets a property of the `style` attribute of an element.
 pub(crate) fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
-    let mut block = Block::parse(vm.attr(el, "style").unwrap_or(""));
+    let mut block = Block::parse(&style_of(vm, el));
     if !block.set(name, value, important) {
         return Ok(());
     }
-    set_attribute(vm, el, "style", &block.text())
+    set_style(vm, el, &block.text())
 }
 
 // ---- Computed values as text ----

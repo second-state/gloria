@@ -1061,7 +1061,7 @@ impl<'a> Cx<'a> {
             for d in presentational_hints(dom, node, &rules.device) {
                 matched.push(((HINT, 0, 0, 0, 0, 0), Cow::Owned(d)));
             }
-            if let Some(text) = dom.attr(node, "style") {
+            if let Some(text) = crate::policy::style_text(dom, node) {
                 // The declarations of the attribute have no layer.
                 for d in parse_style_attribute(text, self.quirks) {
                     let key = if d.important { (AUTHOR_IMPORTANT, 0, 1, 0, 0, 0) } else { (AUTHOR, 0, 1, u32::MAX, 0, 0) };

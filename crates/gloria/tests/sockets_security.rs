@@ -137,6 +137,48 @@ fn a_page_with_https_opens_no_connection_without_tls() {
 }
 
 #[test]
+fn a_connection_needs_the_permission_of_the_policy() {
+    let with = |policy: &str| {
+        let mut h = Harness::new();
+        h.net.table.respond("GET", &format!("{A}/p"), ScriptedResponse::html(&doc("")).header("Content-Security-Policy", policy));
+        h.page.navigate(&format!("{A}/p"));
+        h.settle();
+        h
+    };
+    for (policy, url, streams) in [
+        ("connect-src 'none'", "ws://a.test/", 0),
+        ("connect-src 'self'", "ws://a.test/", 1),
+        ("connect-src 'self'", "ws://s.test/", 0),
+        ("connect-src ws://s.test", "ws://s.test/", 1),
+        ("connect-src ws:", "wss://s.test/", 1),
+        ("connect-src wss:", "ws://s.test/", 0),
+        ("connect-src wss://s.test/chat", "wss://s.test/chat", 1),
+        ("connect-src wss://s.test/chat", "wss://s.test/other", 0),
+        ("default-src 'self' 'unsafe-inline'", "wss://s.test/", 0),
+    ] {
+        let mut h = with(policy);
+        h.eval(&format!("globalThis.seen = []; document.addEventListener('securitypolicyviolation', (e) => seen.push(e.effectiveDirective + ' ' + e.blockedURI)); sock('{url}')"));
+        h.wait(10.0);
+        assert_eq!(h.streams(), streams, "{policy} {url}");
+        let seen = h.eval("return [seen, log]");
+        assert_eq!(seen, if streams == 1 { "[[],[]]".to_string() } else { format!(r#"[["connect-src {url}"],["error 3","close false 1006 "]]"#) }, "{policy} {url}");
+    }
+    // `upgrade-insecure-requests` gives the connection TLS.
+    let mut h = with("upgrade-insecure-requests");
+    h.eval("sock('ws://s.test/')");
+    let state = h.net.state.borrow();
+    assert_eq!((state.streams[0].target.port, state.streams[0].target.tls), (443, true));
+}
+
+#[test]
+fn a_connection_to_a_blocked_port_fails() {
+    let mut h = Harness::new();
+    h.eval("sock('ws://s.test:25/'); sock('wss://s.test:6667/')");
+    assert_eq!(h.streams(), 0);
+    assert_eq!(h.log(), "error 3 | close false 1006  | error 3 | close false 1006 ");
+}
+
+#[test]
 fn a_page_has_a_limit_for_its_connections() {
     let mut h = with_frame("");
     in_frame(&mut h, 0, "for (let i = 0; i < 50; i++) { sock('ws://s.test/'); source('/stream'); }");

@@ -12,6 +12,7 @@
 //! of a frame. A frame whose navigation fails a check shows nothing: the page unloads its document and tells the
 //! host (`PageEvent::FrameBlocked`).
 
+use crate::csp::Policies;
 use crate::dom::{self, Dom, DomTree, NodeId, ReadyState};
 use crate::geom::Point;
 use crate::html::DocumentParser;
@@ -19,7 +20,8 @@ use crate::input::InputState;
 use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::{Url, MAX_URL_LEN};
-use crate::page::{Core, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
+use crate::page::{Core, Creator, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
+use crate::worker::Home;
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
 use std::rc::Rc;
@@ -167,6 +169,25 @@ fn doc_facts(vm: &Vm, core: &Core, id: u32) -> Option<(DocOrigin, String, bool)>
     (!c.dead).then(|| (c.origin.clone(), c.origin_source.clone().unwrap_or_else(|| c.url.clone()), c.third_party))
 }
 
+/// The policies and the identity of the document that a frame shows.
+fn doc_policies(vm: &Vm, core: &Core, id: u32) -> Option<(Rc<Policies>, Home)> {
+    if core.frame_id == id {
+        return Some((core.csp.clone(), core.home()));
+    }
+    let c = &dom::state(vm).frames.get(&core.realm_of(id)?)?.core;
+    Some((c.csp.clone(), Home { doc: c.doc_id, frame: id, worker: 0 }))
+}
+
+/// The policies of a new document of a frame. A document without a response (`policy::is_local`) has a copy of
+/// the policies of the document that asked (HTML Standard, "determining navigation params policy container"),
+/// and each other document has the policies of its headers. Each document takes `upgrade-insecure-requests` and
+/// `block-all-mixed-content` from the document around the frame.
+fn new_policies(rec: &FrameRec, url: &str, asker: Option<&Creator>, headers: Option<Policies>) -> Policies {
+    let policies = if crate::policy::is_local(url) { asker.map_or(&rec.parent_csp, |a| &a.csp).inherit() } else { headers.unwrap_or_default() };
+    policies.inherit_flags(&rec.parent_csp);
+    policies
+}
+
 /// True if the document of the current realm is a foreign document for the memory of the canvases
 /// (`crate::canvas::Budget`): a frame shows it or showed it, and its origin is not the origin of the document
 /// of the page. A document with a sandboxed origin and a document that the page unloaded are foreign documents.
@@ -204,7 +225,7 @@ pub(crate) fn frame_window(vm: &mut Vm, id: u32) -> JsResult<Value> {
 
 /// The identity of a new document of a frame: its id, its origin, the URL that gives the origin if it is not
 /// the URL of the document, and its third-party state.
-fn doc_identity(core: &mut Core, at: usize, url: &str, asker: Option<(DocOrigin, String)>, sandbox: Sandbox) -> (u64, DocOrigin, Option<String>, bool) {
+fn doc_identity(core: &mut Core, at: usize, url: &str, asker: Option<Creator>, sandbox: Sandbox) -> (u64, DocOrigin, Option<String>, bool) {
     let id = core.new_doc_id();
     let rec = &core.frames[at];
     let (mut origin, mut source) = if url.starts_with("about:") {
@@ -212,7 +233,7 @@ fn doc_identity(core: &mut Core, at: usize, url: &str, asker: Option<(DocOrigin,
         // A document of another origin that navigates a frame to `about:blank` must not get a document with
         // the origin of the document around the frame.
         match asker {
-            Some((origin, url)) => (origin, Some(url)),
+            Some(asker) => (asker.origin, Some(asker.origin_url)),
             None => (rec.parent_origin.clone(), Some(rec.parent_origin_url.clone())),
         }
     } else {
@@ -326,6 +347,7 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     }
     let depth = core.frames.iter().find(|f| f.id == parent).map_or(1, |p| p.depth + 1);
     let (parent_origin, parent_origin_url, parent_third_party) = doc_facts(vm, core, parent)?;
+    let (parent_csp, parent_home) = doc_policies(vm, core, parent)?;
     // A frame that a foreign document makes is a foreign frame (`foreign_document`). The foreign frames are at
     // most one half of the frames of the page: a frame of another origin must not take the frames that the
     // page needs.
@@ -341,7 +363,7 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     core.next_frame_id += 1;
     let element_root = vm.root(element.value());
     let name = vm.attr(element, "name").unwrap_or("").to_string();
-    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, name, never, foreign, parent_origin, parent_origin_url, parent_third_party });
+    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, name, never, foreign, parent_origin, parent_origin_url, parent_third_party, parent_csp, parent_home });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }
@@ -351,7 +373,9 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
 fn make_realm(vm: &mut Vm, core: &mut Core, at: usize, new_core: FrameCore) -> Option<u16> {
     // The same answer as `foreign_core` gives for the new document. The origin of a document does not change.
     let foreign = !doc_facts(vm, core, 0).is_some_and(|top| top.0.same(&new_core.origin));
+    let csp = new_core.csp.clone();
     let (realm, document) = dom::create_frame_realm(vm, Box::new(new_core), foreign)?;
+    vm.doc_data_mut(document).csp = csp;
     // The document has no owner in the heap until the bindings keep it.
     let document_root = vm.root(document.value());
     let global_root = vm.realm_global(realm).map(|g| vm.root(Value::obj(g)));
@@ -399,8 +423,10 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
     if rec.key.is_none() {
         core.frames[at].first_key = Some((vm.attr(element, "src").map(str::to_string), vm.attr(element, "srcdoc").map(str::to_string)));
     }
-    let sandbox = frame_sandbox(vm, core, element, parent);
+    let mut csp = new_policies(&core.frames[at], "about:blank", None, None);
+    let sandbox = csp.sandbox(frame_sandbox(vm, core, element, parent));
     let (doc_id, origin, origin_source, third_party) = doc_identity(core, at, "about:blank", None, sandbox);
+    csp.set_own(&origin, origin_source.as_deref().unwrap_or("about:blank"));
     // The base URL of the document is the base URL of its parent.
     let base = if core.frame_id == parent {
         core.base_url.clone()
@@ -417,6 +443,7 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
         origin,
         origin_source,
         third_party,
+        csp: Rc::new(csp),
         viewport: Viewport { width: 300.0, height: 150.0, device_pixel_ratio: core.viewport.device_pixel_ratio },
         time_origin: core.time.now_ms(),
         style_dirty: true,
@@ -763,9 +790,10 @@ impl Page {
                 // The document of the element asked: an `about:` document gets its origin.
                 let me = self.asker();
                 let frame_policy = crate::page::element_policy(&self.dom, self.c.frames[at].element);
-                self.about_asker = Some((me.origin, me.origin_url));
+                self.about_asker = Some(me.creator());
                 self.nav_initiator = Some((me.url, frame_policy.unwrap_or(me.policy), matches!(self.c.origin, DocOrigin::Opaque(_))));
-                self.in_frame(id, move |page| page.navigate_with(NavRequest::get(&target), NavKind::New));
+                let request = self.nav_request(&target);
+                self.in_frame(id, move |page| page.navigate_with(request, NavKind::New));
                 self.about_asker = None;
                 self.nav_initiator = None;
             }
@@ -806,7 +834,9 @@ impl Page {
             self.dom.unroot(root);
         }
         let Some(entry) = dom::state_mut(&mut self.dom).frames.get_mut(&realm) else { return };
-        let old = std::mem::replace(&mut *entry.core, FrameCore { dead: true, frame_id: id, ..Default::default() });
+        // A script that kept a function of the document can call `eval`: the policies stay.
+        let csp = entry.core.csp.clone();
+        let old = std::mem::replace(&mut *entry.core, FrameCore { dead: true, frame_id: id, csp, ..Default::default() });
         if let Some(document) = dom::frame_document(&self.dom, realm) {
             self.dom.doc_data_mut(document).shown = false;
         }
@@ -840,10 +870,12 @@ impl Page {
         let Some(at) = self.c.frames.iter().position(|f| f.id == id).or(Some(at)) else { return };
         let asker = self.about_asker.take();
         let old_realm = self.c.realm;
-        let mut old = FrameCore { dead: true, frame_id: id, ..Default::default() };
+        let mut old = FrameCore { dead: true, frame_id: id, csp: self.c.csp.clone(), ..Default::default() };
         self.c.swap_frame(&mut old);
-        let sandbox = frame_sandbox(&self.dom, &self.c, self.c.frames[at].element, self.c.frames[at].parent);
+        let mut csp = new_policies(&self.c.frames[at], url, asker.as_ref(), old.next_csp.take());
+        let sandbox = csp.sandbox(frame_sandbox(&self.dom, &self.c, self.c.frames[at].element, self.c.frames[at].parent));
         let (doc_id, origin, origin_source, third_party) = doc_identity(&mut self.c, at, url, asker, sandbox);
+        csp.set_own(&origin, origin_source.as_deref().unwrap_or(url));
         let new_core = FrameCore {
             frame_id: id,
             url: url.to_string(),
@@ -854,6 +886,7 @@ impl Page {
             origin,
             origin_source,
             third_party,
+            csp: Rc::new(csp),
             revalidate: std::mem::take(&mut self.nav.reload_commit),
             has_focus: old.has_focus,
             fallback_base: old.fallback_base.clone(),
@@ -1020,6 +1053,10 @@ impl Page {
                 self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
                 return;
             }
+            // The policies of this document decide too: the code comes from it.
+            if !self.inline_permitted(crate::csp::Inline::Navigation, &request.url, None) {
+                return;
+            }
             // The script runs later (`Page::run_later`), and the check runs again then.
         }
         // A frame that shows nothing gets its first document again, so that it can navigate.
@@ -1045,12 +1082,12 @@ impl Page {
         let url = resolve(&self.c.base_url, url);
         let kind = if replace { NavKind::Replace } else { NavKind::New };
         if id == self.frame {
-            return self.navigate_with(NavRequest::get(&url), kind);
+            return self.navigate_with(self.nav_request(&url), kind);
         }
         if id != 0 && !self.c.frames.iter().any(|f| f.id == id) {
             return;
         }
-        self.navigate_other(id, NavRequest::get(&url), kind);
+        self.navigate_other(id, self.nav_request(&url), kind);
     }
 
     /// `window.open(url, name)`: a name of a frame navigates the frame. Without such a name the host gets the
@@ -1060,7 +1097,7 @@ impl Page {
         let url = resolve(&self.c.base_url, &url);
         let blank = name.is_empty() || name.eq_ignore_ascii_case("_blank");
         if !blank && self.target_frame(name).is_some() {
-            self.navigate_target(name, NavRequest::get(&url));
+            self.navigate_target(name, self.nav_request(&url));
         } else {
             self.hand_to_host(url, HandOff::NewView, entry.unwrap_or(self.c.sandbox));
         }

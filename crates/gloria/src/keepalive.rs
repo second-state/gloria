@@ -11,12 +11,14 @@
 //! The list has limits: `KEPT_REQUESTS` requests with `KEPT_BYTES` of bodies for a page, one half of each for one
 //! origin, and `KEPT_MS` for each fetch. Thus one site does not take the place of the beacons of the next sites.
 
+use crate::csp::Kind;
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
 use crate::navigate::{add_fetch_metadata, referrer_with, same_site, ReferrerPolicy, Relation};
 use crate::net::cookie::RequestContext;
 use crate::net::http;
 use crate::net::url::Url;
-use crate::page::Core;
+use crate::page::{Core, LogLevel};
+use crate::policy::Ask;
 
 /// The `keepalive` requests of the documents that went away: at most this number for a page, with at most
 /// `KEPT_BYTES` of bodies. The page cancels a request above the limits. Thus a page that makes and drops documents
@@ -84,6 +86,12 @@ pub(crate) struct KeptFetch {
     pub(crate) referrer: String,
     /// The referrer policy of the request.
     pub(crate) policy: ReferrerPolicy,
+    /// The policies of the document, and true if it came with HTTPS (`Core::is_secure`). They decide about each
+    /// redirect. The document went away, so a violation gives no event.
+    pub(crate) csp: std::rc::Rc<crate::csp::Policies>,
+    pub(crate) secure: bool,
+    /// The URL of the fetch before its redirects.
+    pub(crate) first: String,
     /// The value of `Sec-Fetch-Site` of the requests of the fetch until now.
     pub(crate) site: Relation,
     /// The origin of the document (`null` for an opaque origin), the URL that gives it, and its context.
@@ -313,6 +321,11 @@ impl Core {
     /// the preflight follow from the origin of the URL.
     fn kept_step(&mut self, mut kept: Kept, url: String) {
         let Some(fetch) = kept.fetch.as_mut() else { return };
+        let ask = Ask { first: &fetch.first, redirects: fetch.redirects, ..Ask::new(Kind::Connect, &url) };
+        let url = match crate::policy::check(&fetch.csp, &ask, |_| fetch.secure).result {
+            Ok(changed) => changed.unwrap_or(url),
+            Err(reason) => return self.log(LogLevel::Error, format!("The page did not follow the redirect of a keepalive request to {url}: {reason}.")),
+        };
         let Ok(u) = Url::parse(&url, None) else { return };
         if fetch.same_origin(&u) && fetch.tainting == Tainting::Basic {
             // A basic response.

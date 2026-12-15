@@ -36,7 +36,7 @@
 
   // ---- importScripts ----
 
-  // The function loads each script in the call: the page waits for the network (`$.netWait`), as it does for a
+  // The function loads each script in the call: the page waits for the network (`$.netSync`), as it does for a
   // synchronous XMLHttpRequest. A script of another origin loads also, as a `script` element of a document does.
   const sameOrigin = (url) => {
     const d = documentParts(), u = resolveUrl(url);

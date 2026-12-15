@@ -1003,9 +1003,10 @@
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
   // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
   // away (`keepalive.rs`).
-  // `more`: `[policy, mode, destination, chain, cache, stream]` for `$.netStart`.
+  // `more`: `[policy, mode, destination, chain, cache, stream, worker]` for `$.netStart`.
   const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, more = null) => {
-    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept, more);
+    const body = bytes && bytes.length ? exact(bytes) : null;
+    const id = sync ? $.netSync(method, url, headers, body, credentials, referrer, keep, kept, more, sync.limit) : $.netStart(method, url, headers, body, credentials, referrer, keep, kept, more);
     if (id === -1) {
       on('error', 'The keepalive requests of the document that are not complete have more than 64 KiB of bodies', 'keepalive');
       return () => {};
@@ -1015,7 +1016,7 @@
       return () => {};
     }
     if (id === -3 || id === -4) {
-      on('error', id === -3 ? 'A document that came with HTTPS does not open a connection without TLS' : 'The page has too many open connections', 'refused');
+      on('error', id === -3 ? 'The security policies of the page do not permit the request' : 'The page has too many open connections', 'refused');
       return () => {};
     }
     let open = true;
@@ -1024,21 +1025,22 @@
       if (kind !== 'response' && kind !== 'data') { open = false; exchanges.delete(id); }
       on(kind, a, b, c);
     };
+    if (sync) {
+      // The request is at its end, or `document.open()` took it away.
+      if (typeof id === 'object') for (const event of id) handler(...event);
+      open = false;
+      return () => {};
+    }
     const cancel = () => {
       if (!open) return;
       open = false;
       exchanges.delete(id);
       $.netCancel(id);
     };
-    if (sync) {
-      for (const event of $.netWait(id, sync.limit)) handler(...event);
-      cancel();
-    } else {
-      exchanges.set(id, handler);
-      // The bytes of the body that the network sent until now (an ArrayBuffer), or `null`: then the next
-      // bytes come as the event `data`.
-      cancel.pull = () => (open ? $.netPull(id) : null);
-    }
+    exchanges.set(id, handler);
+    // The bytes of the body that the network sent until now (an ArrayBuffer), or `null`: then the next
+    // bytes come as the event `data`.
+    cancel.pull = () => (open ? $.netPull(id) : null);
     return cancel;
   };
 
@@ -1059,7 +1061,7 @@
   // the `status`, the `headers`, and the `url` of the response without the filter: only the page reads it, for
   // the script of a worker. `cb.done(bytes)` gets the body (`null` for an opaque response; with `req.script`, the
   // page gets the body of an opaque response also, to run it). `cb.fail(kind, message)` gets a network error;
-  // `kind` is `network`, `timeout`, or `keepalive` (the bodies of the `keepalive` requests of the document are over
+  // `kind` is `network`, `timeout`, `refused` (the policies of the page), or `keepalive` (the bodies of the `keepalive` requests of the document are over
   // their limit; the page calls `cb.fail` before `fetching` returns). The result is a function that stops the
   // request without a call of `cb`.
   const fetching = (req, sync, cb) => {
@@ -1146,7 +1148,10 @@
       finish(buffer);
     };
 
-    const step = (url) => {
+    const step = (asked) => {
+      // The Content Security Policy and the rules for mixed content. They can change `http` to `https`.
+      const url = $.netCheck(asked, dest, chain.length === 0 ? asked : chain[0], chain.length);
+      if (url === null) return failWith(`The security policies of the page do not permit the request to '${req.url}'`, 'refused');
       const u = $.urlParse(url);
       if (u === null) return failWith(`'${url}' is not a valid URL`);
       const scheme = u[PROTOCOL];
@@ -1195,7 +1200,7 @@
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           if (kind === 'data') return cb.data === undefined ? undefined : cb.data(new U8(a));
           return onResponse(a, b, c || url);
-        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache, req.stream === true]);
+        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache, req.stream === true, req.worker]);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {

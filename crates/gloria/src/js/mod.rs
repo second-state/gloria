@@ -67,7 +67,7 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[
 /// The internal functions that the bindings of a worker get. The functions for a document, for its cookies, and for
 /// the page are not in the list.
 const WORKER_INTERNAL: &[&str] = &[
-    "handler", "setHandler", "dispatch", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netStart", "netCancel", "netPull", "netWait",
+    "handler", "setHandler", "dispatch", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netCheck", "netStart", "netCancel", "netPull", "netSync",
     "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
@@ -581,6 +581,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);
+    vm.set_compile_strings_hook(crate::policy::compile_strings);
     run_parts(vm, anchor, internal, protos, HashMap::new(), trampoline, WORKER_PARTS)
 }
 
@@ -638,6 +639,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);
+    vm.set_compile_strings_hook(crate::policy::compile_strings);
     vm.set_boundary_hook(Some(boundary));
     state::install_internal(vm, internal);
     let elements = ELEMENTS.iter().map(|(local, name)| (*local, protos[name])).collect();

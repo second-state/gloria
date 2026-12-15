@@ -709,7 +709,7 @@ pub(crate) fn set_format(vm: &mut Vm, host: NodeId, start: Pos, end: Pos, format
             }
             let element = if css {
                 let span = vm.create_html_element("span");
-                vm.set_attr(span, "style", &format!("{};", format.css()));
+                super::format::style_new(vm, span, &format!("{};", format.css()));
                 span
             } else {
                 vm.create_html_element(format.tag())

@@ -203,12 +203,15 @@ impl<A: Access> TreeSink for Sink<A> {
         self.access.with(|dom| Name(dom.element(*target).expect("html5ever asks only for the names of elements").name.clone()))
     }
 
-    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, _flags: ElementFlags) -> NodeId {
+    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
         self.access.with(|dom| {
             let n = dom.create_element_in(self.owner, name, convert(attrs));
             if self.keep {
                 // A script and an event handler attribute report their errors with this line.
                 dom.set_source_line(n, self.line.get());
+            }
+            if flags.had_duplicate_attributes {
+                dom.set_duplicate_attributes(n);
             }
             self.made(dom, n)
         })

@@ -162,6 +162,7 @@ fn worker_create(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         origin_has_source: c.origin_source.is_some(),
         third_party: c.third_party,
         sandbox: c.sandbox,
+        csp: c.csp.clone(),
         foreign,
     };
     let doc_id = c.new_doc_id();

@@ -53,6 +53,9 @@ pub(crate) fn prepare_script(vm: &mut Vm, node: NodeId) -> JsResult<()> {
         return Ok(());
     }
     set_slot(vm, node.value(), SLOT_STARTED, Value::TRUE);
+    if !crate::policy::inline_ok(vm, crate::csp::Inline::Script, &text, Some(node)) {
+        return Ok(());
+    }
     let old = vm.document_data_mut().current_script.replace(node);
     // A script that a script made has no line in the text of the document.
     let url = core(vm).map(|c| c.url.clone()).unwrap_or_default();
