@@ -1939,6 +1939,16 @@ pub enum PageEvent {
   default policy. Not implemented: the `Referrer-Policy` header of a redirect and of the script of a worker, the
   policy of an `about:` document from the document that made it, and `referrerpolicy` of an image whose URL
   another element loaded first.
+- Fetch Metadata (`navigate::add_fetch_metadata`; tests: `tests/net_fetch_metadata.rs`). Each request to a URL
+  that is potentially trustworthy (HTTPS, or HTTP to this device) has `Sec-Fetch-Dest`, `Sec-Fetch-Mode`, and
+  `Sec-Fetch-Site`; a navigation of the top frame that the user started has `Sec-Fetch-User: ?1` (a navigation
+  without a document that asked, or in the 5 seconds after an input event of the user). Rust writes the headers
+  and removes each header of a script with such a name. The site is the largest value of the URLs on the way of
+  the request (`navigate::Site`): `Load.site` and `PendingNav.site` keep it for the redirects that Rust
+  follows, and `net.js` gives the URLs of the redirects of a `fetch`. A document with an opaque origin sends
+  `cross-site`. The destinations are `document`, `iframe`, `style`, `image`, `script`, `font`, `worker`, and
+  `empty`. A navigation that the host starts while the page shows a document counts as a navigation of that
+  document: `Page::navigate` does not tell the two apart.
 
 ### Scripts
 
@@ -3453,7 +3463,7 @@ Not implemented:
 - In the network interfaces: the body of a response in parts while the network sends it (`response.body` is a
   stream that gives its first chunk when the body is complete); a stream as the body of a request; readable
   byte streams; the HTTP cache (`cache` is stored and not used); `integrity` of an import map; the cookies of the response of a `keepalive` request whose document went away;
-  the preflight cache (each request that needs a preflight sends one); `Sec-Fetch-*` headers; the `Referrer-Policy` header
+  the preflight cache (each request that needs a preflight sends one); the `Referrer-Policy` header
   of a redirect; `statusText` of a network response (the host interface has no status text);
   progress events between the first byte and the last byte.
 - The names in the column "absent on purpose" of the table below, and `contenteditable`.

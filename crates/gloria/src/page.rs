@@ -440,6 +440,8 @@ pub(crate) struct Load {
     pub(crate) integrity: String,
     /// The referrer policy of the `referrerpolicy` attribute of the element, if it has one.
     pub(crate) policy: Option<crate::navigate::ReferrerPolicy>,
+    /// The value of `Sec-Fetch-Site` of the requests before a redirect (`crate::navigate::Site`).
+    pub(crate) site: crate::navigate::Site,
 }
 
 /// What `drawImage` and `createPattern` of a canvas get for an `img` element.
@@ -1184,6 +1186,28 @@ impl Core {
         !DocOrigin::of_url(url, 0).same(&self.origin)
     }
 
+    /// The relation of the document and a URL for the `Sec-Fetch-Site` header. A document with an opaque
+    /// origin is of no site.
+    pub(crate) fn site_of(&self, target: &Url) -> crate::navigate::Site {
+        use crate::navigate::Site;
+        if !self.other_origin(&target.href()) {
+            return Site::SameOrigin;
+        }
+        match self.origin {
+            DocOrigin::Tuple(_) => Site::between(self.origin_url(), target).max(Site::SameSite),
+            DocOrigin::Opaque(_) => Site::CrossSite,
+        }
+    }
+
+    /// True if a load is the file of a module: such a request has CORS mode.
+    pub(crate) fn is_module(&self, load: &Load) -> bool {
+        match load.what {
+            Pending::Module(_) => true,
+            Pending::Script(index) => self.scripts.get(index).is_some_and(|s| s.module),
+            _ => false,
+        }
+    }
+
     fn request(&mut self, url: &str, what: Pending) {
         self.request_with(url, what, None, String::new(), None);
     }
@@ -1203,7 +1227,7 @@ impl Core {
         let id = self.new_request_id();
         self.outbox.push((id, url.to_string(), what.kind()));
         let foreign = self.other_origin(url);
-        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy });
+        self.loads.insert(id, Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy, site: Default::default() });
     }
 
     /// The check of Subresource Integrity for the bytes of a resource. A resource of another origin without a
@@ -1213,11 +1237,7 @@ impl Core {
             return true;
         }
         // The file of a module always has a CORS check.
-        let module = match load.what {
-            Pending::Script(index) => self.scripts.get(index).is_some_and(|s| s.module),
-            _ => false,
-        };
-        let opaque = load.foreign && load.cors.is_none() && !module;
+        let opaque = load.foreign && load.cors.is_none() && !self.is_module(load);
         if opaque {
             self.log(LogLevel::Error, format!("The integrity check of {} needs the `crossorigin` attribute: the resource is of another origin.", load.url));
             return false;
@@ -2191,8 +2211,9 @@ pub struct Page {
     /// attributes of the `iframe` element asked, and the document gets the origin of the document around it.
     pub(crate) about_asker: Option<(DocOrigin, String)>,
     /// The URL of the document that asked for the navigation that starts now (`Asker::url`). `None`: the
-    /// current document asked.
-    pub(crate) nav_initiator: Option<(String, crate::navigate::ReferrerPolicy)>,
+    /// current document asked. With the URL: the referrer policy of the request, and true if the document has an
+    /// opaque origin.
+    pub(crate) nav_initiator: Option<(String, crate::navigate::ReferrerPolicy, bool)>,
     /// The referrer policy of the element that asks for the navigation that starts now (`referrerpolicy`,
     /// `rel=noreferrer`). `None`: the policy of the document.
     pub(crate) nav_policy: Option<crate::navigate::ReferrerPolicy>,
@@ -2778,8 +2799,8 @@ impl Page {
         }
         for (id, url, kind) in std::mem::take(&mut self.c.outbox) {
             if self.c.loads.contains_key(&id) {
-                let (cors, policy) = self.c.loads.get(&id).map_or((None, None), |load| (load.cors, load.policy));
-                let request = self.subresource_request(&url, kind, cors, policy);
+                let (cors, policy, module) = self.c.loads.get(&id).map_or((None, None, false), |load| (load.cors, load.policy, self.c.is_module(load)));
+                let request = self.subresource_request(&url, kind, cors, policy, module, Default::default());
                 self.c.hosts.network.start(id, request);
             }
         }
@@ -2875,7 +2896,7 @@ impl Page {
         }
         // The document around the frame asked (`Page::load_frame`), or the document of the frame.
         let (asker, own) = match (self.about_asker.clone(), self.nav_initiator.clone()) {
-            (Some((origin, origin_url)), Some((url, policy))) => (Asker { doc: 0, origin, origin_url, url, policy }, false),
+            (Some((origin, origin_url)), Some((url, policy, _))) => (Asker { doc: 0, origin, origin_url, url, policy }, false),
             _ => (self.asker(), true),
         };
         self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
@@ -2905,9 +2926,10 @@ impl Page {
                     continue;
                 }
                 // The document of an `about:` URL gets the origin of the document that asked.
+                let opaque = matches!(asker.origin, DocOrigin::Opaque(_));
                 self.about_asker = Some((asker.origin, asker.origin_url));
                 // The request has the `Referer`, the `Origin`, and the `SameSite` context of the document that asked.
-                self.nav_initiator = Some((asker.url, asker.policy));
+                self.nav_initiator = Some((asker.url, asker.policy, opaque));
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
                 self.about_asker = None;
                 self.nav_initiator = None;
@@ -3134,11 +3156,12 @@ impl Page {
                     None => {
                         let policy = element_policy(&self.dom, node);
                         self.c.request_with(&url, Pending::Script(index), cors, integrity, policy);
-                        self.flush_requests();
                         ScriptState::Loading
                     }
                 };
                 self.c.scripts.push(Script { node, module, mode, url, line: 0, state });
+                // The request starts after the page knows the script: a module has a request in CORS mode.
+                self.flush_requests();
             }
         }
         match mode {

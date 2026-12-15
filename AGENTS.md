@@ -209,6 +209,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Referrer Policy is done (`navigate::ReferrerPolicy`; tests: `tests/net_referrer.rs`). Rust calculates each
   `Referer` header with `navigate::referrer_with` from the URL and the policy of the document in `Core`
   (`Core::policy`). A new kind of request must use it; a new element with `referrerpolicy` reads `page::element_policy`.
+  Each request has the Fetch Metadata headers (`Sec-Fetch-*`; `navigate::add_fetch_metadata`; tests:
+  `tests/net_fetch_metadata.rs`). Rust writes them. A new place that builds a `host::Request` must call it.
   `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with `encoding_rs`; the state
   of a decoder is host data (`js/net.rs`; tests: `tests/net_text_decoder.rs`).
   A script error that no code handles is a `PageEvent::ScriptError` with the URL, the line, the column, and the stack;

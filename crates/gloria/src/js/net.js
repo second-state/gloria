@@ -998,9 +998,9 @@
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
   // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
   // away (`keepalive.rs`).
-  // `policy`: the referrer policy of the request, or empty for the policy of the document.
-  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, policy = '') => {
-    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept, policy);
+  // `more`: `[policy, mode, destination, chain]` for `$.netStart`.
+  const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, more = null) => {
+    const id = $.netStart(method, url, headers, bytes && bytes.length ? exact(bytes) : null, credentials, referrer, keep, kept, more);
     if (id === -1) {
       on('error', 'The keepalive requests of the document that are not complete have more than 64 KiB of bodies', 'keepalive');
       return () => {};
@@ -1067,6 +1067,10 @@
     };
     const include = req.credentials === 'include';
     const policy = req.referrerPolicy === undefined ? '' : req.referrerPolicy;
+    // The destination of the request (`worker` or `script`), and the URLs of the requests before a redirect:
+    // Rust calculates the `Sec-Fetch-*` headers from them.
+    const dest = req.dest === undefined ? '' : req.dest;
+    const chain = [];
     const requestOrigin = () => (taintedOrigin ? 'null' : origin);
     // The CORS check of a response.
     const corsCheck = (url, responseHeaders) => {
@@ -1168,7 +1172,7 @@
           if (kind === 'timeout') return failWith('The request did not end in its time limit', 'timeout');
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           return onResponse(a, b, c || url);
-        }, req.keepalive === true, kept(false, []), policy);
+        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain]);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1209,6 +1213,7 @@
         }
         if (to[ORIGIN] !== u[ORIGIN]) headers = headers.filter((h) => lower(h[0]) !== 'authorization');
         redirected = true;
+        chain.push(url);
         step(to[HREF]);
       };
       // The CORS-unsafe request header names, for the preflight.
@@ -1245,7 +1250,7 @@
           }
         }
         send();
-      }, keep, kept(true, unsafe), policy);
+      }, keep, kept(true, unsafe), [policy, 'cors', dest, chain]);
     };
     step(req.url);
     return () => {

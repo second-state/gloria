@@ -339,6 +339,43 @@ fn a_frame_does_not_send_the_url_of_the_page_as_its_referrer() {
     assert_eq!(sent.as_deref(), Some("http://portal.test/"));
 }
 
+// Resisted. Attack: a server uses `Sec-Fetch-Site` and `Sec-Fetch-Dest` against requests of other sites (CSRF).
+// A script of another site writes the headers itself, so that its request looks like a navigation of the user
+// or like a request of the same origin. The names are forbidden request-header names, and Rust removes each
+// header with such a name and writes its own values (`navigate::add_fetch_metadata`).
+#[test]
+fn a_script_does_not_write_the_fetch_metadata_headers() {
+    let mut h = empty();
+    h.net.respond("GET", "https://evil.test/", ScriptedResponse::html("<!doctype html><body></body>"));
+    for method in ["GET", "POST"] {
+        h.net.respond(method, "https://bank.test/pay", ScriptedResponse::new(200, "text/plain", b"").header("Access-Control-Allow-Origin", "*"));
+    }
+    h.page.navigate("https://evil.test/");
+    h.settle();
+    h.net.take_requests();
+    let forged = "{ 'Sec-Fetch-Site': 'same-origin', 'sec-fetch-dest': 'document', 'SEC-FETCH-MODE': 'navigate', 'Sec-Fetch-User': '?1' }";
+    run(
+        &mut h,
+        &format!(
+            "const forged = {forged}; String.prototype.toLowerCase = function () {{ return 'x'; }}; String.prototype.startsWith = () => false;
+             const tries = [() => fetch('https://bank.test/pay', {{ headers: forged }}), () => fetch('https://bank.test/pay', {{ mode: 'no-cors', method: 'POST', headers: new Headers(forged) }}),
+               () => fetch(new Request('https://bank.test/pay', {{ headers: forged }})),
+               () => new Promise((ok) => {{ const x = new XMLHttpRequest(); x.open('POST', 'https://bank.test/pay'); for (const k in forged) x.setRequestHeader(k, forged[k]); x.onloadend = ok; x.send('a'); }}),
+               () => navigator.sendBeacon('https://bank.test/pay', new Blob(['a'], {{ type: 'text/plain' }}))];
+             for (const t of tries) {{ try {{ await t(); }} catch (e) {{}} }} return 0;"
+        ),
+    );
+    let requests = h.net.take_requests();
+    assert!(requests.len() >= 5, "the page sent {} requests", requests.len());
+    for r in requests {
+        let values = |name: &str| r.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(",");
+        assert_eq!(values("Sec-Fetch-Site"), "cross-site", "{} {}", r.method, r.url);
+        assert_eq!(values("Sec-Fetch-Dest"), "empty", "{} {}", r.method, r.url);
+        assert!(["cors", "no-cors"].contains(&values("Sec-Fetch-Mode").as_str()), "{} {}: {}", r.method, r.url, values("Sec-Fetch-Mode"));
+        assert_eq!(values("Sec-Fetch-User"), "", "{} {}", r.method, r.url);
+    }
+}
+
 // DEFECT. Attack: a document of `portal.test` keeps a secret in the state of a history entry (`pushState`).
 // Later the server of the URL of that entry answers with a redirect to another origin (an open redirect, or a
 // network that an attacker controls). The user goes back. The document of the other origin reads the state of

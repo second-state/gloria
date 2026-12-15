@@ -56,7 +56,7 @@
       let source = null, final = url, status = 0, contentType = '', muted = false, reason = 'the request did not end';
       // True while the request did not leave the origin of the worker.
       let own = sameOrigin(url);
-      fetching({ method: 'GET', url, headers: [], bytes: null, mode: 'no-cors', credentials: 'include', redirect: 'follow', referrer: 'client', script: true }, { limit: 0 }, {
+      fetching({ method: 'GET', url, headers: [], bytes: null, mode: 'no-cors', credentials: 'include', redirect: 'follow', referrer: 'client', script: true, dest: 'script' }, { limit: 0 }, {
         response(info, raw) {
           muted = info.type === 'opaque';
           if (muted) own = false;

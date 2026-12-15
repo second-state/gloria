@@ -12,7 +12,7 @@
 //! origin, and `KEPT_MS` for each fetch. Thus one site does not take the place of the beacons of the next sites.
 
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
-use crate::navigate::{referrer_with, same_site, ReferrerPolicy};
+use crate::navigate::{add_fetch_metadata, referrer_with, same_site, ReferrerPolicy, Site};
 use crate::net::cookie::RequestContext;
 use crate::net::http;
 use crate::net::url::Url;
@@ -84,6 +84,8 @@ pub(crate) struct KeptFetch {
     pub(crate) referrer: String,
     /// The referrer policy of the request.
     pub(crate) policy: ReferrerPolicy,
+    /// The value of `Sec-Fetch-Site` of the requests of the fetch until now.
+    pub(crate) site: Site,
     /// The origin of the document (`null` for an opaque origin), the URL that gives it, and its context.
     pub(crate) origin: String,
     pub(crate) origin_url: String,
@@ -376,6 +378,14 @@ impl Core {
                 headers.push(("Referer".to_string(), value));
             }
         }
+        fetch.site = fetch.site.max(if fetch.origin == "null" { Site::CrossSite } else { Site::between(&fetch.origin_url, &target) });
+        let mode = match fetch.mode {
+            _ if fetch.preflight => "cors",
+            Mode::SameOrigin => "same-origin",
+            Mode::NoCors => "no-cors",
+            Mode::Cors => "cors",
+        };
+        add_fetch_metadata(&mut headers, &target, fetch.site, mode, "empty", false);
         if credentials {
             let same = !fetch.third_party && Url::parse(&fetch.origin_url, None).is_ok_and(|d| same_site(&d, &target));
             let context = RequestContext { same_site: same, top_level_navigation: false, method: &method };

@@ -8,7 +8,7 @@
 use super::{arg, core, string, R};
 use crate::budget::{much_memory, Charge};
 use crate::host::{NetworkEvent, Request, RequestId, ResourceKind};
-use crate::navigate::{no_public_suffix, referrer_with, same_site, ReferrerPolicy};
+use crate::navigate::{add_fetch_metadata, no_public_suffix, referrer_with, same_site, ReferrerPolicy};
 use crate::net::encoding::{self, Encoding, EncodingLookup};
 use crate::net::form::{self, Entry, EntryValue};
 use crate::net::http;
@@ -208,6 +208,7 @@ fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
         unsafe_names,
         referrer: String::new(),
         policy: ReferrerPolicy::default(),
+        site: Default::default(),
         origin: String::new(),
         origin_url: String::new(),
         third_party: false,
@@ -216,13 +217,15 @@ fn kept_fetch(vm: &mut Vm, parts: &[Value], url: &str) -> JsResult<KeptFetch> {
     })
 }
 
-/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch, policy)`: starts a request and returns its id.
+/// `$.netStart(method, url, headers, body, credentials, referrer, keepalive, fetch, more)`: starts a request and returns its id.
 /// The result is -1 if a `keepalive` request does not fit in `KEEPALIVE_BYTES`, and -2 if the budget of the
 /// messages has no room for the body: the page does not send the request.
 /// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
 /// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL of the origin of the
-/// document, or empty for none; `policy` is the referrer policy of the request, or empty for the policy of the
-/// document; Rust calculates the value with the URL and the policy of the document from `Core`), and
+/// document, or empty for none; `more` is `[policy, mode, destination, chain]`: the referrer policy of the
+/// request, or empty for the policy of the document; the mode of the request; `worker` or `script` for such a
+/// file; and the URLs of the requests before a redirect. Rust calculates the `Referer` header and the
+/// `Sec-Fetch-*` headers with the URL and the policy of the document from `Core`), and
 /// `Cookie` (if `credentials` is true). The script gets the events through `hooks.netEvent`.
 fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let method = string(vm, arg(args, 0))?;
@@ -262,7 +265,24 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     }
     let foreign = super::worker::foreign(vm);
     // The referrer policy: the policy of the request, or the policy of the document.
-    let policy = string(vm, arg(args, 8))?;
+    let more = if arg(args, 8).as_obj().is_some() { list(vm, arg(args, 8))? } else { Vec::new() };
+    let policy = string(vm, arg(&more, 0))?;
+    let mode = match string(vm, arg(&more, 1))?.as_str() {
+        "same-origin" => "same-origin",
+        "no-cors" => "no-cors",
+        _ => "cors",
+    };
+    let dest = match string(vm, arg(&more, 2))?.as_str() {
+        "worker" => "worker",
+        "script" => "script",
+        _ => "empty",
+    };
+    let mut chain = Vec::new();
+    if arg(&more, 3).as_obj().is_some() {
+        for url in list(vm, arg(&more, 3))? {
+            chain.push(string(vm, url)?);
+        }
+    }
     let in_worker = core(vm).is_none_or(|c| c.worker_id != 0);
     let meta = if in_worker { None } else { crate::page::meta_policy(vm) };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
@@ -309,6 +329,7 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         fetch.third_party = c.third_party;
         fetch.referrer = if referrer == "client" { c.origin_url().to_string() } else { referrer.clone() };
         fetch.policy = policy;
+        fetch.site = chain.iter().filter_map(|u| Url::parse(u, None).ok()).map(|u| c.site_of(&u)).max().unwrap_or_default();
     }
     if let Ok(parsed) = Url::parse(&target, None) {
         if !referrer.is_empty() {
@@ -322,6 +343,9 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 headers.push(("Cookie".to_string(), cookie));
             }
         }
+        // The largest value of the URLs on the way of the request.
+        let site = chain.iter().filter_map(|u| Url::parse(u, None).ok()).map(|u| c.site_of(&u)).chain([c.site_of(&parsed)]).max().unwrap_or_default();
+        add_fetch_metadata(&mut headers, &parsed, site, mode, dest, false);
     }
     let id = c.new_request_id();
     c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge });
