@@ -5571,8 +5571,8 @@ result. `cargo test --release -p gloria --lib -- --ignored --nocapture crypto::t
 **Secure contexts.** The standard defines `crypto.subtle` only in a secure context. Gloria defines it in each document and
 in each worker, as it did for `digest`: the first use is the login page of a network, and such a page often has the scheme `http:`.
 
-The tests are the unit tests of `crypto/*.rs` (the official vectors, with their sources), `tests/subtle.rs`, and the
-attack tests of `tests/subtle_security.rs`.
+The tests are the unit tests of `crypto/*.rs` (the official vectors, with their sources), `tests/subtle.rs`, the
+attack tests of `tests/subtle_security.rs`, and the tests of an independent review (`tests/subtle_review.rs`).
 
 ### Interaction, forms, and navigation
 
