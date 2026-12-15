@@ -10,7 +10,7 @@ use crate::forms::{self, number};
 use crate::geom::{Color, Edges, Radii, Rect};
 use crate::page::{DomEvent, Key, Page};
 use crate::paint::{BorderStyle, DisplayItem};
-use crate::style::Direction;
+use crate::style::{Appearance, Direction};
 
 /// The slider that the pointer drags.
 pub(crate) struct SliderDrag {
@@ -22,10 +22,10 @@ pub(crate) struct SliderDrag {
 /// The largest diameter of the thumb.
 const THUMB: f32 = 16.0;
 const TRACK: f32 = 4.0;
-const ACCENT: Color = Color { r: 0x00, g: 0x75, b: 0xff, a: 0xff };
+pub(crate) const ACCENT: Color = Color { r: 0x00, g: 0x75, b: 0xff, a: 0xff };
 const OFF: Color = Color { r: 0xb0, g: 0xb0, b: 0xb0, a: 0xff };
-const TRACK_COLOR: Color = Color { r: 0xdd, g: 0xdd, b: 0xdd, a: 0xff };
-const EDGE: Color = Color { r: 0x76, g: 0x76, b: 0x76, a: 0xff };
+pub(crate) const TRACK_COLOR: Color = Color { r: 0xdd, g: 0xdd, b: 0xdd, a: 0xff };
+pub(crate) const EDGE: Color = Color { r: 0x76, g: 0x76, b: 0x76, a: 0xff };
 
 /// The minimum and the maximum of a slider. A maximum that is less than the minimum is the minimum.
 fn span(limits: &number::Limits) -> (f64, f64) {
@@ -62,8 +62,8 @@ impl Page {
         let top = (content.height - TRACK.min(content.height)) / 2.0;
         let track = Rect::new(0.0, top, content.width, TRACK.min(content.height));
         let round = |r: f32| Radii([(r, r); 4]);
-        let color = if forms::is_disabled(&self.dom, n) { OFF } else { ACCENT };
-        vec![
+        let color = if forms::is_disabled(&self.dom, n) { OFF } else { self.accent(n) };
+        let mut items = vec![
             DisplayItem::Rect { rect: track, color: TRACK_COLOR, radii: round(TRACK / 2.0) },
             if rtl {
                 DisplayItem::Rect { rect: Rect::new(x + d / 2.0, top, content.width - x - d / 2.0, track.height), color, radii: round(TRACK / 2.0) }
@@ -71,7 +71,12 @@ impl Page {
                 DisplayItem::Rect { rect: Rect::new(0.0, top, x + d / 2.0, track.height), color, radii: round(TRACK / 2.0) }
             },
             DisplayItem::Rect { rect: Rect::new(x, (content.height - d) / 2.0, d, d), color, radii: round(d / 2.0) },
-        ]
+        ];
+        // `appearance: none` removes the track. The thumb has its own look, so it stays.
+        if self.dom.style(n).is_some_and(|s| s.appearance == Appearance::None) {
+            items.drain(..2);
+        }
+        items
     }
 
     /// The display items of a color well, relative to its content box: a swatch with the color of the value.
@@ -87,9 +92,13 @@ impl Page {
         ]
     }
 
-    /// Adds the display items of the sliders and of the color wells of the document.
+    /// Adds the display items of the sliders, the color wells, and the gauges of the document.
     pub(crate) fn paint_other_controls(&self, boxes: &std::collections::HashMap<NodeId, BoxGeom>, out: &mut std::collections::HashMap<NodeId, Vec<DisplayItem>>) {
         for (n, geom) in boxes {
+            if self.dom.is_html(*n, "progress") || self.dom.is_html(*n, "meter") {
+                out.insert(*n, self.paint_gauge(*n, geom));
+                continue;
+            }
             if !self.dom.is_html(*n, "input") {
                 continue;
             }

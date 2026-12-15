@@ -905,6 +905,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "cursor" => return kw(&s.cursor),
         "pointer-events" => return kw(&s.pointer_events),
         "user-select" => return kw(&s.user_select),
+        "appearance" => return kw(&s.appearance),
         "image-rendering" => return kw(&s.image_rendering),
         "font-style" => return kw(&s.font_style),
         "flex-direction" => return kw(&s.flex_direction),
@@ -1003,6 +1004,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "ruby-align" => return kw(&s.ruby_align),
         "text-emphasis-style" => emphasis_text(s),
         "text-emphasis-color" => color(&s.text_emphasis_color, s),
+        "accent-color" => s.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
         "text-emphasis" => format!("{} {}", emphasis_text(s), color(&s.text_emphasis_color, s)),
         "text-emphasis-position" => {
             use crate::style::TextEmphasisPosition as T;

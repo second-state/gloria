@@ -237,6 +237,13 @@ impl ImageRendering {
     }
 }
 keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None = "none", ScaleDown = "scale-down" });
+// CSS UI 4, section 7.2. Each keyword except `none` gives a control the look of the engine.
+keywords!(Appearance {
+    None = "none", Auto = "auto", Textfield = "textfield", MenulistButton = "menulist-button", Button = "button",
+    Checkbox = "checkbox", Listbox = "listbox", Menulist = "menulist", Meter = "meter", ProgressBar = "progress-bar",
+    PushButton = "push-button", Radio = "radio", Searchfield = "searchfield", SliderHorizontal = "slider-horizontal",
+    SquareButton = "square-button", Textarea = "textarea",
+});
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
 keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
@@ -662,6 +669,17 @@ impl FromSv for CssColor {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CssColor> {
         match sv {
             Sv::Color(c) => Some(c.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// `auto` is `None`.
+impl FromSv for Option<CssColor> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<CssColor>> {
+        match sv {
+            Sv::Color(c) => Some(Some(c.clone())),
+            Sv::Kw(_) => Some(None),
             _ => None,
         }
     }
@@ -1395,6 +1413,9 @@ pub struct ComputedStyle {
     pub ruby_align: RubyAlign,
     pub text_emphasis_style: TextEmphasisStyle,
     pub text_emphasis_color: CssColor,
+    /// `accent-color`. `auto` is `None`.
+    pub accent_color: Option<CssColor>,
+    pub appearance: Appearance,
     pub text_emphasis_position: TextEmphasisPosition,
     pub text_underline_position: TextUnderlinePosition,
     pub text_transform: TextTransform,
@@ -1756,6 +1777,8 @@ impl ComputedStyle {
             ruby_align: RubyAlign::SpaceAround,
             text_emphasis_style: TextEmphasisStyle::None,
             text_emphasis_color: CssColor::Current,
+            accent_color: None,
+            appearance: Appearance::None,
             text_emphasis_position: TextEmphasisPosition::OverRight,
             text_underline_position: TextUnderlinePosition::Auto,
             text_transform: TextTransform::None,
@@ -1824,6 +1847,7 @@ impl ComputedStyle {
             ruby_align: parent.ruby_align,
             text_emphasis_style: parent.text_emphasis_style.clone(),
             text_emphasis_color: parent.text_emphasis_color.clone(),
+            accent_color: parent.accent_color.clone(),
             text_emphasis_position: parent.text_emphasis_position,
             text_underline_position: parent.text_underline_position,
             text_transform: parent.text_transform,
@@ -1892,6 +1916,7 @@ impl ComputedStyle {
             background_color background_image background_position background_size background_repeat background_origin
             background_clip background_attachment mask_image mask_position mask_size mask_repeat
             text_decoration_line text_decoration_color decor_lines decor_color text_underline_position text_emphasis_color
+            accent_color appearance
             outline_width outline_style outline_color outline_offset box_shadow text_shadow clip_path clip
             column_rule_width column_rule_style column_rule_color
             mix_blend_mode isolation interpolate_size transform transform_origin translate rotate scale object_position image_rendering

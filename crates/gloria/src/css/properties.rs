@@ -141,6 +141,8 @@ pub enum Syn {
     BoxSize,
     Margin,
     Color,
+    /// `auto` or a color.
+    AutoColor,
     Num,
     NumNN,
     Int,
@@ -455,6 +457,8 @@ properties! {
     LineBreak, "line-break", line_break, true, kw!(LineBreak);
     Hyphens, "hyphens", hyphens, true, kw!(Hyphens);
     PointerEvents, "pointer-events", pointer_events, true, kw!(PointerEvents);
+    AccentColor, "accent-color", accent_color, true, Syn::AutoColor;
+    Appearance, "appearance", appearance, false, kw!(Appearance);
     UserSelect, "user-select", user_select, false, kw!(UserSelect);
     Fill, "fill", fill, true, Syn::Svg("fill");
     Stroke, "stroke", stroke, true, Syn::Svg("stroke");
@@ -764,6 +768,7 @@ pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         }),
         Syn::Margin => kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)),
         Syn::Color => parse_color(input).map(Sv::Color),
+        Syn::AutoColor => kw(input, &["auto"]).or_else(|_| parse_color(input).map(Sv::Color)),
         Syn::Num => parse_number(input).map(Sv::Num),
         Syn::NumNN => {
             parse_number(input).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) })

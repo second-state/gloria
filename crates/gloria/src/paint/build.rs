@@ -1129,6 +1129,12 @@ impl<'a> Builder<'a> {
         if style.visibility != Visibility::Visible || b.role == "viewport" {
             return;
         }
+        if let BoxContent::Check { checked: true, .. } = b.content {
+            if let Some(look) = crate::input::gauge::checked_look(style) {
+                let own = Fragment::new_box(f.rect, BoxFrag { style: std::rc::Rc::new(look), ..b.clone() });
+                return self.box_decorations(&own, pos);
+            }
+        }
         for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
             self.items.push(DisplayItem::Shadow {
                 rect,
@@ -1212,10 +1218,10 @@ impl<'a> Builder<'a> {
             }
             BoxContent::BrokenIcon => self.broken_icon(content_box),
             BoxContent::Check { radio, checked } => {
-                if !*checked {
+                if !*checked || style.appearance == Appearance::None {
                     return;
                 }
-                let white = Color::WHITE;
+                let white = crate::input::gauge::mark_color(style);
                 if *radio {
                     let d = (rect.width.min(rect.height) * 0.4).max(2.0);
                     let dot = Rect::new(rect.x + (rect.width - d) / 2.0, rect.y + (rect.height - d) / 2.0, d, d);
@@ -1230,6 +1236,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+            BoxContent::SelectArrow if style.appearance == Appearance::None => {}
             BoxContent::SelectArrow => {
                 // A small arrow at the right side of the padding box.
                 let size = (style.font_size * 0.3).max(3.0);

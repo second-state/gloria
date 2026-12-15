@@ -650,7 +650,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -2599,7 +2599,28 @@ Form controls are drawn by Gloria, not by the host. The user-agent style sheet g
 | `textarea` | inline-block, the size comes from `cols` and `rows` | the text, with `white-space: pre-wrap` |
 | `range` | a replaced box of 129 by 16 pixels without a ratio | a track, its part below the value, and a round thumb (`input/slider.rs`) |
 | `color` | a replaced box of 44 by 23 pixels without a ratio | a swatch with the color of the value |
+| `progress` | a replaced box of 10em by 1em without a ratio, with `vertical-align: -0.2em` | a track and the value part (`input/gauge.rs`) |
+| `meter` | the same, 5em by 1em | a track and the value part, in the color of its region |
 | `label` | an inline box | none |
+
+**The gauges.** A `progress` without a `value` attribute shows a part in the middle that does not move: an animation
+would ask the host for frames without an end. The color of a `meter` is green in the region with the optimum, yellow
+in the region beside it, and red in the region after that (HTML Standard, section 4.10.14). The bar goes along the
+inline axis of the element, from the start side. `:indeterminate` does not match a `progress`, and there are no
+`::-webkit-progress-*` and `::-webkit-meter-*` pseudo-elements.
+
+**`accent-color`** gives the color of a progress bar, of a slider, and of a checked checkbox or radio button that is
+not disabled. The mark in a light color is black. A `meter` does not read it: its colors have a meaning. The property
+does not animate.
+
+**`appearance`.** The style sheet of the engine gives the controls `auto`, and each keyword except `none` is `auto`.
+`none` removes what the page draws in the box of a control, and the CSS of the box stays:
+
+- A `select` has no arrow.
+- A checked checkbox or radio button has no mark and no accent color. Its colors are the colors of the author.
+- A slider has no track. Its thumb stays.
+- A gauge is flat: the value part fills the height of the content box. If the box has a background, that background is
+  the track.
 
 Editing (the caret, selection, the input method), the list of a `select`, and form submission are not in this round.
 

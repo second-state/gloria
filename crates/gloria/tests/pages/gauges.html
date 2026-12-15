@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<title>The sizes of progress and meter</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}</style>
+<!-- HTML Standard, sections 15.5.14 and 15.5.15: 10em or 5em by 1em, with vertical-align -0.2em. -->
+<div>a<progress id=progress></progress>b<meter id=meter></meter></div>
+<div style="font-size:20px"><progress id=large></progress></div>
+<div style="width:120px"><progress id=percent style="width:100%;height:6px;display:block;border:1px solid"></progress></div>
+<progress id=auto style="width:auto;height:auto"></progress>
+<div style="display:flex;width:60px"><progress id=item></progress></div>
+<div style="writing-mode:vertical-rl"><progress id=vertical></progress></div>

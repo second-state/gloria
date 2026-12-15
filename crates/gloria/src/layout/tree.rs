@@ -1126,6 +1126,11 @@ impl Builder<'_> {
                     ElementImage::None | ElementImage::Loading => with_content(style, inline_kind, false),
                 }
             }
+            // The page paints the bar (`input/gauge.rs`).
+            "progress" | "meter" => {
+                let (long, short) = (if name == "meter" { 5.0 } else { 10.0 } * style.font_size, style.font_size);
+                replaced(if crate::writing::Mode::of(style.writing_mode).is_vertical() { Replaced::Control(short, long) } else { Replaced::Control(long, short) })
+            }
             "canvas" | "video" | "iframe" | "embed" | "object" | "svg" | "audio" => {
                 // A dimension value that is a length. A percentage gives the default.
                 let dim = |attr: &str, default: f32| match dom.attr(node, attr).and_then(crate::microsyntax::parse_dimension) {

@@ -1,0 +1,22 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x160
+    block <body> 0,0 400x160
+      block <div> 0,0 400x12
+        line 0,0 400x12
+          text "a" 0,1 5x10
+          replaced <progress#progress> 5,1 100x10
+          text "b" 105,1 5x10
+          replaced <meter#meter> 110,1 50x10
+      block <div> 0,12 400x20
+        line 0,12 400x20
+          replaced <progress#large> 0,12 200x20
+      block <div> 0,32 120x6
+        replaced <progress#percent> 0,32 120x6
+      block <anon> 0,38 400x12
+        line 0,38 400x12
+          replaced <progress#auto> 0,39 100x10
+      flex <div> 0,50 60x10
+        replaced <progress#item> 0,50 100x10
+      block <div> 0,60 12x100
+        line 0,60 12x100
+          replaced <progress#vertical> 1,60 10x100

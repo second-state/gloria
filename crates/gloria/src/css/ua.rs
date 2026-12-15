@@ -100,6 +100,10 @@ input, select, textarea, button {
   word-spacing: normal; white-space: nowrap; margin: 0; cursor: default; box-sizing: border-box;
   writing-mode: horizontal-tb !important; text-combine-upright: none;
 }
+input, select, textarea, button, progress, meter { appearance: auto; }
+progress, meter { display: inline-block; box-sizing: border-box; block-size: 1em; vertical-align: -0.2em; }
+progress { inline-size: 10em; }
+meter { inline-size: 5em; }
 input, textarea, select { background-color: #ffffff; border: 1px solid #767676; border-radius: 2px; }
 input { padding: 1px 2px; cursor: text; box-sizing: content-box; overflow: hidden; }
 input[type=hidden i] { display: none; }
