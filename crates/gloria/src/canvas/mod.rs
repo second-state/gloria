@@ -8,6 +8,7 @@
 //!
 //! A bitmap is memory that a page controls. The limits are constants of this module, of `path`, and of `paint`.
 
+pub(crate) mod bitmap;
 pub mod paint;
 pub mod path;
 mod png;
@@ -286,7 +287,7 @@ impl Warn {
 
 /// The host data of a `CanvasRenderingContext2D` object.
 pub struct Context {
-    /// The `canvas` element, or the `OffscreenCanvas`-like owner of the bitmap.
+    /// The `canvas` element or the `OffscreenCanvas` object.
     pub canvas: Value,
     pub width: u32,
     pub height: u32,
@@ -321,6 +322,8 @@ pub struct Context {
     pub wants_collection: bool,
     /// The work of the draws that the task did not get as steps yet (`crate::js::canvas::done`).
     pub work: Work,
+    /// The context of an `OffscreenCanvas` with a placeholder: the placeholder shows the frames of this bitmap.
+    pub(crate) link: Option<Rc<bitmap::Surface>>,
 }
 
 impl HostObject for Context {
@@ -355,6 +358,23 @@ pub fn context_of(dom: &crate::dom::Dom, node: crate::dom::NodeId) -> Option<&Co
     dom.host_data::<Context>(crate::js::node::slot(dom, node.value(), crate::js::node::SLOT_CANVAS))
 }
 
+/// The pixels that a `canvas` element shows: the pixels, the width, the height, and a number that changes with
+/// the pixels. They come from the bitmap of the 2D context, from the output bitmap of the
+/// `ImageBitmapRenderingContext`, or from the last frame of the `OffscreenCanvas` of a placeholder.
+/// `None`: the element shows nothing.
+pub(crate) fn shown(dom: &crate::dom::Dom, node: crate::dom::NodeId) -> Option<(Rc<Vec<u8>>, u32, u32, u64)> {
+    let slot = crate::js::node::slot(dom, node.value(), crate::js::node::SLOT_CANVAS);
+    if let Some(c) = dom.host_data::<Context>(slot) {
+        return Some((c.pixels()?.clone(), c.width, c.height, c.version));
+    }
+    if let Some(r) = dom.host_data::<bitmap::Renderer>(slot) {
+        return Some((r.px.clone()?, r.width, r.height, r.version));
+    }
+    let surface = &dom.host_data::<bitmap::Placeholder>(slot)?.surface;
+    let (px, width, height) = surface.shown()?;
+    Some((px, width, height, surface.version()))
+}
+
 /// The `width` or the `height` attribute of an element changed. The context of a `canvas` element gets a new
 /// bitmap and its default state, also if the value of the attribute is the same.
 pub(crate) fn size_attr_changed(vm: &mut gloria_js::Vm, node: crate::dom::NodeId) {
@@ -369,6 +389,9 @@ pub(crate) fn size_attr_changed(vm: &mut gloria_js::Vm, node: crate::dom::NodeId
         // This function gives no error. The interpreter stops the task at its next check of the steps.
         let steps = crate::js::canvas::report(vm, context);
         vm.steps = vm.steps.saturating_add(steps);
+    } else if vm.host_data::<bitmap::Renderer>(context).is_some() {
+        // The output bitmap becomes transparent black with the new size.
+        crate::js::offscreen::set_output(vm, context, None);
     }
 }
 
@@ -409,6 +432,7 @@ impl Context {
             warnings: Vec::new(),
             wants_collection: false,
             work: Work::default(),
+            link: None,
         };
         context.set_size(width, height);
         context
@@ -478,6 +502,11 @@ impl Context {
         if !self.drawable() {
             return None;
         }
+        // The offer for the placeholder shares the pixels. It goes away before the change, so the change makes
+        // no copy; the context makes the offer again after the change (`crate::js::canvas::report`).
+        if let Some(link) = &self.link {
+            link.withdraw();
+        }
         if self.px.is_none() {
             let bytes = self.width as usize * self.height as usize * 4;
             let Some(charge) = Charge::take(&self.held, bytes, self.foreign) else {
@@ -511,6 +540,18 @@ impl Context {
     /// The pixels, if a draw or a read made the bitmap.
     pub fn pixels(&self) -> Option<&Rc<Vec<u8>>> {
         self.px.as_ref()
+    }
+
+    /// `transferToImageBitmap()`: gives the pixels and their part of the budget away. The bitmap of the context
+    /// is transparent black after the call, and the drawing state stays. `None`: the canvas has no bitmap.
+    pub(crate) fn take_bitmap(&mut self) -> Option<(Rc<Vec<u8>>, Charge)> {
+        self.pixels_mut()?;
+        let taken = self.px.take().zip(self.charge.take());
+        self.version += 1;
+        if self.opaque {
+            self.pixels_mut();
+        }
+        taken
     }
 
     pub fn save(&mut self) {

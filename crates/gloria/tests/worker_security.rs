@@ -271,3 +271,56 @@ fn a_byte_stream_of_a_worker_uses_no_function_that_the_worker_changed() {
     })()";
     assert_eq!(ask_top(&mut h, code), r#"[1,2,0,"DataCloneError",[]]"#);
 }
+
+/// The canvas of a worker. A canvas and a bitmap go only where the sender sends them, a window of another origin
+/// gets no canvas, and the functions of a worker that the worker changed do not take part in a message.
+#[test]
+fn a_canvas_and_a_bitmap_of_a_worker_stay_with_their_receiver() {
+    let mut h = pair("", None);
+    top(&mut h, "var w = new Worker('/eval.js'); 0");
+    frame(&mut h, "var w = new Worker('/eval.js'); 0");
+    // A window of another origin takes no transfer: the canvas stays with the page.
+    assert_eq!(
+        top(&mut h, "var o = new OffscreenCanvas(3, 2); var c = document.createElement('canvas'); var p = c.transferControlToOffscreen();
+          [attempt(() => frames[0].postMessage(o, '*', [o])), attempt(() => frames[0].postMessage(p, '*', [p])), attempt(() => frames[0].postMessage({ o }, '*')), o.width, p.width].join()"),
+        "throws DataCloneError,throws DataCloneError,throws DataCloneError,3,300"
+    );
+    // The worker of the frame of the other origin has no canvas and no bitmap of the page.
+    top(&mut h, "var bitmap = (o.getContext('2d'), o.transferToImageBitmap()); w.postMessage('globalThis.got = []; onmessage = (e) => { got.push(e.data); postMessage(got.length); }; 0'); 0");
+    top(&mut h, "w.onmessage = (e) => { answer = e.data; }; w.postMessage({ bitmap, p }, [p]); 0");
+    assert_eq!(json(&mut h, "answer"), "1");
+    assert_eq!(ask_frame(&mut h, "[typeof got, Object.getOwnPropertyNames(self).filter((k) => /bitmap|canvas|got/i.test(k) && !/^(ImageBitmap|OffscreenCanvas|Canvas|createImageBitmap)/.test(k))]"), r#"["undefined",[]]"#);
+    // A worker that changed its built-in functions sends a canvas: the page gets it, and the functions of the
+    // worker did not run in the message.
+    top(&mut h, "var c2 = document.createElement('canvas'); c2.width = 4; c2.height = 4; var p2 = c2.transferControlToOffscreen(); var w2 = new Worker('/eval.js'); var back; w2.onmessage = (e) => { back = e.data; }; 0");
+    top(
+        &mut h,
+        "w2.postMessage(`globalThis.seen = []; const map = Array.prototype.map; Array.prototype.map = function (...a) { seen.push('map'); return Reflect.apply(map, this, a); };
+          const push = Array.prototype.push; JSON.stringify = () => { seen[seen.length] = 'stringify'; return '[]'; };
+          onmessage = (e) => { const canvas = e.data; try { postMessage({ canvas, seen }, [canvas]); } catch (x) { postMessage('throws ' + x.name); } }; 0`); 0",
+    );
+    top(&mut h, "w2.postMessage(p2, [p2]); 0");
+    assert_eq!(json(&mut h, "[back.canvas instanceof OffscreenCanvas, back.canvas.width, back.seen]"), "[true,4,[]]");
+}
+
+/// The bitmaps of the worker of a foreign document hold at most one half of the memory of the canvases.
+#[test]
+fn the_canvases_of_a_worker_of_a_foreign_document_hold_one_half_of_the_memory() {
+    let mut h = pair("", None);
+    h.page.set_canvas_limit(1024 * 1024);
+    top(&mut h, "var w = new Worker('/eval.js'); 0");
+    frame(&mut h, "var w = new Worker('/eval.js'); 0");
+    let fill = "(() => { globalThis.list = globalThis.list || []; let n = 0; for (let i = 0; i < 12; i++) { const o = new OffscreenCanvas(200, 160); o.getContext('2d').fillRect(0, 0, 1, 1); try { list.push(o.transferToImageBitmap()); n++; } catch (e) { break; } } return n; })()";
+    // One bitmap has 128 000 bytes: the worker of the frame gets four, and the worker of the page gets the others.
+    let before = h.page.canvas_memory();
+    assert_eq!(ask_frame(&mut h, fill), "4");
+    assert_eq!(h.page.canvas_memory() - before, 4 * 128_000);
+    assert_eq!(ask_top(&mut h, fill), "4");
+    assert_eq!(ask_frame(&mut h, "createImageBitmap(new ImageData(200, 160)).then(() => 'a bitmap', (e) => e.name)"), r#""InvalidStateError""#);
+    // The worker of the frame goes away: its memory comes back.
+    frame(&mut h, "w.terminate(); 0");
+    tick(&mut h);
+    assert_eq!(h.page.canvas_memory() - before, 4 * 128_000);
+    assert_eq!(ask_top(&mut h, fill), "4");
+    let _ = errors(&mut h);
+}

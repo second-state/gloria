@@ -1006,6 +1006,9 @@ pub(crate) struct Core {
     pub(crate) canvas_epoch: u64,
     /// The number of bytes that the canvases of the page hold (`crate::canvas::Charge`).
     pub(crate) canvas_held: Rc<crate::canvas::Budget>,
+    /// The placeholders whose `OffscreenCanvas` has new pixels: they get their frame at the end of the task
+    /// (`Core::commit_surfaces`).
+    pub(crate) surface_offers: Vec<Rc<crate::canvas::bitmap::Surface>>,
     /// The memory that the states of the compression streams of the page hold (`js::compression`).
     pub(crate) codec_held: Rc<std::cell::Cell<usize>>,
     /// The part of `codec_held` that the foreign documents hold.
@@ -1608,6 +1611,29 @@ impl Core {
             Some(ImageState::Failed) => (true, 0, 0, target),
             _ => (false, 0, 0, target),
         }
+    }
+
+    /// The end of a task: each placeholder gets the frame that its `OffscreenCanvas` offered in the task. The
+    /// canvases of the workers of `suspended` wait: their task is not at its end.
+    pub(crate) fn commit_surfaces(&mut self, suspended: &[u32]) {
+        if self.surface_offers.is_empty() {
+            return;
+        }
+        let mut waiting = Vec::new();
+        for surface in std::mem::take(&mut self.surface_offers) {
+            if suspended.contains(&surface.worker.get()) {
+                waiting.push(surface);
+                continue;
+            }
+            if surface.commit() {
+                // The document of the placeholder paints again.
+                self.canvas_epoch += 1;
+            }
+            if surface.refused.replace(false) {
+                self.log(LogLevel::Warn, "The canvases of the page hold too much memory for a frame of an OffscreenCanvas: its canvas element shows nothing.".to_string());
+            }
+        }
+        self.surface_offers = waiting;
     }
 
     /// The image of an `img` element for a canvas.
@@ -2428,6 +2454,7 @@ impl Page {
             canvas_seen: 0,
             canvas_epoch: 0,
             canvas_held: Rc::new(crate::canvas::budget()),
+            surface_offers: Vec::new(),
             codec_held: Rc::default(),
             codec_foreign: Rc::default(),
             canvas_collect_over: crate::canvas::MAX_PAGE_BYTES / 2,
@@ -2796,6 +2823,10 @@ impl Page {
     /// The work after each task: the requests, the focus, the scripts that a script put into the document, and the
     /// things that the script asked the page to do.
     pub(crate) fn after_task(&mut self) {
+        if !self.c.surface_offers.is_empty() {
+            let suspended = self.long_workers();
+            self.c.commit_surfaces(&suspended);
+        }
         if let Some(worker) = self.worker {
             // The state of the nodes, of the focus, and of the frames belongs to the documents of the page.
             self.dom.document_data_mut().pinned.clear();
@@ -3924,9 +3955,8 @@ impl Page {
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
                 let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio);
                 let canvas = |node: NodeId| {
-                    let context = crate::canvas::context_of(&self.dom, node)?;
-                    context.pixels()?;
-                    Some(svgs.borrow_mut().request_canvas(node, context.version, context.width, context.height))
+                    let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
+                    Some(svgs.borrow_mut().request_canvas(node, version, width, height))
                 };
                 let input = PaintInput {
                     dom: &self.dom,
@@ -3972,8 +4002,8 @@ impl Page {
         core.free_images = core.svgs.get_mut().draw(&mut core.images);
         // The images of the canvases that changed get a copy of the bitmaps.
         for (id, node) in core.svgs.get_mut().take_canvases() {
-            if let Some(px) = crate::canvas::context_of(&self.dom, node).and_then(|c| Some((c.width, c.height, c.pixels()?))) {
-                core.images[id as usize] = Image { width: px.0, height: px.1, rgba: px.2.to_vec() };
+            if let Some((px, width, height, _)) = crate::canvas::shown(&self.dom, node) {
+                core.images[id as usize] = Image { width, height, rgba: px.to_vec() };
             }
         }
         // The list of a `select` and the validation message are above the document.

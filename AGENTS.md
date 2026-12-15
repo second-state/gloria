@@ -288,7 +288,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/worker_review.rs` has the attack tests of an independent review.
   A new binding for a worker needs an attack test in `tests/worker_security.rs` and a name in the lists of
   `tests/worker_scope.rs`. `Page::set_worker_limit` sets the largest number of workers (default 8).
-  `SharedWorker`, `ServiceWorker`, and `Worklet` are not defined.
+  `SharedWorker`, `ServiceWorker`, and `Worklet` are not defined. A worker has no `requestAnimationFrame`.
 - `BroadcastChannel` is done for the documents of a page, of its frames, and of its workers (`crates/gloria/src/broadcast.rs`,
   `js/broadcast.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "BroadcastChannel"; tests: `tests/broadcast_channel.rs`).
   Rust takes the origin of a channel from `page::Core`; a message goes only to the other channels with the same name and origin, and it is in the budget of the messages.
@@ -477,7 +477,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and `js/fonts.rs`: a face of a script is a face of `font::FontSet` with a number (`FaceId`), and a face that a
   script adds to `document.fonts` takes part in the font matching as the face of a rule does. Rust calls
   `hooks.fontsUpdate` at the next `pump` after a change of a face (`Core::fonts_changed`). The data of a face of a
-  script counts in the Blob budget. The API is not in workers. `crates/gloria-ref/pages/blocks.ttf` is a font of this
+  script counts in the Blob budget. A worker has the API too (`self.fonts`): its font set has the faces of its
+  scripts for the text of its canvases, and `Page::worker_fonts` calls `hooks.fontsUpdate` in a task of the worker. `crates/gloria-ref/pages/blocks.ttf` is a font of this
   repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file, `crates/gloria/tests/fonts.rs`, and `crates/gloria/tests/font_loading.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
   the first frame of a GIF with its own decoder. AVIF and the ICO format are not decoded: no `zune-*` crate does it.
@@ -529,10 +530,23 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`canvas::paint::Work`; the costs are in the design, "The work of a draw").
   The canvases of the documents whose origin is not the origin of the page hold at most one half of the memory
   limit (`budget::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
-  The limits are in the design (`tests/canvas_limits.rs`). WebGL, `OffscreenCanvas`, and `ImageBitmap` are
-  not implemented. `ctx.filter` draws the shape into a buffer and applies `filter::apply` (the design, "Canvas",
+  The limits are in the design (`tests/canvas_limits.rs`). WebGL is not implemented. `ctx.filter` draws the shape into a buffer and applies `filter::apply` (the design, "Canvas",
   "The filter"). The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
   `tests/canvas_review.rs` has the attack tests of an independent review.
+  `OffscreenCanvas`, `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`,
+  `ImageBitmapRenderingContext`, and `transferControlToOffscreen` are done in documents and in workers
+  (`canvas/bitmap.rs`, `js/offscreen.rs`, `js/canvas.js`; the design, "Canvas", "`OffscreenCanvas` and
+  `ImageBitmap`", "The placeholder", "Messages"; tests: `tests/canvas_bitmap.rs`, `tests/canvas_offscreen.rs`,
+  `tests/worker_canvas.rs`, `crates/gloria-ref/pages/offscreen.html`). The two interfaces of the 2D context have
+  one list of native functions and one list of functions of `canvas.js`: add a member to both lists, never to
+  one interface. A context of an `OffscreenCanvas` has no element: a function that reads the style of the
+  canvas must work without a node (`length_context`). Each bitmap, each output bitmap, and each frame of a
+  placeholder owns a `Charge` of the canvas budget. A placeholder gets its frame at the end of a whole task
+  (`Core::commit_surfaces`): a new place that changes the pixels of a canvas with a placeholder must offer them
+  (`Surface::offer`) and put the surface into `Core::surface_offers`. A bitmap that is not origin-clean does not
+  go into a message: a new path that gives the pixels of a bitmap to a message, to another heap, or to a text
+  must call `sendable` of `offscreen.rs`. An `OffscreenCanvas` goes to another heap as a record of the page
+  (`worker::Hub::surfaces`); its number in a message is not a fact (`Hub::accept`, `Hub::surface_arrive`).
 - The acceptance run uses saved web pages (`docs/acceptance.md`). `scripts/save-page.py` saves a page and its files into
   `acceptance-pages/` (git ignores it; do not commit a downloaded file). `gloria-ref --replay DIR` loads a saved page
   under its URL without the network (`ReplayNetwork`). `scripts/acceptance.py run` loads each page of

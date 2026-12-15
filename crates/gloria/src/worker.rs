@@ -56,6 +56,29 @@ pub(crate) struct Message {
     pub text: String,
     pub buffers: Vec<Vec<u8>>,
     pub ports: Vec<u32>,
+    /// The numbers of the `OffscreenCanvas` objects that go with the message (`Hub::surfaces`).
+    pub surfaces: Vec<u32>,
+}
+
+/// The largest number of `OffscreenCanvas` objects of a page that are in messages between two heaps.
+pub(crate) const MAX_SURFACES: usize = 1024;
+
+/// An `OffscreenCanvas` in a message between two heaps: its size, and its connection to a placeholder.
+pub(crate) struct Transit {
+    pub width: u32,
+    pub height: u32,
+    pub link: Option<Rc<crate::canvas::bitmap::Surface>>,
+    /// The global scope whose object left, and that did not put the canvas into a message yet.
+    sender: Option<u64>,
+    /// The global scope that gets, in the current task, the message with this canvas.
+    claim: Option<u64>,
+}
+
+/// The things of a message that only its receiver can take: the ends of its ports and its canvases.
+#[derive(Clone, Default)]
+pub(crate) struct Claims {
+    ports: Vec<u32>,
+    surfaces: Vec<u32>,
 }
 
 /// The global scope that has the port object of an end.
@@ -89,6 +112,10 @@ pub(crate) struct End {
 }
 
 impl Message {
+    pub(crate) fn claims(&self) -> Claims {
+        Claims { ports: self.ports.clone(), surfaces: self.surfaces.clone() }
+    }
+
     fn bytes(&self) -> usize {
         self.text.len() + self.buffers.iter().map(Vec::len).sum::<usize>()
     }
@@ -214,11 +241,25 @@ pub(crate) struct Hub {
     /// The budget of the page for the messages that wait: the queues of the workers, of their owners, and of
     /// the ends, and the messages for the windows of other origins (`page::CrossMessage`).
     pub memory: Rc<Budget>,
+    /// The `OffscreenCanvas` objects that are in messages between two heaps, by their numbers.
+    pub surfaces: std::collections::BTreeMap<u32, Transit>,
+    next_surface: u32,
 }
 
 impl Default for Hub {
     fn default() -> Hub {
-        Hub { recs: Vec::new(), next_id: 1, limit: DEFAULT_WORKERS, started: 0, last_start_heap: 0, ends: Default::default(), next_pipe: 1, memory: Rc::new(Budget::new(DEFAULT_MESSAGE_BYTES, usize::MAX)) }
+        Hub {
+            recs: Vec::new(),
+            next_id: 1,
+            limit: DEFAULT_WORKERS,
+            started: 0,
+            last_start_heap: 0,
+            ends: Default::default(),
+            next_pipe: 1,
+            memory: Rc::new(Budget::new(DEFAULT_MESSAGE_BYTES, usize::MAX)),
+            surfaces: Default::default(),
+            next_surface: 1,
+        }
     }
 }
 
@@ -341,6 +382,7 @@ impl Hub {
             (Out::Message(message), Some(doc)) => Out::Message(self.accept(doc, message)),
             (Out::Message(mut message), None) => {
                 message.ports.clear();
+                message.surfaces.clear();
                 Out::Message(message)
             }
             (out, _) => out,
@@ -393,10 +435,62 @@ impl Hub {
 
     /// Closes the ends of the ports of messages that no script gets.
     fn discard(&mut self, messages: Vec<Message>) {
-        let mut ends: Vec<u32> = messages.into_iter().flat_map(|m| m.ports).collect();
-        while let Some(end) = ends.pop() {
-            ends.extend(self.take_end(end).into_iter().flat_map(|m| m.ports));
+        let mut ends = Vec::new();
+        let drop_message = |hub: &mut Hub, m: Message, ends: &mut Vec<u32>| {
+            for id in m.surfaces {
+                hub.surfaces.remove(&id);
+            }
+            ends.extend(m.ports);
+        };
+        for m in messages {
+            drop_message(self, m, &mut ends);
         }
+        while let Some(end) = ends.pop() {
+            for m in self.take_end(end) {
+                drop_message(self, m, &mut ends);
+            }
+        }
+    }
+
+    /// An `OffscreenCanvas` of the global scope `doc` goes into a message for another heap. The result is its
+    /// number, or 0 if the page has too many canvases in messages.
+    pub(crate) fn surface_leave(&mut self, doc: u64, width: u32, height: u32, link: Option<Rc<crate::canvas::bitmap::Surface>>) -> u32 {
+        if self.surfaces.len() >= MAX_SURFACES || self.next_surface == u32::MAX {
+            return 0;
+        }
+        let id = self.next_surface;
+        self.next_surface += 1;
+        self.surfaces.insert(id, Transit { width, height, link, sender: Some(doc), claim: None });
+        id
+    }
+
+    /// An `OffscreenCanvas` came out of a message into the global scope `doc`. `None`: the current task of that
+    /// global scope did not get a message with this canvas.
+    pub(crate) fn surface_arrive(&mut self, id: u32, doc: u64) -> Option<Transit> {
+        if self.surfaces.get(&id).is_some_and(|t| t.claim == Some(doc)) {
+            return self.surfaces.remove(&id);
+        }
+        None
+    }
+
+    /// Removes the canvases that no script can get: a canvas that left its global scope and went into no
+    /// message, or whose message is not in a queue. `suspended` has the global scopes whose task is suspended.
+    pub(crate) fn sweep_surfaces(&mut self, suspended: &[u64]) {
+        if self.surfaces.is_empty() {
+            return;
+        }
+        let mut reached: HashSet<u32> = HashSet::new();
+        for r in self.recs.iter().filter(|r| r.life != Life::Dead) {
+            reached.extend(r.inbox.items.iter().flat_map(|(m, ..)| m.surfaces.iter().copied()));
+            reached.extend(r.outbox.items.iter().flat_map(|(out, ..)| match out {
+                Out::Message(m) => m.surfaces.clone(),
+                Out::Error { .. } => Vec::new(),
+            }));
+        }
+        for e in self.ends.values() {
+            reached.extend(e.queue.items.iter().flat_map(|(m, ..)| m.surfaces.iter().copied()));
+        }
+        self.surfaces.retain(|id, t| reached.contains(id) || t.sender.is_some_and(|doc| suspended.contains(&doc)));
     }
 
     /// Closes an end and returns the messages that waited for it. A pipe with two closed ends goes away.
@@ -436,24 +530,45 @@ impl Hub {
             }
         }
         message.ports = ports;
+        // The same for the canvases: only the ones that left the caller for this message.
+        let mut surfaces = Vec::new();
+        for id in std::mem::take(&mut message.surfaces) {
+            if surfaces.contains(&id) {
+                continue;
+            }
+            if let Some(t) = self.surfaces.get_mut(&id).filter(|t| t.sender == Some(doc)) {
+                t.sender = None;
+                surfaces.push(id);
+            }
+        }
+        message.surfaces = surfaces;
         message
     }
 
     /// The global scope `doc` gets a message with these ends in the task that comes: it can make their port objects.
-    pub(crate) fn claim(&mut self, ends: &[u32], doc: u64) {
-        for end in ends {
+    pub(crate) fn claim(&mut self, claims: &Claims, doc: u64) {
+        for end in &claims.ports {
             if let Some(e) = self.ends.get_mut(end).filter(|e| e.home.is_none() && !e.closed && e.sender.is_none()) {
                 e.claim = Some(doc);
+            }
+        }
+        for id in &claims.surfaces {
+            if let Some(t) = self.surfaces.get_mut(id).filter(|t| t.sender.is_none()) {
+                t.claim = Some(doc);
             }
         }
     }
 
     /// The task of a message ended. An end of the message that got no port object closes: no script has it.
-    pub(crate) fn unclaimed(&mut self, ends: &[u32]) {
-        for end in ends {
+    pub(crate) fn unclaimed(&mut self, claims: &Claims) {
+        for end in &claims.ports {
             if self.ends.get(end).is_some_and(|e| e.claim.is_some()) {
                 self.close_end(*end);
             }
+        }
+        // A canvas of the message that got no object goes away: its placeholder keeps its last frame.
+        for id in &claims.surfaces {
+            self.surfaces.remove(id);
         }
     }
 
@@ -693,7 +808,7 @@ impl Page {
     pub(crate) fn workers_next_timer(&self) -> Option<f64> {
         let hub = &self.c.workers;
         // A task that runs in slices continues in the next `pump`, and the events of requests wait for their turn.
-        if self.workers.iter().any(|w| w.long.has_work()) {
+        if self.workers.iter().any(|w| w.long.has_work() || (w.core.fonts_watched && w.core.fonts_changed)) {
             return Some(self.c.clock_now());
         }
         if hub.recs.iter().any(|r| r.life == Life::Ready || r.life == Life::Dead || !r.outbox.is_empty() || (r.life == Life::Running && r.evaluated && !r.inbox.is_empty()))
@@ -710,13 +825,14 @@ impl Page {
             r.life = Life::Dead;
         }
         self.c.workers.ends.clear();
+        self.c.workers.surfaces.clear();
         self.remove_dead_workers();
     }
 
     /// The work of `pump` for the workers: the page ends the workers whose owner went away, starts the workers
     /// whose script came, runs the timers and the messages of each worker, and gives each owner its events.
     pub(crate) fn run_workers(&mut self) {
-        if self.c.workers.recs.is_empty() && self.c.workers.ends.is_empty() {
+        if self.c.workers.recs.is_empty() && self.c.workers.ends.is_empty() && self.c.workers.surfaces.is_empty() {
             return;
         }
         self.end_orphan_workers();
@@ -733,6 +849,7 @@ impl Page {
         self.give_port_messages();
         let suspended: Vec<u64> = self.long_workers().into_iter().filter_map(|id| self.c.workers.rec(id).map(|r| r.doc_id)).collect();
         self.c.workers.sweep_ends(&suspended);
+        self.c.workers.sweep_surfaces(&suspended);
         self.hold_workers();
         self.remove_dead_workers();
     }
@@ -782,13 +899,20 @@ impl Page {
         let gone: Vec<u32> = hub.recs.iter().filter(|r| r.life != Life::Running && !(r.life == Life::Closing && long.contains(&r.id))).map(|r| r.id).collect();
         hub.recs.retain(|r| r.life != Life::Dead);
         let mut i = 0;
+        let mut swept = false;
         while i < self.workers.len() {
             if gone.contains(&self.workers[i].id) {
                 let w = self.workers.remove(i);
                 self.c.release(*w.core);
+                swept = true;
             } else {
                 i += 1;
             }
+        }
+        if swept {
+            // The host removes the web fonts of the font sets of the workers that went away.
+            let faces = self.c.fonts.loaded().clone();
+            self.c.hosts.text.set_faces(&faces);
         }
     }
 
@@ -864,7 +988,7 @@ impl Page {
     fn run_worker(&mut self, id: u32) {
         let mut left = self.worker_slice_steps();
         self.in_worker(id, |page| {
-            if !page.continue_long_task(id, &mut left) || !page.script_task(id, &mut left) || !page.worker_net_tasks(id, &mut left) {
+            if !page.continue_long_task(id, &mut left) || !page.script_task(id, &mut left) || !page.worker_net_tasks(id, &mut left) || !page.worker_fonts(id, &mut left) {
                 return;
             }
             let running = |page: &mut Page| page.c.workers.rec(id).is_some_and(|r| r.life == Life::Running);
@@ -879,11 +1003,11 @@ impl Page {
                 let Some(message) = page.c.workers.rec(id).and_then(|r| r.inbox.pop()) else { break };
                 // Only this global scope makes the port objects of the ends of the message, and only in the
                 // first part of the task, which makes the values of the message (`Page::deliver`).
-                let ports = message.ports.clone();
+                let claims = message.claims();
                 let doc = page.c.doc_id;
-                page.c.workers.claim(&ports, doc);
+                page.c.workers.claim(&claims, doc);
                 let done = page.message_task(id, message, &mut left);
-                page.c.workers.unclaimed(&ports);
+                page.c.workers.unclaimed(&claims);
                 if !done {
                     break;
                 }
@@ -909,11 +1033,11 @@ impl Page {
             let closed = r.life == Life::Closing && r.outbox.is_empty() && !long.contains(&id);
             self.in_owner(owner_doc, frame, parent, move |page| {
                 for out in events {
-                    let ports = match &out {
-                        Out::Message(message) => message.ports.clone(),
-                        Out::Error { .. } => Vec::new(),
+                    let claims = match &out {
+                        Out::Message(message) => message.claims(),
+                        Out::Error { .. } => Claims::default(),
                     };
-                    page.deliver(&ports, move |vm| {
+                    page.deliver(&claims, move |vm| {
                         let mut args = vec![Value::num(id as f64)];
                         match out {
                             Out::Message(message) => {
@@ -960,8 +1084,8 @@ impl Page {
             let gone = e.peer_gone && e.queue.is_empty();
             self.in_owner(home.doc, home.frame, (home.worker != 0).then_some(home.worker), move |page| {
                 for message in messages {
-                    let ports = message.ports.clone();
-                    page.deliver(&ports, move |vm| {
+                    let claims = message.claims();
+                    page.deliver(&claims, move |vm| {
                         let mut args = vec![Value::num(end as f64)];
                         args.extend(message_values(vm, message)?);
                         js::hook(vm, "portMessage", &args)?;
@@ -983,11 +1107,11 @@ impl Page {
 
     /// Runs the task that gives a message to the global scope that is the current context. Only this global
     /// scope, and only this task, can make the port objects of the ends of the message.
-    fn deliver(&mut self, ends: &[u32], f: impl FnOnce(&mut dom::Dom) -> gloria_js::JsResult<()> + 'static) {
+    fn deliver(&mut self, claims: &Claims, f: impl FnOnce(&mut dom::Dom) -> gloria_js::JsResult<()> + 'static) {
         let doc = self.c.doc_id;
-        self.c.workers.claim(ends, doc);
+        self.c.workers.claim(claims, doc);
         self.task(f);
-        self.c.workers.unclaimed(ends);
+        self.c.workers.unclaimed(claims);
     }
 
     /// Runs a function in the context of the owner of a worker, if the owner is there.
@@ -1031,7 +1155,7 @@ impl Page {
                 || !r.outbox.is_empty()
                 || has_child
                 || long.contains(&r.id)
-                || state.is_none_or(|c| !c.timers.is_empty() || !c.fetches.is_empty() || !c.loads.is_empty());
+                || state.is_none_or(|c| !c.timers.is_empty() || !c.fetches.is_empty() || !c.loads.is_empty() || (c.fonts_watched && c.fonts_changed));
             if busy != r.held {
                 changes.push((r.id, busy));
             }
@@ -1115,4 +1239,51 @@ pub(crate) fn message_values(vm: &mut dom::Dom, message: Message) -> gloria_js::
         buffers.push(Value::obj(vm.new_array_buffer(bytes)?));
     }
     Ok(vec![text, Value::obj(vm.new_array(buffers))])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The number of an `OffscreenCanvas` in a message is not a fact: only the global scope that made the record
+    /// sends it, and only the global scope that has the message in its task takes it, one time.
+    #[test]
+    fn only_the_sender_and_the_receiver_of_a_message_reach_its_canvas() {
+        let mut hub = Hub::default();
+        let id = hub.surface_leave(1, 30, 20, None);
+        assert_ne!(id, 0);
+        let message = |surfaces: Vec<u32>| Message { text: String::new(), buffers: Vec::new(), ports: Vec::new(), surfaces };
+        // The record has no receiver before a message of its sender has it.
+        assert!(hub.surface_arrive(id, 1).is_none() && hub.surface_arrive(id, 2).is_none());
+        // Another global scope names the number in its message: the page removes the number.
+        assert!(hub.accept(2, message(vec![id, id + 1])).surfaces.is_empty());
+        let claims = message(vec![id]).claims();
+        hub.claim(&claims, 2);
+        assert!(hub.surface_arrive(id, 2).is_none(), "a record that is in no message has no receiver");
+        // The sender names the number two times: the message has it one time, and no second message has it.
+        let sent = hub.accept(1, message(vec![id, id]));
+        assert_eq!(sent.surfaces, vec![id]);
+        assert!(hub.accept(1, message(vec![id])).surfaces.is_empty());
+        // Only the receiver takes the canvas, in the task of the message.
+        assert!(hub.surface_arrive(id, 3).is_none());
+        let claims = sent.claims();
+        hub.claim(&claims, 3);
+        assert!(hub.surface_arrive(id, 1).is_none() && hub.surface_arrive(id, 2).is_none());
+        let transit = hub.surface_arrive(id, 3).expect("the receiver gets the canvas");
+        assert_eq!((transit.width, transit.height), (30, 20));
+        assert!(hub.surface_arrive(id, 3).is_none());
+        // A canvas that the receiver did not take goes away at the end of the task.
+        let id = hub.surface_leave(1, 1, 1, None);
+        let sent = hub.accept(1, message(vec![id]));
+        let claims = sent.claims();
+        hub.claim(&claims, 3);
+        hub.unclaimed(&claims);
+        assert!(hub.surfaces.is_empty());
+        // A record that no queue names goes away.
+        hub.surface_leave(1, 1, 1, None);
+        hub.sweep_surfaces(&[1]);
+        assert_eq!(hub.surfaces.len(), 1);
+        hub.sweep_surfaces(&[]);
+        assert!(hub.surfaces.is_empty());
+    }
 }

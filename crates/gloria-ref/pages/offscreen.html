@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A page with an OffscreenCanvas</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { margin: 20px; max-width: 440px; }
+  h1 { font-size: 24px; margin: 0 0 12px; }
+  .row { display: flex; gap: 20px; margin: 0 0 12px; }
+  canvas { display: block; width: 120px; height: 80px; border: 1px solid #c8ccd4; background: #fff; }
+  p { margin: 0 0 8px; }
+</style>
+</head>
+<body>
+<h1>Three canvases</h1>
+<div class="row">
+  <canvas id="worker" width="120" height="80"></canvas>
+  <canvas id="local" width="120" height="80"></canvas>
+  <canvas id="bitmap" width="120" height="80"></canvas>
+</div>
+<p id="note">The worker starts.</p>
+<script>
+  // The first canvas: a worker draws its frames. The page gives the control of the canvas to the worker.
+  const worker = new Worker('offscreen-worker.js');
+  const offscreen = document.getElementById('worker').transferControlToOffscreen();
+  worker.postMessage({ canvas: offscreen }, [offscreen]);
+
+  // The second canvas: an OffscreenCanvas of the page is its own canvas, and the page draws it as an image.
+  const sheet = new OffscreenCanvas(120, 80);
+  const g = sheet.getContext('2d');
+  g.fillStyle = '#2e7d32';
+  g.fillRect(0, 0, 120, 80);
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  g.arc(60, 40, 24, 0, 2 * Math.PI);
+  g.fill();
+  document.getElementById('local').getContext('2d').drawImage(sheet, 0, 0);
+
+  // The third canvas: a bitmap renderer shows the bitmap that the worker made from a part of its picture.
+  const renderer = document.getElementById('bitmap').getContext('bitmaprenderer');
+  worker.onmessage = (e) => {
+    const { bitmap, frames } = e.data;
+    document.getElementById('note').textContent = `The worker drew ${frames} frames and sent a bitmap of ${bitmap.width} by ${bitmap.height} pixels.`;
+    console.log(`bitmap: ${bitmap.width} by ${bitmap.height} after ${frames} frames`);
+    renderer.transferFromImageBitmap(bitmap);
+  };
+</script>
+</body>
+</html>

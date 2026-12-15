@@ -13,7 +13,8 @@
   const win = globalThis;
   const { expose, fail, str, member, seq, dispatch, secret, eventType, eventInit, isArrayBuffer, isSharedBuffer, copyBuffer, DOMException } = S;
   const Promise = win.Promise, Map = win.Map, Set = win.Set, WeakMap = win.WeakMap, ArrayBuffer = win.ArrayBuffer;
-  const doc = win.document;
+  // The global scope of a worker has no document: its set (`self.fonts`) has the faces that its scripts add.
+  const doc = S.dom ? win.document : null;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   // The values of `FontFaceLoadStatus`, by the number that Rust gives (`crate::font::FaceStatus`).
   const STATUS = ['unloaded', 'loading', 'loaded', 'error'];
@@ -376,28 +377,43 @@
   // `document.fonts`. The set of the document of this realm has the faces of its rules and takes part in its font
   // matching. Another document (one that a script made) has a set of its own that only keeps a list.
   const sets = new WeakMap();
+  // Makes the set of a document or of the global scope of a worker. A live set takes part in the font matching.
+  const makeSet = (live) => {
+    const set = new FontFaceSet(secret, live);
+    const s = setState(set);
+    if (!live) {
+      s.ready.settled = true;
+      s.ready.resolve(set);
+      return set;
+    }
+    liveSet = set;
+    quiet = $.fontStates()[0];
+    syncRules(s, true);
+    s.status = s.loading.size === 0 && quiet ? 'loaded' : 'loading';
+    if (s.status === 'loaded') {
+      s.ready.settled = true;
+      s.ready.resolve(set);
+    }
+    return set;
+  };
+  if (!S.dom) {
+    // `self.fonts` of a worker (CSS Font Loading, section 4.1, `FontFaceSource`).
+    Object.defineProperty(win.WorkerGlobalScope.prototype, 'fonts', {
+      get() {
+        if (this !== win) throw new TypeError('Illegal invocation');
+        return liveSet === null ? makeSet(true) : liveSet;
+      },
+      enumerable: true, configurable: true,
+    });
+    return;
+  }
   Object.defineProperty(win.Document.prototype, 'fonts', {
     get() {
       if (this === null || typeof this !== 'object' || $.kind(this) !== 9) throw new TypeError('Illegal invocation');
       let set = sets.get(this);
       if (set !== undefined) return set;
-      const live = this === doc;
-      set = new FontFaceSet(secret, live);
+      set = makeSet(this === doc);
       sets.set(this, set);
-      const s = setState(set);
-      if (!live) {
-        s.ready.settled = true;
-        s.ready.resolve(set);
-        return set;
-      }
-      liveSet = set;
-      quiet = $.fontStates()[0];
-      syncRules(s, true);
-      s.status = s.loading.size === 0 && quiet ? 'loaded' : 'loading';
-      if (s.status === 'loaded') {
-        s.ready.settled = true;
-        s.ready.resolve(set);
-      }
       return set;
     },
     enumerable: true, configurable: true,

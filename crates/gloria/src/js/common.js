@@ -121,10 +121,13 @@
   const trialRecords = (records) => {
     let buffer = 0;
     return records.map((r) => {
-      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port' && !isBlobRecord(r)) return r;
+      const image = r[0] === 'ImageBitmap', canvas = r[0] === 'Offscreen';
+      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port' && !isBlobRecord(r) && !image && !canvas) return r;
       const copy = r.slice();
-      copy[1] = r[0] === 'Port' ? LONGEST_END : buffer++;
+      copy[1] = r[0] === 'Port' || canvas ? LONGEST_END : buffer++;
       if (isBlobRecord(r)) copy[2] = null;
+      // The width and the height of a bitmap are in its record for another heap.
+      if (image) copy[2] = copy[3] = LONGEST_END;
       return copy;
     });
   };
@@ -134,6 +137,7 @@
     const [, buffer, offset, length] = S.viewParts(bytes);
     return offset === 0 && length === new win.Uint8Array(buffer).length ? buffer : S.copyBuffer(bytes);
   };
+  S.blobBuffer = blobBuffer;
   // Makes each text that `packData` makes for a message: the text of the message, and the text of each message that
   // waits in a port of the message (and in the ports of those messages). `JSON.stringify` throws a RangeError for a
   // text that is too long.
@@ -141,11 +145,14 @@
     win.JSON.stringify([root, trialRecords(records), ports.map(() => LONGEST_END)]);
     for (const port of ports) for (const queued of S.ports.queue(port)) trialTexts(queued.root, queued.records, queued.ports);
   };
-  // The text, the buffers, and the ends of the ports of the records of `serialize`, for another heap. `pipesReady`
-  // made each text before the transfer, so the texts do not throw here.
+  // The text, the buffers, the ends of the ports, and the numbers of the canvases of the records of `serialize`,
+  // for another heap. `pipesReady` made each text before the transfer, so the texts do not throw here.
+  // The pixels of an ImageBitmap go as a buffer; the object of the record was made for the message, and it is
+  // closed here. An OffscreenCanvas becomes a record of the page (`$.offscreenLeave`).
   const packData = (data) => {
     const buffers = [];
     const portRecords = [];
+    const canvases = [];
     for (const r of data.records) {
       if (r[0] === 'ArrayBuffer') {
         buffers.push(r[1]);
@@ -157,20 +164,29 @@
       } else if (r[0] === 'Port') {
         portRecords.push([r, data.ports.indexOf(r[1])]);
         r[1] = LONGEST_END;
+      } else if (r[0] === 'ImageBitmap') {
+        const [buffer, width, height] = $.bitmapBytes(r[1], true);
+        buffers.push(buffer);
+        [r[1], r[2], r[3]] = [buffers.length - 1, width, height];
+      } else if (r[0] === 'Offscreen') {
+        r[1] = $.offscreenLeave(r[1]);
+        canvases.push(r[1]);
       }
     }
-    if (data.ports.length === 0) return [win.JSON.stringify([data.root, data.records, []]), buffers, []];
+    if (data.ports.length === 0) return [win.JSON.stringify([data.root, data.records, []]), buffers, [], canvases];
     const ends = data.ports.map((port) => S.ports.out(port));
     for (const [r, i] of portRecords) r[1] = ends[i];
-    return [win.JSON.stringify([data.root, data.records, ends]), buffers, ends];
+    return [win.JSON.stringify([data.root, data.records, ends]), buffers, ends, canvases];
   };
   // The records of a message of another heap. The ports of the message get port objects of this global scope.
   const unpackData = (text, buffers) => {
     const [root, records, ends] = win.JSON.parse(text);
     const ports = ends.map((end) => S.ports.arrive(end));
     for (const r of records) {
-      if (r[0] === 'ArrayBuffer' || isBlobRecord(r)) r[1] = buffers[r[1]];
+      if (r[0] === 'ArrayBuffer' || isBlobRecord(r) || r[0] === 'ImageBitmap') r[1] = buffers[r[1]];
       else if (r[0] === 'Port') r[1] = ports[ends.indexOf(r[1])];
+      // The page gives the canvas only to the global scope that gets the message, and only one time.
+      else if (r[0] === 'Offscreen') r[1] = $.offscreenArrive(r[1]);
     }
     return { root, records, ports };
   };
@@ -185,7 +201,7 @@
     if (!$.portRoom(count)) fail('DataCloneError', 'The page has too many message ports between a worker and its owner');
     if (list.length !== 0) trialTexts(root, records, portList);
   };
-  // A message for a worker, or for the owner of a worker: `[text, buffers, ends]`.
+  // A message for a worker, or for the owner of a worker: `[text, buffers, ends, canvases]`.
   S.pack = (message, options) => packData(S.serialize(message, false, transferOf(options), pipesReady));
   // The value and the ports of a message of another heap.
   S.unpack = (text, buffers) => {
@@ -244,8 +260,8 @@
       const lost = s !== null && s.other !== null && transfer.includes(s.other.owner);
       const data = S.serialize(message, false, transfer, s !== null && s.remote !== 0 ? pipesReady : undefined);
       if (s !== null && s.remote !== 0) {
-        const [text, buffers, ends] = packData(data);
-        if (!$.portPost(s.remote, text, buffers, ends)) full();
+        const [text, buffers, ends, canvases] = packData(data);
+        if (!$.portPost(s.remote, text, buffers, ends, canvases)) full();
         return;
       }
       if (s === null || s.other === null || lost) return;
@@ -398,8 +414,8 @@
   const channelData = (text, buffers) => {
     const [root, records] = win.JSON.parse(text);
     for (const r of records) {
-      if (r[0] === 'ArrayBuffer' || isBlobRecord(r)) r[1] = buffers[r[1]];
-      else if (r[0] === 'Port') throw new TypeError('A message of a channel has no port');
+      if (r[0] === 'ArrayBuffer' || isBlobRecord(r) || r[0] === 'ImageBitmap') r[1] = buffers[r[1]];
+      else if (r[0] === 'Port' || r[0] === 'Offscreen') throw new TypeError('A message of a channel has no port and no canvas');
     }
     return { root, records, ports: [] };
   };

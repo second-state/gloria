@@ -22,6 +22,7 @@ pub(crate) mod internals;
 pub(crate) mod net;
 pub(crate) mod state;
 pub(crate) mod node;
+pub(crate) mod offscreen;
 pub(crate) mod shadow;
 pub(crate) mod window;
 pub(crate) mod worker;
@@ -44,10 +45,22 @@ const PRELUDE: &str = include_str!("prelude.js");
 /// that Rust calls, and the values that the prelude shares.
 const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("editing.js", include_str!("editing.js")), ("custom.js", include_str!("custom.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
-const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
 /// The interfaces of the global scope of a worker that have a prototype object made by Rust.
-const WORKER_INTERFACES: &[(&str, &str)] = &[("EventTarget", ""), ("WorkerGlobalScope", "EventTarget"), ("DedicatedWorkerGlobalScope", "WorkerGlobalScope"), ("Event", "")];
+const WORKER_INTERFACES: &[(&str, &str)] = &[
+    ("EventTarget", ""),
+    ("WorkerGlobalScope", "EventTarget"),
+    ("DedicatedWorkerGlobalScope", "WorkerGlobalScope"),
+    ("Event", ""),
+    ("OffscreenCanvas", "EventTarget"),
+    ("OffscreenCanvasRenderingContext2D", ""),
+    ("ImageBitmap", ""),
+    ("ImageBitmapRenderingContext", ""),
+    ("CanvasGradient", ""),
+    ("CanvasPattern", ""),
+    ("Path2D", ""),
+];
 
 /// The internal functions that the bindings of a worker get. The functions for a document, for its cookies, and for
 /// the page are not in the list.
@@ -58,6 +71,10 @@ const WORKER_INTERNAL: &[&str] = &[
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
     "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "channelOpen", "channelPost", "channelClose", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
     "toStr", "toNum", "member", "callOperation", "sequence", "record",
+    "canvasPng", "c2dSetTransform", "c2dTransform", "c2dMeasure", "c2dGetImageData", "c2dPutImageData", "pathRoundRect", "isPath", "pathAdd", "patternTransform",
+    "isBitmap", "bitmapCreate", "bitmapFromData", "bitmapDecode", "bitmapCheck", "bitmapClone", "bitmapMove", "bitmapBytes", "bitmapMake",
+    "isOffscreen", "offscreenCheck", "offscreenMove", "offscreenLeave", "offscreenArrive",
+    "fontNew", "fontLoad", "fontMember", "fontDescriptor", "fontStates", "fontRules", "fontMatch",
 ];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
@@ -154,6 +171,10 @@ const INTERFACES: &[(&str, &str)] = &[
     ("CanvasGradient", ""),
     ("CanvasPattern", ""),
     ("Path2D", ""),
+    ("OffscreenCanvas", "EventTarget"),
+    ("OffscreenCanvasRenderingContext2D", ""),
+    ("ImageBitmap", ""),
+    ("ImageBitmapRenderingContext", ""),
 ];
 
 /// The interface of each HTML element that has an interface of its own.
@@ -464,9 +485,14 @@ fn interfaces(vm: &mut Vm, anchor: ObjId, list: &[(&'static str, &'static str)])
             "HTMLElement" => html_element_constructor,
             "Text" | "Comment" | "DocumentFragment" => node::node_constructor,
             "Path2D" => canvas::path_constructor,
+            "OffscreenCanvas" => offscreen::constructor,
             _ => illegal_constructor,
         };
-        let length = if *name == "Event" { 1 } else { 0 };
+        let length = match *name {
+            "Event" => 1,
+            "OffscreenCanvas" => 2,
+            _ => 0,
+        };
         let ctor = vm.make_ctor(name, length, func, proto);
         if !parent.is_empty() {
             vm.heap.set_proto(proto, Value::obj(protos[parent]));
@@ -489,6 +515,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     vm.realm.intrinsics.insert("GloriaBindings", anchor);
     let protos = interfaces(vm, anchor, WORKER_INTERFACES);
     events::install(vm, &protos);
+    canvas::install(vm, &protos);
     let global = vm.realm.global;
     vm.heap.set_proto(global, Value::obj(protos["DedicatedWorkerGlobalScope"]));
     vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target { js: Default::default() }));
@@ -504,6 +531,9 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     broadcast::install_internal(vm, all);
     compression::install_internal(vm, all);
     convert::install_internal(vm, all);
+    canvas::install_internal(vm, all);
+    offscreen::install_internal(vm, all);
+    fonts::install_internal(vm, all);
     let internal = vm.new_object();
     for name in WORKER_INTERNAL {
         let key = vm.key(name);
@@ -559,6 +589,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     frames::install_internal(vm, internal);
     shadow::install_internal(vm, internal);
     canvas::install_internal(vm, internal);
+    offscreen::install_internal(vm, internal);
     worker::install_internal(vm, internal);
     broadcast::install_internal(vm, internal);
     compression::install_internal(vm, internal);

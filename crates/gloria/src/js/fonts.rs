@@ -48,8 +48,12 @@ fn descriptor_name(attribute: &str) -> Option<&'static str> {
     SCRIPT_DESCRIPTORS.iter().find(|(a, _)| *a == attribute).map(|(_, d)| *d)
 }
 
-/// Makes the style and the layout current: the faces of the rules then follow the sheets of the document.
+/// Makes the style and the layout current: the faces of the rules then follow the sheets of the document. The
+/// global scope of a worker has no document: its set has only the faces of its scripts.
 fn current(vm: &mut Vm) {
+    if core(vm).is_some_and(|c| c.worker_id != 0) {
+        return;
+    }
     with_core(vm, |vm, core| core.update_layout(vm));
 }
 
@@ -184,8 +188,9 @@ fn font_descriptor(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 /// True if the document is no longer "pending on the environment" (CSS Font Loading, section 2.5): it is complete.
+/// The global scope of a worker does not wait for a document.
 fn quiet(c: &Core) -> bool {
-    c.phase == Phase::Complete
+    c.worker_id != 0 || c.phase == Phase::Complete
 }
 
 /// `$.fontStates()`: `[quiet, number, status, number, status, ...]` for each face of the document. `quiet` is true

@@ -481,7 +481,11 @@
   // `serialize` makes a list of records, one for each object, and `deserialize` makes the objects again.
   // A value in a record is a primitive value, `[index]` for an object, or `{ t, v }` for a primitive value that
   // JSON cannot hold. With `text`, the result has only values of JSON: the session history keeps it as text.
-  // `transfer` is the list of the objects that move to the new owner: ArrayBuffer objects and message ports.
+  // With `text`, an ImageBitmap is not a value of JSON: the session history (`true`) refuses it, and a message for a
+  // window of another origin (`'message'`) has its pixels as text.
+  // `transfer` is the list of the objects that move to the new owner: ArrayBuffer objects, message ports,
+  // ImageBitmap objects, and OffscreenCanvas objects. Rust does the checks of the last two (`offscreen.rs`): a
+  // bitmap that is not origin-clean does not go into a message.
   const viewTypes = new Set(['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
     'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array', 'DataView'].filter((name) => typeof win[name] === 'function'));
   const errorTypes = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
@@ -509,8 +513,12 @@
     const list = transfer === undefined || transfer === null ? [] : [...transfer];
     const moving = new Set();
     for (const x of list) {
-      const ok = x !== null && typeof x === 'object' && (ports.is(x) || (Object.prototype.toString.call(x) === '[object ArrayBuffer]' && !x.detached));
+      const image = x !== null && typeof x === 'object' && ($.isBitmap(x) || $.isOffscreen(x));
+      const ok = x !== null && typeof x === 'object' && (image || ports.is(x) || (Object.prototype.toString.call(x) === '[object ArrayBuffer]' && !x.detached));
       if (!ok || moving.has(x) || text) noClone('A value of the transfer list');
+      // A bitmap that is closed or not origin-clean, and a canvas that is detached or has a context, throw here.
+      if (image && $.isBitmap(x)) $.bitmapCheck(x);
+      else if (image) $.offscreenCheck(x);
       moving.add(x);
     }
     const records = [], ids = new Map();
@@ -540,6 +548,22 @@
         const [bytes, hold, type, name, time] = blob;
         r.push(name === null ? 'Blob' : 'File', text ? base64Of(bytes) : bytes, text ? null : hold, type);
         if (name !== null) r.push(name, time);
+        return [id];
+      }
+      // An ImageBitmap (HTML Standard, section 8.10): in one heap the record has an object that shares the pixels.
+      // `packData` (`common.js`) gives the pixels to another heap. An OffscreenCanvas only moves.
+      if ($.isBitmap(v)) {
+        if (text === true) noClone('An ImageBitmap in a state of the session history');
+        if (moving.has(v)) r.push('ImageBitmap', v);
+        else if (text) {
+          const [buffer, width, height] = $.bitmapBytes(v, false);
+          r.push('ImageBitmap', base64Of(new Uint8Array(buffer)), width, height);
+        } else r.push('ImageBitmap', $.bitmapClone(v));
+        return [id];
+      }
+      if ($.isOffscreen(v)) {
+        if (!moving.has(v)) noClone('An OffscreenCanvas that is not in the transfer list');
+        r.push('Offscreen', v);
         return [id];
       }
       const tag = Object.prototype.toString.call(v).slice(8, -1);
@@ -592,9 +616,10 @@
     // The transfer is the last step: an error before this point leaves each object with its owner.
     if (ready) ready(list, root, records);
     const moved = new Map();
-    for (const x of moving) moved.set(x, ports.is(x) ? ports.move(x) : x.transfer());
+    const move = (x) => (ports.is(x) ? ports.move(x) : $.isBitmap(x) ? $.bitmapMove(x) : $.isOffscreen(x) ? $.offscreenMove(x) : x.transfer());
+    for (const x of moving) moved.set(x, move(x));
     for (const r of records) {
-      if (r[0] === 'Port' || (r[0] === 'ArrayBuffer' && moved.has(r[1]))) r[1] = moved.get(r[1]);
+      if (r[0] === 'Port' || r[0] === 'Offscreen' || ((r[0] === 'ArrayBuffer' || r[0] === 'ImageBitmap') && moved.has(r[1]))) r[1] = moved.get(r[1]);
     }
     return { root, records, ports: list.filter(ports.is).map((x) => moved.get(x)) };
   };
@@ -652,6 +677,16 @@
           else break;
           return (made[id] = blobs.make(bytes, hold, r[3], file ? r[4] : null, file ? r[5] : 0));
         }
+        case 'ImageBitmap':
+          // An object of this heap, the bytes of another heap, or the text of a window of another origin. Rust
+          // checks the size against the bytes.
+          if ($.isBitmap(r[1])) return (made[id] = r[1]);
+          if (isArrayBuffer(r[1])) return (made[id] = $.bitmapMake(r[1], r[2], r[3]));
+          if (typeof r[1] === 'string') return (made[id] = $.bitmapMake(bytesOf(r[1]).buffer, r[2], r[3]));
+          break;
+        case 'Offscreen':
+          if ($.isOffscreen(r[1])) return (made[id] = r[1]);
+          break;
         case 'View': {
           if (!viewTypes.has(r[1])) break;
           const buffer = dec(r[2]);

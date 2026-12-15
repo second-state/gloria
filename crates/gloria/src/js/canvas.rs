@@ -1,6 +1,8 @@
 //! The bindings of the 2D context of a canvas: `HTMLCanvasElement`, `CanvasRenderingContext2D`, `CanvasGradient`,
 //! `CanvasPattern`, and `Path2D`. The state and the pixels are in `crate::canvas`. `canvas.js` has the classes
 //! that need no native state (`ImageData`, `TextMetrics`, `DOMMatrix`) and the methods that take a dictionary.
+//! The context of an `OffscreenCanvas` (`OffscreenCanvasRenderingContext2D`) has the same host data and the same
+//! functions; a worker has only that one. `offscreen.rs` has `OffscreenCanvas` and `ImageBitmap`.
 //!
 //! The security rule: a context has the origin-clean flag (`Context::clean`). A draw of an image from another
 //! origin, of a canvas without the flag, or with a pattern of such a source clears the flag. `getImageData`,
@@ -12,6 +14,7 @@ use super::{arg, core, define, dom_err, js, string, with_core, Method, R};
 use crate::canvas::path::{self, Mat, Path};
 use crate::canvas::paint::{COPY_BYTES, ENCODE_WORK, PIXEL_WORK, POINT_WORK, WORK_PER_STEP};
 use crate::budget::much_memory;
+use crate::canvas::bitmap::{Bitmap, Placeholder, Renderer};
 use crate::canvas::{Budget, Charge, Context, Font, GradientObj, GradientShape, Paint, PathObj, PatternObj, Style, Warn, MAX_DASHES, MAX_PIXELS, MAX_TEXT_BYTES};
 use crate::css::values::{parse_color, CssColor};
 use crate::dom::{DomTree, NodeId};
@@ -39,7 +42,7 @@ fn cx(vm: &mut Vm, this: Value) -> JsResult<&mut Context> {
 }
 
 /// The work that the task can still do before it has no steps left (`crate::canvas::paint::Work`).
-fn work_left(vm: &Vm) -> u64 {
+pub(crate) fn work_left(vm: &Vm) -> u64 {
     match vm.step_limit() {
         0 => u64::MAX,
         limit => limit.saturating_sub(vm.steps).saturating_mul(WORK_PER_STEP),
@@ -47,14 +50,15 @@ fn work_left(vm: &Vm) -> u64 {
 }
 
 /// Counts work that is not the work of a context as steps of the task. An error: the task has no steps left.
-fn spend(vm: &mut Vm, work: u64) -> JsResult<()> {
+pub(crate) fn spend(vm: &mut Vm, work: u64) -> JsResult<()> {
     vm.tick(work.div_ceil(WORK_PER_STEP))
 }
 
-/// The memory of the canvases of the page, and true if the document of the current realm is a foreign document:
-/// its canvases hold at most one half of the memory (`crate::canvas::Budget`).
-fn memory(vm: &mut Vm) -> (Rc<Budget>, bool) {
-    let foreign = crate::frames::foreign_document(vm);
+/// The memory of the canvases of the page, and true if the global scope of the current realm is foreign (a
+/// foreign document, or a worker of one): its canvases hold at most one half of the memory
+/// (`crate::canvas::Budget`).
+pub(crate) fn memory(vm: &mut Vm) -> (Rc<Budget>, bool) {
+    let foreign = super::worker::foreign(vm);
     (core(vm).map(|c| c.canvas_held.clone()).unwrap_or_else(|| Rc::new(crate::canvas::budget())), foreign)
 }
 
@@ -63,8 +67,8 @@ fn memory(vm: &mut Vm) -> (Rc<Budget>, bool) {
 /// dropped keep their bytes, and a page that makes one pattern for each frame comes to the limit of the page.
 /// The request comes again only after the memory grew by one more part, so a page that uses much memory does
 /// not collect at each call.
-fn collect_if_much_memory(vm: &mut Vm) {
-    let foreign = crate::frames::foreign_document(vm);
+pub(crate) fn collect_if_much_memory(vm: &mut Vm) {
+    let foreign = super::worker::foreign(vm);
     let Some(core) = core(vm) else { return };
     // The parts follow the limit of the host (`Page::set_canvas_limit`).
     let held = core.canvas_held.clone();
@@ -97,17 +101,23 @@ pub(crate) fn report(vm: &mut Vm, this: Value) -> u64 {
     let wants_collection = std::mem::take(&mut c.wants_collection);
     let changed = c.take_change();
     let warnings = std::mem::take(&mut c.warnings);
+    // The placeholder of an `OffscreenCanvas` gets the pixels at the end of the task (`Core::commit_surfaces`).
+    let offer = match &c.link {
+        Some(link) if changed || link.wants_offer() => link.offer(c.pixels().cloned(), c.width, c.height, c.clean).then(|| link.clone()),
+        _ => None,
+    };
     if wants_collection {
         // The context got no memory: the objects that the script dropped give their memory to the next context.
         vm.request_gc();
     }
-    if !changed && warnings.is_empty() {
+    if !changed && warnings.is_empty() && offer.is_none() {
         return steps;
     }
     if let Some(core) = core(vm) {
         if changed {
             core.canvas_epoch += 1;
         }
+        core.surface_offers.extend(offer);
         for text in warnings {
             core.log(LogLevel::Warn, text);
         }
@@ -145,13 +155,16 @@ fn css_color(text: &str) -> Option<CssColor> {
     Some(color)
 }
 
-/// Parses a color for a context. `currentColor` is the computed color of the `canvas` element.
+/// Parses a color for a context. `currentColor` is the computed color of the `canvas` element; it is black for
+/// an `OffscreenCanvas`.
 fn context_color(vm: &mut Vm, this: Value, text: &str) -> Option<Color> {
     Some(match css_color(text)? {
         color @ (CssColor::Current | CssColor::Expr(_)) => {
             let canvas = vm.host_data::<Context>(this).and_then(|c| NodeId::from_value(vm, c.canvas)).filter(|n| vm.is_connected(*n));
-            // The style must be current.
-            with_core(vm, |vm, core| core.update_layout(vm));
+            // The style must be current. The global scope of a worker has no style.
+            if canvas.is_some() {
+                with_core(vm, |vm, core| core.update_layout(vm));
+            }
             color.resolve(canvas.and_then(|n| vm.style(n)).map_or(Color::BLACK, |s| s.color))
         }
         color => color.resolve(Color::BLACK),
@@ -188,45 +201,109 @@ fn this_canvas(vm: &mut Vm, this: Value) -> JsResult<NodeId> {
     }
 }
 
-/// `canvas.getContext(type, options)`. The 2D context is the only context: each other type gives `null`.
+/// `canvas.getContext(type, options)`: the 2D context or the `ImageBitmapRenderingContext`. Each other type
+/// gives `null`, and a canvas has one context: the type of another context gives `null` too.
 fn get_context(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let node = this_canvas(vm, this)?;
     if args.is_empty() {
         return vm.type_err("getContext needs 1 argument");
     }
-    if string(vm, args[0])? != "2d" {
+    let kind = string(vm, args[0])?;
+    if vm.host_data::<Placeholder>(slot(vm, this, SLOT_CANVAS)).is_some() {
+        return dom_err(vm, "InvalidStateError", "The canvas gave its control to an OffscreenCanvas");
+    }
+    let owner = Owner { canvas: this, existing: &|vm| slot(vm, this, SLOT_CANVAS), size: &|vm| crate::canvas::element_size(vm, node), link: None, proto: "CanvasRenderingContext2D" };
+    make_context(vm, owner, &kind, arg(args, 1))
+}
+
+/// The canvas that asks for a context: a `canvas` element or an `OffscreenCanvas`.
+pub(crate) struct Owner<'a> {
+    pub canvas: Value,
+    /// Reads the context of the canvas (`undefined`: it has none).
+    pub existing: &'a dyn Fn(&Vm) -> Value,
+    /// Reads the size of the bitmap of the canvas.
+    pub size: &'a dyn Fn(&Vm) -> (u32, u32),
+    /// The connection to the placeholder of the canvas.
+    pub link: Option<Rc<crate::canvas::bitmap::Surface>>,
+    /// The interface of the 2D context of the canvas.
+    pub proto: &'a str,
+}
+
+/// Makes or gives the context of a canvas. The result is `null` for a type that is not implemented, and for a
+/// type that is not the type of the context that the canvas has.
+pub(crate) fn make_context(vm: &mut Vm, owner: Owner, kind: &str, options: Value) -> R {
+    let Owner { canvas, existing, size, link, proto } = owner;
+    if kind != "2d" && kind != "bitmaprenderer" {
         return Ok(Value::NULL);
     }
-    let existing = slot(vm, this, SLOT_CANVAS);
-    if !existing.is_undefined() {
-        return Ok(existing);
+    let found = |vm: &Vm| {
+        let context = existing(vm);
+        match kind {
+            _ if context.is_undefined() => None,
+            "2d" if vm.host_data::<Context>(context).is_some() => Some(context),
+            "bitmaprenderer" if vm.host_data::<Renderer>(context).is_some() => Some(context),
+            _ => Some(Value::NULL),
+        }
+    };
+    if let Some(context) = found(vm) {
+        return Ok(context);
     }
     let mut opaque = false;
-    if let Some(options) = arg(args, 1).as_obj() {
+    if let Some(o) = options.as_obj() {
         let key = vm.key("alpha");
-        let alpha = vm.get(options, key, arg(args, 1))?;
+        let alpha = vm.get(o, key, options)?;
         opaque = !alpha.is_undefined() && !vm.to_boolean(alpha);
         // The getter of `alpha` can ask for the context of this canvas. A canvas has one context: a second one
         // would have its own bitmap and its own origin-clean flag.
-        let existing = slot(vm, this, SLOT_CANVAS);
-        if !existing.is_undefined() {
-            return Ok(existing);
+        if let Some(context) = found(vm) {
+            return Ok(context);
         }
     }
-    let (width, height) = crate::canvas::element_size(vm, node);
+    let (width, height) = size(vm);
+    if kind == "bitmaprenderer" {
+        let proto = js(vm).proto("ImageBitmapRenderingContext");
+        let renderer = Renderer { canvas, px: None, width, height, clean: true, charge: None, version: 0, link };
+        let context = Value::obj(vm.new_host_object(proto, Box::new(renderer)));
+        keep_context(vm, canvas, context);
+        super::offscreen::output_changed(vm, context);
+        return Ok(context);
+    }
     let (held, foreign) = memory(vm);
-    let proto = js(vm).proto("CanvasRenderingContext2D");
-    let context = Value::obj(vm.new_host_object(proto, Box::new(Context::new(this, width, height, opaque, held, foreign))));
-    set_slot(vm, this, SLOT_CANVAS, context);
+    let proto = js(vm).proto(proto);
+    let mut made = Context::new(canvas, width, height, opaque, held, foreign);
+    made.link = link;
+    let context = Value::obj(vm.new_host_object(proto, Box::new(made)));
+    keep_context(vm, canvas, context);
     done(vm, context)?;
     Ok(context)
 }
 
-/// The PNG file of the bitmap of a canvas. `None`: the canvas has no pixels. A canvas that is not origin-clean
-/// gives a `SecurityError`.
-fn canvas_png(vm: &mut Vm, this: Value) -> JsResult<Option<Vec<u8>>> {
-    let node = this_canvas(vm, this)?;
-    let context = slot(vm, this, SLOT_CANVAS);
+/// Puts a new context into its canvas: into the slot of a `canvas` element, or into the state of an `OffscreenCanvas`.
+fn keep_context(vm: &mut Vm, canvas: Value, context: Value) {
+    match super::offscreen::state_of(vm, canvas) {
+        Some(state) => {
+            if let Some(o) = vm.host_data_mut::<crate::canvas::bitmap::Offscreen>(state) {
+                o.context = context;
+            }
+        }
+        None => set_slot(vm, canvas, SLOT_CANVAS, context),
+    }
+}
+
+/// The pixels that a context object of a canvas holds and that are not the bitmap of a 2D context: the output
+/// bitmap of an `ImageBitmapRenderingContext`, or the frame of a placeholder. The result has the pixels (`None`:
+/// transparent black with the size of the canvas), their size, and the origin-clean flag.
+pub(crate) fn held_pixels(vm: &Vm, context: Value) -> Option<(Option<crate::canvas::bitmap::Shared>, bool)> {
+    if let Some(r) = vm.host_data::<Renderer>(context) {
+        return Some((r.px.clone().map(|px| (px, r.width, r.height)), r.clean));
+    }
+    let surface = &vm.host_data::<Placeholder>(context)?.surface;
+    Some((surface.shown(), surface.clean()))
+}
+
+/// The PNG file of the pixels of a canvas with the context object `context` (or `undefined`) and the size
+/// `size`. `None`: the canvas has no pixels. A canvas that is not origin-clean gives a `SecurityError`.
+pub(crate) fn png_of(vm: &mut Vm, context: Value, size: (u32, u32)) -> JsResult<Option<Vec<u8>>> {
     if vm.host_data::<Context>(context).is_some() {
         let c = cx(vm, context)?;
         if !c.clean {
@@ -236,13 +313,29 @@ fn canvas_png(vm: &mut Vm, this: Value) -> JsResult<Option<Vec<u8>>> {
         done(vm, context)?;
         return Ok(png);
     }
-    // A canvas without a context is transparent black.
-    let (w, h) = crate::canvas::element_size(vm, node);
+    let held = held_pixels(vm, context);
+    if held.as_ref().is_some_and(|h| !h.1) {
+        return dom_err(vm, "SecurityError", "The canvas has pixels of an image from another origin");
+    }
+    if let Some((px, w, h)) = held.and_then(|h| h.0) {
+        spend(vm, px.len() as u64 * ENCODE_WORK)?;
+        return Ok(crate::canvas::encode_png(&px, w, h));
+    }
+    // A canvas without pixels is transparent black.
+    let (w, h) = size;
     if w == 0 || h == 0 || crate::canvas::over_limits(w, h) {
         return Ok(None);
     }
     spend(vm, w as u64 * h as u64 * 4 * ENCODE_WORK)?;
     Ok(crate::canvas::encode_png(&vec![0u8; w as usize * h as usize * 4], w, h))
+}
+
+/// The PNG file of the bitmap of a `canvas` element.
+fn canvas_png(vm: &mut Vm, this: Value) -> JsResult<Option<Vec<u8>>> {
+    let node = this_canvas(vm, this)?;
+    let context = slot(vm, this, SLOT_CANVAS);
+    let size = crate::canvas::element_size(vm, node);
+    png_of(vm, context, size)
 }
 
 /// `canvas.toDataURL(type, quality)`. The engine encodes PNG only: each other type gives a PNG file, as the
@@ -258,9 +351,13 @@ fn to_data_url(vm: &mut Vm, this: Value, _args: &[Value]) -> R {
     })
 }
 
-/// `$.canvasPng(canvas)`: the PNG file as an ArrayBuffer, or `null`.
+/// `$.canvasPng(canvas)`: the PNG file of a `canvas` element or of an `OffscreenCanvas` as an ArrayBuffer, or `null`.
 fn internal_png(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    match canvas_png(vm, arg(args, 0))? {
+    let png = match super::offscreen::facts(vm, arg(args, 0))? {
+        Some((context, size)) => png_of(vm, context, size)?,
+        None => canvas_png(vm, arg(args, 0))?,
+    };
+    match png {
         Some(png) => {
             spend(vm, png.len() as u64 / COPY_BYTES)?;
             vm.new_array_buffer(&png).map(Value::obj)
@@ -274,6 +371,15 @@ fn internal_size(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let node = this_canvas(vm, arg(args, 0))?;
     let (w, h) = crate::canvas::element_size(vm, node);
     Ok(array(vm, &[w as f64, h as f64]))
+}
+
+/// `$.canvasFixed(canvas)`: throws if the `canvas` element is a placeholder: a script cannot set its size.
+fn internal_fixed(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    this_canvas(vm, arg(args, 0))?;
+    if vm.host_data::<Placeholder>(slot(vm, arg(args, 0), SLOT_CANVAS)).is_some() {
+        return dom_err(vm, "InvalidStateError", "The canvas gave its control to an OffscreenCanvas");
+    }
+    Ok(Value::UNDEFINED)
 }
 
 // ---- State ----
@@ -630,9 +736,14 @@ fn set_filter(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 
 // ---- Text ----
 
-/// The numbers for the relative units of a length of a context, and the style of the `canvas` element.
+/// The numbers for the relative units of a length of a context, and the style of the `canvas` element. An
+/// `OffscreenCanvas` has no element: its lengths are relative to the default font of a context, and its viewport
+/// has no size.
 fn length_context(vm: &mut Vm, this: Value) -> (crate::css::values::Ctx, Rc<crate::style::ComputedStyle>) {
     let canvas = vm.host_data::<Context>(this).and_then(|c| NodeId::from_value(vm, c.canvas));
+    if canvas.is_none() {
+        return (crate::css::values::Ctx { em: 10.0, rem: 10.0, vw: 0.0, vh: 0.0 }, Rc::new(detached_style(10.0, 400)));
+    }
     // The style must be current.
     with_core(vm, |vm, core| core.update_layout(vm));
     // An element that is not in a document that the page shows has no computed style.
@@ -1230,52 +1341,75 @@ fn add_color_stop(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 /// The pixels of an image source.
-enum Pixels {
+pub(crate) enum Pixels {
     Shared(Rc<Vec<u8>>),
     Own(Vec<u8>),
     /// A decoded image of the page.
     Page(crate::paint::ImageId),
 }
 
-/// An image source of `drawImage` or of `createPattern`.
-struct Picture {
-    pixels: Pixels,
+/// An image source of `drawImage`, of `createPattern`, or of `createImageBitmap`.
+pub(crate) struct Picture {
+    pub pixels: Pixels,
     /// The size in pixels.
-    width: u32,
-    height: u32,
+    pub width: u32,
+    pub height: u32,
     /// The size in the units of the arguments of `drawImage`: CSS pixels.
-    natural: (f64, f64),
+    pub natural: (f64, f64),
     /// False if a draw of the picture makes a canvas not origin-clean.
-    clean: bool,
+    pub clean: bool,
 }
 
-/// Gives the pixels of an image source: an `img` element or a `canvas` element. `None`: the source has no image
-/// now, and the call does nothing. `density` gets the natural size of an SVG image in CSS pixels, and it gives
-/// the number of pixels that the caller wants for each CSS pixel. This is the one function that reads the
-/// pixels of another object for a canvas: it gives the origin-clean flag of the source with them.
-fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) -> JsResult<Option<Picture>> {
-    let Some(node) = NodeId::from_value(vm, v) else { return vm.type_err("The image is not an img element or a canvas element") };
-    if vm.is_html(node, "canvas") {
-        let (w, h) = crate::canvas::element_size(vm, node);
-        if w == 0 || h == 0 {
-            return dom_err(vm, "InvalidStateError", "The canvas of the image argument has no pixels");
-        }
-        let context = slot(vm, v, SLOT_CANVAS);
-        let Some(c) = vm.host_data_mut::<Context>(context) else {
-            // A canvas without a context is transparent black.
-            if crate::canvas::over_limits(w, h) {
-                return Ok(None);
-            }
-            spend(vm, w as u64 * h as u64 * 4 / COPY_BYTES)?;
-            return Ok(Some(Picture { pixels: Pixels::Own(vec![0; w as usize * h as usize * 4]), width: w, height: h, natural: (w as f64, h as f64), clean: true }));
-        };
+/// The picture of a canvas (a `canvas` element or an `OffscreenCanvas`) with the context object `context` and
+/// the size `w` by `h`.
+fn canvas_picture(vm: &mut Vm, context: Value, w: u32, h: u32) -> JsResult<Option<Picture>> {
+    if w == 0 || h == 0 {
+        return dom_err(vm, "InvalidStateError", "The canvas of the image argument has no pixels");
+    }
+    let whole = |pixels, width: u32, height: u32, clean| Some(Picture { pixels, width, height, natural: (width as f64, height as f64), clean });
+    if let Some(c) = vm.host_data_mut::<Context>(context) {
         let clean = c.clean;
         let px = c.snapshot();
         done(vm, context)?;
-        return Ok(px.map(|px| Picture { pixels: Pixels::Shared(px), width: w, height: h, natural: (w as f64, h as f64), clean }));
+        return Ok(px.and_then(|px| whole(Pixels::Shared(px), w, h, clean)));
+    }
+    let held = held_pixels(vm, context);
+    let clean = held.as_ref().is_none_or(|h| h.1);
+    if let Some((px, width, height)) = held.and_then(|h| h.0) {
+        return Ok(whole(Pixels::Shared(px), width, height, clean));
+    }
+    // A canvas without pixels is transparent black.
+    if crate::canvas::over_limits(w, h) {
+        return Ok(None);
+    }
+    spend(vm, w as u64 * h as u64 * 4 / COPY_BYTES)?;
+    Ok(whole(Pixels::Own(vec![0; w as usize * h as usize * 4]), w, h, clean))
+}
+
+/// Gives the pixels of an image source: an `img` element, a `canvas` element, an `OffscreenCanvas`, or an
+/// `ImageBitmap`. `None`: the source has no image now, and the call does nothing. `density` gets the natural size
+/// of an SVG image in CSS pixels, and it gives the number of pixels that the caller wants for each CSS pixel.
+/// This is the one function that reads the pixels of another object for a canvas: it gives the origin-clean flag
+/// of the source with them.
+pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) -> JsResult<Option<Picture>> {
+    if let Some(b) = vm.host_data::<Bitmap>(v) {
+        let Some(px) = b.px.clone() else { return dom_err(vm, "InvalidStateError", "The ImageBitmap of the image argument is closed") };
+        return Ok(Some(Picture { pixels: Pixels::Shared(px), width: b.width, height: b.height, natural: (b.width as f64, b.height as f64), clean: b.clean }));
+    }
+    if let Some(state) = super::offscreen::state_of(vm, v) {
+        let Some((w, h, context)) = vm.host_data::<crate::canvas::bitmap::Offscreen>(state).filter(|o| !o.detached).map(|o| (o.width, o.height, o.context)) else {
+            return dom_err(vm, "InvalidStateError", "The OffscreenCanvas of the image argument is detached");
+        };
+        return canvas_picture(vm, context, w, h);
+    }
+    let Some(node) = NodeId::from_value(vm, v) else { return vm.type_err("The image is not an img element, a canvas, or an ImageBitmap") };
+    if vm.is_html(node, "canvas") {
+        let (w, h) = crate::canvas::element_size(vm, node);
+        let context = slot(vm, v, SLOT_CANVAS);
+        return canvas_picture(vm, context, w, h);
     }
     if !vm.is_html(node, "img") {
-        return vm.type_err("The image is not an img element or a canvas element");
+        return vm.type_err("The image is not an img element, a canvas, or an ImageBitmap");
     }
     // The work of the drawing of an SVG image.
     let mut work = 0;
@@ -1307,7 +1441,7 @@ fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) -> JsResult
 }
 
 /// Runs a function with the pixels of a picture.
-fn with_pixels(vm: &mut Vm, picture: &Picture, f: impl FnOnce(&mut Vm, &[u8])) {
+pub(crate) fn with_pixels(vm: &mut Vm, picture: &Picture, f: impl FnOnce(&mut Vm, &[u8])) {
     match &picture.pixels {
         Pixels::Shared(px) => f(vm, px),
         Pixels::Own(px) => f(vm, px),
@@ -1476,7 +1610,10 @@ fn internal_put_image_data(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 // ---- Install ----
 
 pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
-    define(vm, protos["HTMLCanvasElement"], &[("getContext", 1, get_context), ("toDataURL", 0, to_data_url)], &[]);
+    // The global scope of a worker has no `canvas` element.
+    if let Some(proto) = protos.get("HTMLCanvasElement") {
+        define(vm, *proto, &[("getContext", 1, get_context), ("toDataURL", 0, to_data_url)], &[]);
+    }
     let context: &[Method] = &[
         ("save", 0, save),
         ("restore", 0, restore),
@@ -1507,46 +1644,48 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
         ("createConicGradient", 3, create_conic_gradient),
         ("createPattern", 2, create_pattern),
     ];
-    let proto = protos["CanvasRenderingContext2D"];
-    define(
-        vm,
-        proto,
-        context,
-        &[
-            ("canvas", canvas_getter, None),
-            ("globalAlpha", get_global_alpha, Some(set_global_alpha)),
-            ("globalCompositeOperation", get_op, Some(set_op)),
-            ("imageSmoothingEnabled", get_smoothing, Some(set_smoothing)),
-            ("imageSmoothingQuality", get_quality, Some(set_quality)),
-            ("strokeStyle", get_stroke_style, Some(set_stroke_style)),
-            ("fillStyle", get_fill_style, Some(set_fill_style)),
-            ("shadowOffsetX", get_shadow_x, Some(set_shadow_x)),
-            ("shadowOffsetY", get_shadow_y, Some(set_shadow_y)),
-            ("shadowBlur", get_shadow_blur, Some(set_shadow_blur)),
-            ("shadowColor", get_shadow_color, Some(set_shadow_color)),
-            ("filter", get_filter, Some(set_filter)),
-            ("lineWidth", get_line_width, Some(set_line_width)),
-            ("lineCap", get_line_cap, Some(set_line_cap)),
-            ("lineJoin", get_line_join, Some(set_line_join)),
-            ("miterLimit", get_miter_limit, Some(set_miter_limit)),
-            ("lineDashOffset", get_dash_offset, Some(set_dash_offset)),
-            ("font", get_font, Some(set_font)),
-            ("textAlign", get_align, Some(set_align)),
-            ("textBaseline", get_baseline, Some(set_baseline)),
-            ("direction", get_direction, Some(set_direction)),
-            ("letterSpacing", get_letter_spacing, Some(set_letter_spacing)),
-            ("wordSpacing", get_word_spacing, Some(set_word_spacing)),
-        ],
-    );
-    define(vm, proto, PATH_METHODS, &[]);
+    let attributes: &[super::Accessor] = &[
+        ("canvas", canvas_getter, None),
+        ("globalAlpha", get_global_alpha, Some(set_global_alpha)),
+        ("globalCompositeOperation", get_op, Some(set_op)),
+        ("imageSmoothingEnabled", get_smoothing, Some(set_smoothing)),
+        ("imageSmoothingQuality", get_quality, Some(set_quality)),
+        ("strokeStyle", get_stroke_style, Some(set_stroke_style)),
+        ("fillStyle", get_fill_style, Some(set_fill_style)),
+        ("shadowOffsetX", get_shadow_x, Some(set_shadow_x)),
+        ("shadowOffsetY", get_shadow_y, Some(set_shadow_y)),
+        ("shadowBlur", get_shadow_blur, Some(set_shadow_blur)),
+        ("shadowColor", get_shadow_color, Some(set_shadow_color)),
+        ("filter", get_filter, Some(set_filter)),
+        ("lineWidth", get_line_width, Some(set_line_width)),
+        ("lineCap", get_line_cap, Some(set_line_cap)),
+        ("lineJoin", get_line_join, Some(set_line_join)),
+        ("miterLimit", get_miter_limit, Some(set_miter_limit)),
+        ("lineDashOffset", get_dash_offset, Some(set_dash_offset)),
+        ("font", get_font, Some(set_font)),
+        ("textAlign", get_align, Some(set_align)),
+        ("textBaseline", get_baseline, Some(set_baseline)),
+        ("direction", get_direction, Some(set_direction)),
+        ("letterSpacing", get_letter_spacing, Some(set_letter_spacing)),
+        ("wordSpacing", get_word_spacing, Some(set_word_spacing)),
+    ];
+    // The two interfaces of the 2D context have the same members.
+    for name in ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D"] {
+        if let Some(proto) = protos.get(name) {
+            define(vm, *proto, context, attributes);
+            define(vm, *proto, PATH_METHODS, &[]);
+        }
+    }
     define(vm, protos["Path2D"], PATH_METHODS, &[]);
     define(vm, protos["CanvasGradient"], &[("addColorStop", 2, add_color_stop)], &[]);
+    super::offscreen::install(vm, protos);
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[Method] = &[
         ("canvasPng", 1, internal_png),
         ("canvasSize", 1, internal_size),
+        ("canvasFixed", 1, internal_fixed),
         ("c2dSetTransform", 7, internal_set_transform),
         ("c2dTransform", 1, internal_transform),
         ("c2dMeasure", 2, internal_measure),

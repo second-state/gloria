@@ -12,14 +12,14 @@ fn id_arg(vm: &mut Vm, v: Value) -> gloria_js::JsResult<u32> {
     Ok(vm.to_number(v)? as u32)
 }
 
-/// The message of a script: the text of the records, the bytes of the ArrayBuffer objects of a list, and the
-/// numbers of the ends of the ports of the message.
+/// The message of a script: the text of the records, the bytes of the ArrayBuffer objects of a list, the
+/// numbers of the ends of the ports of the message, and the numbers of its `OffscreenCanvas` objects.
 ///
 /// `room` is the number of bytes that the messages of the call can have together. Its start value is
 /// `MAX_QUEUE_BYTES`: no queue takes more. A message that is larger than the room gives `None`, and the page copies
 /// none of its bytes. The size of a message is not limited by the memory of the caller: the copies of one Blob
 /// object share their bytes (the structured clone), and a message can have each copy.
-pub(crate) fn message(vm: &mut Vm, text: Value, buffers: Value, ports: Value, room: &mut usize) -> gloria_js::JsResult<Option<Message>> {
+pub(crate) fn message(vm: &mut Vm, text: Value, buffers: Value, ports: Value, surfaces: Value, room: &mut usize) -> gloria_js::JsResult<Option<Message>> {
     let text = string(vm, text)?;
     let buffers = super::net::list(vm, buffers)?;
     let size = buffers.iter().fold(text.len(), |n, b| n.saturating_add(super::net::buffer_len(vm, *b)));
@@ -32,7 +32,11 @@ pub(crate) fn message(vm: &mut Vm, text: Value, buffers: Value, ports: Value, ro
     for v in super::net::list(vm, ports)? {
         ends.push(id_arg(vm, v)?);
     }
-    Ok(Some(Message { text, buffers, ports: ends }))
+    let mut canvases = Vec::new();
+    for v in super::net::list(vm, surfaces)? {
+        canvases.push(id_arg(vm, v)?);
+    }
+    Ok(Some(Message { text, buffers, ports: ends, surfaces: canvases }))
 }
 
 /// The result of a native function that sends a message that is too large: false, as for a full queue. A document
@@ -86,7 +90,7 @@ fn port_home(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 /// `$.portLeave(end, waiting)`: a port of this global scope goes into a message. `waiting` is a list of
-/// `[text, buffers, ports]`: the messages that the port got and did not dispatch. The result is false if the page
+/// `[text, buffers, ports, canvases]`: the messages that the port got and did not dispatch. The result is false if the page
 /// has no room for them: the end is closed then.
 fn port_leave(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let end = id_arg(vm, arg(args, 0))?;
@@ -96,7 +100,7 @@ fn port_leave(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let mut fits = true;
     for item in super::net::list(vm, arg(args, 1))? {
         let parts = super::net::list(vm, item)?;
-        match message(vm, arg(&parts, 0), arg(&parts, 1), arg(&parts, 2), &mut room)? {
+        match message(vm, arg(&parts, 0), arg(&parts, 1), arg(&parts, 2), arg(&parts, 3), &mut room)? {
             Some(m) => waiting.push(m),
             None => {
                 fits = false;
@@ -114,12 +118,12 @@ fn port_leave(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::bool(ok))
 }
 
-/// `$.portPost(end, text, buffers, ports)`: a message from the port of the end `end` to the other end. The
+/// `$.portPost(end, text, buffers, ports, canvases)`: a message from the port of the end `end` to the other end. The
 /// result is false if the queue of the other end is full.
 fn port_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let end = id_arg(vm, arg(args, 0))?;
     let mut room = MAX_QUEUE_BYTES;
-    let Some(message) = message(vm, arg(args, 1), arg(args, 2), arg(args, 3), &mut room)? else { return too_large(vm) };
+    let Some(message) = message(vm, arg(args, 1), arg(args, 2), arg(args, 3), arg(args, 4), &mut room)? else { return too_large(vm) };
     let ok = match core(vm) {
         Some(c) => {
             let doc = c.doc_id;
@@ -179,12 +183,12 @@ fn worker_start(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.workerPost(id, text, buffers, ports)`: a message for a worker of the caller. The result is false if the queue of
+/// `$.workerPost(id, text, buffers, ports, canvases)`: a message for a worker of the caller. The result is false if the queue of
 /// the worker is full.
 fn worker_post(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = id_arg(vm, arg(args, 0))?;
     let mut room = MAX_QUEUE_BYTES;
-    let Some(message) = message(vm, arg(args, 1), arg(args, 2), arg(args, 3), &mut room)? else { return too_large(vm) };
+    let Some(message) = message(vm, arg(args, 1), arg(args, 2), arg(args, 3), arg(args, 4), &mut room)? else { return too_large(vm) };
     let ok = match core(vm) {
         Some(c) => {
             let owner = c.doc_id;
@@ -205,11 +209,11 @@ fn worker_terminate(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.workerSend(text, buffers, ports)`: a message from the global scope of a worker to its owner. The result is false
+/// `$.workerSend(text, buffers, ports, canvases)`: a message from the global scope of a worker to its owner. The result is false
 /// if the queue of the owner is full.
 fn worker_send(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let mut room = MAX_QUEUE_BYTES;
-    let Some(message) = message(vm, arg(args, 0), arg(args, 1), arg(args, 2), &mut room)? else { return too_large(vm) };
+    let Some(message) = message(vm, arg(args, 0), arg(args, 1), arg(args, 2), arg(args, 3), &mut room)? else { return too_large(vm) };
     let ok = match core(vm).filter(|c| c.worker_id != 0) {
         Some(c) => {
             let id = c.worker_id;
@@ -267,15 +271,15 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[(&str, u32, gloria_js::NativeFn)] = &[
         ("workerCreate", 3, worker_create),
         ("workerStart", 3, worker_start),
-        ("workerPost", 4, worker_post),
+        ("workerPost", 5, worker_post),
         ("portPipe", 0, port_pipe),
         ("portRoom", 1, port_room),
         ("portHome", 1, port_home),
         ("portLeave", 2, port_leave),
-        ("portPost", 4, port_post),
+        ("portPost", 5, port_post),
         ("portClose", 1, port_close),
         ("workerTerminate", 1, worker_terminate),
-        ("workerSend", 3, worker_send),
+        ("workerSend", 4, worker_send),
         ("workerClose", 0, worker_close),
         ("workerInfo", 0, worker_info),
         ("workerRun", 2, worker_run),
@@ -299,10 +303,10 @@ mod tests {
         let list = Value::obj(vm.new_array(vec![buffer; 50]));
         let text = vm.str("abc");
         let mut room = 50_002;
-        assert!(message(&mut vm, text, list, Value::UNDEFINED, &mut room).unwrap().is_none());
+        assert!(message(&mut vm, text, list, Value::UNDEFINED, Value::UNDEFINED, &mut room).unwrap().is_none());
         assert_eq!(room, 50_002);
         let mut room = 50_010;
-        let m = message(&mut vm, text, list, Value::UNDEFINED, &mut room).unwrap().unwrap();
+        let m = message(&mut vm, text, list, Value::UNDEFINED, Value::UNDEFINED, &mut room).unwrap().unwrap();
         assert_eq!((m.buffers.len(), m.buffers[49].len(), room), (50, 1000, 7));
     }
 }
