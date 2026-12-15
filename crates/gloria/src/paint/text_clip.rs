@@ -10,9 +10,12 @@ use crate::writing::{cell_starts, orientation, Orientation};
 /// The largest distance between a curve and the lines of the polygon, in CSS pixels.
 const TOLERANCE: f32 = 0.05;
 
+/// Closed lines through points.
+pub type Contours = Vec<Vec<Point>>;
+
 /// The contours of a text item or of a line item in page coordinates. A point that is in the text has a positive
 /// winding number. `None`: the host gives no outlines, or the contours have more than `budget` points.
-pub(crate) fn contours(host: &mut dyn TextHost, item: &DisplayItem, budget: &mut usize) -> Option<Vec<Vec<Point>>> {
+pub(crate) fn contours(host: &mut dyn TextHost, item: &DisplayItem, budget: &mut usize) -> Option<Contours> {
     let mut out = Vec::new();
     match item {
         DisplayItem::Line { from, to, width, .. } => {

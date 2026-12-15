@@ -2797,7 +2797,7 @@ border of its style. The tests are the unit tests of the module and `crates/glor
   the border. Thus a box with `border-style: none` shows an image only if `border-image-width` has a length, a
   percentage, or `auto`.
 - A gradient, and an SVG file that has only a ratio, get their size from the area. The engine draws an SVG file one
-  time, in the size that gives the corners their size, and each piece shows a part of that drawing.
+  time, with one scale that gives the corners their size, and each piece shows a part of that drawing.
 - A piece of a gradient whose size is not the size of its region is in a `PushTransform` item.
 - An edge has 1000 tiles at most, and the middle has 64 by 64. With more tiles, the tiles get larger.
 - The fragments of an inline box show parts of one border image (`fragment::Slice`).

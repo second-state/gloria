@@ -1,5 +1,6 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
+use super::text_clip::Contours;
 use super::{BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
@@ -22,7 +23,7 @@ pub struct PaintInput<'a> {
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
     /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
-    pub outline: &'a dyn Fn(&DisplayItem, &mut usize) -> Option<Vec<Vec<Point>>>,
+    pub outline: &'a dyn Fn(&DisplayItem, &mut usize) -> Option<Contours>,
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
@@ -104,7 +105,7 @@ struct Builder<'a> {
 struct TextShapes {
     /// The contours of the text of a fragment. A fragment can be in more than one box with the clip. The builder
     /// does not read through the pointer.
-    contours: HashMap<*const Fragment, Option<std::rc::Rc<Vec<Vec<Point>>>>>,
+    contours: HashMap<*const Fragment, Option<std::rc::Rc<Contours>>>,
     points: usize,
     fragments: usize,
     /// The text of the `fieldset` that paints now.
@@ -1885,11 +1886,11 @@ impl<'a> Builder<'a> {
         }
         match source {
             Tile::Image(info) => {
-                // The engine draws an SVG file one time, in the size that gives the corners their size.
-                let scale = |from: [usize; 2]| from.map(|i| if slices[i] > 0.0 { widths[i] / slices[i] } else { 0.0 }).into_iter().fold(0.0, f32::max);
-                let or_one = |v: f32| if v > 0.0 && v.is_finite() { v } else { 1.0 };
-                let (sx, sy) = (or_one(scale([1, 3])), or_one(scale([0, 2])));
-                let (id, w, h) = match (self.input.svg)(crate::svg::inline::Source::File(info.id), iw * sx, ih * sy) {
+                // The engine draws an SVG file one time, in the size that gives the corners their size. A drawing
+                // keeps its ratio, so there is one scale.
+                let scale = (0..4).filter(|i| slices[*i] > 0.0).map(|i| widths[i] / slices[i]).fold(0.0, f32::max);
+                let scale = if scale > 0.0 && scale.is_finite() { scale } else { 1.0 };
+                let (id, w, h) = match (self.input.svg)(crate::svg::inline::Source::File(info.id), iw * scale, ih * scale) {
                     None => (Some(info.id), iw, ih),
                     Some(Some((id, w, h))) => (Some(id), w as f32, h as f32),
                     Some(None) => (None, iw, ih),

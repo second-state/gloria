@@ -127,6 +127,11 @@ fn an_svg_file_is_drawn_for_the_size_of_the_corners() {
         .collect();
     assert_eq!(sizes.len(), 8);
     assert_eq!(sizes[0], (60, Rect::new(0.0, 0.0, 20.0, 20.0)));
+    // A drawing keeps its ratio, so the two axes have one scale: the larger one.
+    let h = load(&format!("{BOX}<style>#b{{border-width:20px 5px;border-image:url(/a.svg) 10}}</style>"));
+    let drawn = h.page.display_list().items.iter().find_map(|i| if let DisplayItem::Image { image, source, .. } = i { Some((h.page.image(*image).expect("the drawing"), *source)) } else { None });
+    let (image, source) = drawn.expect("an image");
+    assert_eq!((image.width, image.height, source), (60, 60, Rect::new(0.0, 0.0, 20.0, 20.0)));
 }
 
 #[test]
