@@ -1004,7 +1004,7 @@ struct Line {
 /// The vertical data of one atomic inline on a line.
 struct AtomV {
     /// The emphasis mark of a cell with horizontal text in a vertical line, and the content below the mark.
-    mark: Option<(Mark, Extent, Option<usize>)>,
+    mark: Option<Box<(Mark, Extent, Option<usize>)>>,
     /// The distance from the baseline of the line up to the top of the margin box. `None` for `top` and `bottom`.
     above: Option<f32>,
     height: f32,
@@ -1186,7 +1186,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                         max_a = max_a.max(a);
                         max_d = max_d.max(d);
                     }
-                    (mark, Extent { top: pm.ascent + pshift, bottom: pm.descent - pshift }, outer_pair)
+                    Box::new((mark, Extent { top: pm.ascent + pshift, bottom: pm.descent - pshift }, outer_pair))
                 });
                 atoms.push(AtomV { mark, above, height: h, align });
             }
@@ -1698,7 +1698,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let (rx, ry) = cx.relative_offset(&ab.style, cb, style.direction == Direction::Rtl);
                 frag.rect.x = x + dims.margin.left + rx;
                 frag.rect.y = top + dims.margin.top + ry;
-                let mark = v.mark.take().map(|(mark, own, pair)| {
+                let mark = v.mark.take().map(|mark| {
+                    let (mark, own, pair) = *mark;
                     let extent = pair.and_then(|k| extents.get(&k)).copied().unwrap_or(own);
                     mark.fragment(x + (frag.rect.width + dims.margin.horizontal()) / 2.0, mark.y(extent, baseline))
                 });
