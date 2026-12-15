@@ -5557,7 +5557,8 @@ A number of a JSON Web Key with a leading zero byte is a `DataError` (RFC 7518, 
 
 **The work.** Each operation counts its work as steps of the task, with the costs of `js/crypto.rs` (one step is about 5 ns).
 An AES-CBC encryption has 150 steps for each block, so the default budget is sufficient for about 20 MB in one task.
-All operations except PBKDF2 run in the call. PBKDF2 runs in parts of 4 000 000 steps (about 25 000 iterations, 20 ms),
+The conversion of a JSON Web Key has one step for each byte of its texts, and each use of a key counts the copy of its
+bytes. All operations except PBKDF2 run in the call. PBKDF2 runs in parts of 4 000 000 steps (about 25 000 iterations, 20 ms),
 or of half the step budget if that is less. The first part runs in the call, and each other part is a new task of a timer. The
 page can paint and handle events between them, and a new document stops the work. A salt counts one time, not for each block of the
 result. `cargo test --release -p gloria --lib -- --ignored --nocapture crypto::tests::times` prints the times.

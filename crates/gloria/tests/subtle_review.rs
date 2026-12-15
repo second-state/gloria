@@ -4,6 +4,7 @@
 mod common;
 
 use common::{harness, Harness};
+use std::time::{Duration, Instant};
 
 const PAGE: &str = r#"<!doctype html><script>
 const s = crypto.subtle;
@@ -73,4 +74,35 @@ fn a_number_of_a_json_web_key_has_no_leading_zero() {
          return [await load(n, [1, 0, 1]), await load(zero(n), [1, 0, 1]), await load(n, [0, 1, 0, 1])];",
     );
     assert_eq!(got, r#"["no error","DataError","DataError"]"#);
+}
+
+/// page for minutes with one task.
+#[test]
+fn each_call_with_a_large_input_counts_its_work() {
+    for call in [
+        "s.digest('SHA-256', big)",
+        "s.digest('SHA-512', big)",
+        "s.importKey('jwk', { kty: 'oct', k: long }, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'])",
+        "s.importKey('jwk', { kty: 'RSA', n: long, e: 'AQAB' }, { name: 'RSA-PSS', hash: 'SHA-1' }, false, ['verify'])",
+        "s.importKey('jwk', { kty: 'oct', k: 'AA', x: long, y: long, use: long }, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'])",
+        "s.exportKey('jwk', mac)",
+        "s.deriveBits({ name: 'PBKDF2', hash: 'SHA-1', salt: secret, iterations: 1 }, base, 1)",
+        "s.deriveKey({ name: 'PBKDF2', hash: 'SHA-1', salt: secret, iterations: 1 }, base, { name: 'AES-CBC', length: 1 }, false, ['encrypt'])",
+    ] {
+        let mut h = page();
+        let ready = run(
+            &mut h,
+            "globalThis.big = new Uint8Array(8 << 20); globalThis.long = 'A'.repeat(8 << 20);
+             globalThis.mac = await s.importKey('raw', big, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
+             globalThis.base = await s.importKey('raw', big, 'PBKDF2', false, ['deriveBits', 'deriveKey']);
+             return 1;",
+        );
+        assert_eq!(ready, "1");
+        h.page.set_step_budget(20_000_000);
+        let start = Instant::now();
+        let ended = h.page.eval(&format!("globalThis.count = 0; for (; count < 1000; count++) {call}; 0"));
+        // 20 million steps are about 0.1 s. `S.copyBuffer` is slower than its steps.
+        assert!(start.elapsed() < Duration::from_secs(5), "{call}: {:?}", start.elapsed());
+        assert!(ended.is_err(), "{call}: 1000 calls need less than 20 million steps");
+    }
 }

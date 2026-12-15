@@ -173,6 +173,9 @@ fn usage_bit(vm: &mut Vm, v: Value) -> JsResult<u32> {
 fn key_for(vm: &mut Vm, usage: Value, name: Value, key: Value) -> JsResult<(u32, Key)> {
     let usage = usage_bit(vm, usage)?;
     let name = name_arg(vm, name)?;
+    // A key of HMAC, HKDF, or PBKDF2 can be long, and the copy below has its bytes.
+    let size = vm.host_data::<Key>(key).map_or(0, |k| k.heap_size());
+    vm.tick(size as u64 / super::BYTES_PER_STEP + 1)?;
     let Some(key) = vm.host_data::<Key>(key) else { return vm.type_err("The key is not a CryptoKey") };
     if key.name != name {
         return dom_err(vm, "InvalidAccessError", "The key is not a key of this algorithm");
@@ -198,7 +201,7 @@ fn buffer(vm: &mut Vm, bytes: &[u8]) -> R {
 }
 
 /// The steps of a hash of `len` bytes, with the padding.
-fn hash_steps(hash: Hash, len: usize) -> u64 {
+pub(super) fn hash_steps(hash: Hash, len: usize) -> u64 {
     (len as u64 / hash.block_len() as u64 + 2) * HASH_BLOCK
 }
 
@@ -296,7 +299,10 @@ fn jwk_arg(vm: &mut Vm, v: Value) -> JsResult<Jwk> {
     }
     let mut texts = Vec::new();
     for v in &fields[..10] {
-        texts.push(if v.is_undefined() { None } else { Some(string(vm, *v)?) });
+        let text = if v.is_undefined() { None } else { Some(string(vm, *v)?) };
+        // The copies of a text and its base64url decoding need about one step for each byte.
+        vm.tick(text.as_ref().map_or(0, String::len) as u64)?;
+        texts.push(text);
     }
     let mut texts = texts.into_iter();
     let mut next = || texts.next().flatten();
@@ -467,14 +473,16 @@ fn key_check(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// `k` of a secret key, `n` and `e`, or `x` and `y`.
 fn key_export(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let format = string(vm, arg(args, 0))?;
-    let Some(key) = vm.host_data::<Key>(arg(args, 1)).cloned() else { return vm.type_err("The key is not a CryptoKey") };
+    let Some(key) = vm.host_data::<Key>(arg(args, 1)) else { return vm.type_err("The key is not a CryptoKey") };
     if key.name.derives() {
         return dom_err(vm, "NotSupportedError", "A key for a derivation has no export");
     }
     if !key.extractable {
         return dom_err(vm, "InvalidAccessError", "The key is not extractable");
     }
-    vm.tick(key.heap_size() as u64 / super::BYTES_PER_STEP + 1)?;
+    let key = key.clone();
+    // The text of a JSON Web Key needs more work than a copy of the bytes.
+    vm.tick(key.heap_size() as u64 / if format == "jwk" { 4 } else { super::BYTES_PER_STEP } + 1)?;
     match (format.as_str(), &key.material) {
         ("raw", Material::Secret(k) | Material::Mac(_, k, _)) => buffer(vm, k),
         ("raw", Material::Ec(k)) => buffer(vm, &k.to_raw()),
