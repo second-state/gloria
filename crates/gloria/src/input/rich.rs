@@ -43,7 +43,7 @@ impl Page {
     }
 
     /// The range of the composition, if its text is still in the document.
-    fn rich_composition_range(&mut self) -> Option<(Pos, Pos)> {
+    pub(crate) fn rich_composition_range(&mut self) -> Option<(Pos, Pos)> {
         let c = self.input.rich_composition.as_ref()?;
         let end = Pos::new(c.start.node, c.start.offset + c.text.len());
         let ok = self.dom.is_connected(c.start.node) && self.dom.text(c.start.node).is_some_and(|t| t.get(c.start.offset..end.offset) == Some(c.text.as_str()));
@@ -95,6 +95,17 @@ impl Page {
             }
         }
         used
+    }
+
+    /// The text that the user accepted in a composition session: it replaces the text of the composition, or the
+    /// selection. `update` is true if the text is not the text of the last `compositionupdate` event.
+    pub(crate) fn rich_commit_composition(&mut self, text: &str, update: bool) -> bool {
+        let range = self.rich_composition_range();
+        self.input.rich_composition = None;
+        if let Some(range) = range {
+            self.dom.document_data_mut().pinned.push(range.0.node);
+        }
+        self.rich_edit(Edit::Commit { range, text: text.to_string(), update }, "insertCompositionText")
     }
 
     /// The end of a composition in the editing host: the text of the composition goes away. The input method

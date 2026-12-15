@@ -833,6 +833,8 @@ try {
   say('selection4 ' + rgs.anchorNode.nodeName + ' ' + rgs.type);
   const srs = own(new StaticRange(D({ startContainer: rg.firstChild, startOffset: 1, endContainer: rg.lastChild, endOffset: 0 })));
   const sre = own(new InputEvent('beforeinput', D({ targetRanges: L(srs) })));
+  const cme = own(new CompositionEvent('compositionupdate', D({ data: 'ni', bubbles: true })));
+  say('composition ' + cme.data + ' ' + cme.bubbles + ' ' + cme.detail);
   say('static range ' + srs.startContainer.nodeName + ' ' + srs.startOffset + ' ' + srs.endOffset + ' ' + srs.collapsed + ' ' + sre.getTargetRanges().length + ' ' + rgr.collapsed);
   rgs.removeAllRanges();
   rgr.surroundContents(own(document.createElement('u')));

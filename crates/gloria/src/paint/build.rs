@@ -58,6 +58,9 @@ pub struct TextMark {
     pub range: Option<(f32, f32, Color, Option<Color>)>,
     /// The distance from the left end of the fragment to the caret, and the color of the caret.
     pub caret: Option<(f32, Color)>,
+    /// The text of a composition of the input method: the distances from the left end of the fragment to the
+    /// two ends of the line under the text, and the color of the line.
+    pub underline: Option<(f32, f32, Color)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -887,6 +890,11 @@ impl<'a> Builder<'a> {
             }
         }
         self.text_items(f, t, pos, None);
+        if let Some((a, b, color)) = mark.and_then(|m| m.underline) {
+            // The same line as under the composition of a text control (`input::text`).
+            let y = (pos.y + t.ascent + style.font_size * 0.12).round() + 0.5;
+            self.items.push(DisplayItem::Line { from: Point::new(pos.x + a.min(b), y), to: Point::new(pos.x + a.max(b), y), width: 1.0, color, style: BorderStyle::Solid });
+        }
         if let Some((rect, background, Some(color))) = selected {
             // The selected part with its color: the text again, only in the rectangle of the part. The host
             // shapes the same string, so the glyphs do not move.

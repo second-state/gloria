@@ -70,7 +70,7 @@
     static { props(this, pointerF, (o) => o.#d); }
   }
   const keyF = { key: '', code: '', location: 0, repeat: false, isComposing: false, ...modF };
-  const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, Unidentified: 229 };
+  const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34, End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, Unidentified: 229, Process: 229 };
   class KeyboardEvent extends UIEvent {
     #d;
     constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, keyF); }
@@ -98,6 +98,13 @@
       S.setTargetRanges = (event, ranges) => { event.#ranges = ranges; };
     }
     getTargetRanges() { return [...this.#ranges]; }
+  }
+  // The events of a composition of the input method (UI Events, section 3.8).
+  const compositionF = { data: '' };
+  class CompositionEvent extends UIEvent {
+    #d;
+    constructor(type, init) { super(eventType(arguments.length, type), init); this.#d = fill(init, compositionF); }
+    static { props(this, compositionF, (o) => o.#d); }
   }
   const focusF = { relatedTarget: null };
   class FocusEvent extends UIEvent {
@@ -129,7 +136,7 @@
     constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, animationF); }
     static { props(this, animationF, (o) => o.#d); }
   }
-  exposeEvents({ UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, SubmitEvent, TransitionEvent, AnimationEvent, ToggleEvent });
+  exposeEvents({ UIEvent, MouseEvent, WheelEvent, PointerEvent, KeyboardEvent, InputEvent, CompositionEvent, FocusEvent, SubmitEvent, TransitionEvent, AnimationEvent, ToggleEvent });
 
   // ---- Event handlers (`onclick`) ----
 

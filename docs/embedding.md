@@ -686,7 +686,12 @@ pub struct Modifiers { pub shift: bool, pub ctrl: bool, pub alt: bool, pub meta:
 - `Composition { text, cursor }` sets the text that the input method composes now. The control shows it with a
   line under it. It is not in the value. `cursor` is the byte offset of the caret in `text`.
 - `Text(text)` commits text and ends the composition.
-- `CompositionEnd` ends the composition without text.
+- `CompositionEnd` ends the composition without text. After a `Text` it does nothing.
+- A `KeyDown` ends the composition without text. Thus send the `Text` of the text that the user accepted before
+  the `KeyDown` of the key that accepted it.
+- The page dispatches `compositionstart`, `compositionupdate`, and `compositionend` to the scripts, with the
+  input events and the key events of UI Events. An editing host has the text of the composition in its document
+  with a line under it.
 - `TextInputState::caret` is the place for the candidate window.
 
 ### 4.4 The on-screen keyboard

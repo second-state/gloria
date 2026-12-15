@@ -18,7 +18,7 @@ fn eval(h: &mut Harness, code: &str) -> String {
 
 /// Expressions that must have the type `function`.
 const FUNCTIONS: &str = "
-    Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent PointerEvent WheelEvent
+    Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent CompositionEvent PointerEvent WheelEvent
     MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent
     TransitionEvent AnimationEvent ClipboardEvent DataTransfer
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
@@ -125,7 +125,7 @@ const ABSENT: &str = "
     jQuery $ chrome opera safari
     document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
-    TouchEvent CompositionEvent ontouchstart document.ontouchstart
+    TouchEvent ontouchstart document.ontouchstart
     Audio visualViewport screen.orientation
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
     crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey

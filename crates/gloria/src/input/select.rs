@@ -324,6 +324,18 @@ impl Page {
     /// images, and the caret of an editing host. `update` calls this before it builds the display list.
     pub(crate) fn paint_selection(&mut self) -> SelectionPaint {
         let mut out = SelectionPaint::default();
+        // The text of a composition in an editing host has a line under it.
+        if let Some((from, to)) = self.rich_composition_range() {
+            if let Some(map) = self.selection_map() {
+                for part in map.range_parts(&self.dom, self.c.hosts.text.as_mut(), from, to) {
+                    let color = editing::element_of(&self.dom, part.node).and_then(|e| self.dom.style(e)).map_or(Color::BLACK, |s| s.color);
+                    if part.text.is_some() {
+                        let key = (part.node, part.src.0 as u32, part.src.1 as u32);
+                        out.text.entry(key).or_insert_with(TextMark::default).underline = Some((part.x.0, part.x.1, color));
+                    }
+                }
+            }
+        }
         let Some((start, end, _)) = editing::range(&self.dom) else { return out };
         let Some((_, focus)) = self.dom.doc_selection() else { return out };
         let host = self.editing_focus();

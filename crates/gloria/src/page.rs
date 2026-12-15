@@ -4388,7 +4388,7 @@ impl Page {
     }
 
     /// The element that gets the events of the keyboard: the element with the focus, or the body.
-    fn key_target(&self) -> Option<NodeId> {
+    pub(crate) fn key_target(&self) -> Option<NodeId> {
         let dom: &Dom = &self.dom;
         dom.document_data().focus.or_else(|| {
             let root = dom.root_element()?;
@@ -4480,6 +4480,10 @@ impl Page {
                 }
             }
             InputEvent::KeyDown { key, modifiers } => {
+                // A key ends the composition: the host sends the text that the user accepted before the key.
+                if self.composing() {
+                    self.finish_composition_with(None, false);
+                }
                 self.input.key_down = true;
                 let go = match self.key_target() {
                     Some(t) => self.dispatch_event(t, DomEvent::keyboard("keydown", &key, modifiers)),
@@ -4497,6 +4501,8 @@ impl Page {
                     self.dispatch_event(t, DomEvent::keyboard("keyup", &key, modifiers));
                 }
             }
+            // Text in a composition session is the text that the user accepted: it ends the session.
+            InputEvent::Text(text) if self.composing() => self.finish_composition(Some(&text)),
             InputEvent::Text(text) => {
                 // Text without a key (an on-screen keyboard, an input method) has the key events that other
                 // browsers dispatch for it: the key is `Unidentified`, and `keyCode` is 229. A listener
@@ -4518,8 +4524,8 @@ impl Page {
                     self.dispatch_event(t, DomEvent::keyboard("keyup", &unidentified, Modifiers::default()));
                 }
             }
-            InputEvent::Composition { text, cursor } => self.set_composition(&text, cursor),
-            InputEvent::CompositionEnd => self.end_composition(),
+            InputEvent::Composition { text, cursor } => self.compose(&text, cursor),
+            InputEvent::CompositionEnd => self.finish_composition(None),
         }
         used
     }

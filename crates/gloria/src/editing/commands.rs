@@ -747,11 +747,17 @@ impl EditState {
         if history.current != before.html {
             history.undo.clear();
         }
+        // The edits of one composition are one group, also the edit that removes its text.
+        let removed = kind == "deleteCompositionText";
+        let kind = if removed { "insertCompositionText" } else { kind };
         let grouped = matches!(kind, "insertText" | "insertCompositionText" | "deleteContentBackward" | "deleteContentForward");
         let collapsed = before.selection.as_ref().is_some_and(|(a, f)| a == f);
         if !(grouped && kind == history.kind && collapsed && !history.undo.is_empty()) {
             history.undo.push(before);
             limit(&mut history.undo);
+        } else if removed && history.undo.last().is_some_and(|s| s.html == after.html) {
+            // The composition changed nothing: it is not a step of the history.
+            history.undo.pop();
         }
         history.redo.clear();
         history.current = after.html;

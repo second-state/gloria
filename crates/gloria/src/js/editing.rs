@@ -139,6 +139,9 @@ pub(crate) enum Edit {
     /// The text of a composition replaces the text of the composition before it (`range`), or the selection.
     /// The text goes into the document as it is, so that the page finds it again.
     Composition { range: Option<(Pos, Pos)>, text: String },
+    /// The text that the user accepted in a composition replaces the text of the composition (`range`), or the
+    /// selection. `update` is true if a `compositionupdate` event comes before the change.
+    Commit { range: Option<(Pos, Pos)>, text: String, update: bool },
 }
 
 /// The place of an edit: the editing host, and the range that the edit changes.
@@ -200,7 +203,7 @@ fn target(vm: &mut Vm, doc: NodeId, edit: &Edit) -> Option<Target> {
                 }
             }
         }
-        Edit::Replace { range, .. } | Edit::Composition { range: Some(range), .. } => {
+        Edit::Replace { range, .. } | Edit::Composition { range: Some(range), .. } | Edit::Commit { range: Some(range), .. } => {
             let ok = [range.0, range.1].iter().all(|p| vm.is_connected(p.node) && editing::editing_host(vm, p.node) == Some(t.host) && p.offset <= vm.node_length(p.node));
             if !ok || editing::compare(vm, range.0, range.1) == Ordering::Greater {
                 return None;
@@ -315,7 +318,7 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
     let collapsed = t.start == t.end;
     let caret = |p: Pos| Some((p, p));
     Ok(match edit {
-        Edit::Text(text) | Edit::Replace { text, .. } => {
+        Edit::Text(text) | Edit::Replace { text, .. } | Edit::Commit { text, .. } => {
             if collapsed && text.is_empty() {
                 return Ok(None);
             }
@@ -415,9 +418,11 @@ fn format_now(vm: &mut Vm, t: &Target, format: Format) -> bool {
 pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static str, before: bool, user: bool) -> JsResult<bool> {
     let Some(mut t) = target(vm, doc, &edit) else { return Ok(false) };
     let data = match &edit {
-        Edit::Text(text) | Edit::Replace { text, .. } | Edit::Composition { text, .. } => Some(text.clone()),
+        Edit::Text(text) | Edit::Replace { text, .. } | Edit::Composition { text, .. } | Edit::Commit { text, .. } => Some(text.clone()),
         _ => None,
     };
+    // The `compositionupdate` event is between the `beforeinput` event and the change (UI Events, section 3.8.5).
+    let update = matches!(edit, Edit::Composition { .. } | Edit::Commit { update: true, .. });
     if before {
         // A listener cannot cancel the text of a composition (Input Events, section 5.1.1).
         let cancelable = input_type != "insertCompositionText" && input_type != "deleteCompositionText";
@@ -429,6 +434,17 @@ pub(crate) fn edit(vm: &mut Vm, doc: NodeId, edit: Edit, input_type: &'static st
             Some(t) => t,
             None => return Ok(true),
         };
+        if update {
+            let init = super::events::event_init(vm);
+            let text = vm.str(data.as_deref().unwrap_or(""));
+            vm.data(init, "data", text, WEC);
+            vm.data(init, "bubbles", Value::TRUE, WEC);
+            super::events::fire_with(vm, t.host.value(), "CompositionEvent", "compositionupdate", init, false)?;
+            t = match target(vm, doc, &edit) {
+                Some(t) => t,
+                None => return Ok(true),
+            };
+        }
     }
     let history = matches!(edit, Edit::History { .. });
     let snapshot = if history { None } else { Snapshot::take(vm, t.host) };

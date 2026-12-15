@@ -2191,7 +2191,8 @@ The input of the user and its `inputType`:
 |---|---|---|
 | Text (`InputEvent::Text`) | `insertText` | The text replaces the selection. |
 | A composition (`InputEvent::Composition`) | `insertCompositionText` | The text of the composition is in the document, and it replaces the text of the composition before it. A listener cannot cancel it. |
-| The end of a composition | `deleteCompositionText` | The text of the composition goes away. The committed text comes as `insertText`. |
+| Text in a composition session (`InputEvent::Text`) | `insertCompositionText` | The text that the user accepted replaces the text of the composition. A listener cannot cancel it. |
+| The end of a composition without text (`InputEvent::CompositionEnd`, a key) | `deleteCompositionText` | The text of the composition goes away. |
 | Backspace, Delete | `deleteContentBackward`, `deleteContentForward` | The selection, or one place before or after the caret. At the edge of a block the two blocks join. |
 | The same with Ctrl or Alt | `deleteWordBackward`, `deleteWordForward` | One word. |
 | The same with Meta | `deleteSoftLineBackward`, `deleteSoftLineForward` | To the edge of the line. |
@@ -2264,9 +2265,39 @@ same state as the text `true` or `false` for these three, and the empty string f
 of the document of the frame; a deletion at a collapsed selection then removes one character of a text node,
 because the script has no layout of the other document.
 
+### The events of a composition
+
+A composition session is the time from the first `InputEvent::Composition` with text to its end
+(`input::Ime`; `Page::compose`, `Page::finish_composition` in `input/editing.rs`). A text control and an editing
+host have the same events in the same order (UI Events, section 3.8.5). The target is the element with the focus.
+
+| Input of the host | Events |
+|---|---|
+| The first `Composition` | `keydown`, `compositionstart`, `beforeinput`, `compositionupdate`, the change, `input`, `keyup` |
+| The next `Composition` | `keydown`, `beforeinput`, `compositionupdate`, the change, `input`, `keyup` |
+| `Text` in a session | `keydown`, `beforeinput`, `compositionupdate`, the change, `input`, `compositionend`, `keyup` |
+| `CompositionEnd`, or `Composition` with an empty text | the same, with `deleteCompositionText` |
+
+- The events are `CompositionEvent` objects. `data` of `compositionstart` is the selected text; `data` of the
+  others is the text of the composition, and `compositionend` has the text that stays (the empty string after an
+  end without text).
+- `compositionupdate` comes only if the text is not the text of the event before it.
+- The input events have `insertCompositionText` or `deleteCompositionText`, and `isComposing` is true. A
+  listener cannot cancel them.
+- The key events have the key `Process` and the key code 229. `isComposing` is true for the events between
+  `compositionstart` and `compositionend`. The page makes them only if the host sent no `KeyDown` for the input.
+- A listener that cancels `compositionstart` stops the session: the text of the input method does not show, and
+  no other event comes until the next `Composition`.
+- A `KeyDown` of the host, and a move of the focus, end the session without text. Thus a host sends the text
+  that the user accepted before it sends the key.
+- The text of a composition has a line under it. In a text control the text is not in the value; in an editing
+  host it is in the document, and `paint_selection` gives the builder of the display list the range
+  (`TextMark::underline`). The line is the same in the two places.
+
+The tests are `crates/gloria/tests/composition_events.rs`.
+
 Not implemented: the other commands (lists, links, colors, alignment, `formatBlock`, `indent`, `styleWithCSS`),
-the events `compositionstart`, `compositionupdate`, and `compositionend` (`CompositionEvent` is not defined), a
-line under the text of a composition, `InputEvent.dataTransfer`, the drop of dragged content, spelling, and
+`InputEvent.dataTransfer`, the drop of dragged content, spelling, and
 `Selection.modify`. A text control in an editing host edits as a text control.
 
 ## 8. The host interfaces
@@ -2529,7 +2560,8 @@ pub enum PageEvent {
 - `Pump` has the field `text_input_changed`. It is true when the result of `text_input_state` is not the result of the
   pump before. The event `TextInputChanged` says the same thing.
 - `InputEvent` has `Composition { text, cursor }` and `CompositionEnd` for an input method. The composition shows in the
-  control with a line under it and is not in the value. `Text` commits text and ends a composition.
+  control with a line under it and is not in the value. `Text` commits text and ends a composition. Section 7,
+  "The events of a composition", has the events.
 - The modules: `input` (the focus, the edit operations, the layout and paint of the text of a control, the other controls),
   `forms` (the form owner, the entry list, the validation, reset), and `navigate` (requests, redirects, cookies, decoding,
   the session history, the events).
@@ -4419,7 +4451,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` (the page sends pointer events), `CompositionEvent` |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements`, `CustomElementRegistry`, `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet` and `CSSRule` for a `style` element (`style.sheet`, `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`) and `CSSImportRule` with `layerName`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the sheet of a `link` element (`link.sheet`), the `style` object of a rule, the other subclasses of `CSSRule` (`CSSStyleRule`, `CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, and the others of the list above | `WebSocket`, `EventSource`, `navigator.serviceWorker` |

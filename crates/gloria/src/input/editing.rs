@@ -63,6 +63,11 @@ impl Page {
 
     /// Writes a buffer back to its control. `changed` tells whether the text is different.
     fn store(&mut self, n: NodeId, buffer: &Buffer, changed: bool) {
+        self.store_with(n, buffer, changed, true);
+    }
+
+    /// The same. With `fire` false, the caller dispatches the `input` event.
+    fn store_with(&mut self, n: NodeId, buffer: &Buffer, changed: bool, fire: bool) {
         let input_type = self.input.input_type.take().unwrap_or("insertText");
         let (anchor, focus) = self.dom.selection(n);
         if changed {
@@ -86,8 +91,145 @@ impl Page {
         self.input.reveal_caret = true;
         self.input.blink_start = self.c.hosts.clock.now();
         self.c.paint_dirty = true;
-        if changed {
+        if changed && fire {
             self.dispatch_event(n, crate::page::DomEvent::input("input", None, input_type, false));
+        }
+    }
+
+    // ---- The events of a composition (UI Events, section 3.8.5 and section 3.7.x of Input Events) ----
+
+    /// The element that gets the text of the input method: the text control with the focus, or the editing host.
+    fn ime_target(&self) -> Option<NodeId> {
+        self.editable_focus().or_else(|| self.editing_focus())
+    }
+
+    /// The key events of text without a key (`key` is `Process`, and `keyCode` is 229).
+    fn process_key(&mut self, kind: &str, composing: bool) {
+        if let Some(t) = self.key_target() {
+            let key = Key::Other("Process".to_string());
+            let event = crate::page::DomEvent::keyboard(kind, &key, Modifiers::default()).with("isComposing", crate::page::EventField::Bool(composing));
+            self.dispatch_event(t, event);
+        }
+    }
+
+    fn composition_event(&mut self, target: NodeId, kind: &str, data: &str) -> bool {
+        let event = crate::page::DomEvent::new(kind, true, kind == "compositionstart")
+            .interface("CompositionEvent")
+            .with("composed", crate::page::EventField::Bool(true))
+            .with("data", crate::page::EventField::Text(data.to_string()));
+        self.dispatch_event(target, event)
+    }
+
+    /// An `input` or a `beforeinput` event of a composition at a text control. A listener cannot cancel it.
+    fn composing_input(&mut self, target: NodeId, kind: &str, input_type: &str, data: Option<&str>) {
+        let event = crate::page::DomEvent::input(kind, data, input_type, false).with("isComposing", crate::page::EventField::Bool(true));
+        self.dispatch_event(target, event);
+    }
+
+    /// The work of `InputEvent::Composition`: the events of the composition and its default action. The order
+    /// is `keydown`, `compositionstart` (for the first text), `beforeinput`, `compositionupdate`, the change,
+    /// `input`, `keyup`.
+    pub(crate) fn compose(&mut self, text: &str, cursor: usize) {
+        if text.is_empty() {
+            self.finish_composition(None);
+            return;
+        }
+        // A session whose element lost the focus ends first.
+        if self.input.ime.as_ref().is_some_and(|i| self.ime_target() != Some(i.target)) {
+            self.finish_composition(None);
+        }
+        let keys = !self.input.key_down;
+        let active = self.input.ime.is_some();
+        if keys {
+            self.process_key("keydown", active);
+        }
+        if !active {
+            if let Some(target) = self.ime_target() {
+                let selected = self.selected_text_local();
+                // A listener that cancels the event ends the composition (UI Events, section 3.8.5.1).
+                if self.composition_event(target, "compositionstart", &selected) && self.ime_target() == Some(target) {
+                    self.input.ime = Some(super::Ime { target, data: String::new() });
+                }
+            }
+        }
+        if let Some(target) = self.input.ime.as_ref().map(|i| i.target) {
+            if self.editable_focus() == Some(target) {
+                self.composing_input(target, "beforeinput", "insertCompositionText", Some(text));
+                self.composition_event(target, "compositionupdate", text);
+                if self.editable_focus() == Some(target) {
+                    self.show_composition(text, cursor);
+                }
+                self.composing_input(target, "input", "insertCompositionText", Some(text));
+            } else {
+                self.rich_set_composition(text, cursor);
+            }
+            if let Some(ime) = &mut self.input.ime {
+                ime.data = text.to_string();
+            }
+        }
+        if keys {
+            self.process_key("keyup", self.input.ime.is_some());
+        }
+    }
+
+    /// True while a composition session is open.
+    pub(crate) fn composing(&self) -> bool {
+        self.input.ime.is_some()
+    }
+
+    /// The end of a composition session: with the text that the user accepted (`InputEvent::Text` in a
+    /// session), or without text (`InputEvent::CompositionEnd`, a key, a move of the focus). The order is
+    /// `keydown`, `beforeinput`, `compositionupdate` (if the text is new), the change, `input`,
+    /// `compositionend`, `keyup`.
+    pub(crate) fn finish_composition(&mut self, commit: Option<&str>) {
+        self.finish_composition_with(commit, !self.input.key_down);
+    }
+
+    /// The same. `keys` is false if the host sent the key of the input: then the page makes no key events.
+    pub(crate) fn finish_composition_with(&mut self, commit: Option<&str>, keys: bool) {
+        let Some(ime) = self.input.ime.take() else {
+            self.drop_composition();
+            return;
+        };
+        let target = ime.target;
+        if keys {
+            self.process_key("keydown", true);
+        }
+        let data = commit.unwrap_or("");
+        let new = data != ime.data;
+        if self.ime_target() != Some(target) {
+            // The element lost the focus: the text of the composition goes away.
+            self.drop_composition();
+        } else if self.editable_focus() == Some(target) {
+            let input_type = if commit.is_some() { "insertCompositionText" } else { "deleteCompositionText" };
+            self.composing_input(target, "beforeinput", input_type, commit);
+            if new {
+                self.composition_event(target, "compositionupdate", data);
+            }
+            if self.input.composition.take().is_some() {
+                self.input.reveal_caret = true;
+                self.c.paint_dirty = true;
+            }
+            if let (Some(text), true) = (commit, self.editable_focus() == Some(target)) {
+                let mut buffer = self.buffer(target);
+                let changed = buffer.insert(text, self.is_multiline(target), self.max_length(target));
+                self.input.input_type = Some("insertCompositionText");
+                self.store_with(target, &buffer, changed, false);
+            }
+            self.composing_input(target, "input", input_type, commit);
+        } else {
+            match commit {
+                Some(text) => self.rich_commit_composition(text, new),
+                None => self.rich_end_composition(),
+            };
+        }
+        // The next composition is another step of the history.
+        self.dom.document_data_mut().edits.end_group();
+        if self.dom.is_connected(target) {
+            self.composition_event(target, "compositionend", data);
+        }
+        if keys {
+            self.process_key("keyup", false);
         }
     }
 
@@ -129,6 +271,10 @@ impl Page {
     /// The default action of committed text: the text replaces the selection of the text control with the focus.
     /// Text that comes after a composition replaces the composition.
     pub fn insert_text(&mut self, text: &str) {
+        if self.composing() {
+            self.finish_composition(Some(text));
+            return;
+        }
         let Some(n) = self.editable_focus() else {
             self.rich_insert_text(text);
             return;
@@ -139,23 +285,28 @@ impl Page {
         self.store(n, &buffer, changed);
     }
 
-    /// The default action of a composition event: the text of the input method shows at the caret with a line
-    /// under it. It is not in the value. `cursor` is the byte offset of the caret in the text. An empty text ends
-    /// the composition.
+    /// The text that the input method composes now, with the events of a composition (`compose`). The text
+    /// shows at the caret with a line under it. In a text control it is not in the value; in an editing host it
+    /// is in the document. `cursor` is the byte offset of the caret in the text. An empty text ends the
+    /// composition.
     pub fn set_composition(&mut self, text: &str, cursor: usize) {
-        let Some(n) = self.editable_focus() else {
-            self.rich_set_composition(text, cursor);
-            return;
-        };
-        if text.is_empty() {
-            self.end_composition();
-            return;
-        }
+        self.compose(text, cursor);
+    }
+
+    /// The end of a composition without text, with its events (`finish_composition`).
+    pub fn end_composition(&mut self) {
+        self.finish_composition(None);
+    }
+
+    /// Shows the text of a composition in the text control with the focus. The caller dispatches the events.
+    fn show_composition(&mut self, text: &str, cursor: usize) {
+        let Some(n) = self.editable_focus() else { return };
         if self.input.composition.is_none() {
             // The composition replaces the selection.
             let mut buffer = self.buffer(n);
             let changed = buffer.delete_selection();
-            self.store(n, &buffer, changed);
+            self.input.input_type = Some("insertCompositionText");
+            self.store_with(n, &buffer, changed, false);
         }
         self.input.composition = Some(Composition { node: n, text: text.to_string(), cursor: cursor.min(text.len()) });
         self.input.reveal_caret = true;
@@ -163,9 +314,8 @@ impl Page {
         self.c.paint_dirty = true;
     }
 
-    /// The default action of the end of a composition: the text of the composition goes away. The input method
-    /// sends the text that the user accepted as committed text.
-    pub fn end_composition(&mut self) {
+    /// Removes the text of a composition without events of a composition.
+    fn drop_composition(&mut self) {
         self.rich_end_composition();
         if self.input.composition.take().is_some() {
             self.input.reveal_caret = true;
