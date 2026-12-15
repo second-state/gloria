@@ -435,7 +435,22 @@ fn add_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         let kind = vm.str(&kind);
         hook(vm, "signalFollow", &[o.signal, target, kind, callback, Value::bool(o.capture)])?;
     }
+    keep_media_list(vm, target, &kind)?;
     Ok(Value::UNDEFINED)
+}
+
+/// A `MediaQueryList` with a `change` listener stays alive without a reference of the script (`js/dom.js`).
+fn keep_media_list(vm: &mut Vm, target: Value, kind: &str) -> JsResult<()> {
+    if kind == "change" && NodeId::from_value(vm, target).is_none() {
+        super::optional_hook(vm, "mediaListened", &[target])?;
+    }
+    Ok(())
+}
+
+/// `$.listens(target, type)`: true if the target has a listener or a handler for the type.
+fn internal_listens(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let kind = string(vm, arg(args, 1))?;
+    Ok(Value::bool(dom::js_data(vm, arg(args, 0)).is_some_and(|d| d.listeners.iter().any(|l| *l.kind == *kind && l.callback.is_object()))))
 }
 
 fn remove_event_listener(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -513,6 +528,7 @@ fn internal_set_handler(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let kind = string(vm, arg(args, 1))?;
     let f = if arg(args, 2).is_object() { arg(args, 2) } else { Value::NULL };
     set_handler(vm, target, &kind, f, false);
+    keep_media_list(vm, target, &kind)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -1190,6 +1206,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "handler", 2, internal_handler);
     vm.method(internal, "setHandler", 3, internal_set_handler);
     vm.method(internal, "dispatch", 1, internal_dispatch);
+    vm.method(internal, "listens", 2, internal_listens);
     vm.method(internal, "related", 1, internal_related);
     vm.method(internal, "setRelated", 2, internal_set_related);
     vm.method(internal, "focus", 1, internal_focus);

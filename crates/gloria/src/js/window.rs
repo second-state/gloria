@@ -481,11 +481,13 @@ fn hit_test(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(nv(el.map(|e| super::events::retarget(vm, e, document))))
 }
 
-/// `$.matchMedia(query)`: true if the media query list matches the viewport.
+/// `$.matchMedia(query, old)`: true if the media query list matches the device. With `old`, the device is the one
+/// of the last evaluation (`Page::media_events`).
 fn match_media(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let query = string(vm, arg(args, 0))?;
+    let old = vm.to_boolean(arg(args, 1));
     let Some(c) = core(vm) else { return Ok(Value::FALSE) };
-    let device = c.device();
+    let device = c.media_device.filter(|_| old).unwrap_or_else(|| c.device());
     Ok(Value::bool(MediaList::parse_str(&query).matches(&device)))
 }
 
@@ -800,7 +802,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("scrollArea", 1, scroll_area),
         ("scrollIntoView", 3, scroll_into_view),
         ("hitTest", 2, hit_test),
-        ("matchMedia", 1, match_media),
+        ("matchMedia", 2, match_media),
         ("url", 1, url),
         ("documentURL", 0, document_url),
         ("originURL", 0, origin_url),

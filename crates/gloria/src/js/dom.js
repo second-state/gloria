@@ -1607,12 +1607,48 @@
     return $.collection(el, kind);
   });
 
+  const mediaF = { media: '', matches: false };
+  class MediaQueryListEvent extends Event {
+    #d;
+    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, mediaF); }
+    static { props(this, mediaF, (o) => o.#d); }
+  }
+  exposeEvents({ MediaQueryListEvent });
+  // The lists with a `change` listener: they stay alive, and `mediaUpdate` evaluates them. A list without a
+  // listener goes away at the next `prune`.
+  const listened = new Set();
+  let pruneAt = 64, mediaCount = 0, mediaRound = 0;
+  const prune = () => {
+    for (const m of listened) if (!$.listens(m, 'change')) listened.delete(m);
+    pruneAt = Math.max(64, listened.size * 2);
+  };
   class MediaQueryList extends win.EventTarget {
-    #media;
+    // `#first` is the answer at the time `#round`: the list is newer than the evaluation before that round.
+    #media; #number = mediaCount++; #round = mediaRound; #first;
     constructor(key, media) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       super();
       this.#media = media;
+      this.#first = $.matchMedia(media);
+    }
+    static {
+      hooks.mediaListened = (target) => {
+        if (!(#media in target)) return;
+        listened.add(target);
+        if (listened.size >= pruneAt) prune();
+      };
+      // Rust calls this function in a frame after a change of the device (`Page::media_events`).
+      hooks.mediaUpdate = () => {
+        prune();
+        const changed = [];
+        for (const m of listened) {
+          const matches = $.matchMedia(m.#media);
+          if (matches !== (m.#round === mediaRound ? m.#first : $.matchMedia(m.#media, true))) changed.push({ m, matches });
+        }
+        mediaRound++;
+        changed.sort((a, b) => a.m.#number - b.m.#number);
+        for (const { m, matches } of changed) dispatch.call(m, new MediaQueryListEvent('change', { __proto__: null, media: m.#media, matches }));
+      };
     }
     get media() { return this.#media; }
     get matches() { return $.matchMedia(this.#media); }

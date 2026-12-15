@@ -833,6 +833,7 @@ frame_core! {
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
     scrolled: ScrollTargets = Default::default(),
     scroll_ends: ScrollTargets = Default::default(),
+    media_device: Option<Device> = None,
     sheet_done: Vec<(usize, bool)> = Vec::new(),
     image_done: Vec<(String, bool)> = Vec::new(),
     fonts_changed: bool = false,
@@ -1235,6 +1236,8 @@ pub(crate) struct Core {
     pub(crate) scrolled: ScrollTargets,
     /// The scroll containers that had `scroll` and did not have `scrollend`.
     pub(crate) scroll_ends: ScrollTargets,
+    /// The device of the last evaluation of the media query lists of scripts (`Page::media_events`).
+    pub(crate) media_device: Option<Device>,
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
@@ -2789,6 +2792,7 @@ impl Page {
             resource_dispatch: Vec::new(),
             scrolled: Default::default(),
             scroll_ends: Default::default(),
+            media_device: None,
             sheet_done: Vec::new(),
             image_done: Vec::new(),
             fonts_changed: false,
@@ -3463,6 +3467,7 @@ impl Page {
         core.resource_dispatch.clear();
         core.scrolled = Default::default();
         core.scroll_ends = Default::default();
+        core.media_device = None;
         core.sheet_done.clear();
         core.image_done.clear();
         core.visual = None;
@@ -3920,7 +3925,7 @@ impl Page {
         self.c.drive_sockets();
         let next_timer = self.min_over_frames(|page| {
             let scrolled = !page.c.scrolled.order.is_empty() || (!page.c.scroll_ends.order.is_empty() && !page.touch_scrolls());
-            let script_timer = if page.c.frame_requested || scrolled { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
+            let script_timer = if page.c.frame_requested || scrolled || page.c.media_device.is_some_and(|d| d != page.c.device()) { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
             // While a transition or an animation runs, the page asks for the next frame.
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
@@ -4015,6 +4020,7 @@ impl Page {
         self.advance();
         self.run_timers();
         self.scroll_events();
+        self.media_events();
         // The transitions and the animations get the time of the Clock, and their events are dispatched.
         crate::animate::sample(&mut self.c, &mut self.dom);
         self.dispatch_effect_events();
@@ -4080,6 +4086,16 @@ impl Page {
     fn fire_scroll(&mut self, target: Option<NodeId>, name: &str) {
         let node = target.unwrap_or_else(|| self.dom.document());
         self.dispatch_event(node, DomEvent::new(name, target.is_none(), false));
+    }
+
+    /// Dispatches `change` at the `MediaQueryList` objects whose answer changed since the last frame (CSSOM View,
+    /// section 4.2, "evaluate media queries and report changes"; `hooks.mediaUpdate` of `js/dom.js`).
+    fn media_events(&mut self) {
+        let device = self.c.device();
+        if self.c.media_device != Some(device) {
+            self.task(|vm| js::hook(vm, "mediaUpdate", &[]).map(|_| ()));
+            self.c.media_device = Some(device);
+        }
     }
 
     /// Dispatches `resize` and `scroll` at `visualViewport` after a change of the viewport or of its scroll offset.
