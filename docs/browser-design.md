@@ -1153,6 +1153,18 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   line, so it does not stay after the end of a line that is full, and a line can break after each space, also
   between two spaces. A line does not break between a word and the first space after it. The spaces are in the
   min-content width. With `text-wrap-mode: nowrap` the value is `preserve`.
+- The preserved spaces and tabs at the end of a line that can wrap hang (CSS Text 4, section 4.3.2, phase II;
+  `build_line` in `layout/inline.rs`, `TextLayout::new` in `input/text.rs` for a `textarea`; tests:
+  `tests/hanging_spaces.rs`, `tests/pages/hanging-spaces.html`):
+  - At a soft line break they always hang: they have no part in the alignment, in the justification, and in the
+    width of the content. Before a forced line break and at the end of the block they hang only if they do not fit,
+    so the max-content width has them, and the min-content width does not have them.
+  - The space of `pre` (the lines do not wrap) and of `break-spaces` does not hang. A border or a padding between a
+    space and the end of the line stops the hanging.
+  - The spaces take the room between the text and the end of the line, and no more (the specification permits this).
+    Thus they are not overflow. Spaces that do not have their full width are a text fragment of their own, and a
+    caret or a selection in them is at the end of the line (`TextLeaf::scaled` in `editing/geom.rs`).
+  - Not done: U+3000 and the other space separators do not hang in the inline layout. U+3000 hangs in a `textarea`.
 - `text-wrap-style` computes, but each value lays out as `auto`: the lines of `balance` and `pretty` are the
   lines of `wrap`. `CSS.supports` is false for the other values.
 - Break opportunities come from the Unicode Line Breaking Algorithm: `crate::linebreak` is UAX 14 of Unicode 17.0.0
@@ -1201,11 +1213,10 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
   of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
 - Not done: a tab stop (a kept tab is eight spaces), `white-space-trim`, `hyphenate-character`,
-  `word-break: auto-phrase`, and the layout of `text-wrap-style: balance` and `pretty` (they are `auto`). The
-  spaces of `pre-wrap` at the end of a line do not hang: they are in the width of the line.
+  `word-break: auto-phrase`, and the layout of `text-wrap-style: balance` and `pretty` (they are `auto`).
 - A `textarea` breaks its lines at the same opportunities (`layout::linebreak::plain_breaks`, `input::text::wrap`):
   each paragraph of its value goes through the algorithm with the tailoring of `word-break`, `line-break`, and
-  `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line.
+  `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line and hang.
   With `overflow-wrap` other than `normal` (the style of the user agent has `break-word`), a word that is wider
   than the box breaks between two clusters. A line of a text control is a byte range of the value, so the
   caret, the selection, and the hit test read the same lines. The place after the last character of a line

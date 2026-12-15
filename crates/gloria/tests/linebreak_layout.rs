@@ -295,9 +295,10 @@ fn height(body: &str) -> f32 {
 
 #[test]
 fn break_spaces_breaks_after_each_space() {
-    // `pre-wrap`: the spaces at the end of a line stay on the line. `break-spaces`: a space takes room, and a
+    // `pre-wrap`: the spaces at the end of a line stay on the line, and their text
+    // item goes away if they do not fit. `break-spaces`: a space takes room, and a
     // line can break after each space (CSS Text 3, section 3).
-    assert_eq!(raw_lines("<p style='width:40px;white-space:pre-wrap'>aaa   b</p>"), ["aaa   ", "b"]);
+    assert_eq!(raw_lines("<p style='width:40px;white-space:pre-wrap'>aaa   b</p>"), ["aaa", "b"]);
     assert_eq!(raw_lines("<p style='width:40px;white-space:break-spaces'>aaa   b</p>"), ["aaa ", "  b"]);
     assert_eq!(raw_lines("<p style='width:50px;white-space:break-spaces'>aaa   b</p>"), ["aaa  ", " b"]);
     // The spaces at the end of the text make a line of their own.

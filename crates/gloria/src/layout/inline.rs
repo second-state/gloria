@@ -1000,6 +1000,18 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     }
     let empty = last_content.is_none() && !has_edges && !forced;
 
+    // The preserved spaces at the end of the line hang (CSS Text 4, section 4.3.2, phase II): the index of the
+    // first one. A border or a padding between a space and the end of the line stops them.
+    let mut hang_from = usize::MAX;
+    for (idx, u) in units[start..end].iter().enumerate().rev() {
+        match u {
+            Unit::Space { collapsible: true, .. } | Unit::Abs(_) | Unit::Float(_) | Unit::Done | Unit::Raw { .. } | Unit::Newline(..) => {}
+            Unit::Space { solid: false, run, .. } if runs[*run].wrap => hang_from = start + idx,
+            Unit::Open(k) | Unit::Close(k) if boxes[*k].dims.bp_h() == 0.0 => {}
+            _ => break,
+        }
+    }
+
     // Pass 1: the height of the line. Positions are distances above the baseline of the line.
     let (strut_a, strut_d) = leaded(strut, strut_lh);
     let mut max_a = strut_a;
@@ -1093,6 +1105,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
 
     // Pass 2: the widths, for the alignment.
     let mut content_width = 0.0f32;
+    let mut hang_width = 0.0f32;
     let mut spaces = 0usize;
     {
         let mut seen = false;
@@ -1109,7 +1122,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 }
                 Unit::Space { width, collapsible, text, .. } => {
                     let inside = seen && last_content.is_some_and(|l| idx < l);
-                    if !*collapsible || inside {
+                    if idx >= hang_from {
+                        if !*collapsible || inside {
+                            hang_width += width;
+                        }
+                    } else if !*collapsible || inside {
                         content_width += width;
                         if inside {
                             spaces += text.len();
@@ -1123,6 +1140,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         }
     }
     let avail = right - left;
+    // Before a forced line break and at the end of the block, the spaces hang only if they do not fit.
+    let kept = if forced || is_last { hang_width.min((avail - content_width).max(0.0)) } else { 0.0 };
+    content_width += kept;
     let free = if container_width.is_finite() { (avail - content_width).max(0.0) } else { 0.0 };
     let mut justify = 0.0;
     // `start` and `end` follow the direction of the paragraph.
@@ -1146,6 +1166,20 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
         }
     };
+
+    // The hanging spaces take the room up to the end of the line, and no more: they are not overflow, and the
+    // caret stays in the line.
+    let room = if !container_width.is_finite() || justify != 0.0 {
+        0.0
+    } else if rtl {
+        offset.max(0.0)
+    } else {
+        (avail - offset - content_width).max(0.0)
+    };
+    let shown = hang_width.min(kept + room);
+    // A fragment of their own has the spaces that are narrower than their text, or that are not justified.
+    let apart = shown + 0.01 < hang_width || justify != 0.0;
+    let mut hang_left = shown;
 
     // Pass 3: the leaves of the line in logical order: text, atomic inlines, the places of positioned boxes, and
     // the inline boxes without content on the line. The line breaks on the logical order; then rule L2 of the
@@ -1194,7 +1228,13 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             Unit::Space { text, width, run, collapsible, level, .. } => {
                 let inside = seen && last_content.is_some_and(|l| idx < l);
                 if !*collapsible || inside {
-                    let w = *width + if inside { justify * text.len() as f32 } else { 0.0 };
+                    let w = if idx >= hang_from {
+                        let w = width.min(hang_left);
+                        hang_left -= w;
+                        w
+                    } else {
+                        *width + if inside { justify * text.len() as f32 } else { 0.0 }
+                    };
                     prev_level = *level;
                     let leaf = Leaf { kind: LeafKind::Text { unit: idx, run: *run, space: true }, width: w, level: *level, node };
                     add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
@@ -1278,7 +1318,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     bidi::reorder(&mut order, |i| leaves[i].level);
 
     // Pass 4: the fragments in visual order. Coordinates are relative to the line box.
-    let mut x = left + offset;
+    let mut x = left + offset - if rtl { shown - kept } else { 0.0 };
     let mut line_children: Vec<Fragment> = Vec::new();
     let mut frames: Vec<OpenFrag> = Vec::new();
     // The text that is in work: consecutive leaves of one run with one level make one text fragment.
@@ -1289,6 +1329,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         text: String,
         width: f32,
         src: (u32, u32),
+        /// Hanging spaces in a fragment of their own.
+        hang: bool,
         /// The form of the text, or `None` for a word of vertical text with characters of two forms.
         flow: Option<TextFlow>,
     }
@@ -1320,7 +1362,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     node: run.node,
                     font: run.font,
                     ascent: run.metrics.ascent,
-                    justify,
+                    justify: if p.hang { 0.0 } else { justify },
                     rtl,
                     flow,
                     src,
@@ -1476,8 +1518,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let (Unit::Word { text, src, .. } | Unit::Space { text, src, .. }) = &units[*unit] else { unreachable!() };
                 let src = *src;
                 let flow = flow_of(*run, text);
+                let hang = apart && *unit >= hang_from;
                 match &mut pending {
-                    Some(p) if p.run == *run && p.level == leaf.level && flow.is_some() && p.flow == flow => {
+                    Some(p) if p.run == *run && p.level == leaf.level && p.hang == hang && flow.is_some() && p.flow == flow => {
                         // In a run from right to left, the visual order is the reverse of the logical order.
                         if leaf.level % 2 == 1 {
                             p.text.insert_str(0, text);
@@ -1489,7 +1532,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     }
                     _ => {
                         flush(&mut pending, &mut frames, &mut line_children, cx);
-                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src, flow });
+                        pending = Some(Pending { run: *run, level: leaf.level, x, text: text.clone(), width: leaf.width, src, hang, flow });
                     }
                 }
                 x += leaf.width;
@@ -1531,7 +1574,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
             LeafKind::Mark { run, at } => {
                 flush(&mut pending, &mut frames, &mut line_children, cx);
-                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at), flow: flow_of(*run, "") });
+                pending = Some(Pending { run: *run, level: leaf.level, x, text: String::new(), width: 0.0, src: (*at, *at), hang: false, flow: flow_of(*run, "") });
                 flush(&mut pending, &mut frames, &mut line_children, cx);
             }
             LeafKind::Empty => {}

@@ -218,14 +218,24 @@ impl TextLeaf {
         w
     }
 
+    /// The advance of the first `display` bytes of the text in a fragment with the width `width`. `full` is the
+    /// advance of the full text. Spaces that hang at the end of a line and do not fit stay at the end of it.
+    fn scaled(&self, host: &mut dyn TextHost, display: usize, full: f32, width: f32) -> f32 {
+        let x = self.advance(host, display);
+        if width < full && self.text.bytes().all(|b| b == b' ') {
+            x.min(width)
+        } else if full > 0.0 {
+            x * width / full
+        } else {
+            x
+        }
+    }
+
     /// The distance from the left end of the fragment to an offset of its text, in the plane of the line.
     /// `width` is the width of the fragment in that plane: the sum of the widths of its words can be different from the width of the text in one piece.
     pub(crate) fn x_of(&self, host: &mut dyn TextHost, display: usize, width: f32) -> f32 {
         let full = self.advance(host, self.text.len());
-        let mut x = self.advance(host, display);
-        if full > 0.0 {
-            x = x * width / full;
-        }
+        let x = self.scaled(host, display, full, width);
         if self.rtl {
             width - x
         } else {
@@ -237,20 +247,19 @@ impl TextLeaf {
     fn display_at(&self, host: &mut dyn TextHost, x: f32, width: f32) -> usize {
         let stops = edit::boundaries(&self.text);
         let full = self.advance(host, self.text.len());
-        let scale = if full > 0.0 { width / full } else { 1.0 };
         // The distance from the start of the text: from the right end in a fragment from right to left.
         let x = if self.rtl { width - x } else { x };
         let (mut low, mut high) = (0, stops.len() - 1);
         while low < high {
             let middle = (low + high).div_ceil(2);
-            if self.advance(host, stops[middle]) * scale <= x {
+            if self.scaled(host, stops[middle], full, width) <= x {
                 low = middle;
             } else {
                 high = middle - 1;
             }
         }
         if low + 1 < stops.len() {
-            let (a, b) = (self.advance(host, stops[low]) * scale, self.advance(host, stops[low + 1]) * scale);
+            let (a, b) = (self.scaled(host, stops[low], full, width), self.scaled(host, stops[low + 1], full, width));
             if x - a > b - x {
                 low += 1;
             }
