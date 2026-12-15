@@ -2242,7 +2242,8 @@ Rules of the changes:
 - A selection whose two ends are not in one editing host is not edited.
 - A `plaintext-only` host takes text and line breaks only: a format does nothing, and HTML goes in as its text.
 
-The formats. A format command with a selection puts each selected text node into a `b`, `i`, or `u` element. If
+The formats. A format command with a selection puts each selected text node into a `b`, `i`, or `u` element
+(`s`, `sub`, and `sup` for the commands of a script). If
 all of the selected text has the format (by an element of the format, or by its computed style), the command
 takes the format away: it splits the `b`, `strong`, `i`, `em`, `u`, or `ins` element around the text. A format
 that comes only from a style sheet stays. With a collapsed selection, the next text that the user types gets the
@@ -2277,14 +2278,69 @@ depend on the case.
 | `delete`, `forwardDelete` | `deleteContentBackward`, `deleteContentForward` |
 | `insertParagraph`, `insertLineBreak` | the same names |
 | `bold`, `italic`, `underline` | `formatBold`, `formatItalic`, `formatUnderline` |
+| `strikeThrough`, `subscript`, `superscript` | `formatStrikeThrough`, `formatSubscript`, `formatSuperscript` |
+| `foreColor`, `backColor`, `hiliteColor`, `fontName` | `formatFontColor`, `formatBackColor`, `formatBackColor`, `formatFontName`; `data` is the value |
+| `fontSize`, `unlink`, `formatBlock`, `insertImage` | the empty string |
+| `createLink` | `insertLink`; `data` is the URL |
+| `removeFormat` | `formatRemove` |
+| `insertOrderedList`, `insertUnorderedList`, `insertHorizontalRule` | the same names |
+| `indent`, `outdent` | `formatIndent`, `formatOutdent` |
+| `justifyLeft`, `justifyCenter`, `justifyRight`, `justifyFull` | `formatJustifyLeft`, `formatJustifyCenter`, `formatJustifyRight`, `formatJustifyFull` |
 | `undo`, `redo` | `historyUndo`, `historyRedo` |
 | `selectAll` | none: the command selects the editing host of the selection, or the body |
+| `styleWithCSS`, `useCSS`, `defaultParagraphSeparator` | none: the command sets a state of the document |
+
+The commands for formats and blocks (`editing/format.rs`, `format::Command`). Each one is one edit: one `input`
+event and one step of the history. A `plaintext-only` host takes none of them (`execCommand` gives false).
+
+- `strikeThrough`, `subscript`, and `superscript` are formats as `bold` is: the elements are `s`, `sub`, and
+  `sup` (`strike` and `del` count as `s`). `subscript` takes `superscript` away, and the reverse.
+- `foreColor`, `fontName`, and `fontSize` put each selected text node into a `font` element with `color`,
+  `face`, or `size`. `backColor` and `hiliteColor` make a `span` element with `background-color`. A color must
+  be a color of CSS; a hexadecimal color without the number sign gets one; another value makes the command give
+  false. `fontSize` takes a number from 1 to 7 (a larger number is 7), or a number with a sign that is relative
+  to 3. With a collapsed selection these commands change nothing.
+- `createLink` puts the selected text into `a` elements with the URL in `href`, and it takes the old links of
+  that text away. `unlink` takes the `a` elements away; with a collapsed selection in a link, it takes that link
+  away. `insertImage` replaces the selection with an `img` element.
+- A value of a script (a URL, a color, a font name) goes into an attribute of a new element with the functions
+  of the tree, never into HTML text. Thus markup in a value makes no element, and a `javascript:` URL in a
+  link is content, as it is in the content of `innerHTML`: the command runs nothing.
+- `removeFormat` takes the format elements of the editing specification away from the selected text (`b`, `i`,
+  `font`, `span`, `code`, and the others of `format::FORMAT_ELEMENTS`). A link and a block stay.
+- `styleWithCSS` with a value that is not `false` makes the format commands write `span` elements with a
+  declaration (`font-weight: bold`, `color`, `font-family`, `font-size` with a keyword), and `indent` a `div`
+  element with `margin-left: 40px`. A command takes away a `span` element that has the declaration of its
+  format. `useCSS` is the old name with the opposite value.
+- The block commands work on the blocks of the selection (`format::blocks`): the nearest block around each line.
+  Inline content that is directly in the host goes into a new block first, one block for each line. The element
+  of a new block is `div`, or `p` after `defaultParagraphSeparator` with the value `p`; `insertParagraph` uses
+  the same name.
+- `formatBlock` takes `address`, `blockquote`, `dd`, `div`, `h1` to `h6`, `p`, and `pre`, with or without angle
+  brackets. A block with one of these names (or `dt`) becomes the new element, without its attributes. Another
+  block (a list item, for example) keeps its element, and its content goes into the new element.
+- `insertUnorderedList` and `insertOrderedList` make each block an `li` element; blocks that are next to each
+  other share one list. If each block is an item of a list of that kind, the command takes the list away: the
+  items become blocks, and the list splits. An item of a list of the other kind moves into a list of the new kind.
+- `indent` puts the blocks into a `blockquote` element, and an item of a list into a list in its list.
+  `outdent` moves a block out of the nearest `blockquote` element (or `div` element of `styleWithCSS`), and an
+  item out of its list: an item of a list in a list becomes an item of the outer list, and an item of an
+  outer list becomes a block.
+- The `justify` commands set `text-align` in the `style` attribute of each block and remove its `align` attribute.
+- `insertHorizontalRule` replaces the selection with an `hr` element. A block that the caret is in splits.
+- After a block command, a boundary point of the selection that was in a replaced element is in the new element.
 
 `queryCommandSupported` is true for these names and false for each other name. `copy`, `cut`, and `paste` are
 not commands here: `execCommand` gives false for them, because only the user starts a clipboard action
 (`Page::copy`, `cut`, `paste`). `queryCommandEnabled` is true if the command can work now. `queryCommandState`
-is true if the selected text has the format of `bold`, `italic`, or `underline`; `queryCommandValue` gives the
-same state as the text `true` or `false` for these three, and the empty string for the others.
+is true if the selected text has the format of a format command (by an element, or by its computed style), if
+the first block of the selection is an item of a list of the kind of a list command, if its computed
+`text-align` is the alignment of a `justify` command, and for `styleWithCSS` if the state is on.
+`queryCommandValue` gives the state as the text `true` or `false` for the commands with a state. For
+`foreColor`, `backColor`, `hiliteColor`, `fontName`, and `fontSize` it gives the computed value at the first text of
+the selection: a color as `rgb()` (for the background: the first color behind the text that is not
+transparent), the first font family, and the number from 1 to 7 of the font size. For `formatBlock` it gives the
+name of the block, and for `defaultParagraphSeparator` `div` or `p`. It gives the empty string for the others.
 `queryCommandIndeterm` is false. A page with a frame of the same origin in design mode can call the commands
 of the document of the frame; a deletion at a collapsed selection then removes one character of a text node,
 because the script has no layout of the other document.
@@ -2320,8 +2376,10 @@ host have the same events in the same order (UI Events, section 3.8.5). The targ
 
 The tests are `crates/gloria/tests/composition_events.rs`.
 
-Not implemented: the other commands (lists, links, colors, alignment, `formatBlock`, `indent`, `styleWithCSS`),
-the drop of dragged content (and `dataTransfer` of `insertFromDrop`), and spelling. A text control in an editing host edits as a text control.
+Not implemented: the commands `insertBrOnReturn`, `enableObjectResizing`, `enableInlineTableEditing`,
+`enableAbsolutePositionEditor`, `contentReadOnly`, `decreaseFontSize`, `increaseFontSize`, and `heading`
+(other browsers removed them or never had them); a value format for the text that the user types next at a
+collapsed selection; the drop of dragged content (and `dataTransfer` of `insertFromDrop`); and spelling. A text control in an editing host edits as a text control.
 
 ## 8. The host interfaces
 

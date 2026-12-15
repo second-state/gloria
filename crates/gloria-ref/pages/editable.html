@@ -15,6 +15,10 @@
 
   #editor, #plain { padding: 8px 12px; background: white; border: 1px solid #9aa5b1; border-radius: 6px; }
   #editor { min-height: 96px; }
+  #editor blockquote { margin: 0 0 8px 24px; }
+  #editor ul, #editor ol { margin: 0 0 8px; padding-left: 24px; }
+  #tools { margin: 0 0 6px; }
+  #tools button { font: 12px sans-serif; padding: 2px 6px; margin: 0 2px 2px 0; }
   #editor:focus, #plain:focus { outline: 2px solid #2463eb; }
   #editor p:last-child { margin-bottom: 0; }
   #log { margin: 0; min-height: 84px; padding: 8px 12px; font: 12px/1.4 monospace; white-space: pre-wrap; background: #1f2933; color: #c7f0d8; }
@@ -27,6 +31,21 @@
 <p>One press on <span class="all">this piece</span> selects all of it.</p>
 
 <h2>An editing host</h2>
+<!-- Each button runs a command of document.execCommand for the selection of the host. -->
+<div id="tools">
+  <button data-command="strikeThrough">Strike</button>
+  <button data-command="superscript">Sup</button>
+  <button data-command="foreColor" data-value="#c0392b">Red</button>
+  <button data-command="hiliteColor" data-value="#fff3a3">Mark</button>
+  <button data-command="createLink" data-value="https://example.org/">Link</button>
+  <button data-command="formatBlock" data-value="h2">Heading</button>
+  <button data-command="insertUnorderedList">List</button>
+  <button data-command="indent">Indent</button>
+  <button data-command="outdent">Outdent</button>
+  <button data-command="justifyCenter">Center</button>
+  <button data-command="insertHorizontalRule">Rule</button>
+  <button data-command="removeFormat">Clear</button>
+</div>
 <div id="editor" contenteditable="true"><p>Type here. <b>Ctrl+B</b>, <i>Ctrl+I</i>, and <u>Ctrl+U</u> change the format.</p><p>Enter makes a paragraph. Ctrl+Z takes an edit back.</p></div>
 
 <h2>An editing host for text only</h2>
@@ -45,6 +64,14 @@
   };
   for (const type of ['beforeinput', 'input']) {
     document.addEventListener(type, (e) => note(type + ' ' + e.inputType + (e.data === null ? '' : ' ' + JSON.stringify(e.data))));
+  }
+  for (const type of ['compositionstart', 'compositionupdate', 'compositionend']) {
+    document.addEventListener(type, (e) => note(type + ' ' + JSON.stringify(e.data)));
+  }
+  for (const button of document.querySelectorAll('#tools button')) {
+    // The press must not move the focus out of the editing host.
+    button.addEventListener('mousedown', (e) => e.preventDefault());
+    button.addEventListener('click', () => document.execCommand(button.dataset.command, false, button.dataset.value || ''));
   }
   for (const type of ['copy', 'cut', 'paste']) {
     document.addEventListener(type, (e) => note(type + ' ' + JSON.stringify(e.clipboardData.getData('text/plain'))));

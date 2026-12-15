@@ -151,10 +151,6 @@
     queryCommandEnabled(command) { return $.commandEnabled(this, str(command)); },
     queryCommandState(command) { return $.commandState(this, str(command)); },
     queryCommandIndeterm(command) { $.designMode(this); str(command); return false; },
-    queryCommandValue(command) {
-      command = str(command);
-      const name = command.toLowerCase();
-      return name === 'bold' || name === 'italic' || name === 'underline' ? String($.commandState(this, command)) : ($.designMode(this), '');
-    },
+    queryCommandValue(command) { return $.commandValue(this, str(command)); },
   });
 })
