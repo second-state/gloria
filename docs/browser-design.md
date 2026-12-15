@@ -1132,6 +1132,9 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - A line box becomes shorter next to a float. A box that makes a new BFC goes next to the floats or below them.
 - `clear` moves a box below the floats. The height of a BFC root includes its floats.
   A `br` element with `clear` (the property or the attribute of HTML) moves the next line below the floats.
+- The max-content width of a block container has its floats (`float::FloatRun`): the floats in a row add their
+  widths, and the line or the box with a BFC after them goes next to them. A float or a box with `clear` starts a
+  new row. The min-content width is the widest of the floats and of the words.
 
 ### Inline layout
 

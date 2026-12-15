@@ -17,7 +17,7 @@ pub mod tree;
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::host::{FontId, FontMetrics, FontQuery, TextHost};
 use crate::style::*;
-use float::FloatCtx;
+use float::{FloatCtx, FloatRun};
 use fragment::{BoxContent, BoxFrag, FragKind, Fragment};
 use std::collections::HashMap;
 use crate::writing::Mode;
@@ -618,20 +618,30 @@ impl<'a> LayoutCx<'a> {
         } else {
             let (mut min, mut max) = (0.0f32, 0.0f32);
             // The floats in a row add their widths for the max-content width.
-            let mut float_run = 0.0f32;
+            let mut floats = FloatRun::default();
             for c in &b.children {
                 if c.is_out_of_flow() || matches!(c.kind, BoxKind::Marker(_)) {
                     continue;
                 }
                 let (cmin, cmax) = self.outer_intrinsic(c);
                 min = min.max(cmin);
+                floats.clear(c.style.clear);
                 if c.is_floating() {
-                    float_run += cmax;
-                    max = max.max(float_run);
-                } else {
-                    float_run = 0.0;
-                    max = max.max(cmax);
+                    floats.add(c.style.float, cmax);
+                    max = max.max(floats.width());
+                    continue;
                 }
+                // A box that makes a block formatting context goes next to the floats, and the lines of an
+                // anonymous block do too. The content of another block can flow below the floats.
+                let beside = block::establishes_bfc(c) || (c.node.is_none() && c.has_inline_children());
+                let cmax = if beside && floats.width() > 0.0 {
+                    let margin = self.dims(&c.style, 0.0).margin;
+                    cmax - margin.horizontal() + floats.left.max(margin.left) + floats.right.max(margin.right)
+                } else {
+                    cmax
+                };
+                max = max.max(cmax);
+                floats = FloatRun::default();
             }
             (min, max)
         }

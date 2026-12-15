@@ -1,7 +1,7 @@
 //! Inline layout: line boxes, line breaking, and vertical alignment (CSS 2.2 sections 9.4.2 and 10.8).
 
 use super::block::Flow;
-use super::float::FloatCtx;
+use super::float::{FloatCtx, FloatRun};
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use super::linebreak::{cluster_start, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR};
 use super::tree::{BoxKind, LayoutBox};
@@ -674,6 +674,8 @@ pub fn layout_inline<'a>(
     let mut i = 0usize;
     let mut open: Vec<usize> = Vec::new();
     let mut first_line = true;
+    // For the max-content width: the floats next to the line in work.
+    let mut beside = FloatRun::default();
 
     // The loop stops if the pass is above its limit: the page does not use the result.
     while i < units.len() && !super::meter::over() {
@@ -713,7 +715,14 @@ pub fn layout_inline<'a>(
                     let fb: &'a LayoutBox = fb;
                     if measuring {
                         let (min, max) = cx.outer_intrinsic(fb);
-                        flow.max_line_width = flow.max_line_width.max(if width.is_finite() { min } else { max });
+                        if width.is_finite() {
+                            flow.max_line_width = flow.max_line_width.max(min);
+                        } else {
+                            // The floats are next to the content of the line.
+                            beside.clear(fb.style.clear);
+                            beside.add(fb.style.float, max);
+                            flow.max_line_width = flow.max_line_width.max(beside.width());
+                        }
                     } else {
                         // A float goes on this line if the line is empty or if the float fits next to the content.
                         let fits = !has_content || {
@@ -894,7 +903,9 @@ pub fn layout_inline<'a>(
             para += 1;
         }
         if let Some(line) = line {
-            flow.max_line_width = flow.max_line_width.max(line.content_width + indent);
+            flow.max_line_width = flow.max_line_width.max(line.content_width + indent + beside.width());
+            // After a forced line break, the next line can be below the floats.
+            beside = FloatRun::default();
             if flow.first_baseline.is_none() {
                 flow.first_baseline = Some(y + line.baseline);
             }

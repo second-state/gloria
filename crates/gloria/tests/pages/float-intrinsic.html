@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<title>The max-content width of a box with floats</title>
+<style>html,body{margin:0;font-size:10px;line-height:12px}
+.s{float:left;clear:both;margin-bottom:4px}
+.l{float:left;width:40px;height:10px} .r{float:right;width:30px;height:10px} .c{clear:left}
+.b{overflow:hidden}
+</style>
+<!-- The max-content width has the floats and the content of the line next to them. -->
+<div class=s id=inline><div class=l></div>abcd<div class=r></div></div>
+<!-- The white space between the floats makes no line. -->
+<div class=s id=items> <div class=l></div> <div class=l></div> <div class=l></div> </div>
+<!-- A float with `clear` starts a new row of floats. -->
+<div class=s id=clear><div class=l></div><div class="l c"></div><div class=r></div></div>
+<!-- After a forced line break, the line is below the floats. -->
+<div class=s id=forced><div class=l></div>ab<br>abcdefghijklmno</div>
+<!-- A box that makes a block formatting context goes next to the floats. Another block does not count them. -->
+<div class=s id=context><div class=l></div><div class=b>abcdef</div></div>
+<div class=s id=block><div class=l></div><div>abcdefghijkl</div></div>
