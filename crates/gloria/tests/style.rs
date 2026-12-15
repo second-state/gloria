@@ -671,7 +671,8 @@ fn background_layers_parse_to_lists() {
     assert_eq!(a.background_image.0[2], BgImage::None);
     // `right 10px` is 100% - 10px.
     assert_eq!(a.background_position.0[0], [LP::new(-10.0, 1.0), LP::new(-5.0, 1.0)]);
-    assert_eq!(a.background_position.0[1], [LP::ZERO, LP::ZERO]);
+    // The initial value is `0% 0%`.
+    assert_eq!(a.background_position.0[1], [LP::percent(0.0), LP::percent(0.0)]);
     assert_eq!(a.background_size.0[0], BgSize::Explicit(Size::Lp(LP::px(20.0)), Size::Auto));
     assert_eq!(a.background_repeat.0[..2], [BgRepeat::NO_REPEAT, BgRepeat { x: RepeatMode::Space, y: RepeatMode::Round }]);
     assert_eq!(a.background_attachment.0[..], [BgAttachment::Fixed, BgAttachment::Scroll, BgAttachment::Scroll]);

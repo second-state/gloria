@@ -7,12 +7,12 @@
 
 use super::fragment::{BoxContent, Fragment};
 use super::tree::{BoxKind, LayoutBox};
-use super::{Cb, LayoutCx};
+use super::{BoxHeight, Cb, LayoutCx};
 use crate::geom::{Rect, Size as GSize};
 use crate::style::*;
 
 /// Lays out the box. The fragment is at (0, 0).
-pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, box_height: BoxHeight) -> Fragment {
     let style = &b.style;
     let (legend, content) = (&b.children[0], &b.children[1]);
     let mut dims = cx.dims(style, cb.width);
@@ -46,12 +46,12 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     let extra = space - dims.border.top;
 
     // The part of the legend that is not in the border takes its space from a height that the style gives.
-    let height = forced_height.or_else(|| cx.definite_height(style, cb.height, &dims).map(|h| cx.clamp_height(style, h, cb.height, &dims)));
+    let height = cx.known_height(style, box_height, cb.height, &dims);
     let mark = cx.abs.len();
     let mut body = cx.layout_box(content, content_w, inner_cb, height.map(|h| (h - extra).max(0.0)));
     let used = match height {
         Some(h) => (h - extra).max(0.0),
-        None => (cx.auto_height(style, body.rect.height + extra, cb.height, &dims) - extra).max(0.0),
+        None => (cx.content_height(style, box_height, body.rect.height + extra, cb.height, &dims) - extra).max(0.0),
     };
     if used > body.rect.height && content.kind != BoxKind::Block {
         // `min-height` makes the box higher: a flex container and a grid align their content in the new height.

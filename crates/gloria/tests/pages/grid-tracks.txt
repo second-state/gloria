@@ -55,8 +55,8 @@ viewport <anon> 0,0 400x367
         block <div#s2> 50,175 250x12
           line 50,175 250x12
             text "bb" 50,176 10x10
-        block <div#s3> 0,187 27.5x12
-          line 0,187 27.5x12
+        block <div#s3> 0,187 5x12
+          line 0,187 5x12
             text "c" 0,188 5x10
       grid <div#minh> 0,204 300x100
         block <div#h1> 0,204 150x100

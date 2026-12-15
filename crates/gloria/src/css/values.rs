@@ -49,6 +49,9 @@ impl LP {
         LP::new(px, 0.0)
     }
     pub const fn percent(percent: f32) -> LP {
+        if percent == 0.0 {
+            return LP::ZERO_PERCENT;
+        }
         LP::new(0.0, percent)
     }
     pub fn resolve(&self, base: f32) -> f32 {
@@ -208,7 +211,6 @@ impl Len {
             Len::Vh(v) => LP::px(v * ctx.vh / 100.0),
             Len::Vmin(v) => LP::px(v * ctx.vw.min(ctx.vh) / 100.0),
             Len::Vmax(v) => LP::px(v * ctx.vw.max(ctx.vh) / 100.0),
-            Len::Pct(0.0) => LP::ZERO_PERCENT,
             Len::Pct(v) => LP::percent(*v),
             Len::Calc(c) => match c.eval(ctx) {
                 CalcValue::Len(lp) => lp,

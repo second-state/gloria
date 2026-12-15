@@ -3,7 +3,7 @@
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use super::tree::{BoxKind, Control, Fieldset, LayoutBox, Marker};
-use super::{inline, Cb, Dims, LayoutCx};
+use super::{inline, BoxHeight, Cb, Dims, LayoutCx};
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
 
@@ -77,7 +77,10 @@ impl<'a> LayoutCx<'a> {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
             (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
             (BoxKind::Orthogonal, _) if !super::parallel(b) => return self.auto_or_specified_width(b, cb, available, dims),
-            (_, Size::Auto | Size::Stretch) => available - dims.margin.horizontal() - dims.bp_h(),
+            // A definite height and `aspect-ratio` give the width.
+            (_, Size::Auto) if self.ratio_width(style, cb.height, dims).is_some() => return self.auto_or_specified_width(b, cb, available, dims),
+            (_, Size::Auto) => self.limit_by_ratio(style, available - dims.margin.horizontal() - dims.bp_h(), cb.height, dims),
+            (_, Size::Stretch) => available - dims.margin.horizontal() - dims.bp_h(),
             // `calc-size(auto, ...)`: `size` is the width that `auto` gives.
             (_, Size::Calc(c)) if c.basis == SizeBasis::Auto && b.control.is_none() => {
                 let fill = (available - dims.margin.horizontal() - dims.bp_h()).max(0.0);
@@ -357,6 +360,8 @@ impl<'a> LayoutCx<'a> {
 
         let mut bottom_margin = Margin::of(dims.margin.bottom);
         let mut through = false;
+        // The percentages in an anonymous block read the height of the block around it (CSS 2.2, section 9.2.1.1).
+        let anonymous = c.node.is_none() && c.kind == BoxKind::Block && style.height.is_auto();
         let mut frag = if independent {
             self.layout_box(c, content_w, cb, None)
         } else {
@@ -365,7 +370,7 @@ impl<'a> LayoutCx<'a> {
             let collapse_top = dims.border.top == 0.0 && dims.padding.top == 0.0;
             let collapse_bottom = dims.border.bottom == 0.0 && dims.padding.bottom == 0.0 && inner_h.is_none();
             let content_origin = Point::new(origin.x + x + dims.content_x(), origin.y + cy + dims.content_y());
-            let flow = self.layout_contents(c, content_w, inner_h, floats, content_origin, collapse_top, collapse_bottom);
+            let flow = self.layout_contents(c, content_w, inner_h.or(cb.height.filter(|_| anonymous)), floats, content_origin, collapse_top, collapse_bottom);
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             let grow = if ratio_h.is_some() && style.overflow_y == Overflow::Visible { flow.height } else { 0.0 };
             let content_h = match inner_h {
@@ -542,16 +547,20 @@ impl<'a> LayoutCx<'a> {
     }
 
     /// Lays out a block container that makes its own block formatting context. The fragment is at (0, 0).
-    pub fn layout_block_root(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+    pub fn layout_block_root(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
         let style = &b.style;
         let dims = self.dims(style, cb.width);
         let mark = self.abs.len();
-        let ratio_h = if forced_height.is_none() { self.ratio_height(style, content_w, cb.height, &dims) } else { None };
-        let inner_h = forced_height.or_else(|| self.definite_height(style, cb.height, &dims)).or(ratio_h);
+        let ratio_h = match height {
+            BoxHeight::Style => self.ratio_height(style, content_w, cb.height, &dims),
+            BoxHeight::Content => self.ratio(b).map(|r| r.height(content_w, &dims)),
+            BoxHeight::Fixed(_) | BoxHeight::Loose(_) => None,
+        };
+        let inner_h = self.known_height(style, height, cb.height, &dims).or(ratio_h);
         let mut floats = FloatCtx::new();
-        let flow = self.layout_contents(b, content_w, inner_h, &mut floats, Point::default(), false, false);
+        let flow = self.layout_contents(b, content_w, height.base(inner_h), &mut floats, Point::default(), false, false);
         let content_h = match inner_h {
-            Some(h) if forced_height.is_some() => h,
+            Some(h) if height.value().is_some() => h,
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             Some(h) if ratio_h.is_some() && style.overflow_y == Overflow::Visible => {
                 self.clamp_height(style, h.max(flow.height), cb.height, &dims)
@@ -563,7 +572,7 @@ impl<'a> LayoutCx<'a> {
                 if let (_, Some(ch)) = self.control_size(b) {
                     h = ch;
                 }
-                self.auto_height(style, h, cb.height, &dims)
+                self.content_height(style, height, h, cb.height, &dims)
             }
         };
         self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark)

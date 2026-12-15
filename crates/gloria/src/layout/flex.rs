@@ -2,7 +2,7 @@
 
 use super::fragment::Fragment;
 use super::tree::{BoxKind, LayoutBox};
-use super::{AbsPending, Cb, Dims, LayoutCx};
+use super::{AbsPending, BoxHeight, Cb, Dims, LayoutCx};
 use crate::geom::{Point, Size as GSize};
 use crate::style::*;
 
@@ -16,6 +16,10 @@ struct Item<'a> {
     max_main: f32,
     /// The used main size (content box).
     main: f32,
+    /// True if the flex base size does not come from the content. Then the used main size is definite.
+    definite: bool,
+    /// The content-box height of the stretch in a row, if it is definite before the layout of the item.
+    stretched: Option<f32>,
     frozen: bool,
     /// The used cross size (border box).
     cross: f32,
@@ -66,10 +70,16 @@ fn align(b: &LayoutBox, container: &ComputedStyle) -> AlignItems {
     }
 }
 
+/// True if the baseline of an item in a row takes part in the alignment of its line: an `auto` margin on the cross
+/// axis takes the place of the alignment.
+fn on_baseline(b: &LayoutBox, container: &ComputedStyle) -> bool {
+    is_row(container) && align(b, container) == AlignItems::Baseline && !b.style.margin_top.is_auto() && !b.style.margin_bottom.is_auto()
+}
+
 /// The content-box cross size of an item, if it is definite before the layout of the item: the size that the
 /// style gives, or the size of the stretch in the one line of a container with a definite cross size (section
 /// 9.8). The limits apply. `cb` is the content box of the container.
-fn definite_cross<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, container: &ComputedStyle, cb: Cb, dims: &Dims) -> Option<f32> {
+fn item_cross<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, container: &ComputedStyle, cb: Cb, dims: &Dims) -> Option<f32> {
     let cs = &b.style;
     let row = is_row(container);
     let given = if row { cx.definite_height(cs, cb.height, dims) } else { cx.definite_width(cs, cb.width, dims) };
@@ -91,7 +101,7 @@ fn definite_cross<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, container: &Compu
 /// The content-box main size that the ratio of an item gives from its definite cross size.
 fn transferred<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, container: &ComputedStyle, cb: Cb, dims: &Dims) -> Option<f32> {
     let ratio = cx.ratio(b)?;
-    let cross = definite_cross(cx, b, container, cb, dims)?;
+    let cross = item_cross(cx, b, container, cb, dims)?;
     Some(if is_row(container) { ratio.width(cross, dims) } else { ratio.height(cross, dims) })
 }
 
@@ -106,25 +116,28 @@ fn flex_items(b: &LayoutBox) -> Vec<&LayoutBox> {
     items
 }
 
-/// The min-content and max-content widths of a flex container.
-pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
+/// The min-content and max-content widths of a flex container. `height` is its content-box height, if it is
+/// definite.
+pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32>) -> (f32, f32) {
     let style = &b.style;
     let row = is_row(style);
     let items = flex_items(b);
     let gap = if row { style.column_gap.px } else { 0.0 };
     let gaps = gap * items.len().saturating_sub(1) as f32;
     let (mut min, mut max) = (0.0f32, 0.0f32);
-    // The height of the container, for the items that get their width from it. A percentage has no base here.
-    let dims = cx.dims(style, 0.0);
-    let height = cx.definite_height(style, None, &dims).map(|h| cx.clamp_height(style, h, None, &dims));
     for c in items {
-        let (mut cmin, mut cmax) = cx.outer_intrinsic(c);
         let dims = cx.dims(&c.style, 0.0);
+        // The height of a stretched item is definite if the height of the container is.
+        let cb = Cb { width: 0.0, height };
+        let own = if row { item_cross(cx, c, style, cb, &dims) } else { cx.own_height(&c.style, height, &dims) };
+        let (mut cmin, mut cmax) = cx.contributions(c, height, own);
         let outer = dims.bp_h() + dims.margin.horizontal();
         // `stretch` as a limit has no containing block here.
         let limits = ![c.style.min_width, c.style.max_width].iter().any(Size::needs_base);
-        if row && c.style.width.is_auto() {
-            if let Some(w) = transferred(cx, c, style, Cb { width: 0.0, height }, &dims) {
+        if row && (c.style.width.is_auto() || c.style.width.needs_base()) && !matches!(c.kind, BoxKind::Replaced(_)) {
+            if let Some(w) = transferred(cx, c, style, cb, &dims) {
+                // The automatic minimum width of a box with a ratio is its min-content width.
+                let w = if c.style.clips_overflow() || !c.style.min_width.is_auto() { w } else { w.max(cx.intrinsic_in(c, own).0) };
                 let w = if limits { cx.clamp_width(c, w, 0.0, &dims) } else { w };
                 (cmin, cmax) = (w + outer, w + outer);
             }
@@ -142,7 +155,7 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
             // only one of the two has its contribution on that side of the hypothetical size.
             let mut w = base;
             if c.style.min_width.is_auto() && !c.style.clips_overflow() {
-                w = w.max(cx.intrinsic(c).0.min(cmin - outer));
+                w = w.max(cx.intrinsic_in(c, own).0.min(cmin - outer));
             }
             let hyp = if limits { cx.clamp_width(c, w, 0.0, &dims) } else { w } + outer;
             let used = |v: f32| {
@@ -173,9 +186,9 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox) -> (f32, f32) {
 }
 
 /// Lays out one item with a content-box size. The positioned boxes that the layout records go into the item.
-fn layout_item<'a>(cx: &mut LayoutCx<'a>, item: &mut Item<'a>, width: f32, cb: Cb, forced_height: Option<f32>) {
+fn layout_item<'a>(cx: &mut LayoutCx<'a>, item: &mut Item<'a>, width: f32, cb: Cb, height: impl Into<BoxHeight>) {
     let mark = cx.abs.len();
-    let frag = cx.layout_box(item.b, width, cb, forced_height);
+    let frag = cx.layout_box(item.b, width, cb, height);
     item.abs = cx.abs.drain(mark..).collect();
     item.frag = Some(frag);
 }
@@ -201,7 +214,7 @@ fn column_item_width<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, container: &Com
     }
 }
 
-pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, forced_height: Option<f32>) -> Fragment {
+pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
     let style = &b.style;
     let dims = cx.dims(style, cb.width);
     let row = is_row(style);
@@ -213,22 +226,16 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     // the right one in a row and the bottom one in a column. `cross_flipped` does the same for the cross axis.
     let cross_flipped = (style.flex_wrap == FlexWrap::WrapReverse) != (!row && rtl);
     let wrap = style.flex_wrap != FlexWrap::Nowrap;
-    let definite_h = forced_height.or_else(|| {
-        cx.definite_height(style, cb.height, &dims).map(|h| cx.clamp_height(style, h, cb.height, &dims))
-    });
-    let item_cb = Cb { width: content_w, height: definite_h };
-    let main_gap = if row { style.column_gap.resolve(content_w) } else { style.row_gap.resolve(definite_h.unwrap_or(0.0)) };
-    let cross_gap = if row { style.row_gap.resolve(definite_h.unwrap_or(0.0)) } else { style.column_gap.resolve(content_w) };
+    // The height of the container, and the same height if the percentages of the items can read it.
+    let definite_h = cx.known_height(style, height, cb.height, &dims);
+    let item_cb = Cb { width: content_w, height: height.base(definite_h) };
+    let main_gap = if row { style.column_gap.resolve(content_w) } else { style.row_gap.resolve(item_cb.height.unwrap_or(0.0)) };
+    let cross_gap = if row { style.row_gap.resolve(item_cb.height.unwrap_or(0.0)) } else { style.column_gap.resolve(content_w) };
+    // The used main size of an item in a column is definite if the height of the container is (section 9.8), or
+    // if the flex base size is.
+    let main_height = |item: &Item| if item_cb.height.is_some() || item.definite { BoxHeight::Fixed(item.main) } else { BoxHeight::Loose(item.main) };
     let definite_main = if row { Some(content_w) } else { definite_h };
     let definite_cross = if row { definite_h } else { Some(content_w) };
-
-    for c in &b.children {
-        if c.is_out_of_flow() {
-            // The static position is the start corner of the content box (CSS Flexible Box Layout 1, section 4.1).
-            let rtl = style.direction == Direction::Rtl;
-            cx.push_abs(c, Point::new(dims.content_x() + if rtl { content_w } else { 0.0 }, dims.content_y()), rtl);
-        }
-    }
 
     // Section 9.2: the flex base size and the hypothetical main size of each item.
     let mut items: Vec<Item<'a>> = Vec::new();
@@ -243,6 +250,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             min_main: 0.0,
             max_main: f32::INFINITY,
             main: 0.0,
+            definite: false,
+            stretched: None,
             frozen: false,
             cross: 0.0,
             frag: None,
@@ -259,7 +268,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         // `stretch`: the margin box has the main size of the container. `None` without a definite main size.
         let stretch = definite_main.map(|m| (m - bp_main - if row { idims.margin.horizontal() } else { idims.margin.vertical() }).max(0.0));
         let definite = |size: Size| match size {
-            Size::Lp(lp) => lp.resolve_opt(definite_main).map(to_content),
+            Size::Lp(lp) => lp.resolve_opt(if row { Some(content_w) } else { item_cb.height }).map(to_content),
             Size::Stretch => stretch,
             _ => None,
         };
@@ -279,26 +288,42 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             kw => keyword(cx, kw),
         };
         // The main size from the ratio of the item and from its definite cross size (section 9.2, step 3, B).
-        let transferred = transferred(cx, c, style, item_cb, &idims);
+        // In a column, the layout of the content of a box gives this size too, and it knows if the content is higher.
+        let transferred = if row || matches!(c.kind, BoxKind::Replaced(_)) { transferred(cx, c, style, item_cb, &idims) } else { None };
+        // The height of an item in a row, for the percentages in its content.
+        let cross = if row { item_cross(cx, c, style, item_cb, &idims) } else { None };
         // The content size on the main axis. In a column, it is the height after layout at the width of the item.
         let mut content_main: Option<f32> = None;
+        // The main size of a replaced item from its content: neither its main size property nor its limits on the
+        // main axis change it.
+        let replaced_main = |cx: &mut LayoutCx<'a>, r| {
+            let given = if row { (None, cx.definite_height(cs, item_cb.height, &idims)) } else { (cx.definite_width(cs, content_w, &idims), None) };
+            let fill = (content_w - idims.bp_h() - idims.margin.horizontal()).max(0.0);
+            let size = cx.replaced_size_of(c, r, item_cb, &idims, fill, given, (!row, row));
+            if row { size.width } else { size.height }
+        };
         let mut content_size = |cx: &mut LayoutCx<'a>, item: &mut Item<'a>| -> f32 {
             if let Some(v) = transferred.or(content_main) {
                 return v;
             }
-            let v = if row {
-                match (&c.kind, cx.control_size(c).0) {
-                    (BoxKind::Replaced(r), _) => cx.replaced_size(c, r, item_cb, &idims).width,
-                    (_, Some(w)) => w,
-                    _ => cx.intrinsic(c).1,
+            let v = match &c.kind {
+                BoxKind::Replaced(r) => replaced_main(cx, r),
+                _ if row => match cx.control_size(c).0 {
+                    Some(w) => w,
+                    None => {
+                        let (min, max) = cx.intrinsic_in(c, cross);
+                        cx.limit_by_ratio(cs, max, item_cb.height, &idims).max(min)
+                    }
+                },
+                _ => {
+                    let w = column_item_width(cx, item, style, content_w, item_cb);
+                    column_content_height(item, cx, w, item_cb)
                 }
-            } else {
-                let w = column_item_width(cx, item, style, content_w, item_cb);
-                column_content_height(item, cx, w, item_cb)
             };
             content_main = Some(v);
             v
         };
+        item.definite = definite_basis.is_some();
         item.base = match definite_basis {
             Some(v) => v,
             None => {
@@ -325,15 +350,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             _ if min_keyword.is_some() => min_keyword.unwrap_or(0.0),
             _ if cs.clips_overflow() => 0.0,
             _ => {
-                let content = if matches!(c.kind, BoxKind::Replaced(_)) {
-                    content_size(cx, &mut item)
-                } else if row {
-                    cx.intrinsic(c).0
-                } else if transferred.is_some() {
-                    let w = column_item_width(cx, &item, style, content_w, item_cb);
-                    column_content_height(&mut item, cx, w, item_cb)
-                } else {
-                    content_size(cx, &mut item)
+                let content = match &c.kind {
+                    // The size of the content does not read the main size property.
+                    BoxKind::Replaced(r) => transferred.unwrap_or_else(|| replaced_main(cx, r)),
+                    _ if row => cx.intrinsic_in(c, cross).0.max(transferred.unwrap_or(0.0)),
+                    _ => content_size(cx, &mut item),
                 };
                 let suggestion = match definite(main_prop) {
                     Some(s) => content.min(s),
@@ -451,11 +472,27 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     for item in items.iter_mut() {
         if row {
             let main = item.main;
-            layout_item(cx, item, main, item_cb, None);
+            // The stretch in a container with a definite height needs no layout before it.
+            item.stretched = if item.b.style.height.is_auto() { item_cross(cx, item.b, style, item_cb, &item.dims) } else { None };
+            let h = item.stretched;
+            layout_item(cx, item, main, item_cb, h);
         } else {
-            let w = column_item_width(cx, item, style, content_w, item_cb);
             let main = item.main;
-            layout_item(cx, item, w, item_cb, Some(main));
+            let h = main_height(item);
+            let cs = &item.b.style;
+            let w = match cx.ratio(item.b) {
+                // The used main size and the ratio give an `auto` width that the stretch does not give.
+                Some(ratio) if cs.width.is_auto() && item_cross(cx, item.b, style, item_cb, &item.dims).is_none() => {
+                    let least = match item.b.kind {
+                        BoxKind::Replaced(_) => 0.0,
+                        _ if cs.clips_overflow() || !cs.min_width.is_auto() => 0.0,
+                        _ => cx.intrinsic(item.b).0,
+                    };
+                    cx.clamp_width(item.b, ratio.width(main, &item.dims).max(least), content_w, &item.dims)
+                }
+                _ => column_item_width(cx, item, style, content_w, item_cb),
+            };
+            layout_item(cx, item, w, item_cb, h);
         }
         let frag = item.frag.as_ref().expect("the item has a fragment");
         item.cross = if row { frag.rect.height } else { frag.rect.width };
@@ -471,10 +508,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     for &(s, e) in &lines {
         let line = &items[s..e];
         let mut max_cross = 0.0f32;
-        let (mut max_above, mut max_below) = (0.0f32, 0.0f32);
+        let (mut max_above, mut max_below) = (0.0f32, f32::NEG_INFINITY);
         for item in line {
             let outer = item.cross + item.margin_cross(row);
-            if row && item.align(style) == AlignItems::Baseline {
+            if on_baseline(item.b, style) {
                 let above = baseline_of(item);
                 max_above = max_above.max(above);
                 max_below = max_below.max(outer - above);
@@ -530,7 +567,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 continue;
             }
             let target_border = (line_cross[li] - item.margin_cross(row)).max(0.0);
-            if (target_border - item.cross).abs() < 0.01 && cross_prop.is_auto() {
+            // The height of the stretch is definite for the percentages in the item.
+            if (target_border - item.cross).abs() < 0.01 && cross_prop.is_auto() && !(row && cx.reads_height(item.b)) {
                 continue;
             }
             if row {
@@ -538,15 +576,18 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 // `calc-size(auto, ...)`: `size` is the height of the stretch.
                 let fill = calc.used((target_border - idims.bp_v()).max(0.0), item_cb.height, idims.bp_v(), cs.box_sizing);
                 let h = cx.clamp_height(cs, fill, item_cb.height, &idims);
+                if item.stretched.is_some_and(|s| (s - h).abs() < 0.01) {
+                    continue;
+                }
                 let main = item.main;
                 layout_item(cx, item, main, item_cb, Some(h));
                 item.cross = item.frag.as_ref().map(|f| f.rect.height).unwrap_or(0.0);
-            } else if !matches!(item.b.kind, BoxKind::Replaced(_)) {
+            } else if !matches!(item.b.kind, BoxKind::Replaced(_)) || cx.ratio(item.b).is_some() {
                 let idims = item.dims;
                 let fill = calc.used((target_border - idims.bp_h()).max(0.0), Some(item_cb.width), idims.bp_h(), cs.box_sizing);
                 let w = cx.clamp_width(item.b, fill, item_cb.width, &idims);
-                let main = item.main;
-                layout_item(cx, item, w, item_cb, Some(main));
+                let h = main_height(item);
+                layout_item(cx, item, w, item_cb, h);
                 item.cross = item.frag.as_ref().map(|f| f.rect.width).unwrap_or(0.0);
             }
         }
@@ -604,16 +645,17 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                     if free > 0.0 && n > 0 {
                         between = free / n as f32;
                         pos = between / 2.0;
-                    } else {
-                        pos = free / 2.0;
+                    } else if reverse {
+                        // The items overflow at the end of the writing direction, not at the end of the axis.
+                        pos = free;
                     }
                 }
                 JustifyContent::SpaceEvenly => {
                     if free > 0.0 && n > 0 {
                         between = free / (n + 1) as f32;
                         pos = between;
-                    } else {
-                        pos = free / 2.0;
+                    } else if reverse {
+                        pos = free;
                     }
                 }
             }
@@ -654,16 +696,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             if free_cross > 0.0 {
                 line_between = free_cross / n_lines as f32;
                 line_pos = line_between / 2.0;
-            } else {
-                line_pos = free_cross / 2.0;
             }
         }
         AlignContent::SpaceEvenly => {
             if free_cross > 0.0 {
                 line_between = free_cross / (n_lines + 1) as f32;
                 line_pos = line_between;
-            } else {
-                line_pos = free_cross / 2.0;
             }
         }
     }
@@ -721,8 +759,30 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let content = if row { GSize::new(content_w, cross_size) } else { GSize::new(content_w, main_size) };
     let mut frag = cx.make_box(b, content, &dims, "flex");
     let (ox, oy) = (dims.content_x(), dims.content_y());
+    // The static position of a box out of flow is the place that it has as the only item (section 4.1).
+    for c in b.children.iter().filter(|c| c.is_out_of_flow()) {
+        let flip = |part: f32, reversed: bool| if reversed { 1.0 - part } else { part };
+        let main = match style.justify_content {
+            JustifyContent::FlexStart | JustifyContent::Normal | JustifyContent::Stretch | JustifyContent::SpaceBetween => 0.0,
+            JustifyContent::FlexEnd => 1.0,
+            JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => 0.5,
+        };
+        let cross = match align(c, style) {
+            AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Baseline => 0.0,
+            AlignItems::FlexEnd => 1.0,
+            AlignItems::Center => 0.5,
+        };
+        let (main, cross) = (flip(main, reverse), flip(cross, cross_flipped));
+        let anchor = if row { (main, cross) } else { (cross, main) };
+        cx.push_abs_at(c, Point::new(ox + anchor.0 * content.width, oy + anchor.1 * content.height), anchor);
+    }
+    // The baseline of the container is the baseline of an item of the line that shows first: the first item with
+    // `baseline`, or else the item that shows first (section 8.5). A reversed direction shows its last item first.
+    let (s, e) = if style.flex_wrap == FlexWrap::WrapReverse { lines[lines.len() - 1] } else { lines[0] };
+    let shown_first = if matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) { e.saturating_sub(1) } else { s };
+    let leader = (s..e).find(|i| on_baseline(items[*i].b, style)).unwrap_or(shown_first);
     let mut first_baseline = None;
-    for item in items {
+    for (index, item) in items.into_iter().enumerate() {
         let Some(mut f) = item.frag else { continue };
         let (x, y) = if row { (item.main_pos, item.cross_pos) } else { (item.cross_pos, item.main_pos) };
         if let Some(bf) = f.as_box_mut() {
@@ -740,8 +800,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let (rx, ry) = cx.relative(&mut f, &item.b.style, item_cb, rtl);
         f.rect.x = ox + x + rx;
         f.rect.y = oy + y + ry;
-        if first_baseline.is_none() {
-            first_baseline = f.as_box().and_then(|bf| bf.first_baseline).map(|v| v + f.rect.y);
+        // An item without a baseline has its baseline at its bottom border edge (section 8.5).
+        if index == leader {
+            first_baseline = Some(f.rect.y + f.as_box().and_then(|bf| bf.first_baseline).unwrap_or(f.rect.height));
         }
         for mut e in item.abs {
             e.pos.x += f.rect.x;
@@ -757,25 +818,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     frag
 }
 
-/// The content height of a column item: the height of its content box after layout at the content-box width `w`.
+/// The content height of a column item: the height of its content box after layout at the content-box width `w`,
+/// if its height is `auto`.
 fn column_content_height<'a>(item: &mut Item<'a>, cx: &mut LayoutCx<'a>, w: f32, cb: Cb) -> f32 {
     cx.begin_measure();
-    let frag = cx.layout_box(item.b, w, Cb { width: cb.width, height: None }, None);
+    let frag = cx.layout_box(item.b, w, Cb { width: cb.width, height: None }, BoxHeight::Content);
     cx.end_measure();
-    let h = (frag.rect.height - item.dims.bp_v()).max(0.0);
-    let calc = matches!(item.b.style.height, Size::Calc(_));
-    // A replaced element has no children. A percentage in its height is `auto` here.
-    let ratio = cx.ratio(item.b).is_some();
-    if (item.b.style.height.is_auto() && !ratio) || (matches!(item.b.kind, BoxKind::Replaced(_)) && !calc) {
-        return h;
-    }
-    // The style gives a height or a ratio, so the fragment has that height. The content height is the bottom of the content.
-    let content: f32 = frag.children.iter().map(|c| c.rect.bottom()).fold(0.0, f32::max);
-    let content = (content - item.dims.border.top - item.dims.padding.top).max(0.0);
-    // The fragment of a box with `calc-size()` has the height of the calculation: it is not a limit of the content.
-    if calc || ratio {
-        content
-    } else {
-        content.min(h)
-    }
+    (frag.rect.height - item.dims.bp_v()).max(0.0)
 }

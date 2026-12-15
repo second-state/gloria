@@ -1205,7 +1205,7 @@ A layout tree dump prints the fragment tree. The tests compare this text.
 A container can lay out one child more than one time: a flex container lays out a column item for its content
 height and then for its used size, and a stretched item of a row or of a grid area has a second layout.
 `LayoutCx::layout_box` keeps its results for one layout pass. The key is the box, the content-box width, the
-containing block, the forced height, and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
+containing block, the height (`BoxHeight`), and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
 key, so a box with one layout makes no copy of its fragment. Without the table, the time for nested containers
 grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode. It does not measure time: it compares the number of
 the fragments of boxes that the layout makes (`gloria::work::boxes`) for 6 levels and for 12 levels.
@@ -1379,7 +1379,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   at the left. If `left` and `right` are `auto`, the box is at its static position, and the direction of the
   block that has the static position decides the side: in a block from right to left, the right margin edge of
   the box is at the right edge of the content, or at the place in the line where the box is in logical order
-  (`AbsPending::rtl`). The same for the static position in a flex container and in a grid. The grid area of an
+  (`AbsPending::anchor`). The grid area of an
   absolutely positioned child of a grid from right to left counts its column lines from the right.
 - The initial containing block has the principal direction of the document ("Overflow and scrolling"): a root
   element that is narrower than the viewport is at the right, and the rules above apply to the boxes whose
@@ -1400,16 +1400,38 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 The algorithm of CSS Flexible Box Layout Level 1 section 9, in full: `order`, flex base sizes, hypothetical main sizes,
 line collection, the resolution of flexible lengths with the freeze loop, cross sizes, `align-content`, `justify-content`,
 `align-items` and `align-self` (also `baseline`, as `flex-start` for column containers), `auto` margins, `gap`, the reverse directions,
-and `wrap-reverse`. The tests are `tests/flex_sizes.rs`; their expected values are the values of Chrome.
+and `wrap-reverse`. The tests are `tests/flex_sizes.rs` and `crates/gloria-ref/tests/flex_grid.rs`; their expected
+values are the values of Chrome. The second test reads `flex_grid_cases.txt`: the HTML of 297 cases and the rectangles
+that Chrome gives to their elements. `flex_grid.py` writes the rectangles with headless Chrome.
 
 - **The automatic minimum size** (`min-width: auto`, section 4.5) is the content size suggestion, clamped by the specified size.
 - **An item with a ratio** (a replaced element, or a box with `aspect-ratio`; `LayoutCx::ratio`). If its cross size is
-  definite (`flex::definite_cross`: a size of the style, or the stretch in the one line of a container with a definite
+  definite (`flex::item_cross`: a size of the style, or the stretch in the one line of a container with a definite
   cross size), the ratio gives its flex base size and its automatic minimum size (`flex::transferred`). Thus an image of
   100 by 50 pixels in a row with the height 30 is 60 pixels wide.
 - **A container that shrinks to fit** (`flex::intrinsic`, section 9.9). An item gives its min-content and max-content
   contributions. A flex basis that is a length limits them, as in Chrome: an item that cannot grow has not more than its
   hypothetical size, and an item that cannot shrink has not less.
+- **Definite and indefinite heights** (section 9.8). `layout_box` gets a `BoxHeight`. `Fixed` is a height that the
+  caller decided and that the percentages in the content read: the stretch, and the main size of an item in a column if
+  the container has a definite height or the item has a definite flex basis. `Loose` is the main size of an item in
+  another column: the percentages in the content are `auto`. `Content` is the height of the content without the
+  `height` of the style: the content size suggestion of an item in a column. `Style` is each other box.
+- **The second layout.** An item that stretches has a second layout with its definite height, also if the height does
+  not change, when its content reads the height (`LayoutCx::reads_height`: a percentage on the block axis, or an item
+  with a ratio in a flex container). The intrinsic width of a box reads its height too, for an image with
+  `height: 100%` (`LayoutCx::intrinsic_in`).
+
+The differences from Chrome that the comparison found, and the reason for each one:
+
+- `align-items: baseline` in a column is `flex-start`, as in the standard. Chrome aligns the left margins of the items.
+- The intrinsic width of a column container with `flex-wrap: wrap` and a definite height is the width of one line
+  of items, not the sum of its lines: the standard gives this size as an algorithm that needs a layout for each width.
+- `flex-basis: content` is `auto`. An `input` with `type=checkbox` does not stretch.
+- A box with `aspect-ratio` and a percentage height without a base grows with its content, as with `height: auto`.
+  Chrome does not let it grow.
+- `justify-self` and `justify-items` have no effect on a block box in normal flow (CSS Box Alignment 3, section 6.1).
+- The rectangle of a `br` element is empty.
 
 ### Grid layout
 
@@ -1427,10 +1449,15 @@ and `wrap-reverse`. The tests are `tests/flex_sizes.rs`; their expected values a
    the maximization of the tracks, the size of one `fr`, and the stretch of `auto` tracks. The columns come first. Then
    each item gets a fragment at the width of its columns, and the height of the fragment sizes the rows. The rows of a
    container with `height: auto` are sized with the max-content constraint; `min-height` and `max-height` then give a
-   definite size if the content does not fit them.
+   definite size if the content does not fit them. A percentage in the rows or in the row gap then reads the height that
+   the rows gave to the container. If the width of an item can come from the height of its area (an image with
+   `height: 50%`, a box with `aspect-ratio`), the columns get their sizes one more time with the heights of the areas,
+   and the rows after them (section 11.1, steps 3 and 4; `grid::set_area_heights`).
 4. **Alignment.** `justify-content` and `align-content` put the tracks into the content box. `justify-self` and
    `align-self` (from `justify-items` and `align-items`) put an item into its area; `stretch` gives the item the size of
-   the area; `auto` margins take the free space. The items of one row with `baseline` share a baseline.
+   the area; `auto` margins take the free space. The items of one row with `baseline` share a baseline. A replaced
+   element stretches only with `stretch` in its own property or in `justify-items`, and its ratio gives the other size. A
+   box with `aspect-ratio` that stretches on the inline axis gets its height from the ratio.
 5. **Positioned children.** A child with `position: absolute` and a grid position has its grid area as its containing
    block, if the grid container is its containing block. A line that is `auto` is the padding edge of the container.
 
@@ -1464,10 +1491,10 @@ The limits of subgrid: the baseline alignment does not go through a subgrid (the
 of its parent share no baseline); a gap of a subgrid with a percentage is zero while the tracks get their sizes; the
 placement in a subgrid for the track sizing reads no `repeat(auto-fill)` of the other axis with its definite size.
 
-The other limits: the column sizes are not computed again after the row sizes (section 11.1, step 3 and 4); a
-replaced element does not stretch (`normal` and `stretch` are the same value in `ComputedStyle`); the baseline alignment
-is only for the block axis and for items that span one row; a percentage track or gap in a container of unknown size is `auto` or zero;
-an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.
+The other limits: the repetition of the column sizing does not go into a subgrid; `align-items: stretch` is the same
+value as `normal` in `ComputedStyle`, so a replaced element and a box with a ratio do not stretch with it; the baseline
+alignment is only for the block axis and for items that span one row; a percentage column or column gap in a container
+that shrinks to fit is `auto` or zero for the width of the container; an area that only named lines make (`foo-start`, `foo-end`) works for `grid-area: foo`, but not as a full named area.
 
 ### Multi-column layout
 
@@ -1817,7 +1844,12 @@ rendered legend is the first `legend` child that does not float and is in the fl
 - `absolute`: the containing block is the padding box of the nearest positioned ancestor, or the initial containing block.
   Widths and heights follow sections 10.3.7 and 10.6.4. The static position is used when both offsets are `auto`.
   The static position of a block-level box after the content of a line is below that line; the static position
-  of an inline-level box is after the content, on the line.
+  of an inline-level box is after the content, on the line. In a flex container, the static position is the place of
+  the box as the only item: `justify-content` and `align-self` apply (CSS Flexbox 1, section 4.1). In a grid, it is
+  the place that `justify-self` and `align-self` give in the content box, or in the padding box if the grid is the
+  containing block. `AbsPending` keeps a point and the part of the box that is at this point (`anchor`: 0 for the
+  start edge, 0.5 for the center, 1 for the end edge). The available width goes from this point to the edge of the
+  containing block.
 - An inline box that is positioned or that has a filter is a containing block too (`inline::place_contained`). The
   block goes from the start of the first fragment of the inline box to the end of its last fragment, and its size is
   not less than zero. The boxes out of flow are children of the first fragment. An inline box without a line is an
@@ -1920,7 +1952,9 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - `aspect-ratio` replaces the intrinsic ratio of a replaced element, unless the value has `auto` and the content has a ratio.
   A box that is not replaced, with a ratio and an `auto` height, gets its height from its width; the content can make it
   taller if `overflow` is `visible`. A float, an inline-block, or an absolutely positioned box with a ratio, a definite
-  height, and an `auto` width gets its width from its height. The ratio is for the box that `box-sizing` names.
+  height, and an `auto` width gets its width from its height, and so does a block in normal flow. The width is not less
+  than the min-content width, unless the box clips its content or has a `min-width`. `min-height` and `max-height` limit
+  an `auto` width through the ratio (`LayoutCx::limit_by_ratio`). The ratio is for the box that `box-sizing` names.
 - `<canvas>` is a replaced box with the size of its bitmap: its `width` and `height` attributes, or 300 by 150 pixels
   (see "Canvas" below). The attributes are not presentational hints: they give the natural size and the ratio.
 - `<video>` shows its `poster` (tests: `crates/gloria/tests/poster.rs`). The engine plays no media, so the video always
