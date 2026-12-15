@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Multi-column layout</title>
+<style>
+  body { margin: 20px; font: 15px/1.4 sans-serif; background: #f4f1ea; color: #1f2933; }
+  h2 { font-size: 16px; margin: 18px 0 8px; }
+  p { margin: 0 0 8px; }
+
+  /* The blocks are first: their pixels do not depend on the fonts. */
+  #blocks { columns: 4; column-gap: 20px; column-rule: 4px solid #2463eb; background: white; }
+  #blocks div { height: 40px; break-inside: avoid; }
+  #blocks .a { background: #e4572e; }
+  #blocks .b { background: #17bebb; }
+  #blocks .c { background: #ffc914; }
+
+  /* One block of 240px in three columns: three parts, each with a part of the border. */
+  #slice { columns: 3; column-gap: 30px; column-rule: 2px dashed #7b8794; }
+  #slice div { height: 216px; border: 12px solid #0a7f3f; border-radius: 12px; background: #c7f0d8; }
+
+  /* Text that balances, with a heading over all columns. */
+  #text { columns: 3 150px; column-gap: 24px; column-rule: 1px solid #9aa5b1; background: white; padding: 12px; }
+  #text h3 { column-span: all; margin: 4px 0 10px; padding: 4px 8px; background: #2463eb; color: white; font-size: 15px; }
+  #text blockquote { margin: 0 0 8px; padding: 6px 10px; border-left: 4px solid #e4572e; background: #fdebe6; break-inside: avoid; }
+
+  /* A height and `column-fill: auto`: the columns fill in order, and the last ones are outside of the box. */
+  #fill { columns: 3; column-gap: 10px; column-fill: auto; height: 60px; width: 300px; background: white; outline: 1px solid #9aa5b1; }
+  #fill div { height: 50px; break-inside: avoid; }
+
+  /* An image that is higher than a column stays whole. */
+  #tall { columns: 2; column-gap: 16px; column-fill: auto; height: 70px; width: 300px; margin-top: 18px; background: white; column-rule: 3px double #7b8794; }
+  #tall img { display: block; width: 60px; height: 110px; }
+
+  /* A list: the usual use. */
+  ul { columns: 3; column-gap: 28px; margin: 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<h2>Balanced blocks and rules</h2>
+<div id="blocks">
+  <div class="a"></div><div class="b"></div><div class="c"></div><div class="a"></div><div class="b"></div>
+  <div class="c"></div><div class="a"></div><div class="b"></div><div class="c"></div><div class="a"></div>
+</div>
+
+<h2>One block in three parts</h2>
+<div id="slice"><div></div></div>
+
+<h2>Text</h2>
+<div id="text">
+  <p>A multi-column container puts its content into columns. The content goes from the end of one column to the start of the next column.</p>
+  <p>The columns of a container without a height have the same height. The engine finds this height with a search.</p>
+  <h3>A heading over all columns</h3>
+  <p>The content after the heading starts a new row of columns. Each row balances its own content.</p>
+  <blockquote>A block with <code>break-inside: avoid</code> stays in one column.</blockquote>
+  <p>A line of text does not break. A block without content breaks at each position.</p>
+  <p>The gap between two columns can have a rule. The rule takes no space.</p>
+</div>
+
+<h2>A height, columns that fill in order</h2>
+<div id="fill">
+  <div style="background:#e4572e"></div><div style="background:#17bebb"></div><div style="background:#ffc914"></div>
+  <div style="background:#0a7f3f"></div><div style="background:#2463eb"></div>
+</div>
+<div id="tall">
+  <p>Before.</p>
+  <img src="scene.png" alt="">
+  <p>After.</p>
+</div>
+
+<h2>A list</h2>
+<ul>
+  <li>one</li><li>two</li><li>three</li><li>four</li><li>five</li><li>six</li><li>seven</li><li>eight</li>
+</ul>
+</body>
+</html>

@@ -1,0 +1,40 @@
+viewport <anon> 0,0 400x300
+  block <html> 0,0 400x290
+    block <body> 0,0 400x290
+      multicol <div#auto> 0,0 200x60
+        block <div#a1> 0,0 95x25
+        block <div#a2> 0,25 95x25
+        block <div#a3> 0,50 95x10
+        block-part <div#a3> 105,0 95x15
+        block <div#a4> 105,15 95x25
+        block <div#a5> 105,40 95x20
+        block-part <div#a5> 210,0 95x5
+        block <div#a6> 210,5 95x25
+        column-rule <anon> 95,0 10x60
+        column-rule <anon> 200,0 10x60
+      multicol <div#over> 0,70 200x40
+        block <div#o1> 0,70 100x20
+        replaced <svg#tall> 100,70 30x100
+        block <div#o2> 200,70 100x20
+        column-rule <anon> 100,70 0x40
+        column-rule <anon> 200,70 0x40
+      multicol <div#forced> 0,180 400x40
+        block <div#f1> 0,180 133.33x20
+        block <div#f2> 133.33,180 133.33x20
+        block <div#f3> 133.33,200 133.33x20
+        block <div#f4> 266.67,180 133.33x20
+        column-rule <anon> 133.33,180 0x40
+        column-rule <anon> 266.67,180 0x40
+      multicol <div#inner> 0,230 400x60
+        block <div#i1> 0,230 200x30
+        multicol <div#i2> 0,260 200x30
+          block <div#i3> 0,260 98x30
+          block <div#i4> 102,260 98x30
+          column-rule <anon> 98,260 4x30
+        block <div#float> 360,230 40x30
+        block <div#i5> 200,230 200x30
+          line 200,230 200x20
+            text "xx yy" 200,230 50x20
+        block <div#i6> 200,260 200x30
+        column-rule <anon> 200,230 0x60
+        block <div#abs> 200,260 10x30

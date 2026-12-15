@@ -55,6 +55,18 @@ fn column_flex() {
 }
 
 #[test]
+fn multicol() {
+    // The content of a multi-column container has one layout, also when the columns balance.
+    check("<div style='columns:1'>");
+    check("<div style='columns:1;column-fill:auto;height:{h}px'><p>a</p>");
+    check("<div style='column-width:1px;column-gap:0'><p>a</p>");
+    // A container in a flex item has the two layouts of the item.
+    check("<div style='display:flex;flex-direction:column;min-height:{h}px'><div style='flex:1;columns:1'><p>a</p>");
+    // A box with `column-span: all` has one more layout at each level.
+    check("<div style='columns:1'><div style='column-span:all'>");
+}
+
+#[test]
 fn row_flex() {
     check("<div style='display:flex'>");
     // A stretched item has a second layout at the height of the line.

@@ -343,6 +343,18 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`LayoutCx::set_subgrid`). A new use of the tracks of a grid must read `AxisGeom`: `pos` has the areas of the items,
   and `raw` has the tracks for a subgrid. The tests are `tests/pages/grid-subgrid*.html` and
   `crates/gloria-ref/pages/subgrid.html`.
+- Multi-column layout is done (`crates/gloria/src/layout/multicol.rs`; `docs/browser-design.md`, section 6,
+  "Multi-column layout", has the rules and the limits). The container lays out its content one time as a strip with
+  the width of a column, finds the places where the strip can break (`collect`: atoms, slices, margins), puts the
+  breaks (`Strip::fill`, `Strip::balance`), and cuts the fragment tree into the columns (`Cutter::cut`). The block
+  layout and the inline layout do not know about columns. A new kind of box fragment is an atom until `breakable`
+  names it. A block that breaks has more than one fragment for one node: the first has the role `block`, the others
+  `block-part`. A box with `column-span: all` records its place in `LayoutCx::spanners`; a new path into a formatting
+  context that does not go through `layout_box` must take that list away. The rules are fragments with the role
+  `column-rule`, and the paint reads their style from the container. A flex container, a grid, a table, a
+  multi-column container, and a box with a transform or a filter do not break between columns. The first column
+  is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
+  `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
 - Filters and blend modes: `filter`, `backdrop-filter`, `mix-blend-mode`, and `isolation` are done
   (`docs/browser-design.md`, section 6, "Filters and blend modes", has the rules and the limits). A stacking
   context with effects is one `DisplayItem::PushEffect` group with the filters, the backdrop, the blend mode, and the

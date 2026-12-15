@@ -63,6 +63,8 @@ pub fn establishes_bfc(b: &LayoutBox) -> bool {
         || matches!(s.display, Display::FlowRoot | Display::InlineBlock | Display::TableCell | Display::TableCaption)
         || s.is_floating()
         || s.is_out_of_flow()
+        || s.is_multicol()
+        || s.column_span == ColumnSpan::All
 }
 
 impl<'a> LayoutCx<'a> {
@@ -280,6 +282,14 @@ impl<'a> LayoutCx<'a> {
     ) -> Placed {
         let style = &c.style;
         let dims = self.dims(style, cb.width);
+        if style.column_span == ColumnSpan::All {
+            if let Some(list) = &mut self.spanners {
+                // The multi-column container lays out the box. An empty line box keeps the place.
+                list.push((c, origin.y + cy));
+                let fragment = Fragment::new(Rect::new(0.0, cy, 0.0, 0.0), FragKind::Line, Vec::new());
+                return Placed { fragment, bottom_margin: Margin::default(), through: false };
+            }
+        }
         // The stack is low (`gloria_js::guard`): the box is empty.
         if crate::guard::stack_low() {
             let mut fragment = self.make_box(c, GSize::new(0.0, 0.0), &dims, "block");
