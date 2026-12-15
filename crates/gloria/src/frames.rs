@@ -268,19 +268,12 @@ pub(crate) fn with_document_of<T>(vm: &mut Vm, core: &mut Core, node: NodeId, f:
     out
 }
 
-/// The getter of a property of a window that gives a child frame: `window[0]`, or `window.name`.
-/// The data of the function is the index or the name.
+/// The getter of a property of a window that gives a child frame: `window[0]`. The data of the function is the index.
 fn child_frame_get(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
-    let key = vm.callee_data().first().copied().unwrap_or(Value::UNDEFINED);
-    let name = if key.is_string() { Some(vm.to_rust_string(key)?) } else { None };
-    let index = key.as_num().map(|n| n as usize);
+    let index = vm.callee_data().first().and_then(|v| v.as_num()).map(|n| n as usize);
     let Some(core) = js::core(vm) else { return Ok(Value::UNDEFINED) };
     let me = core.frame_id;
-    let mut children = core.frames.iter().filter(|f| f.parent == me);
-    let child = match &name {
-        Some(name) => children.find(|f| f.name == *name),
-        None => index.and_then(|i| children.nth(i)),
-    };
+    let child = index.and_then(|i| core.frames.iter().filter(|f| f.parent == me).nth(i));
     let Some(id) = child.filter(|f| f.realm.is_some()).map(|f| f.id) else { return Ok(Value::UNDEFINED) };
     let window = frame_window(vm, id)?;
     Ok(if window.is_null() { Value::UNDEFINED } else { window })
@@ -295,30 +288,21 @@ fn child_frame_set(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value>
     Ok(Value::UNDEFINED)
 }
 
-/// Gives the window of a frame the properties for its child frames: one for each index, and one for each name
-/// that the window does not have.
+/// Gives the window of a frame one property for the index of each child frame. The names of the frames are in
+/// `js::named`.
 fn define_window_properties(vm: &mut Vm, core: &Core, frame: u32) {
     let Some(realm) = core.realm_of(frame) else { return };
-    let children: Vec<&FrameRec> = core.frames.iter().filter(|f| f.parent == frame).collect();
-    let names: Vec<String> = children.iter().filter(|f| !f.name.is_empty()).map(|f| f.name.clone()).collect();
-    let count = children.len();
+    let count = core.frames.iter().filter(|f| f.parent == frame).count();
     let from = vm.enter_realm(realm);
     let global = vm.realm.global;
-    let define = |vm: &mut Vm, name: &str, data: Value| {
-        let key = vm.key(name);
+    for i in 0..count {
+        let key = vm.key(&i.to_string());
         if !vm.has_own(global, key) {
+            let data = Value::num(i as f64);
             let get = vm.make_native_closure("", 0, child_frame_get, vec![data]);
-            let text = vm.str(name);
-            let set = vm.make_native_closure("", 1, child_frame_set, vec![text]);
+            let set = vm.make_native_closure("", 1, child_frame_set, vec![data]);
             vm.heap.add_prop(global, key, CONFIGURABLE | ACCESSOR, get, set);
         }
-    };
-    for i in 0..count {
-        define(vm, &i.to_string(), Value::num(i as f64));
-    }
-    for name in names {
-        let data = vm.str(&name);
-        define(vm, &name, data);
     }
     vm.leave_realm(from);
 }
@@ -665,7 +649,6 @@ impl Page {
             let name = self.dom.attr(element, "name").unwrap_or("").to_string();
             if self.c.frames[at].name != name {
                 self.c.frames[at].name = name;
-                define_window_properties(&mut self.dom, &self.c, me);
             }
             let key = (self.dom.attr(element, "src").map(str::to_string), self.dom.attr(element, "srcdoc").map(str::to_string));
             if self.c.frames[at].key.as_ref() != Some(&key) {

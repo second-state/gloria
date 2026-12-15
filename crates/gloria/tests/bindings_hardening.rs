@@ -831,6 +831,10 @@ try {
   partRange.setStart(op.firstChild, 0);
   partRange.setEnd(op.firstChild, 1);
   say('own rects ' + [...op.getClientRects(), ...partRange.getClientRects(), partRange.getBoundingClientRect()].map(P((r) => own(r).height)).join(' '));
+  // The names of the window. A name of an element is not a property of the window for the bindings.
+  const named = ['namedOne', 'namedTwo', 'namedTwo', 'document', '$', 'S', 'hooks'].map(P((id) => { const e = own(document.createElement('i')); e.id = id; document.body.append(e); return e; }));
+  say('window names ' + [window.namedOne === named[0], namedTwo.length, window.document === document, 'namedNone' in window].join(' '));
+  for (let i = 0; i < named.length; i++) named[i].remove();
   const ruleSheet = own(new CSSStyleSheet());
   ruleSheet.replaceSync('b, i { color: red; margin: 1px 2px; @starting-style { color: blue } }');
   const styleRule = own(ruleSheet.cssRules[0]), blockStyle = own(styleRule.style);
@@ -1289,7 +1293,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
         "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
-        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own rects 16 16 16", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue } } 8 color 8 margin-right important true",
+        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own rects 16 16 16", "window names true 2 true false", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue } } 8 color 8 margin-right important true",
         "own style rule2 border: 1px solid red; 1px solid red ", "own computed true align-content align-items 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",

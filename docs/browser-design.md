@@ -314,6 +314,9 @@ a usual browser (the times are in `docs/performance.md`, "The DOM tree in a loop
   `embed`, `iframe`, or `object` element with a name comes into a tree, goes out of a tree, or gets another
   name (`dom::names_after_move`). An insertion of a tree looks for such an element only after the first one
   exists in the heap.
+- **The names of a window.** A read of `window.x`, or of a global variable that does not exist, asks the tables of
+  the ids and of the names. Most names are in no table, so the read does not walk the document (section 12, "The
+  names of a window").
 - **The nodes of a live collection.** A collection keeps the nodes that its last reads found
   (`collections::Cache`): the first nodes in tree order, or all of them. A read of `list[i]` continues the
   walk from the last node that the cache has, and `list.length` walks to the end. The cache is for one
@@ -3593,8 +3596,8 @@ What rule 1 does not cover (the author of a binding must know it):
   `this` and as an argument.
 - A native function that the bindings call does not write to a kept copy (js-engine-design.md, section 2c,
   "What a native function writes"). The bindings change a guarded object with an assignment.
-- The named properties of a document, of a form, and of a collection do not show for the bindings
-  (`node_get_own` and `named_shows` in `js/collections.rs`): an `img` with the name `createTextNode` is
+- The named properties of a window, of a document, of a form, and of a collection do not show for the bindings
+  (`get_own` in `js/named.rs`, `node_get_own` and `named_shows` in `js/collections.rs`): an `img` with the name `createTextNode` is
   `document.createTextNode` for a script, and it is not the function that `append` calls.
 
 **The conversions of a value of a script.** A Web IDL conversion of a value that a script gave sees the objects of
@@ -5064,6 +5067,29 @@ Implemented:
   such an element) and, for each text node, one rectangle for the part of each fragment that is in the range
   (`editing::geom::Map::text_parts`). A collapsed range in a text gives one rectangle without a width. The tests are
   `crates/gloria/tests/inline_rects.rs`.
+- **The names of a window** (HTML Standard, "Named access on the Window object"; `js/named.rs`). The prototype of
+  `Window.prototype` is the named properties object (`WindowProperties`), and its prototype is
+  `EventTarget.prototype`. It is a host object that calculates its properties at each read: the window of the first
+  child frame whose `iframe` element has the name; if there is none, the element with the id, or the `embed`, `form`,
+  `img`, or `object` element with the name; or a live `HTMLCollection` if more than one element matches. An element
+  in a shadow tree gives no name.
+  - A global variable, a property of the window, and a member of `Window`, `EventTarget`, or `Object.prototype` win.
+    An assignment makes a property of the window. A `var` declaration hides the element also before the first
+    assignment.
+  - The bindings do not see the names. The search for a property that wins runs no script: a proxy on the prototype
+    chain hides nothing.
+  - The object is not extensible, so `Object.defineProperty` and `Object.setPrototypeOf` of it fail. `Object.keys` and
+    `for-in` do not give the names. The inline caches of the engine do not look past a host object with hooks, so
+    they hold no name and no method of `EventTarget.prototype` that a script reads through the window.
+  - The cross-origin window (section 9, "Frames") does not give the names of its document. The name of a frame is
+    the `name` attribute of its element: a document that sets `window.name` does not change the window around it.
+  - A frame of another origin gives its cross-origin window by name. The HTML Standard gives no property for such a
+    frame; the usual browsers give the window if the name is the `name` attribute of the element, and pages use it
+    for `postMessage`.
+  - The window of a document that the page unloaded has no names.
+
+  The tests are `crates/gloria/tests/window_named.rs` (the second part has the attack tests) and
+  `crates/gloria/tests/dom_time.rs`.
 - The rectangles of `getBoundingClientRect`, `getClientRects`, `Range`, `IntersectionObserver`, `offsetX`, and `offsetY`
   have the transforms: the bounds of the transformed box (`js::window::place`). The walk follows the containing
   blocks, so a box out of flow moves only with the scroll containers that contain it. `offsetLeft`, `offsetWidth`,

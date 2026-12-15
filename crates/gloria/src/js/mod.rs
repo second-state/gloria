@@ -19,6 +19,7 @@ pub(crate) mod fonts;
 pub(crate) mod frames;
 pub(crate) mod globals;
 pub(crate) mod internals;
+pub(crate) mod named;
 pub(crate) mod net;
 pub(crate) mod state;
 pub(crate) mod node;
@@ -597,6 +598,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     // The global object is the window: an event target with the prototype `Window.prototype`.
     let global = vm.realm.global;
     vm.heap.set_proto(global, Value::obj(protos["Window"]));
+    named::install(vm, &protos);
     vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target { js: Default::default() }));
     let document = vm.document();
     vm.heap.set_proto(ObjId(document.0), Value::obj(protos["Document"]));

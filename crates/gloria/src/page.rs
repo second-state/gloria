@@ -654,7 +654,7 @@ pub(crate) struct FrameRec {
     /// (`frames::ensure_initial_realm`; a script read `contentWindow`). That document is the document of the
     /// insertion only while the attributes stay the same (`Page::load_frame`).
     pub(crate) first_key: Option<(Option<String>, Option<String>)>,
-    /// The `name` attribute for which the window of the parent has a property.
+    /// The `name` attribute of the element: a `target` attribute and `window.open` find the frame with it.
     pub(crate) name: String,
     /// Why the frame never loads a document: it is too deep, or the page has too many frames.
     pub(crate) never: Option<&'static str>,

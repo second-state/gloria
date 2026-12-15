@@ -255,7 +255,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   - A member that writes a public property of `this` or of an argument checks the object first (`node(this)`):
     a script can give it `Object.prototype`. The last test of `tests/trusted_review.rs` gives each function a
     guarded object.
-  - The named properties of a document, a form, and a collection do not show for the bindings.
+  - The named properties of a window, a document, a form, and a collection do not show for the bindings. The names
+    of a window are in the named properties object (`js/named.rs`; tests: `crates/gloria/tests/window_named.rs`).
+    Do not define a name of an element or of a frame on the global object.
   - A conversion of a value of a script (ToString, ToNumber, a member of a dictionary, a sequence, a record, the
     method of a callback interface) uses the conversion operations (`str`, `num`, `member`, `seq`, `record`,
     `callOperation` of `S`; `js/convert.rs`; `docs/browser-design.md`, section 9, "The conversions of a value of a

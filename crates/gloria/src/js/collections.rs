@@ -25,6 +25,8 @@ pub(crate) enum Kind {
     Class(Vec<String>),
     /// `getElementsByName`: a live `NodeList`.
     Name(String),
+    /// The elements of a document that have this name for the window (`named::has_name`).
+    WindowNames(String),
     /// `querySelectorAll`: a `NodeList` that does not change.
     Static(Vec<Value>),
     /// `document.forms` and the other lists by element name. With `true`, an element needs an `href` attribute.
@@ -176,7 +178,7 @@ pub(crate) fn attr_data_mut(vm: &mut Vm, v: Value) -> Option<&mut AttrRef> {
 pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
     let name = match kind {
         Kind::ChildNodes | Kind::Name(_) | Kind::Static(_) => "NodeList",
-        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
+        Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
@@ -221,7 +223,7 @@ enum Walk {
 fn walk_of(kind: &Kind) -> Walk {
     match kind {
         Kind::ChildNodes | Kind::Children | Kind::ChildTags(_) => Walk::Children,
-        Kind::Tag(_) | Kind::Class(_) | Kind::Name(_) | Kind::Tags(..) | Kind::Options | Kind::Listed => Walk::Descendants,
+        Kind::Tag(_) | Kind::Class(_) | Kind::Name(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Options | Kind::Listed => Walk::Descendants,
         _ => Walk::Full,
     }
 }
@@ -253,6 +255,7 @@ fn in_collection(vm: &Vm, kind: &Kind, n: NodeId) -> bool {
         }
         Kind::Class(names) => !names.is_empty() && names.iter().all(|c| e.classes().iter().any(|x| x == c)),
         Kind::Name(name) => e.attr("name") == Some(name.as_str()),
+        Kind::WindowNames(name) => super::named::has_name(vm, n, name),
         Kind::Tags(tags, href) => tags.iter().any(|t| e.is_html(t)) && (!href || e.attr("href").is_some()),
         Kind::Options => e.is_html("option"),
         Kind::Listed => LISTED.iter().any(|t| e.is_html(t)) || crate::forms::is_form_associated(vm, n),
@@ -1107,7 +1110,7 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
         }
         (Kind::Style | Kind::RuleStyle | Kind::Computed(_), _) => None,
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
-        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
+        (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
             // The check of the prototypes is first: a read of `length` must not search the nodes.
             if !named_shows(vm, o, key) {
