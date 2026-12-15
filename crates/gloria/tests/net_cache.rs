@@ -401,12 +401,6 @@ fn authorization_partial_content_and_ranges() {
     get(&mut h, "/part", "");
     get(&mut h, "/part", "");
     assert_eq!(count(&h, &url), 2);
-    // A request with `Range` does not get the full stored response.
-    let url = format!("{ORIGIN}/full");
-    h.net.respond("GET", &url, text("full body").header("Cache-Control", "max-age=600"));
-    get(&mut h, "/full", "");
-    get(&mut h, "/full", "headers: { Range: 'bytes=0-2' }");
-    assert_eq!(count(&h, &url), 2);
     // A host that follows a redirect gives the response of another URL: the cache does not store it.
     let url = format!("{ORIGIN}/moved");
     h.net.respond("GET", &url, text("there").header("Cache-Control", "max-age=600").at(&format!("{ORIGIN}/there")));
@@ -417,6 +411,93 @@ fn authorization_partial_content_and_ranges() {
     let url = format!("{ORIGIN}/own");
     h.net.respond("GET", &url, ScriptedResponse::new(304, "", b""));
     assert_eq!(run(&mut h, "const r = await fetch('/own', { headers: { 'If-None-Match': '\"x\"' } }); return r.status;"), "304");
+}
+
+fn range(h: &mut Harness, path: &str, range: &str) -> String {
+    run(h, &format!("const r = await fetch('{path}', {{ headers: {{ Range: '{range}' }} }}); return [r.status, r.headers.get('content-range'), r.headers.get('content-length'), await r.text()];"))
+}
+
+#[test]
+fn a_range_request_gets_a_part_of_a_full_stored_response() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let url = format!("{ORIGIN}/full");
+    h.net.respond("GET", &url, text("full body").header("Cache-Control", "max-age=600").header("Content-Length", "9"));
+    get(&mut h, "/full", "");
+    assert_eq!(range(&mut h, "/full", "bytes=0-3"), "206,bytes 0-3/9,4,full");
+    assert_eq!(range(&mut h, "/full", "bytes=5-"), "206,bytes 5-8/9,4,body");
+    assert_eq!(range(&mut h, "/full", "bytes=-4"), "206,bytes 5-8/9,4,body");
+    assert_eq!(range(&mut h, "/full", "Bytes = 2-100".replace(' ', "").as_str()), "206,bytes 2-8/9,7,ll body");
+    assert_eq!(range(&mut h, "/full", "bytes=-100"), "206,bytes 0-8/9,9,full body");
+    assert_eq!(count(&h, &url), 1);
+    assert!(h.page.take_events().contains(&PageEvent::FromCache { url: url.clone(), validated: false }));
+    // The cache does not answer these ranges: the server gets the request, and the cache stores nothing.
+    h.net.respond("GET", &url, ScriptedResponse::new(206, "text/plain", b"net").header("Cache-Control", "max-age=600").header("Content-Range", "bytes 0-2/9"));
+    for value in ["bytes=0-1,4-5", "bytes=9-", "bytes=4-2", "bytes=-0", "lines=0-2", "bytes=a-b", "bytes=-", "bytes=1-2-3"] {
+        assert_eq!(range(&mut h, "/full", value), "206,bytes 0-2/9,,net", "{value}");
+        assert_eq!(count(&h, &url), 1, "{value}");
+    }
+    // A request with `If-Range` is a conditional request of the script.
+    run(&mut h, "const r = await fetch('/full', { headers: { Range: 'bytes=0-3', 'If-Range': '\"x\"' } }); return r.status;");
+    assert_eq!(count(&h, &url), 1);
+    // A `HEAD` request with a range, and the cache modes that need the server.
+    run(&mut h, "const r = await fetch('/full', { method: 'HEAD', headers: { Range: 'bytes=0-3' } }); return r.status;");
+    run(&mut h, "const r = await fetch('/full', { cache: 'no-cache', headers: { Range: 'bytes=0-3' } }); return r.status;");
+    run(&mut h, "const r = await fetch('/full', { cache: 'reload', headers: { Range: 'bytes=0-3' } }); return r.status;");
+    assert_eq!(h.net.take_requests().len(), 3);
+    // The full response is there after all of that.
+    assert_eq!(get(&mut h, "/full", ""), "200 full body");
+    assert_eq!(count(&h, &url), 0);
+    // A stale response gives no part: the server gets the request with the range.
+    seconds(&h, 601.0);
+    assert_eq!(range(&mut h, "/full", "bytes=0-3"), "206,bytes 0-2/9,,net");
+    let (n, headers) = sent(&h, &url);
+    assert_eq!((n, value(&headers, "range").as_deref()), (1, Some("bytes=0-3")));
+}
+
+#[test]
+fn attack_a_206_response_is_not_a_full_response() {
+    let cache = HttpCache::new();
+    let mut h = page(&cache);
+    let part = || ScriptedResponse::new(206, "text/plain", b"par").header("Cache-Control", "max-age=600").header("Content-Range", "bytes 0-2/9").header("ETag", "\"v1\"");
+    // The answer to a request with a range does not become the answer to a request without one.
+    let url = format!("{ORIGIN}/a");
+    h.net.respond("GET", &url, part());
+    assert_eq!(range(&mut h, "/a", "bytes=0-2"), "206,bytes 0-2/9,,par");
+    assert_eq!(cache.memory().entries, 0);
+    h.net.respond("GET", &url, text("the whole").header("Cache-Control", "max-age=10").header("ETag", "\"v1\""));
+    assert_eq!(get(&mut h, "/a", ""), "200 the whole");
+    assert_eq!(count(&h, &url), 2);
+    // A server that answers 206 to a request without a range does not remove the stored full response, and
+    // the 206 response is not stored. The page gets what the server sent.
+    h.net.respond("GET", &url, part());
+    assert_eq!(get(&mut h, "/a", "cache: 'reload'"), "206 par");
+    assert_eq!(get(&mut h, "/a", ""), "200 the whole");
+    assert_eq!(count(&h, &url), 1);
+    // The same for the answer to a validation.
+    seconds(&h, 11.0);
+    assert_eq!(get(&mut h, "/a", ""), "206 par");
+    h.net.respond("GET", &url, ScriptedResponse::new(304, "", b"").header("Cache-Control", "max-age=600"));
+    assert_eq!(get(&mut h, "/a", ""), "200 the whole");
+    assert_eq!(cache.memory().entries, 1);
+    // A 304 response cannot make a part from the full response: `Content-Range` and the status stay.
+    h.net.respond("GET", &url, ScriptedResponse::new(304, "", b"").header("Content-Range", "bytes 0-2/9").header("Cache-Control", "max-age=600"));
+    assert_eq!(run(&mut h, "const r = await fetch('/a', { cache: 'no-cache' }); return [r.status, r.headers.get('content-range'), await r.text()];"), "200,,the whole");
+}
+
+#[test]
+fn attack_a_range_request_cannot_read_the_stored_response_of_another_site() {
+    let cache = HttpCache::new();
+    let url = format!("{CDN}/lib");
+    let mut a = page(&cache);
+    a.net.respond("GET", &url, text("library").header("Cache-Control", "max-age=600").header("Access-Control-Allow-Origin", "*"));
+    get(&mut a, &url, "");
+    assert_eq!(count(&a, &url), 1);
+    let mut b = page_at(&cache, &format!("{B}/"));
+    b.net.respond("GET", &url, ScriptedResponse::new(206, "text/plain", b"net").header("Access-Control-Allow-Origin", "*").header("Access-Control-Allow-Headers", "range"));
+    b.net.respond("OPTIONS", &url, ScriptedResponse::new(204, "", b"").header("Access-Control-Allow-Origin", "*").header("Access-Control-Allow-Headers", "range"));
+    assert_eq!(run(&mut b, &format!("const r = await fetch('{url}', {{ headers: {{ Range: 'bytes=0-2' }} }}); return await r.text();")), "net");
+    assert_eq!(b.net.take_requests().iter().filter(|r| r.url == url && r.method == "GET").count(), 1);
 }
 
 #[test]

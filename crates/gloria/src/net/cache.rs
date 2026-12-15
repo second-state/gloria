@@ -426,6 +426,26 @@ fn merge_304(stored: &mut Vec<(String, String)>, fresh: &[(String, String)]) {
     stored.extend(update.into_iter().cloned());
 }
 
+/// The first and the last byte of the one range of a `Range` header in a body of `len` bytes (RFC 9110, section
+/// 14.1.2). `None`: the header has more than one range, it has another unit, it is not correct, or the body has
+/// no byte of the range.
+fn byte_range(value: &str, len: usize) -> Option<(usize, usize)> {
+    let (unit, set) = value.split_once('=')?;
+    if !unit.trim_ascii().eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (first, last) = set.trim_ascii().split_once('-')?;
+    let number = |text: &str| (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse::<usize>().unwrap_or(usize::MAX));
+    let (first, last) = match (first.is_empty(), last.is_empty()) {
+        (true, true) => return None,
+        // The last bytes of the body.
+        (true, false) => (len.saturating_sub(number(last).filter(|n| *n > 0)?), len.checked_sub(1)?),
+        (false, true) => (number(first)?, len.checked_sub(1)?),
+        (false, false) => (number(first)?, number(last)?.min(len.checked_sub(1)?)),
+    };
+    (first <= last && first < len).then_some((first, last))
+}
+
 /// The partition of the requests of a page: the origin of the document of its top frame. `None`: the document
 /// has no HTTP origin, and its requests do not use the cache.
 pub(crate) fn partition_of(top_url: &str) -> Option<String> {
@@ -571,10 +591,24 @@ impl Layer {
             }
             return Start::Send;
         }
-        if mode == CacheMode::NoStore || has(&request.headers, "range") {
+        if mode == CacheMode::NoStore {
             return self.without_cache(id, mode, out);
         }
         let key: Key = (partition, request.method == "HEAD", bare(&request.url));
+        if has(&request.headers, "range") {
+            // The cache answers one range from a full response that is fresh. For each other request with a
+            // range, the server answers, and the cache does not read the response: a part is not stored.
+            let mut ranges = values(&request.headers, "range");
+            let range = ranges.next().filter(|_| ranges.next().is_none() && mode == CacheMode::Default && !key.1);
+            let record = range.and_then(|_| cache.lookup(&key, &request.headers)).filter(|r| {
+                r.status == 200 && !has(&r.headers, "content-encoding") && !directives(&r.headers).no_cache && current_age(r, now) < lifetime(r)
+            });
+            if let Some((record, (first, last))) = record.and_then(|r| Some((r.clone(), byte_range(range?, r.body.len())?))) {
+                self.serve_part(id, &record, first, last, now, out);
+                return Start::Served;
+            }
+            return self.without_cache(id, mode, out);
+        }
         let stored = cache.lookup(&key, &request.headers);
         let sent = |old: Option<Rc<CacheRecord>>| Sent { key: key.clone(), request_headers: request.headers.clone(), request_time: now, foreign: how.foreign, old };
         let Some(record) = stored.filter(|_| mode != CacheMode::Reload) else {
@@ -640,6 +674,19 @@ impl Layer {
         }
         out.push_back((id, NetworkEvent::Done));
         self.hits.push((record.url.clone(), validated));
+    }
+
+    /// Puts the events of a 206 response with the bytes `first` to `last` of a full stored response into the
+    /// queue (RFC 9111, section 3.3; RFC 9110, section 15.3.7).
+    fn serve_part(&mut self, id: RequestId, record: &CacheRecord, first: usize, last: usize, now: i64, out: &mut Events) {
+        let mut headers: Vec<(String, String)> = record.headers.iter().filter(|(n, _)| !["age", "content-length", "content-range"].iter().any(|skip| n.eq_ignore_ascii_case(skip))).cloned().collect();
+        headers.push(("Age".to_string(), current_age(record, now).to_string()));
+        headers.push(("Content-Range".to_string(), format!("bytes {first}-{last}/{}", record.body.len())));
+        headers.push(("Content-Length".to_string(), (last - first + 1).to_string()));
+        out.push_back((id, NetworkEvent::Response { status: 206, headers, url: record.url.clone() }));
+        out.push_back((id, NetworkEvent::Data(record.body[first..=last].to_vec())));
+        out.push_back((id, NetworkEvent::Done));
+        self.hits.push((record.url.clone(), false));
     }
 
     /// Stops the work for a request. True: the network has the request.
@@ -730,8 +777,8 @@ impl Layer {
                     }
                 } else {
                     // The stored response is not the response of the server any more. An error of the server
-                    // (5xx) says nothing about it.
-                    if status < 500 {
+                    // (5xx) says nothing about it, and a part (206) is not a full response.
+                    if status < 500 && status != 206 {
                         cache.remove_matching(&sent.key, &sent.request_headers);
                     }
                     if silent {
@@ -853,6 +900,18 @@ mod tests {
         assert_eq!(urls(), "e");
         cache.clear();
         assert_eq!(cache.memory().entries, 0);
+    }
+
+    #[test]
+    fn the_one_range_of_a_range_header() {
+        assert_eq!(byte_range("bytes=0-0", 9), Some((0, 0)));
+        assert_eq!(byte_range("bytes=8-", 9), Some((8, 8)));
+        assert_eq!(byte_range("bytes=-1", 9), Some((8, 8)));
+        assert_eq!(byte_range("bytes=3-99999999999999999999999999", 9), Some((3, 8)));
+        assert_eq!(byte_range("bytes=-99999999999999999999999999", 9), Some((0, 8)));
+        for (value, len) in [("bytes=0-0", 0), ("bytes=-1", 0), ("bytes=9-", 9), ("bytes=99999999999999999999999999-", 9), ("bytes=+1-2", 9), ("bytes=1 - 2", 9), ("bytes=0-1, 2-3", 9), ("bytes", 9), ("=0-1", 9)] {
+            assert_eq!(byte_range(value, len), None, "{value}");
+        }
     }
 
     #[test]

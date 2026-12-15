@@ -4326,11 +4326,27 @@ host moves the time of day back, a response stays fresh for a longer time; a neg
   not 206 and not 304.
 - The response and the request do not have `no-store`. The response does not have `Vary: *`.
 - The request has no `Authorization` header, or the response has `public` or `private`.
-- The request has no `Range` header.
+- The request has no `Range` header ("Ranges").
 - The URL of the response is the URL of the request. A host that follows a redirect itself reports another URL;
   the cache does not know the responses on the way, so it stores nothing. The page follows redirects itself with
   the usual hosts, and then each response of the chain is a response of its own (a 301 response is stored).
 - The response is not larger than the entry limit.
+
+**Ranges.** The decision: the cache stores only full responses. It does not store a 206 response, and it does
+not combine parts (RFC 9111, sections 3.3 and 3.4). A page reads a range mostly for media, and Gloria has no
+media element; the parts of one body with their validators need a structure that the first uses do not pay for.
+
+- A `GET` request in the mode `default` with one `Range` header that has one range of bytes (`bytes=0-99`,
+  `bytes=100-`, `bytes=-100`) gets a 206 response from a full stored response, if that response is fresh, has
+  the status 200, and has no `Content-Encoding`. The answer has the stored headers, the `Content-Range` of the
+  part, and the `Content-Length` of the part.
+- Each other request with a `Range` header goes to the server: more than one range, a range that the body does
+  not have, a stale stored response, each other cache mode, and a request with `If-Range` (a conditional request
+  of the script). The cache does not read the response to such a request.
+- A request without a range never gets a part: the cache makes a 206 response only in the first case.
+- A 206 response to a request without a range (a server that is not correct) goes to the page. It is not stored,
+  and it does not remove the stored full response. A 304 response does not change `Content-Range` or the status
+  of a stored response.
 
 A request with a method that is not `GET`, `HEAD`, `OPTIONS`, or `TRACE` removes the stored responses for its
 URL, and for the URLs of `Location` and `Content-Location` of the same origin, when its response has a status
@@ -4388,7 +4404,8 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 **Not implemented.**
 
 - A conditional request with the `ETag` values of all stored responses of a key, when none matches the request.
-- The storage of a 206 response, and the answer to a `Range` request from a full stored response.
+- The storage of a 206 response and the combination of parts ("Ranges" has the decision). The answer to a
+  request with more than one range.
 - `stale-if-error`, and the request directives `max-stale`, `min-fresh`, and `only-if-cached` of `Cache-Control`.
 - The use of a stored `GET` response for a `HEAD` request.
 - The frame origin in the key.
