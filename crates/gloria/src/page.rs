@@ -798,6 +798,7 @@ frame_core! {
     image_done: Vec<(String, bool)> = Vec::new(),
     fonts_changed: bool = false,
     fonts_watched: bool = false,
+    visual: Option<(Size, Point)> = None,
     reselect: bool = false,
     observing: bool = false,
     fonts: crate::font::FontSet = Default::default(),
@@ -1160,6 +1161,9 @@ pub(crate) struct Core {
     /// True after the first use of the CSS Font Loading API in the document. Before it, no binding needs to
     /// know a change.
     pub(crate) fonts_watched: bool,
+    /// The size and the place of the visual viewport that the scripts know: a change gives the events of
+    /// `visualViewport`. `None` before the first `pump` of the document.
+    visual: Option<(Size, Point)>,
     /// True after a change of the viewport: the `img` elements select their sources again.
     reselect: bool,
     /// The errors of scripts of this task that no code handled: the message and the URL.
@@ -2596,6 +2600,7 @@ impl Page {
             image_done: Vec::new(),
             fonts_changed: false,
             fonts_watched: false,
+            visual: None,
             reselect: false,
         };
         let step_budget = DEFAULT_STEP_BUDGET;
@@ -3260,6 +3265,7 @@ impl Page {
         core.resource_dispatch.clear();
         core.sheet_done.clear();
         core.image_done.clear();
+        core.visual = None;
         core.time_origin = core.time.now_ms();
         self.c.scripts.clear();
         self.c.deferred.clear();
@@ -3822,6 +3828,7 @@ impl Page {
         self.resource_events();
         self.advance();
         self.font_events();
+        self.visual_viewport_events();
         self.nav_after_update();
         // The events of the transitions and the animations that the update started.
         self.dispatch_effect_events();
@@ -3833,6 +3840,22 @@ impl Page {
     fn font_events(&mut self) {
         if self.c.fonts_watched && std::mem::take(&mut self.c.fonts_changed) {
             self.task(|vm| js::hook(vm, "fontsUpdate", &[]).map(|_| ()));
+        }
+    }
+
+    /// Dispatches `resize` and `scroll` at `visualViewport` after a change of the viewport or of its scroll offset.
+    /// There is no pinch zoom, so the visual viewport is the layout viewport.
+    fn visual_viewport_events(&mut self) {
+        let now = (Size::new(self.c.viewport.width, self.c.viewport.height), self.c.scroll);
+        let Some(before) = self.c.visual.replace(now) else { return };
+        // The window gets no `resize` before the end of the load.
+        for (kind, changed) in [("resize", before.0 != now.0 && self.c.phase == Phase::Complete), ("scroll", before.1 != now.1)] {
+            if changed {
+                self.task(|vm| {
+                    let target = js::hook(vm, "visualViewport", &[])?;
+                    js::events::fire(vm, target, "Event", kind, false, false, true).map(|_| ())
+                });
+            }
         }
     }
 

@@ -1242,6 +1242,10 @@ try {
   say('edit2 ' + getSelection().toString().length + ' ' + document.designMode + ' ' + ed.isContentEditable + ' ' + ed.contentEditable);
   document.designMode = 'off';
   ed.remove();
+  own(visualViewport);
+  visualViewport.onresize = P(() => say('visual resize'));
+  say('visual ' + [visualViewport.offsetTop, visualViewport.pageTop, visualViewport.scale].join(' ') + ' ' + (visualViewport.width === innerWidth));
+  visualViewport.dispatchEvent(new Event('resize'));
   // The touch events of a script and of the host, and the capture of a pointer.
   const pad = own(document.createElement('div'));
   document.body.prepend(pad);
@@ -1302,7 +1306,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "aborted fetch AbortError", "members 65 97 e c d 72 25 2 true 2", "upgrade b1", "submit true", "submitter TypeError",
         "selection3 #text 1 #text 2 false Range forward", "selection4 P Caret", "static range P 1 0 false 1 false", "selection5 b false true", "range3 z<p>a<p>cd</p><u></u></p>",
         "fonts error 300 italic 2 true 2 2 2 2 false true", "font load NetworkError error", "fonts load NetworkError", "fonts ready 0", "font event 1 true", "lists 012012012AAL144n0p1np01er", "clipboard 2 text/html p <b>h</b> copy all true true", "clipboard2 1 text/plain", "clipboard3 0 null", "edit 1111111100 true true 0 <b><i><u>ab</u></i></b>x y<div><br>d</div> insertText0x y,insertHTML0,deleteContentBackward0,deleteContentForward0,insertParagraph0,insertLineBreak0,historyUndo0,historyRedo0,formatBold0,formatItalic0,formatUnderline0, true true true true false off",
-        "edit2 6 on true inherit", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch",
+        "edit2 6 on true inherit", "visual 0 0 1 true", "visual resize", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch",
         "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
         "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");

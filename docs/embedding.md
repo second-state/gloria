@@ -777,7 +777,8 @@ How to drive an on-screen keyboard:
 4. `None`: hide the keyboard.
 5. When the keyboard covers a part of the screen, call `Page::set_viewport` with the height that stays visible.
    The next `pump` scrolls the page so that the control with the focus shows. Set the old height when the
-   keyboard hides.
+   keyboard hides. The scripts get `resize` at the window and at `visualViewport`, and `visualViewport.height` is the
+   new height.
 6. A character key sends `InputEvent::Text`. Backspace sends `KeyDown` and `KeyUp` with `Key::Backspace`.
    The Enter key sends `Key::Enter`: the page submits the form or adds a line. A "next" key sends `Key::Tab`.
 7. A "hide keyboard" key calls `page.focus_element(None, false)`: the control loses the focus, and the state

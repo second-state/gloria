@@ -51,7 +51,7 @@ const FUNCTIONS: &str = "
     ReadableStream.from ReadableStream.prototype.pipeTo ReadableStream.prototype.pipeThrough ReadableStream.prototype.tee
     Blob.prototype.stream
     Storage History Location
-    CSSStyleDeclaration DOMRect DOMRectReadOnly
+    CSSStyleDeclaration DOMRect DOMRectReadOnly VisualViewport
     setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame queueMicrotask
     requestIdleCallback cancelIdleCallback
     alert confirm prompt atob btoa structuredClone getComputedStyle matchMedia reportError
@@ -98,7 +98,7 @@ const OBJECTS: &str = "
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages document.createElement('iframe').sandbox document.fonts document.fonts.ready
+    navigator.languages visualViewport document.createElement('iframe').sandbox document.fonts document.fonts.ready
 ";
 
 /// Expressions that must have the type `string`, `number`, or `boolean`.
@@ -130,7 +130,7 @@ const ABSENT: &str = "
     document.createElement('link').sheet
     showModalDialog openDatabase webkitRequestAnimationFrame
     TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
-    Audio visualViewport screen.orientation
+    Audio screen.orientation
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey
     crypto.subtle.generateKey crypto.subtle.deriveBits crypto.subtle.deriveKey crypto.subtle.exportKey CryptoKey
     document.createElement('video').canPlayType document.all

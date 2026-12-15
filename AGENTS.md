@@ -354,6 +354,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   borders), and a mouse event goes through `Page::fire_mouse`. A document sees only its own fingers. A new way for the
   user to scroll reads `Page::user_range` or `Page::viewport_scroll_range` (`overflow: hidden` does not scroll).
   `Page::set_touch_points` decides if a document has `TouchEvent` and `ontouchstart`. The inertia is the work of the host.
+  `visualViewport` follows the layout viewport (`Page::visual_viewport_events`; tests: `crates/gloria/tests/visual_viewport.rs`).
   `gloria-ref --touch --do "swipe 200,600 200,200; tap 50,50; shot a.png"` operates a page with a finger.
 - The selection of a document by the user is done (`crates/gloria/src/editing/`, `input/select.rs`;
   `docs/browser-design.md`, section 7, "The selection of a document"; tests: `crates/gloria/tests/selection_user.rs`).
